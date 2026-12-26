@@ -16,7 +16,7 @@ use jolt_field::{
 };
 
 use crate::core::{Projection, TernaryCore, SELECTOR_BASE3_INDEX, SELECTOR_SIGNS};
-use crate::kernels::lanes::{add, sub, with_avx2, Lanes};
+use crate::kernels::lanes::{add, build_table, sub, with_avx2, Lanes, SELECTOR_DIGITS};
 type Q64Ext2 = Ext2<Prime64Offset59>;
 
 /// Canonical elements a lane sum may hold before a lane can overflow.
@@ -62,6 +62,62 @@ pub(super) fn decode<F: Field + 'static>(lanes: Lanes) -> F {
         *slot = Q64Ext2::new(decode_q64([a0, a1, a2, a3]), decode_q64([b0, b1, b2, b3]));
     }
     value
+}
+
+/// `out[i] = decode(acc[i])`, or `out[i] += decode(acc[i])` with `ADD`, four
+/// cells at a time in AVX2 for Q128.
+pub(super) fn store<F: Field + 'static, const ADD: bool>(acc: &[Lanes], out: &mut [F]) {
+    let len = acc.len().min(out.len());
+    let (acc, out) = (&acc[..len], &mut out[..len]);
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if TypeId::of::<F>() == TypeId::of::<Prime128Offset6A23801F>()
+        && crate::kernels::Backend::Avx2.is_available()
+    {
+        // SAFETY: the type check proves `F` is `Prime128Offset6A23801F`; the
+        // slice keeps its length and is borrowed only for this call.
+        let out = unsafe {
+            std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<Prime128Offset6A23801F>(), len)
+        };
+        // SAFETY: AVX2 support was checked above.
+        unsafe { store_q128_avx2::<ADD>(acc, out) };
+        return;
+    }
+    for (slot, &lanes) in out.iter_mut().zip(acc) {
+        let value = decode::<F>(lanes);
+        if ADD {
+            *slot += value;
+        } else {
+            *slot = value;
+        }
+    }
+}
+
+/// [`store`] for Q128 with AVX2, on slices of one length.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+fn store_q128_avx2<const ADD: bool>(acc: &[Lanes], out: &mut [Prime128Offset6A23801F]) {
+    const OFFSET: i64 = <Prime128Offset6A23801F as PseudoMersenne>::OFFSET as i64;
+    let (cells, tail) = acc.as_chunks::<4>();
+    let (slots, tail_slots) = out.as_chunks_mut::<4>();
+    for (cells, slots) in cells.iter().zip(slots) {
+        let values = crate::kernels::avx2::reduce_lanes_q128_x4(cells, OFFSET);
+        for (slot, value) in slots.iter_mut().zip(values) {
+            let value = Prime128Offset6A23801F::from_u128(value);
+            if ADD {
+                *slot += value;
+            } else {
+                *slot = value;
+            }
+        }
+    }
+    for (slot, &lanes) in tail_slots.iter_mut().zip(tail) {
+        let value = decode_q128(lanes);
+        if ADD {
+            *slot += value;
+        } else {
+            *slot = value;
+        }
+    }
 }
 
 /// `Σ_i lanes[i]·2^{16i} mod q` for lanes in `(−2^31, 2^31)`.
@@ -160,62 +216,81 @@ pub(super) fn contract_rows<F: Field + 'static>(core: &TernaryCore, eq: &[F]) ->
     Some(psi)
 }
 
+/// Inputs per forward table.
+const FORWARD_INPUTS: usize = 3;
+
+/// The signed sums of [`FORWARD_INPUTS`] consecutive inputs, indexed by
+/// their [`SELECTOR_DIGITS`]; entries past `3^3` stay zero, so a five-bit
+/// index needs no bounds check, and tables of 32 entries spread over the
+/// cache sets.
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+struct ForwardTable([[Lanes; 1]; 32]);
+
 /// `D[g][o][a] = Σ_i C[g, o, i, a]·psi[g][i]` for every output and address of
 /// `core`, or `None` when `F` has no lane encoding or `c_in` could overflow a
-/// lane.
+/// lane. Each group's inputs go into tables of [`FORWARD_INPUTS`] at a time,
+/// so one lookup per output adds three signed inputs.
 pub(super) fn forward_columns<F: Field + 'static>(core: &TernaryCore, psi: &[F]) -> Option<Vec<F>> {
     if !supports::<F>() || core.c_in > MAX_CANONICAL_TERMS || psi.len() != core.groups * core.c_in {
         return None;
     }
     let radix = core.radix;
     let blocks = core.output_blocks();
-    let inputs: Vec<[Lanes; 3]> = psi
-        .iter()
-        .map(|&value| {
-            let value = encode(value);
-            [sub([0; 8], value), [0; 8], value]
-        })
-        .collect();
+    let row = core.c_in * radix;
     let mut columns = vec![[0; 8]; core.groups * core.c_out * radix];
-    for (row, bytes) in core.bytes.chunks_exact(core.c_in * radix).enumerate() {
-        let (group, block) = (row / blocks, row % blocks);
-        let outputs = (core.c_out - 4 * block).min(4);
-        let dst = &mut columns[(group * core.c_out + 4 * block) * radix..][..outputs * radix];
-        forward_block(bytes, &inputs[group * core.c_in..][..core.c_in], radix, dst);
-    }
-    Some(columns.into_iter().map(decode).collect())
-}
-
-/// `1 + c_j` for the four coefficients `c_j` of every selector byte: the
-/// index of `c_j·x` in `[−x, 0, x]`.
-const SELECTOR_SIGN_INDICES: [[u8; 4]; 256] = {
-    let mut table = [[0; 4]; 256];
-    let mut byte = 0;
-    while byte < 256 {
-        let mut j = 0;
-        while j < 4 {
-            table[byte][j] = (SELECTOR_SIGNS[byte][j] + 1) as u8;
-            j += 1;
+    let group_columns = |(group, columns): (usize, &mut [Lanes])| {
+        let tables: Vec<ForwardTable> = psi[group * core.c_in..][..core.c_in]
+            .chunks(FORWARD_INPUTS)
+            .map(|inputs| {
+                let inputs: Vec<[Lanes; 1]> = inputs.iter().map(|&x| [encode(x)]).collect();
+                let mut table = ForwardTable([[[0; 8]]; 32]);
+                build_table(&mut table.0, &inputs);
+                table
+            })
+            .collect();
+        for (block, dst) in columns.chunks_mut(4 * radix).enumerate() {
+            let bytes = &core.bytes[(group * blocks + block) * row..][..row];
+            forward_block(bytes, &tables, radix, dst);
         }
-        byte += 1;
+    };
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        columns
+            .par_chunks_mut(core.c_out * radix)
+            .enumerate()
+            .for_each(group_columns);
     }
-    table
-};
+    #[cfg(not(feature = "parallel"))]
+    columns
+        .chunks_mut(core.c_out * radix)
+        .enumerate()
+        .for_each(group_columns);
+    let mut out = vec![F::zero(); columns.len()];
+    store::<F, false>(&columns, &mut out);
+    Some(out)
+}
 
 with_avx2! {
 /// `dst[j·radix + a] = Σ_i c_j(bytes[i·radix + a])·x_i` for the up to four
-/// outputs of one selector block, with `inputs[i] = [−x_i, 0, x_i]`.
-forward_block(bytes: &[u8], inputs: &[[Lanes; 3]], radix: usize, dst: &mut [Lanes]) {
-    for (j, dst) in dst.chunks_exact_mut(radix).enumerate() {
-        for (address, slot) in dst.iter_mut().enumerate() {
-            let mut sum = [0; 8];
-            for (input, signed) in inputs.iter().enumerate() {
-                let byte = bytes[input * radix + address];
-                let sign = SELECTOR_SIGN_INDICES[usize::from(byte)][j];
-                // SAFETY: every sign index is at most 2.
-                sum = add(sum, unsafe { *signed.get_unchecked(usize::from(sign)) });
+/// outputs of one selector block, with `tables[u]` the signed sums of inputs
+/// `3u..3u + 3`.
+forward_block(bytes: &[u8], tables: &[ForwardTable], radix: usize, dst: &mut [Lanes]) {
+    let inputs = bytes.len() / radix;
+    for address in 0..radix {
+        let mut sums = [[0; 8]; 4];
+        for (u, table) in tables.iter().enumerate() {
+            let mut index = 0;
+            for input in (FORWARD_INPUTS * u..(FORWARD_INPUTS * (u + 1)).min(inputs)).rev() {
+                index = 3 * index + SELECTOR_DIGITS[usize::from(bytes[input * radix + address])];
             }
-            *slot = sum;
+            for (j, sum) in sums.iter_mut().enumerate() {
+                *sum = add(*sum, table.0[((index >> (8 * j)) & 31) as usize][0]);
+            }
+        }
+        for (dst, sum) in dst.chunks_exact_mut(radix).zip(sums) {
+            dst[address] = sum;
         }
     }
 }
@@ -381,16 +456,6 @@ impl WideScratch {
             }
             &self.fibers[a1 * rows..][..rows]
         };
-        let store = |out: &mut [F], acc: &[Lanes]| {
-            for (slot, &lanes) in out.iter_mut().zip(acc) {
-                let value = decode::<F>(lanes);
-                if ADD {
-                    *slot += value;
-                } else {
-                    *slot = value;
-                }
-            }
-        };
         self.acc.resize(out.len(), [0; 8]);
         let acc = &mut self.acc[..out.len()];
         if let Some(columns) = &tables.columns {
@@ -398,7 +463,7 @@ impl WideScratch {
         } else {
             lut_cells(&cores[0], l0_indices, weights, &mut self.luts, first, acc);
         }
-        store(out, acc);
+        store::<F, ADD>(acc, out);
     }
 }
 

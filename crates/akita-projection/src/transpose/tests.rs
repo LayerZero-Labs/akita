@@ -525,3 +525,39 @@ fn folds_match_point_evaluation_with_boolean_suffix() {
     let point: Vec<G4> = (200..214).map(G4::from_u64).collect();
     check(plan, &lambda, &point);
 }
+
+/// Stored lane sums are `Σ_i lanes[i]·2^{16i}` in the field, at the lane
+/// extremes and on pseudo-random lanes, through the four-cell path and its
+/// tail.
+#[test]
+fn stored_lane_sums_match_field_arithmetic() {
+    let extremes = [i32::MIN + 1, -(1 << 16), -1, 0, 1, 1 << 16, i32::MAX];
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut cells: Vec<[i32; 8]> = extremes
+        .iter()
+        .flat_map(|&a| extremes.iter().map(move |&b| [a, b, a, b, b, a, b, a]))
+        .collect();
+    cells.extend((0..203).map(|_| {
+        std::array::from_fn(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state as i32).max(i32::MIN + 1)
+        })
+    }));
+    let radix = F::from_u64(1 << 16);
+    let expected: Vec<F> = cells
+        .iter()
+        .map(|lanes| {
+            lanes.iter().rev().fold(F::zero(), |sum, &lane| {
+                sum * radix + F::from_i64(lane.into())
+            })
+        })
+        .collect();
+    let mut stored = vec![F::one(); cells.len()];
+    wide::store::<F, false>(&cells, &mut stored);
+    assert_eq!(stored, expected);
+    wide::store::<F, true>(&cells, &mut stored);
+    let doubled: Vec<F> = expected.iter().map(|&value| value + value).collect();
+    assert_eq!(stored, doubled);
+}
