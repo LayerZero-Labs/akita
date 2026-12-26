@@ -9,7 +9,7 @@
 //! log grid enters the comparison. The `-grid2` rows rerun with the grid twice as fine in
 //! every direction and half the slack.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::hash::FxHashMap;
 use crate::model::{
@@ -312,6 +312,19 @@ pub(crate) struct Searched {
     /// Partial schedules kept per level.
     pub(crate) kept: Vec<usize>,
     pub(crate) timed_out: bool,
+    pub(crate) phases: Phases,
+}
+
+/// Wall time per search phase, and the levels priced while expanding.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Phases {
+    /// Cheapest terminal for every frontier state (one thread).
+    pub(crate) terminals: Duration,
+    /// Enumerating and pricing every next level (`Search::threads` threads).
+    pub(crate) expansion: Duration,
+    /// Archive and grid dominance.
+    pub(crate) dominance: Duration,
+    pub(crate) levels_priced: usize,
 }
 
 impl Search<'_> {
@@ -445,8 +458,10 @@ impl Search<'_> {
         index: usize,
         state: &State,
         next: &mut Frontier,
-    ) {
+    ) -> usize {
+        let mut priced = 0;
         self.for_each_level(cache, index, state, |level| {
+            priced += 1;
             let compressed = level.compressed;
             let geometry = level.geometry;
             let cost = state.cost + self.level_cost(&level);
@@ -472,6 +487,7 @@ impl Search<'_> {
                 ),
             );
         });
+        priced
     }
 
     fn grid_key(&self, state: &State) -> GridKey {
@@ -524,21 +540,23 @@ impl Search<'_> {
     }
 
     /// Expand every live state, split over one projection cache per thread, and keep the
-    /// cheapest candidate per grid cell. `None` once the deadline passes.
+    /// cheapest candidate per grid cell, with the number of levels priced. `None` once the
+    /// deadline passes.
     fn expand_all(
         &self,
         caches: &mut [ProjectionCache],
         index: usize,
         live: &[State],
-    ) -> Option<Frontier> {
+    ) -> Option<(Frontier, usize)> {
         let chunk = live.len().div_ceil(caches.len()).max(1);
-        let parts: Vec<Option<Frontier>> = std::thread::scope(|scope| {
+        let parts: Vec<Option<(Frontier, usize)>> = std::thread::scope(|scope| {
             let handles: Vec<_> = caches
                 .iter_mut()
                 .zip(live.chunks(chunk))
                 .map(|(cache, states)| {
                     scope.spawn(move || {
                         let mut next = Frontier::default();
+                        let mut priced = 0;
                         for state in states {
                             if self
                                 .deadline
@@ -546,9 +564,9 @@ impl Search<'_> {
                             {
                                 return None;
                             }
-                            self.expand(cache, index, state, &mut next);
+                            priced += self.expand(cache, index, state, &mut next);
                         }
-                        Some(next)
+                        Some((next, priced))
                     })
                 })
                 .collect();
@@ -558,8 +576,11 @@ impl Search<'_> {
                 .collect()
         });
         let mut merged = Frontier::default();
+        let mut priced = 0;
         for part in parts {
-            for (key, candidate) in part? {
+            let (part, part_priced) = part?;
+            priced += part_priced;
+            for (key, candidate) in part {
                 if merged
                     .get(&key)
                     .is_none_or(|(kept, _)| candidate.0.cost < kept.cost)
@@ -568,7 +589,7 @@ impl Search<'_> {
                 }
             }
         }
-        Some(merged)
+        Some((merged, priced))
     }
 
     /// Cheapest schedule from any of the root sources, with the number of partial
@@ -592,9 +613,11 @@ impl Search<'_> {
         let mut best: Option<(f64, Option<usize>, Terminal)> = None;
         let mut kept = Vec::new();
         let mut archive = Archive::default();
+        let mut phases = Phases::default();
         let first = self.model.prefix.map_or(0, |prefix| prefix.levels);
         for index in first..=self.grid.max_levels {
             if index > 0 {
+                let started = Instant::now();
                 for state in &frontier {
                     let Some(terminal) =
                         self.best_terminal(&state.witness, self.model.terminal_wire())
@@ -606,6 +629,7 @@ impl Search<'_> {
                         best = Some((cost, state.node, terminal));
                     }
                 }
+                phases.terminals += started.elapsed();
             }
             if index == self.grid.max_levels {
                 break;
@@ -616,18 +640,25 @@ impl Search<'_> {
                 .filter(|state| best.as_ref().is_none_or(|best| state.cost < best.0))
                 .copied()
                 .collect();
+            let started = Instant::now();
             if index >= PACKED_PREFIX_LEVELS {
                 for state in &live {
                     archive.insert(self.grid_key(state), *state);
                 }
             }
-            let Some(mut next) = self.expand_all(&mut caches, index, &live) else {
+            phases.dominance += started.elapsed();
+            let started = Instant::now();
+            let Some((mut next, priced)) = self.expand_all(&mut caches, index, &live) else {
                 return Searched {
                     plan: None,
                     kept,
                     timed_out: true,
+                    phases,
                 };
             };
+            phases.expansion += started.elapsed();
+            phases.levels_priced += priced;
+            let started = Instant::now();
             if index + 1 >= PACKED_PREFIX_LEVELS {
                 next.retain(|&key, (state, _)| {
                     !archive.dominates(key, state, self.grid.cost_slack)
@@ -647,6 +678,7 @@ impl Search<'_> {
                 }
             })
             .collect();
+            phases.dominance += started.elapsed();
             kept.push(frontier.len());
             if frontier.is_empty() {
                 break;
@@ -669,6 +701,7 @@ impl Search<'_> {
             plan,
             kept,
             timed_out: false,
+            phases,
         }
     }
 }

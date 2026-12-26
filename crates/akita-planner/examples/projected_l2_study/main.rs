@@ -214,7 +214,9 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
         plan,
         kept,
         timed_out,
+        phases,
     } = search.run(&roots);
+    let searched = started.elapsed();
     let mut cache = ProjectionCache::new(model.field.modulus);
     if let (Some(plan), Some(root), Ok(directory)) =
         (&plan, roots.first(), std::env::var("STUDY_JSON_DIR"))
@@ -235,7 +237,7 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
         )?;
     }
     let mut text = format!(
-        "### {} | {} | {} | objective bytes + {}*cells + {}*ms | grid {}x{} slack {}{} | kept {:?} | {:.1}s\n{}\n",
+        "### {} | {} | {} | objective bytes + {}*cells + {}*ms | grid {}x{} slack {}{} | kept {:?} | search {:.1}s (terminals {:.1}s, expansion {:.1}s, dominance {:.1}s; {} levels priced) | {:.1}s\n{}\n",
         baseline.case.label,
         run.group,
         run.axes.label(),
@@ -250,6 +252,11 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
             ""
         },
         kept,
+        searched.as_secs_f64(),
+        phases.terminals.as_secs_f64(),
+        phases.expansion.as_secs_f64(),
+        phases.dominance.as_secs_f64(),
+        phases.levels_priced,
         started.elapsed().as_secs_f64(),
         if timed_out {
             "not run: the row passed its time cap (STUDY_ROW_SECONDS)".to_string()
@@ -517,8 +524,8 @@ fn study_runs(case: usize, kept_max: usize) -> Vec<Run> {
     // Search checks: a grid twice as fine with half the slack, and the opening digit base
     // searched apart from the inner-image one.
     push("A-grid2", spec, Grid::doubled);
-    if let Some(recommended) = step("+1") {
-        push("+1-grid2", recommended, Grid::doubled);
+    if let Some(decoupled) = step("+1") {
+        push("+1-grid2", decoupled, Grid::doubled);
     }
     push("+5-grid2", all, Grid::doubled);
     push("A-untied", spec, |grid| Grid {
