@@ -456,7 +456,10 @@ fn one_shot_fold_preview_replays_without_a_response_nonce() {
     reference.grind(WORK_BITS).unwrap();
     assert_eq!(prover.narg_string(), reference.narg_string());
     let challenge = prover.verifier_message::<[u8; 32]>();
-    assert_eq!(preview.state.verifier_message::<[u8; 32]>(), challenge);
+    assert_eq!(
+        preview.state.state_mut().verifier_message::<[u8; 32]>(),
+        challenge
+    );
     assert_eq!(reference.verifier_message::<[u8; 32]>(), challenge);
 
     let mut verifier = new_verifier_channel(SESSION, prover.narg_string());
@@ -472,8 +475,8 @@ fn fold_preview_zero_bit_work_is_a_no_op() {
     let mut preview = FoldPreview::new(&prover, 3);
     preview.grind(0).unwrap();
     let work = preview.take_work().unwrap();
-    assert!(work.argument.is_empty());
-    assert_eq!(sponge_fingerprint(&work.sponge), work.start);
+    assert!(work.segment.argument.is_empty());
+    assert_eq!(sponge_fingerprint(&work.segment.sponge), work.segment.start);
 }
 
 #[cfg(feature = "prover")]
@@ -491,6 +494,45 @@ fn fold_work_rejects_a_diverged_live_channel() {
         Err(AkitaError::Internal(_))
     ));
     assert_eq!(prover.narg_string(), before.as_slice());
+}
+
+/// Messages run on a detached copy and carried over leave the live channel
+/// where running them on it leaves it: the same argument and the same next
+/// challenge, which a verifier replays.
+#[cfg(feature = "prover")]
+#[test]
+fn an_adopted_segment_equals_the_direct_run() {
+    const SESSION: &[u8] = b"detached-channel";
+    let run = |state: &mut ProverChannel| {
+        public_bytes(state, site(1, 0), b"public").unwrap();
+        send_field_group(state, site(1, 1), &[F::from_u64(9), F::from_u64(11)]).unwrap();
+        state.verifier_message::<[u8; 32]>()
+    };
+    let mut live = new_prover_channel(SESSION);
+    send_field_group(&mut live, site(1, 2), &[F::from_u64(5)]).unwrap();
+    let mut reference = new_prover_channel(SESSION);
+    send_field_group(&mut reference, site(1, 2), &[F::from_u64(5)]).unwrap();
+
+    let mut detached = DetachedChannel::new(&live);
+    let start = detached.checkpoint();
+    let drawn = run(detached.state_mut());
+    detached
+        .segment_since(start)
+        .unwrap()
+        .adopt(&mut live)
+        .unwrap();
+    assert_eq!(drawn, run(&mut reference));
+    assert_eq!(live.narg_string(), reference.narg_string());
+    let next = live.verifier_message::<[u8; 32]>();
+    assert_eq!(reference.verifier_message::<[u8; 32]>(), next);
+
+    let mut verifier = new_verifier_channel(SESSION, live.narg_string());
+    receive_field_group::<F>(&mut verifier, site(1, 2), 1).unwrap();
+    public_bytes(&mut verifier, site(1, 0), b"public").unwrap();
+    receive_field_group::<F>(&mut verifier, site(1, 1), 2).unwrap();
+    assert_eq!(verifier.verifier_message::<[u8; 32]>(), drawn);
+    assert_eq!(verifier.verifier_message::<[u8; 32]>(), next);
+    verifier.check_eof().unwrap();
 }
 
 #[test]
@@ -667,12 +709,13 @@ fn parallel_fold_work_equals_serial_nonce_and_next_squeeze() {
                 let counter = seed.wrapping_mul(0x9e3779b9);
                 let mut serial = FoldPreview::new(&live, counter);
                 let mut candidate = FoldPreview::new(&live, counter);
-                serial.state.grind(bits).unwrap();
+                serial.state.state_mut().grind(bits).unwrap();
                 candidate.grind(bits).unwrap();
-                assert_eq!(candidate.state.narg_string(), serial.state.narg_string());
+                let (candidate, serial) = (candidate.state.state_mut(), serial.state.state_mut());
+                assert_eq!(candidate.narg_string(), serial.narg_string());
                 assert_eq!(
-                    candidate.state.verifier_message::<[u8; 32]>(),
-                    serial.state.verifier_message::<[u8; 32]>()
+                    candidate.verifier_message::<[u8; 32]>(),
+                    serial.verifier_message::<[u8; 32]>()
                 );
             }
         });
