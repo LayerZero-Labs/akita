@@ -456,8 +456,8 @@ pub(crate) struct FieldModel {
     pub(crate) compression_dims: [usize; 2],
     /// `pow_nonce_bytes[loss]`, from the production grinding rule.
     pow_nonce_bytes: Vec<usize>,
-    /// `compressed_images[j]`: production compression of an image of `64 * j` coefficients,
-    /// `None` when the chain rejects it (input above its byte limit).
+    /// `compressed_images[j]`: production compression of an image of
+    /// `IMAGE_COEFFICIENT_STEP * j` coefficients, `None` when the chain rejects it.
     compressed_images: Vec<Option<CompressedImage>>,
 }
 
@@ -471,7 +471,10 @@ fn compression_input_cap() -> Result<usize, StudyError> {
         Err(_) => Ok(MAX_COMPRESSION_INPUT_BYTES),
     }
 }
-const MAX_TABLED_IMAGE_ROWS: usize = 64;
+/// Coefficient step of the compressed-image table: the narrowest B/D ring, so a rank-3
+/// ring-32 image is priced at its own 96 coefficients.
+const IMAGE_COEFFICIENT_STEP: usize = 32;
+const MAX_TABLED_IMAGE_COEFFICIENTS: usize = 8192;
 
 impl FieldModel {
     /// Bound on a next-witness cell per stored digit bound: over an extension field a
@@ -519,11 +522,13 @@ impl FieldModel {
             .collect::<Result<_, _>>()?;
         let bytes = field_bytes(bits);
         let dims = [first.ring_dimension(), second.ring_dimension()];
-        let compressed_images = (0..=MAX_TABLED_IMAGE_ROWS)
-            .map(|rows| {
-                let coefficients = rows * 64;
+        let compressed_images = (0..=MAX_TABLED_IMAGE_COEFFICIENTS / IMAGE_COEFFICIENT_STEP)
+            .map(|steps| {
+                let coefficients = steps * IMAGE_COEFFICIENT_STEP;
                 if coefficients * bytes <= MAX_COMPRESSION_INPUT_BYTES {
-                    let chain = CompressionChainPlan::for_image(sis_profile, rows, 64).ok()?;
+                    let chain =
+                        CompressionChainPlan::try_for_complete_source(sis_profile, coefficients)
+                            .ok()??;
                     CompressedImage::of_chain(&chain, bytes)
                 } else {
                     CompressedImage::beyond_cap(sis_profile, coefficients, bytes)
@@ -545,8 +550,11 @@ impl FieldModel {
     }
 
     pub(crate) fn compressed_image(&self, coefficients: usize) -> Option<CompressedImage> {
+        if !coefficients.is_multiple_of(IMAGE_COEFFICIENT_STEP) {
+            return None;
+        }
         self.compressed_images
-            .get(coefficients / 64)
+            .get(coefficients / IMAGE_COEFFICIENT_STEP)
             .copied()
             .flatten()
     }
