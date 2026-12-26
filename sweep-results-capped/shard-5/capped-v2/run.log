@@ -7,3 +7,4 @@
 2026-12-26T11:37:43Z done fp64-bits-32 A-capped exit=0 wall=97.3s rss=736MB bytes=76539
 2026-12-26T11:57:37Z done fp64-bits-32 +7-capped exit=0 wall=1194.0s rss=1688MB bytes=59560
 2026-12-26T12:26:49Z done fp64-bits-32 +7-capped-proved exit=0 wall=1752.0s rss=4682MB bytes=59538
+2026-12-26T12:27:47Z done fp64-dense-26 A-capped exit=0 wall=58.6s rss=743MB bytes=77167
