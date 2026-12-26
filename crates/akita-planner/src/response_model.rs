@@ -776,7 +776,8 @@ pub(crate) fn next_source_moment(
         let response_energy = chunk_source
             .checked_mul(group_params.fold_challenge_config().challenge_l2_sq_max())
             .ok_or_else(|| AkitaError::InvalidSetup("fold response energy overflow".into()))?;
-        let response_coeff_count = unit.z_range().len() / group_params.num_digits_fold();
+        let fold_digits = params.fold_digits(&group_params);
+        let response_coeff_count = unit.z_range().len() / fold_digits.num_digits;
         if response_energy != 0 && response_coeff_count != 0 {
             let peak_response_second_moment_ppm = group_source
                 .peak_response_second_moment_ppm(
@@ -789,8 +790,8 @@ pub(crate) fn next_source_moment(
                 response_energy,
                 response_coeff_count,
                 peak_response_second_moment_ppm,
-                group_params.log_basis_open(),
-                group_params.num_digits_fold(),
+                fold_digits.log_basis,
+                fold_digits.num_digits,
             )?;
             checked_add_component(&mut logical_components, Z_COMPONENT, energy, peak)?;
         }
