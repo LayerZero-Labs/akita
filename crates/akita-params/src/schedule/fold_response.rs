@@ -7,7 +7,8 @@ use akita_error::AkitaError;
 
 use super::{CommittedSourceEncoding, FoldPredecessor, FoldSchedule, FoldSuccessor};
 use crate::layout::projected_l2::{
-    field_segment_cell_abs, projected_digit_abs, response_top_plane, top_plane_scale, TopPlaneScale,
+    field_segment_digit_abs, projected_digit_abs, response_top_plane, top_plane_scale,
+    TopPlaneScale,
 };
 use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{
@@ -562,10 +563,10 @@ impl CommittedGroupParams {
                 }
                 ProjectedCells::ResponsePlane { plane } => plane_abs(plane)?,
                 ProjectedCells::Opening => {
-                    field_segment_cell_abs(own.log_basis_open(), stored.shifts.opening)?
+                    field_segment_digit_abs(own.log_basis_open(), stored.shifts.opening)?
                 }
                 ProjectedCells::InnerImage => {
-                    field_segment_cell_abs(own.log_basis_outer(), stored.shifts.inner_image)?
+                    field_segment_digit_abs(own.log_basis_outer(), stored.shifts.inner_image)?
                 }
             };
             let part = parts.get_mut(piece.part as usize).ok_or_else(|| {
