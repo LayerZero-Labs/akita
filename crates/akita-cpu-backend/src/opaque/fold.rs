@@ -271,8 +271,10 @@ impl<F: Field> CpuAcceptedFold<F> {
             builder.write_at(range.start, planes.as_flattened())?;
         }
         // Extension seam: projected L2 norm check (#538). The top digit of an
-        // accepted projected-L2 response can leave `i8`; such a level needs
-        // 16-bit cells.
+        // accepted projected-L2 response can leave `i8`. The planner's prover
+        // admission refuses such a schedule from the level's witness bound and
+        // the backend's declared cell capacity before any grinding; this check
+        // is the release guard behind it.
         if overflow.into_inner() {
             return Err(AkitaError::UnsupportedSchedule(
                 "a top fold digit does not fit packed digits".into(),
