@@ -1,9 +1,8 @@
-use super::{AkitaError, CertifiedTopology, RHO_LB_SHIFT};
+use super::{CertifiedTopology, RHO_LB_SHIFT};
 
-/// Recompute the exact comparison peak and the pinned rho lower bound.
-pub(super) fn validate(topology: &CertifiedTopology) -> Result<(), AkitaError> {
-    let invalid =
-        || AkitaError::InvalidSetup("invalid pinned projection topology certificate".into());
+/// Whether `topology`'s pinned certificate holds: its comparison peak
+/// recomputed exactly, and `rho_lb_num / 2^64 <= (1/1024)^L * (33/32)^e`.
+pub(super) const fn holds(topology: &CertifiedTopology) -> bool {
     let layers = topology.num_layers;
     let widths = topology.widths;
     let exponent = match (topology.groups, layers, widths) {
@@ -14,18 +13,23 @@ pub(super) fn validate(topology: &CertifiedTopology) -> Result<(), AkitaError> {
         (2, 2, [128, 128, 0]) => 641,
         (1, 2, [384, 384, 0]) => 727,
         (1, 2, [512, 512, 0]) => 750,
-        _ => return Err(invalid()),
+        _ => return false,
     };
     if topology.rho_grid_exponent != exponent {
-        return Err(invalid());
+        return false;
     }
     // Every active factor 121 * width / 500 exceeds one, so the last
     // prefix gives the maximum comparison peak.
-    let peak_num: u128 = widths[..layers].iter().map(|&w| 121 * w as u128).product();
+    let mut peak_num = 1u128;
+    let mut layer = 0;
+    while layer < layers {
+        peak_num *= 121 * widths[layer] as u128;
+        layer += 1;
+    }
     if topology.comparison_peak_num != peak_num
         || topology.comparison_peak_den != 500u128.pow(layers as u32)
     {
-        return Err(invalid());
+        return false;
     }
 
     // rho_lb_num * 2^(10L + 5e) <= 2^64 * 33^e.
@@ -33,13 +37,17 @@ pub(super) fn validate(topology: &CertifiedTopology) -> Result<(), AkitaError> {
     const LIMBS: usize = 84;
     let mut rhs = [0u64; LIMBS];
     rhs[(RHO_LB_SHIFT / 64) as usize] = 1 << (RHO_LB_SHIFT % 64);
-    for _ in 0..exponent {
-        let mut carry = 0;
-        for word in &mut rhs {
-            let prod = u128::from(*word) * 33 + carry;
-            *word = prod as u64;
+    let mut round = 0;
+    while round < exponent {
+        let mut carry = 0u128;
+        let mut limb = 0;
+        while limb < LIMBS {
+            let prod = rhs[limb] as u128 * 33 + carry;
+            rhs[limb] = prod as u64;
             carry = prod >> 64;
+            limb += 1;
         }
+        round += 1;
     }
     let shift = 10 * layers + 5 * exponent as usize;
     let mut lhs = [0u64; LIMBS];
@@ -54,8 +62,12 @@ pub(super) fn validate(topology: &CertifiedTopology) -> Result<(), AkitaError> {
         lhs[word + 1] = (high << bit) | (low >> (64 - bit));
         lhs[word + 2] = high >> (64 - bit);
     }
-    if lhs.iter().rev().cmp(rhs.iter().rev()).is_gt() {
-        return Err(invalid());
+    let mut limb = LIMBS;
+    while limb > 0 {
+        limb -= 1;
+        if lhs[limb] != rhs[limb] {
+            return lhs[limb] < rhs[limb];
+        }
     }
-    Ok(())
+    true
 }

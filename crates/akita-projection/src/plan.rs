@@ -433,6 +433,18 @@ const TOPOLOGY_2L_1X_512_512: CertifiedTopology = CertifiedTopology {
 
 mod certificate;
 
+// `select_for_modulus` certifies only these topologies, so their
+// certificates are checked once, here, at compile time.
+const _: () = assert!(
+    certificate::holds(&TOPOLOGY_3L_4X_43_43_40)
+        && certificate::holds(&TOPOLOGY_2L_4X_43_40)
+        && certificate::holds(&TOPOLOGY_2L_4X_64_64)
+        && certificate::holds(&TOPOLOGY_3L_4X_56_56_56)
+        && certificate::holds(&TOPOLOGY_2L_2X_128_128)
+        && certificate::holds(&TOPOLOGY_2L_1X_384_384)
+        && certificate::holds(&TOPOLOGY_2L_1X_512_512)
+);
+
 impl CertifiedTopology {
     /// Active layer widths (`&self.widths[..self.num_layers]`).
     #[inline]
@@ -649,7 +661,6 @@ impl ProjectionPlan {
         z_abs_cap: u64,
         honest_abort_bits: u32,
     ) -> Result<Self, AkitaError> {
-        certificate::validate(topology)?;
         let tier = topology.honest_tier(honest_abort_bits).ok_or_else(|| {
             AkitaError::InvalidSetup(format!(
                 "projection honest_abort_bits {honest_abort_bits} is outside 1..={MAX_HONEST_ABORT_BITS}"

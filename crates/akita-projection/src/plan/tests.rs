@@ -294,10 +294,7 @@ fn rejects_inconsistent_certificate_parameters() {
             ..original
         },
     ] {
-        assert!(matches!(
-            certificate::validate(&invalid),
-            Err(AkitaError::InvalidSetup(_))
-        ));
+        assert!(!certificate::holds(&invalid));
     }
 }
 
@@ -345,7 +342,7 @@ fn exact_rational_constants_verified_by_big_integer_arithmetic() {
         &TOPOLOGY_2L_1X_384_384,
         &TOPOLOGY_2L_1X_512_512,
     ] {
-        certificate::validate(topo).unwrap();
+        assert!(certificate::holds(topo));
         // Check rho_lb_num * 1024^L * 32^e <= 2^64 * 33^e
         // and (rho_lb_num + 1) * 1024^L * 32^e > 2^64 * 33^e (tight floor!).
         let mut lhs_lo = from_u128(topo.rho_lb_num);
