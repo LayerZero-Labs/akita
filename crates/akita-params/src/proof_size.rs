@@ -126,7 +126,9 @@ impl FoldProofShape {
     /// topology, the selected L2 norm geometry is invalid, a commitment
     /// payload geometry is invalid or overflows, or a projected-L2 level fails
     /// an admissibility check, has no planned predecessor or is derived
-    /// without the `projected-l2` feature.
+    /// without the `projected-l2` feature, and
+    /// [`AkitaError::UnsupportedSchedule`] when a level that shifts its
+    /// response precedes a successor that consumes a setup prefix.
     pub fn derive(
         lp: &CommittedGroupParams,
         opening_batch: &OpeningClaimsLayout,
@@ -157,6 +159,16 @@ impl FoldProofShape {
                 predecessor.witness_coeff_abs()?,
             )?),
         };
+        // A successor that consumes a setup prefix gives this level a Stage 3
+        // setup claim, which speaks of the whole setup term; a shifted
+        // response reads its `A` share alone.
+        if let (NormCheck::ProjectedL2(shape), Some(next_lp)) = (&norm_check, next_outer_payload) {
+            if shape.response_shift().is_some() && next_lp.setup_prefix().is_some() {
+                return Err(AkitaError::UnsupportedSchedule(
+                    "a shifted projected L2 response before a recursive setup contribution".into(),
+                ));
+            }
+        }
         let next_outer_payload = next_outer_payload
             .map(|next_lp| {
                 Ok::<_, AkitaError>(PayloadShape {

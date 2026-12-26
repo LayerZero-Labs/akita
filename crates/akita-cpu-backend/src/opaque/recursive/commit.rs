@@ -50,6 +50,7 @@ impl CpuWitnessHandle {
             binding,
             logical: inner,
             committed: None,
+            response_shift: None,
         })
     }
 

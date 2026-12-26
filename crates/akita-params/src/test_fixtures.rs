@@ -1,7 +1,6 @@
 //! Shared parameter fixtures for unit and cross-crate tests.
 
 use crate::layout::projected_l2::response_plane_envelope;
-use crate::layout::projected_l2::{shifted_lower_plane_cap, shifted_top_plane_cap};
 use crate::sis::{
     ceil_supported_l2_collision_sq, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
     DEFAULT_SIS_SECURITY_POLICY,
@@ -780,22 +779,11 @@ impl ProjectedL2Fixture {
     /// set at its shifted envelope (`specs/projected-l2-norm-check.md`,
     /// Protocol: shifts and flip bits).
     pub fn stored_shifted_planes(&self) -> ProjectedL2Params {
-        let planes = self.lp.num_digits_fold();
-        let digits = GadgetDigits::new(Self::RESPONSE_LOG_BASIS, planes);
-        let plane_cells = (self.response_len / planes) as u128;
+        let digits = GadgetDigits::new(Self::RESPONSE_LOG_BASIS, self.lp.num_digits_fold());
         let mut stored = self.stored_planes(false);
-        for piece in &mut stored.pieces {
-            if let ProjectedCells::ResponsePlane { plane } = piece.cells {
-                piece.cap = if plane as usize + 1 == planes {
-                    shifted_top_plane_cap(Self::RESPONSE_CAP, digits, plane_cells)
-                        .expect("the shifted top envelope fits u128")
-                } else {
-                    shifted_lower_plane_cap(digits, plane_cells)
-                        .expect("the shifted lower envelope fits u128")
-                };
-            }
-        }
-        stored.shifts = ProjectedShifts { response: true };
+        stored
+            .shift_response(digits)
+            .expect("whole planes take a shift");
         stored
     }
 }

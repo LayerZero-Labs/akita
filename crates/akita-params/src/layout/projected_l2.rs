@@ -32,8 +32,10 @@ pub(crate) use checks::derive_shape;
 use planes::digit_norm_bound;
 pub use planes::ResponsePlanes;
 pub use shift::{choose_response_shift, signed_value_bytes};
-use shift::{response_shift_bound, response_weight_sum, shifted_response_norm_cap};
-pub(crate) use shift::{shifted_lower_plane_cap, shifted_top_plane_cap};
+use shift::{
+    response_shift_bound, response_weight_sum, shifted_lower_plane_cap, shifted_response_norm_cap,
+    shifted_top_plane_cap,
+};
 
 /// Without the `projected-l2` feature a build cannot run the check: a level
 /// that selects it is a capability gap of the build, not a malformed row.
@@ -160,24 +162,19 @@ impl CommittedGroupParams {
         let planes = digits.num_digits;
         let top_plane = response_top_plane(digits)?;
         if stored.shifts.response {
-            let overflow = || {
-                AkitaError::InvalidSetup("projected L2 level: a shifted envelope overflows".into())
-            };
             let cells = shifted_plane_cells(stored, digits)?;
             for piece in &stored.pieces {
                 let ProjectedCells::ResponsePlane { plane } = piece.cells else {
                     continue;
                 };
-                let expected = if plane as usize == top_plane {
-                    shifted_top_plane_cap(acceptance_cap, digits, cells)
-                } else {
-                    shifted_lower_plane_cap(digits, cells)
-                };
-                check(piece, expected.ok_or_else(overflow)?)?;
+                check(
+                    piece,
+                    shifted_plane_cap(acceptance_cap, digits, cells, plane)?,
+                )?;
             }
             return shifted_response_norm_cap(acceptance_cap, digits, cells)
                 .map(Some)
-                .ok_or_else(overflow);
+                .ok_or_else(shifted_envelope_overflow);
         }
         if top_plane == 0 {
             for piece in stored
@@ -271,6 +268,27 @@ impl CommittedGroupParams {
                 AkitaError::InvalidSetup("projected L2 level: the shift bound overflows".into())
             })
     }
+}
+
+fn shifted_envelope_overflow() -> AkitaError {
+    AkitaError::InvalidSetup("projected L2 level: a shifted envelope overflows".into())
+}
+
+/// The shifted envelope of response plane `plane` of `cells` cells under the
+/// acceptance cap `acceptance_cap`: the top plane's carries the shift, every
+/// lower plane's is a balanced digit's.
+fn shifted_plane_cap(
+    acceptance_cap: u128,
+    digits: GadgetDigits,
+    cells: u128,
+    plane: u32,
+) -> Result<u128, AkitaError> {
+    if plane as usize == response_top_plane(digits)? {
+        shifted_top_plane_cap(acceptance_cap, digits, cells)
+    } else {
+        shifted_lower_plane_cap(digits, cells)
+    }
+    .ok_or_else(shifted_envelope_overflow)
 }
 
 /// `N`, the cells of one plane of a shifted response, whose square sets are
@@ -797,6 +815,27 @@ impl<'de> serde::Deserialize<'de> for ProjectedL2Params {
 }
 
 impl ProjectedL2Params {
+    /// Shift the response of a level whose response digits are `digits` and
+    /// whose square sets split the response into whole planes: select the
+    /// shift and hold each plane at its shifted envelope.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the square sets are not
+    /// whole planes, the response has one digit, or an envelope overflows.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shift_response(&mut self, digits: GadgetDigits) -> Result<(), AkitaError> {
+        let cells = shifted_plane_cells(self, digits)?;
+        let acceptance_cap = self.response_acceptance_cap;
+        for piece in &mut self.pieces {
+            if let ProjectedCells::ResponsePlane { plane } = piece.cells {
+                piece.cap = shifted_plane_cap(acceptance_cap, digits, cells, plane)?;
+            }
+        }
+        self.shifts.response = true;
+        Ok(())
+    }
+
     /// `⌊√Z_acc⌋`: no coefficient of a response whose `‖z‖²` the acceptance
     /// cap `Z_acc` admits exceeds it in magnitude.
     #[must_use]

@@ -1038,3 +1038,32 @@ fn a_shifted_form_round_trips_in_text_and_binary() {
     empty_shift.extend([0, 0]);
     assert!(postcard::from_bytes::<ProjectedL2Params>(&empty_shift).is_err());
 }
+
+/// A successor that consumes a setup prefix gives the level a Stage 3 setup
+/// claim over the whole setup term, of which a shifted response reads the
+/// `A` share alone.
+#[test]
+fn a_shifted_level_refuses_a_successor_with_a_setup_prefix() {
+    let (mut successor, _) = sample_multi_group_root_params();
+    successor
+        .preceding_group_mut_for_test(0)
+        .unwrap()
+        .setup_natural_len = Some(64);
+    assert!(successor.setup_prefix().is_some());
+    let derive = |fixture: &Fixture| {
+        FoldProofShape::derive(
+            &fixture.lp,
+            &fixture.opening,
+            1,
+            projected_l2_relation_geometry(&fixture.lp, &fixture.opening),
+            FoldPredecessor::Root,
+            Some(&successor),
+        )
+    };
+    let unshifted = Fixture::with_form(4, 2, |fixture| fixture.stored_planes(false));
+    derive(&unshifted).unwrap();
+    let Err(AkitaError::UnsupportedSchedule(message)) = derive(&shifted_fixture()) else {
+        panic!("a shifted level derived a shape before a setup prefix");
+    };
+    assert!(message.contains("setup contribution"), "{message}");
+}
