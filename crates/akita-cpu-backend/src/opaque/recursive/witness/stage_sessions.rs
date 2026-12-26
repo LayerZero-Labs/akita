@@ -1,5 +1,6 @@
 use super::handles_and_relation::ConsumerRelationWitness;
 use crate::opaque::sumcheck::{digit_range, relation_range_image};
+use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_error::AkitaError;
 use akita_prover::backend::RelationCompiler;
 use digit_range::DigitRangeProver;
@@ -385,7 +386,7 @@ where
         let live_lanes = witness.len() >> coefficient_bits;
         let prover = relation_range_image::RelationRangeImageProver::new(
             batching,
-            witness,
+            WitnessCoeffs::Packed(witness),
             stage1_point,
             range_image_evaluation,
             8,
@@ -515,24 +516,8 @@ where
         let live_lane_count = geometry.live_relation_lane_count();
         let lane_bits = geometry.relation_lane_variable_count();
         let coefficient_bits = geometry.relation_coefficient_variable_count();
-        let weights = prepared.compile_relation(&terms)?;
-        let additional = (!weights.linear.is_empty() || !weights.binary_intervals.is_empty())
-            .then(|| {
-                let binary = terms.compression_binary().ok_or_else(|| {
-                    AkitaError::Internal(
-                        "compressed Stage 2 weights lack the compression binary term".into(),
-                    )
-                })?;
-                relation_range_image::AdditionalRelationTerms::new(
-                    &witness.packed,
-                    domain.domain_len(),
-                    weights.linear,
-                    &weights.binary_intervals,
-                    binary.point,
-                    binary.batching,
-                )
-            })
-            .transpose()?;
+        let mut weights = prepared.compile_relation(&terms)?;
+        let additional = weights.take_additional_terms(&witness.packed, domain.domain_len())?;
         let relation_linear_claim = terms.linear_claim();
         let relation_weights = match weights.ordinary {
             crate::opaque::RelationWeightDescription::QuotientFactored(weights) => {
@@ -602,7 +587,7 @@ where
         }
         let prover = relation_range_image::RelationRangeImageProver::new(
             batching_coefficient,
-            witness.packed,
+            WitnessCoeffs::Packed(witness.packed),
             stage1_point,
             range_image_evaluation,
             basis,

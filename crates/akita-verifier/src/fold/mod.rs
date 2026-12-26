@@ -37,7 +37,7 @@ use akita_params::{BasisMode, CommittedGroupParams, FoldProofShape, OpeningClaim
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
 use akita_transcript::FIELD_DIGEST_BYTES;
-use akita_types::{AkitaVerifierSetup, FpExtEncoding, RingVec};
+use akita_types::{AkitaVerifierSetup, FpExtEncoding, NormCheckTerms, RingVec};
 use challenges::derive_multi_group_stage1_challenges;
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
 use relation_instance::{assemble_relation_instance, validate_fold_payloads};
@@ -173,15 +173,21 @@ where
         &rs,
         &relation,
     )?;
-    let stage2_terms = RelationSumcheckTerms::new(
-        &stage1,
-        RelationTerm {
+    let stage2_terms = RelationSumcheckTerms {
+        norm_check: NormCheckTerms::RangeImage {
+            point: &stage1.point,
+            range_image_evaluation: stage1.range_image_evaluation,
+            batching: stage1.batching_coeff,
+        },
+        relation: RelationTerm {
             claim: relation.claim,
             weights: &rs.relation_matrix_evaluator,
             alpha: rs.alpha,
         },
-        opening_semantics,
-    );
+        opening: opening_semantics,
+        response_norm: stage1.response_norm,
+        compression: stage1.compression,
+    };
     let stage2_rounds = replay_stage2::<F, E, _>(
         grinding,
         level,

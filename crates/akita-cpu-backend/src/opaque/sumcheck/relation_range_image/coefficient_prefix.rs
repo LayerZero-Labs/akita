@@ -6,9 +6,9 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         skip_all,
         name = "RelationRangeImageProver::compute_compact_partial_lane_coefficient_round_terms"
     )]
-    pub(super) fn compute_compact_partial_lane_coefficient_round_terms(
+    pub(super) fn compute_compact_partial_lane_coefficient_round_terms<S: CoeffSlab>(
         &self,
-        compact_witness: PackedSignedDigitView<'_>,
+        compact_witness: S,
         weights: &RelationWeightFactorization<E>,
     ) -> (NormRoundTerms<'_, E>, RoundMessage<E>) {
         debug_assert!(self.in_coefficient_round());
@@ -19,12 +19,12 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
 
         let recovery = self.split_eq.prepare_linear_q_recovery();
         let (norm, relation) = if recovery.is_some() {
-            self.compute_compact_partial_lane_coefficient_round_terms_skip_linear::<true, false>(
+            self.compute_compact_partial_lane_coefficient_round_terms_skip_linear::<S, true, false>(
                 compact_witness,
                 weights,
             )
         } else {
-            self.compute_compact_partial_lane_coefficient_round_terms_skip_linear::<false, false>(
+            self.compute_compact_partial_lane_coefficient_round_terms_skip_linear::<S, false, false>(
                 compact_witness,
                 weights,
             )
@@ -32,19 +32,19 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         (NormRoundTerms::from_totals(norm, recovery), relation)
     }
 
-    pub(super) fn compute_compact_partial_lane_coefficient_round_norm_terms(
+    pub(super) fn compute_compact_partial_lane_coefficient_round_norm_terms<S: CoeffSlab>(
         &self,
-        compact_witness: PackedSignedDigitView<'_>,
+        compact_witness: S,
         weights: &RelationWeightFactorization<E>,
     ) -> NormRoundTerms<'_, E> {
         let recovery = self.split_eq.prepare_linear_q_recovery();
         let (norm, _) = if recovery.is_some() {
-            self.compute_compact_partial_lane_coefficient_round_terms_skip_linear::<true, true>(
+            self.compute_compact_partial_lane_coefficient_round_terms_skip_linear::<S, true, true>(
                 compact_witness,
                 weights,
             )
         } else {
-            self.compute_compact_partial_lane_coefficient_round_terms_skip_linear::<false, true>(
+            self.compute_compact_partial_lane_coefficient_round_terms_skip_linear::<S, false, true>(
                 compact_witness,
                 weights,
             )
@@ -53,11 +53,12 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
     }
 
     fn compute_compact_partial_lane_coefficient_round_terms_skip_linear<
+        S: CoeffSlab,
         const SKIP_LINEAR: bool,
         const SKIP_RELATION: bool,
     >(
         &self,
-        compact_witness: PackedSignedDigitView<'_>,
+        compact_witness: S,
         weights: &RelationWeightFactorization<E>,
     ) -> ([E; 3], RoundMessage<E>) {
         let (e_first, e_second) = self.split_eq.remaining_eq_tables();
@@ -106,8 +107,8 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
                     let j_low = (equality_address_base + coefficient_pair) & (num_first - 1);
                     let e_in = e_first[j_low];
                     let left = 2 * coefficient_pair;
-                    let w0 = i32::from(compact_witness.at(lane_start + left));
-                    let w1 = i32::from(compact_witness.at(lane_start + left + 1));
+                    let w0: i32 = compact_witness.at(lane_start + left).into();
+                    let w1: i32 = compact_witness.at(lane_start + left + 1).into();
                     let dw = w1 - w0;
                     let w0_i64 = w0 as i64;
                     let dw_i64 = dw as i64;

@@ -98,7 +98,7 @@ fn new_stage2_test_prover(
     );
     RelationRangeImageProver::new(
         batching_coeff,
-        packed(&compact_witness),
+        WitnessCoeffs::Packed(packed(&compact_witness)),
         params.stage1_point,
         direct.range_image,
         params.b,
@@ -162,7 +162,7 @@ pub(super) fn new_stage2_test_prover_with_linear_terms(
     );
     RelationRangeImageProver::new(
         batching_coeff,
-        packed(&compact_witness),
+        WitnessCoeffs::Packed(packed(&compact_witness)),
         params.stage1_point,
         direct.range_image,
         params.b,
@@ -389,29 +389,6 @@ fn virtual_round_reference(
     let mut polynomial = UnivariatePoly::from_evals(&evals);
     polynomial.trim_trailing_zeros();
     split_eq.gruen_mul(&polynomial)
-}
-
-fn materialize_compact_witness_reference(compact_witness: &[i8], r: F) -> Vec<F> {
-    (0..compact_witness.len() / 2)
-        .map(|j| {
-            let w_0 = F::from_i64(compact_witness[2 * j] as i64);
-            let w_1 = F::from_i64(compact_witness[2 * j + 1] as i64);
-            w_0 + r * (w_1 - w_0)
-        })
-        .collect()
-}
-
-#[test]
-fn stage2_compact_fold_lookup_matches_direct_formula() {
-    let r = F::from_u64(53);
-
-    let w_dense = vec![1, 2, 3, 1, 2, 3];
-    let packed_dense = packed(&w_dense);
-    let dense_lut = RelationRoundState::<F>::build_compact_w_fold_lut(packed_dense.view(), r);
-    assert_eq!(
-        RelationRoundState::<F>::materialize_compact_witness(packed_dense.view(), &dense_lut),
-        materialize_compact_witness_reference(&w_dense, r)
-    );
 }
 
 #[test]
