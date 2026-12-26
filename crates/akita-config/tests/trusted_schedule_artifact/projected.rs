@@ -536,21 +536,23 @@ fn a_projected_level_needs_the_current_euclidean_table() {
 #[cfg(feature = "projected-l2")]
 #[test]
 fn a_certified_projected_level_prices_a_at_its_certificate() {
-    // At 64 the certified family is the `(31, 11)` shell, whose `κ₁` is 53.
-    // At 128 it is the production shell, whose `κ₁` is 31, and only the
-    // operator bound changes.
-    prices_a_at_its_certificate::<fp128::Dense>(&D64, &D64_CERTIFIED, 53);
-    prices_a_at_its_certificate::<fp64::Dense>(&D128, &D128_CERTIFIED, 31);
+    // At 64 the certified family is the `(31, 11)` shell, whose `κ₁` is 53,
+    // under the D64 certificate's `Γ = 18`. At 128 it is the production shell,
+    // whose `κ₁` is 31, and only the operator bound changes, to the D128
+    // certificate's `Γ = 13`.
+    prices_a_at_its_certificate::<fp128::Dense>(&D64, &D64_CERTIFIED, 18, 53);
+    prices_a_at_its_certificate::<fp64::Dense>(&D128, &D128_CERTIFIED, 13, 31);
 }
 
-/// A certified projected-L2 level of `level` loads with A at the drawn
-/// family's `Γ`. Priced at its shell's `kappa_1` instead, with B as wide as
-/// A's rank there makes it, or left at `Γ` after the level turns unfiltered on
-/// the production family, A is refused.
+/// A certified projected-L2 level of `level` draws a family of operator bound
+/// `gamma` and loads with A priced there. Priced at its shell's `kappa_1`
+/// instead, with B as wide as A's rank there makes it, or left at `gamma`
+/// after the level turns unfiltered on the production family, A is refused.
 #[cfg(feature = "projected-l2")]
 fn prices_a_at_its_certificate<Cfg: CommitmentConfig>(
     level: &Level,
     caps: &ResponseCaps,
+    gamma: u128,
     kappa_1: u128,
 ) {
     let policy = policy::<Cfg>();
@@ -562,6 +564,12 @@ fn prices_a_at_its_certificate<Cfg: CommitmentConfig>(
         ChallengeFilter::Certified,
         caps,
     );
+    let lp = &schedule.recursive_folds[1].params;
+    let family = lp
+        .own_group()
+        .fold_challenge_family(lp.fold_challenge_rule())
+        .unwrap();
+    assert_eq!(family.collision_operator_bound(), gamma);
     admit::<Cfg>((profiles.clone(), schedule.clone())).expect("a certified level at its Γ");
     let rejection = |lp_edit: &dyn Fn(&mut CommittedGroupParams)| {
         let mut schedule = schedule.clone();

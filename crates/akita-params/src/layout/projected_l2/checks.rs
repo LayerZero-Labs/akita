@@ -282,8 +282,8 @@ fn check_a_norm_proof_shape(
 }
 
 /// At one fold digit the stored response radix is the opening radix, its
-/// canonical value: no check reads it there, and pinning it gives the level
-/// one encoding.
+/// canonical value: no bound, cap or price reads it there, and pinning it
+/// gives the level one encoding.
 fn check_direct_route_radix(
     lp: &CommittedGroupParams,
     stored: &ProjectedL2Params,

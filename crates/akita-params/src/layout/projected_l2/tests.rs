@@ -597,7 +597,6 @@ fn the_response_digits_take_their_own_radix() {
     let shape = fixture.derive(stored.clone()).unwrap();
     let shape = shape.projected_l2().unwrap();
     assert_eq!(shape.cap_z2(), CAP_Z2);
-    assert_eq!(shape.response_planes().log_radix(), 2);
 
     // The response-norm check weights the top plane by 4: at the caps it
     // reaches `cap_Z2` exactly, where weights of the opening radix 8 would

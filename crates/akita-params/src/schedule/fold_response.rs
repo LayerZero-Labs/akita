@@ -20,8 +20,9 @@ fn overflow() -> AkitaError {
 
 /// Bound on a balanced digit of radix `2^log_basis` in a projected-L2 cell.
 fn projected_digit_abs(log_basis: u32) -> Result<u128, AkitaError> {
-    balanced_digit_abs(log_basis)
-        .ok_or_else(|| AkitaError::InvalidSetup("projected L2 radix is below 2".into()))
+    balanced_digit_abs(log_basis).ok_or_else(|| {
+        AkitaError::InvalidSetup("projected L2 radix is below 2 or past 2^128".into())
+    })
 }
 
 /// Bound on the top fold digit of a response coefficient of magnitude at most
@@ -187,8 +188,8 @@ impl CommittedGroupParams {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when a radix is below 2, the fold
-    /// has no fold digit, a piece names a plane or part outside the fold or
+    /// Returns [`AkitaError::InvalidSetup`] when a radix is below 2 or past
+    /// `2^128`, the fold has no fold digit, a piece names a plane or part outside the fold or
     /// the whole response of a fold of several digits, or a bound overflows.
     pub fn projected_cell_bounds(
         &self,
@@ -287,7 +288,7 @@ impl FoldSchedule {
             .fold_predecessor(self.recursive_folds.len().saturating_add(1))?
             .witness_coeff_abs()?
             .ok_or_else(|| {
-                AkitaError::Internal("the terminal fold reads a fold's witness".into())
+                AkitaError::Internal("the terminal fold's predecessor is the root".into())
             })?;
         committed_source_abs(
             CommittedSourceEncoding::for_producer(

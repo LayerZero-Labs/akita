@@ -566,7 +566,7 @@ impl GroupOpenPhaseParams {
     /// `projected-l2`; off a projected-L2 level it draws its subring's
     /// certified filter whenever the table has one.
     /// `validate_level_opening_execution` refuses such a packed group in every
-    /// build; the extension admits it on projected-L2 packing levels.
+    /// build, `projected-l2` included.
     ///
     /// A filtered draw of a projected-L2 level, on either branch, and a
     /// filtered packed draw are symmetrized by signed automorphisms

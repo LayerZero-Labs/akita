@@ -435,9 +435,10 @@ pub struct ProjectedL2Params {
     /// fold-digit count `δ` counts. The opening digits `ê` keep
     /// `log_basis_open`; read through
     /// [`CommittedGroupParams::projected_response_digits`]. At `δ = 1` the
-    /// response is its one digit and no check reads the radix, so the level
-    /// checks hold it to its canonical value there, `log_basis_open`: the
-    /// radix a digit-range level's single fold digit takes.
+    /// response is its one digit and no bound, cap or price reads the radix,
+    /// so the level checks hold it to its canonical value there,
+    /// `log_basis_open`: the radix a digit-range level's single fold digit
+    /// takes.
     pub response_log_basis: u32,
     /// The parts, in the order of the level's projections. The order of parts
     /// and pieces is not canonical; the level descriptor binds the stored one.
@@ -637,12 +638,6 @@ impl ProjectedL2Shape {
     #[must_use]
     pub const fn cap_z2(&self) -> u128 {
         self.cap_z2
-    }
-
-    /// The response's fold-digit planes.
-    #[must_use]
-    pub const fn response_planes(&self) -> ResponsePlanes {
-        self.response_planes
     }
 
     /// The cells of every square set, in stored order.

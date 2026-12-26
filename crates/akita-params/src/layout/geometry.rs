@@ -11,6 +11,7 @@
 
 use akita_error::AkitaError;
 
+use super::projected_l2::response_top_plane;
 use crate::descriptor_bytes::{push_u32, push_usize};
 use crate::signed_digit::SignedDigitKernel;
 use crate::sis::compute_num_digits_field_width;
@@ -198,16 +199,12 @@ impl GadgetDigits {
     pub fn validate_projected_fold(&self, field_bits: u32) -> Result<(), AkitaError> {
         if !(1..=31).contains(&self.log_basis) {
             return Err(AkitaError::InvalidSetup(format!(
-                "projected L2 response radix 2^{} is not from 2 to 2^31, whose balanced \
+                "projected L2 response radix 2^{} is outside 2..=2^31, whose balanced \
                  digits fit the 2^31 - 1 cell bound",
                 self.log_basis
             )));
         }
-        if self.num_digits == 0 {
-            return Err(AkitaError::InvalidSetup(
-                "projected L2 level has no fold digit".to_string(),
-            ));
-        }
+        response_top_plane(*self)?;
         if self.num_digits > compute_num_digits_field_width(field_bits, self.log_basis) {
             return Err(AkitaError::InvalidSetup(format!(
                 "projected L2 fold-digit count {} exceeds the {field_bits}-bit field \
@@ -296,9 +293,12 @@ mod tests {
     fn projected_fold_digits_name_the_limit_they_exceed() {
         let error =
             |digits: GadgetDigits| digits.validate_projected_fold(128).unwrap_err().to_string();
-        // `⌈128/31⌉ = 5` digits of radix 2^31 decompose the field; a sixth
-        // does not.
+        // `⌈128/31⌉ = 5` digits of radix 2^31 decompose the field; six exceed
+        // it.
         GadgetDigits::new(31, 5)
+            .validate_projected_fold(128)
+            .unwrap();
+        GadgetDigits::new(1, 1)
             .validate_projected_fold(128)
             .unwrap();
         assert!(error(GadgetDigits::new(31, 6)).contains("exceeds the 128-bit field"));
