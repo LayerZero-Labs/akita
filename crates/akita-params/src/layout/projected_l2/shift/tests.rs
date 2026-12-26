@@ -97,30 +97,63 @@ fn choose_response_shift_refuses_what_it_cannot_shift() {
     assert!(choose_response_shift(&[1, 2], GadgetDigits::new(3, 1)).is_err());
     assert!(choose_response_shift::<i64>(&[], GadgetDigits::new(3, 2)).is_err());
     assert!(choose_response_shift(&[1], GadgetDigits::new(17, 2)).is_err());
+    // At radix 4, `i128::MAX` has balanced residue `−1` under the greedy
+    // digit `0`, and `i128::MIN` meets the digit `−1` that the residues
+    // `0, 1, 1` select: each carry leaves `i128`.
+    for z in [[i128::MAX, 0, 0], [i128::MIN, 1, 1]] {
+        assert!(
+            matches!(
+                choose_response_shift(&z, GadgetDigits::new(2, 2)),
+                Err(AkitaError::InvalidInput(_))
+            ),
+            "{z:?}"
+        );
+    }
 }
 
 // At two fold digits of radix 8 over `N = 512` cells and `Z_acc = 2^30`,
-// `u_B = 66/12`, `M = 8` and `Λ = √2,816`. Computed independently at 60
-// significant digits: `((√2^30 + Λ)/8)² + 128 = 16,831,727.58…` and
-// `(√2^30 + 2Λ + 9/√512)² = 1,080,734,705.68…`.
+// `u_B = 66/12`, `M = 8`, `L = 1` and `Λ = √2,816`. The real-valued formulas,
+// at 60 significant digits: `((√2^30 + Λ)/8)² + 128 = 16,831,727.58…` and
+// `(√2^30 + 2Λ + 9/√512)² = 1,080,734,705.68…`. The integer evaluations
+// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits):
+// - top plane: `r = ⌈√(2^39·22)⌉ = 3,477,734` and
+//   `⌈(12·2^30 + 512·66 + 12·r + 3·512·64)/768⌉ = 16,831,728`;
+// - `cap_Z2`: `s = ⌈√2^39⌉ + ⌈√(22·512²)⌉ + 9 = 741,456 + 2,402 + 9` and
+//   `⌈s²/512⌉ = 1,080,738,504`.
 #[test]
 fn shifted_caps_cover_their_formulas() {
     let digits = GadgetDigits::new(3, 2);
     let (cap, cells) = (1u128 << 30, 512u128);
     assert_eq!(shifted_lower_plane_cap(digits, cells), Some(2_816));
     assert_eq!(shifted_top_plane_cap(cap, digits, cells), Some(16_831_728));
-    let cap_z2 = shifted_response_norm_cap(cap, digits, cells).unwrap();
-    assert!(
-        (1_080_734_706..1_080_734_706 + 4_000).contains(&cap_z2),
-        "{cap_z2}"
+    assert_eq!(
+        shifted_response_norm_cap(cap, digits, cells),
+        Some(1_080_738_504)
     );
     // `H_low = 4`, `s = ⌈√2,097,152⌉ = 1,449`, `⌊(1,449 + 8)/8 + 1/2⌋ = 182`.
     assert_eq!(response_shift_bound(cap, digits, cells), Some(4 + 8 * 182));
-    assert_eq!(response_weight_sum(GadgetDigits::new(3, 3)), Some(73));
     assert_eq!(
         shifted_response_norm_cap(cap, GadgetDigits::new(3, 1), cells),
         None
     );
+}
+
+// Radix 8, two digits, `N = 7` and `Z_acc = 5,107`, where rounding any
+// intermediate root or quotient down instead of up changes its cap:
+// - lower plane: `⌈7·66/12⌉ = ⌈38.5⌉ = 39`;
+// - top plane: `r = ⌈√786,478⌉ = ⌈886.8…⌉ = 887` and
+//   `⌈(61,284 + 462 + 10,644 + 1,344)/768⌉ = ⌈96.007…⌉ = 97`;
+// - `cap_Z2`: `s = ⌈√35,749⌉ + ⌈√1,078⌉ + 9 = 190 + 33 + 9 = 232` and
+//   `⌈53,824/7⌉ = ⌈7,689.1…⌉ = 7,690`;
+// - `T_max`: `s = ⌈√⌈5,107/7⌉⌉ = ⌈√730⌉ = 28` and `4 + 8·⌊(28 + 8)/8 + 1/2⌋ = 44`.
+#[test]
+fn shifted_caps_round_each_intermediate_up() {
+    let digits = GadgetDigits::new(3, 2);
+    let (cap, cells) = (5_107u128, 7u128);
+    assert_eq!(shifted_lower_plane_cap(digits, cells), Some(39));
+    assert_eq!(shifted_top_plane_cap(cap, digits, cells), Some(97));
+    assert_eq!(shifted_response_norm_cap(cap, digits, cells), Some(7_690));
+    assert_eq!(response_shift_bound(cap, digits, cells), Some(44));
 }
 
 #[test]

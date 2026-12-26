@@ -96,7 +96,7 @@ pub fn checked_balanced_digit_representable_bounds(
 /// `None` from the second digit on. The loop stops at the first overflow, so a
 /// schedule-supplied `num_digits` costs at most `ceil(128 / log_basis) + 1`
 /// iterations rather than `num_digits`.
-fn checked_digit_series(log_basis: u32, num_digits: usize) -> Option<u128> {
+pub(crate) fn checked_digit_series(log_basis: u32, num_digits: usize) -> Option<u128> {
     if log_basis == 0 {
         return u128::try_from(num_digits).ok();
     }

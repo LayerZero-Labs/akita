@@ -6,7 +6,9 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 
 use super::{CommittedSourceEncoding, FoldPredecessor, FoldSchedule, FoldSuccessor};
-use crate::layout::projected_l2::{projected_digit_abs, response_top_plane, top_plane_scale};
+use crate::layout::projected_l2::{
+    projected_digit_abs, response_top_plane, top_plane_scale, TopPlaneScale,
+};
 use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{
     balanced_digit_representable_bounds, fold_witness_beta_inf, FoldChallengeNorms,
@@ -360,7 +362,11 @@ fn exact_commit_abs(inner: &InnerRoleParams, cells: Option<WitnessCoeffBound>) -
 /// `response`, under the response digits `digits`: `⌊(response + H_low)/M⌋`
 /// ([`top_plane_scale`]), which is `response` itself at `δ = 1`.
 fn top_fold_digit_abs(digits: GadgetDigits, response: u128) -> Result<u128, AkitaError> {
-    let (top_scale, low_reach) = top_plane_scale(digits).ok_or_else(overflow)?;
+    let TopPlaneScale {
+        top_scale,
+        low_reach,
+        ..
+    } = top_plane_scale(digits).ok_or_else(overflow)?;
     Ok(response.checked_add(low_reach).ok_or_else(overflow)? / top_scale)
 }
 

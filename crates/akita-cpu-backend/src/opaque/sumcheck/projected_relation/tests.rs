@@ -9,9 +9,10 @@ use crate::opaque::sumcheck::relation_range_image::opening_trace_fixture;
 use crate::projected_l2::project_segments;
 use crate::sources::packed_digits::PackedSignedDigits;
 use akita_algebra::offset_eq::OffsetEqWindow;
+use akita_params::test_fixtures::ProjectedL2Fixture;
 use akita_types::ProjectedL2Terms;
 use jolt_field::{One, Prime128Offset6A23801F as F, Zero};
-use levels::{level, odd_parts_level, plane_parts_level, Level};
+use levels::{derive, level, odd_parts_level, plane_parts_level, Level};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
@@ -43,9 +44,10 @@ enum Relation {
 
 /// Run the prover over every round of `level` with an honest witness, a
 /// random relation table in the form `relation`, evaluation-trace opening
-/// terms, sparse linear weights and a compression check, and compare its last round with the verifier's
-/// weights at the bound point.
-fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
+/// terms, sparse linear weights and a compression check, and on a shifted
+/// level the response shift `shift`, and compare its last round with the
+/// verifier's weights at the bound point.
+fn prove_level(level: &Level, relation: Relation, shift: Option<i128>, rng: &mut StdRng) {
     let shape = &level.shape;
     let domain_len = 1usize << shape.domain_vars();
     // Small projected cells keep every square sum below its cap and every
@@ -57,13 +59,13 @@ fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
         .map(|part| Projection::sample(shape.projection_plan(part).unwrap(), SEED))
         .collect();
     let coeffs = WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits.clone()));
-    let message = project_segments(&coeffs, shape, &projections, None)
+    let message = project_segments(&coeffs, shape, &projections, shift)
         .unwrap()
         .expect("an honest image passes its plan");
     let lambda = random_field(rng, shape.image_challenges());
     let batching = random_field(rng, shape.stage2_batching_coefficients());
     let seeds = vec![SEED; shape.parts().len()];
-    let terms = ProjectedL2Terms::new(shape, &seeds, &message, None, &lambda, &batching).unwrap();
+    let terms = ProjectedL2Terms::new(shape, &seeds, &message, shift, &lambda, &batching).unwrap();
 
     let coefficients = 16;
     let alpha = random_field(rng, coefficients);
@@ -88,6 +90,24 @@ fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
         point: random_field(rng, shape.domain_vars()),
         batching: F::from_u64(rng.gen()),
     };
+    // `ω₀`: `−T·μ_Z`, with `μ_Z` the inverse of the response planes' weight
+    // sum, times the relation weight on the response cells.
+    let mut public_table = vec![F::zero(); domain_len];
+    if let Some(shift) = shift {
+        let weight_sum = F::from_u128(shape.response_shift().unwrap().weight_sum());
+        let scale = -(F::from_i128(shift) * weight_sum.inverse().unwrap());
+        assert_eq!(terms.response_shift_scale(), Some(&scale));
+        let response = shape
+            .square_set_cells()
+            .find_map(|cells| match cells {
+                SquareSetCells::Plane { span, .. } => Some(span),
+                SquareSetCells::Interval(_) => None,
+            })
+            .unwrap();
+        for cell in response {
+            public_table[cell] = scale * relation_table[cell];
+        }
+    }
     let (opening, opening_table) =
         opening_trace_fixture::<F>(domain_len / coefficients, coefficients);
     let mut linear_table = relation_table;
@@ -111,7 +131,7 @@ fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
         .collect();
     let norm_check = terms.norm_check::<F>();
     let input_claim = (0..domain_len)
-        .map(|x| w[x] * (linear_table[x] + binary_table[x] * (w[x] + F::one())))
+        .map(|x| public_table[x] + w[x] * (linear_table[x] + binary_table[x] * (w[x] + F::one())))
         .sum::<F>()
         + norm_check.claim();
 
@@ -152,7 +172,7 @@ fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
     assert_eq!(prover.final_w_eval().unwrap(), w_at);
     assert_eq!(
         claim,
-        w_at * (linear + quadratic * (w_at + F::one())),
+        extension_at(&public_table, &point) + w_at * (linear + quadratic * (w_at + F::one())),
         "the last round meets the verifier's weights"
     );
     assert_eq!(prover.expected_final_claim().unwrap(), claim);
@@ -176,7 +196,23 @@ fn stage2_rounds_end_at_the_verifier_weights() {
         .iter()
         .any(|level| level.witness_len + FILL_WINDOW <= 1 << level.shape.domain_vars()));
     for level in levels {
-        prove_level(&level, Relation::Reduced, &mut rng);
-        prove_level(&level, Relation::Factored, &mut rng);
+        prove_level(&level, Relation::Reduced, None, &mut rng);
+        prove_level(&level, Relation::Factored, None, &mut rng);
     }
+}
+
+/// On a level whose response is shifted by a nonzero `T`, the rounds end at
+/// the verifier's weights with the public weight `ω₀` at the bound point,
+/// the relation table reduced and factored.
+#[test]
+fn stage2_rounds_of_a_shifted_level_end_at_the_verifier_weights() {
+    let mut rng = StdRng::seed_from_u64(23);
+    let level = derive(ProjectedL2Fixture::with_form(
+        4,
+        2,
+        ProjectedL2Fixture::stored_shifted_planes,
+    ));
+    assert!(level.shape.response_shift().is_some());
+    prove_level(&level, Relation::Factored, Some(-37), &mut rng);
+    prove_level(&level, Relation::Reduced, Some(-37), &mut rng);
 }

@@ -8,6 +8,7 @@ use super::{
 };
 use crate::layout::digit_math::isqrt_ceil;
 use crate::signed_digit::balanced_digit_abs;
+use crate::sis::decomposition_digits::checked_digit_series;
 use crate::{CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams, InnerCommitSecurityRoute};
 use akita_error::AkitaError;
 
@@ -19,21 +20,29 @@ pub(crate) fn response_top_plane(digits: GadgetDigits) -> Result<usize, AkitaErr
         .ok_or_else(|| AkitaError::InvalidSetup("projected L2 level has no fold digit".into()))
 }
 
-/// `(M, H_low)` for the response digits `digits`, `δ` digits of radix `B`:
-/// `M = B^{δ−1}` is the weight of the top plane, and
-/// `H_low = (B/2)·(1 + B + … + B^{δ−2})` bounds the part of a response
-/// coefficient below it, every lower digit being balanced. `None` on
-/// overflow.
-pub(crate) fn top_plane_scale(digits: GadgetDigits) -> Option<(u128, u128)> {
+/// The plane weights of `δ` response digits of radix `B` that the response
+/// caps read ([`top_plane_scale`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TopPlaneScale {
+    /// `M = B^{δ−1}`, the weight of the top plane.
+    pub(crate) top_scale: u128,
+    /// `L = 1 + B + … + B^{δ−2}`, the sum of the lower planes' weights.
+    pub(crate) low_weights: u128,
+    /// `H_low = (B/2)·L`, which bounds the part of a response coefficient
+    /// below the top plane, every lower digit being balanced.
+    pub(crate) low_reach: u128,
+}
+
+/// The [`TopPlaneScale`] of the response digits `digits`, with
+/// `M = (B − 1)·L + 1`; `None` on overflow.
+pub(crate) fn top_plane_scale(digits: GadgetDigits) -> Option<TopPlaneScale> {
     let radix = 1u128.checked_shl(digits.log_basis)?;
-    let (scale, low_weights) = (1..digits.num_digits)
-        .try_fold((1u128, 0u128), |(scale, sum), _| {
-            Some((scale.checked_mul(radix)?, sum.checked_add(scale)?))
-        })?;
-    Some((
-        scale,
-        low_weights.checked_mul(balanced_digit_abs(digits.log_basis)?)?,
-    ))
+    let low_weights = checked_digit_series(digits.log_basis, digits.num_digits.saturating_sub(1))?;
+    Some(TopPlaneScale {
+        top_scale: (radix - 1).checked_mul(low_weights)?.checked_add(1)?,
+        low_weights,
+        low_reach: low_weights.checked_mul(balanced_digit_abs(digits.log_basis)?)?,
+    })
 }
 
 impl CommittedGroupParams {
@@ -252,8 +261,10 @@ pub(super) fn shifted_plane_cap(
 }
 
 /// `N`, the cells of one plane of a shifted response, whose square sets are
-/// whole planes: one piece per plane, all of one span, which the partition
-/// check holds to the whole response. The direct route has no shift.
+/// whole planes: exactly one piece per plane, all of one span that the
+/// planes divide evenly, which the partition check holds to the whole
+/// response. The direct route has no shift. The plane count is checked
+/// against the stored pieces before anything is sized by it.
 pub(super) fn shifted_plane_cells(
     stored: &ProjectedL2Params,
     digits: GadgetDigits,
@@ -261,6 +272,16 @@ pub(super) fn shifted_plane_cells(
     let reject = |detail: &str| AkitaError::InvalidSetup(format!("projected L2 level: {detail}"));
     if response_top_plane(digits)? == 0 {
         return Err(reject("the direct route admits no response shift"));
+    }
+    let plane_pieces = stored
+        .pieces
+        .iter()
+        .filter(|piece| matches!(piece.cells, ProjectedCells::ResponsePlane { .. }))
+        .count();
+    if plane_pieces != digits.num_digits {
+        return Err(reject(
+            "a shifted response's square sets are not whole planes",
+        ));
     }
     let mut span = None;
     let mut seen = vec![false; digits.num_digits];
@@ -286,9 +307,14 @@ pub(super) fn shifted_plane_cells(
             ProjectedCells::Opening | ProjectedCells::InnerImage => {}
         }
     }
-    span.and_then(|(start, end)| end.checked_sub(start))
-        .map(|len| len / digits.num_digits)
-        .and_then(|cells| u128::try_from(cells).ok())
+    let len = span
+        .and_then(|(start, end)| end.checked_sub(start))
+        .ok_or_else(|| reject("a shifted response has no plane cells"))?;
+    if len % digits.num_digits != 0 {
+        return Err(reject("a shifted response's planes do not divide its span"));
+    }
+    u128::try_from(len / digits.num_digits)
+        .ok()
         .filter(|&cells| cells > 0)
         .ok_or_else(|| reject("a shifted response has no plane cells"))
 }
@@ -355,7 +381,11 @@ pub(crate) fn response_plane_envelope(
     match plane.cmp(&top_plane) {
         std::cmp::Ordering::Less => digit_range_cap(digits.log_basis, cells),
         std::cmp::Ordering::Equal => {
-            let (top_scale, low_reach) = top_plane_scale(digits)?;
+            let TopPlaneScale {
+                top_scale,
+                low_reach,
+                ..
+            } = top_plane_scale(digits)?;
             top_plane_cap(acceptance_cap, cells, low_reach, top_scale)
         }
         std::cmp::Ordering::Greater => None,

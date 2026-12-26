@@ -11,12 +11,12 @@
 //! from [`CommittedGroupParams::projected_cell_bounds`], which needs the
 //! predecessor's witness bound.
 
-use super::shift::response_weight_sum;
 use super::{
     digit_norm_bound, ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPartShape,
     ProjectedPiece, ProjectedSquareSet, ResponsePlanes, ResponseShift,
 };
 use crate::layout::digit_math::isqrt_ceil;
+use crate::sis::decomposition_digits::checked_digit_series;
 use crate::sis::SisKey;
 use crate::{
     CommittedGroupParams, InnerCommitSecurityRoute, OpeningClaimsLayout, OpeningMethod,
@@ -317,7 +317,8 @@ fn derive_response_shift(
         .projected_response_digits()
         .ok_or_else(|| AkitaError::Internal("a shifted level without response digits".into()))?;
     let overflow = || reject("the shifted response-norm check reaches 2^127");
-    let weight_sum = response_weight_sum(digits).ok_or_else(overflow)?;
+    let weight_sum =
+        checked_digit_series(digits.log_basis, digits.num_digits).ok_or_else(overflow)?;
     if weight_sum % modulus == 0 {
         return Err(reject("the response planes' weights sum to zero modulo q"));
     }
