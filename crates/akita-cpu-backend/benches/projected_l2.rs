@@ -5,7 +5,7 @@
 //! `nu17_planes` projects the same cells with the response in two digit
 //! planes; `nu17_plane_parts` puts the low plane in a part of its own, whose
 //! weights and boundary the projection benchmarks measure; `nu20` projects
-//! 525,056 cells of 575,808 in `2^20`.
+//! 525,056 cells of 575,808 in `2^20`, and `nu22` the same shape in `2^22`.
 //!
 //! ```bash
 //! cargo bench -p akita-cpu-backend --bench projected_l2 --features parallel,projected-l2
@@ -34,6 +34,7 @@ fn projected_l2(c: &mut Criterion) {
         ("nu17_planes", levels::level(256, 2)),
         ("nu17_plane_parts", levels::plane_parts_level(256)),
         ("nu20", levels::level(4096, 1)),
+        ("nu22", levels::level(16384, 1)),
     ] {
         let shape = &level.shape;
         let len = 1usize << shape.domain_vars();
