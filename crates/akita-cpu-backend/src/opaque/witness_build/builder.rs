@@ -168,7 +168,7 @@ impl CpuRecursiveWitnessBuilder {
         let mut cells = Vec::new();
         cells
             .try_reserve_exact(digits.len())
-            .map_err(|_| AkitaError::InvalidInput("16-bit witness allocation failed".into()))?;
+            .map_err(|_| AkitaError::Internal("16-bit witness allocation failed".into()))?;
         cells.extend(digits.iter().map(i16::from));
         self.cells = BuilderCells::I16 { cells, position };
         Ok(())
