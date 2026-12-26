@@ -39,6 +39,14 @@ pub(crate) fn plane_parts_level(positions: usize) -> Level {
     }))
 }
 
+/// The level of `positions` positions per block at two fold digits whose
+/// response is shifted, each plane in its own square set at its shifted cap.
+pub(crate) fn shifted_level(positions: usize) -> Level {
+    derive(ProjectedL2Fixture::with_form(positions, 2, |fixture| {
+        fixture.stored_shifted_planes()
+    }))
+}
+
 /// The level of `positions` positions per block at one fold digit, whose
 /// two parts split the opening and the inner image at odd cells: the
 /// response, opening cells `[0, 37)` and `[38, 51)` and inner-image cells

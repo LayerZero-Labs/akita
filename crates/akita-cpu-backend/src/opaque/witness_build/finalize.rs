@@ -705,11 +705,12 @@ where
             shifts_response,
         )?;
         // The level's checks admit a shift on one group of one chunk.
-        if unit_shift.is_some() && response_shift.replace(unit_shift).is_some() {
+        if unit_shift.is_some() && response_shift.is_some() {
             return Err(AkitaError::Internal(
                 "a shifted response spans several witness units".into(),
             ));
         }
+        response_shift = response_shift.or(unit_shift);
     }
     {
         let _span = tracing::info_span!("ring_switch_emit_tail").entered();

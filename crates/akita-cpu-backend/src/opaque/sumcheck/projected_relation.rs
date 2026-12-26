@@ -1,11 +1,15 @@
 //! Stage 2 of a projected-L2 level (#538).
 //!
-//! The sumcheck proves `Σ_x ω₁(x)·w(x) + ω₂(x)·w(x)(w(x)+1)` over two dense
-//! tables, with the boundary corrections below:
+//! The sumcheck proves `Σ_x ω₀(x) + ω₁(x)·w(x) + ω₂(x)·w(x)(w(x)+1)` over
+//! dense tables, with the boundary corrections below:
 //!
+//! - `ω₀`, on a level that shifts its response by `T`: `−T·μ_Z` times the
+//!   relation weight on the response cells
+//!   ([`akita_types::ProjectedL2Terms::response_shift_scale`]);
 //! - `ω₁`: the relation, opening and compression-relation weights, each
-//!   square set's `−ρ_σ·χ_σ`, and each part's merged projection weights
-//!   `χ_{P_j}·Π_jᵀ(ρ_{Π,j}·λ_j)`;
+//!   square set's `−ρ_σ·χ_σ`, each part's merged projection weights
+//!   `χ_{P_j}·Π_jᵀ(ρ_{Π,j}·λ_j)`, and on a shifted level each plane's
+//!   `ρ_{L,k}·χ_{Z,k}`;
 //! - `ω₂`: each square set's `ρ_σ·χ_σ` and, on a compressed level, the
 //!   compression check's `ρ_C·ẽq(τ_C, x)` on its support.
 //!
@@ -25,13 +29,14 @@ use crate::projected_l2::{
 use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab, WitnessCoeffs};
 use akita_algebra::poly::fold_evals_with_spare;
 use akita_error::AkitaError;
-use akita_params::ProjectedL2Shape;
+use akita_params::{ProjectedL2Shape, SquareSetCells};
 use akita_projection::transpose::PreparedTranspose;
 use akita_projection::Projection;
 use akita_prover::backend::ProjectedL2Stage2;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{Field, Fold, Ring, Unreduced};
 use jolt_poly::UnivariatePoly;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Cells per window of the round-0 fill.
@@ -82,6 +87,8 @@ pub(crate) struct ProjectedRelationProver<E: Field + 'static> {
     witness: Stage2Witness<E>,
     linear: BoundTable<E>,
     quadratic: BoundTable<E>,
+    /// `ω₀`, on a level that shifts its response.
+    public: Option<BoundTable<E>>,
     boundaries: Vec<ProjectionBoundary<E, Arc<Projection>>>,
     /// The dense part of round 0's message at `0, 2, 3`, summed by the fill.
     round_zero: Option<[E; 3]>,
@@ -169,10 +176,15 @@ where
         let fill = Stage2Fill::new(shape, relation, opening, sparse_linear, binary, projected)?;
         let mut linear = linear;
         let mut quadratic = vec![E::zero(); domain_len];
+        let mut public = fill
+            .response_shift
+            .as_ref()
+            .map(|_| vec![E::zero(); domain_len]);
         let round_zero = witness.dispatch(RoundZeroFill {
             fill: &fill,
             linear: &mut linear,
             quadratic: &mut quadratic,
+            public: public.as_deref_mut(),
         })?;
         let boundaries = fill
             .parts
@@ -185,6 +197,7 @@ where
             witness: Stage2Witness::Compact(witness),
             linear: BoundTable::new(linear),
             quadratic: BoundTable::new(quadratic),
+            public: public.map(BoundTable::new),
             boundaries,
             round_zero: Some(round_zero),
             bound: 0,
@@ -216,9 +229,12 @@ where
         let dense = match self.round_zero.take() {
             Some(sums) => sums,
             None => match &self.witness {
-                Stage2Witness::Bound(witness) => {
-                    round_sums(&witness.values, &self.linear.values, &self.quadratic.values)
-                }
+                Stage2Witness::Bound(witness) => round_sums(
+                    &witness.values,
+                    &self.linear.values,
+                    &self.quadratic.values,
+                    self.public.as_ref().map(|public| public.values.as_slice()),
+                ),
                 Stage2Witness::Compact(_) => {
                     return Err(AkitaError::Internal(
                         "projected L2 Stage 2 lost its round-0 sums".into(),
@@ -257,6 +273,9 @@ where
         }
         self.linear.bind(challenge);
         self.quadratic.bind(challenge);
+        if let Some(public) = &mut self.public {
+            public.bind(challenge);
+        }
         for boundary in &mut self.boundaries {
             boundary.bind(challenge)?;
         }
@@ -278,8 +297,8 @@ where
         }
     }
 
-    /// `w·(ω₁ + Σ_j corrections_j + ω₂·(w + 1))` at the bound point, the
-    /// value the last round's message must take there.
+    /// `ω₀ + w·(ω₁ + Σ_j corrections_j + ω₂·(w + 1))` at the bound point,
+    /// the value the last round's message must take there.
     ///
     /// # Errors
     ///
@@ -291,9 +310,14 @@ where
             .iter()
             .map(ProjectionBoundary::final_correction)
             .sum::<Result<E, _>>()?;
-        Ok(w * (self.linear.terminal()?
-            + corrections
-            + self.quadratic.terminal()? * (w + E::one())))
+        let public = self
+            .public
+            .as_ref()
+            .map_or(Ok(E::zero()), BoundTable::terminal)?;
+        Ok(public
+            + w * (self.linear.terminal()?
+                + corrections
+                + self.quadratic.terminal()? * (w + E::one())))
     }
 
     /// The boundary corrections' share of the current round's message at
@@ -349,6 +373,8 @@ struct Stage2Fill<'a, E: Field + 'static> {
     square_quadratic: Vec<E>,
     /// Each part's transpose under `ρ_{Π,j}·λ_j`, with its cells.
     parts: Vec<(PreparedTranspose<E, Arc<Projection>>, PartCells)>,
+    /// The response cells and `−T·μ_Z`, on a level that shifts its response.
+    response_shift: Option<(Range<usize>, E)>,
 }
 
 impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
@@ -374,7 +400,32 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
             .iter()
             .map(|term| *term.batching())
             .collect();
-        let square_linear = square_quadratic.iter().map(|&rho| -rho).collect();
+        let mut square_linear: Vec<E> = square_quadratic.iter().map(|&rho| -rho).collect();
+        // A shifted level's planes are one square set each (shift rules).
+        for term in terms.linear_sums() {
+            let set = shape
+                .square_set_cells()
+                .position(|cells| cells == *term.cells())
+                .ok_or_else(|| {
+                    AkitaError::Internal("a linear-sum plane is no square set".into())
+                })?;
+            square_linear[set] += *term.batching();
+        }
+        let response_shift = terms
+            .response_shift_scale()
+            .map(|&scale| {
+                let span = shape
+                    .square_set_cells()
+                    .find_map(|cells| match cells {
+                        SquareSetCells::Plane { span, .. } => Some(span),
+                        SquareSetCells::Interval(_) => None,
+                    })
+                    .ok_or_else(|| {
+                        AkitaError::Internal("a shifted response has no plane".into())
+                    })?;
+                Ok::<_, AkitaError>((span, scale))
+            })
+            .transpose()?;
         let parts = projected
             .projections
             .iter()
@@ -401,22 +452,33 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
             square_linear,
             square_quadratic,
             parts,
+            response_shift,
         })
     }
 
-    /// Write both tables' values on the cells `start..start + linear.len()`
+    /// Write the tables' values on the cells `start..start + linear.len()`
     /// into windows that hold the reduced relation table (`ω₁`) or zero.
+    /// `ω₀` reads the relation weight on the response cells before the other
+    /// `ω₁` terms are added: the opening and compression weights read other
+    /// cells, and the norm-check terms read the digits.
     fn window(
         &self,
         start: usize,
         linear: &mut [E],
         quadratic: &mut [E],
+        public: Option<&mut [E]>,
     ) -> Result<(), AkitaError> {
         if let Some(relation) = &self.relation {
             let alpha = relation.common_alpha_factor();
             let lanes = relation.relation_lane_weights();
             for (cell, slot) in (start..).zip(linear.iter_mut()) {
                 *slot = lanes[cell / alpha.len()] * alpha[cell % alpha.len()];
+            }
+        }
+        if let (Some((span, scale)), Some(public)) = (&self.response_shift, public) {
+            let cells = span.start.max(start)..span.end.min(start + linear.len());
+            for cell in cells {
+                public[cell - start] = *scale * linear[cell - start];
             }
         }
         self.opening.add_window(start, linear);
@@ -442,9 +504,14 @@ fn add_sparse<E: Field>(weights: &[(usize, E)], start: usize, out: &mut [E]) {
     }
 }
 
-/// `Σ_pairs w(t)·(ω₁(t) + ω₂(t)·(w(t) + 1))` at `t = 0, 2, 3`, each table
-/// linear in `t` on a pair.
-fn pair_sums<E: Field + Unreduced>(witness: &[E], linear: &[E], quadratic: &[E]) -> [E; 3] {
+/// `Σ_pairs ω₀(t) + w(t)·(ω₁(t) + ω₂(t)·(w(t) + 1))` at `t = 0, 2, 3`, each
+/// table linear in `t` on a pair.
+fn pair_sums<E: Field + Unreduced>(
+    witness: &[E],
+    linear: &[E],
+    quadratic: &[E],
+    public: Option<&[E]>,
+) -> [E; 3] {
     let mut sums = [ProductSum::<E>::zero(); 3];
     let one = E::one();
     for ((w, l), q) in witness
@@ -459,16 +526,35 @@ fn pair_sums<E: Field + Unreduced>(witness: &[E], linear: &[E], quadratic: &[E])
         sums[1].add(w2, l2 + q2 * (w2 + one));
         sums[2].add(w3, l3 + q3 * (w3 + one));
     }
-    sums.map(ProductSum::finish)
+    let mut sums = sums.map(ProductSum::finish);
+    if let Some(public) = public {
+        for p in public.chunks_exact(2) {
+            let dp = p[1] - p[0];
+            let p2 = p[1] + dp;
+            sums[0] += p[0];
+            sums[1] += p2;
+            sums[2] += p2 + dp;
+        }
+    }
+    sums
 }
 
 /// [`pair_sums`] over whole bound tables, in parallel tasks.
-fn round_sums<E: Field + Unreduced>(witness: &[E], linear: &[E], quadratic: &[E]) -> [E; 3] {
+fn round_sums<E: Field + Unreduced>(
+    witness: &[E],
+    linear: &[E],
+    quadratic: &[E],
+    public: Option<&[E]>,
+) -> [E; 3] {
     let task = 2 * ROUND_TASK_PAIRS;
     cfg_chunks!(witness, task)
         .zip(cfg_chunks!(linear, task))
         .zip(cfg_chunks!(quadratic, task))
-        .map(|((w, l), q)| pair_sums(w, l, q))
+        .enumerate()
+        .map(|(index, ((w, l), q))| {
+            let public = public.map(|public| &public[index * task..index * task + w.len()]);
+            pair_sums(w, l, q, public)
+        })
         .collect::<Vec<_>>()
         .into_iter()
         .fold([E::zero(); 3], |left, right| {
@@ -482,6 +568,7 @@ struct RoundZeroFill<'f, 'a, E: Field + 'static> {
     fill: &'f Stage2Fill<'a, E>,
     linear: &'f mut [E],
     quadratic: &'f mut [E],
+    public: Option<&'f mut [E]>,
 }
 
 impl<E: Field + Unreduced + 'static> CoeffKernel for RoundZeroFill<'_, '_, E> {
@@ -496,27 +583,35 @@ impl<E: Field + Unreduced + 'static> CoeffKernel for RoundZeroFill<'_, '_, E> {
                 vec![E::zero(); FILL_WINDOW],
             )
         };
-        let window_sums =
-            |(cells, witness): &mut (Vec<S::Cell>, Vec<E>),
-             (window, (linear, quadratic)): (usize, (&mut [E], &mut [E]))| {
-                let start = window * FILL_WINDOW;
-                fill.window(start, linear, quadratic)?;
-                // A window past the witness reads no cell: the store refuses
-                // a read that starts past its end.
-                let live = slab.len().saturating_sub(start).min(linear.len());
-                if live > 0 {
-                    slab.read_range(start, &mut cells[..live])?;
-                }
-                let witness = &mut witness[..linear.len()];
-                for (value, &cell) in witness.iter_mut().zip(&cells[..live]) {
-                    let cell: i32 = cell.into();
-                    *value = E::from_i64(i64::from(cell));
-                }
-                witness[live..].fill(E::zero());
-                Ok(pair_sums(witness, linear, quadratic))
-            };
+        let window_sums = |(cells, witness): &mut (Vec<S::Cell>, Vec<E>),
+                           (window, ((linear, quadratic), mut public)): (
+            usize,
+            ((&mut [E], &mut [E]), Option<&mut [E]>),
+        )| {
+            let start = window * FILL_WINDOW;
+            fill.window(start, linear, quadratic, public.as_deref_mut())?;
+            // A window past the witness reads no cell: the store refuses
+            // a read that starts past its end.
+            let live = slab.len().saturating_sub(start).min(linear.len());
+            if live > 0 {
+                slab.read_range(start, &mut cells[..live])?;
+            }
+            let witness = &mut witness[..linear.len()];
+            for (value, &cell) in witness.iter_mut().zip(&cells[..live]) {
+                let cell: i32 = cell.into();
+                *value = E::from_i64(i64::from(cell));
+            }
+            witness[live..].fill(E::zero());
+            Ok(pair_sums(witness, linear, quadratic, public.as_deref()))
+        };
+        let windows_count = self.linear.len().div_ceil(FILL_WINDOW);
+        let public_windows: Vec<Option<&mut [E]>> = match self.public {
+            Some(public) => public.chunks_mut(FILL_WINDOW).map(Some).collect(),
+            None => (0..windows_count).map(|_| None).collect(),
+        };
         let windows = cfg_chunks_mut!(self.linear, FILL_WINDOW)
             .zip(cfg_chunks_mut!(self.quadratic, FILL_WINDOW))
+            .zip(cfg_into_iter!(public_windows))
             .enumerate();
         #[cfg(feature = "parallel")]
         let partials = windows

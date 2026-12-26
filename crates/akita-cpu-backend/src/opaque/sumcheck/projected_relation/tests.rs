@@ -57,13 +57,13 @@ fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
         .map(|part| Projection::sample(shape.projection_plan(part).unwrap(), SEED))
         .collect();
     let coeffs = WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits.clone()));
-    let message = project_segments(&coeffs, shape, &projections)
+    let message = project_segments(&coeffs, shape, &projections, None)
         .unwrap()
         .expect("an honest image passes its plan");
     let lambda = random_field(rng, shape.image_challenges());
     let batching = random_field(rng, shape.stage2_batching_coefficients());
     let seeds = vec![SEED; shape.parts().len()];
-    let terms = ProjectedL2Terms::new(shape, &seeds, &message, &lambda, &batching).unwrap();
+    let terms = ProjectedL2Terms::new(shape, &seeds, &message, None, &lambda, &batching).unwrap();
 
     let coefficients = 16;
     let alpha = random_field(rng, coefficients);

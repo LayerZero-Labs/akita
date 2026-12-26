@@ -76,6 +76,7 @@ impl CpuWitnessHandle {
                 .committed
                 .map(|witness| witness.align_for_commitment_ring_dim(ring_dim))
                 .transpose()?,
+            response_shift: self.response_shift,
         })
     }
 
