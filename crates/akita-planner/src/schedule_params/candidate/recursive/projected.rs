@@ -252,28 +252,23 @@ impl RecursiveCandidateContext<'_, '_> {
     }
 }
 
-/// The projected-L2 fold candidates of the level `request` plans when the
-/// policy's placement names it, offered beside its digit-range candidates:
-/// forms of an evaluation-trace level of one chunk with a raw payload and no
-/// setup prefix or layout guide, read after a digit-range fold, at `request`'s
-/// ring dimensions. Each best L∞ form of the level in `relation_domain`
-/// contributes its split and relation mode, as for the selective-L2
-/// candidates.
-pub(super) fn projected_level_candidates(
+/// The placement and the predecessor's balanced-digit bound when `request`
+/// plans the level the policy's placement names and that level has
+/// projected-L2 forms: an evaluation-trace level of one chunk with a raw
+/// payload and no setup prefix or layout guide, read after a digit-range fold.
+pub(super) fn placed_level(
     request: &RecursiveCandidateRequest<'_>,
     search: &RecursiveLevelSearch,
-    relation_domain: RelationSearchDomain,
-) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
-    let policy = request.policy;
-    let mut candidates = Vec::new();
-    let Some(placement) = policy
+) -> Result<Option<PlacedLevel>, AkitaError> {
+    let Some(placement) = request
+        .policy
         .projected_l2
         .filter(|placement| placement.fold_level == request.fold_level)
     else {
-        return Ok(candidates);
+        return Ok(None);
     };
     let crate::InnerBasisSource::BalancedDigits { log_basis } = request.source else {
-        return Ok(candidates);
+        return Ok(None);
     };
     if search.num_chunks != 1
         || request.opening.is_coefficient_packing()
@@ -281,16 +276,42 @@ pub(super) fn projected_level_candidates(
         || request.guide.is_some()
         || search.setup_prefixes.iter().any(Option::is_some)
     {
-        return Ok(candidates);
+        return Ok(None);
     }
     let predecessor_coeff_abs = akita_params::balanced_signed_digit_abs_bound(log_basis)
         .ok_or_else(|| {
             AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
         })?;
-    let level = ProjectedLevel {
-        policy,
+    Ok(Some(PlacedLevel {
         placement,
         predecessor_coeff_abs,
+    }))
+}
+
+/// A level with projected-L2 forms ([`placed_level`]).
+pub(super) struct PlacedLevel {
+    placement: ProjectedL2Placement,
+    predecessor_coeff_abs: u64,
+}
+
+/// The projected-L2 fold candidates of `placed`, the level `context` plans,
+/// offered beside its digit-range candidates at the request's ring
+/// dimensions. Each of `seeds`, the level's best L∞ forms in
+/// `relation_domain` under `context`, contributes its split and relation
+/// mode, as for the selective-L2 candidates.
+pub(super) fn projected_level_candidates(
+    context: &RecursiveCandidateContext<'_, '_>,
+    placed: PlacedLevel,
+    seeds: &[BestLinfCandidate],
+) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
+    let request = context.request;
+    let search = context.search;
+    let policy = request.policy;
+    let mut candidates = Vec::new();
+    let level = ProjectedLevel {
+        policy,
+        placement: placed.placement,
+        predecessor_coeff_abs: placed.predecessor_coeff_abs,
     };
     let delta_commit = request
         .source
@@ -299,27 +320,8 @@ pub(super) fn projected_level_candidates(
         log_basis: request.log_basis_open,
         ..policy.decomposition
     });
-    // The seeds, B and D take their shapes from the L∞ table that covers the
-    // rings; `ProjectedLevel::finish` keys B and D on the Euclidean table.
-    let shape_policy = PlannerPolicy {
-        sis_table_digest: akita_params::SisTableDigest::for_outer_opening_dimensions([
-            request.dimensions.d_b(),
-            request.dimensions.d_d(),
-        ]),
-        ..*policy
-    };
-    let shape_request = RecursiveCandidateRequest {
-        policy: &shape_policy,
-        ..*request
-    };
-    let context = RecursiveCandidateContext {
-        request: &shape_request,
-        search,
-        source_moment: None,
-        successor_policy: SuccessorPolicy::RequireContraction,
-    };
     let mut seen = Vec::new();
-    for (block_index_bits, seed, _) in &best_linf_candidates_for(&context, relation_domain)? {
+    for (block_index_bits, seed, _) in seeds {
         let relation_transition = seed.ring_relation_mode;
         if seen.contains(&(*block_index_bits, relation_transition)) {
             continue;

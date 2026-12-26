@@ -46,10 +46,16 @@ fn projected_forms(
     let search = prepare_recursive_level_search(&request, RecursiveSetupPrefix::None)
         .unwrap()
         .unwrap();
-    Some(
-        projected_level_candidates(&request, &search, RelationSearchDomain::QuotientAndReduced)
-            .unwrap(),
-    )
+    let context = RecursiveCandidateContext {
+        request: &request,
+        search: &search,
+        source_moment: None,
+        successor_policy: SuccessorPolicy::RequireContraction,
+    };
+    let seeds =
+        best_linf_candidates_for(&context, RelationSearchDomain::QuotientAndReduced).unwrap();
+    let placed = placed_level(&request, &search).unwrap().unwrap();
+    Some(projected_level_candidates(&context, placed, &seeds).unwrap())
 }
 
 /// A response digit of radix `2^15` fits the prover's `i16` cells and one of
