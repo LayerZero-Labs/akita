@@ -1,8 +1,10 @@
 //! End-to-end check of a projected-L2 level (#538) that the planner places:
 //! a dense fp128 schedule whose fold-2 level bounds its response by the
 //! projected L2 norm check under the digit-norm route, two fold digits of
-//! radix `2^8`. The proof's length matches the schedule's byte model, and its
-//! commitment and proof bytes are pinned by one golden line.
+//! radix `2^8`. At this size the digit-range route is cheaper, so the test
+//! plans with the placement required. The proof's length matches the
+//! schedule's byte model, and its commitment and proof bytes are pinned by
+//! one golden line.
 
 #![allow(missing_docs)]
 
@@ -81,8 +83,7 @@ const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();
 
 /// Commitment digest, proof length and proof digest of the opening below.
 /// To regenerate, copy the `actual` line from the failure message.
-const GOLDEN: &str =
-    "fp128_dense_projected final=16:1 commitments=pending proof_len=0 proof=pending";
+const GOLDEN: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73965 proof=af9002098ee9cee384553fd23b76bee69d5ba75311628e55a543bb7cbed59e0b";
 
 /// Plans the single-group schedule and returns the trusted catalog holding
 /// it, after checking that its fold-2 level, and only that one, is projected.
@@ -90,7 +91,7 @@ fn planned_catalog() -> TrustedScheduleCatalog<Fp128DenseProjected> {
     validate_config_policy::<Fp128DenseProjected>(CHUNKING).unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(NV));
     let policy = policy_of::<Fp128DenseProjected>(CHUNKING);
-    let planned = akita_planner::find_schedule(
+    let planned = akita_planner::find_schedule_with_required_projected_l2_level(
         &key,
         Fp128DenseProjected::committed_source_contract().unwrap(),
         &[],
