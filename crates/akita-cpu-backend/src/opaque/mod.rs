@@ -374,6 +374,26 @@ where
         witness_handle.set_operation_binding(self.next_binding(parent_binding)?);
         Ok(witness_handle)
     }
+
+    #[cfg(feature = "projected-l2")]
+    fn fork_recursive_witness_build(
+        &self,
+        build_handle: &Self::WitnessBuildHandle,
+    ) -> Result<Self::WitnessBuildHandle, AkitaError> {
+        self.validate_binding(&build_handle.binding)?;
+        Ok(build_handle.fork())
+    }
+
+    #[cfg(feature = "projected-l2")]
+    fn project_recursive_witness(
+        &self,
+        witness: &Self::WitnessHandle,
+        shape: &akita_params::ProjectedL2Shape,
+        projections: &[akita_projection::Projection],
+    ) -> Result<Option<akita_types::ProjectedL2Message>, AkitaError> {
+        self.validate_binding(&witness.operation_binding())?;
+        crate::projected_l2::project_segments(witness.logical.coeffs(), shape, projections)
+    }
 }
 
 impl<F, E> crate::opaque::OpaqueRelationWitnessKernel<F, E> for crate::opaque::CpuBackend<F, E>

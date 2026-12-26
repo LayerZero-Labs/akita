@@ -21,11 +21,12 @@ use akita_types::{
     emit_witness_e_planes, emit_witness_t_planes, DigitBlocks, RingRelationInstance, RingVec,
 };
 use jolt_field::{CanonicalEncoding, Field, Ring};
+use std::sync::Arc;
 
 /// Consumer-owned per-group inputs retained for recursive witness construction.
 pub(crate) struct RingRelationGroupWitness<F: Field + CanonicalEncoding> {
     fold: crate::opaque::CpuAcceptedFold<F>,
-    e_hat: DigitBlocks,
+    e_hat: Arc<DigitBlocks>,
     folded_opening: GroupFoldedOpening<F>,
     inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
     role_dims: CommitmentRingDims,
@@ -34,8 +35,8 @@ pub(crate) struct RingRelationGroupWitness<F: Field + CanonicalEncoding> {
 impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
     pub(crate) fn from_parts(
         fold: crate::opaque::CpuAcceptedFold<F>,
-        e_hat: DigitBlocks,
-        e_folded: RingVec<F>,
+        e_hat: Arc<DigitBlocks>,
+        e_folded: Arc<RingVec<F>>,
         inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
         role_dims: CommitmentRingDims,
     ) -> Self {
@@ -50,7 +51,7 @@ impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
 
     pub(crate) fn from_coefficient_packing_parts(
         fold: crate::opaque::CpuAcceptedFold<F>,
-        e_hat: DigitBlocks,
+        e_hat: Arc<DigitBlocks>,
         product: crate::arithmetic::coefficient_packing_fold::CoefficientPackingFoldProduct<F>,
         inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
         role_dims: CommitmentRingDims,
@@ -100,6 +101,7 @@ impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum RelationDQuotientWitness<F: Field> {
     QuotientLift(RingVec<F>),
     ReducedEvaluation,
@@ -109,7 +111,7 @@ pub(crate) enum RelationDQuotientWitness<F: Field> {
 pub(crate) struct RingRelationWitness<F: Field + CanonicalEncoding> {
     groups: Vec<RingRelationGroupWitness<F>>,
     d_quotients: RelationDQuotientWitness<F>,
-    compression: Option<CompressionWitnessMaterialization<F>>,
+    compression: Option<Arc<CompressionWitnessMaterialization<F>>>,
     /// D hiding randomness the opening payload was computed with.
     d_randomness: Vec<i8>,
 }
@@ -118,7 +120,7 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
     pub(crate) fn from_groups(
         groups: Vec<RingRelationGroupWitness<F>>,
         d_quotients: RelationDQuotientWitness<F>,
-        compression: Option<CompressionWitnessMaterialization<F>>,
+        compression: Option<Arc<CompressionWitnessMaterialization<F>>>,
     ) -> Self {
         Self {
             groups,
@@ -229,7 +231,7 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
 pub(crate) struct PreparedRingSwitchGroup<F: Field + CanonicalEncoding> {
     pub(crate) params: akita_params::GroupOpenPhaseParams,
     pub(crate) role_dims: CommitmentRingDims,
-    pub(crate) e_hat: DigitBlocks,
+    pub(crate) e_hat: Arc<DigitBlocks>,
     pub(crate) t_hat: DigitBlocks,
     /// Slice-major B hiding randomness of the consumed commitment.
     pub(crate) outer_randomness: Vec<i8>,
@@ -670,7 +672,7 @@ where
             instance.extension_degree(),
             &d_quotients,
             instance.rhs(),
-            compression.as_ref(),
+            compression.as_deref(),
         )?),
         (
             akita_params::RingRelationMode::ReducedEvaluation,
@@ -722,10 +724,10 @@ where
                 &r,
                 r_decomp_levels::<F>(lp.open().digits.log_basis),
                 lp.open().digits.log_basis,
-                compression.as_ref(),
+                compression.as_deref(),
             )?,
             PreparedWitnessTail::ReducedEvaluation => {
-                emit_reduced_witness_tail(&mut out, &witness_layout, compression.as_ref())?
+                emit_reduced_witness_tail(&mut out, &witness_layout, compression.as_deref())?
             }
         }
         emit_witness_randomness(&mut out, &witness_layout, &owned, &d_randomness)?;

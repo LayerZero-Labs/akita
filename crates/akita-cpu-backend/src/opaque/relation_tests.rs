@@ -159,9 +159,11 @@ fn reduced_group_witness(
             vec![group_params.num_digits_open(); blocks],
             REDUCED_D,
         )
-        .expect("E digits"),
+        .expect("E digits")
+        .into(),
         RingVec::from_coeffs_with_ring_dim(vec![ReducedF::zero(); blocks * REDUCED_D], REDUCED_D)
-            .expect("folded opening"),
+            .expect("folded opening")
+            .into(),
         crate::opaque::OpaqueInnerRelationState::new(
             crate::commitment::InnerRelationStateMaterial::new(
                 &crate::opaque::CommitInnerPlan::from_profile(&group_params.profile),
@@ -627,7 +629,7 @@ fn compressed_reduced_ring_switch_keeps_quotient_paths_cold() {
         let witness = RingRelationWitness::from_groups(
             vec![reduced_group_witness(&params, ctx)],
             RelationDQuotientWitness::ReducedEvaluation,
-            Some(compression),
+            Some(compression.into()),
         );
         let flat = build_reduced_without_quotients(&instance, witness, ctx, &params);
         assert!(layout.r_rows().is_empty());
