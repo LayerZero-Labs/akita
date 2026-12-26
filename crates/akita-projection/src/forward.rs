@@ -1,24 +1,34 @@
-//! Prover forward pass `y = Pi w` (`i32 -> i64 -> i64`).
+//! Prover forward pass `y = Pi w`.
 //!
-//! Layer 0 reads its input through [`ProjectionInput`], a run of at most four
-//! whole fibers at a time, and skips the fibers outside the input's support;
-//! every layer evaluates only the positions that its input reaches.
-//! The input folds every cell it reads into its own summary; the raw `i32`
-//! entry point [`project_and_l2_sq_i32`] summarizes `B_z = sum_a z_a^2: u128`.
-//! The pass checks `|w_a| <= plan.z_abs_cap()` before the upper layers, which
-//! execute exact `i64 -> i64` dense ternary contractions, provably
-//! overflow-free under [`ProjectionPlan::select`].
+//! Layer 0 reads its input through [`ProjectionInput`], whole fibers at a
+//! time, and skips the fibers outside the input's support; every layer
+//! evaluates only the positions that its input reaches. The input folds every
+//! cell it reads into its own summary; the raw `i32` entry point
+//! [`project_and_l2_sq_i32`] summarizes `B_z = sum_a z_a^2: u128`. The pass
+//! checks `|w_a| <= plan.z_abs_cap()` after layer 0, before any upper layer.
 //!
-//! With the [certified radix bounds](crate::transpose), layer zero holds
-//! at most 16 MiB of expanded coefficients and reads at most four fibers,
-//! 512 KiB, per worker, or all active fibers at once when there are fewer
-//! than four per worker. Both the output and the collected tiles hold at most
-//! `4 * 56 * 32768` i64s (56 MiB each). The dense layers release those tiles
-//! and coefficients before expanding up to `512 * 512 * 2048` bytes (512 MiB)
-//! of coefficients. Each active dense worker packs at most four fibers of
-//! `512 * 2048` i64s (32 MiB). These are conservative payload bounds across
-//! all profiles, excluding the sampled cores, the input and allocator
-//! overhead.
+//! When `z_abs_cap` keeps the layer-0 sums, and for three layers the
+//! middle-layer sums, within `i32`, those layers run on `i32` lanes through
+//! lookup tables of signed sums, and the top layer sums their outputs exactly
+//! in `i64`. Otherwise layer 0 runs on the `i32 -> i64` backend kernels and
+//! the upper layers execute exact `i64 -> i64` dense ternary contractions,
+//! provably overflow-free under [`ProjectionPlan::select`].
+//!
+//! On lanes, the pass holds one `i32` per layer-0 fiber and row slot
+//! (`4 * ceil(c_0 / 4)` slots per group: 2.75 MiB for the 4096 fibers of a
+//! Q128 plan), and each worker sixteen fibers of cells, one table batch
+//! (32 KiB) and the sums of sixteen fibers (11 KiB).
+//!
+//! Otherwise, with the [certified radix bounds](crate::transpose), layer zero
+//! holds at most 16 MiB of expanded coefficients and reads at most four
+//! fibers, 512 KiB, per worker, or all active fibers at once when there are
+//! fewer than four per worker. Both the output and the collected tiles hold
+//! at most `4 * 56 * 32768` i64s (56 MiB each). The dense layers release
+//! those tiles and coefficients before expanding up to `512 * 512 * 2048`
+//! bytes (512 MiB) of coefficients. Each active dense worker packs at most
+//! four fibers of `512 * 2048` i64s (32 MiB). These are conservative payload
+//! bounds across all profiles, excluding the sampled cores, the input and
+//! allocator overhead.
 
 use akita_error::AkitaError;
 use std::ops::Range;
@@ -26,6 +36,8 @@ use std::ops::Range;
 use crate::core::Projection;
 use crate::kernels::{self, Backend};
 use crate::plan::ProjectionPlan;
+
+mod lanes;
 
 /// The cells of a forward-pass input, read in runs of whole layer-0 fibers.
 ///
@@ -126,7 +138,8 @@ impl Projection {
         self.project_and_l2_sq_i32_with_backend(z, Backend::best_available())
     }
 
-    /// Evaluate `(y_Pi, B_z)` using a specific kernel [`Backend`].
+    /// Evaluate `(y_Pi, B_z)` using a specific kernel [`Backend`]. Layers
+    /// that run on `i32` lanes select their AVX2 build by CPU instead.
     ///
     /// # Errors
     ///
@@ -176,32 +189,36 @@ impl Projection {
             });
         }
 
+        if support.is_empty() {
+            return Ok((vec![0; plan.num_outputs()], input.empty_summary()));
+        }
+
         // Each layer holds only the window of positions its input reaches,
         // widened to the next layer's radix; the positions outside are zero.
         let cores = self.cores();
         let next_radix = |layer: usize| cores.get(layer + 1).map_or(1, |core| core.radix);
-        let core0 = &cores[0];
-        let r0 = core0.radix;
-        let rows0 = core0.groups * core0.c_out;
-        let coeffs0 = core0.expand_coeffs();
-        let mut window = aligned(support.start / r0..support.end.div_ceil(r0), next_radix(0));
-        let (mut current, summary, max_abs) =
-            run_layer0(backend, &coeffs0, rows0, r0, window.clone(), input)?;
-
-        drop(coeffs0);
-
-        if u64::from(max_abs) > plan.z_abs_cap() {
-            return Err(AkitaError::InvalidInput(format!(
-                "projection input magnitude {max_abs} exceeds plan z_abs_cap {}",
-                plan.z_abs_cap()
-            )));
-        }
-        if window.is_empty() {
-            return Ok((vec![0; plan.num_outputs()], summary));
-        }
+        let lane_layers = lanes::lane_layers(self);
+        let (mut current, mut window, summary, done) = if lane_layers > 0 {
+            lanes::project(self, input, lane_layers)?
+        } else {
+            let core0 = &cores[0];
+            let r0 = core0.radix;
+            let rows0 = core0.groups * core0.c_out;
+            let coeffs0 = core0.expand_coeffs();
+            let window = aligned(support.start / r0..support.end.div_ceil(r0), next_radix(0));
+            let (current, summary, max_abs) =
+                run_layer0(backend, &coeffs0, rows0, r0, window.clone(), input)?;
+            if u64::from(max_abs) > plan.z_abs_cap() {
+                return Err(AkitaError::InvalidInput(format!(
+                    "projection input magnitude {max_abs} exceeds plan z_abs_cap {}",
+                    plan.z_abs_cap()
+                )));
+            }
+            (current, window, summary, 1)
+        };
 
         // Layers 1..L: i64 -> i64 dense ternary contractions.
-        for (layer, core) in cores.iter().enumerate().skip(1) {
+        for (layer, core) in cores.iter().enumerate().skip(done) {
             let reached = window.start / core.radix..window.end / core.radix;
             let next_window = aligned(reached.clone(), next_radix(layer));
             let coeffs = core.expand_coeffs();

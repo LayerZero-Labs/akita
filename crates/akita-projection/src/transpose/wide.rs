@@ -15,9 +15,8 @@ use jolt_field::{
     Ring,
 };
 
-use crate::core::{Projection, TernaryCore, SELECTOR_BASE3_INDEX};
-
-pub(super) type Lanes = [i32; 8];
+use crate::core::{Projection, TernaryCore, SELECTOR_BASE3_INDEX, SELECTOR_SIGNS};
+use crate::kernels::lanes::{add, sub, with_avx2, Lanes};
 type Q64Ext2 = Ext2<Prime64Offset59>;
 
 /// Canonical elements a lane sum may hold before a lane can overflow.
@@ -120,16 +119,6 @@ fn concat(low: [i32; 4], high: [i32; 4]) -> Lanes {
     ]
 }
 
-#[inline(always)]
-fn add(a: Lanes, b: Lanes) -> Lanes {
-    core::array::from_fn(|i| a[i].wrapping_add(b[i]))
-}
-
-#[inline(always)]
-fn sub(a: Lanes, b: Lanes) -> Lanes {
-    core::array::from_fn(|i| a[i].wrapping_sub(b[i]))
-}
-
 /// Fill `lut` with the signed sums of up to four `weights`, indexed like
 /// [`SELECTOR_BASE3_INDEX`]: coefficient `j` contributes `(c_j + 1)·3^j`.
 #[inline(always)]
@@ -150,29 +139,6 @@ fn build_lut(lut: &mut Lut, weights: &[Lanes]) {
             *entry = add(low, high);
         }
     }
-}
-
-/// Run `$body` with AVX2 enabled when the CPU has it.
-macro_rules! with_avx2 {
-    ($(#[$meta:meta])* $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)? $body:block) => {
-        $(#[$meta])*
-        fn $name($($arg: $ty),*) $(-> $ret)? {
-            #[inline(always)]
-            fn imp($($arg: $ty),*) $(-> $ret)? $body
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            {
-                #[target_feature(enable = "avx2")]
-                fn avx2($($arg: $ty),*) $(-> $ret)? {
-                    imp($($arg),*)
-                }
-                if crate::kernels::Backend::Avx2.is_available() {
-                    // SAFETY: AVX2 support was checked above.
-                    return unsafe { avx2($($arg),*) };
-                }
-            }
-            imp($($arg),*)
-        }
-    };
 }
 
 /// `ψ[g][o] = Σ_a C_0[g, o, 0, a]·eq[a]` for a layer-zero `core`, or `None`
@@ -219,21 +185,6 @@ pub(super) fn forward_columns<F: Field + 'static>(core: &TernaryCore, psi: &[F])
     }
     Some(columns.into_iter().map(decode).collect())
 }
-
-/// The four signed coefficients of every selector byte.
-const SELECTOR_SIGNS: [[i32; 4]; 256] = {
-    let mut table = [[0; 4]; 256];
-    let mut byte = 0;
-    while byte < 256 {
-        let mut j = 0;
-        while j < 4 {
-            table[byte][j] = crate::core::selector_coefficient(byte as u8, j) as i32;
-            j += 1;
-        }
-        byte += 1;
-    }
-    table
-};
 
 /// `1 + c_j` for the four coefficients `c_j` of every selector byte: the
 /// index of `c_j·x` in `[−x, 0, x]`.
