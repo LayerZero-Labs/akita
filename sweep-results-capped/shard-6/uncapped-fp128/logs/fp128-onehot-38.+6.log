@@ -1,0 +1,37 @@
+planning schedule row 1/1: fp128_onehot nv=38 polys=1 precommits=0 key=b7b35c9a84c5
+planned schedule row 1/1: fp128_onehot nv=38 polys=1 precommits=0 key=b7b35c9a84c5 levels=8 in 13.19s
+planner diagnostics fp128_onehot nv=38 polys=1 precommits=0 key=b7b35c9a84c5: dp=12.99s final_materialize=30.71ms suffix_calls=398256 suffix_calls_by_relation_phase={quotient_prefix:224519,reduced_suffix:173737} completed_states=28021 memo_hits=370235/398255 (93.0%) memo_by_relation_phase={quotient_prefix:207840/224518,reduced_suffix:162395/173737} relation_transitions={quotient:131684,reduced:97292} reduced_rejections={multi_chunk_fold:0,incoming_setup_prefix:0,coefficient_packing:66304,outgoing_setup_offload:0} peak_memo={total:28020,direct:28020,prefixed:0} candidates_generated=592185 candidates_after_local_prune=589221 guided_direct_edge_prunes=418 frontier_candidates_retained=124570 peak_state_frontier=19 descriptors_built=409961 descriptor_time=496.58ms setup_prefix_cache_hits=0/0 setup_budget_passes=1[unbounded:candidates=592185/descriptors=409961] selected={objective=MinFirstDirectSetupThenExactProofAndWorkV5 proof=79672 setup=45088768 first_direct_capacity=67108864 first_direct_output=359810944 root_output=359810944 cutover=2 dims=[512/128/128,512/64/64,64/64/64,64/64/64,64/64/64,64/64/64,64/64/64] rel=[quotient,quotient,reduced-evaluation,reduced-evaluation,reduced-evaluation,reduced-evaluation,reduced-evaluation]}
+schedule row summary fp128_onehot: requested=1 reused=0 planned=1 unsupported=0
+schedule generation phase complete: materialized rows in 13.19s
+### fp128-onehot-38 | +6 | caps=provable+z,e,t-shift-t1.026 opnorm=planned(filters offered: code + ET 256/512; rank rule, ET 64 shell searched) z=free root=inner-pinned,unshifted cells<=2^15 fit=runtime-check+wide-fallback cells=deterministic terminal=schedule-width B,D ring>=32 (Euclidean keys; Fp64 32 raw only) | objective bytes + 0*cells + 0*ms | grid 16x8 slack 24 | kept [211, 963, 3611, 4140, 4328, 4209, 4332, 4040, 3662, 3411] | search 414.4s (terminals 1.7s, expansion 397.6s, dominance 15.2s; 756397458 levels priced) | 414.4s
+62823 bytes (-16849) | folds 19362 in 7 levels (max blocks 4096), terminal 43461 (d=64 nA=4 5x256; t=16384 e=4096 z=22909) >i16 | cells 126725504 | projections 8 | 6.06 ms
+setup | first-direct 2^28, setup 204472320 (2^27.61), verifier 204472320 reused 5271552 scans 211293696, root A/B/D 2^27.58/2^27.61/2^26.02 | baseline first-direct 2^26, setup 45088768 (2^25.43), verifier 45088768 reused 1572864 scans 48740352, root A/B/D 2^25.00/2^25.43/2^25.43
+lvl | method dA | blocks x positions | nA nB@dB nD@dD | response digits(t,e) payload | family k2^2 gamma | Z E T quotient compression = cells | rounds
+L0 | PACK/128 128 | 4096 x 524288 | 3 5@32 5@32 | a:1 plane 2^5x26,2^5x26 compressed | 31 31.0 | 67108864 13631488 40894464 24128 49152 = 121708096 | 27
+L1 | PACK/128 128 | 117 x 8192 | 4 4@32 4@32 | b:2^7x2 2^6x22,2^6x22 compressed | 31 31.0 | 2097152 329472 1317888 21824 40960 = 3807296 | 22
+L2 | ET 64 | 30 x 2048 | 6 3@32 3@32 | b:2^6x2 2^5x26,2^5x26 compressed | 71 51.0 | 262144 49920 299520 0 32768 = 644352 | 20
+L3 | ET 64 | 10 x 1024 | 5 3@32 2@32 | b:2^5x2 2^5x26,2^5x26 compressed | 71 51.0 | 131072 16640 83200 0 28672 = 259584 | 18
+L4 | ET 64 | 8 x 512 | 4 3@32 2@32 | b:2^5x2 2^5x26,2^5x26 compressed | 75 18.0 | 65536 13312 53248 0 28672 = 160768 | 18
+L5 | ET 128 | 5 x 256 | 2 4@32 3@32 | a:1 plane 2^8x16,2^8x16 raw | 31 31.0 | 32768 10240 20480 0 0 = 63488 | 16
+L6 | ET 64 | 4 x 256 | 5 2@32 2@32 | b:2^6x2 2^4x32,2^4x32 raw | 75 18.0 | 32768 8192 40960 0 0 = 81920 | 17
+T  | ET 64 | 5 x 256 | 4 - - | clear, rice low bits 8 | 75 18.0 | log2 cap 30.26 | RESPONSE BOUND EXCEEDS the verifier's i16 decode
+lvl | opening_payload outer_payload projection norm_sums range_proof stage2 evaluation eor nonces | total (baseline) | projections topology elem_bits | verifier ms
+L0 | 256 0 1120 37 0 1296 16 0 75 | 2800 (3924) | 2 x FB 4g x (43, 43, 40) 29b | 1.51
+L1 | 256 256 520 65 0 1056 16 0 64 | 2233 (3344) | 1 x FB 4g x (43, 43, 40) 26b | 0.76
+L2 | 256 256 460 59 0 960 16 0 59 | 2066 (2994) | 1 x FB 4g x (43, 43, 40) 23b | 0.76
+L3 | 256 256 440 59 0 864 16 0 55 | 1946 (2878) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L4 | 256 256 440 59 0 864 16 0 55 | 1946 (5874) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L5 | 1536 2048 480 44 0 768 16 0 50 | 4942 (6236) | 1 x FB 4g x (43, 43, 40) 24b | 0.76
+L6 | 1024 1024 440 58 0 816 16 0 51 | 3429 (5212) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+T  | t=16384 e=4096 z=22909 framing=68 eor=0 nonces=4 | 43461 (49210; shipped t=20480 e=5120 z=23538) | a searched Rice width would save 190
+lvl | log2 collision^2 A B D | estimator bits at exact widths A B D | log2 lift H, slack | binding
+L0 | 54.9 35.2 33.6 | 186.3 189.2 214.1 | 39.0, 12.6 | A SIS rank (headroom 2.0 bits); projection domain nu<=26; lift room 76.3 bits
+L1 | 60.0 30.7 28.7 | 216.2 203.5 243.5 | 31.5, 12.6 | A SIS rank (headroom 5.7 bits); lift room 83.8 bits
+L2 | 55.1 26.6 24.0 | 184.2 203.3 267.1 | 27.0, 12.6 | A SIS rank (headroom 1.8 bits); lift room 88.4 bits
+L3 | 50.6 24.7 22.4 | 181.3 246.7 186.6 | 24.5, 12.6 | A SIS rank (headroom 1.3 bits); lift room 90.9 bits
+L4 | 45.3 24.1 22.1 | 180.7 264.5 194.0 | 23.3, 12.6 | A SIS rank (headroom 1.1 bits); lift room 92.1 bits
+L5 | 44.2 28.9 27.9 | 193.5 238.5 178.1 | 28.9, 12.6 | A SIS rank (headroom 2.3 bits); lift room 86.4 bits
+L6 | 49.6 21.9 19.5 | 191.3 199.0 268.4 | 24.0, 12.6 | A SIS rank (headroom 2.3 bits); lift room 91.4 bits
+T  | 44.6 - - | 188.9 - - | terminal A headroom 1.9 bits; coefficient bound 2^15.13
+sum | bytes=62823 (catalog 79672, -16849) | next-witness cells=126725504 (catalog 376020544) | projections=8 | sumchecks=7 (degree 3 relation) | verifier model 6.06 ms | field 128 bits
+
