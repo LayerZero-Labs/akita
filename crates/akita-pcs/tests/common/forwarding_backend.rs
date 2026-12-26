@@ -1,4 +1,4 @@
-//! Test-only forwarding of every prover backend capability from a wrapper
+//! Test-only forwarding of the prover backend capabilities from a wrapper
 //! with an `inner` CPU backend to that backend, for backends that alter one
 //! step of an honest prover. A wrapper names the methods it serves itself;
 //! each named method calls the wrapper's own method of the given name with
@@ -19,6 +19,8 @@ macro_rules! forward_call {
 /// `prepare_root_group`, `build_root_group` and `begin_root_relation` entries
 /// route those methods to the wrapper's own methods instead, and the items of
 /// an optional `recursive_witness_build` block join that trait's impl.
+/// `fork_recursive_witness_build` and `project_recursive_witness` are not
+/// forwarded: without that block they keep the trait's refusing defaults.
 macro_rules! forward_backend {
     (
         $wrapper:ty => $native:ty, F = $F:ty, E = $E:ty

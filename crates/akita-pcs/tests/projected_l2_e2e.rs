@@ -236,7 +236,8 @@ impl Fixture {
     }
 
     /// Proves `data` on `backend` through the prover's backend registry, as
-    /// [`AkitaCommitmentScheme::batched_prove`] does on the CPU backend.
+    /// [`AkitaCommitmentScheme::batched_prove`] does; that method takes the
+    /// concrete CPU backend, so it cannot run a wrapper.
     fn prove_on(
         &self,
         backend: &FirstImageCheckFails,
@@ -339,7 +340,9 @@ forward_backend!(
 /// A failed image check aborts the projected level's fold attempt; the
 /// prover forks the witness build again for an attempt at a later nonce,
 /// and the proof of the accepted attempt verifies. The schedule's one
-/// projected-L2 level is the only one that forks or projects.
+/// projected-L2 level is the only one that forks or projects. The counts
+/// hold because the transcript is fixed and its second attempt passes the
+/// cap.
 #[test]
 fn a_failed_image_check_retries_the_projected_level() {
     common::run_on_large_stack(|| {
@@ -353,10 +356,10 @@ fn a_failed_image_check_retries_the_projected_level() {
         assert_eq!(backend.projections.load(Ordering::SeqCst), 2);
         assert_eq!(backend.forks.load(Ordering::SeqCst), 2);
         if golden_applies() {
-            let honest = hex(&akita_params::digest_descriptor_bytes(&proof));
+            let retried = hex(&akita_params::digest_descriptor_bytes(&proof));
             assert!(
-                !GOLDEN.ends_with(&honest),
-                "the retry proves the honest attempt"
+                !GOLDEN.ends_with(&retried),
+                "the retried proof equals the first attempt's"
             );
         }
     });

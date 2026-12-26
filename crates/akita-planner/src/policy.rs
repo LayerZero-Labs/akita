@@ -76,11 +76,7 @@ impl InnerBasisSource {
     ) -> FoldWitnessNorms {
         match self {
             Self::ProjectedCells { coeff_abs, .. } => {
-                let infinity_norm = u128::from(coeff_abs);
-                FoldWitnessNorms::new(
-                    infinity_norm,
-                    infinity_norm.saturating_mul(ring_dimension as u128),
-                )
+                FoldWitnessNorms::dense(coeff_abs, ring_dimension)
             }
             Self::RawCoefficients { .. } | Self::UnitOneHot | Self::BalancedDigits { .. } => {
                 FoldWitnessNorms::bounded(selected_log_basis, ring_dimension)
