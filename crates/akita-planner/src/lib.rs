@@ -58,6 +58,8 @@ pub use policy::InnerBasisSource;
 pub use root_setup::find_schedule_with_root_setup_mode;
 pub use schedule_params::suffix_opening_layout;
 #[cfg(feature = "test-support")]
+pub use schedule_params::ProjectedL2Suffix;
+#[cfg(feature = "test-support")]
 pub use schedule_params::TestRelationModeFilter;
 
 /// Whether the build carries `akita-params/projected-l2`, which the

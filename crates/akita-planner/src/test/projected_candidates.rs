@@ -139,18 +139,18 @@ fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
     assert!(derive_all(projected_forms(ProjectedResponseDigits::Direct, 2).unwrap()) > 0);
 }
 
-/// A recursive fold and the terminal follow a projected-L2 level at fold `L`,
-/// so its schedule has at least `L + 3` fold levels; where the run-out limit
-/// has no margin at that count, the level has no forms.
+/// The terminal follows a projected-L2 level at fold `L` at the earliest, so
+/// its schedule has at least `L + 2` fold levels; where the run-out limit has
+/// no margin at that count, the level has no forms.
 #[test]
-fn a_projected_level_needs_a_run_out_margin_at_three_more_levels() {
+fn a_projected_level_needs_a_run_out_margin_at_two_more_levels() {
     let direct = ProjectedResponseDigits::Direct;
     let Some(at_fold_2) = projected_forms(direct, 2) else {
         return;
     };
     assert!(!at_fold_2.is_empty());
     let past_the_table = (1..)
-        .find(|&level| AttemptMargin::at(level + 3).is_none())
+        .find(|&level| AttemptMargin::at(level + 2).is_none())
         .unwrap();
     assert_eq!(
         projected_forms(direct, past_the_table).map(|forms| forms.len()),

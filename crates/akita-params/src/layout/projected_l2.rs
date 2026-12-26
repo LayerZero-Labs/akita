@@ -258,7 +258,63 @@ pub struct FoldAcceptance {
     pub response_l2_sq_cap: Option<u128>,
 }
 
+/// `Z_acc = ⌈t·κ₂²·E_s⌉`, the acceptance cap of a fold attempt with
+/// challenges of squared norm `κ₂²` over sources of energy `E_s`, at the
+/// Markov factor `t` ([`crate::RESPONSE_MEAN_MULTIPLIER_NUMERATOR`]) on the
+/// response mean `κ₂²·E_s` (`specs/projected-l2-norm-check.md`, Completeness:
+/// fold attempt). `None` on overflow.
+#[must_use]
+pub fn projected_acceptance_cap(challenge_l2_sq: u128, source_energy: u128) -> Option<u128> {
+    challenge_l2_sq
+        .checked_mul(source_energy)?
+        .checked_mul(crate::RESPONSE_MEAN_MULTIPLIER_NUMERATOR)
+        .map(|numerator| numerator.div_ceil(crate::RESPONSE_MEAN_MULTIPLIER_DENOMINATOR))
+}
+
 impl CommittedGroupParams {
+    /// `E_w`, a bound on the squared norm of the witness this projected-L2
+    /// level emits, for every honest accepted attempt: the caps of its square
+    /// sets, which the verifier enforces and which partition `I_Z`, `I_E` and
+    /// `I_T`, plus `X²` for each other live cell at the level's witness bound
+    /// `X` ([`Self::witness_coeff_abs`]). `None` for a level without the
+    /// check. The level must pass the checks
+    /// [`crate::FoldProofShape::check_projected_l2_level`] runs at
+    /// `opening_batch`, `extension_degree` and `predecessor`.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of those checks, and [`AkitaError::InvalidSetup`] when the
+    /// bound overflows `u128`.
+    pub fn projected_witness_energy(
+        &self,
+        opening_batch: &crate::OpeningClaimsLayout,
+        extension_degree: usize,
+        predecessor: crate::FoldPredecessor,
+    ) -> Result<Option<u128>, AkitaError> {
+        let Some(stored) = &self.projected_l2 else {
+            return Ok(None);
+        };
+        let predecessor_coeff_abs = predecessor.witness_coeff_abs()?;
+        #[cfg(feature = "projected-l2")]
+        return check_level(
+            self,
+            stored,
+            opening_batch,
+            extension_degree,
+            predecessor_coeff_abs,
+        )
+        .map(|checked| Some(checked.witness_energy()));
+        #[cfg(not(feature = "projected-l2"))]
+        check_level(
+            self,
+            stored,
+            opening_batch,
+            extension_degree,
+            predecessor_coeff_abs,
+        )
+        .map(|()| None)
+    }
+
     /// The fold acceptance check on the response of `group`, a group this
     /// level opens.
     ///
@@ -504,13 +560,27 @@ impl ChallengeFilter {
     ///
     /// Returns [`AkitaError::InvalidSetup`] for any other config.
     pub fn check_config(self, group: &GroupOpenPhaseParams) -> Result<(), AkitaError> {
-        let config = group.fold_challenge_config();
         let draw_dimension = match group.opening_method() {
             OpeningMethod::EvaluationTrace => group.inner_commit_matrix_params().ring_dimension(),
             OpeningMethod::SubringCoefficientPacking {
                 challenge_subring_dimension,
             } => challenge_subring_dimension,
         };
+        self.check_draw(&group.fold_challenge_config(), draw_dimension)
+    }
+
+    /// Check that `config` is the shell this choice draws at
+    /// `draw_dimension`, as [`Self::check_config`] does for a group.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::check_config`].
+    pub fn check_draw(
+        self,
+        config: &FoldChallengeDistribution,
+        draw_dimension: usize,
+    ) -> Result<(), AkitaError> {
+        let config = *config;
         if self == Self::Unfiltered
             && FoldChallengeDistribution::production_for_ring_dim(draw_dimension).as_ref()
                 != Some(&config)
@@ -535,6 +605,42 @@ pub enum FoldChallengeRule {
     SelectiveL2,
     /// A projected-L2 level: its stored filter choice.
     ProjectedL2(ChallengeFilter),
+}
+
+/// The witness a terminal fold reads, which
+/// [`crate::FoldSchedule::terminal_source`] derives from the schedule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalSource {
+    /// The balanced digits of a fold without the projected L2 norm check.
+    DigitRange,
+    /// The witness of a projected-L2 level, bounded by its square sets.
+    ProjectedL2,
+}
+
+impl TerminalSource {
+    /// The witness a terminal reads after `producer`, its last nonterminal
+    /// fold: a projected-L2 witness exactly when `producer` runs the check.
+    #[must_use]
+    pub const fn reading(producer: &CommittedGroupParams) -> Self {
+        match producer.projected_l2 {
+            Some(_) => Self::ProjectedL2,
+            None => Self::DigitRange,
+        }
+    }
+
+    /// The rule the terminal draws its fold challenges under. A terminal
+    /// reading digits keeps the selective-L2 rule. A terminal reading a
+    /// projected-L2 witness draws the production family unfiltered: its A
+    /// route is L2 at the fold attempt's acceptance cap
+    /// ([`crate::TerminalFoldParams::projected_acceptance_cap`]), and the
+    /// mean identity holds for an unfiltered draw.
+    #[must_use]
+    pub const fn fold_challenge_rule(self) -> FoldChallengeRule {
+        match self {
+            Self::DigitRange => FoldChallengeRule::SelectiveL2,
+            Self::ProjectedL2 => FoldChallengeRule::ProjectedL2(ChallengeFilter::Unfiltered),
+        }
+    }
 }
 
 /// Stored form of a projected-L2 level.

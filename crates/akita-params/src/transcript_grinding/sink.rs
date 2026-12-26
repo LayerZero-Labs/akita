@@ -92,14 +92,16 @@ pub(crate) trait GrindingPlanSink {
         Ok(())
     }
 
-    /// The terminal fold proof of work at `level` and its challenge message.
+    /// The terminal fold proof of work at `level` and its challenge message,
+    /// drawn under `rule`.
     fn terminal_fold_queries(
         &mut self,
         level: u32,
         terminal: &crate::TerminalFoldParams,
+        rule: crate::FoldChallengeRule,
     ) -> Result<(), AkitaError> {
         let (work, group) =
-            crate::transcript_grinding_plan::terminal_fold_challenge_runs(level, terminal)?;
+            crate::transcript_grinding_plan::terminal_fold_challenge_runs(level, terminal, rule)?;
         self.push(work)?;
         self.push(group)
     }
@@ -160,6 +162,7 @@ impl GrindingPlanSink for PlannerEdgeSink {
         &mut self,
         _level: u32,
         _terminal: &crate::TerminalFoldParams,
+        _rule: crate::FoldChallengeRule,
     ) -> Result<(), AkitaError> {
         let terminal_fold = self.terminal_fold.ok_or_else(|| {
             AkitaError::InvalidSetup("terminal planner edge is missing its fold cost".into())

@@ -920,10 +920,15 @@ pub(crate) fn validate_schedule_challenge_hooks(
             params.fold_challenge_config,
             akita_params::OpeningMethod::EvaluationTrace,
             params.d_a(),
-            matches!(
-                params.inner.matrix.security_route(),
-                akita_params::InnerCommitSecurityRoute::L2 { .. }
-            ),
+            // A terminal reading a projected-L2 witness draws the production
+            // family of its ring dimension unfiltered.
+            match schedule.terminal_fold_challenge_rule() {
+                FoldChallengeRule::ProjectedL2(_) => false,
+                FoldChallengeRule::SelectiveL2 => matches!(
+                    params.inner.matrix.security_route(),
+                    akita_params::InnerCommitSecurityRoute::L2 { .. }
+                ),
+            },
             position,
         ),
     })
@@ -1304,21 +1309,87 @@ mod tests {
         assert!(verifier_view::needs_version_3(&schedule));
     }
 
+    /// The terminal draws by the witness it reads, on an L2 A route. After a
+    /// projected-L2 fold it draws the production (31, 10) family at 64
+    /// unfiltered, priced at `κ₁ = 51` and `κ₂² = 71`; after a digit-range
+    /// fold, the selective-L2 (31, 11) shell, `κ₁ = 53` and `κ₂² = 75`, under
+    /// its `Γ = 18` rejection (`specs/projected-l2-norm-check.md`, Notation).
+    /// Each draw is refused, by the trusted hook and by the family the
+    /// prover and verifier derive, after the other fold.
     #[test]
-    fn a_terminal_reading_a_projected_l2_witness_is_unsupported() {
-        use akita_params::{ChallengeFilter, ProjectedL2Params};
-        let mut schedule = one_recursive_fold_schedule();
-        schedule.recursive_folds[0].params.projected_l2 = Some(ProjectedL2Params {
-            response_acceptance_cap: 1 << 30,
-            response_log_basis: 3,
-            parts: Vec::new(),
-            pieces: Vec::new(),
-            challenge_filter: ChallengeFilter::Unfiltered,
-        });
-        assert!(matches!(
-            schedule.validate_structure(),
-            Err(AkitaError::UnsupportedSchedule(_))
-        ));
+    fn the_terminal_draws_by_the_witness_it_reads() {
+        use akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG;
+        use akita_params::sis::{
+            sis_l2_table_key_for_collision_sq, SisL2TableDigest, SisModulusProfileId,
+            DEFAULT_SIS_SECURITY_POLICY,
+        };
+        use akita_params::{
+            ChallengeFilter, InnerCommitMatrixParams, PhysicalL2NormProofShape, ProjectedL2Params,
+        };
+        let hook = |d: usize| {
+            FoldChallengeDistribution::production_for_ring_dim(d)
+                .ok_or_else(|| AkitaError::InvalidSetup(format!("no production family at {d}")))
+        };
+        let production = FoldChallengeDistribution::production_for_ring_dim(64).unwrap();
+        let shell = FoldChallengeDistribution::SignedSparse(D64_SELECTIVE_L2_CHALLENGE_CONFIG);
+        let schedule = |projected: bool, config: FoldChallengeDistribution| {
+            let mut schedule = one_recursive_fold_schedule();
+            if projected {
+                schedule.recursive_folds[0].params.projected_l2 = Some(ProjectedL2Params {
+                    response_acceptance_cap: 1 << 30,
+                    response_log_basis: 3,
+                    parts: Vec::new(),
+                    pieces: Vec::new(),
+                    challenge_filter: ChallengeFilter::Unfiltered,
+                });
+            }
+            let terminal = &mut schedule.terminal;
+            let width = terminal.inner.matrix.input_width();
+            let key = sis_l2_table_key_for_collision_sq(
+                DEFAULT_SIS_SECURITY_POLICY,
+                SisL2TableDigest::CURRENT,
+                SisModulusProfileId::Q128Offset6A23801F,
+                64,
+                1 << 50,
+            )
+            .unwrap();
+            terminal.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
+                key,
+                width,
+                1 << 30,
+                PhysicalL2NormProofShape::Direct {
+                    physical_response_len: width * 64,
+                },
+            )
+            .unwrap();
+            terminal.fold_challenge_config = config;
+            schedule
+        };
+        let family = |schedule: &FoldSchedule| {
+            schedule
+                .terminal
+                .fold_challenge_family(schedule.terminal_fold_challenge_rule())
+        };
+
+        let after_projected = schedule(true, production);
+        validate_schedule_challenge_hooks(&after_projected, &hook).unwrap();
+        let unfiltered = family(&after_projected).unwrap();
+        assert_eq!(unfiltered.rejection(), None);
+        assert_eq!(unfiltered.collision_operator_bound(), 51);
+        assert_eq!(unfiltered.distribution().challenge_l2_sq_max(), 71);
+        let selective_after_projected = schedule(true, shell);
+        assert!(validate_schedule_challenge_hooks(&selective_after_projected, &hook).is_err());
+        assert!(family(&selective_after_projected).is_err());
+
+        let after_digits = schedule(false, shell);
+        validate_schedule_challenge_hooks(&after_digits, &hook).unwrap();
+        let selective = family(&after_digits).unwrap();
+        assert_eq!(selective.collision_operator_bound(), 18);
+        assert_eq!(selective.distribution().l1_norm(), 53);
+        assert_eq!(selective.distribution().challenge_l2_sq_max(), 75);
+        let unfiltered_after_digits = schedule(false, production);
+        assert!(validate_schedule_challenge_hooks(&unfiltered_after_digits, &hook).is_err());
+        assert!(family(&unfiltered_after_digits).is_err());
     }
 
     #[test]

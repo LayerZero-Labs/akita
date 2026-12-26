@@ -10,9 +10,9 @@ use akita_params::sis::{
 use akita_params::TerminalResponseShape;
 use akita_params::{
     shared_d_digit_log_basis, validate_role_dims, CommitmentSliceGeometry,
-    CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldSchedule,
-    GadgetDigits, GroupOpenPhaseParams, ProjectedCells, SegmentBound, SisL2TableDigest,
-    TerminalCoeffWidth, TerminalFoldParams, TerminalRiceEncoding,
+    CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldChallengeRule,
+    FoldSchedule, GadgetDigits, GroupOpenPhaseParams, ProjectedCells, SegmentBound,
+    SisL2TableDigest, TerminalCoeffWidth, TerminalFoldParams, TerminalRiceEncoding,
 };
 
 use crate::candidate::{l2_inner_matrix, selective_l2_inner_matrix, SelectiveL2CandidateGeometry};
@@ -518,6 +518,12 @@ fn audit_projected_l2_a_matrix(
 #[derive(Clone, Copy)]
 struct TerminalL2ModelState {
     fold_level: usize,
+    /// The schedule's [`FoldSchedule::terminal_fold_challenge_rule`].
+    rule: FoldChallengeRule,
+    /// The terminal's [`TerminalFoldParams::projected_acceptance_cap`] at
+    /// the witness energy of the fold it reads, which the projected-L2 rule
+    /// prices the terminal's L2 route at.
+    acceptance_cap: Option<u128>,
 }
 
 /// Audit the terminal fold. `expected_coeff_width` is the cell width the
@@ -602,10 +608,49 @@ fn audit_terminal(
         .checked_add(expected_e_field_elems)
         .and_then(|value| value.checked_add(expected_t_field_elems))
         .ok_or_else(|| invalid(label, "terminal response coordinates overflow"))?;
-    if matches!(
+    let l2_route = matches!(
         params.inner.matrix.security_route(),
         akita_params::InnerCommitSecurityRoute::L2 { .. }
-    ) {
+    );
+    // Extension seam: projected L2 norm check (#538). A terminal reading a
+    // projected-L2 witness prices A at its draw's collision operator bound,
+    // at the fold attempt's acceptance cap, over its one `Direct` shape.
+    if let FoldChallengeRule::ProjectedL2(_) = model_state.rule {
+        let cap = model_state.acceptance_cap.ok_or_else(|| {
+            AkitaError::Internal(
+                "a terminal reading a projected-L2 witness without its acceptance cap".into(),
+            )
+        })?;
+        if !l2_route || params.response_l2_sq_cap() != Some(cap) {
+            return Err(invalid(
+                label,
+                "terminal reading a projected-L2 witness is not an L2 route at its acceptance cap",
+            ));
+        }
+        let family = params.fold_challenge_family(model_state.rule)?;
+        let expected = l2_inner_matrix(
+            policy,
+            d,
+            expected_width,
+            family.collision_operator_bound(),
+            cap,
+            akita_params::PhysicalL2NormProofShape::Direct {
+                physical_response_len: expected_z_coords,
+            },
+        )?
+        .ok_or_else(|| {
+            invalid(
+                label,
+                "L2 A matrix has no secure Euclidean row at the terminal's acceptance cap",
+            )
+        })?;
+        if params.inner.matrix != expected {
+            return Err(invalid(
+                label,
+                "L2 A matrix disagrees with canonical cap, proof shape, table, or rank",
+            ));
+        }
+    } else if l2_route {
         if sparse.operator_norm_rejection(d).is_none() {
             return Err(invalid(label, "terminal L2 challenge is not certified"));
         }
@@ -761,6 +806,27 @@ pub(crate) fn audit_resolved_schedule(
     if projected {
         audit_projected_l2_table(policy)?;
     }
+    // A terminal reading a projected-L2 witness is priced at the energy of
+    // that witness, which the walk derives at the layout it is opened with.
+    let terminal_rule = schedule.terminal_fold_challenge_rule();
+    let terminal_acceptance_cap = match terminal_rule {
+        FoldChallengeRule::SelectiveL2 => None,
+        FoldChallengeRule::ProjectedL2(_) => {
+            let witness_energy =
+                walk_nonterminal_levels(schedule, policy, profiles.opening_layout()?)?
+                    .last_witness_energy
+                    .ok_or_else(|| {
+                        AkitaError::Internal(
+                            "a terminal reading a projected-L2 witness without its energy".into(),
+                        )
+                    })?;
+            Some(
+                schedule
+                    .terminal
+                    .projected_acceptance_cap(policy.claim_ext_degree, witness_energy)?,
+            )
+        }
+    };
 
     visit_schedule_groups(schedule, |group| {
         let label = group.position().to_string();
@@ -795,14 +861,18 @@ pub(crate) fn audit_resolved_schedule(
                     .map_err(|error| invalid(&label, &error.to_string()))?;
                 audit_terminal(
                     params,
-                    TerminalL2ModelState { fold_level },
+                    TerminalL2ModelState {
+                        fold_level,
+                        rule: terminal_rule,
+                        acceptance_cap: terminal_acceptance_cap,
+                    },
                     policy,
                     expected_coeff_width,
                 )
             }
         }
     })?;
-    if projected {
+    if projected && terminal_acceptance_cap.is_none() {
         walk_nonterminal_levels(schedule, policy, profiles.opening_layout()?)?;
     }
     Ok(())
@@ -906,14 +976,22 @@ mod tests {
         policy.witness_chunk = akita_params::MultiChunkProfileId::W2R3.cfg();
         audit_terminal(
             &terminal,
-            TerminalL2ModelState { fold_level: 3 },
+            TerminalL2ModelState {
+                fold_level: 3,
+                rule: FoldChallengeRule::SelectiveL2,
+                acceptance_cap: None,
+            },
             &policy,
             TerminalCoeffWidth::I16,
         )
         .expect("terminal after the chunked prefix");
         let error = audit_terminal(
             &terminal,
-            TerminalL2ModelState { fold_level: 2 },
+            TerminalL2ModelState {
+                fold_level: 2,
+                rule: FoldChallengeRule::SelectiveL2,
+                acceptance_cap: None,
+            },
             &policy,
             TerminalCoeffWidth::I16,
         )
@@ -931,7 +1009,11 @@ mod tests {
         let mut terminal = l2_terminal(&policy, RESPONSE_CAP);
         audit_terminal(
             &terminal,
-            TerminalL2ModelState { fold_level: 3 },
+            TerminalL2ModelState {
+                fold_level: 3,
+                rule: FoldChallengeRule::SelectiveL2,
+                acceptance_cap: None,
+            },
             &policy,
             TerminalCoeffWidth::I16,
         )
@@ -955,7 +1037,11 @@ mod tests {
         .expect("locally well-formed matrix with a stale table bucket");
         assert!(audit_terminal(
             &terminal,
-            TerminalL2ModelState { fold_level: 3 },
+            TerminalL2ModelState {
+                fold_level: 3,
+                rule: FoldChallengeRule::SelectiveL2,
+                acceptance_cap: None,
+            },
             &policy,
             TerminalCoeffWidth::I16,
         )
@@ -966,7 +1052,11 @@ mod tests {
     fn terminal_audit_admits_i32_cells_only_at_the_width_an_admitted_policy_fixes() {
         const WIDE_RESPONSE_CAP: u128 = 4_000_000_000;
         const X_TERM: u128 = 40_000;
-        let state = TerminalL2ModelState { fold_level: 3 };
+        let state = TerminalL2ModelState {
+            fold_level: 3,
+            rule: FoldChallengeRule::SelectiveL2,
+            acceptance_cap: None,
+        };
         let wide = PlannerPolicy {
             terminal_response_policy: TerminalResponsePolicyId::I32CellsSearchedRiceV1,
             ..policy()

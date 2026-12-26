@@ -318,21 +318,19 @@ pub(super) fn process_candidate_batch(
         .projected_l2
         .filter(|_| ctx.projected_l2_route.requires_placement())
         .map(|placement| placement.fold_level);
-    // Extension seam: projected L2 norm check (#538). A level reading a
-    // projected-L2 witness is not terminal: a terminal sizes its certified
-    // response cap from balanced digits of its inner basis
-    // (`TerminalFoldParams::try_from_expanded_group`).
+    let terminal_follows_placement = required_level.is_some_and(|level| state.level > level)
+        && ctx.projected_l2_route.requires_terminal_after_placement();
     let projected_source_abs = state.projected_source_abs();
-    let terminal = if projected_source_abs.is_some()
-        || required_level.is_some_and(|level| state.level <= level)
-    {
+    let terminal = if required_level.is_some_and(|level| state.level <= level) {
         Vec::new()
     } else {
         generated.terminal
     };
     let mut generated_folds = Vec::new();
     for candidate in generated.folds {
-        if required_level == Some(state.level) && candidate.params.projected_l2.is_none() {
+        if terminal_follows_placement
+            || (required_level == Some(state.level) && candidate.params.projected_l2.is_none())
+        {
             continue;
         }
         if let Some(source_abs) = projected_source_abs {

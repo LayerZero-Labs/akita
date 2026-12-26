@@ -55,9 +55,10 @@ pub use prefix::NttPrefixRequirement;
 #[cfg(feature = "projected-l2")]
 pub use projected_l2::SquareSetCells;
 pub use projected_l2::{
-    ChallengeFilter, FoldAcceptance, FoldChallengeRule, ProjectedCellBounds, ProjectedCells,
-    ProjectedL2Params, ProjectedL2Placement, ProjectedL2Shape, ProjectedPart, ProjectedPartShape,
-    ProjectedPiece, ProjectedResponseDigits, ProjectedSquareSet, ResponsePlanes,
+    projected_acceptance_cap, ChallengeFilter, FoldAcceptance, FoldChallengeRule,
+    ProjectedCellBounds, ProjectedCells, ProjectedL2Params, ProjectedL2Placement, ProjectedL2Shape,
+    ProjectedPart, ProjectedPartShape, ProjectedPiece, ProjectedResponseDigits, ProjectedSquareSet,
+    ResponsePlanes, TerminalSource,
 };
 pub use proof_size::{
     extension_opening_reduction_level_bytes, extension_opening_reduction_proof_bytes, field_bytes,
