@@ -10,14 +10,14 @@ use akita_cpu_backend::projected_l2::{
     add_projection_weights, add_square_set_weights, project_segments, PartCells, ProjectionBoundary,
 };
 use akita_error::AkitaError;
-use akita_params::test_fixtures::ProjectedL2Fixture;
+use akita_params::test_fixtures::{projected_l2_relation_geometry, ProjectedL2Fixture};
 use akita_params::{
-    ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPiece, ProjectedSquareSet,
-    SquareSetCells,
+    FoldPredecessor, FoldProofShape, ProjectedCells, ProjectedL2Params, ProjectedL2Shape,
+    ProjectedPiece, ProjectedSquareSet, SquareSetCells, WitnessCoeffBound,
 };
 use akita_projection::transpose::PreparedTranspose;
 use akita_projection::{eval_transpose_at_point, eval_transpose_slab, Projection};
-use akita_types::ProjectedL2Terms;
+use akita_types::{ProjectedL2Message, ProjectedL2Terms};
 use jolt_field::{Field, Prime128Offset6A23801F as F, Ring};
 use levels::{derive, level, plane_parts_level, Level};
 use rand::rngs::StdRng;
@@ -86,6 +86,59 @@ fn witness(level: &Level, rng: &mut StdRng, random: bool) -> Vec<i8> {
         .collect()
 }
 
+/// Checks `message` against its definitions over the witness `cells`: each
+/// square sum is its set's sum of squares, and each image is `Π·w`.
+fn assert_message_matches_its_definitions(
+    level: &Level,
+    cells: &[i32],
+    message: &ProjectedL2Message,
+    rng: &mut StdRng,
+    context: &str,
+) {
+    let shape = &level.shape;
+    for (set, &sum) in shape.square_sets().iter().zip(&message.square_sums) {
+        let expected: u128 = set
+            .span()
+            .filter(|&i| contains(level, set, i))
+            .map(|i| u128::from(cells[i].unsigned_abs()).pow(2))
+            .sum();
+        assert_eq!(sum, expected, "{:?} {context}", set.cells());
+    }
+    for (part, image) in message.images.iter().enumerate() {
+        let plan = shape.projection_plan(part).unwrap();
+        let mut part_cells = vec![F::from_u64(0); plan.domain_len()];
+        for set in shape.square_sets().iter().filter(|set| set.part() == part) {
+            for i in set.span().filter(|&i| contains(level, set, i)) {
+                part_cells[i] = F::from_i64(i64::from(cells[i]));
+            }
+        }
+        // ⟨λ, Πw⟩ = ⟨Πᵀλ, w⟩ at random λ fixes the image, with the table of
+        // Πᵀλ pinned to the verifier's point evaluation.
+        for _ in 0..2 {
+            let lambda = random_field(rng, plan.num_outputs());
+            let mut transpose = vec![F::from_u64(0); plan.domain_len()];
+            eval_transpose_slab(&plan, SEED, &lambda, 0, &mut transpose).unwrap();
+            let point = random_field(rng, shape.domain_vars());
+            assert_eq!(
+                multilinear_eval(&transpose, &point).unwrap(),
+                eval_transpose_at_point(&plan, SEED, &lambda, &point).unwrap(),
+                "part {part} {context}"
+            );
+            let projected: F = lambda
+                .iter()
+                .zip(&image.y)
+                .map(|(&l, &y)| l * F::from_i64(y))
+                .sum();
+            let adjoint: F = transpose
+                .iter()
+                .zip(&part_cells)
+                .map(|(&v, &w)| v * w)
+                .sum();
+            assert_eq!(projected, adjoint, "part {part} {context}");
+        }
+    }
+}
+
 #[test]
 fn images_and_square_sums_match_their_definitions() {
     let mut rng = StdRng::seed_from_u64(11);
@@ -102,54 +155,72 @@ fn images_and_square_sums_match_their_definitions() {
             )
             .unwrap()
             .expect("an honest image passes its plan");
-
-            for (set, &sum) in shape.square_sets().iter().zip(&message.square_sums) {
-                let expected: u128 = set
-                    .span()
-                    .filter(|&i| contains(&level, set, i))
-                    .map(|i| u128::from(digits[i].unsigned_abs()).pow(2))
-                    .sum();
-                assert_eq!(
-                    sum,
-                    expected,
-                    "{:?} at {fold_digits} fold digits",
-                    set.cells()
-                );
-            }
-            for (part, image) in message.images.iter().enumerate() {
-                let plan = shape.projection_plan(part).unwrap();
-                let mut cells = vec![F::from_u64(0); plan.domain_len()];
-                for set in shape.square_sets().iter().filter(|set| set.part() == part) {
-                    for i in set.span().filter(|&i| contains(&level, set, i)) {
-                        cells[i] = F::from_i64(i64::from(digits[i]));
-                    }
-                }
-                // ⟨λ, Πw⟩ = ⟨Πᵀλ, w⟩ at random λ fixes the image, with the
-                // table of Πᵀλ pinned to the verifier's point evaluation.
-                for _ in 0..2 {
-                    let lambda = random_field(&mut rng, plan.num_outputs());
-                    let mut transpose = vec![F::from_u64(0); plan.domain_len()];
-                    eval_transpose_slab(&plan, SEED, &lambda, 0, &mut transpose).unwrap();
-                    let point = random_field(&mut rng, shape.domain_vars());
-                    assert_eq!(
-                        multilinear_eval(&transpose, &point).unwrap(),
-                        eval_transpose_at_point(&plan, SEED, &lambda, &point).unwrap(),
-                        "part {part} at {fold_digits} fold digits"
-                    );
-                    let projected: F = lambda
-                        .iter()
-                        .zip(&image.y)
-                        .map(|(&l, &y)| l * F::from_i64(y))
-                        .sum();
-                    let adjoint: F = transpose.iter().zip(&cells).map(|(&v, &w)| v * w).sum();
-                    assert_eq!(
-                        projected, adjoint,
-                        "part {part} at {fold_digits} fold digits"
-                    );
-                }
-            }
+            let cells: Vec<i32> = digits.iter().map(|&digit| digit.into()).collect();
+            assert_message_matches_its_definitions(
+                &level,
+                &cells,
+                &message,
+                &mut rng,
+                &format!("at {fold_digits} fold digits"),
+            );
         }
     }
+}
+
+/// An `I16` store projects at the `i16` extremes, `±(2^15 − 1)` and
+/// `−2^15`, on a level whose part bound reaches past them: a response cap of
+/// `2^34` over a predecessor bound of `2^12`.
+#[test]
+fn an_i16_store_projects_at_the_cell_extremes() {
+    let cap = 1u128 << 34;
+    let fixture = ProjectedL2Fixture::with_form(4, 1, |fixture| {
+        let mut stored = fixture.stored();
+        stored.response_acceptance_cap = cap;
+        stored.pieces[0].cap = cap;
+        stored
+    });
+    let shape = FoldProofShape::derive(
+        &fixture.lp,
+        &fixture.opening,
+        1,
+        projected_l2_relation_geometry(&fixture.lp, &fixture.opening),
+        FoldPredecessor::Level(WitnessCoeffBound::Closed(1 << 12)),
+        None,
+    )
+    .unwrap()
+    .projected_l2()
+    .unwrap()
+    .clone();
+    let level = Level {
+        shape,
+        witness_len: fixture.witness_len,
+    };
+    assert!(level.shape.parts()[0].cell_abs_bound() >= 1 << 15);
+    let response = level
+        .shape
+        .square_sets()
+        .iter()
+        .find(|set| set.cells() == ProjectedCells::Response)
+        .unwrap();
+    let mut cells = vec![0i16; level.witness_len];
+    for (i, cell) in response.span().zip([i16::MAX, -i16::MAX, i16::MIN]) {
+        cells[i] = cell;
+    }
+    let message = project_segments(
+        &WitnessCoeffs::from_i16_cells(cells.clone()),
+        &level.shape,
+        &projections(&level.shape),
+    )
+    .unwrap()
+    .expect("an honest image passes its plan");
+    let cells: Vec<i32> = cells.into_iter().map(i32::from).collect();
+    assert_message_matches_its_definitions(
+        &level,
+        &cells,
+        &message,
+        &mut StdRng::seed_from_u64(5),
+        "at the i16 extremes",
+    );
 }
 
 #[test]
