@@ -11,6 +11,8 @@ mod fold_response;
 pub use fold_response::{ProverCapacity, WitnessCoeffBound, WitnessConsumer, PROVER_CAPACITY};
 mod native_root;
 mod profiles;
+#[cfg(feature = "projected-l2")]
+mod run_out;
 mod sis_occurrences;
 mod sizing;
 
@@ -781,6 +783,10 @@ impl FoldSchedule {
             return Err(AkitaError::InvalidSetup(
                 "terminal fold and response lengths must be nonzero".to_string(),
             ));
+        }
+        #[cfg(feature = "projected-l2")]
+        if self.has_projected_l2_level() {
+            self.validate_run_out_limit()?;
         }
         Ok(())
     }

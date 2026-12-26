@@ -13,6 +13,8 @@ use akita_error::AkitaError;
 
 #[cfg(feature = "projected-l2")]
 mod projected_l2;
+#[cfg(feature = "projected-l2")]
+mod run_out_table;
 
 /// D=64 exact shell used by the selective-L2 operator-norm route.
 ///
@@ -152,6 +154,49 @@ pub(crate) struct OperatorNormCertificate {
     /// `floor(log2)` of the accepted-set size the certificate proves. Fold
     /// grinding prices each challenge as uniform on a set of this size.
     pub(crate) accepted_set_bits: u32,
+    /// Run-out bounds of this row's pools at the certified rate.
+    #[cfg(feature = "projected-l2")]
+    pub(crate) run_out: RunOutTable,
+}
+
+/// Upper bounds on the probability that one message runs out, at the
+/// certified rate `p0·N_raw/2^K` of the row's certificate: entry `W - 1` is
+/// `(B, ρ)` with `B` the pool the sampler sizes for `W` challenges and `ρ` a
+/// bound on `P[Bin(B, p0·N_raw/2^K) < W]` in units of `2^-64`, rounded up.
+/// The table ends at the largest `W` whose bound is within the projected L2
+/// norm check's margin `m(1)`; `scripts/operator_norm/run_out_tables.py`
+/// generates it from the certificate files with exact arithmetic.
+#[cfg(feature = "projected-l2")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunOutTable(pub(crate) &'static [(u32, u64)]);
+
+#[cfg(feature = "projected-l2")]
+impl RunOutTable {
+    /// The bound for `count` challenges drawn from a pool of `pool`
+    /// candidates.
+    ///
+    /// # Errors
+    ///
+    /// [`AkitaError::UnsupportedSchedule`] when `count` is past the table, and
+    /// [`AkitaError::InvalidSetup`] when the table's pool is not `pool`.
+    pub(crate) fn bound(self, count: usize, pool: usize) -> Result<u64, AkitaError> {
+        let (table_pool, bound) = count
+            .checked_sub(1)
+            .and_then(|index| self.0.get(index))
+            .copied()
+            .ok_or_else(|| {
+                AkitaError::UnsupportedSchedule(format!(
+                    "a filtered draw of {count} challenges has no run-out bound within the \
+                     completeness margin"
+                ))
+            })?;
+        if usize::try_from(table_pool).ok() != Some(pool) {
+            return Err(AkitaError::InvalidSetup(
+                "the run-out table's pool disagrees with the sampler's".into(),
+            ));
+        }
+        Ok(bound)
+    }
 }
 
 /// Every certified filter. The fold draw absorbs no payload, so the rows a
@@ -172,6 +217,8 @@ pub(crate) const OPERATOR_NORM_CERTIFICATES: &[OperatorNormCertificate] = &[
             fail_bits: (64, 100),
         },
         accepted_set_bits: 128,
+        #[cfg(feature = "projected-l2")]
+        run_out: run_out_table::D64,
     },
     // In-range rate 0.7692, sizing predicate rate 0.78 (about 3.8 standard
     // errors below the 0.7908 measured on 20,000 draws). The certificate
@@ -188,6 +235,8 @@ pub(crate) const OPERATOR_NORM_CERTIFICATES: &[OperatorNormCertificate] = &[
             fail_bits: (132, 100),
         },
         accepted_set_bits: 128,
+        #[cfg(feature = "projected-l2")]
+        run_out: run_out_table::D128,
     },
     #[cfg(feature = "projected-l2")]
     projected_l2::D256_CERTIFICATE,
@@ -292,6 +341,35 @@ mod tests {
                 row.rejection,
                 "{file}"
             );
+        }
+    }
+
+    /// Each run-out entry is at the pool the sampler sizes for its count, and
+    /// a count past a row's table has no bound.
+    #[cfg(feature = "projected-l2")]
+    #[test]
+    fn run_out_tables_are_at_the_sampler_pools() {
+        use crate::sampler::SparseChallengeShell;
+
+        for row in OPERATOR_NORM_CERTIFICATES {
+            let shell =
+                SparseChallengeShell::new(row.ring_dimension, &row.config, Some(row.rejection))
+                    .unwrap();
+            for (index, &(pool, bound)) in row.run_out.0.iter().enumerate() {
+                let stream = shell.stream(index + 1).unwrap();
+                assert_eq!(
+                    stream.candidates(),
+                    pool as usize,
+                    "D{}",
+                    row.ring_dimension
+                );
+                assert_eq!(stream.run_out_bound(), Ok(bound));
+            }
+            let past = shell.stream(row.run_out.0.len() + 1).unwrap();
+            assert!(matches!(
+                past.run_out_bound(),
+                Err(AkitaError::UnsupportedSchedule(_))
+            ));
         }
     }
 
