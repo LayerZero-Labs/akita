@@ -20,6 +20,18 @@ use super::FoldSchedule;
 use crate::{CommittedGroupParams, TerminalFoldParams};
 use attempt_margin_table::ATTEMPT_MARGIN;
 
+// `AttemptMargin::horizon` searches the table by bisection, and the planner
+// bounds the margin of every schedule longer than `n` fold levels by `m(n)`.
+const _: () = {
+    let mut rest: &[u64] = &ATTEMPT_MARGIN;
+    while let [margin, tail @ ..] = rest {
+        if let [next, ..] = tail {
+            assert!(*next <= *margin);
+        }
+        rest = tail;
+    }
+};
+
 /// The margin `m(n_L)` of the run-out limit at a schedule of `n_L` fold
 /// levels, in units of `2^-64`, rounded down. It falls as `n_L` grows, since
 /// `p_req(n_L)` rises.
@@ -168,13 +180,6 @@ impl FoldSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The planner bounds the margin of every schedule longer than `n` fold
-    /// levels by `m(n)`.
-    #[test]
-    fn the_attempt_margin_never_increases() {
-        assert!(ATTEMPT_MARGIN.windows(2).all(|pair| pair[1] <= pair[0]));
-    }
 
     /// A loss fits the margin at exactly the fold-level counts up to its
     /// horizon.
