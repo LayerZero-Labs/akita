@@ -16,8 +16,12 @@ use akita_error::AkitaError;
 use std::ops::Range;
 
 #[cfg(feature = "projected-l2")]
+mod cells;
+#[cfg(feature = "projected-l2")]
 mod checks;
 mod planes;
+#[cfg(feature = "projected-l2")]
+pub use cells::SquareSetCells;
 #[cfg(feature = "projected-l2")]
 pub(crate) use checks::derive_shape;
 use planes::digit_norm_bound;
@@ -590,6 +594,21 @@ impl ProjectedL2Shape {
     #[must_use]
     pub const fn response_planes(&self) -> ResponsePlanes {
         self.response_planes
+    }
+
+    /// The cells of every square set, in stored order.
+    #[cfg(feature = "projected-l2")]
+    pub fn square_set_cells(&self) -> impl ExactSizeIterator<Item = SquareSetCells> + '_ {
+        self.square_sets.iter().map(|set| match set.cells {
+            ProjectedCells::ResponsePlane { plane } => SquareSetCells::Plane {
+                span: set.span.clone(),
+                plane: plane as usize,
+                planes: self.response_planes,
+            },
+            ProjectedCells::Response | ProjectedCells::Opening | ProjectedCells::InnerImage => {
+                SquareSetCells::Interval(set.span.clone())
+            }
+        })
     }
 
     /// Check that the response norm the square sums bound is at most

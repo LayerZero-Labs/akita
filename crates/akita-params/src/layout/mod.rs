@@ -52,6 +52,8 @@ pub use params::{
     OuterCommitMatrixParams, PrecommittedGroupAdmissionPolicy, SisModulusProfileId,
 };
 pub use prefix::NttPrefixRequirement;
+#[cfg(feature = "projected-l2")]
+pub use projected_l2::SquareSetCells;
 pub use projected_l2::{
     ChallengeFilter, FoldChallengeRule, ProjectedCellBounds, ProjectedCells, ProjectedL2Params,
     ProjectedL2Shape, ProjectedPart, ProjectedPartShape, ProjectedPiece, ProjectedSquareSet,
