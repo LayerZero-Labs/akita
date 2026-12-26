@@ -9,7 +9,7 @@ use crate::layout::projected_l2::top_plane_scale;
 use crate::sis::{fold_witness_beta_inf, FoldChallengeNorms, FoldWitnessNorms};
 use crate::{
     balanced_signed_digit_abs_bound, CommittedGroupParams, GroupOpenPhaseParams, OpeningMethod,
-    ProjectedCellBounds, ProjectedCells,
+    ProjectedCellBounds, ProjectedCells, TerminalCoeffWidth, TerminalResponsePolicyId,
 };
 
 fn overflow() -> AkitaError {
@@ -259,6 +259,101 @@ impl CommittedGroupParams {
 }
 
 impl FoldSchedule {
+    /// Coefficient bound of the source the terminal fold commits: its
+    /// producer's [`CommittedGroupParams::witness_coeff_abs`], doubled under
+    /// the tensor subfield projection that `extension_degree` selects.
+    fn terminal_source_abs(&self, extension_degree: usize) -> Result<u64, AkitaError> {
+        let producer = self
+            .recursive_folds
+            .last()
+            .map_or(&self.root.params, |fold| &fold.params);
+        committed_source_abs(
+            CommittedSourceEncoding::for_producer(
+                OpeningMethod::EvaluationTrace,
+                extension_degree,
+                self.terminal.d_a(),
+                0,
+                false,
+            ),
+            producer.witness_coeff_abs()?,
+        )
+    }
+
+    /// `β_∞` of the terminal fold: the largest absolute coefficient of an
+    /// honest terminal response, by the envelope `sis::fold_witness_beta_inf`
+    /// over the terminal's live blocks at the coefficient bound of the source
+    /// it commits.
+    ///
+    /// `extension_degree` selects the source encoding of the terminal fold,
+    /// which the schedule does not store.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the producer's witness basis
+    /// has no signed-digit kernel, the terminal has no live block, or the
+    /// bound overflows.
+    pub fn terminal_response_beta_inf(&self, extension_degree: usize) -> Result<u128, AkitaError> {
+        response_abs(
+            self.terminal.blocks.live_blocks,
+            1,
+            &self.terminal.fold_challenge_config,
+            self.terminal.d_a(),
+            self.terminal_source_abs(extension_degree)?,
+        )
+    }
+
+    /// Extension seam: projected L2 norm check (#538). The terminal cell
+    /// width `policy` fixes for this schedule: `I16` on a Linf route, and
+    /// [`TerminalResponsePolicyId::l2_route_coeff_width`] at
+    /// [`Self::terminal_response_beta_inf`] on an L2 route.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`TerminalResponsePolicyId::l2_route_coeff_width`]
+    /// and [`Self::terminal_response_beta_inf`].
+    pub fn terminal_coeff_width(
+        &self,
+        policy: TerminalResponsePolicyId,
+        extension_degree: usize,
+    ) -> Result<TerminalCoeffWidth, AkitaError> {
+        match self.terminal.response_l2_sq_cap() {
+            Some(cap) => policy
+                .l2_route_coeff_width(cap, || self.terminal_response_beta_inf(extension_degree)),
+            None => Ok(TerminalCoeffWidth::I16),
+        }
+    }
+
+    /// Extension seam: projected L2 norm check (#538). Store
+    /// [`Self::terminal_coeff_width`] as the terminal group's cell width. The
+    /// planner applies it to every schedule it assembles, after
+    /// `TerminalResponseShape::derive` fixed the rest of the shape. The
+    /// width depends on the producer fold, which a terminal-only suffix does
+    /// not know, so the planner ranks candidates by the descriptor of their
+    /// `I16` form; an `I32` schedule's descriptor carries the width that this
+    /// method stores after ranking.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::terminal_coeff_width`], and
+    /// [`AkitaError::Internal`] when the terminal shape does not have exactly
+    /// one group.
+    pub fn fix_terminal_coeff_width(
+        &mut self,
+        policy: TerminalResponsePolicyId,
+        extension_degree: usize,
+    ) -> Result<(), AkitaError> {
+        let coeff_width = self.terminal_coeff_width(policy, extension_degree)?;
+        match self.terminal.response_shape.layout.groups.as_mut_slice() {
+            [group] => {
+                group.coeff_width = coeff_width;
+                Ok(())
+            }
+            _ => Err(AkitaError::Internal(
+                "terminal response shape does not have exactly one group".into(),
+            )),
+        }
+    }
+
     /// Reject a schedule in which an honest fold can exceed `capacity` in
     /// absolute value, in a response its prover accepted or in one block's
     /// contribution to a response.
@@ -332,22 +427,12 @@ impl FoldSchedule {
             )?;
             producer = &fold.params;
         }
-        let terminal_source_abs = committed_source_abs(
-            CommittedSourceEncoding::for_producer(
-                OpeningMethod::EvaluationTrace,
-                extension_degree,
-                self.terminal.d_a(),
-                0,
-                false,
-            ),
-            producer.witness_coeff_abs()?,
-        )?;
         let terminal = response_abs(
             1,
             1,
             &self.terminal.fold_challenge_config,
             self.terminal.d_a(),
-            terminal_source_abs,
+            self.terminal_source_abs(extension_degree)?,
         )?;
         if terminal > capacity {
             return Err(over_capacity("terminal fold", BLOCK, terminal));
@@ -362,7 +447,9 @@ mod tests {
 
     use super::*;
     use crate::test_fixtures::{sample_level_params, ProjectedL2Fixture};
-    use crate::{PolynomialGroupLayout, ProjectedCellBounds, ProjectedPiece};
+    use crate::{
+        FoldParams, PolynomialGroupLayout, ProjectedCellBounds, ProjectedPiece, TerminalFoldParams,
+    };
 
     const I32_CAPACITY: u128 = i32::MAX as u128;
 
@@ -479,6 +566,40 @@ mod tests {
         assert_eq!(
             params.accepted_fold_response_abs(None).unwrap(),
             own_worst_response(&params, None)
+        );
+    }
+
+    #[test]
+    fn terminal_beta_inf_folds_the_producer_witness_bound_over_the_live_blocks() {
+        let producer = sample_level_params();
+        let source = u128::from(producer.witness_coeff_abs().unwrap());
+        let mut terminal = TerminalFoldParams::from_expanded_group(sample_level_params());
+        terminal.blocks.live_blocks = 6;
+        terminal.fold_challenge_config = FoldChallengeDistribution::pm1_only(31);
+        assert!(31 < terminal.d_a());
+        let schedule = FoldSchedule {
+            root_accumulated_setup_prefix_len: 0,
+            root: FoldParams {
+                params: producer,
+                input_witness_len: 0,
+                output_witness_len: 0,
+            },
+            recursive_folds: Vec::new(),
+            terminal,
+        };
+        assert_eq!(
+            schedule.terminal_response_beta_inf(1).unwrap(),
+            6 * 31 * source
+        );
+        assert_eq!(
+            schedule.terminal_response_beta_inf(2).unwrap(),
+            6 * 31 * 2 * source
+        );
+        assert_eq!(
+            schedule
+                .terminal_coeff_width(TerminalResponsePolicyId::I32CellsSearchedRiceV1, 1)
+                .unwrap(),
+            TerminalCoeffWidth::I16
         );
     }
 }

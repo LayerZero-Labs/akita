@@ -216,11 +216,13 @@ pub fn max_response_linf_for_role_a_collision(
     collision_linf_capacity.checked_div(price_per_unit)
 }
 
-/// Signed-`i16` coefficient limit of the terminal `z` wire encoding.
+/// Signed-`i16` coefficient limit of the terminal `z` wire encoding of an
+/// `I16` group.
 ///
-/// Terminal `z` segments decode through `i16::try_from` and reject as
-/// `InvalidProof` above this magnitude, so a certified cap larger than this is
-/// not a usable cap. This limit is independent of the SIS capacity.
+/// `I16` terminal `z` segments decode through `i16::try_from` and reject as
+/// `InvalidProof` above this magnitude, so a certified Linf cap larger than
+/// this is not a usable cap. This limit is independent of the SIS capacity.
+/// An `I32` group decodes within its own bound (`TerminalCoeffWidth::I32`).
 pub const TERMINAL_RESPONSE_WIRE_LINF_LIMIT: u128 = i16::MAX as u128;
 
 /// The certified terminal-response `L∞` cap. **This is the only implementation.**

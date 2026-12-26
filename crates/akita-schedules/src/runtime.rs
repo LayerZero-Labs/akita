@@ -840,7 +840,7 @@ pub fn materialize_candidate_schedule(
             "a fold schedule requires root and terminal folds".to_string(),
         )
     })?;
-    let schedule = FoldSchedule {
+    let mut schedule = FoldSchedule {
         root_accumulated_setup_prefix_len,
         root: FoldParams {
             params: (*root.params).clone(),
@@ -861,6 +861,10 @@ pub fn materialize_candidate_schedule(
             ..terminal_response.params.clone()
         },
     };
+    // Extension seam: projected L2 norm check (#538). The terminal's cell
+    // width depends on the witness bound of the fold before it, so it is
+    // fixed here rather than with the rest of the terminal shape.
+    schedule.fix_terminal_coeff_width(policy.terminal_response_policy, policy.claim_ext_degree)?;
     crate::resolve::validate_canonical_transition_lengths(
         root_layout,
         &schedule,
