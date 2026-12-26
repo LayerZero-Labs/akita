@@ -185,7 +185,7 @@ mod tests {
         let digits = packed.coeffs().packed().unwrap();
         let bounds = digits.bounds();
 
-        crate::commitment::ShortNormRepresentation::new(
+        crate::sources::packed_digits::PackedSignedDigitView::from_encoded(
             digits.encoded_bytes(),
             packed.live_coeff_len(),
             stored.len(),
