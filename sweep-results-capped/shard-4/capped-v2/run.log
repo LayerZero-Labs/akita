@@ -11,3 +11,5 @@
 2026-12-26T13:01:31Z done fp64-dense-24 +7-capped exit=0 wall=1172.7s rss=1293MB bytes=58001
 2026-12-26T13:25:57Z done fp64-dense-24 +7-capped-proved exit=0 wall=1466.4s rss=2544MB bytes=58001
 2026-12-26T13:27:53Z done fp64-onehot-34 A-capped exit=0 wall=116.2s rss=734MB bytes=77253
+2026-12-26T13:51:43Z done fp64-onehot-34 +7-capped exit=0 wall=1430.4s rss=2409MB bytes=60007
+2026-12-26T14:23:04Z done fp64-onehot-34 +7-capped-proved exit=0 wall=1880.7s rss=4582MB bytes=60645
