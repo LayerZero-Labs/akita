@@ -11,8 +11,6 @@ use akita_params::{
 };
 use akita_schedules::planner_support::l2_inner_matrix;
 
-use crate::diagnostics::ProjectedL2Refusal;
-
 /// `a_j` of the one part: the lowest pinned projection tier. Its `2^-40`
 /// abort per attempt is part of the level's run-out limit.
 const HONEST_ABORT_BITS: u32 = 40;
@@ -57,13 +55,15 @@ fn radius_key(policy: &PlannerPolicy, ring_dimension: usize, cap: u128) -> Optio
     )
 }
 
-/// One projected-L2 level under construction: the placement, the witness
-/// bound it reads and the opening of its recursive witness.
+/// One projected-L2 level under construction: the placement and the witness
+/// bound it reads. Its opening batch is `opening_layout_for_final_group` of
+/// its own group, as the suffix search prices its edges
+/// (`suffix_dp::search`), so the level checks read one layout at generation
+/// and at each edge.
 struct ProjectedLevel<'a> {
     policy: &'a PlannerPolicy,
     placement: ProjectedL2Placement,
     predecessor_coeff_abs: u64,
-    opening_layout: &'a akita_params::OpeningClaimsLayout,
 }
 
 impl ProjectedLevel<'_> {
@@ -86,9 +86,10 @@ impl ProjectedLevel<'_> {
         else {
             return Ok(None);
         };
+        let opening_layout = params.opening_layout_for_final_group(params.group())?;
         params.projected_l2 = Some(ProjectedL2Params::whole_segments(
             params,
-            self.opening_layout,
+            &opening_layout,
             self.policy.claim_ext_degree,
             acceptance_cap,
             self.placement
@@ -149,15 +150,12 @@ impl ProjectedLevel<'_> {
         // (`suffix_dp::edge_payload_bytes`).
         match FoldProofShape::check_projected_l2_level(
             &params,
-            self.opening_layout,
+            &params.opening_layout_for_final_group(params.group())?,
             self.policy.claim_ext_degree,
             FoldPredecessor::Level(predecessor),
         ) {
             Ok(()) => {}
             Err(AkitaError::InvalidSetup(_) | AkitaError::UnsupportedSchedule(_)) => {
-                if let Some(diagnostics) = crate::diagnostics::active() {
-                    diagnostics.record_projected_l2_refusal(ProjectedL2Refusal::LevelChecks);
-                }
                 return Ok(None);
             }
             Err(error) => return Err(error),
@@ -290,12 +288,10 @@ pub(super) fn projected_level_candidates(
         .ok_or_else(|| {
             AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
         })?;
-    let opening_layout = akita_params::suffix_opening_layout(search.current_witness_len, None)?;
     let level = ProjectedLevel {
         policy,
         placement,
         predecessor_coeff_abs,
-        opening_layout: &opening_layout,
     };
     let delta_commit = request
         .source

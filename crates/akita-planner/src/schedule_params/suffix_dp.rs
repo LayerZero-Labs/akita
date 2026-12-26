@@ -23,10 +23,9 @@ use super::{
     SetupPrefixCapacity, SetupPrefixLayoutGuide, SetupPrefixSearchCache, SplitBoundPolicy,
 };
 use akita_schedules::planner_support::{
-    nonterminal_level_payload_bytes, NonterminalLevelPayloadBytes, MAX_RECURSION_DEPTH,
+    nonterminal_level_payload_bytes, nonterminal_level_relation_geometry,
+    NonterminalLevelPayloadBytes, MAX_RECURSION_DEPTH,
 };
-
-use crate::diagnostics::ProjectedL2Refusal;
 
 mod candidates;
 mod frontier;
@@ -523,10 +522,11 @@ fn edge_payload_bytes(
     ) {
         Ok(payload) => Ok(Some(payload)),
         Err(error @ AkitaError::UnsupportedSchedule(_)) if params.projected_l2.is_some() => {
-            let relation_geometry = params.relation_address_geometry(
+            let relation_geometry = nonterminal_level_relation_geometry(
+                policy,
+                params,
                 opening_layout,
-                policy.claim_ext_degree,
-                successor.ring_dimension(),
+                successor,
                 output_witness_len,
             )?;
             if akita_params::FoldProofShape::projected_l2_plans_at(
@@ -537,9 +537,6 @@ fn edge_payload_bytes(
                 relation_geometry,
             )? {
                 return Err(error);
-            }
-            if let Some(diagnostics) = crate::diagnostics::active() {
-                diagnostics.record_projected_l2_refusal(ProjectedL2Refusal::NoPlanAtSuccessor);
             }
             Ok(None)
         }
@@ -571,6 +568,9 @@ fn child_edge_price(
             }),
     )?
     else {
+        if let Some(diagnostics) = edge.diagnostics {
+            diagnostics.record_projected_l2_edge_without_plan();
+        }
         return Ok(None);
     };
     let direct_payload_bytes = payload.direct;
