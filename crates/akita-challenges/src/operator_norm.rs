@@ -178,7 +178,7 @@ impl RunOutTable {
     /// # Errors
     ///
     /// [`AkitaError::UnsupportedSchedule`] when `count` is past the table, and
-    /// [`AkitaError::InvalidSetup`] when the table's pool is not `pool`.
+    /// [`AkitaError::Internal`] when the table's pool is not `pool`.
     pub(crate) fn bound(self, count: usize, pool: usize) -> Result<u64, AkitaError> {
         let (table_pool, bound) = count
             .checked_sub(1)
@@ -191,7 +191,7 @@ impl RunOutTable {
                 ))
             })?;
         if usize::try_from(table_pool).ok() != Some(pool) {
-            return Err(AkitaError::InvalidSetup(
+            return Err(AkitaError::Internal(
                 "the run-out table's pool disagrees with the sampler's".into(),
             ));
         }
