@@ -21,3 +21,4 @@ fp64-bits-36 +2 exit=0 wall=327.9s
 fp64-bits-36 +5 exit=0 wall=303.1s
 fp64-bits-36 +6 exit=0 wall=341.6s
 fp64-bits-36 +7 exit=0 wall=327.4s
+fp64-bits-36 A-i16 exit=0 wall=534.6s
