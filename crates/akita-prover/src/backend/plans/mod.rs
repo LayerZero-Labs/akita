@@ -9,9 +9,11 @@ mod handoff;
 mod relation;
 
 pub use handoff::*;
+#[cfg(feature = "projected-l2")]
+pub use relation::ProjectedL2Stage2;
 pub use relation::{
     CompressionBinaryTerm, EvaluationTraceDescription, RelationCompiler, RelationSumcheckTerms,
-    RelationWeightRequest, Stage2OpeningDescription,
+    RelationWeightRequest, Stage2NormCheck, Stage2OpeningDescription,
 };
 
 /// Canonical response geometry for one validated fold probe.

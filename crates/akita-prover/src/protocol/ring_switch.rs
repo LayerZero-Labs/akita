@@ -24,8 +24,11 @@ pub struct RingSwitchOutput<E: Field, RelationHandle> {
     pub(crate) compressed: bool,
     /// Low-variable count used by the protocol's Stage-1 tau0 equality point.
     pub digit_range_equality_low_variable_count: usize,
-    /// Challenge tau0 for F_0 sumcheck.
-    pub tau0: Vec<E>,
+    /// The point drawn at the `Tau0Point` site: Stage 1's equality point on a
+    /// digit-range level, the compression check's `τ_C` on a compressed
+    /// projected-L2 level, and `None` on an uncompressed projected-L2 level
+    /// ([`akita_params::FoldProofShape::draws_tau0_point`]).
+    pub tau0: Option<Vec<E>>,
     /// Challenge tau1 for F_alpha sumcheck.
     pub tau1: Vec<E>,
     /// Ring-switch challenge alpha.
@@ -105,6 +108,7 @@ pub(crate) fn ring_switch_finalize<'a, F, E, B, C>(
     lp: &CommittedGroupParams,
     opening_claim_coefficients: &'a [E],
     prepared_relation_groups: &'a [crate::backend::PreparedRelationGroupPublic<F, E>],
+    draws_tau0: bool,
 ) -> Result<RingSwitchFinalization<'a, E, B::RelationHandle>, AkitaError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
@@ -142,10 +146,14 @@ where
     }
     let alpha = grinding
         .grinded_ext_challenge::<E>(akita_params::GrindingSite::RingSwitchAlpha { level })?;
-    let tau0 = grinding.grinded_ext_challenges::<E>(
-        akita_params::GrindingSite::Tau0Point { level },
-        column_bits + coefficient_bits,
-    )?;
+    let tau0 = draws_tau0
+        .then(|| {
+            grinding.grinded_ext_challenges::<E>(
+                akita_params::GrindingSite::Tau0Point { level },
+                column_bits + coefficient_bits,
+            )
+        })
+        .transpose()?;
     let tau1 = grinding.grinded_ext_challenges::<E>(
         akita_params::GrindingSite::Tau1Point { level },
         lp.relation_row_index_num_vars(opening_batch)?,

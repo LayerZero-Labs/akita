@@ -10,13 +10,18 @@ use jolt_field::AdditiveGroup;
 
 mod commitment;
 pub(super) use commitment::{commit_next_witness, CommittedNextWitness};
+#[cfg(feature = "projected-l2")]
+mod projected;
 
+use crate::protocol::ring_relation::FoldedRingRelation;
+#[cfg(feature = "projected-l2")]
+use crate::protocol::ring_relation::PendingRingRelationFold;
 use akita_params::{
     FoldPredecessor, FoldProofShape, InnerCommitSecurityRoute, OpeningClaimsLayout,
 };
 use akita_types::{
-    CoefficientPackingBatchSemantics, DigitRangeEqualityPoint, NormCheckTerms, OpeningFamily,
-    PhysicalResponsePlan, RelationRangeImagePlan, ResponseNormTerm,
+    CoefficientPackingBatchSemantics, DigitRangeEqualityPoint, OpeningFamily, PhysicalResponsePlan,
+    RelationRangeImagePlan, ResponseNormTerm,
 };
 
 /// The virtual evaluations a fused physical L2 norm proof leaves at Stage 1's
@@ -37,13 +42,28 @@ pub(in crate::protocol::prove) struct Stage2ProveOutput<E: Field> {
     pub(in crate::protocol::prove) witness_evaluation: E,
 }
 
-pub(in crate::protocol::prove) struct PreparedFold<
+/// A level's fold response: committed with its successor witness built, or,
+/// on a projected-L2 level, pending, because its fold attempt also binds the
+/// successor witness.
+pub(in crate::protocol::prove) enum FoldResponse<F, E, B>
+where
     F: Field + CanonicalEncoding,
     E: Field,
-    WitnessHandle,
-> {
-    pub(in crate::protocol::prove) instance: RingRelationInstance<F>,
-    pub(in crate::protocol::prove) witness_handle: WitnessHandle,
+    B: crate::backend::ProverHandleFamily<F, E>,
+{
+    Folded(FoldedRingRelation<F, B::WitnessHandle>),
+    #[cfg(feature = "projected-l2")]
+    Pending(Box<PendingRingRelationFold<F, E, B>>),
+}
+
+pub(in crate::protocol::prove) struct PreparedFold<F, E, B>
+where
+    F: Field + CanonicalEncoding,
+    E: Field,
+    B: crate::backend::ProverHandleFamily<F, E>,
+{
+    pub(in crate::protocol::prove) response: FoldResponse<F, E, B>,
+    pub(in crate::protocol::prove) opening_batch: OpeningClaimsLayout,
     pub(in crate::protocol::prove) evaluation_trace_claim: E,
     pub(in crate::protocol::prove) relation_groups:
         Vec<crate::backend::PreparedRelationGroupPublic<F, E>>,
@@ -76,7 +96,7 @@ pub(super) fn prepare_fold<'claims, 'source, F, E, B, C>(
     expected_witness_len: usize,
     commitment_ring_dimension: usize,
     run_eor: bool,
-) -> Result<PreparedFold<F, E, B::WitnessHandle>, crate::FoldResponseError>
+) -> Result<PreparedFold<F, E, B>, crate::FoldResponseError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
     F: Field + CanonicalEncoding + AkitaSerialize + Ring + Unreduced + PseudoMersenne + 'static,
@@ -282,12 +302,8 @@ where
         akita_types::bind_fold_openings::<F, E, _>(grinding, level, prefix, derived)?;
     }
     let crate::protocol::ring_relation::PreparedRingRelationOutput {
-        relation:
-            crate::protocol::ring_relation::PreparedRingRelation {
-                instance,
-                witness_handle,
-                groups: relation_groups,
-            },
+        fold,
+        groups: relation_groups,
         trace_claim,
         row_coefficients,
     } = RingRelationProver::prepare::<F, E, B, C>(
@@ -304,6 +320,16 @@ where
         expected_witness_len,
         commitment_ring_dimension,
     )?;
+    // A projected-L2 level commits its fold response in the attempt that
+    // binds its successor witness ([`prove_fold`]).
+    #[cfg(feature = "projected-l2")]
+    let response = if level_params.projected_l2.is_some() {
+        FoldResponse::Pending(Box::new(fold))
+    } else {
+        FoldResponse::Folded(fold.fold(opening, &relation_groups, grinding, level)?)
+    };
+    #[cfg(not(feature = "projected-l2"))]
+    let response = FoldResponse::Folded(fold.fold(opening, &relation_groups, grinding, level)?);
     let evaluation_trace_claim_coefficients = trace_claim.claim_coefficients;
     // Recursive suffixes still omit the public row coefficients from ring-switch
     // finalization. Evaluation-trace coefficients are normalized independently and
@@ -315,8 +341,8 @@ where
         Some(row_coefficients)
     };
     Ok(PreparedFold {
-        instance,
-        witness_handle,
+        response,
+        opening_batch,
         evaluation_trace_claim: trace_claim.claimed_evaluation,
         relation_groups,
         evaluation_trace_claim_coefficients,
@@ -379,26 +405,98 @@ where
     ResponseNormTerm::new(plan, stage1_point.to_vec(), eta, &virtual_evaluations).map(Some)
 }
 
-fn prepare_compression_binary<'a, F, E, H, C>(
+/// What a projected-L2 level's accepted fold attempt bound after its
+/// successor witness; a prover without the norm check has none.
+#[cfg(feature = "projected-l2")]
+type ProjectedFront = projected::ProjectedL2Front;
+#[cfg(not(feature = "projected-l2"))]
+type ProjectedFront = std::convert::Infallible;
+
+#[cfg(feature = "projected-l2")]
+fn projected_shape(
+    fold_shape: &FoldProofShape,
+) -> Result<&akita_params::ProjectedL2Shape, AkitaError> {
+    fold_shape.projected_l2().ok_or_else(|| {
+        AkitaError::Internal("a projected L2 fold attempt on a digit-range level".into())
+    })
+}
+
+/// Draw the compression check's batching coefficient on a compressed payload.
+fn prepare_compression_binary<F, E, H, C>(
     grinding: &mut akita_types::ProverGrinding<'_, C>,
     level: u32,
     rs: &RingSwitchOutput<E, H>,
-    stage1_point: &'a [E],
-) -> Result<Option<CompressionBinaryTerm<'a, E>>, AkitaError>
+) -> Result<Option<E>, AkitaError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
     F: Field + CanonicalEncoding + AkitaSerialize,
     E: ExtField<F> + AkitaSerialize + ChallengeCodec,
 {
-    if !rs.compressed {
-        return Ok(None);
+    rs.compressed
+        .then(|| {
+            grinding
+                .grinded_ext_challenge::<E>(akita_params::GrindingSite::CompressionBinary { level })
+        })
+        .transpose()
+}
+
+/// A level's norm check between its ring switch and Stage 2.
+enum NormCheckProof<E: Field> {
+    /// Stage 1's final point `r₁`, the range image `s₁` at it and the
+    /// range image's batching coefficient `γ`.
+    DigitRange {
+        point: Vec<E>,
+        range_image_evaluation: E,
+        batching: E,
+    },
+    #[cfg(feature = "projected-l2")]
+    ProjectedL2(projected::ProjectedL2Proof<E>),
+}
+
+impl<E: Field> NormCheckProof<E> {
+    /// The Stage 2 inputs of the norm check of a level of shape `fold_shape`.
+    fn stage2<'a>(
+        &'a self,
+        #[cfg_attr(
+            not(feature = "projected-l2"),
+            expect(unused_variables, reason = "only projected-L2 terms read the shape")
+        )]
+        fold_shape: &'a FoldProofShape,
+    ) -> Result<crate::backend::Stage2NormCheck<'a, E>, AkitaError> {
+        match self {
+            Self::DigitRange {
+                point,
+                range_image_evaluation,
+                batching,
+            } => Ok(crate::backend::Stage2NormCheck::RangeImage {
+                point,
+                range_image_evaluation: *range_image_evaluation,
+                batching: *batching,
+            }),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(proof) => proof.stage2(fold_shape),
+        }
     }
-    let batching = grinding
-        .grinded_ext_challenge::<E>(akita_params::GrindingSite::CompressionBinary { level })?;
-    Ok(Some(CompressionBinaryTerm {
-        point: stage1_point,
-        batching,
-    }))
+
+    /// The compression check's equality point: Stage 1's final point on a
+    /// digit-range level, `τ_C` from the `Tau0Point` site on a projected-L2
+    /// level.
+    fn compression_point<'a>(
+        &'a self,
+        #[cfg_attr(
+            not(feature = "projected-l2"),
+            expect(unused_variables, reason = "only a projected-L2 level checks at τ_C")
+        )]
+        rs_tau0: Option<&'a [E]>,
+    ) -> Result<&'a [E], AkitaError> {
+        match self {
+            Self::DigitRange { point, .. } => Ok(point),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(_) => rs_tau0.ok_or_else(|| {
+                AkitaError::Internal("a compressed projected L2 level drew no Tau0Point".into())
+            }),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -538,7 +636,7 @@ pub(in crate::protocol::prove) fn prove_fold<F, E, B, C>(
     next_params: FoldSuccessorParams<'_>,
     expected_output_witness_len: usize,
     next_witness_binding: akita_params::NextWitnessBindingPolicy,
-    prepared_fold: PreparedFold<F, E, B::WitnessHandle>,
+    prepared_fold: PreparedFold<F, E, B>,
     setup_batch: Option<&akita_types::setup_claims::SetupBatchStatement<E>>,
     handoff: impl FnOnce(
         &RingRelationInstance<F>,
@@ -547,7 +645,10 @@ pub(in crate::protocol::prove) fn prove_fold<F, E, B, C>(
         &B::WitnessHandle,
         &B::CommitmentMaterialHandle,
     ) -> Result<(), AkitaError>,
-) -> Result<ProveLevelOutput<F, E, B::CommitmentMaterialHandle, B::WitnessHandle>, AkitaError>
+) -> Result<
+    ProveLevelOutput<F, E, B::CommitmentMaterialHandle, B::WitnessHandle>,
+    crate::FoldResponseError,
+>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
     F: Field + CanonicalEncoding + AkitaSerialize + Ring + Unreduced + PseudoMersenne + 'static,
@@ -563,7 +664,7 @@ where
         + 'static,
     B: ProverBackend<F, E> + 'static,
 {
-    let opening_batch = prepared_fold.instance.opening_batch().clone();
+    let opening_batch = prepared_fold.opening_batch.clone();
     let fold_shape = FoldProofShape::derive(
         lp,
         &opening_batch,
@@ -577,15 +678,10 @@ where
         predecessor,
         next_params.recursive().map(|params| &params.params),
     )?;
-    // Extension seam: projected L2 norm check (#538). Refuses a projected-L2
-    // level once its opening claims are bound and reduced, before its
-    // opening payload and norm-check messages; the norm-check engines take
-    // its place here.
-    fold_shape.digit_range_plan()?;
     fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     let PreparedFold {
-        instance,
-        witness_handle,
+        response,
+        opening_batch: _,
         evaluation_trace_claim,
         relation_groups,
         evaluation_trace_claim_coefficients,
@@ -595,21 +691,60 @@ where
     let next_opening_ring_dim = next_params.inner_ring_dimension();
     let fold_level =
         u32::try_from(level).map_err(|_| AkitaError::Internal("fold level exceeds u32".into()))?;
+    let consumer = backend;
+    let consumer_ctx = OperationCtx::new(
+        backend,
+        session,
+        backend.proof_context(session, fold_level)?,
+    );
+    let (instance, committed, projected) = match response {
+        FoldResponse::Folded(FoldedRingRelation {
+            instance,
+            witness_handle,
+        }) => {
+            // Extension seam: projected L2 norm check (#538). Refuses a
+            // projected-L2 level in a prover built without its norm check,
+            // before its successor witness and norm-check messages.
+            fold_shape.digit_range_plan()?;
+            let committed = commit_next_witness::<F, E, B, C>(
+                backend,
+                grinding,
+                fold_level,
+                next_params,
+                expected_output_witness_len,
+                next_witness_binding,
+                witness_handle,
+            )?;
+            (instance, committed, Option::<ProjectedFront>::None)
+        }
+        #[cfg(feature = "projected-l2")]
+        FoldResponse::Pending(pending) => {
+            let shape = projected_shape(&fold_shape)?;
+            let projected::ProjectedFold {
+                instance,
+                committed,
+                front,
+            } = projected::attempt_fold::<F, E, B, C>(
+                &consumer_ctx,
+                &pending,
+                &relation_groups,
+                grinding,
+                fold_level,
+                shape,
+                next_params,
+                expected_output_witness_len,
+                next_witness_binding,
+            )?;
+            (instance, committed, Some(front))
+        }
+    };
     let CommittedNextWitness {
         plan: commit_plan,
         committed_witness_len,
         witness_handle: mut next_witness,
         binding: next_commitment_binding,
         commitment_material_handle,
-    } = commit_next_witness::<F, E, B, C>(
-        backend,
-        grinding,
-        fold_level,
-        next_params,
-        expected_output_witness_len,
-        next_witness_binding,
-        witness_handle,
-    )?;
+    } = committed;
     handoff(
         &instance,
         &commit_plan,
@@ -617,12 +752,12 @@ where
         &next_witness,
         &commitment_material_handle,
     )?;
-    let consumer = backend;
-    let consumer_ctx = OperationCtx::new(
-        backend,
-        session,
-        backend.proof_context(session, fold_level)?,
-    );
+    #[cfg(feature = "projected-l2")]
+    let projected = projected
+        .map(|front| {
+            front.draw_lambda::<F, E, C>(grinding, fold_level, projected_shape(&fold_shape)?)
+        })
+        .transpose()?;
     let next_opening_source_len = committed_witness_len / next_opening_ring_dim;
     let relation_range_image_plan = ring_switch_relation_plan::<F, E>(
         &instance,
@@ -643,6 +778,7 @@ where
         lp,
         &evaluation_trace_claim_coefficients,
         &relation_groups,
+        fold_shape.draws_tau0_point(lp.payload_mode),
     )?;
     let mut rs = ring_switch.output;
     let opening_semantics = ring_switch.opening_semantics;
@@ -656,27 +792,62 @@ where
         rs.alpha,
         instance.rhs(),
     )?;
-    let Stage1ProveOutput {
-        point: stage1_point,
-        range_image_evaluation,
-        physical_l2,
-    } = prove_stage1::<F, E, _, C>(
-        &consumer_ctx,
-        grinding,
-        fold_level,
-        &mut rs,
-        lp,
-        &relation_range_image_plan,
-        &fold_shape,
-    )?;
-    let response_norm =
-        prepare_response_norm::<F, E, C>(grinding, fold_level, &stage1_point, physical_l2)?;
-    let compression_binary =
-        prepare_compression_binary::<F, E, _, C>(grinding, fold_level, &rs, &stage1_point)?;
-    let batching_coeff =
-        grinding.grinded_ext_challenge::<E>(akita_params::GrindingSite::Stage2Batch {
-            level: fold_level,
-        })?;
+    let (norm_check, response_norm, compression_batching) = match projected {
+        None => {
+            let Stage1ProveOutput {
+                point,
+                range_image_evaluation,
+                physical_l2,
+            } = prove_stage1::<F, E, _, C>(
+                &consumer_ctx,
+                grinding,
+                fold_level,
+                &mut rs,
+                lp,
+                &relation_range_image_plan,
+                &fold_shape,
+            )?;
+            let response_norm =
+                prepare_response_norm::<F, E, C>(grinding, fold_level, &point, physical_l2)?;
+            let compression_batching =
+                prepare_compression_binary::<F, E, _, C>(grinding, fold_level, &rs)?;
+            let batching =
+                grinding.grinded_ext_challenge::<E>(akita_params::GrindingSite::Stage2Batch {
+                    level: fold_level,
+                })?;
+            (
+                NormCheckProof::DigitRange {
+                    point,
+                    range_image_evaluation,
+                    batching,
+                },
+                response_norm,
+                compression_batching,
+            )
+        }
+        #[cfg(feature = "projected-l2")]
+        Some(front) => {
+            let compression_batching =
+                prepare_compression_binary::<F, E, _, C>(grinding, fold_level, &rs)?;
+            (
+                NormCheckProof::ProjectedL2(front.terms::<F, C>(
+                    grinding,
+                    fold_level,
+                    projected_shape(&fold_shape)?,
+                )?),
+                None,
+                compression_batching,
+            )
+        }
+    };
+    let compression_binary = compression_batching
+        .map(|batching| {
+            Ok::<_, AkitaError>(CompressionBinaryTerm {
+                point: norm_check.compression_point(rs.tau0.as_deref())?,
+                batching,
+            })
+        })
+        .transpose()?;
     let (opening, opening_claim) = prepare_relation_sumcheck::<F, E, _>(
         lp,
         &opening_batch,
@@ -710,11 +881,7 @@ where
         grinding,
         rs.relation_handle,
         RelationSumcheckTerms {
-            norm_check: NormCheckTerms::RangeImage {
-                point: &stage1_point,
-                range_image_evaluation,
-                batching: batching_coeff,
-            },
+            norm_check: norm_check.stage2(&fold_shape)?,
             relation: crate::backend::RelationWeightRequest {
                 relation: &instance,
                 parameters: lp,

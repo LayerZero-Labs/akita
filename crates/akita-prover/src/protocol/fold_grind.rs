@@ -23,6 +23,7 @@ use akita_types::GroupFoldChallenges;
 use akita_types::OpeningFamily;
 use jolt_field::Unreduced;
 use jolt_field::{CanonicalEncoding, Field, Ring};
+use std::ops::Range;
 
 #[cfg(feature = "response-model-diagnostics")]
 #[inline]
@@ -104,7 +105,7 @@ where
     let point_indices = [0usize];
     let site = akita_params::GrindingSite::FoldResponse { level };
     let (nonce, (work, fold_handle, challenges, encoding, diagnostics)) =
-        first_jointly_accepted_nonce(FOLD_RESPONSE_ATTEMPTS, |nonce| {
+        first_jointly_accepted_nonce(0..FOLD_RESPONSE_ATTEMPTS, |nonce| {
             let mut preview_state = grinding.preview_fold_response(site, nonce)?;
             let work = preview_state.take_work()?;
             let mut preview = PreviewFoldDraw::new(&mut preview_state);
@@ -189,42 +190,47 @@ where
     Ok(TerminalFoldGrindOutput { encoded_payload })
 }
 
+/// The accepted fold-response nonce with each group's accepted fold.
+pub(crate) type AcceptedFolds<FoldHandle> = (u32, Vec<FoldProbeOutput<FoldHandle>>);
+
 struct PreparedFoldGrindGroup<'group, G: ?Sized> {
     input: FoldGrindGroup<'group, G>,
     acceptance: ValidatedFoldAcceptancePlan,
 }
 
 fn first_jointly_accepted_nonce<T>(
-    max_grind_attempts: u32,
+    nonces: Range<u32>,
     mut probe: impl FnMut(u32) -> Result<Option<T>, AkitaError>,
 ) -> Result<(u32, T), AkitaError> {
-    for nonce in 0..max_grind_attempts {
+    for nonce in nonces.clone() {
         if let Some(value) = probe(nonce)? {
             return Ok((nonce, value));
         }
     }
     Err(AkitaError::InvalidInput(format!(
         "fold grind exceeded {} joint attempts",
-        max_grind_attempts
+        nonces.end
     )))
 }
 
 /// The accepted counter and probe output of one scheduled fold response.
 ///
-/// A grinding search returns the first accepted counter. A one-shot response
-/// probes counter 0 once, and a rejection there is
-/// [`FoldResponseError::FoldOverflow`], never a retry at another counter.
+/// A grinding search returns the first accepted counter in `nonces`. A
+/// one-shot response probes counter 0 once, and a rejection there, or a
+/// range past counter 0, is [`FoldResponseError::FoldOverflow`], never a
+/// retry at another counter.
 fn accepted_fold_response<T>(
     search: FoldResponseSearch,
     level: u32,
-    max_grind_attempts: u32,
+    nonces: Range<u32>,
     mut probe: impl FnMut(u32) -> Result<Option<T>, AkitaError>,
 ) -> Result<(u32, T), FoldResponseError> {
     match search {
-        FoldResponseSearch::Grind => Ok(first_jointly_accepted_nonce(max_grind_attempts, probe)?),
-        FoldResponseSearch::OneShot => probe(0)?
+        FoldResponseSearch::Grind => Ok(first_jointly_accepted_nonce(nonces, probe)?),
+        FoldResponseSearch::OneShot if nonces.start == 0 => probe(0)?
             .map(|value| (0, value))
             .ok_or(FoldResponseError::FoldOverflow { level }),
+        FoldResponseSearch::OneShot => Err(FoldResponseError::FoldOverflow { level }),
     }
 }
 
@@ -237,8 +243,8 @@ fn replay_multi_group_fold_decompose_witnesses<F, E, B, C>(
     level: u32,
     root_lp: &CommittedGroupParams,
     groups: &[PreparedFoldGrindGroup<'_, B::PreparedOpeningHandle>],
-    max_grind_attempts: u32,
-) -> Result<Vec<FoldProbeOutput<B::AcceptedFoldHandle>>, FoldResponseError>
+    nonces: Range<u32>,
+) -> Result<AcceptedFolds<B::AcceptedFoldHandle>, FoldResponseError>
 where
     C: akita_types::ProverGrindingChannel,
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring + Unreduced + 'static,
@@ -254,7 +260,7 @@ where
     let site = akita_params::GrindingSite::FoldResponse { level };
     let search = grinding.fold_response_search(site)?;
     let (counter, (work, mut candidate_outputs)) =
-        accepted_fold_response(search, level, max_grind_attempts, |counter| {
+        accepted_fold_response(search, level, nonces, |counter| {
             let mut candidate_outputs = Vec::with_capacity(groups.len());
             let work = {
                 let mut preview_state = grinding.preview_fold_response(site, counter)?;
@@ -409,14 +415,15 @@ where
             }
         }
     }
-    Ok(candidate_outputs)
+    Ok((counter, candidate_outputs))
 }
 
-/// Probe all root groups off-sponge and commit the first jointly accepted nonce.
+/// Probe all root groups off-sponge and commit the first jointly accepted nonce
+/// of at least `start`, returning it with the groups' accepted folds.
 ///
-/// Every preset probes `nonce = 0, 1, …` and commits the minimum accepting nonce.
-/// When `tail_t_vectors` is set, the terminal response must fit the exact cap
-/// and Golomb-Rice byte budget carried by its scheduled response shape.
+/// A level probes `nonce = start, start + 1, …` and commits the minimum
+/// accepting nonce; `start` is 0 except on a projected-L2 level's later fold
+/// attempts, whose earlier response failed an image check.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sample_multi_group_fold_decompose_witnesses<F, E, B, C>(
     opening_ctx: &crate::backend::OperationCtx<'_, F, B>,
@@ -425,8 +432,8 @@ pub(crate) fn sample_multi_group_fold_decompose_witnesses<F, E, B, C>(
     root_lp: &CommittedGroupParams,
     opening_batch: &OpeningClaimsLayout,
     groups: &[FoldGrindGroup<'_, B::PreparedOpeningHandle>],
-    _tail_t_vectors: Option<usize>,
-) -> Result<Vec<FoldProbeOutput<B::AcceptedFoldHandle>>, FoldResponseError>
+    start: u32,
+) -> Result<AcceptedFolds<B::AcceptedFoldHandle>, FoldResponseError>
 where
     C: akita_types::ProverGrindingChannel,
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring + Unreduced + 'static,
@@ -475,7 +482,7 @@ where
         level,
         root_lp,
         &prepared_groups,
-        FOLD_RESPONSE_ATTEMPTS,
+        start..FOLD_RESPONSE_ATTEMPTS,
     )
 }
 
@@ -591,7 +598,7 @@ mod tests {
     #[test]
     fn one_shot_response_probes_counter_zero_once_and_overflows() {
         let mut probed = Vec::new();
-        let rejected = accepted_fold_response(FoldResponseSearch::OneShot, 1, 4, |counter| {
+        let rejected = accepted_fold_response(FoldResponseSearch::OneShot, 1, 0..4, |counter| {
             probed.push(counter);
             Ok((counter == 1).then_some(()))
         });
@@ -599,7 +606,7 @@ mod tests {
         assert_eq!(probed, vec![0]);
 
         let mut probed = Vec::new();
-        let accepted = accepted_fold_response(FoldResponseSearch::OneShot, 1, 4, |counter| {
+        let accepted = accepted_fold_response(FoldResponseSearch::OneShot, 1, 0..4, |counter| {
             probed.push(counter);
             Ok(Some(counter))
         });
@@ -607,7 +614,7 @@ mod tests {
         assert_eq!(probed, vec![0]);
 
         // The same probe under a grinding search retries and accepts counter 1.
-        let grind = accepted_fold_response(FoldResponseSearch::Grind, 1, 4, |counter| {
+        let grind = accepted_fold_response(FoldResponseSearch::Grind, 1, 0..4, |counter| {
             Ok((counter == 1).then_some(()))
         });
         assert_eq!(grind, Ok((1, ())));
@@ -617,7 +624,7 @@ mod tests {
     fn joint_grind_skips_different_group_first_nonces() {
         let group_accepts = [[0, 2], [1, 2]];
         let mut probed = Vec::new();
-        let (nonce, ()) = first_jointly_accepted_nonce(4, |nonce| {
+        let (nonce, ()) = first_jointly_accepted_nonce(0..4, |nonce| {
             probed.push(nonce);
             Ok(group_accepts
                 .iter()
