@@ -18,3 +18,5 @@ fp128-bits-34 A exit=0 wall=20.5s
 fp128-bits-34 +1 exit=0 wall=264.2s
 fp128-bits-34 +2 exit=0 wall=254.7s
 fp128-bits-34 +5 exit=0 wall=267.8s
+fp128-bits-34 +6 exit=0 wall=272.4s
+fp128-bits-34 +7 exit=0 wall=267.4s
