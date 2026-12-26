@@ -171,7 +171,7 @@ impl<F: Field> CommitmentSource<F> for crate::opaque::RecursiveWitnessFlat {
     ) -> Result<AvailablePolynomialTypes, AkitaError> {
         validate_plan_extents(&<Self as CommitmentSource<F>>::descriptor(self)?, plan)?;
         AvailablePolynomialTypes::new(vec![PolynomialType::ShortNorm(ShortNormType::new(
-            self.coeffs().packed()?.bit_width(),
+            self.coeffs().signed_bit_width(),
         )?)])
     }
 
@@ -188,8 +188,8 @@ impl<F: Field> CommitmentSource<F> for crate::opaque::RecursiveWitnessFlat {
         }
         let physical_coefficient_len =
             <Self as CommitmentSource<F>>::descriptor(self)?.total_coefficient_len();
-        let representation = ShortNormRepresentation::from_validated_packed(
-            self.coeffs().packed()?,
+        let representation = ShortNormRepresentation::from_validated_coeffs(
+            self.coeffs(),
             self.live_coeff_len(),
             physical_coefficient_len,
         )?;

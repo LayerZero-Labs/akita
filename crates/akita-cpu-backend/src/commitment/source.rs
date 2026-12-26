@@ -4,7 +4,8 @@ use super::{
 };
 use crate::opaque::CommitInnerPlan;
 use crate::sources::signed_blocks::signed_extrema;
-use akita_error::{checked, AkitaError};
+use crate::sources::witness_coeffs::WitnessCoeffs;
+use akita_error::AkitaError;
 use jolt_field::{CanonicalEncoding, Field};
 use std::sync::OnceLock;
 
@@ -566,79 +567,25 @@ pub(crate) enum DenseRepresentation<'a, F: Field> {
     SignedBlocks(SignedBlocks<'a>),
 }
 
-/// Borrowed packed bounded signed coefficients.
+/// Borrowed bounded signed coefficients of a recursive witness.
 pub(crate) struct ShortNormRepresentation<'a> {
-    /// Encoded two's-complement payload, excluding safe-load padding.
-    encoded_bytes: &'a [u8],
+    /// The witness's coefficient store, excluding commitment padding.
+    coeffs: &'a WitnessCoeffs,
     /// Number of source-owned live coefficients.
     live_coefficient_len: usize,
     /// Commitment-aligned logical coefficient extent.
     physical_coefficient_len: usize,
-    /// Stored two's-complement bit width.
-    signed_bit_width: u8,
-    packed_view: crate::sources::packed_digits::PackedSignedDigitView<'a>,
 }
 
 impl<'a> ShortNormRepresentation<'a> {
-    /// Construct a portable borrowed packed representation.
-    #[cfg(test)]
-    pub(crate) fn new(
-        encoded_bytes: &'a [u8],
-        live_coefficient_len: usize,
-        stored_coefficient_len: usize,
-        physical_coefficient_len: usize,
-        signed_bit_width: u8,
-        negative_abs_max: u8,
-        positive_max: u8,
-    ) -> Result<Self, AkitaError> {
-        ShortNormType::new(signed_bit_width)?;
-        if live_coefficient_len == 0
-            || live_coefficient_len > stored_coefficient_len
-            || stored_coefficient_len > physical_coefficient_len
-        {
-            return Err(AkitaError::InvalidInput(
-                "packed short-norm extents are inconsistent".into(),
-            ));
-        }
-        let stored_bits = checked::product([stored_coefficient_len, usize::from(signed_bit_width)])
-            .ok_or_else(|| {
-                AkitaError::InvalidInput("packed short-norm bit length overflow".into())
-            })?;
-        let stored_bytes = checked::div_ceil(stored_bits, 8).ok_or_else(|| {
-            AkitaError::InvalidInput("packed short-norm byte length overflow".into())
-        })?;
-        if encoded_bytes.len() != stored_bytes {
-            return Err(AkitaError::InvalidSize {
-                expected: stored_bytes,
-                actual: encoded_bytes.len(),
-            });
-        }
-        let packed_view = crate::sources::packed_digits::PackedSignedDigitView::from_encoded(
-            encoded_bytes,
-            live_coefficient_len,
-            stored_coefficient_len,
-            physical_coefficient_len,
-            signed_bit_width,
-            negative_abs_max,
-            positive_max,
-        )?;
-        Ok(Self {
-            encoded_bytes,
-            live_coefficient_len,
-            physical_coefficient_len,
-            signed_bit_width,
-            packed_view,
-        })
-    }
-
-    /// Borrow Akita-owned packed digits whose exact bounds were established
-    /// while their immutable storage was built.
-    pub(crate) fn from_validated_packed(
-        digits: &'a crate::sources::packed_digits::PackedSignedDigits,
+    /// Borrow an Akita-owned coefficient store whose exact extrema were
+    /// established while it was built.
+    pub(crate) fn from_validated_coeffs(
+        coeffs: &'a WitnessCoeffs,
         live_coefficient_len: usize,
         physical_coefficient_len: usize,
     ) -> Result<Self, AkitaError> {
-        let stored_coefficient_len = digits.len();
+        let stored_coefficient_len = coeffs.len();
         if live_coefficient_len == 0
             || live_coefficient_len > stored_coefficient_len
             || stored_coefficient_len > physical_coefficient_len
@@ -648,17 +595,15 @@ impl<'a> ShortNormRepresentation<'a> {
             ));
         }
         Ok(Self {
-            encoded_bytes: digits.encoded_bytes(),
+            coeffs,
             live_coefficient_len,
             physical_coefficient_len,
-            signed_bit_width: digits.bit_width(),
-            packed_view: digits.zero_padded(physical_coefficient_len)?,
         })
     }
 
-    /// Encoded two's-complement payload, excluding safe-load padding.
-    pub(crate) const fn encoded_bytes(&self) -> &'a [u8] {
-        self.encoded_bytes
+    /// The witness's coefficient store, excluding commitment padding.
+    pub(crate) const fn coeffs(&self) -> &'a WitnessCoeffs {
+        self.coeffs
     }
 
     /// Number of source-owned live coefficients.
@@ -672,14 +617,8 @@ impl<'a> ShortNormRepresentation<'a> {
     }
 
     /// Stored two's-complement bit width.
-    pub(crate) const fn signed_bit_width(&self) -> u8 {
-        self.signed_bit_width
-    }
-
-    pub(crate) const fn packed_view(
-        &self,
-    ) -> crate::sources::packed_digits::PackedSignedDigitView<'a> {
-        self.packed_view
+    pub(crate) fn signed_bit_width(&self) -> u8 {
+        self.coeffs.signed_bit_width()
     }
 }
 

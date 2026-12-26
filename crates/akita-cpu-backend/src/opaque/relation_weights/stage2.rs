@@ -7,7 +7,6 @@ use akita_algebra::offset_eq::{
 use akita_prover::backend::{RelationCompiler, RelationSumcheckTerms, Stage2OpeningDescription};
 
 use crate::opaque::sumcheck::relation_range_image::{AdditionalRelationTerms, NegativeBinaryTerm};
-use crate::sources::packed_digits::PackedSignedDigits;
 
 /// CPU-owned relation weights consumed by the shared Stage 2 engine.
 pub struct CompiledStage2Weights<E: Field> {
@@ -51,12 +50,12 @@ impl<E: Field> CompiledStage2Weights<E> {
 }
 
 impl<E: Field + Ring> CompiledStage2Weights<E> {
-    /// The sparse Stage 2 addend over `compact_witness`: the sparse linear
-    /// weights and, on a compressed fold, the negative-binary term. `None`
-    /// when both are empty.
+    /// The sparse Stage 2 addend over a compact witness of `witness_len`
+    /// coefficients: the sparse linear weights and, on a compressed fold, the
+    /// negative-binary term. `None` when both are empty.
     pub(crate) fn take_additional_terms(
         &mut self,
-        compact_witness: &PackedSignedDigits,
+        witness_len: usize,
         domain_len: usize,
     ) -> Result<Option<AdditionalRelationTerms<E>>, AkitaError> {
         if self.linear.is_empty()
@@ -68,7 +67,7 @@ impl<E: Field + Ring> CompiledStage2Weights<E> {
             return Ok(None);
         }
         AdditionalRelationTerms::new(
-            compact_witness,
+            witness_len,
             domain_len,
             std::mem::take(&mut self.linear),
             self.binary.as_ref(),
@@ -367,6 +366,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::packed_digits::PackedSignedDigits;
     use akita_algebra::offset_eq::EqPairTensorAxis;
     use jolt_field::{FpExt4, One, Prime32Offset99, Ring, Zero};
 
@@ -573,7 +573,7 @@ mod tests {
         let digits = vec![3, -2, 1, -4];
         let witness = PackedSignedDigits::from_i8_digits_auto(digits.clone());
         let additional = compiled
-            .take_additional_terms(&witness, digits.len())
+            .take_additional_terms(witness.len(), digits.len())
             .expect("a raw fold builds its addend")
             .expect("response-norm weights need the addend");
         let expected = response_norm

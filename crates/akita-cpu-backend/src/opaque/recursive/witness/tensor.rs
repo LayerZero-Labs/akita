@@ -4,15 +4,14 @@ use super::SuffixWitnessView;
 use crate::arithmetic::extension_opening_reduction::{
     tensor_column_partials_split_fold, TensorColumnSource,
 };
+use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab};
 use akita_algebra::SplitEqEvals;
 use akita_error::{checked, AkitaError};
 use akita_types::tensor_opening_split;
 #[cfg(feature = "parallel")]
 use jolt_field::solinas::parallel::*;
-use jolt_field::{CanonicalEncoding, ExtField, Field};
+use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
 use std::marker::PhantomData;
-
-use crate::sources::packed_digits::PackedSignedDigitView;
 
 impl<F, const D: usize> SuffixWitnessView<'_, F, D>
 where
@@ -32,27 +31,11 @@ where
         let table_len = checked::pow2(num_vars - split_bits).ok_or_else(|| {
             AkitaError::InvalidInput("recursive tensor table length overflow".to_string())
         })?;
-        let digits = self.packed_digits();
-        let pack = |tail: usize| {
-            E::from_base_fn(|column| {
-                tail.checked_mul(width)
-                    .and_then(|start| start.checked_add(column))
-                    .and_then(|index| digits.get(index))
-                    .map_or_else(F::zero, F::from_i8)
-            })
-        };
-        #[cfg(feature = "parallel")]
-        let packed = {
-            const PARALLEL_PACK_THRESHOLD: usize = 1 << 14;
-            if table_len >= PARALLEL_PACK_THRESHOLD {
-                (0..table_len).into_par_iter().map(pack).collect()
-            } else {
-                (0..table_len).map(pack).collect()
-            }
-        };
-        #[cfg(not(feature = "parallel"))]
-        let packed = (0..table_len).map(pack).collect();
-        Ok(packed)
+        Ok(self.coeffs.dispatch(TensorPackedEvals {
+            table_len,
+            width,
+            _marker: PhantomData::<(F, E)>,
+        }))
     }
 
     pub(crate) fn tensor_extension_column_partials<E>(
@@ -60,7 +43,7 @@ where
         logical_point: &[E],
     ) -> Result<Vec<E>, AkitaError>
     where
-        E: jolt_field::MulBaseUnreduced<F>,
+        E: MulBaseUnreduced<F>,
     {
         let (split_bits, width) = tensor_opening_split::<F, E>()?;
         let num_vars = self.num_vars();
@@ -76,25 +59,83 @@ where
             ));
         }
         let split = SplitEqEvals::new(&logical_point[split_bits..])?;
-        Ok(tensor_column_partials_split_fold::<F, E, _>(
-            &split, width, self,
-        ))
+        Ok(self.coeffs.dispatch(TensorColumnPartials::<F, E> {
+            split: &split,
+            width,
+            _marker: PhantomData,
+        }))
     }
 }
 
-#[doc(hidden)]
-pub(crate) struct SuffixTensorRow<'a, F: Field> {
-    digits: PackedSignedDigitView<'a>,
+/// The base coefficients `width * tail..width * (tail + 1)` of every tail,
+/// packed into one extension element each.
+struct TensorPackedEvals<F, E> {
+    table_len: usize,
+    width: usize,
+    _marker: PhantomData<(F, E)>,
+}
+
+impl<F: Field, E: ExtField<F>> CoeffKernel for TensorPackedEvals<F, E> {
+    type Output = Vec<E>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Vec<E> {
+        let width = self.width;
+        let pack = |tail: usize| {
+            E::from_base_fn(|column| {
+                tail.checked_mul(width)
+                    .and_then(|start| start.checked_add(column))
+                    .and_then(|index| slab.get(index))
+                    .map_or_else(F::zero, |cell| F::from_i16(cell.into()))
+            })
+        };
+        #[cfg(feature = "parallel")]
+        {
+            const PARALLEL_PACK_THRESHOLD: usize = 1 << 14;
+            if self.table_len >= PARALLEL_PACK_THRESHOLD {
+                return (0..self.table_len).into_par_iter().map(pack).collect();
+            }
+        }
+        (0..self.table_len).map(pack).collect()
+    }
+}
+
+/// The tensor column partials of the coefficients at an equality split.
+struct TensorColumnPartials<'s, F, E: Field> {
+    split: &'s SplitEqEvals<E>,
+    width: usize,
+    _marker: PhantomData<F>,
+}
+
+impl<F: Field, E: MulBaseUnreduced<F>> CoeffKernel for TensorColumnPartials<'_, F, E> {
+    type Output = Vec<E>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Vec<E> {
+        tensor_column_partials_split_fold::<F, E, _>(
+            self.split,
+            self.width,
+            &SuffixTensorColumns {
+                slab,
+                _marker: PhantomData,
+            },
+        )
+    }
+}
+
+/// A slab's coefficients as tensor rows, zero past its length.
+struct SuffixTensorColumns<S, F> {
+    slab: S,
+    _marker: PhantomData<F>,
+}
+
+struct SuffixTensorRow<S, F> {
+    slab: S,
     start: usize,
     width: usize,
     offset: usize,
     _marker: PhantomData<F>,
 }
 
-impl<F> Iterator for SuffixTensorRow<'_, F>
-where
-    F: Field + CanonicalEncoding,
-{
+impl<S: CoeffSlab, F: Field> Iterator for SuffixTensorRow<S, F> {
     type Item = F;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -105,8 +146,8 @@ where
         self.offset += 1;
         Some(
             index
-                .and_then(|index| self.digits.get(index))
-                .map_or_else(F::zero, F::from_i8),
+                .and_then(|index| self.slab.get(index))
+                .map_or_else(F::zero, |cell| F::from_i16(cell.into())),
         )
     }
 
@@ -116,21 +157,18 @@ where
     }
 }
 
-impl<F> ExactSizeIterator for SuffixTensorRow<'_, F> where F: Field + CanonicalEncoding {}
+impl<S: CoeffSlab, F: Field> ExactSizeIterator for SuffixTensorRow<S, F> {}
 
-impl<F, const D: usize> TensorColumnSource<F> for SuffixWitnessView<'_, F, D>
-where
-    F: Field + CanonicalEncoding,
-{
+impl<S: CoeffSlab, F: Field> TensorColumnSource<F> for SuffixTensorColumns<S, F> {
     type Row<'a>
-        = SuffixTensorRow<'a, F>
+        = SuffixTensorRow<S, F>
     where
         Self: 'a;
 
     #[inline]
     fn row(&self, tail: usize, width: usize) -> Self::Row<'_> {
         SuffixTensorRow {
-            digits: self.packed_digits(),
+            slab: self.slab,
             start: tail.saturating_mul(width),
             width,
             offset: 0,

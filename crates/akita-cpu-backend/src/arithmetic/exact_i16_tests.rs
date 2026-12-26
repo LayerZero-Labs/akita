@@ -23,9 +23,10 @@ fn recursive_commit_selects_exact_i16_from_inner_basis_inner() {
         PackedSignedDigits::from_i8_digits(coeffs.into_iter().flatten().collect(), 2).unwrap();
     let commit = |log_basis_inner| {
         CpuBackend::<F, F>::for_arithmetic_tests()
-            .recursive_packed_witness_commit_rows::<D>(
+            .recursive_witness_commit_rows::<D>(
                 &prepared,
-                packed.zero_padded(2 * D).unwrap(),
+                packed.view(),
+                2 * D,
                 1,
                 2,
                 1,

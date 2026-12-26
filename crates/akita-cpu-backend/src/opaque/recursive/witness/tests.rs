@@ -288,10 +288,7 @@ fn opening_view_uses_commitment_domain_after_commitment_padding() {
     assert_eq!(witness.live_coeff_len(), 70 * D);
     assert_eq!(witness.coeffs().len(), witness.live_coeff_len());
     assert_eq!(opened.geometry.live_coeff_len, witness.live_coeff_len());
-    assert_eq!(
-        opened.packed_digits().len(),
-        witness.committed_coeff_len().unwrap()
-    );
+    assert_eq!(opened.physical_len, witness.committed_coeff_len().unwrap());
     assert_eq!(opened.geometry.live_ring_elems, 70);
     assert_eq!(
         opened.geometry.padded_ring_elems * D,

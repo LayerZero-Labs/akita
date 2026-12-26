@@ -8,12 +8,10 @@ use crate::commitment::{
 use crate::kernels::linear::{mat_vec_mul_ntt_blocks_i8, I8CommitPolicy};
 use crate::opaque::CommitInnerPlan;
 use crate::opaque::{commit_onehot_sources, OneHotSource};
-use crate::sources::block_digits::{
-    DecomposedPackedDigits, DigitShape, I16Rows, I8Rows, LiveRings, PackedDigits,
-};
-use crate::sources::packed_digits::PackedSignedDigitView;
+use crate::sources::block_digits::{DigitShape, I16Rows, I8Rows, LiveRings};
 use crate::sources::poly_helpers::SignedDigitBasis;
 use crate::sources::signed_blocks::{Decoded, I16Slice, I32Slice, I8Slice, SignedBlockDigits};
+use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab};
 use crate::validation::signed_digit_kernel_for_setup;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_algebra::CyclotomicRing;
@@ -197,15 +195,13 @@ impl<F: Field, E> CpuBackend<F, E> {
                             "compiled short-norm group contains another representation".into(),
                         ));
                     };
-                    let digits = short.packed_view();
-                    crate::typed_inner_rows(self.recursive_packed_witness_commit_rows::<D>(
-                        prepared,
-                        digits,
-                        plan.n_a,
-                        plan.num_positions_per_block,
-                        plan.num_live_blocks,
-                        plan.num_digits_inner,
-                        plan.log_basis_inner,
+                    crate::typed_inner_rows(short.coeffs().dispatch(
+                        RecursiveWitnessCommitRows::<F, E, D> {
+                            backend: self,
+                            prepared,
+                            physical_len: short.physical_coefficient_len(),
+                            plan,
+                        },
                     )?)
                 })
                 .collect(),
@@ -558,11 +554,14 @@ impl<F: Field, E> CpuBackend<F, E> {
         }
     }
 
+    /// The inner commitment rows of a recursive witness whose `coeffs` are
+    /// zero-padded to `physical_len` coefficients.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn recursive_packed_witness_commit_rows<const D: usize>(
+    pub(crate) fn recursive_witness_commit_rows<const D: usize>(
         &self,
         prepared: &CpuPreparedSetup<F>,
-        digits: PackedSignedDigitView<'_>,
+        coeffs: impl CoeffSlab,
+        physical_len: usize,
         n_rows: usize,
         num_positions_per_block: usize,
         num_live_blocks: usize,
@@ -582,7 +581,7 @@ impl<F: Field, E> CpuBackend<F, E> {
             .ok_or_else(|| {
                 AkitaError::InvalidSetup("recursive witness block extent overflow".into())
             })?;
-        let ring_elems = digits.len() / D;
+        let ring_elems = physical_len / D;
         if num_live_blocks == 0 || ring_elems < minimum_ring_elems {
             return Err(AkitaError::InvalidSetup(
                 "recursive witness does not cover its live blocks".into(),
@@ -597,23 +596,19 @@ impl<F: Field, E> CpuBackend<F, E> {
                 start..start + live
             })
             .collect::<Vec<_>>();
-        let source = PackedDigits {
-            digits,
-            num_rings: ring_elems,
-        };
         let shape = DigitShape {
             num_digits: num_digits_inner,
             log_basis: log_basis_inner,
         };
         if num_digits_inner == 1 {
             let policy = I8CommitPolicy::Recursive {
-                raw: !digits.bounds().fits_balanced_log_basis(log_basis_inner),
+                raw: !coeffs.extrema().fits_balanced_log_basis(log_basis_inner),
             };
             self.commit_rows(
                 prepared,
                 n_rows,
                 row_width,
-                &source,
+                &coeffs.block_digits::<D>(ring_elems)?,
                 &block_ranges,
                 shape,
                 signed_digit_kernel,
@@ -621,10 +616,10 @@ impl<F: Field, E> CpuBackend<F, E> {
                 policy,
             )
         } else {
-            let source = DecomposedPackedDigits::<F> {
-                packed: source,
-                params: BalancedDecomposePow2Params::new(num_digits_inner, log_basis_inner),
-            };
+            let source = coeffs.decomposed_digits::<F, D>(
+                ring_elems,
+                BalancedDecomposePow2Params::new(num_digits_inner, log_basis_inner),
+            )?;
             self.commit_rows(
                 prepared,
                 n_rows,
@@ -637,6 +632,34 @@ impl<F: Field, E> CpuBackend<F, E> {
                 I8CommitPolicy::Recursive { raw: false },
             )
         }
+    }
+}
+
+/// [`CpuBackend::recursive_witness_commit_rows`] over a short-norm source's
+/// store.
+struct RecursiveWitnessCommitRows<'a, F: Field, E, const D: usize> {
+    backend: &'a CpuBackend<F, E>,
+    prepared: &'a CpuPreparedSetup<F>,
+    physical_len: usize,
+    plan: CommitInnerPlan,
+}
+
+impl<F: Field + CanonicalEncoding, E, const D: usize> CoeffKernel
+    for RecursiveWitnessCommitRows<'_, F, E, D>
+{
+    type Output = Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+        self.backend.recursive_witness_commit_rows::<D>(
+            self.prepared,
+            slab,
+            self.physical_len,
+            self.plan.n_a,
+            self.plan.num_positions_per_block,
+            self.plan.num_live_blocks,
+            self.plan.num_digits_inner,
+            self.plan.log_basis_inner,
+        )
     }
 }
 

@@ -11,7 +11,6 @@ use std::mem;
 use std::ops::Range;
 
 use crate::opaque::sumcheck::sum_partials;
-use crate::sources::packed_digits::PackedSignedDigits;
 use crate::sources::witness_coeffs::CoeffSlab;
 
 /// Weights per parallel task; a smaller support stays on one thread.
@@ -122,15 +121,14 @@ pub struct AdditionalRelationTerms<E: Field> {
 impl<E: Field + Ring> AdditionalRelationTerms<E> {
     #[tracing::instrument(skip_all, name = "additional_relation_new")]
     pub(crate) fn new(
-        compact_witness: &PackedSignedDigits,
+        witness_len: usize,
         domain_len: usize,
         linear_weights: Vec<(usize, E)>,
         binary: Option<&NegativeBinaryTerm<E>>,
     ) -> Result<Self, AkitaError> {
-        if !domain_len.is_power_of_two() || compact_witness.len() > domain_len {
+        if !domain_len.is_power_of_two() || witness_len > domain_len {
             return Err(AkitaError::Internal(format!(
-                "additional relation domain or witness length: expected {domain_len}, actual {}",
-                compact_witness.len(),
+                "additional relation domain or witness length: expected {domain_len}, actual {witness_len}",
             )));
         }
         let mut collapsed_linear = Vec::<(usize, E)>::with_capacity(linear_weights.len());
