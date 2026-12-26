@@ -9,8 +9,8 @@ use crate::{
     powers_batch_loss_factor, ring_switch_alpha_loss_factor, ChallengeFieldOrder,
     CommittedGroupParams, FoldChallengeCost, FoldPredecessor, FoldProofShape, FoldSchedule,
     FoldSuccessor, GrindingPlan, GrindingRun, GrindingSite, OpeningClaimsLayout,
-    PolynomialGroupLayout, RelationAddressGeometry, SumcheckProtocol, TranscriptGrindingCost,
-    MAX_SETUP_BATCH_CLAIMS,
+    PolynomialGroupLayout, ProjectedL2Shape, RelationAddressGeometry, SumcheckProtocol,
+    TranscriptGrindingCost, MAX_SETUP_BATCH_CLAIMS,
 };
 use akita_error::{
     narrowing::{usize_to_u32, usize_to_u64},
@@ -235,15 +235,7 @@ fn append_nonterminal(
         },
     )?;
     if let Some(projected) = shape.projected_l2() {
-        sink.push(GrindingRun::projection_seeds(
-            level,
-            projected.parts().len(),
-        )?)?;
-        sink.push(GrindingRun::proof_of_work(
-            GrindingSite::ProjectionLambda { level },
-            independent_batch_loss_factor(projected.image_challenges())?,
-            challenge_order,
-        )?)?;
+        append_projection_draws(sink, challenge_order, level, projected)?;
     }
 
     let alpha_loss = params
@@ -373,6 +365,27 @@ fn append_nonterminal(
         }
     }
     Ok(rounds)
+}
+
+/// The draws a projected-L2 level makes after binding its successor witness
+/// and before the ring switch: one projection seed per part, then the image
+/// challenges `λ`.
+fn append_projection_draws(
+    sink: &mut impl GrindingPlanSink,
+    challenge_order: ChallengeFieldOrder,
+    level: u32,
+    projected: &ProjectedL2Shape,
+) -> Result<(), AkitaError> {
+    sink.push(GrindingRun::projection_seeds(
+        level,
+        projected.parts().len(),
+    )?)?;
+    sink.push(GrindingRun::proof_of_work(
+        GrindingSite::ProjectionLambda { level },
+        independent_batch_loss_factor(projected.image_challenges())?,
+        challenge_order,
+    )?)?;
+    Ok(())
 }
 
 /// Derive the plan of one standalone setup-batch reduction: its coefficient
