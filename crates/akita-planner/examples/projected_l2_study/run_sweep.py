@@ -4,7 +4,7 @@
 usage:
   run_sweep.py cases                                     print the sweep's case labels
   run_sweep.py run --binary BIN --out DIR [--rows R,...] [--row-seconds S] CASE...
-  run_sweep.py assemble --out DIR                        merge every shard under DIR
+  run_sweep.py assemble --out DIR [--capped]             merge every shard under DIR
   run_sweep.py setup --binary BIN --rows DIR --out FILE  score rows' setup (production sizing)
 
 `run` plans each case's baseline with the production generator (`json-catalog` with
@@ -24,8 +24,8 @@ the larger row's optimum lies in the smaller space:
 The two rows search on different grids, so an inferred row can differ from a run one by
 the search's slack. `assemble` marks every inferred cell.
 
-`assemble` also writes `DIR/capped.md` from any setup-capped rows (`A-capped`,
-`+7-capped` and its two ablations). The ablations follow the same superset rule:
+`assemble --capped` assembles the setup-capped rows instead (`A-capped`, `+7-capped` and
+its two ablations), with each row's chosen root. The ablations follow the same superset rule:
 `+7-capped-proved` equals `+7-capped` when `+7-capped` needs no I32 witness cells, and
 `+7-capped-code-filters` equals it when it uses no evaluation-trace 256/512 filter.
 
@@ -48,8 +48,13 @@ FIELDS = ["fp128", "fp64"]
 ROWS = ["A", "+1", "+2", "+5", "+6", "+7"]
 TABLE_ROWS = ["catalog", "A", "A-i16", "+1", "+2", "+3", "+5", "+6", "+7"]
 CAPPED_ROWS = ["A-capped", "+7-capped", "+7-capped-proved", "+7-capped-code-filters"]
+CAPPED_TABLE_ROWS = ["catalog", *CAPPED_ROWS]
 I32 = "I32 witness cells"
 ET_FILTER = "evaluation-trace 256/512 filter"
+# (row, larger row, need): `row` takes the larger row's bytes when the larger row does not
+# use the lever `row` lacks.
+INFERENCES = [("A-i16", "+1", I32), ("+3", "+5", ET_FILTER)]
+CAPPED_INFERENCES = [("+7-capped-proved", "+7-capped", I32), ("+7-capped-code-filters", "+7-capped", ET_FILTER)]
 
 
 def sweep_cases():
@@ -224,16 +229,18 @@ def assemble(args):
         if name.endswith(".json"):
             case, row = name[: -len(".json")].split(".", 1)
             times[(case, row)] = read_json(f"{out}/times/{name}")
+    table_rows, inferences = (
+        (CAPPED_TABLE_ROWS, CAPPED_INFERENCES) if args.capped else (TABLE_ROWS, INFERENCES)
+    )
     cells = {}
     for case in sweep_cases():
         resolved = {}
-        for row in TABLE_ROWS:
+        for row in table_rows:
             if (case, row) in rows:
                 resolved[row] = (rows[(case, row)], None)
-        if "A-i16" not in resolved and "+1" in resolved and I32 not in resolved["+1"][0]["needs"]:
-            resolved["A-i16"] = (resolved["+1"][0], "+1")
-        if "+3" not in resolved and "+5" in resolved and ET_FILTER not in resolved["+5"][0]["needs"]:
-            resolved["+3"] = (resolved["+5"][0], "+5")
+        for inferred, larger, need in inferences:
+            if inferred not in resolved and larger in resolved and need not in resolved[larger][0]["needs"]:
+                resolved[inferred] = (resolved[larger][0], larger)
         cells[case] = {
             row: {
                 "total_bytes": value["total_bytes"],
@@ -244,6 +251,9 @@ def assemble(args):
                 "et_filter_levels": levels_needing(value, ET_FILTER),
                 "shipped_catalog_bytes": value.get("shipped_catalog_bytes"),
                 "time": times.get((case, row)) if source is None else None,
+                "chosen_root": None
+                if row == "catalog"
+                else (f"kept {kept_levels(value)}" if kept_levels(value) else "searched root"),
             }
             for row, (value, source) in resolved.items()
         }
@@ -265,7 +275,7 @@ def assemble(args):
             ]
             lines.append("| row | " + " | ".join(f"2^{nv}" for nv in sizes) + " |")
             lines.append("|---|" + "---|" * len(sizes))
-            for row in TABLE_ROWS:
+            for row in table_rows:
                 entries = []
                 for nv in sizes:
                     entry = cells[f"{field}-{source}-{nv}"].get(row)
@@ -284,7 +294,7 @@ def assemble(args):
                 lines += ["", "Setup: first-direct capacity / setup prefix, log2 field elements (`setup_fields`; production sizing).", ""]
                 lines.append("| row | " + " | ".join(f"2^{nv}" for nv in sizes) + " |")
                 lines.append("|---|" + "---|" * len(sizes))
-                for row in TABLE_ROWS:
+                for row in table_rows:
                     entries = []
                     for nv in sizes:
                         setup = (cells[f"{field}-{source}-{nv}"].get(row) or {}).get("setup")
@@ -296,8 +306,10 @@ def assemble(args):
                     lines.append(f"| {row} | " + " | ".join(entries) + " |")
             with open(f"{out}/tables/{field}-{source}.md", "w") as handle:
                 handle.write("\n".join(lines) + "\n")
-    write_summary(out, cells)
-    write_capped(out, rows, setups)
+    if args.capped:
+        write_capped_summary(out, cells)
+    else:
+        write_summary(out, cells)
 
 
 def kept_levels(row):
@@ -310,63 +322,72 @@ def kept_levels(row):
     return count
 
 
-def write_capped(out, rows, setups):
-    """Setup-capped rows against the catalog, and the +1 and +5 marginals at the top of the
-    capped stack."""
-    lines = []
-    for case in sweep_cases():
-        capped = rows.get((case, "+7-capped"))
-        catalog = rows.get((case, "catalog"))
-        if not capped or not catalog:
-            continue
-        base = catalog["total_bytes"]
-
-        def cell(row):
-            value = rows.get((case, row))
-            if value is None:
-                return None, "pending"
-            delta = value["total_bytes"] - base
-            return value, f"{value['total_bytes']:,} ({100 * delta / base:+.1f}%)"
-
-        a_capped, a_text = cell("A-capped")
-        _, top_text = cell("+7-capped")
-        marginals = []
-        for ablation, need in (("+7-capped-proved", I32), ("+7-capped-code-filters", ET_FILTER)):
-            if need not in capped["needs"]:
-                marginals.append("0≡")
-            elif (case, ablation) in rows:
-                marginals.append(f"{capped['total_bytes'] - rows[(case, ablation)]['total_bytes']:+,}")
-            else:
-                marginals.append("pending")
-        setup = setups.get(f"{case}.+7-capped") or capped.get("setup")
-        catalog_setup = setups.get(f"{case}.catalog") or catalog.get("setup")
-        within = (
-            "yes"
-            if setup and catalog_setup
-            and setup["first_direct_setup_capacity"] <= catalog_setup["first_direct_setup_capacity"]
-            and setup["setup_fields"] <= catalog_setup["setup_fields"]
-            else ("NO" if setup and catalog_setup else "?")
-        )
-        kept = kept_levels(capped)
-        lines.append(
-            f"| {case} | {base:,} | {a_text} | {top_text} | {f'kept {kept}' if kept else 'searched root'} | "
-            f"{marginals[0]} | {marginals[1]} | {within} |"
-        )
-    if not lines:
-        return
-    header = [
-        "# Setup-capped rows",
+def write_capped_summary(out, cells):
+    """The setup-capped rows against the catalog: bytes, chosen root, setup, the +1 and +5
+    marginals at the top of the capped stack, and planner time."""
+    lines = [
+        "# Setup-capped sweep summary",
         "",
-        "Each row's cheapest schedule with first-direct setup capacity and setup prefix at most the "
-        "catalog's: a searched root or the catalog's first k digit-range levels kept. The +1 and +5 "
-        "columns are `+7-capped` minus the row without that lever; `0≡` marks a lever the schedule does "
-        "not use, so removing it changes nothing.",
+        "Each capped row is the row's cheapest schedule whose first-direct setup capacity and setup "
+        "prefix (`setup_fields`) are at most the catalog's: a searched root or the catalog's first k "
+        "digit-range levels kept. The +1 and +5 columns are `+7-capped` minus the row without that "
+        "lever; `0≡` marks a lever the schedule does not use, so removing it changes nothing.",
         "",
         "| case | catalog | A-capped | +7-capped | +7-capped root | +1 | +5 | setup within catalog's |",
         "|---|---|---|---|---|---|---|---|",
     ]
-    with open(f"{out}/capped.md", "w") as handle:
-        handle.write("\n".join(header + lines) + "\n")
+    by_cell = {}
+    for case, rows in cells.items():
+        catalog, top = rows.get("catalog"), rows.get("+7-capped")
+        if not catalog or not top:
+            continue
+        base = catalog["total_bytes"]
+
+        def text(row):
+            entry = rows.get(row)
+            if entry is None:
+                return "pending"
+            return f"{entry['total_bytes']:,} ({100 * (entry['total_bytes'] - base) / base:+.1f}%)"
+
+        marginals = []
+        for ablation in ("+7-capped-proved", "+7-capped-code-filters"):
+            entry = rows.get(ablation)
+            if entry is None:
+                marginals.append("pending")
+            elif entry["inferred_from"]:
+                marginals.append("0≡")
+            else:
+                marginals.append(f"{top['total_bytes'] - entry['total_bytes']:+,}")
+        setup, catalog_setup = top.get("setup"), catalog.get("setup")
+        within = "?"
+        if setup and catalog_setup:
+            within = (
+                "yes"
+                if setup["first_direct_setup_capacity"] <= catalog_setup["first_direct_setup_capacity"]
+                and setup["setup_fields"] <= catalog_setup["setup_fields"]
+                else "NO"
+            )
+        lines.append(
+            f"| {case} | {base:,} | {text('A-capped')} | {text('+7-capped')} | {top['chosen_root']} | "
+            f"{marginals[0]} | {marginals[1]} | {within} |"
+        )
+        field, source, _ = case.split("-")
+        by_cell.setdefault(f"{field} {source}", []).append((case, 100 * (top["total_bytes"] - base) / base, top["total_bytes"] - base))
+    lines += ["", "## +7-capped against the catalog, per cell", "", "| cell | cases | min | max |", "|---|---|---|---|"]
+    for cell, values in by_cell.items():
+        low, high = min(values, key=lambda v: v[1]), max(values, key=lambda v: v[1])
+        lines.append(
+            f"| {cell} | {len(values)} | {low[1]:+.1f}% ({low[2]:+,}, {low[0]}) | {high[1]:+.1f}% ({high[2]:+,}, {high[0]}) |"
+        )
+    roots = {}
+    for rows in cells.values():
+        if rows.get("+7-capped"):
+            roots[rows["+7-capped"]["chosen_root"]] = roots.get(rows["+7-capped"]["chosen_root"], 0) + 1
+    lines += ["", "## Chosen root of +7-capped", "", "| root | cases |", "|---|---|"]
+    lines += [f"| {root} | {count} |" for root, count in sorted(roots.items())]
+    lines += planner_time_lines(cells, ["catalog", *CAPPED_ROWS])
+    with open(f"{out}/summary.md", "w") as handle:
+        handle.write("\n".join(lines) + "\n")
 
 
 def median(values):
@@ -454,9 +475,15 @@ def write_summary(out, cells):
             shipped = catalog["shipped_catalog_bytes"]
             mark = "" if shipped == catalog["total_bytes"] else " (differs)"
             lines.append(f"| {case} | {catalog['total_bytes']:,} | {shipped:,}{mark} |")
-    lines += ["", "## Planner time", "", "| row | runs | median wall (s) | max wall (s) | max peak RSS (MB) | lane-hours |", "|---|---|---|---|---|---|"]
+    lines += planner_time_lines(cells, TABLE_ROWS)
+    with open(f"{out}/summary.md", "w") as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
+def planner_time_lines(cells, table_rows):
+    lines = ["", "## Planner time", "", "| row | runs | median wall (s) | max wall (s) | max peak RSS (MB) | lane-hours |", "|---|---|---|---|---|---|"]
     total = 0.0
-    for row in TABLE_ROWS:
+    for row in table_rows:
         runs = [entry["time"] for rows in cells.values() if (entry := rows.get(row)) and entry["time"]]
         if runs:
             hours = sum(run["wall_s"] for run in runs) / 3600
@@ -465,8 +492,7 @@ def write_summary(out, cells):
                 f"| {row} | {len(runs)} | {median([r['wall_s'] for r in runs])} | {max(r['wall_s'] for r in runs)} | {max(r['max_rss_mb'] for r in runs)} | {hours:.2f} |"
             )
     lines.append(f"| all | | | | | {total:.2f} |")
-    with open(f"{out}/summary.md", "w") as handle:
-        handle.write("\n".join(lines) + "\n")
+    return lines
 
 
 def main():
@@ -482,6 +508,7 @@ def main():
     runner.add_argument("cases", nargs="+")
     assembler = commands.add_parser("assemble")
     assembler.add_argument("--out", required=True)
+    assembler.add_argument("--capped", action="store_true", help="assemble the setup-capped rows")
     scorer = commands.add_parser("setup", help="score rows' shared setup with production's sizing")
     scorer.add_argument("--binary", required=True)
     scorer.add_argument("--rows", required=True)
