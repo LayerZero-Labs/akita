@@ -7,3 +7,5 @@
 2026-12-26T06:03:10Z done fp64-onehot-30 +7-capped exit=0 wall=421.8s rss=1274MB bytes=60544
 2026-12-26T06:03:43Z done fp64-bits-26 catalog exit=0 wall=33.6s rss=525MB bytes=72157
 2026-12-26T06:04:20Z done fp64-bits-26 A-capped exit=0 wall=36.4s rss=458MB bytes=75762
+2026-12-26T06:10:36Z done fp64-bits-26 +7-capped exit=0 wall=376.7s rss=776MB bytes=58855
+2026-12-26T06:19:39Z done fp64-bits-26 +7-capped-proved exit=0 wall=542.2s rss=1705MB bytes=58855
