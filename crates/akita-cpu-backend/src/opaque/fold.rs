@@ -252,37 +252,42 @@ impl<F: Field> CpuAcceptedFold<F> {
             )));
         }
         let (num_digits_fold, log_basis) = (fold_digits.num_digits, fold_digits.log_basis);
-        if num_digits_fold > 1 && !(1..=8).contains(&log_basis) {
-            return Err(AkitaError::UnsupportedSchedule(format!(
-                "fold digits of radix 2^{log_basis} do not fit packed digits"
-            )));
-        }
         let overflow = AtomicBool::new(false);
-        let generate = |row: &[i32; D], planes: &mut [[i8; D]]| {
-            if !decompose_response_planes(row, planes, log_basis) {
+        let record = |fits: bool| {
+            if !fits {
                 overflow.store(true, Ordering::Relaxed);
             }
         };
-        if !builder.try_write_generated_planes(range.start, rows, num_digits_fold, generate)? {
-            let mut planes = vec![[0i8; D]; plane_count];
+        if builder.promotes() {
+            // A witness bound past the packed range: a digit of an accepted
+            // projected-L2 response can leave `i8`.
+            let mut planes = vec![[0i16; D]; plane_count];
             cfg_iter!(rows)
                 .zip(cfg_chunks_mut!(&mut planes, num_digits_fold))
-                .for_each(|(row, planes)| generate(row, planes));
-            builder.write_at(range.start, planes.as_flattened())?;
+                .for_each(|(row, planes)| {
+                    record(decompose_response_planes(row, planes, log_basis))
+                });
+            if !overflow.into_inner() {
+                return builder.write_i16_at(range.start, planes.as_flattened());
+            }
+        } else {
+            let generate = |row: &[i32; D], planes: &mut [[i8; D]]| {
+                record(decompose_response_planes(row, planes, log_basis));
+            };
+            if !builder.try_write_generated_planes(range.start, rows, num_digits_fold, generate)? {
+                let mut planes = vec![[0i8; D]; plane_count];
+                cfg_iter!(rows)
+                    .zip(cfg_chunks_mut!(&mut planes, num_digits_fold))
+                    .for_each(|(row, planes)| generate(row, planes));
+                builder.write_at(range.start, planes.as_flattened())?;
+            }
+            if !overflow.into_inner() {
+                return Ok(());
+            }
         }
-        // Extension seam: projected L2 norm check (#538). The top digit of an
-        // accepted projected-L2 response can leave `i8`. Refusing such a level
-        // before any grinding belongs to the prover's capacity admission,
-        // `FoldSchedule::validate_fold_response_capacity`, as the level's
-        // witness bound against the backend's cell width. Until that check
-        // exists, this one refuses the level after an accepted attempt; it
-        // stays as the release guard.
-        if overflow.into_inner() {
-            return Err(AkitaError::UnsupportedSchedule(
-                "a top fold digit does not fit packed digits".into(),
-            ));
-        }
-        Ok(())
+        Err(AkitaError::Internal(
+            "a fold digit leaves the witness cell store its bound sizes".into(),
+        ))
     }
 
     pub(crate) fn a_relation_quotients<const D: usize>(

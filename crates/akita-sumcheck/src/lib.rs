@@ -14,7 +14,7 @@ mod types;
 pub use akita_algebra::poly::{fold_evals_in_place, multilinear_eval};
 
 pub use accum::reduce_signed_accum;
-pub use compact_fold::CompactPairFoldLut;
+pub use compact_fold::{fold_small_pair, CompactPairFoldLut};
 pub use proof_stream::{
     prove_eq_factored_sumcheck, prove_sumcheck, verify_eq_factored_sumcheck,
     verify_eq_factored_sumcheck_rounds, verify_sumcheck, verify_sumcheck_rounds,

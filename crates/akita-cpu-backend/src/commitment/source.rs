@@ -404,18 +404,19 @@ pub(crate) enum DenseType {
     SignedBlocks,
 }
 
-/// Packed short-norm source representation.
+/// Short-norm source representation: the two's-complement width of its
+/// store, 1 to 8 bits packed or 16 bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ShortNormType {
     signed_bit_width: u8,
 }
 
 impl ShortNormType {
-    /// Describe a checked packed signed width.
+    /// Describe a checked store width.
     pub(crate) fn new(signed_bit_width: u8) -> Result<Self, AkitaError> {
-        if !(1..=8).contains(&signed_bit_width) {
+        if !matches!(signed_bit_width, 1..=8 | 16) {
             return Err(AkitaError::InvalidInput(format!(
-                "packed short-norm signed width {signed_bit_width} is outside 1..=8"
+                "short-norm signed width {signed_bit_width} is neither 1..=8 nor 16"
             )));
         }
         Ok(Self { signed_bit_width })
@@ -591,7 +592,7 @@ impl<'a> ShortNormRepresentation<'a> {
             || stored_coefficient_len > physical_coefficient_len
         {
             return Err(AkitaError::InvalidInput(
-                "packed short-norm extents are inconsistent".into(),
+                "short-norm extents are inconsistent".into(),
             ));
         }
         Ok(Self {

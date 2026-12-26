@@ -47,16 +47,8 @@ impl<E: Field + Ring + Unreduced> CompactPairFoldLut<E> {
         let num_values = allowed_values.len();
         let mut pair_values = Vec::with_capacity(num_values * num_values);
         for &left in allowed_values {
-            let left_field = E::from_i64(left as i64);
             for &right in allowed_values {
-                let delta = i64::from(right) - i64::from(left);
-                let delta_abs = delta.unsigned_abs();
-                let r_delta = E::reduce_small_product(r.mul_u64_unreduced(delta_abs));
-                pair_values.push(if delta < 0 {
-                    left_field - r_delta
-                } else {
-                    left_field + r_delta
-                });
+                pair_values.push(fold_small_pair(left, right, r));
             }
         }
 
@@ -78,6 +70,18 @@ impl<E: Field + Ring + Unreduced> CompactPairFoldLut<E> {
         let allowed_values: Vec<i16> = (min_value..=max_value).collect();
         Self::from_allowed_values(&allowed_values, r)
     }
+}
+
+/// `left + r * (right - left)`, the entry [`CompactPairFoldLut`] stores for
+/// the pair, for a fold over values too many to tabulate.
+///
+/// Computed as `(1 − r)·(left + 2^15) + r·(right + 2^15) − 2^15`: both small
+/// factors are nonnegative, so the fold has no branch on a value's sign.
+#[inline]
+pub fn fold_small_pair<E: Field + Ring + Unreduced>(left: i16, right: i16, r: E) -> E {
+    let lift = |value: i16| u64::from(value.abs_diff(i16::MIN));
+    let sum = (E::one() - r).mul_u64_unreduced(lift(left)) + r.mul_u64_unreduced(lift(right));
+    E::reduce_small_product(sum) - E::from_u64(u64::from(i16::MIN.unsigned_abs()))
 }
 
 impl<E: Field> CompactPairFoldLut<E> {

@@ -8,6 +8,7 @@ use akita_error::AkitaError;
 
 mod descriptor;
 mod fold_response;
+pub use fold_response::{ProverCapacity, WitnessCoeffBound, WitnessConsumer, PROVER_CAPACITY};
 mod native_root;
 mod profiles;
 mod sis_occurrences;
@@ -462,37 +463,35 @@ impl TerminalFoldParams {
     }
 }
 
-/// The fold whose witness a nonterminal fold folds, as
-/// [`crate::FoldProofShape::derive`] reads it.
+/// The witness a nonterminal fold folds, as [`crate::FoldProofShape::derive`]
+/// reads it.
 ///
 /// A projected-L2 level bounds its cells by its predecessor's witness bound,
 /// so a caller states which predecessor it means; no other level reads it.
 #[derive(Clone, Copy, Debug)]
-pub enum FoldPredecessor<'a> {
+pub enum FoldPredecessor {
     /// The fold is the root, whose own group commits balanced digits of its
     /// inner basis.
     Root,
-    /// The fold reads the witness this fold emitted.
-    Level(&'a CommittedGroupParams),
+    /// The fold reads a witness of this bound, which the fold before it
+    /// emitted ([`FoldSchedule::witness_coeff_abs`]).
+    Level(WitnessCoeffBound),
     /// A planner candidate whose predecessor is not fixed yet. A projected-L2
     /// level refuses it.
     Unplanned,
 }
 
-impl FoldPredecessor<'_> {
-    /// Coefficient bound of the witness the fold reads: `None` at the root,
-    /// otherwise the predecessor's
-    /// [`CommittedGroupParams::witness_coeff_abs`].
+impl FoldPredecessor {
+    /// Largest magnitude of a coefficient of the witness the fold reads:
+    /// `None` at the root.
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::UnsupportedSchedule`] for
-    /// [`Self::Unplanned`], and the errors of
-    /// [`CommittedGroupParams::witness_coeff_abs`].
+    /// Returns [`AkitaError::UnsupportedSchedule`] for [`Self::Unplanned`].
     pub(crate) fn witness_coeff_abs(self) -> Result<Option<u64>, AkitaError> {
         match self {
             Self::Root => Ok(None),
-            Self::Level(params) => params.witness_coeff_abs().map(Some),
+            Self::Level(bound) => Ok(Some(bound.abs())),
             Self::Unplanned => Err(AkitaError::UnsupportedSchedule(
                 "a fold without a planned predecessor has no source bound".into(),
             )),
@@ -577,26 +576,23 @@ impl FoldSchedule {
 
     /// The predecessor of fold `level`, counting the root as level 0 and the
     /// terminal fold as level `recursive_folds.len() + 1`:
-    /// [`FoldPredecessor::Root`] at level 0, otherwise the fold at
-    /// `level − 1`, the root's at level 1.
+    /// [`FoldPredecessor::Root`] at level 0, otherwise the bound of the
+    /// witness fold `level − 1` emits.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when `level` is past the terminal
-    /// fold.
-    pub fn fold_predecessor(&self, level: usize) -> Result<FoldPredecessor<'_>, AkitaError> {
-        let past_last = || AkitaError::InvalidSetup("fold level is past the terminal fold".into());
-        Ok(match level {
-            0 => FoldPredecessor::Root,
-            1 => FoldPredecessor::Level(&self.root.params),
-            _ => FoldPredecessor::Level(
-                &level
-                    .checked_sub(2)
-                    .and_then(|index| self.recursive_folds.get(index))
-                    .ok_or_else(past_last)?
-                    .params,
-            ),
-        })
+    /// fold, and the errors of [`Self::witness_coeff_abs`].
+    pub fn fold_predecessor(&self, level: usize) -> Result<FoldPredecessor, AkitaError> {
+        if level > self.recursive_folds.len() + 1 {
+            return Err(AkitaError::InvalidSetup(
+                "fold level is past the terminal fold".into(),
+            ));
+        }
+        match level.checked_sub(1) {
+            None => Ok(FoldPredecessor::Root),
+            Some(producer) => self.witness_coeff_abs(producer).map(FoldPredecessor::Level),
+        }
     }
 
     pub fn root_fold(&self) -> &FoldParams {

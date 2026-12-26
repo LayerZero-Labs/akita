@@ -91,14 +91,15 @@ pub use schedule::{
     root_input_witness_len, CommittedGroupBatchProfile, CommittedSourceEncoding, FoldParams,
     FoldPredecessor, FoldSchedule, FoldScheduleDescriptorStep, FoldScheduleEstimate, FoldSuccessor,
     GroupCommitPhaseParams, NextWitnessBindingPolicy, PlannedFoldSchedule,
-    PrecommittedGroupProfiles, ScheduleLookupKey, ScheduleLookupOrderKey, ScheduleSisOccurrence,
-    ScheduleSisRole, ScheduleSmallModulusOccurrence, TerminalFoldParams,
-    TERMINAL_RESPONSE_MIN_TARGET_RETAIN_DEN, TERMINAL_RESPONSE_MIN_TARGET_RETAIN_NUM,
+    PrecommittedGroupProfiles, ProverCapacity, ScheduleLookupKey, ScheduleLookupOrderKey,
+    ScheduleSisOccurrence, ScheduleSisRole, ScheduleSmallModulusOccurrence, TerminalFoldParams,
+    WitnessCoeffBound, WitnessConsumer, PROVER_CAPACITY, TERMINAL_RESPONSE_MIN_TARGET_RETAIN_DEN,
+    TERMINAL_RESPONSE_MIN_TARGET_RETAIN_NUM,
 };
 pub use schedule_selection::{schedule_row_digest, OpeningScheduleSelection, ScheduleRowDigest};
 pub use signed_digit::{
-    balanced_signed_digit_abs_bound, SignedDigitKernel, MAX_I16_LOG_BASIS, MAX_I8_LOG_BASIS,
-    MIN_SIGNED_DIGIT_LOG_BASIS,
+    balanced_signed_digit_abs_bound, is_i8_log_basis, SignedDigitKernel, MAX_I16_LOG_BASIS,
+    MAX_I8_LOG_BASIS, MIN_SIGNED_DIGIT_LOG_BASIS,
 };
 pub use sis::{
     small_modulus_min_rank, small_modulus_outer_depth, InnerCommitMatrixParams, InnerCommitModulus,

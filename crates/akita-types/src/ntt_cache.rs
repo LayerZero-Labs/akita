@@ -262,19 +262,17 @@ fn required_profile_for_params<F, W, const K: usize, const D: usize>(
     params: &CrtNttParamSet<W, K, D>,
     width: usize,
     rhs_abs_bound: u64,
-) -> Option<bool>
+) -> Result<Option<bool>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     W: PrimeWidth,
 {
-    let capacity = params.crt_capacity();
-    if capacity.supports::<F, D>(width, rhs_abs_bound) {
-        return Some(false);
-    }
-    capacity
-        .with_prime_modulus(I16_TAIL_PRIME.p as u128)
-        .supports::<F, D>(width, rhs_abs_bound)
-        .then_some(true)
+    Ok(params.crt_capacity().exact_tail_requirement_for_modulus(
+        width,
+        D,
+        field_modulus::<F>()?,
+        rhs_abs_bound,
+    ))
 }
 
 fn exact_capacity_error<const D: usize>(width: usize, rhs_abs_bound: u64) -> AkitaError {
@@ -290,29 +288,14 @@ pub fn centered_quotient_requires_i16_tail(
     ring_dimension: usize,
     rhs_abs_bound: u64,
 ) -> Result<bool, AkitaError> {
-    let capacity = match profile {
-        SisModulusProfileId::Q32Offset99 => {
-            CrtCapacity::from_prime_moduli(Q32_PRIMES.map(|prime| prime.p as u128))
-        }
-        SisModulusProfileId::Q64Offset59 => {
-            CrtCapacity::from_prime_moduli(Q64_PRIMES.map(|prime| prime.p as u128))
-        }
-        SisModulusProfileId::Q128Offset6A23801F | SisModulusProfileId::Q128Offset275 => {
-            CrtCapacity::from_prime_moduli(q128_primes().map(|prime| prime.p as u128))
-        }
-    };
-    if capacity.supports_modulus(1, ring_dimension, profile.modulus(), rhs_abs_bound) {
-        return Ok(false);
-    }
-    if capacity
-        .with_prime_modulus(I16_TAIL_PRIME.p as u128)
-        .supports_modulus(1, ring_dimension, profile.modulus(), rhs_abs_bound)
-    {
-        return Ok(true);
-    }
-    Err(AkitaError::InvalidSetup(format!(
-        "centered quotient term exceeds base plus i16-tail capacity for D={ring_dimension}, rhs_abs_bound={rhs_abs_bound}"
-    )))
+    profile
+        .protocol_crt_capacity()
+        .exact_tail_requirement_for_modulus(1, ring_dimension, profile.modulus(), rhs_abs_bound)
+        .ok_or_else(|| {
+            AkitaError::InvalidSetup(format!(
+                "centered quotient term exceeds base plus i16-tail capacity for D={ring_dimension}, rhs_abs_bound={rhs_abs_bound}"
+            ))
+        })
 }
 
 fn dense_i8_exact_ifma52_is_profitable(
@@ -365,17 +348,17 @@ pub fn centered_quotient_requires_i16_tail_for_field<
         ProtocolCrtNttParams::Q32(params)
             if const { crt_profile_selectable::<F>(CrtNttProfile::Q32) } =>
         {
-            required_profile_for_params::<F, _, Q32_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)
+            required_profile_for_params::<F, _, Q32_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)?
         }
         ProtocolCrtNttParams::Q64(params)
             if const { crt_profile_selectable::<F>(CrtNttProfile::Q64) } =>
         {
-            required_profile_for_params::<F, _, Q64_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)
+            required_profile_for_params::<F, _, Q64_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)?
         }
         ProtocolCrtNttParams::Q128(params)
             if const { crt_profile_selectable::<F>(CrtNttProfile::Q128) } =>
         {
-            required_profile_for_params::<F, _, Q128_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)
+            required_profile_for_params::<F, _, Q128_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)?
         }
         _ => return Err(unselectable_crt_profile_error::<F>()),
     }
@@ -1016,7 +999,7 @@ where
     }
     let width = rhs.len();
     let rhs_abs_bound = validate_i16_rhs(log_basis, rhs)?;
-    let needs_tail = required_profile_for_params::<F, _, K, D>(params, width, rhs_abs_bound)
+    let needs_tail = required_profile_for_params::<F, _, K, D>(params, width, rhs_abs_bound)?
         .ok_or_else(|| exact_capacity_error::<D>(width, rhs_abs_bound))?;
     if needs_tail {
         let tail = tail.ok_or_else(|| {

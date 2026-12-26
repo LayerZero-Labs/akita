@@ -1,35 +1,203 @@
 //! Honest fold responses of a schedule, checked against the integer range a
 //! prover backend accumulates and carries them in.
 
+use akita_algebra::ntt::exact_product_fits_portably;
 use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 
-use super::{CommittedSourceEncoding, FoldSchedule};
+use super::{CommittedSourceEncoding, FoldParams, FoldSchedule};
 use crate::layout::projected_l2::{projected_digit_abs, response_top_plane, top_plane_scale};
-use crate::sis::{fold_witness_beta_inf, FoldChallengeNorms, FoldWitnessNorms};
+use crate::signed_digit::balanced_digit_abs;
+use crate::sis::{
+    balanced_digit_representable_bounds, fold_witness_beta_inf, FoldChallengeNorms,
+    FoldWitnessNorms,
+};
 use crate::{
-    balanced_signed_digit_abs_bound, CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams,
-    OpeningMethod, ProjectedCellBounds, ProjectedCells, TerminalCoeffWidth,
-    TerminalResponsePolicyId,
+    balanced_signed_digit_abs_bound, is_i8_log_basis, CommittedGroupParams, GadgetDigits,
+    GroupOpenPhaseParams, InnerCommitMatrixParams, InnerRoleParams, OpeningMethod,
+    ProjectedCellBounds, ProjectedCells, SignedDigitKernel, TerminalCoeffWidth,
+    TerminalResponsePolicyId, MAX_I16_LOG_BASIS,
 };
 
 fn overflow() -> AkitaError {
     AkitaError::InvalidSetup("honest fold response bound overflows u128".into())
 }
 
+/// Bound on every coefficient of a recursive witness, under the convention its
+/// producer's checks use ([`CommittedGroupParams::witness_coeff_abs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WitnessCoeffBound {
+    /// `-B ≤ c < B`: the balanced digits of a digit-range producer.
+    HalfOpen(u64),
+    /// `|c| ≤ X`: a projected-L2 producer, whose norm check bounds its
+    /// response instead of a digit range.
+    Closed(u64),
+}
+
+impl WitnessCoeffBound {
+    /// Largest magnitude a coefficient can have, `B` or `X`: the source bound
+    /// of the fold that reads the witness.
+    #[must_use]
+    pub const fn abs(self) -> u64 {
+        match self {
+            Self::HalfOpen(abs) | Self::Closed(abs) => abs,
+        }
+    }
+
+    /// Whether every coefficient of extrema `-negative_abs_max` and
+    /// `positive_max` satisfies the bound.
+    #[must_use]
+    pub const fn admits(self, negative_abs_max: u64, positive_max: u64) -> bool {
+        match self {
+            Self::HalfOpen(abs) => negative_abs_max <= abs && positive_max < abs,
+            Self::Closed(abs) => negative_abs_max <= abs && positive_max <= abs,
+        }
+    }
+
+    /// Whether every coefficient the bound admits is a cell of a store that
+    /// holds every `c` with `-cell_abs ≤ c < cell_abs`, as a two's-complement
+    /// cell holds `-2^(bits−1) ≤ c < 2^(bits−1)`.
+    #[must_use]
+    pub const fn fits_cells(self, cell_abs: u64) -> bool {
+        match self {
+            Self::HalfOpen(abs) => abs <= cell_abs,
+            Self::Closed(abs) => abs < cell_abs,
+        }
+    }
+
+    /// Whether every coefficient the bound admits is a signed byte, the range
+    /// of the packed cell store.
+    #[must_use]
+    pub const fn fits_packed(self) -> bool {
+        self.fits_cells(i8::MIN.unsigned_abs() as u64)
+    }
+
+    /// Bound on the values an inner commitment under `digits` multiplies by
+    /// the exact 16-bit product when it takes cells within this bound as they
+    /// are: one inner digit, and cells past both the packed range and the
+    /// balanced digits of the inner basis, which the CPU backend commits as
+    /// digits of radix `2^16` ([`MAX_I16_LOG_BASIS`]). `None` when no cell
+    /// within the bound takes that path.
+    #[must_use]
+    pub const fn raw_commit_abs(self, digits: GadgetDigits) -> Option<u64> {
+        let Some(basis_abs) = balanced_signed_digit_abs_bound(digits.log_basis) else {
+            return None;
+        };
+        if digits.num_digits == 1 && !self.fits_packed() && !self.fits_cells(basis_abs) {
+            balanced_signed_digit_abs_bound(MAX_I16_LOG_BASIS)
+        } else {
+            None
+        }
+    }
+}
+
+/// A reader of a recursive witness that a prover backend runs only on packed
+/// cells, for the prover admission ([`ProverCapacity`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WitnessConsumer {
+    /// The digit-range provers, Stage 1's and the native root's, over the
+    /// witness of a fold without the projected L2 norm check.
+    DigitRange,
+    /// The tensor subfield projection of the successor's committed source:
+    /// a recursive successor whose source encoding is
+    /// [`CommittedSourceEncoding::TensorSubfieldProjection`], or the terminal
+    /// over an extension field.
+    TensorPacking,
+    /// The coefficient packing of a successor fold that opens its source with
+    /// [`crate::OpeningMethod::SubringCoefficientPacking`].
+    CoefficientPacking,
+}
+
+impl WitnessConsumer {
+    /// Whether this consumer reads the witness `producer` emits, whose reader
+    /// is the fold `successor`, `None` for the terminal.
+    fn reads(
+        self,
+        producer: &CommittedGroupParams,
+        successor: Option<&FoldParams>,
+        extension_degree: usize,
+    ) -> bool {
+        match (self, successor) {
+            (Self::DigitRange, _) => producer.projected_l2.is_none(),
+            (Self::TensorPacking, Some(fold)) => matches!(
+                fold.params.source_encoding,
+                CommittedSourceEncoding::TensorSubfieldProjection { .. }
+            ),
+            (Self::TensorPacking, None) => extension_degree > 1,
+            (Self::CoefficientPacking, Some(fold)) => matches!(
+                fold.params.opening_method(),
+                OpeningMethod::SubringCoefficientPacking { .. }
+            ),
+            (Self::CoefficientPacking, None) => false,
+        }
+    }
+}
+
+/// The widths a prover backend stores a witness and carries a fold response
+/// in, and the exact products it builds, against which
+/// [`FoldSchedule::validate_fold_response_capacity`] admits a schedule. The
+/// verifier never reads them.
+#[derive(Clone, Copy, Debug)]
+pub struct ProverCapacity {
+    /// The widest witness cell store holds every `c` with
+    /// `-cell_abs ≤ c < cell_abs` ([`WitnessCoeffBound::fits_cells`]).
+    pub cell_abs: u64,
+    /// The readers with a kernel for packed cells only.
+    pub packed_only_consumers: &'static [WitnessConsumer],
+    /// Largest magnitude of the integer a fold response is accumulated and
+    /// carried in.
+    pub response_abs: u128,
+    /// Whether the backend multiplies an inner matrix exactly by signed
+    /// values of magnitude at most the given bound.
+    pub exact_product_fits: fn(&InnerCommitMatrixParams, u64) -> bool,
+}
+
+/// The CPU backend's capacity: `I16` cells beside the packed store, `i32`
+/// fold responses, and the exact products every CPU plans.
+pub const PROVER_CAPACITY: ProverCapacity = ProverCapacity {
+    cell_abs: i16::MIN.unsigned_abs() as u64,
+    packed_only_consumers: &[
+        WitnessConsumer::DigitRange,
+        WitnessConsumer::TensorPacking,
+        WitnessConsumer::CoefficientPacking,
+    ],
+    response_abs: i32::MAX as u128,
+    exact_product_fits: portable_exact_product_fits,
+};
+
+/// Whether every CPU plans the exact product of `matrix` by values of
+/// magnitude at most `rhs_abs_bound` ([`exact_product_fits_portably`]): a
+/// commitment's product spans whole matrix rows.
+fn portable_exact_product_fits(matrix: &InnerCommitMatrixParams, rhs_abs_bound: u64) -> bool {
+    let profile = matrix.sis_modulus_profile();
+    exact_product_fits_portably(
+        &profile.protocol_crt_capacity(),
+        matrix.input_width(),
+        matrix.ring_dimension(),
+        profile.modulus(),
+        rhs_abs_bound,
+    )
+}
+
+/// Largest value the exact 16-bit product multiplies in an inner commitment
+/// under `inner`, `None` when it runs none: the balanced digits of an inner
+/// basis with an `I16` kernel, and, for a commitment of a recursive witness
+/// within `cells`, the cells of [`WitnessCoeffBound::raw_commit_abs`].
+fn exact_commit_abs(inner: &InnerRoleParams, cells: Option<WitnessCoeffBound>) -> Option<u64> {
+    let log_basis = inner.digits.log_basis;
+    let planned = match SignedDigitKernel::for_log_basis(log_basis) {
+        Some(SignedDigitKernel::I16) => balanced_signed_digit_abs_bound(log_basis),
+        Some(SignedDigitKernel::I8) | None => None,
+    };
+    planned.max(cells.and_then(|cells| cells.raw_commit_abs(inner.digits)))
+}
+
 /// Bound on the top fold digit of a response coefficient of magnitude at most
-/// `response`, under the response digits `digits` of radix `B` and count `δ`:
-/// `⌊(response + H_low)/M⌋` with `M = B^{δ−1}` and
-/// `H_low = (B/2)·(M − 1)/(B − 1)`, which is `response` itself at `δ = 1`.
+/// `response`, under the response digits `digits`: `⌊(response + H_low)/M⌋`
+/// ([`top_plane_scale`]), which is `response` itself at `δ = 1`.
 fn top_fold_digit_abs(digits: GadgetDigits, response: u128) -> Result<u128, AkitaError> {
-    let radix = 1u128.checked_shl(digits.log_basis).ok_or_else(overflow)?;
-    let (top_scale, low_weights) =
-        top_plane_scale(radix, digits.num_digits).ok_or_else(overflow)?;
-    Ok(low_weights
-        .checked_mul(radix / 2)
-        .and_then(|low_reach| response.checked_add(low_reach))
-        .ok_or_else(overflow)?
-        / top_scale)
+    let (top_scale, low_reach) = top_plane_scale(digits).ok_or_else(overflow)?;
+    Ok(response.checked_add(low_reach).ok_or_else(overflow)? / top_scale)
 }
 
 /// Worst-case `||z||_inf` of a response `z = sum c_{p,b} * s_{p,b}` over
@@ -202,6 +370,7 @@ impl CommittedGroupParams {
         let top_plane = response_top_plane(digits)?;
         let low = projected_digit_abs(digits.log_basis)?;
         let top = top_fold_digit_abs(digits, response)?;
+        let response_digit = if top_plane == 0 { top } else { top.max(low) };
         let plane_abs = |plane: u32| match (plane as usize).cmp(&top_plane) {
             std::cmp::Ordering::Less => Ok(low),
             std::cmp::Ordering::Equal => Ok(top),
@@ -233,30 +402,53 @@ impl CommittedGroupParams {
         }
         Ok(Some(ProjectedCellBounds {
             response,
+            response_digit,
             pieces,
             parts,
         }))
     }
 
-    /// Bound `R` with `-R ≤ c < R` on every response digit a projected-L2
-    /// fold's honest prover can emit, or `None` on a fold without the norm
-    /// check: past the top fold digit of a response the acceptance cap
-    /// `Z_acc` admits, whose coefficients are at most `⌊√Z_acc⌋` whatever the
-    /// predecessor, and, at two or more fold digits, `B/2`, the balanced
-    /// range of the response radix `B`. Every other cell is a balanced digit
-    /// of [`Self::witness_log_basis`].
-    pub(crate) fn projected_response_coeff_abs(&self) -> Result<Option<u128>, AkitaError> {
-        let (Some(stored), Some(digits)) = (&self.projected_l2, self.projected_response_digits())
-        else {
-            return Ok(None);
+    /// Bound on every coefficient of this producer's recursive witness.
+    /// `predecessor_coeff_abs` is the largest magnitude of the witness this
+    /// fold reads, `None` at the root; [`FoldSchedule::witness_coeff_abs`]
+    /// walks a schedule's chain.
+    ///
+    /// A fold without the projected L2 norm check emits balanced digits of
+    /// [`Self::witness_log_basis`], [`WitnessCoeffBound::HalfOpen`] at that
+    /// basis's balanced bound. A projected-L2 fold bounds its response by
+    /// its norm check instead of a digit range: its bound `X` is
+    /// [`WitnessCoeffBound::Closed`], the largest of its response digits'
+    /// bound ([`ProjectedCellBounds::response_digit`]) and of its other
+    /// cells, balanced digits of [`Self::witness_log_basis`].
+    ///
+    /// The CPU backend sizes the storage of the witness a fold builds from
+    /// this bound, and checks that witness and every imported successor
+    /// witness against it; the successor reads [`WitnessCoeffBound::abs`]
+    /// as its source bound.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the basis of a digit-range
+    /// fold has no signed-digit kernel, and the errors of
+    /// [`Self::projected_cell_bounds`].
+    pub fn witness_coeff_abs(
+        &self,
+        predecessor_coeff_abs: Option<u64>,
+    ) -> Result<WitnessCoeffBound, AkitaError> {
+        let log_basis = self.witness_log_basis();
+        let Some(cells) = self.projected_cell_bounds(predecessor_coeff_abs)? else {
+            return balanced_signed_digit_abs_bound(log_basis)
+                .map(WitnessCoeffBound::HalfOpen)
+                .ok_or_else(|| {
+                    AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
+                });
         };
-        let top = top_fold_digit_abs(digits, stored.accepted_response_coeff_abs())?
-            .checked_add(1)
-            .ok_or_else(overflow)?;
-        if digits.num_digits < 2 {
-            return Ok(Some(top));
-        }
-        Ok(Some(top.max(projected_digit_abs(digits.log_basis)?)))
+        balanced_digit_abs(log_basis)
+            .and_then(|digit| u64::try_from(digit.max(cells.response_digit)).ok())
+            .map(WitnessCoeffBound::Closed)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("projected L2 witness bound overflows u64".into())
+            })
     }
 
     /// Largest worst-case contribution of one block to a response of this
@@ -272,16 +464,32 @@ impl CommittedGroupParams {
 }
 
 impl FoldSchedule {
+    /// [`CommittedGroupParams::witness_coeff_abs`] of nonterminal fold
+    /// `level`, the root at level 0, each fold read at the bound of its
+    /// predecessor's witness.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when `level` is past the last
+    /// nonterminal fold, and the errors of
+    /// [`CommittedGroupParams::witness_coeff_abs`].
+    pub fn witness_coeff_abs(&self, level: usize) -> Result<WitnessCoeffBound, AkitaError> {
+        if level > self.recursive_folds.len() {
+            return Err(AkitaError::InvalidSetup(
+                "fold level is past the last nonterminal fold".into(),
+            ));
+        }
+        let mut bound = self.root.params.witness_coeff_abs(None)?;
+        for fold in &self.recursive_folds[..level] {
+            bound = fold.params.witness_coeff_abs(Some(bound.abs()))?;
+        }
+        Ok(bound)
+    }
+
     /// Coefficient bound of the source the terminal fold commits: its
-    /// producer's [`CommittedGroupParams::witness_coeff_abs`], doubled under
-    /// the tensor subfield projection that `extension_degree` selects.
+    /// producer's [`Self::witness_coeff_abs`], doubled under the tensor
+    /// subfield projection that `extension_degree` selects.
     fn terminal_source_abs(&self, extension_degree: usize) -> Result<u64, AkitaError> {
-        let producer_abs = self
-            .fold_predecessor(self.recursive_folds.len().saturating_add(1))?
-            .witness_coeff_abs()?
-            .ok_or_else(|| {
-                AkitaError::Internal("the terminal fold's predecessor is the root".into())
-            })?;
         committed_source_abs(
             CommittedSourceEncoding::for_producer(
                 OpeningMethod::EvaluationTrace,
@@ -290,7 +498,7 @@ impl FoldSchedule {
                 0,
                 false,
             ),
-            producer_abs,
+            self.witness_coeff_abs(self.recursive_folds.len())?.abs(),
         )
     }
 
@@ -369,18 +577,27 @@ impl FoldSchedule {
         }
     }
 
-    /// Reject a schedule in which an honest fold can exceed `capacity` in
-    /// absolute value, in a response its prover accepted or in one block's
-    /// contribution to a response.
+    /// The prover admission: reject a schedule whose honest values a prover
+    /// backend of `capacity` cannot store or carry. A witness's cells must fit
+    /// the widest cell store, a witness whose cells leave the packed range must
+    /// reach no reader with a kernel for packed cells only, and an honest fold
+    /// must stay within the response carrier, in a response its prover
+    /// accepted and in one block's contribution to a response. Neither the
+    /// inner basis that commits a witness nor the radix of a fold's response
+    /// digits is a further limit: the CPU backend commits a cell past the
+    /// basis as it is, and stores a response digit of any radix in a witness
+    /// cell.
     ///
     /// Completeness only: the bounds constrain the honest prover, not a
-    /// dishonest one. A group's response is bounded by the worst-case
-    /// ring-product envelope `sis::fold_witness_beta_inf`, the one the
-    /// planner sizes responses with, and by the range the fold acceptance
-    /// check admits; one block's contribution is bounded by the same envelope
-    /// at one block. The envelope's source bound is the balanced digit bound
-    /// of the inner basis for the root's groups and for a setup prefix, and
-    /// the predecessor's [`CommittedGroupParams::witness_coeff_abs`] for a
+    /// dishonest one. A witness is bounded by
+    /// [`CommittedGroupParams::witness_coeff_abs`]. A group's response is
+    /// bounded by the worst-case ring-product envelope
+    /// `sis::fold_witness_beta_inf`, the one the planner sizes responses
+    /// with, and by the range the fold acceptance check admits, or on a
+    /// projected-L2 fold by `min(β_∞, ⌊√Z_acc⌋)`; one block's contribution is
+    /// bounded by the same envelope at one block. The envelope's source bound
+    /// is the balanced digit bound of the inner basis for the root's groups
+    /// and for a setup prefix, and the predecessor's witness bound for a
     /// recursive fold's own group and for the terminal fold, doubled under
     /// the tensor subfield projection. A terminal response is accepted only
     /// within its cell width, at most [`crate::TERMINAL_I32_CELL_LIMIT`]
@@ -391,11 +608,27 @@ impl FoldSchedule {
     /// those within the root's witness bound, so the check stays
     /// conservative.
     ///
-    /// A prover backend calls this with the largest magnitude it accumulates
-    /// a fold in and carries an accepted response in. The worst case over
-    /// every block is no limit: the CPU backend accumulates in narrow cells
-    /// only over block ranges, at least one block long, that the same
-    /// envelope certifies, and sums the ranges exactly. This is not part of
+    /// Every fold's witness digits, at its opening and outer bases
+    /// ([`CommittedGroupParams::witness_log_basis`]), take the `i8` kernel
+    /// ([`is_i8_log_basis`]): the CPU backend decomposes them into 8-bit
+    /// planes. An inner commitment of more than one digit represents every
+    /// witness cell in its balanced digits
+    /// ([`balanced_digit_representable_bounds`]), the range the backend
+    /// decomposes without wrapping.
+    ///
+    /// Each inner commitment the proof runs with the exact 16-bit product is
+    /// checked against [`ProverCapacity::exact_product_fits`]: a recursive or
+    /// terminal fold's commitment of its predecessor's witness, at the
+    /// balanced digits of an `I16` inner basis and at the cells of
+    /// [`WitnessCoeffBound::raw_commit_abs`], and a recursive fold's setup
+    /// prefix at its inner basis. The root's groups are committed before the
+    /// proof starts.
+    ///
+    /// A prover backend calls this at admission with its [`ProverCapacity`];
+    /// the CPU backend's is [`PROVER_CAPACITY`]. The worst case over every
+    /// block is no limit: the CPU backend accumulates in narrow cells only
+    /// over block ranges, at least one block long, that the same envelope
+    /// certifies, and sums the ranges exactly. This is not part of
     /// [`Self::validate_structure`]: the verifier carries no such integer, so
     /// one backend's capacity must not decide which schedules verify.
     ///
@@ -410,28 +643,30 @@ impl FoldSchedule {
     pub fn validate_fold_response_capacity(
         &self,
         extension_degree: usize,
-        capacity: u128,
+        capacity: &ProverCapacity,
     ) -> Result<(), AkitaError> {
         const ACCEPTED: &str = "an honest accepted fold response";
         const BLOCK: &str = "one block's worst-case fold contribution";
-        let over_capacity = |fold: &str, bound: &str, abs: u128| {
+        let over_carrier = |fold: &str, bound: &str, abs: u128| {
             AkitaError::UnsupportedSchedule(format!(
                 "{fold}: {bound} can reach {abs} in absolute value, above the prover \
-                 backend's capacity {capacity}"
+                 backend's response carrier {}",
+                capacity.response_abs
             ))
         };
-        let check =
-            |fold: &str, params: &CommittedGroupParams, predecessor_coeff_abs: Option<u64>| {
-                let accepted = params.accepted_fold_response_abs(predecessor_coeff_abs)?;
-                if accepted > capacity {
-                    return Err(over_capacity(fold, ACCEPTED, accepted));
+        let exact_commit = |fold: &str, inner: &InnerRoleParams, cells| {
+            match exact_commit_abs(inner, cells) {
+                Some(abs) if !(capacity.exact_product_fits)(&inner.matrix, abs) => {
+                    Err(AkitaError::UnsupportedSchedule(format!(
+                        "{fold}: its inner commitment multiplies values up to {abs} exactly at \
+                         width {} and ring dimension {}, past the prover backend's exact-product capacity",
+                        inner.matrix.input_width(),
+                        inner.matrix.ring_dimension()
+                    )))
                 }
-                let block = params.block_contribution_abs(predecessor_coeff_abs)?;
-                if block > capacity {
-                    return Err(over_capacity(fold, BLOCK, block));
-                }
-                Ok(())
-            };
+                _ => Ok(()),
+            }
+        };
         let folds = std::iter::once(&self.root.params)
             .chain(self.recursive_folds.iter().map(|fold| &fold.params));
         for (level, params) in folds.enumerate() {
@@ -439,11 +674,72 @@ impl FoldSchedule {
                 None => "root fold".to_string(),
                 Some(index) => format!("recursive fold {index}"),
             };
-            check(
-                &fold,
-                params,
-                self.fold_predecessor(level)?.witness_coeff_abs()?,
-            )?;
+            let predecessor_coeff_abs = self.fold_predecessor(level)?.witness_coeff_abs()?;
+            let accepted = params.accepted_fold_response_abs(predecessor_coeff_abs)?;
+            if accepted > capacity.response_abs {
+                return Err(over_carrier(&fold, ACCEPTED, accepted));
+            }
+            let block = params.block_contribution_abs(predecessor_coeff_abs)?;
+            if block > capacity.response_abs {
+                return Err(over_carrier(&fold, BLOCK, block));
+            }
+            let witness = self.witness_coeff_abs(level)?;
+            if !witness.fits_cells(capacity.cell_abs) {
+                let (abs, cell_abs) = (witness.abs(), capacity.cell_abs);
+                return Err(AkitaError::UnsupportedSchedule(format!(
+                    "{fold}: a witness cell can reach {abs} in absolute value, outside the prover \
+                     backend's widest cell store [-{cell_abs}, {cell_abs})"
+                )));
+            }
+            let successor = self.recursive_folds.get(level);
+            if !witness.fits_packed() {
+                if let Some(consumer) = capacity
+                    .packed_only_consumers
+                    .iter()
+                    .find(|consumer| consumer.reads(params, successor, extension_degree))
+                {
+                    return Err(AkitaError::UnsupportedSchedule(format!(
+                        "{fold}: its witness cells leave the packed range, and {consumer:?} \
+                         reads them with no kernel for wider cells"
+                    )));
+                }
+            }
+            let digit_log_basis = params.witness_log_basis();
+            if !is_i8_log_basis(digit_log_basis) {
+                return Err(AkitaError::UnsupportedSchedule(format!(
+                    "{fold}: its opening and outer digits of radix 2^{digit_log_basis} leave the \
+                     prover backend's 8-bit digit planes"
+                )));
+            }
+            if level > 0 {
+                for group in params.preceding_group_iter() {
+                    exact_commit(&fold, &group.profile.inner, None)?;
+                }
+            }
+            let (committer, inner) = match successor {
+                Some(next) => (format!("recursive fold {level}"), next.params.inner()),
+                None => ("terminal fold".to_string(), &self.terminal.inner),
+            };
+            let GadgetDigits {
+                log_basis,
+                num_digits,
+            } = inner.digits;
+            if num_digits > 1 {
+                // Balanced digits reach further below zero than above it, so
+                // the cells `-(positive + 1) ≤ c ≤ positive` lie within reach.
+                let (_, positive) = balanced_digit_representable_bounds(log_basis, num_digits);
+                let represented = u64::try_from(positive).map_or(true, |positive| {
+                    witness.fits_cells(positive.saturating_add(1))
+                });
+                if !represented {
+                    return Err(AkitaError::UnsupportedSchedule(format!(
+                        "{committer}: its {num_digits} inner digits of radix 2^{log_basis} leave \
+                         witness cells up to {} unrepresented",
+                        witness.abs()
+                    )));
+                }
+            }
+            exact_commit(&committer, inner, Some(witness))?;
         }
         let terminal = response_abs(
             1,
@@ -452,8 +748,8 @@ impl FoldSchedule {
             self.terminal.d_a(),
             self.terminal_source_abs(extension_degree)?,
         )?;
-        if terminal > capacity {
-            return Err(over_capacity("terminal fold", BLOCK, terminal));
+        if terminal > capacity.response_abs {
+            return Err(over_carrier("terminal fold", BLOCK, terminal));
         }
         Ok(())
     }
@@ -466,7 +762,8 @@ mod tests {
     use super::*;
     use crate::test_fixtures::{sample_level_params, ProjectedL2Fixture};
     use crate::{
-        FoldParams, PolynomialGroupLayout, ProjectedCellBounds, ProjectedPiece, TerminalFoldParams,
+        FoldPredecessor, PolynomialGroupLayout, ProjectedCellBounds, ProjectedPiece,
+        SisModulusProfileId, TerminalFoldParams,
     };
 
     const I32_CAPACITY: u128 = i32::MAX as u128;
@@ -525,6 +822,7 @@ mod tests {
             lp.projected_cell_bounds(None).unwrap(),
             Some(ProjectedCellBounds {
                 response: 51 * 4,
+                response_digit: 51 * 4,
                 pieces: vec![51 * 4, 4, 4],
                 parts: vec![51 * 4],
             })
@@ -538,8 +836,8 @@ mod tests {
         assert_eq!(lp.projected_cell_bounds(None).unwrap(), None);
     }
 
-    #[test]
-    fn projected_digit_planes_bound_the_top_plane_by_the_response() {
+    /// A two-digit projected fold whose pieces cover its planes 0 and 1.
+    fn projected_planes() -> CommittedGroupParams {
         let (fixture, mut lp) = projected(2);
         let stored = lp.projected_l2.as_mut().unwrap();
         stored.parts.push(ProjectedL2Fixture::PART);
@@ -552,6 +850,12 @@ mod tests {
             part: 0,
             cap: 1,
         });
+        lp
+    }
+
+    #[test]
+    fn projected_digit_planes_bound_the_top_plane_by_the_response() {
+        let lp = projected_planes();
         // Radix 8: a low digit is at most 4, `H_low = 4`, and the top digit
         // of a response of size at most 51·4 is at most ⌊(51·4 + 4)/8⌋.
         let bounds = lp.projected_cell_bounds(None).unwrap().unwrap();
@@ -576,17 +880,276 @@ mod tests {
 
     #[test]
     fn a_projected_producer_bounds_its_witness_by_its_response_digits() {
-        let (_, mut lp) = projected(2);
-        // Radix 8 at two digits: the top digit of a response of size at most
-        // 2^15 is at most ⌊(2^15 + 4)/8⌋ = 4,096, past which the half-open
-        // bound is 4,097.
-        assert_eq!(lp.witness_coeff_abs().unwrap(), 4_097);
+        let mut lp = projected_planes();
+        // Radix 8 at two digits: at the root the response is at most 51·4,
+        // whose top digit is at most ⌊(51·4 + 4)/8⌋ = 26.
+        assert_eq!(
+            lp.witness_coeff_abs(None).unwrap(),
+            WitnessCoeffBound::Closed(26)
+        );
+        // Under a predecessor bound of 2^14 the acceptance cap 2^30 bounds
+        // the response by 2^15, whose top digit is at most
+        // ⌊(2^15 + 4)/8⌋ = 4,096.
+        assert_eq!(
+            lp.witness_coeff_abs(Some(1 << 14)).unwrap(),
+            WitnessCoeffBound::Closed(4_096)
+        );
         // Radix 2^16: the top digit is at most ⌊(2^15 + 2^15)/2^16⌋ = 1 and
         // a lower digit reaches 2^15.
         lp.projected_l2.as_mut().unwrap().response_log_basis = 16;
-        assert_eq!(lp.witness_coeff_abs().unwrap(), 1 << 15);
+        assert_eq!(
+            lp.witness_coeff_abs(Some(1 << 14)).unwrap(),
+            WitnessCoeffBound::Closed(1 << 15)
+        );
         lp.projected_l2 = None;
-        assert_eq!(lp.witness_coeff_abs().unwrap(), 4);
+        assert_eq!(
+            lp.witness_coeff_abs(Some(1 << 14)).unwrap(),
+            WitnessCoeffBound::HalfOpen(4)
+        );
+    }
+
+    #[test]
+    fn a_witness_bound_keeps_its_producer_convention() {
+        let half_open = WitnessCoeffBound::HalfOpen(128);
+        assert!(half_open.admits(128, 127) && !half_open.admits(0, 128));
+        assert!(half_open.fits_packed() && !WitnessCoeffBound::HalfOpen(129).fits_packed());
+        let closed = WitnessCoeffBound::Closed(127);
+        assert!(closed.admits(127, 127) && !closed.admits(128, 0));
+        assert!(closed.fits_packed() && !WitnessCoeffBound::Closed(128).fits_packed());
+        // `i16` holds `[-2^15, 2^15)`: the CPU backend's builder takes the
+        // same bounds (`a_bound_beyond_16_bit_cells_has_no_store`).
+        let cell_abs = PROVER_CAPACITY.cell_abs;
+        assert!(WitnessCoeffBound::HalfOpen(32_768).fits_cells(cell_abs));
+        assert!(!WitnessCoeffBound::HalfOpen(32_769).fits_cells(cell_abs));
+        assert!(WitnessCoeffBound::Closed(32_767).fits_cells(cell_abs));
+        assert!(!WitnessCoeffBound::Closed(32_768).fits_cells(cell_abs));
+    }
+
+    /// A recursive witness's commitment at one inner digit, as the audit
+    /// plans it.
+    fn one_inner_digit(inner: &mut InnerRoleParams, positions_per_block: usize) {
+        inner.digits.num_digits = 1;
+        inner.matrix.input_width = positions_per_block;
+    }
+
+    fn schedule(root: CommittedGroupParams, recursive: Vec<CommittedGroupParams>) -> FoldSchedule {
+        let fold = |params| FoldParams {
+            params,
+            input_witness_len: 0,
+            output_witness_len: 0,
+        };
+        let recursive_fold = |mut params: CommittedGroupParams| {
+            let positions = params.blocks().positions_per_block;
+            one_inner_digit(&mut params.own_group_mut().profile.inner, positions);
+            fold(params)
+        };
+        let mut terminal = TerminalFoldParams::from_expanded_group(sample_level_params());
+        one_inner_digit(&mut terminal.inner, terminal.blocks.positions_per_block);
+        FoldSchedule {
+            root_accumulated_setup_prefix_len: 0,
+            root: fold(root),
+            recursive_folds: recursive.into_iter().map(recursive_fold).collect(),
+            terminal,
+        }
+    }
+
+    #[test]
+    fn a_schedule_reads_each_witness_bound_at_its_predecessor_bound() {
+        let (_, projected) = projected(1);
+        let root = sample_level_params();
+        let schedule = schedule(root.clone(), vec![projected.clone(), projected]);
+        // The root's balanced radix-8 digits reach 4, a projected fold's
+        // single digit the response bound 51·|s|∞: 51·4, then 51·51·4.
+        assert_eq!(
+            schedule.witness_coeff_abs(0).unwrap(),
+            WitnessCoeffBound::HalfOpen(4)
+        );
+        assert_eq!(
+            schedule.witness_coeff_abs(1).unwrap(),
+            WitnessCoeffBound::Closed(51 * 4)
+        );
+        assert_eq!(
+            schedule.witness_coeff_abs(2).unwrap(),
+            WitnessCoeffBound::Closed(51 * 51 * 4)
+        );
+        assert!(matches!(
+            schedule.fold_predecessor(2).unwrap(),
+            FoldPredecessor::Level(WitnessCoeffBound::Closed(204))
+        ));
+        assert!(matches!(
+            schedule.fold_predecessor(3).unwrap(),
+            FoldPredecessor::Level(WitnessCoeffBound::Closed(10_404))
+        ));
+        assert!(schedule.witness_coeff_abs(3).is_err());
+        assert!(matches!(
+            schedule.fold_predecessor(4),
+            Err(AkitaError::InvalidSetup(message)) if message.contains("past the terminal fold")
+        ));
+    }
+
+    fn admit(schedule: &FoldSchedule, extension_degree: usize) -> Result<(), AkitaError> {
+        schedule.validate_fold_response_capacity(extension_degree, &PROVER_CAPACITY)
+    }
+
+    #[test]
+    fn the_prover_admission_bounds_witness_cells_by_the_widest_store() {
+        let (_, projected) = projected(1);
+        // Witness bounds 51·4, then 51·51·4 = 10,404, within `i16`. Fold 1
+        // commits fold 0's cells, and the terminal fold 1's, past an inner
+        // basis of radix 8, which the CPU backend does exactly
+        // (`a_16_bit_witness_commits_and_opens_as_its_field_values`). A third
+        // projected fold reaches the acceptance cap's 2^15, which `i16`'s
+        // `[-2^15, 2^15)` cannot hold under a closed bound.
+        admit(
+            &schedule(sample_level_params(), vec![projected.clone(); 2]),
+            1,
+        )
+        .unwrap();
+        let refused = admit(&schedule(sample_level_params(), vec![projected; 3]), 1);
+        assert!(matches!(
+            refused,
+            Err(AkitaError::UnsupportedSchedule(message))
+                if message.starts_with("recursive fold 2: a witness cell can reach 32768 ")
+        ));
+        // Two response digits of radix 2^12: a low digit reaches 2^11, an
+        // `i16` cell (`response_planes_balance_below_the_top_and_recompose`).
+        // At radix 2^16 it reaches 2^15.
+        let mut planes = projected_planes();
+        planes.projected_l2.as_mut().unwrap().response_log_basis = 12;
+        admit(&schedule(sample_level_params(), vec![planes.clone()]), 1).unwrap();
+        planes.projected_l2.as_mut().unwrap().response_log_basis = 16;
+        assert!(matches!(
+            admit(&schedule(sample_level_params(), vec![planes]), 1),
+            Err(AkitaError::UnsupportedSchedule(message))
+                if message.starts_with("recursive fold 0: a witness cell can reach 32768 ")
+        ));
+    }
+
+    #[test]
+    fn the_prover_admission_refuses_an_exact_commit_product_just_past_its_capacity() {
+        // Eight 9-bit limbs under the two Q32 primes multiply a Q64 matrix of
+        // ring dimension 32 exactly by values up to 2^15 while
+        // `2·w·32·2^8·2^15 < p1·p2`, up to this width.
+        const LIMIT: usize = 2_147_237_898;
+        let (_, projected) = projected(1);
+        // The terminal commits the 204-bound witness either as it is, at one
+        // inner digit of radix 8, or at a radix-2^16 basis.
+        for digits in [
+            GadgetDigits {
+                log_basis: 3,
+                num_digits: 1,
+            },
+            GadgetDigits {
+                log_basis: 16,
+                num_digits: 2,
+            },
+        ] {
+            let at_width = |width| {
+                let mut wide = schedule(sample_level_params(), vec![projected.clone()]);
+                let matrix = wide.terminal.inner.matrix;
+                let key = matrix.sis_table_key().unwrap();
+                wide.terminal.inner.digits = digits;
+                wide.terminal.inner.matrix = InnerCommitMatrixParams::new_unchecked(
+                    key.policy,
+                    key.table_digest,
+                    SisModulusProfileId::Q64Offset59,
+                    matrix.output_rank(),
+                    width,
+                    key.coeff_linf_bound,
+                    32,
+                );
+                admit(&wide, 1)
+            };
+            at_width(LIMIT).unwrap();
+            assert!(matches!(
+                at_width(LIMIT + 1),
+                Err(AkitaError::UnsupportedSchedule(message))
+                    if message.starts_with("terminal fold: its inner commitment multiplies values \
+                        up to 32768 exactly at width 2147237899 and ring dimension 32")
+            ));
+        }
+    }
+
+    #[test]
+    fn a_projected_producers_digits_stay_within_the_8_bit_digit_planes() {
+        let (_, mut projected) = projected(1);
+        projected.own_group_mut().opening.log_basis_open = 8;
+        admit(&schedule(sample_level_params(), vec![projected.clone()]), 1).unwrap();
+        projected.own_group_mut().opening.log_basis_open = 9;
+        assert!(matches!(
+            admit(&schedule(sample_level_params(), vec![projected]), 1),
+            Err(AkitaError::UnsupportedSchedule(message))
+                if message.starts_with("recursive fold 0: its opening and outer digits of radix 2^9 ")
+        ));
+    }
+
+    #[test]
+    fn several_inner_digits_represent_every_witness_cell() {
+        let (_, projected) = projected(1);
+        let mut wide = schedule(sample_level_params(), vec![projected]);
+        assert_eq!(wide.terminal.inner.digits.log_basis, 3);
+        // Two balanced digits of radix 8 reach -36..=27; the witness reaches 204.
+        wide.terminal.inner.digits.num_digits = 2;
+        assert!(matches!(
+            admit(&wide, 1),
+            Err(AkitaError::UnsupportedSchedule(message))
+                if message == "terminal fold: its 2 inner digits of radix 2^3 leave witness \
+                    cells up to 204 unrepresented"
+        ));
+        wide.terminal.inner.digits.num_digits = 3;
+        admit(&wide, 1).unwrap();
+    }
+
+    #[test]
+    fn a_wide_witness_reaches_no_reader_without_a_wide_kernel() {
+        let (_, projected) = projected(1);
+        let refused_by =
+            |schedule: &FoldSchedule, extension_degree| match admit(schedule, extension_degree) {
+                Err(AkitaError::UnsupportedSchedule(message)) => PROVER_CAPACITY
+                    .packed_only_consumers
+                    .iter()
+                    .copied()
+                    .find(|consumer| message.contains(&format!("{consumer:?} reads")))
+                    .unwrap_or_else(|| panic!("{message}")),
+                other => panic!("{other:?}"),
+            };
+        // The first projected fold's 204-bound witness is wide; its
+        // successor's own group reads it.
+        let mut packing = projected.clone();
+        packing.own_group_mut().opening.opening_method =
+            crate::OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension: 8,
+            };
+        assert_eq!(
+            refused_by(
+                &schedule(sample_level_params(), vec![projected.clone(), packing]),
+                1
+            ),
+            WitnessConsumer::CoefficientPacking
+        );
+        let mut tensor = projected.clone();
+        tensor.source_encoding = CommittedSourceEncoding::TensorSubfieldProjection {
+            extension_degree: 2,
+        };
+        assert_eq!(
+            refused_by(
+                &schedule(sample_level_params(), vec![projected.clone(), tensor]),
+                1
+            ),
+            WitnessConsumer::TensorPacking
+        );
+        // The terminal reads its producer through the projection over an
+        // extension field.
+        let last = schedule(sample_level_params(), vec![projected.clone()]);
+        admit(&last, 1).unwrap();
+        assert_eq!(refused_by(&last, 2), WitnessConsumer::TensorPacking);
+        // A digit-range witness past the packed range reaches its Stage 1.
+        let mut wide_digits = sample_level_params();
+        wide_digits.own_group_mut().opening.log_basis_open = 9;
+        assert_eq!(
+            refused_by(&schedule(sample_level_params(), vec![wide_digits]), 1),
+            WitnessConsumer::DigitRange
+        );
     }
 
     #[test]
@@ -618,7 +1181,7 @@ mod tests {
     #[test]
     fn terminal_beta_inf_folds_the_producer_witness_bound_over_the_live_blocks() {
         let producer = sample_level_params();
-        let source = u128::from(producer.witness_coeff_abs().unwrap());
+        let source = u128::from(producer.witness_coeff_abs(None).unwrap().abs());
         let mut terminal = TerminalFoldParams::from_expanded_group(sample_level_params());
         terminal.blocks.live_blocks = 6;
         terminal.fold_challenge_config = FoldChallengeDistribution::pm1_only(31);

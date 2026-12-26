@@ -5,6 +5,7 @@ use std::fmt;
 use std::ops::{Add, Sub};
 
 use super::prime::{NttPrime, PrimeWidth};
+use super::tables::{I16_TAIL_PRIME, Q32_MAX_RING_D, Q32_PRIMES};
 use crate::Field;
 use akita_error::AkitaError;
 
@@ -136,6 +137,56 @@ impl CrtCapacity {
         required < self.product
     }
 
+    /// Whether an exact accumulation needs the i16 tail prime
+    /// ([`I16_TAIL_PRIME`]) beside these primes: `Some(false)` when these
+    /// primes reconstruct it, `Some(true)` when the tail prime completes them,
+    /// and `None` when neither does.
+    pub fn exact_tail_requirement_for_modulus(
+        &self,
+        width: usize,
+        ring_dimension: usize,
+        modulus: u128,
+        rhs_abs_bound: u64,
+    ) -> Option<bool> {
+        if self.supports_modulus(width, ring_dimension, modulus, rhs_abs_bound) {
+            return Some(false);
+        }
+        self.clone()
+            .with_prime_modulus(I16_TAIL_PRIME.p as u128)
+            .supports_modulus(width, ring_dimension, modulus, rhs_abs_bound)
+            .then_some(true)
+    }
+
+    /// Smallest balanced limb split of centered coefficients modulo
+    /// `modulus` whose limb accumulations these primes reconstruct, or `None`
+    /// when no split into at most eight limbs fits.
+    ///
+    /// Covering requires `bits * count >= modulus_bits + 1`: after `count - 1`
+    /// balanced steps the remaining top value of a centered coefficient
+    /// `|A| < 2^(modulus_bits - 1)` is then at most `2^(bits - 1)`.
+    pub fn exact_limb_split(
+        &self,
+        width: usize,
+        ring_dimension: usize,
+        modulus: u128,
+        rhs_abs_bound: u64,
+    ) -> Option<ExactLimbSplit> {
+        let modulus_bits = u128::BITS - modulus.leading_zeros();
+        (2..=MAX_EXACT_LIMBS).find_map(|count| {
+            let bits = (modulus_bits + 1).div_ceil(count as u32);
+            (bits < 127
+                && self.supports_modulus(width, ring_dimension, 1u128 << bits, rhs_abs_bound))
+            .then_some(ExactLimbSplit { count, bits })
+        })
+    }
+
+    /// The two [`Q32_PRIMES`] that accumulate a limb split on every CPU, or
+    /// `None` past their largest ring dimension.
+    pub fn portable_limb_primes(ring_dimension: usize) -> Option<Self> {
+        (ring_dimension <= Q32_MAX_RING_D)
+            .then(|| Self::from_prime_moduli(Q32_PRIMES.map(|prime| prime.p as u128)))
+    }
+
     /// Conservative maximum matrix width supported at one coefficient bound.
     pub fn max_safe_width<F: crate::Field + crate::CanonicalEncoding, const D: usize>(
         &self,
@@ -191,6 +242,40 @@ impl CrtCapacity {
         }
         Some(low)
     }
+}
+
+/// Largest limb count of a balanced limb split.
+const MAX_EXACT_LIMBS: usize = 8;
+
+/// Balanced base-`2^bits` split of centered field coefficients into `count`
+/// limbs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExactLimbSplit {
+    /// Number of limbs.
+    pub count: usize,
+    /// Radix exponent of each limb.
+    pub bits: u32,
+}
+
+/// Whether an exact signed product over whole matrix rows has a plan on every
+/// CPU, for centered entries modulo `modulus` whose protocol CRT primes have
+/// capacity `protocol`: those primes with the i16 tail
+/// ([`CrtCapacity::exact_tail_requirement_for_modulus`]), or a limb split under
+/// [`CrtCapacity::portable_limb_primes`]. Platform residue kernels only add
+/// capacity to these plans.
+pub fn exact_product_fits_portably(
+    protocol: &CrtCapacity,
+    width: usize,
+    ring_dimension: usize,
+    modulus: u128,
+    rhs_abs_bound: u64,
+) -> bool {
+    protocol
+        .exact_tail_requirement_for_modulus(width, ring_dimension, modulus, rhs_abs_bound)
+        .is_some()
+        || CrtCapacity::portable_limb_primes(ring_dimension)
+            .and_then(|limbs| limbs.exact_limb_split(width, ring_dimension, modulus, rhs_abs_bound))
+            .is_some()
 }
 
 /// Limb radix bit-width (`2^14`).

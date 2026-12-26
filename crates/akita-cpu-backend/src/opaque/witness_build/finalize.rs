@@ -1,4 +1,5 @@
 use super::assembly::GroupFoldedOpening;
+use super::builder::CpuRecursiveWitnessBuilder;
 use super::compression_emission::{emit_packed_negative_binary, quotient_digits};
 use super::compression_witness::{CompressionSourceId, CompressionWitnessMaterialization};
 use super::relation_quotient::{compute_multi_group_relation_quotient, RelationQuotientOutput};
@@ -6,15 +7,14 @@ use crate::kernels::linear::decompose_commit_blocks_into;
 use crate::opaque::RecursiveWitnessFlat;
 use crate::opaque::{OperationCtx, RuntimeRingSwitchProveBackend};
 use crate::protocol::validate_chunked_witness_cfg;
-use crate::sources::packed_digits::PackedSignedDigitWriter;
 #[cfg(feature = "response-model-diagnostics")]
-use crate::sources::packed_digits::PackedSignedDigits;
+use crate::sources::witness_coeffs::{CoeffSlab, WitnessCoeffs};
 use crate::validation::validate_i8_setup_log_basis;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::AkitaError;
 use akita_params::{
     dispatch_for_field, r_decomp_levels, CommitmentRingDims, CommittedGroupParams, GadgetDigits,
-    RingRole, WitnessLayout, WitnessUnitLayout,
+    RingRole, WitnessCoeffBound, WitnessLayout, WitnessUnitLayout,
 };
 use akita_serialization::AkitaSerialize;
 use akita_types::{
@@ -137,40 +137,6 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
     }
 }
 
-pub(crate) struct CpuRecursiveWitnessBuilder(PackedSignedDigitWriter);
-
-impl CpuRecursiveWitnessBuilder {
-    /// Allocate storage for `len` coefficients `c` with
-    /// `-coeff_abs <= c < coeff_abs`.
-    ///
-    /// Extension seam: projected L2 norm check (#538). The witness of an
-    /// ordinary fold gets its storage width here, from
-    /// `CommittedGroupParams::witness_coeff_abs`.
-    fn new(len: usize, coeff_abs: u64) -> Result<Self, AkitaError> {
-        Ok(Self(PackedSignedDigitWriter::for_balanced_abs(
-            len, coeff_abs,
-        )?))
-    }
-
-    fn finish(self) -> Result<crate::sources::packed_digits::PackedSignedDigits, AkitaError> {
-        self.0.finish()
-    }
-}
-
-impl core::ops::Deref for CpuRecursiveWitnessBuilder {
-    type Target = PackedSignedDigitWriter;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl core::ops::DerefMut for CpuRecursiveWitnessBuilder {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
 pub(crate) struct CpuRecursiveWitnessUnitPlan<'a> {
     unit: &'a WitnessUnitLayout,
     num_positions_per_block: usize,
@@ -279,24 +245,34 @@ pub(crate) fn quotient_decomposition_calls() -> usize {
 }
 
 #[cfg(feature = "response-model-diagnostics")]
-fn integer_range_l2_sq(witness: &PackedSignedDigits, range: std::ops::Range<usize>) -> u128 {
-    witness
-        .view()
-        .slice(range)
-        .expect("diagnostic range comes from the witness layout")
-        .iter()
-        .fold(0u128, |sum, value| {
+fn integer_range_l2_sq(witness: &WitnessCoeffs, range: std::ops::Range<usize>) -> u128 {
+    // A witness is indexed by `usize`, while each i16 square is at most 2^30.
+    // Consequently this sum cannot overflow u128 on a supported host, even
+    // for the largest addressable witness.
+    let squares = |values: &mut dyn Iterator<Item = i16>| {
+        values.fold(0u128, |sum, value| {
             let magnitude = u128::from(value.unsigned_abs());
-            // A witness is indexed by `usize`, while each i8 square is at most
-            // 2^14. Consequently this sum cannot overflow u128 on a supported
-            // host, even for the largest addressable witness.
             sum + magnitude * magnitude
         })
+    };
+    match witness {
+        WitnessCoeffs::Packed(digits) => squares(
+            &mut digits
+                .view()
+                .slice(range)
+                .expect("diagnostic range comes from the witness layout")
+                .iter()
+                .map(i16::from),
+        ),
+        WitnessCoeffs::I16(cells) => {
+            squares(&mut cells.view().iter().skip(range.start).take(range.len()))
+        }
+    }
 }
 
 #[cfg(feature = "response-model-diagnostics")]
 fn trace_witness_source_moments(
-    witness: &PackedSignedDigits,
+    witness: &WitnessCoeffs,
     layout: &WitnessLayout,
     lp: &CommittedGroupParams,
 ) {
@@ -432,7 +408,7 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
             group.role_dims.d_d(),
             |D_D| {
                 emit_witness_e_planes::<D_D>(
-                    &mut **out,
+                    out,
                     unit,
                     opening_width,
                     num_claims,
@@ -456,7 +432,7 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
                     group.role_dims.d_b(),
                     |D_B| {
                         emit_witness_t_planes::<D_A, D_B>(
-                            &mut **out,
+                            out,
                             unit,
                             num_claims,
                             group.params.a_rows_len(),
@@ -478,6 +454,10 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
 /// `w` as a flat recursive witness. The resulting `w` is D-agnostic and can be
 /// committed at any supported ring dimension by the recursive commitment path.
 ///
+/// `coeff_bound` is `lp`'s witness bound at its predecessor's
+/// ([`akita_params::FoldSchedule::witness_coeff_abs`]): it sizes the store
+/// and certifies the finished witness.
+///
 /// # Errors
 ///
 /// Returns an error if the ring-relation witness is missing prover-side data.
@@ -490,6 +470,7 @@ pub(crate) fn cpu_recursive_witness_build<F, O, B>(
     opening_ctx: &OperationCtx<'_, F, O>,
     ring_switch_ctx: &OperationCtx<'_, F, B>,
     lp: &CommittedGroupParams,
+    coeff_bound: WitnessCoeffBound,
     commitment_ring_dimension: usize,
     binding: crate::opaque::OperationBinding,
 ) -> Result<crate::opaque::OpaqueRecursiveWitness, AkitaError>
@@ -685,17 +666,9 @@ where
         }
     };
 
-    // Every segment of the generated witness is balanced, but grouped roots
-    // may mix decomposition bases. Z and the quotient tail use the opening
-    // basis, E uses the opening basis, and T uses the outer basis. The inner
-    // basis controls how many Z planes exist; it is not the basis used to
-    // decompose their coefficients. The whole-buffer certificate and physical
-    // packed width therefore use the bound of the widest basis that emits
-    // coefficients.
-    let coeff_abs = lp.witness_coeff_abs()?;
     let mut out = {
         let _span = tracing::info_span!("ring_switch_allocate_output").entered();
-        CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), coeff_abs)?
+        CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), coeff_bound)?
     };
     for unit in witness_layout.units() {
         let group_index = unit.group_index();
@@ -745,7 +718,7 @@ where
     #[cfg(feature = "response-model-diagnostics")]
     trace_witness_source_moments(&out, &witness_layout, lp);
     crate::opaque::CpuWitnessHandle::from_cpu(
-        RecursiveWitnessFlat::from_witness_layout(out, &witness_layout, coeff_abs)?,
+        RecursiveWitnessFlat::from_witness_layout(out, &witness_layout, coeff_bound)?,
         commitment_ring_dimension,
         binding,
     )
@@ -755,22 +728,31 @@ where
 /// but the last holds a balanced digit of radix `2^log_basis`, and the last
 /// holds the remaining carry, so `z = Σ_k 2^(k·log_basis)·ẑ_k` exactly. For a
 /// coefficient in the balanced range of `out.len()` digits the carry is the
-/// balanced top digit. Returns whether every carry fits `i8`; a carry that
-/// does not is truncated, and the caller rejects the row.
+/// balanced top digit. Returns whether every digit fits the digit type `T`;
+/// a digit that does not is truncated, and the caller rejects the row.
 ///
-/// `log_basis` lies in `1..=8` whenever there are two or more planes.
+/// `log_basis` lies in `1..=31` whenever there are two or more planes.
 #[must_use]
-pub(crate) fn decompose_response_planes<const D: usize>(
+pub(crate) fn decompose_response_planes<T, const D: usize>(
     centered: &[i32; D],
-    out: &mut [[i8; D]],
+    out: &mut [[T; D]],
     log_basis: u32,
-) -> bool {
+) -> bool
+where
+    T: Copy + From<i8> + TryFrom<i64>,
+{
     let Some((top, low)) = out.split_last_mut() else {
         return true;
     };
     let mut carry = centered.map(i64::from);
+    let mut fits = true;
+    let mut store = |digit: &mut T, value: i64| {
+        let cell = T::try_from(value);
+        fits &= cell.is_ok();
+        *digit = cell.unwrap_or_else(|_| T::from(value as i8));
+    };
     if !low.is_empty() {
-        debug_assert!((1..=8).contains(&log_basis));
+        debug_assert!((1..=31).contains(&log_basis));
         // An `i32` input stays within `i64` at every step: each carry is at
         // most the previous one in magnitude.
         let half_b = 1i64 << (log_basis - 1);
@@ -781,21 +763,19 @@ pub(crate) fn decompose_response_planes<const D: usize>(
                 let d = *c & mask;
                 let balanced = if d >= half_b { d - b } else { d };
                 *c = (*c - balanced) >> log_basis;
-                *digit = balanced as i8;
+                store(digit, balanced);
             }
         }
     }
-    let mut fits = true;
     for (digit, c) in top.iter_mut().zip(carry) {
-        fits &= i8::try_from(c).is_ok();
-        *digit = c as i8;
+        store(digit, c);
     }
     fits
 }
 
 /// Decompose centered Z fold responses into `(position, commit_digit, fold_digit)` planes.
 fn emit_witness_tail<F: Field + CanonicalEncoding>(
-    out: &mut PackedSignedDigitWriter,
+    out: &mut CpuRecursiveWitnessBuilder,
     layout: &WitnessLayout,
     r: &RelationQuotientOutput<F>,
     levels: usize,
@@ -947,7 +927,7 @@ fn integer_quotient_row_events<F: Field + CanonicalEncoding>(
 /// Returns an error when the event names a missing row or a row whose extent
 /// differs from its layout, and the errors of the writer.
 fn emit_integer_quotient_row<F: Field + CanonicalEncoding>(
-    out: &mut PackedSignedDigitWriter,
+    out: &mut CpuRecursiveWitnessBuilder,
     layout: &WitnessLayout,
     r: &RelationQuotientOutput<F>,
     row_index: usize,
@@ -992,7 +972,7 @@ fn emit_integer_quotient_row<F: Field + CanonicalEncoding>(
 }
 
 fn emit_compression_witness_event<F: Field + CanonicalEncoding>(
-    out: &mut PackedSignedDigitWriter,
+    out: &mut CpuRecursiveWitnessBuilder,
     layout: &WitnessLayout,
     compression: &CompressionWitnessMaterialization<F>,
     source: CompressionSourceId,
@@ -1029,7 +1009,7 @@ fn emit_compression_witness_event<F: Field + CanonicalEncoding>(
 /// Write every group's B randomness and the D randomness into the randomness
 /// section of the layout.
 fn emit_witness_randomness<F: Field + CanonicalEncoding>(
-    out: &mut PackedSignedDigitWriter,
+    out: &mut CpuRecursiveWitnessBuilder,
     layout: &WitnessLayout,
     groups: &[PreparedRingSwitchGroup<F>],
     d_randomness: &[i8],
@@ -1063,7 +1043,7 @@ fn emit_witness_randomness<F: Field + CanonicalEncoding>(
 }
 
 fn emit_reduced_witness_tail<F: Field + CanonicalEncoding>(
-    out: &mut PackedSignedDigitWriter,
+    out: &mut CpuRecursiveWitnessBuilder,
     layout: &WitnessLayout,
     compression: Option<&CompressionWitnessMaterialization<F>>,
 ) -> Result<(), AkitaError> {
@@ -1181,11 +1161,20 @@ mod integer_quotient_tail_tests {
             ],
         );
 
-        let mut out = PackedSignedDigitWriter::new(layout.live_coeff_len(), 3).expect("writer");
+        let mut out = CpuRecursiveWitnessBuilder::new(
+            layout.live_coeff_len(),
+            WitnessCoeffBound::HalfOpen(4),
+        )
+        .expect("writer");
         emit_witness_tail::<F>(&mut out, &layout, &r, levels, LOG_BASIS, None)
             .expect("tail with integer quotient rows is written in address order");
         assert_eq!(out.position(), second_r_start + r_len);
-        let digits = out.finish().expect("packed tail").decode();
+        let digits = out
+            .finish()
+            .expect("packed tail")
+            .into_packed()
+            .unwrap()
+            .decode();
         assert_eq!(&digits[k_start..k_start + k_len], first.as_slice());
         assert_eq!(
             &digits[k_start + k_len..k_start + 2 * k_len],
@@ -1203,7 +1192,11 @@ mod integer_quotient_tail_tests {
                 IntegerQuotientRow::new(0, 2, second),
             ],
         );
-        let mut out = PackedSignedDigitWriter::new(layout.live_coeff_len(), 3).expect("writer");
+        let mut out = CpuRecursiveWitnessBuilder::new(
+            layout.live_coeff_len(),
+            WitnessCoeffBound::HalfOpen(4),
+        )
+        .expect("writer");
         let refused = emit_witness_tail::<F>(&mut out, &layout, &stray, levels, LOG_BASIS, None);
         assert!(refused.is_err());
     }
@@ -1284,12 +1277,17 @@ mod integer_quotient_tail_tests {
             coefficient: 2,
         };
         let (written, taken) = with_false_quotient_digit(fault, || {
-            let mut out = PackedSignedDigitWriter::new(layout.live_coeff_len(), 3)?;
+            let mut out = CpuRecursiveWitnessBuilder::new(
+                layout.live_coeff_len(),
+                WitnessCoeffBound::HalfOpen(4),
+            )?;
             emit_witness_tail::<F>(&mut out, &layout, &r, levels, FAULT_LOG_BASIS, None)?;
             out.finish()
         });
         let digits = written
             .expect("a false digit inside the range fits the store")
+            .into_packed()
+            .unwrap()
             .decode();
         // Row 1, plane 1, coefficient 2 is digit 6 of the row: -3 becomes -2.
         let mut expected = FAULT_ROWS[1];
@@ -1302,10 +1300,19 @@ mod integer_quotient_tail_tests {
         );
 
         // Nothing stays set: the same tail is written with its honest digits.
-        let mut out = PackedSignedDigitWriter::new(layout.live_coeff_len(), 3).expect("writer");
+        let mut out = CpuRecursiveWitnessBuilder::new(
+            layout.live_coeff_len(),
+            WitnessCoeffBound::HalfOpen(4),
+        )
+        .expect("writer");
         emit_witness_tail::<F>(&mut out, &layout, &r, levels, FAULT_LOG_BASIS, None)
             .expect("honest tail");
-        let digits = out.finish().expect("packed tail").decode();
+        let digits = out
+            .finish()
+            .expect("packed tail")
+            .into_packed()
+            .unwrap()
+            .decode();
         assert_eq!(&digits[k_start..k_start + k_len], FAULT_ROWS[0].as_slice());
         assert_eq!(
             &digits[k_start + k_len..k_start + 2 * k_len],
@@ -1327,7 +1334,10 @@ mod integer_quotient_tail_tests {
             coefficient: 1,
         };
         let (finished, taken) = with_false_quotient_digit(fault, || {
-            let mut out = PackedSignedDigitWriter::new(layout.live_coeff_len(), 3)?;
+            let mut out = CpuRecursiveWitnessBuilder::new(
+                layout.live_coeff_len(),
+                WitnessCoeffBound::HalfOpen(4),
+            )?;
             emit_witness_tail::<F>(&mut out, &layout, &r, levels, FAULT_LOG_BASIS, None)?;
             out.finish()
         });
