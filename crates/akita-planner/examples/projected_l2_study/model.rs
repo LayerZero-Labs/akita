@@ -1228,24 +1228,37 @@ impl Model {
     }
 
     /// `(rank, ring dimension, image coefficients)` of the smallest outer or opening
-    /// matrix that admits a collision norm on each ring dimension, at the `pinned` one when
-    /// given; smallest image first, ties to ring 32. The level takes the B and D pair of
-    /// least total image that meets its setup caps: at equal image a ring-32 matrix has
-    /// twice the rank, so twice the setup, and a capped level may need the ring-64 one.
+    /// matrix that admits a collision norm on each ring dimension up to the level's A ring
+    /// `d_a`, at the `pinned` one when given; smallest image first, ties to the smaller
+    /// ring. The level takes the B and D pair of least total image that meets its setup
+    /// caps. At equal scalar rank the image is the same on every ring while the setup
+    /// footprint halves with each doubling of the ring, so a capped level may need a larger
+    /// ring than the one of least image; a larger ring is not always admissible (production
+    /// requires the opening width to decompose into D-native subcolumns), so every ring
+    /// stays an option.
     fn outer_matrices(
         &self,
         log2_collision_sq: f64,
         compressed: bool,
         pinned: Option<usize>,
+        d_a: usize,
     ) -> Vec<(usize, usize, usize)> {
         let Some(priced) = self.priced(log2_collision_sq) else {
             return Vec::new();
         };
-        let pinned = pinned.map(|dimension| [dimension]);
-        let dimensions: &[usize] = match &pinned {
-            Some(dimension) => dimension,
-            None if self.axes.outer_ring_32 => &[32, OUTER_RING_DIMENSION],
-            None => &[OUTER_RING_DIMENSION],
+        let dimensions: Vec<usize> = match pinned {
+            Some(dimension) => vec![dimension],
+            None => self
+                .axes
+                .outer_ring_32
+                .then_some(32)
+                .into_iter()
+                .chain(
+                    OUTER_RING_DIMENSIONS
+                        .into_iter()
+                        .filter(|&dimension| dimension <= d_a),
+                )
+                .collect(),
         };
         let mut options: Vec<(usize, usize, usize)> = dimensions
             .iter()
@@ -1614,10 +1627,20 @@ impl Model {
         let log2_b_collision = (4.0 * t_cap).log2();
         let b_options = match frozen {
             Some(frozen) => vec![(frozen.n_b, frozen.d_b, frozen.n_b * frozen.d_b)],
-            None => self.outer_matrices(log2_b_collision, compressed, pin.map(|pin| pin.d_b)),
+            None => self.outer_matrices(
+                log2_b_collision,
+                compressed,
+                pin.map(|pin| pin.d_b),
+                geometry.d_a,
+            ),
         };
         let log2_d_collision = (4.0 * e_cap).log2();
-        let d_options = self.outer_matrices(log2_d_collision, compressed, pin.map(|pin| pin.d_d));
+        let d_options = self.outer_matrices(
+            log2_d_collision,
+            compressed,
+            pin.map(|pin| pin.d_d),
+            geometry.d_a,
+        );
         // The B and D pair of least total image that meets the setup caps.
         let mut outer: Option<(usize, LevelShape, usize, usize, usize)> = None;
         for &(n_b, d_b, _) in &b_options {
@@ -1989,6 +2012,8 @@ impl Model {
     }
 }
 
-/// Ring dimension of every outer and opening commitment the search places. Ranks are
-/// free, so this reaches every scalar rank that is a multiple of 64.
-pub(crate) const OUTER_RING_DIMENSION: usize = 64;
+/// Ring dimensions of the outer and opening commitments the search places, besides ring
+/// 32 on `Axes::outer_ring_32`: production's outer and opening dispatch arms at Fp128 and
+/// Fp64 (`akita_params::dispatch` policy), each at most the level's A ring
+/// (`CommitmentRingDims::validate_role_projection`).
+pub(crate) const OUTER_RING_DIMENSIONS: [usize; 3] = [64, 128, 256];
