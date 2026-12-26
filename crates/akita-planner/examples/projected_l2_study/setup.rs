@@ -48,6 +48,9 @@ pub(crate) struct SetupAccount {
     pub(crate) root: [usize; 3],
     /// Each level's direct verifier scan, root first.
     pub(crate) scans: Vec<usize>,
+    /// Each level's setup footprint (its matrices and compression maps), root first, then
+    /// the terminal A's: `setup_fields` is their maximum.
+    pub(crate) footprints: Vec<usize>,
     /// The terminal A and the largest compression map: setup a verifier reads as stored data.
     pub(crate) stored: usize,
 }
@@ -86,6 +89,17 @@ impl SetupAccount {
                 format!(
                     "[{}]",
                     self.scans
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ),
+            (
+                "level_footprints",
+                format!(
+                    "[{}]",
+                    self.footprints
                         .iter()
                         .map(usize::to_string)
                         .collect::<Vec<_>>()
@@ -321,20 +335,23 @@ pub(crate) fn searched(
     terminal: TerminalShape,
 ) -> Result<SetupAccount, StudyError> {
     let root = levels.first().ok_or("schedule has no fold")?;
-    let mut setup_fields = terminal.footprint()?;
-    let mut stored = setup_fields;
+    let terminal = terminal.footprint()?;
+    let mut stored = terminal;
     let mut scans = Vec::with_capacity(levels.len());
+    let mut footprints = Vec::with_capacity(levels.len() + 1);
     for level in levels {
         let chains = level.chains(profile)?;
         stored = chains.into_iter().fold(stored, usize::max);
-        setup_fields = setup_fields.max(level.footprint_with(claim_ext_degree, chains)?);
+        footprints.push(level.footprint_with(claim_ext_degree, chains)?);
         scans.push(level.active(claim_ext_degree)?);
     }
+    footprints.push(terminal);
     Ok(SetupAccount {
         first_direct_capacity: padded_setup_prefix_len(scans[0]),
-        setup_fields,
+        setup_fields: footprints.iter().copied().max().unwrap_or(terminal),
         root: root.root_footprints(claim_ext_degree)?,
         scans,
+        footprints,
         stored,
     })
 }
@@ -418,8 +435,9 @@ pub(crate) fn catalog(
 /// `;`, each non-terminal level's `d_a d_b d_d n_a n_b n_d positions commit_digits blocks
 /// slices digits_t digits_e subring compressed` (`subring` 0 for the evaluation-trace
 /// method) and last the terminal's `d_a n_a width`. Prints `<id> <first-direct capacity>
-/// <setup fields> <root A> <root B> <root D> <stored> <scans>` per line, `<scans>` the
-/// levels' direct verifier scans joined by commas.
+/// <setup fields> <root A> <root B> <root D> <stored> <scans> <footprints>` per line,
+/// `<scans>` the levels' direct verifier scans and `<footprints>` the levels' then the
+/// terminal's setup footprints, each joined by commas.
 pub(crate) fn score(path: &str) -> Result<(), StudyError> {
     let contents = std::fs::read_to_string(path)?;
     for line in contents.lines().filter(|line| !line.trim().is_empty()) {
@@ -474,20 +492,23 @@ pub(crate) fn score(path: &str) -> Result<(), StudyError> {
             &shapes,
             TerminalShape { d_a, n_a, width },
         )?;
+        let joined = |values: &[usize]| {
+            values
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
         println!(
-            "{id} {} {} {} {} {} {} {}",
+            "{id} {} {} {} {} {} {} {} {}",
             account.first_direct_capacity,
             account.setup_fields,
             account.root[0],
             account.root[1],
             account.root[2],
             account.stored,
-            account
-                .scans
-                .iter()
-                .map(usize::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
+            joined(&account.scans),
+            joined(&account.footprints)
         );
     }
     Ok(())
