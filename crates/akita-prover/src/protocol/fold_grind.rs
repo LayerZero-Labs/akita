@@ -13,8 +13,8 @@ use akita_params::FoldResponseSearch;
 #[cfg(test)]
 use akita_params::OpeningMethod;
 use akita_params::{
-    CommittedGroupParams, InnerCommitSecurityRoute, OpeningClaimsLayout, TerminalFoldParams,
-    TerminalResponseShape, FOLD_RESPONSE_ATTEMPTS,
+    CommittedGroupParams, OpeningClaimsLayout, TerminalFoldParams, TerminalResponseShape,
+    FOLD_RESPONSE_ATTEMPTS,
 };
 use akita_types::draw_group_fold_challenges;
 use akita_types::GrindingReplay;
@@ -456,30 +456,17 @@ where
             )
             .into());
         }
-        let (digit_negative_abs_bound, digit_positive_bound) =
-            group.params.fold_acceptance_digit_bounds();
-        let response_l2_sq_cap = match group.params.inner_commit_matrix_params().security_route() {
-            InnerCommitSecurityRoute::Linf(_)
-            | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
-            InnerCommitSecurityRoute::L2 {
-                response_l2_sq_cap, ..
-            } => {
-                if groups.len() != 1 || group.group_index != 0 {
-                    return Err(AkitaError::InvalidSetup(
-                        "L2 fold grinding requires one scalar group".into(),
-                    )
-                    .into());
-                }
-                Some(response_l2_sq_cap)
-            }
-        };
+        let acceptance = root_lp.fold_acceptance(&group.params);
+        if acceptance.response_l2_sq_cap.is_some() && (groups.len() != 1 || group.group_index != 0)
+        {
+            return Err(AkitaError::InvalidSetup(
+                "L2 fold grinding requires one scalar group".into(),
+            )
+            .into());
+        }
         prepared_groups.push(PreparedFoldGrindGroup {
             input: *group,
-            acceptance: ValidatedFoldAcceptancePlan::new(
-                digit_negative_abs_bound,
-                digit_positive_bound,
-                response_l2_sq_cap,
-            ),
+            acceptance: ValidatedFoldAcceptancePlan::new(acceptance),
         });
     }
     replay_multi_group_fold_decompose_witnesses::<F, E, B, C>(

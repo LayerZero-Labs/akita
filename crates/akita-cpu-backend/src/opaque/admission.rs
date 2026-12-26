@@ -29,7 +29,14 @@ impl<F: Field, E> CpuBackend<F, E> {
     pub(crate) fn admitted_group(
         &self,
         binding: &crate::opaque::OperationBinding,
-    ) -> Result<(akita_params::GroupOpenPhaseParams, usize), AkitaError> {
+    ) -> Result<
+        (
+            akita_params::GroupOpenPhaseParams,
+            usize,
+            akita_params::FoldAcceptance,
+        ),
+        AkitaError,
+    > {
         self.validate_binding(binding)?;
         let (schedule, _) = binding.scope_lease().proof_plan()?;
         let level = if binding.fold_level() == 0 {
@@ -48,13 +55,13 @@ impl<F: Field, E> CpuBackend<F, E> {
         let index = binding.group_index().ok_or_else(|| {
             AkitaError::InvalidInput("group operation requires an ordered group context".into())
         })?;
+        let group = *level.groups().get(index).ok_or_else(|| {
+            AkitaError::Internal("admitted group index is missing from the validated fold".into())
+        })?;
         Ok((
-            *level.groups().get(index).ok_or_else(|| {
-                AkitaError::Internal(
-                    "admitted group index is missing from the validated fold".into(),
-                )
-            })?,
+            group,
             level.witness_chunk.num_chunks,
+            level.fold_acceptance(&group),
         ))
     }
 }

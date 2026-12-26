@@ -448,11 +448,13 @@ fn admit_fold_response(
     observed_l2_sq: &mut Option<u128>,
 ) -> Result<bool, AkitaError> {
     let acceptance = plan.acceptance();
-    let (min, max) = response.signed_extrema();
-    if (min < 0 && u128::from(min.unsigned_abs()) > acceptance.digit_negative_abs_bound())
-        || (max > 0 && u128::from(max.unsigned_abs()) > acceptance.digit_positive_bound())
-    {
-        return Ok(false);
+    if let Some((negative, positive)) = acceptance.digit_range() {
+        let (min, max) = response.signed_extrema();
+        if (min < 0 && u128::from(min.unsigned_abs()) > negative)
+            || (max > 0 && u128::from(max.unsigned_abs()) > positive)
+        {
+            return Ok(false);
+        }
     }
     // `validate_fold_response_capacity` admits no schedule whose acceptance
     // range and worst case both exceed the `i32` carrier.

@@ -573,6 +573,70 @@ fn the_response_norm_check_holds_square_sums_to_cap_z2() {
     }
 }
 
+/// Acceptance at `‖z‖² ≤ Z_acc` implies the verifier's response checks on a
+/// digit-norm level: responses with `‖z‖² = Z_acc` exactly, decomposed with
+/// balanced lower digits and the carry in the top digit, keep every plane
+/// within its square-set cap and pass the response-norm check. The last one
+/// puts every low digit at `−4`, the lower plane's cap exactly.
+#[test]
+fn an_accepted_response_passes_the_response_norm_check() {
+    let fixture = digit_norm_fixture(0);
+    let mut lp = fixture.lp.clone();
+    lp.projected_l2 = Some(digit_norms(&fixture));
+    assert_eq!(
+        lp.fold_acceptance(&lp.groups()[0]),
+        FoldAcceptance {
+            digit_range: None,
+            response_l2_sq_cap: Some(RESPONSE_CAP),
+        }
+    );
+    let shape = fixture.derive_level(&lp).unwrap();
+    let shape = shape.projected_l2().unwrap();
+    let coefficients = fixture.response_len / 2;
+    let padded = |mut z: Vec<i64>| {
+        z.resize(coefficients, 0);
+        z
+    };
+    let worst = [vec![1_364; 302], vec![1_412; 209], vec![9_756]].concat();
+    for z in [
+        padded(vec![1 << 15]),
+        padded(vec![2_048; 256]),
+        worst.clone(),
+        worst.iter().map(|c| -c).collect(),
+    ] {
+        assert_eq!(
+            z.iter().map(|c| (c * c) as u128).sum::<u128>(),
+            RESPONSE_CAP
+        );
+        let mut plane_sums = [0u128; 2];
+        for c in z {
+            let low = (c + 4).rem_euclid(8) - 4;
+            let top = (c - low) / 8;
+            plane_sums[0] += (low * low) as u128;
+            plane_sums[1] += (top * top) as u128;
+        }
+        let sums = shape
+            .square_sets()
+            .iter()
+            .map(|set| match set.cells() {
+                ProjectedCells::ResponsePlane { plane } => plane_sums[plane as usize],
+                ProjectedCells::Response | ProjectedCells::Opening | ProjectedCells::InnerImage => {
+                    0
+                }
+            })
+            .collect::<Vec<_>>();
+        for (set, &sum) in shape.square_sets().iter().zip(&sums) {
+            assert!(
+                sum <= set.cap(),
+                "{:?}: {sum} above {}",
+                set.cells(),
+                set.cap()
+            );
+        }
+        shape.check_response_norm(&sums).unwrap();
+    }
+}
+
 #[test]
 fn the_response_digits_take_their_own_radix() {
     // At two fold digits of radix 4 beside opening digits of radix 8,
