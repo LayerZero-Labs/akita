@@ -717,11 +717,16 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
     let mut policy = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
     let placement = akita_params::ProjectedL2Placement {
         fold_level: 2,
-        response_fold_digits: 2,
-        response_log_basis: 8,
-        outer_opening_ring_dims: &[32, 64, 128, 256],
+        response_digits: akita_params::ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
+        outer_opening_ring_dims: &[64, 128, 256],
     };
-    if placement.validate(policy.sis_modulus_profile).is_err() {
+    if placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .is_err()
+    {
         return;
     }
     policy.projected_l2 = Some(placement);
@@ -827,7 +832,8 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
         akita_params::RelationQuotientPlan::for_field_bits(&projected.params, field_bits).unwrap(),
     )
     .unwrap();
-    let coefficients = (layout.units()[0].z_range().len() / placement.response_fold_digits) as u128;
+    let coefficients =
+        (layout.units()[0].z_range().len() / placement.response_digits.fold_digits()) as u128;
     // Balanced radix-8 digits have second moment 5.5.
     let source_energy = projected.input_witness_len as u128 * 11 / 2;
     let source = crate::response_model::SourceMomentEstimate::new(source_energy).unwrap();

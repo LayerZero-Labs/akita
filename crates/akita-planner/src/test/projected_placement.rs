@@ -1,7 +1,8 @@
 use super::*;
 use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
 use akita_params::{
-    ChunkedWitnessCfg, CommittedGroupBatchProfile, ProjectedL2Placement, PROVER_CAPACITY,
+    ChunkedWitnessCfg, CommittedGroupBatchProfile, ProjectedL2Placement, ProjectedResponseDigits,
+    PROVER_CAPACITY,
 };
 use akita_schedules::ResolvedScheduleRow;
 
@@ -9,9 +10,11 @@ use crate::schedule_params::ProjectedL2Route;
 
 const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
     fold_level: 2,
-    response_fold_digits: 2,
-    response_log_basis: 8,
-    outer_opening_ring_dims: &[32, 64, 128, 256],
+    response_digits: ProjectedResponseDigits::DigitNorm {
+        fold_digits: 2,
+        log_basis: 8,
+    },
+    outer_opening_ring_dims: &[64, 128, 256],
 };
 
 fn dense_policy(placement: Option<ProjectedL2Placement>) -> PlannerPolicy {
@@ -27,8 +30,9 @@ fn dense_key(num_vars: usize) -> ScheduleLookupKey {
 /// Whether this build plans a projected-L2 level; without the
 /// `projected-l2` feature the planner refuses a placement.
 fn plans_projected_levels() -> bool {
+    let policy = dense_policy(None);
     PLACEMENT
-        .validate(dense_policy(None).sis_modulus_profile)
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
         .is_ok()
 }
 
@@ -118,7 +122,10 @@ fn a_placement_the_prover_cannot_hold_falls_back_to_digit_range() {
         return;
     }
     let placement = ProjectedL2Placement {
-        response_log_basis: 16,
+        response_digits: ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 16,
+        },
         ..PLACEMENT
     };
     let planned = find_schedule(

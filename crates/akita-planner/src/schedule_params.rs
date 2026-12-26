@@ -216,9 +216,12 @@ pub(crate) fn dimension_candidates(
 /// level's domain admits, with B and D at every ring of the placement and of
 /// the role's domain that divides `d_A` and fits the role's ceiling (and
 /// `d_A` itself at a suffix level), a superset of the domain without a
-/// placement. A narrow ring needs a narrow key in the policy's L∞ table at
-/// every level: the placed level's digit-range forms, and every later level,
-/// whose ceiling the placed level sets, key B and D in that table.
+/// placement. Every ring has a key in the policy's L∞ table, which the
+/// placed level's digit-range forms and every later level, whose ceiling the
+/// placed level sets, key B and D in: the policy's own domains fix its table
+/// (`validate_ring_dimension_schedule`), and
+/// [`akita_params::ProjectedL2Placement::validate`] refuses a narrow ring the
+/// table has no key for.
 fn placed_policy_dimensions(
     policy: &PlannerPolicy,
     placement: akita_params::ProjectedL2Placement,
@@ -242,13 +245,7 @@ fn placed_policy_dimensions(
             .chain(role_domain)
             .copied()
             .chain(is_suffix_level.then_some(inner))
-            .filter(|&ring| {
-                ring <= role_ceiling
-                    && inner.is_multiple_of(ring)
-                    && (!akita_params::sis::is_narrow_outer_opening_dimension(ring)
-                        || akita_params::SisTableDigest::for_outer_opening_dimensions([ring])
-                            == policy.sis_table_digest)
-            })
+            .filter(|&ring| ring <= role_ceiling && inner.is_multiple_of(ring))
             .collect();
         rings.sort_unstable();
         rings.dedup();

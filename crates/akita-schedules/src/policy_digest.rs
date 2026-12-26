@@ -1,6 +1,6 @@
 //! Stable policy identity shared by trusted artifacts and offline generation.
 
-use akita_params::{digest_descriptor_bytes, TerminalResponsePolicyId};
+use akita_params::{digest_descriptor_bytes, ProjectedResponseDigits, TerminalResponsePolicyId};
 
 use crate::{PlannerPolicy, RingDimensionSchedule};
 
@@ -63,8 +63,11 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
     if let Some(placement) = projected_l2 {
         bytes.extend_from_slice(b"projected-l2-placement");
         write_u64(&mut bytes, placement.fold_level as u64);
-        write_u64(&mut bytes, placement.response_fold_digits as u64);
-        write_u64(&mut bytes, u64::from(placement.response_log_basis));
+        // `δ` says whether a radix follows.
+        write_u64(&mut bytes, placement.response_digits.fold_digits() as u64);
+        if let ProjectedResponseDigits::DigitNorm { log_basis, .. } = placement.response_digits {
+            write_u64(&mut bytes, u64::from(log_basis));
+        }
         write_u64(&mut bytes, placement.outer_opening_ring_dims.len() as u64);
         for &ring in placement.outer_opening_ring_dims {
             write_u64(&mut bytes, ring as u64);
@@ -137,7 +140,7 @@ fn write_u64(bytes: &mut Vec<u8>, value: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{policy_digest, TerminalResponsePolicyId};
+    use super::{policy_digest, ProjectedResponseDigits, TerminalResponsePolicyId};
     use crate::{
         PlannerCostModelId, PlannerPolicy, RecursiveSetupSearchPolicy, RecursiveSplitSearchPolicy,
         RingDimensionSchedule, SelectionPolicyId, SelectiveL2ResponseModelId,
@@ -195,10 +198,13 @@ mod tests {
             ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
         };
         assert!(!digests.contains(&policy_digest(&wide_terminal)));
+        let digit_norm = |fold_digits, log_basis| ProjectedResponseDigits::DigitNorm {
+            fold_digits,
+            log_basis,
+        };
         let base = akita_params::ProjectedL2Placement {
             fold_level: 2,
-            response_fold_digits: 2,
-            response_log_basis: 8,
+            response_digits: digit_norm(2, 8),
             outer_opening_ring_dims: &[64],
         };
         let placed = [
@@ -212,11 +218,15 @@ mod tests {
                 ..base
             },
             akita_params::ProjectedL2Placement {
-                response_fold_digits: 1,
+                response_digits: ProjectedResponseDigits::Direct,
                 ..base
             },
             akita_params::ProjectedL2Placement {
-                response_log_basis: 9,
+                response_digits: digit_norm(4, 8),
+                ..base
+            },
+            akita_params::ProjectedL2Placement {
+                response_digits: digit_norm(2, 9),
                 ..base
             },
         ]

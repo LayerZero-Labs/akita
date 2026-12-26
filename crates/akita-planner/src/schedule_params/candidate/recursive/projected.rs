@@ -88,7 +88,9 @@ impl ProjectedLevel<'_> {
             self.opening_layout,
             self.policy.claim_ext_degree,
             acceptance_cap,
-            self.placement.response_log_basis,
+            self.placement
+                .response_digits
+                .log_basis(params.open().digits.log_basis),
             filter,
             HONEST_ABORT_BITS,
         )?);
@@ -177,7 +179,7 @@ impl RecursiveCandidateContext<'_, '_> {
     ) -> Result<Vec<CommittedGroupParams>, AkitaError> {
         let policy = self.request.policy;
         let d_a = self.request.dimensions.d_a();
-        core.num_digits_fold = level.placement.response_fold_digits;
+        core.num_digits_fold = level.placement.response_digits.fold_digits();
         let response_cells = checked::product([core.inner_commit_matrix.input_width(), d_a])
             .ok_or_else(|| AkitaError::InvalidSetup("response width overflow".into()))?;
         let mut projected = Vec::new();
@@ -333,3 +335,4 @@ pub(super) fn projected_level_candidates(
     }
     Ok(candidates)
 }
+

@@ -23,7 +23,7 @@ use akita_error::AkitaError;
 use akita_params::{
     lagrange_weights, BasisMode, ChunkedWitnessCfg, CommittedGroupBatchProfile,
     GroupCommitPhaseParams, PolynomialGroupLayout, ProjectedL2Placement, ProjectedL2Shape,
-    ScheduleLookupKey, SisModulusProfileId,
+    ProjectedResponseDigits, ScheduleLookupKey, SisModulusProfileId,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_projection::Projection;
@@ -38,9 +38,11 @@ use std::sync::Arc;
 
 const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
     fold_level: 2,
-    response_fold_digits: 2,
-    response_log_basis: 8,
-    outer_opening_ring_dims: &[32, 64, 128, 256],
+    response_digits: ProjectedResponseDigits::DigitNorm {
+        fold_digits: 2,
+        log_basis: 8,
+    },
+    outer_opening_ring_dims: &[64, 128, 256],
 };
 
 /// Every parameter of the dense fp128 preset, with [`PLACEMENT`].
@@ -121,8 +123,11 @@ fn planned_catalog() -> TrustedScheduleCatalog<Fp128DenseProjected> {
     assert_eq!(projected.iter().flatten().count(), 1, "{projected:?}");
     let digits = projected[PLACEMENT.fold_level].unwrap();
     assert_eq!(
-        (digits.num_digits, digits.log_basis),
-        (PLACEMENT.response_fold_digits, PLACEMENT.response_log_basis)
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: digits.num_digits,
+            log_basis: digits.log_basis,
+        },
+        PLACEMENT.response_digits
     );
     let profiles = CommittedGroupBatchProfile {
         final_group: GroupCommitPhaseParams::try_from_params(

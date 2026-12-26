@@ -12,10 +12,11 @@ use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
 use crate::dispatch::{opening_ring_dim_supported_for_tier, outer_ring_dim_supported_for_tier};
 use crate::layout::digit_math::isqrt_ceil;
 use crate::signed_digit::balanced_digit_abs;
+use crate::sis::is_narrow_outer_opening_dimension;
 use crate::{
     protocol_dispatch_tier_for_sis_profile, CommittedGroupParams, GadgetDigits,
     GroupOpenPhaseParams, InnerCommitSecurityRoute, OpeningMethod, SegmentBound,
-    SisModulusProfileId,
+    SisModulusProfileId, SisTableDigest,
 };
 use akita_challenges::{FoldChallengeDistribution, OperatorNormRejection};
 use akita_error::AkitaError;
@@ -555,11 +556,8 @@ pub struct ProjectedL2Params {
 pub struct ProjectedL2Placement {
     /// The fold level of the projected-L2 level; the root has none.
     pub fold_level: usize,
-    /// `δ`, the fold-digit count of the response.
-    pub response_fold_digits: usize,
-    /// `log₂ B`, the radix of the response digits
-    /// ([`ProjectedL2Params::response_log_basis`]).
-    pub response_log_basis: u32,
+    /// The response digits `ẑ` of the projected-L2 level.
+    pub response_digits: ProjectedResponseDigits,
     /// The ring dimensions B and D may take at every level of a schedule
     /// with a placement, ascending, beside the B and D domains of the
     /// policy's ring-dimension schedule; the planner offers each one that
@@ -569,16 +567,22 @@ pub struct ProjectedL2Placement {
 }
 
 impl ProjectedL2Placement {
-    /// Reject a placement this build cannot plan under `sis_modulus_profile`.
+    /// Reject a placement this build cannot plan under `sis_modulus_profile`
+    /// and the L∞ table `sis_table_digest`.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] without the `projected-l2`
-    /// feature, at the root, for a fold-digit count that is not a power of
-    /// two, for a radix without a balanced digit bound below `2^31`, or for a
-    /// ring list that is empty, not ascending, or names a ring the profile's
-    /// B or D dispatch does not admit.
-    pub fn validate(self, sis_modulus_profile: SisModulusProfileId) -> Result<(), AkitaError> {
+    /// feature, at the root, for split response digits whose count is not a
+    /// power of two above one or whose radix has no balanced digit bound
+    /// below `2^31`, or for a ring list that is empty, not ascending, names a
+    /// ring the profile's B or D dispatch does not admit, or names a narrow
+    /// ring the L∞ table has no key for.
+    pub fn validate(
+        self,
+        sis_modulus_profile: SisModulusProfileId,
+        sis_table_digest: SisTableDigest,
+    ) -> Result<(), AkitaError> {
         if !cfg!(feature = "projected-l2") {
             return Err(AkitaError::InvalidSetup(
                 "a projected-L2 placement requires the projected-l2 feature".into(),
@@ -589,17 +593,21 @@ impl ProjectedL2Placement {
                 "a projected-L2 placement at the root".into(),
             ));
         }
-        if !self.response_fold_digits.is_power_of_two() {
-            return Err(AkitaError::InvalidSetup(format!(
-                "a projected-L2 placement of {} fold digits, not a power of two",
-                self.response_fold_digits
-            )));
-        }
-        if !(1..=31).contains(&self.response_log_basis) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "a projected-L2 placement of response radix 2^{}",
-                self.response_log_basis
-            )));
+        if let ProjectedResponseDigits::DigitNorm {
+            fold_digits,
+            log_basis,
+        } = self.response_digits
+        {
+            if fold_digits < 2 || !fold_digits.is_power_of_two() {
+                return Err(AkitaError::InvalidSetup(format!(
+                    "a projected-L2 placement of {fold_digits} split response digits"
+                )));
+            }
+            if !(1..=31).contains(&log_basis) {
+                return Err(AkitaError::InvalidSetup(format!(
+                    "a projected-L2 placement of response radix 2^{log_basis}"
+                )));
+            }
         }
         let tier = protocol_dispatch_tier_for_sis_profile(sis_modulus_profile);
         let rings = self.outer_opening_ring_dims;
@@ -608,13 +616,51 @@ impl ProjectedL2Placement {
             || rings.iter().any(|&d| {
                 !outer_ring_dim_supported_for_tier(tier, d)
                     || !opening_ring_dim_supported_for_tier(tier, d)
+                    || (is_narrow_outer_opening_dimension(d)
+                        && SisTableDigest::for_outer_opening_dimensions([d]) != sis_table_digest)
             })
         {
             return Err(AkitaError::InvalidSetup(format!(
-                "a projected-L2 placement of B and D rings {rings:?} under {sis_modulus_profile:?}"
+                "a projected-L2 placement of B and D rings {rings:?} under {sis_modulus_profile:?} \
+                 and {sis_table_digest:?}"
             )));
         }
         Ok(())
+    }
+}
+
+/// Extension seam: projected L2 norm check (#538). The response digits `ẑ` a
+/// placement gives its projected-L2 level. Their count `δ` fixes the level's
+/// response-norm route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectedResponseDigits {
+    /// `δ = 1`, checked on the direct route. The one digit takes the level's
+    /// opening radix, the value the level checks hold it to
+    /// ([`ProjectedL2Params::response_log_basis`]).
+    Direct,
+    /// `δ = fold_digits`, at least two, digits of radix `2^log_basis`,
+    /// checked on the digit-norm route.
+    DigitNorm { fold_digits: usize, log_basis: u32 },
+}
+
+impl ProjectedResponseDigits {
+    /// `δ`, the fold-digit count of the response.
+    #[must_use]
+    pub const fn fold_digits(self) -> usize {
+        match self {
+            Self::Direct => 1,
+            Self::DigitNorm { fold_digits, .. } => fold_digits,
+        }
+    }
+
+    /// The stored response radix ([`ProjectedL2Params::response_log_basis`])
+    /// of a level whose opening radix is `2^log_basis_open`.
+    #[must_use]
+    pub const fn log_basis(self, log_basis_open: u32) -> u32 {
+        match self {
+            Self::Direct => log_basis_open,
+            Self::DigitNorm { log_basis, .. } => log_basis,
+        }
     }
 }
 
