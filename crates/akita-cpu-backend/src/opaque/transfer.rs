@@ -249,7 +249,7 @@ fn encode_sections<F: Field + CanonicalEncoding>(
         .map(|section| {
             let bytes = match section.section {
                 SuccessorSection::LogicalDigits => {
-                    storage.logical.packed_digits().encoded_bytes().to_vec()
+                    storage.logical.coeffs().packed()?.encoded_bytes().to_vec()
                 }
                 SuccessorSection::CompressionDigits(index) => storage
                     .compression
@@ -421,7 +421,7 @@ where
             compression,
             source: parent,
         };
-        let digits = storage.logical.packed_digits();
+        let digits = storage.logical.coeffs().packed()?;
         let mut sections = vec![SuccessorSectionDescriptor {
             section: SuccessorSection::LogicalDigits,
             encoding: SuccessorEncoding::PackedSigned {
@@ -507,7 +507,8 @@ where
                 if native.logical.live_coeff_len() != plan.commitment().logical_len()
                     || !native
                         .logical
-                        .packed_digits()
+                        .coeffs()
+                        .packed()?
                         .bounds()
                         .fits_balanced_abs(plan.producer_parameters().witness_coeff_abs()?)
                 {

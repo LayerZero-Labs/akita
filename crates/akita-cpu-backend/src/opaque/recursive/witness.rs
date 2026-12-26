@@ -21,7 +21,7 @@ pub(crate) use handles_and_relation::{
     OpaqueRecursiveWitness, WitnessPhase,
 };
 pub(crate) use opening_and_flat::{
-    RecursiveWitnessFlat, SuffixWitnessBatchView, SuffixWitnessView,
+    RecursiveWitnessFlat, SuffixRingGeometry, SuffixWitnessBatchView, SuffixWitnessView,
 };
 pub(in crate::opaque) use recursive_kernels::prepare_recursive_witness_opening;
 #[cfg(test)]
