@@ -407,9 +407,9 @@ impl TerminalFoldParams {
     /// feature, an L2 route with no Linf cap, and `x_term` at most
     /// `⌊√response_l2_sq_cap⌋`, so the cells are never wider than the
     /// coefficient bound the L2 cap implies. Decoding at `x_term` refuses
-    /// responses above it that the L2 check would admit: soundness rests on
-    /// the L2 check, and completeness on honest coefficients staying within
-    /// the width schedule validation requires
+    /// responses with a coefficient above it that the L2 check would admit:
+    /// soundness rests on the L2 check, and completeness on honest
+    /// coefficients staying within the width schedule validation requires
     /// ([`FoldSchedule::terminal_coeff_width`]).
     ///
     /// Reads the terminal alone.
