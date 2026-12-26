@@ -171,7 +171,10 @@ const MAX_SHIFT_LOG_RADIX: u32 = 16;
 ///
 /// Returns [`AkitaError::InvalidInput`] on an empty response, at one plane,
 /// outside radices `2..=2^16`, and when an intermediate leaves `i128`.
-pub fn choose_response_shift(z: &[i64], digits: GadgetDigits) -> Result<i128, AkitaError> {
+pub fn choose_response_shift<C: Copy + Into<i128>>(
+    z: &[C],
+    digits: GadgetDigits,
+) -> Result<i128, AkitaError> {
     let invalid = |detail: &str| AkitaError::InvalidInput(format!("response shift: {detail}"));
     if digits.log_basis > MAX_SHIFT_LOG_RADIX {
         return Err(invalid("the radix is above 2^16"));
@@ -192,7 +195,7 @@ pub fn choose_response_shift(z: &[i64], digits: GadgetDigits) -> Result<i128, Ak
         }
     };
     let slot = |value: i128| usize::try_from(value.rem_euclid(radix)).ok();
-    let mut values: Vec<i128> = z.iter().map(|&value| i128::from(value)).collect();
+    let mut values: Vec<i128> = z.iter().map(|&value| value.into()).collect();
     let mut histogram = vec![0i128; slot(radix - 1).map_or(0, |last| last + 1)];
     let mut shift = 0i128;
     let mut weight = 1i128;

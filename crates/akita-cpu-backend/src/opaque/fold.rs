@@ -262,8 +262,7 @@ impl<F: Field> CpuAcceptedFold<F> {
                     "a shifted response spans several witness chunks".into(),
                 ));
             }
-            let response: Vec<i64> = centered.iter().map(|&c| i64::from(c)).collect();
-            Some(akita_params::choose_response_shift(&response, fold_digits)?)
+            Some(akita_params::choose_response_shift(centered, fold_digits)?)
         } else {
             None
         };

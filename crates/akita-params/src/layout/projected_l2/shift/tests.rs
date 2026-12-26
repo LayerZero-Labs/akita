@@ -95,7 +95,7 @@ fn greedy_shifts_bound_every_plane_on_random_responses() {
 #[test]
 fn choose_response_shift_refuses_what_it_cannot_shift() {
     assert!(choose_response_shift(&[1, 2], GadgetDigits::new(3, 1)).is_err());
-    assert!(choose_response_shift(&[], GadgetDigits::new(3, 2)).is_err());
+    assert!(choose_response_shift::<i64>(&[], GadgetDigits::new(3, 2)).is_err());
     assert!(choose_response_shift(&[1], GadgetDigits::new(17, 2)).is_err());
 }
 
