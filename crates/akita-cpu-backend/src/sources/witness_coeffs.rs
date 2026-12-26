@@ -138,8 +138,8 @@ pub(crate) trait CoeffSlab: Copy + Sync {
 
     fn iter(self) -> impl Iterator<Item = Self::Cell>;
 
-    /// Copies the `out.len()` coefficients from `start` into `out`, an
-    /// `InvalidSize` error if they run past [`Self::len`].
+    /// Copies the `out.len()` coefficients from `start` into `out`, or returns
+    /// an error if they run past [`Self::len`].
     fn read_range(self, start: usize, out: &mut [Self::Cell]) -> Result<(), AkitaError>;
 
     /// Bounds every coefficient of the slab, and is exact for a slab over its
