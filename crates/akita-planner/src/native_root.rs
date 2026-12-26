@@ -970,8 +970,9 @@ mod tests {
             challenge_filter: ChallengeFilter::Unfiltered,
         });
         // The row audit refuses the root's stored form before the native-root
-        // condition, which `audit_native_root` states as well: a projected-L2
-        // level needs an L2 A route, which no root takes.
+        // condition that `audit_native_root` also states: the form prices B
+        // at a Euclidean bound, and the Euclidean table has no row at the
+        // root's B ring dimension and modulus.
         let refused = ValidatedScheduleCatalog::try_new_native_root(
             "native_admission_fixture",
             [],
@@ -980,9 +981,13 @@ mod tests {
             Config::ring_challenge_config,
         )
         .unwrap_err();
+        let AkitaError::InvalidSetup(message) = &refused else {
+            panic!("{refused:?}");
+        };
         assert!(
-            matches!(&refused, AkitaError::InvalidSetup(message) if message.contains("root final group")),
-            "{refused:?}"
+            message.contains("root final group")
+                && message.contains("accepted envelope has no SIS row"),
+            "{message}"
         );
     }
 
