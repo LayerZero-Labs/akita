@@ -5,3 +5,9 @@
 2026-12-26T06:30:10Z done fp64-onehot-40 catalog exit=0 wall=77.2s rss=968MB bytes=78455
 2026-12-26T06:31:49Z done fp64-onehot-40 A-capped exit=0 wall=99.8s rss=728MB bytes=79999
 2026-12-26T06:48:11Z done fp64-onehot-40 +7-capped exit=0 wall=981.7s rss=2454MB bytes=62835
+2026-12-26T07:09:20Z done fp64-onehot-40 +7-capped-proved exit=0 wall=1268.8s rss=4516MB bytes=62835
+2026-12-26T07:24:47Z done fp64-onehot-40 +7-capped-code-filters exit=0 wall=927.4s rss=2453MB bytes=62852
+2026-12-26T07:25:51Z done fp64-bits-36 catalog exit=0 wall=64.0s rss=896MB bytes=76694
+2026-12-26T07:27:08Z done fp64-bits-36 A-capped exit=0 wall=76.7s rss=739MB bytes=78865
+2026-12-26T07:41:48Z done fp64-bits-36 +7-capped exit=0 wall=880.4s rss=1678MB bytes=61661
+2026-12-26T08:03:06Z done fp64-bits-36 +7-capped-proved exit=0 wall=1277.7s rss=4661MB bytes=61661
