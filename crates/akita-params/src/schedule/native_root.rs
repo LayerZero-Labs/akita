@@ -39,12 +39,12 @@ impl FoldSchedule {
     /// no setup prefix.
     ///
     /// The row passes when its root has no group with a small-modulus inner
-    /// matrix and no projected-L2 norm check, a canonical input, no chunk ends, an output of exactly
-    /// `physical_cells`, no accumulated setup prefix and a witness basis of at
-    /// least `log_digit_bound` bits, and
-    /// when its first recursive fold reads exactly `physical_cells` cells as
-    /// one chunk of single digits in the root's basis, adopts no group, and
-    /// has the declared setup prefix or none.
+    /// matrix and no projected-L2 norm check, a canonical input, no chunk
+    /// ends, an output of exactly `physical_cells`, no accumulated setup
+    /// prefix and a witness basis of at least `log_digit_bound` bits, and when
+    /// its first recursive fold reads exactly `physical_cells` cells as one
+    /// chunk of single digits in the root's basis, adopts no group, and has
+    /// the declared setup prefix or none.
     ///
     /// Catalog admission of a native row and the root's own gate both call
     /// this function, so that neither accepts a row the other refuses. It

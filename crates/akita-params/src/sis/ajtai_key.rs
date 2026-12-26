@@ -652,14 +652,19 @@ pub struct CommitMatrix<R: MatrixRole> {
 /// Serde form of [`CommitMatrix`]'s key.
 ///
 /// A coefficient-`L∞` key is written as the bare [`SisTableKey`] under the
-/// field name `sis_table_key`: the serializer receives the calls it received
-/// when that field was stored directly, so artifact JSON and postcard bytes
-/// are unchanged. A Euclidean key is written in text formats as
+/// field name `sis_table_key`, the form of a key stored directly in that
+/// field. A Euclidean key is written in text formats as
 /// `{"L2": <SisL2TableKey>}` under the same field name. Binary formats carry
 /// no tag, so they write a Euclidean key as the bare [`SisL2TableKey`], whose
 /// table digest, the second field of either form, tells the two apart: a
 /// Euclidean key is written only under [`SisL2TableDigest::CURRENT`], and a
 /// coefficient-`L∞` key only under another digest.
+///
+/// The discriminator is the build's [`SisL2TableDigest::CURRENT`], so a binary
+/// form written under an earlier Euclidean table would read its Euclidean keys
+/// as coefficient-`L∞` keys. A new table therefore comes with a new verifier
+/// view version (`akita_schedules`' `AKSCVFY` magic), whose reader refuses
+/// earlier views as an unsupported version before decoding any key.
 mod commit_matrix_key_wire {
     use super::{SisKey, SisL2TableKey, SisTableKey};
     use crate::sis::{SisL2TableDigest, SisModulusProfileId, SisSecurityPolicyId, SisTableDigest};

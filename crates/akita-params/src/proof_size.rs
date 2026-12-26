@@ -148,25 +148,14 @@ impl FoldProofShape {
                         .route_shape(rounds, lp.inner().matrix.security_route())?,
                 )
             }
-            Some(stored) => {
-                let predecessor_coeff_abs = match predecessor {
-                    FoldPredecessor::Root => None,
-                    FoldPredecessor::Level(params) => Some(params.witness_coeff_abs()?),
-                    FoldPredecessor::Unplanned => {
-                        return Err(AkitaError::UnsupportedSchedule(
-                            "a projected L2 level without a planned predecessor".into(),
-                        ));
-                    }
-                };
-                NormCheck::ProjectedL2(projected_l2::derive_shape(
-                    lp,
-                    stored,
-                    opening_batch,
-                    extension_degree,
-                    rounds,
-                    predecessor_coeff_abs,
-                )?)
-            }
+            Some(stored) => NormCheck::ProjectedL2(projected_l2::derive_shape(
+                lp,
+                stored,
+                opening_batch,
+                extension_degree,
+                rounds,
+                predecessor.witness_coeff_abs()?,
+            )?),
         };
         let next_outer_payload = next_outer_payload
             .map(|next_lp| {

@@ -144,14 +144,10 @@ pub(crate) fn derive_shape(
     check_sizes(stored, domain_vars, layout.live_coeff_len())?;
     // `δ` fixes the response route: the direct route at `δ = 1`, the
     // digit-norm route above.
-    let planes = ResponsePlanes::new(
-        lp.num_digits_fold(),
-        1u128
-            .checked_shl(lp.open().digits.log_basis)
-            .ok_or_else(|| reject("the fold-digit radix exceeds u128"))?,
-        lp.d_a(),
-    )
-    .ok_or_else(|| reject("the plane stride overflows"))?;
+    let planes = lp
+        .projected_response_digits()
+        .and_then(|digits| ResponsePlanes::new(digits, lp.d_a()))
+        .ok_or_else(|| reject("the response radix or the plane stride overflows"))?;
     let response_len = segments.response.len() / planes.count().max(1);
     check_response_sets(stored, planes)?;
     check_plane_layout(stored, planes, segments.response.start)?;
@@ -261,8 +257,8 @@ fn check_key_kinds(
 }
 
 /// A's stored norm-proof shape is `Direct` over A's whole physical response,
-/// its one value. No consumer reads it on the level; it is pinned so that the
-/// level has one stored encoding.
+/// its one value. No consumer reads it on the level; pinning it keeps the
+/// field from carrying a value no check reads.
 fn check_a_norm_proof_shape(
     lp: &CommittedGroupParams,
     shape: PhysicalL2NormProofShape,

@@ -45,6 +45,9 @@ mod root_candidates;
 #[cfg(test)]
 #[path = "test/root_setup_accumulation.rs"]
 mod root_setup_accumulation_tests;
+#[cfg(test)]
+#[path = "test/terminal_coeff_width.rs"]
+mod terminal_coeff_width_tests;
 #[cfg(all(test, feature = "catalog-gen"))]
 pub(crate) use root_candidates::{
     exhaustive_root_candidates_for_reference, root_level_candidates_with_fresh_preparation,

@@ -2,8 +2,12 @@
 //! the response norm.
 
 use crate::layout::digit_math::isqrt_ceil;
+#[cfg(feature = "projected-l2")]
+use crate::GadgetDigits;
 
-/// The response's fold-digit planes: `count` planes of radix `radix`,
+/// The response's fold-digit planes: `count` planes of radix `2^log_radix`,
+/// the level's response digits
+/// ([`crate::CommittedGroupParams::projected_response_digits`]),
 /// interleaved per ring element of `width` cells
 /// (`WitnessUnitLayout::z_coefficient_index`). One plane bounds the response
 /// norm by the square sum of `I_Z` itself; more planes bound it by
@@ -11,18 +15,21 @@ use crate::layout::digit_math::isqrt_ceil;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResponsePlanes {
     count: usize,
-    radix: u128,
+    log_radix: u32,
     width: usize,
 }
 
 impl ResponsePlanes {
-    /// `None` when `count·width`, the period of the plane pattern, overflows.
+    /// The planes of `digits` over ring elements of `width` cells. `None`
+    /// when the radix is not below `2^128` or `count·width`, the period of
+    /// the plane pattern, overflows.
     #[cfg(feature = "projected-l2")]
-    pub(crate) fn new(count: usize, radix: u128, width: usize) -> Option<Self> {
-        count.checked_mul(width)?;
+    pub(crate) fn new(digits: GadgetDigits, width: usize) -> Option<Self> {
+        1u128.checked_shl(digits.log_basis)?;
+        digits.num_digits.checked_mul(width)?;
         Some(Self {
-            count,
-            radix,
+            count: digits.num_digits,
+            log_radix: digits.log_basis,
             width,
         })
     }
@@ -33,10 +40,16 @@ impl ResponsePlanes {
         self.count
     }
 
-    /// `B`, the radix of a fold digit.
+    /// `log₂ B`, the decomposition basis of a fold digit.
+    #[must_use]
+    pub const fn log_radix(self) -> u32 {
+        self.log_radix
+    }
+
+    /// `B`, the radix of a fold digit, which fits `u128` by construction.
     #[must_use]
     pub const fn radix(self) -> u128 {
-        self.radix
+        1u128 << self.log_radix
     }
 
     /// `a`, the cells of one ring element.

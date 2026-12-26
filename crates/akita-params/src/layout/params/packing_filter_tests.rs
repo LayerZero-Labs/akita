@@ -107,6 +107,10 @@ fn packed_group_on_a_projected_level_draws_under_its_filter() {
         filtered.rejection(),
         Some(OperatorNormRejection::D128_SELECTIVE_L2)
     );
+    assert_eq!(
+        filtered.symmetry(),
+        FoldChallengeSymmetry::SignedAutomorphism
+    );
 
     // A certificate row alone does not filter: the schedule chooses.
     let unfiltered = packed_group(128, true)
@@ -114,6 +118,7 @@ fn packed_group_on_a_projected_level_draws_under_its_filter() {
         .unwrap();
     assert_eq!(unfiltered.rejection(), None);
     assert_eq!(unfiltered.set_bits(), 129);
+    assert_eq!(unfiltered.symmetry(), FoldChallengeSymmetry::Identity);
 
     assert!(matches!(
         packed_group(64, true)
@@ -134,25 +139,33 @@ fn packed_group_on_a_projected_level_draws_under_its_filter() {
 fn evaluation_trace_group_on_a_projected_level_draws_under_its_filter() {
     use akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG;
 
-    // At 128 the certified family is the production one.
+    // At 128 the certified family is the production one. A digit-range
+    // level's selective-L2 draw is not symmetrized; a projected-L2 level's
+    // certified draw is.
     let d128 = group(128, true);
+    let selective = d128
+        .fold_challenge_family(FoldChallengeRule::SelectiveL2)
+        .unwrap();
     assert_eq!(
-        d128.fold_challenge_family(FoldChallengeRule::SelectiveL2)
-            .unwrap()
-            .rejection(),
+        selective.rejection(),
+        Some(OperatorNormRejection::D128_SELECTIVE_L2)
+    );
+    assert_eq!(selective.symmetry(), FoldChallengeSymmetry::Identity);
+    let unfiltered = d128
+        .fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Unfiltered))
+        .unwrap();
+    assert_eq!(unfiltered.rejection(), None);
+    assert_eq!(unfiltered.symmetry(), FoldChallengeSymmetry::Identity);
+    let certified = d128
+        .fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Certified))
+        .unwrap();
+    assert_eq!(
+        certified.rejection(),
         Some(OperatorNormRejection::D128_SELECTIVE_L2)
     );
     assert_eq!(
-        d128.fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Unfiltered))
-            .unwrap()
-            .rejection(),
-        None
-    );
-    assert_eq!(
-        d128.fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Certified))
-            .unwrap()
-            .rejection(),
-        Some(OperatorNormRejection::D128_SELECTIVE_L2)
+        certified.symmetry(),
+        FoldChallengeSymmetry::SignedAutomorphism
     );
 
     // At 64 only the (31, 11) shell has a certificate row.
@@ -171,4 +184,8 @@ fn evaluation_trace_group_on_a_projected_level_draws_under_its_filter() {
         Some(OperatorNormRejection::D64_SELECTIVE_L2)
     );
     assert_eq!(certified.collision_operator_bound(), 18);
+    assert_eq!(
+        certified.symmetry(),
+        FoldChallengeSymmetry::SignedAutomorphism
+    );
 }

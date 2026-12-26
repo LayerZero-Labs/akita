@@ -109,7 +109,7 @@ pub use sis::{
 };
 pub use tail_golomb_rice_low_bits::{rice_low_bits_for_cap, wire_rice_low_bits};
 pub use terminal_response_policy::{
-    TerminalCell, TerminalCoeffWidth, TerminalResponsePolicyId, TerminalZEncoding,
+    TerminalCell, TerminalCoeffWidth, TerminalResponsePolicyId, TerminalRiceEncoding,
     TERMINAL_I32_CELL_LIMIT,
 };
 pub use transcript_grinding::{

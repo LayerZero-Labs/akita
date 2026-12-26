@@ -6,10 +6,11 @@ use crate::sis::{
 };
 use crate::{
     ChallengeFilter, CommittedGroupParams, GroupCommitPhaseParams, GroupOpenPhaseParams,
-    InnerCommitMatrixParams, OpenCommitMatrixParams, OpeningClaimsLayout, OuterCommitMatrixParams,
-    PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells, ProjectedL2Params,
-    ProjectedPart, ProjectedPiece, RelationAddressGeometry, RelationQuotientPlan,
-    RelationWitnessGeometry, SisL2TableKey, SisModulusProfileId, WitnessLayout,
+    InnerCommitMatrixParams, InnerCommitSecurityRoute, OpenCommitMatrixParams, OpeningClaimsLayout,
+    OuterCommitMatrixParams, PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells,
+    ProjectedL2Params, ProjectedPart, ProjectedPiece, RelationAddressGeometry,
+    RelationQuotientPlan, RelationWitnessGeometry, SisL2TableKey, SisModulusProfileId,
+    WitnessLayout,
 };
 use akita_challenges::FoldChallengeDistribution;
 
@@ -497,6 +498,9 @@ impl ProjectedL2Fixture {
     pub const RESPONSE_CAP: u128 = 1 << 30;
     /// Every opening and inner-image digit of radix 8 is at most 4 in size.
     pub const DIGIT_SQ: u128 = 16;
+    /// The response digits of [`Self::stored`] have the opening digits'
+    /// radix, 8.
+    pub const RESPONSE_LOG_BASIS: u32 = 3;
     pub const PART: ProjectedPart = ProjectedPart {
         honest_abort_bits: 40,
     };
@@ -557,6 +561,28 @@ impl ProjectedL2Fixture {
         }
     }
 
+    /// The fixture with A's stored response cap at `cap`, on the same key.
+    pub fn with_a_cap(mut self, cap: u128) -> Self {
+        let InnerCommitSecurityRoute::L2 {
+            table_key,
+            norm_proof_shape,
+            ..
+        } = self.lp.inner().matrix.security_route()
+        else {
+            panic!("L2 A")
+        };
+        let width = self.lp.inner().matrix.input_width();
+        self.lp.own_group_mut().profile.inner.matrix =
+            InnerCommitMatrixParams::try_new_l2_with_min_rank(
+                table_key,
+                width,
+                cap,
+                norm_proof_shape,
+            )
+            .unwrap();
+        self
+    }
+
     /// The Euclidean table key of the bucket holding `collision_l2_sq`.
     pub fn l2_key(collision_l2_sq: u128) -> SisL2TableKey {
         sis_l2_table_key_for_collision_sq(
@@ -581,6 +607,7 @@ impl ProjectedL2Fixture {
         };
         ProjectedL2Params {
             response_acceptance_cap: Self::RESPONSE_CAP,
+            response_log_basis: Self::RESPONSE_LOG_BASIS,
             parts: vec![Self::PART],
             pieces: vec![
                 piece(

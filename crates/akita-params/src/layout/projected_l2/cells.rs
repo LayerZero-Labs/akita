@@ -98,6 +98,7 @@ fn interval_indicator<E: Field>(span: &Range<usize>, point: &[E]) -> Result<E, A
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GadgetDigits;
     use akita_algebra::poly::multilinear_eval;
     use jolt_field::{Prime32Offset99, Ring};
     use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -132,7 +133,7 @@ mod tests {
     #[test]
     fn indicators_equal_the_extension_of_their_tables() {
         let mut rng = StdRng::seed_from_u64(7);
-        let planes = ResponsePlanes::new(4, 8, 2).unwrap();
+        let planes = ResponsePlanes::new(GadgetDigits::new(3, 4), 2).unwrap();
         let cases = [
             SquareSetCells::Interval(3..45),
             SquareSetCells::Interval(0..64),
@@ -163,7 +164,7 @@ mod tests {
         let cells = SquareSetCells::Plane {
             span: 4..36,
             plane: 1,
-            planes: ResponsePlanes::new(2, 8, 4).unwrap(),
+            planes: ResponsePlanes::new(GadgetDigits::new(3, 2), 4).unwrap(),
         };
         assert!(matches!(
             cells.indicator_at(&[F::from_u64(3); 6]),
