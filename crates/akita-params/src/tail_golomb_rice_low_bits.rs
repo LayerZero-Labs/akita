@@ -42,8 +42,32 @@ pub fn golomb_rice_l2_planner_payload_bytes(
     l2_sq_cap: u128,
     rice_low_bits: u32,
 ) -> Option<usize> {
-    let num_values_u128 = u128::try_from(num_values).ok()?;
-    let sum_abs_bound = num_values_u128.checked_mul(l2_sq_cap)?.isqrt();
+    golomb_rice_abs_sum_payload_bytes(
+        num_values,
+        l2_abs_sum_bound(num_values, l2_sq_cap)?,
+        rice_low_bits,
+    )
+}
+
+/// Cauchy-Schwarz bound `floor(sqrt(num_values * l2_sq_cap))` on
+/// `sum_i |z_i|` for `num_values` values with `sum_i z_i^2 <= l2_sq_cap`, or
+/// `None` when the product overflows.
+pub(crate) fn l2_abs_sum_bound(num_values: usize, l2_sq_cap: u128) -> Option<u128> {
+    Some(
+        u128::try_from(num_values)
+            .ok()?
+            .checked_mul(l2_sq_cap)?
+            .isqrt(),
+    )
+}
+
+/// Golomb-Rice payload bound of `num_values` values whose absolute values sum
+/// to at most `sum_abs_bound`, at `rice_low_bits`.
+pub(crate) fn golomb_rice_abs_sum_payload_bytes(
+    num_values: usize,
+    sum_abs_bound: u128,
+    rice_low_bits: u32,
+) -> Option<usize> {
     let quotient_sum_bound = sum_abs_bound.checked_mul(2)?.checked_shr(rice_low_bits)?;
     let fixed_bits = num_values.checked_mul(rice_low_bits as usize + 1)?;
     let quotient_bits = usize::try_from(quotient_sum_bound).ok()?;

@@ -580,6 +580,9 @@ impl ScheduleCandidate {
     }
 }
 
+/// Tie-break descriptor of a candidate, built from its terminal as derived,
+/// before `FoldSchedule::fix_terminal_coeff_width`: every candidate is ranked
+/// by its `I16` form.
 pub(crate) fn candidate_schedule_descriptor_bytes(
     first_fold: Option<&CandidateFoldStep>,
     suffix_folds: &CandidateFoldChain,

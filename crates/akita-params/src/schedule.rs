@@ -403,26 +403,37 @@ impl TerminalFoldParams {
     }
 
     /// Extension seam: projected L2 norm check (#538). Validate the terminal
-    /// group's cell width: `I32` cells need the `projected-l2` feature, an L2
-    /// route with no Linf cap, and exactly the width
-    /// [`crate::TerminalCoeffWidth::of_l2_cap`] assigns the route's cap.
-    pub fn validate_terminal_coeff_width(&self) -> Result<(), AkitaError> {
+    /// group's cell width and return it: `I32` cells need the `projected-l2`
+    /// feature, an L2 route with no Linf cap, and `x_term` at most
+    /// `⌊√response_l2_sq_cap⌋`, so the cells are never wider than the
+    /// coefficient bound the L2 cap implies. Decoding at `x_term` refuses
+    /// responses with a coefficient above it that the L2 check would admit:
+    /// soundness rests on the L2 check, and completeness on honest
+    /// coefficients staying within the width schedule validation requires
+    /// ([`FoldSchedule::terminal_coeff_width`]).
+    ///
+    /// Reads the terminal alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for a width the terminal does not
+    /// admit, and [`AkitaError::Internal`] when the shape does not have
+    /// exactly one group.
+    pub fn validate_terminal_coeff_width(&self) -> Result<crate::TerminalCoeffWidth, AkitaError> {
         let group = self.terminal_group()?;
-        if group.coeff_width.is_i16() {
-            return Ok(());
-        }
+        let crate::TerminalCoeffWidth::I32 { x_term } = group.coeff_width else {
+            return Ok(group.coeff_width);
+        };
         group.coeff_width.validate()?;
         let cap = self.response_l2_sq_cap().ok_or_else(|| {
             AkitaError::InvalidSetup("terminal i32 cells require an L2 route".into())
         })?;
-        if group.z_linf_cap.is_some()
-            || crate::TerminalCoeffWidth::of_l2_cap(cap)? != group.coeff_width
-        {
+        if group.z_linf_cap.is_some() || x_term > cap.isqrt() {
             return Err(AkitaError::InvalidSetup(
-                "terminal i32 cells disagree with the L2 route's coefficient bound".into(),
+                "terminal i32 cells exceed the L2 route's coefficient bound".into(),
             ));
         }
-        Ok(())
+        Ok(group.coeff_width)
     }
 
     /// Verifier-enforced complete physical L2 cap for a clear terminal route.
