@@ -63,10 +63,17 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
     if let Some(placement) = projected_l2 {
         bytes.extend_from_slice(b"projected-l2-placement");
         write_u64(&mut bytes, placement.fold_level as u64);
-        // `δ` says whether a radix follows.
-        write_u64(&mut bytes, placement.response_digits.fold_digits() as u64);
-        if let ProjectedResponseDigits::DigitNorm { log_basis, .. } = placement.response_digits {
-            write_u64(&mut bytes, u64::from(log_basis));
+        // The route's tag says whether a digit count and a radix follow.
+        match placement.response_digits {
+            ProjectedResponseDigits::Direct => write_u64(&mut bytes, 0),
+            ProjectedResponseDigits::DigitNorm {
+                fold_digits,
+                log_basis,
+            } => {
+                write_u64(&mut bytes, 1);
+                write_u64(&mut bytes, fold_digits as u64);
+                write_u64(&mut bytes, u64::from(log_basis));
+            }
         }
         write_u64(&mut bytes, placement.outer_opening_ring_dims.len() as u64);
         for &ring in placement.outer_opening_ring_dims {
@@ -227,6 +234,17 @@ mod tests {
             },
             akita_params::ProjectedL2Placement {
                 response_digits: digit_norm(2, 9),
+                ..base
+            },
+            // Without the route's tag these two invalid placements would
+            // encode alike.
+            akita_params::ProjectedL2Placement {
+                response_digits: ProjectedResponseDigits::Direct,
+                outer_opening_ring_dims: &[1, 64],
+                ..base
+            },
+            akita_params::ProjectedL2Placement {
+                response_digits: digit_norm(1, 2),
                 ..base
             },
         ]
