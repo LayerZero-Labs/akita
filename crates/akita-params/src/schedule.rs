@@ -10,9 +10,9 @@ mod descriptor;
 mod fold_response;
 pub use fold_response::{ProverCapacity, WitnessCoeffBound, WitnessConsumer, PROVER_CAPACITY};
 mod native_root;
+mod pool_exhaustion;
 mod profiles;
-mod run_out;
-pub use run_out::AttemptMargin;
+pub use pool_exhaustion::AttemptMargin;
 mod sis_occurrences;
 mod sizing;
 
@@ -807,7 +807,7 @@ impl FoldSchedule {
         }
         #[cfg(feature = "projected-l2")]
         if self.has_projected_l2_level() {
-            self.validate_run_out_limit()?;
+            self.validate_pool_exhaustion_limit()?;
         }
         Ok(())
     }

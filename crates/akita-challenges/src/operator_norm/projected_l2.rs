@@ -8,7 +8,7 @@
 //! against ℓ1 norms 23 and 19.
 
 use super::{
-    run_out_table, OperatorNormCertificate, OperatorNormRejection, OperatorNormSelection,
+    pool_exhaustion_table, OperatorNormCertificate, OperatorNormRejection, OperatorNormSelection,
     PoolRates, RootRounding,
 };
 use crate::SparseChallengeConfig;
@@ -37,7 +37,7 @@ impl OperatorNormRejection {
 /// draws, standard error 0.0002). The certificate retains 2^129.08 of the
 /// 2^131.08 shell elements, a combined rate of at least 0.1322. The sizing
 /// rate sits this far below the measured one so that, at the certified rate,
-/// a count up to 256 runs out with probability below the per-attempt
+/// a count up to 256 exhausts its pool with probability below the per-attempt
 /// completeness slack of `specs/sparse-challenge-stream.md`.
 pub(super) const D256_CERTIFICATE: OperatorNormCertificate = OperatorNormCertificate {
     ring_dimension: 256,
@@ -50,7 +50,7 @@ pub(super) const D256_CERTIFICATE: OperatorNormCertificate = OperatorNormCertifi
         fail_bits: (47, 100),
     },
     accepted_set_bits: 129,
-    run_out: run_out_table::D256,
+    pool_exhaustion: pool_exhaustion_table::D256,
 };
 
 /// In-range rate 0.8449, sizing predicate rate 0.74 (measured 0.7548 on 2^22
@@ -67,7 +67,7 @@ pub(super) const D512_CERTIFICATE: OperatorNormCertificate = OperatorNormCertifi
         fail_bits: (141, 100),
     },
     accepted_set_bits: 132,
-    run_out: run_out_table::D512,
+    pool_exhaustion: pool_exhaustion_table::D512,
 };
 
 #[cfg(test)]

@@ -646,7 +646,7 @@ fn a_projected_level_that_packs_its_opening_is_refused() {
 
 #[cfg(feature = "projected-l2")]
 #[test]
-fn a_projected_level_past_the_run_out_limit_is_refused() {
+fn a_projected_level_past_the_pool_exhaustion_limit_is_refused() {
     // A part that aborts an honest attempt with probability `2^-4` leaves the
     // attempt below the margin `m(n_L) ≈ 2^-8.3`.
     let policy = policy::<fp128::Dense>();

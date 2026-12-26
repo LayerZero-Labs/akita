@@ -12,7 +12,7 @@ use akita_params::{
 use akita_schedules::planner_support::l2_inner_matrix;
 
 /// `a_j` of the one part: the lowest pinned projection tier. Its `2^-40`
-/// abort per attempt is part of the level's run-out limit.
+/// abort per attempt is part of the level's pool-exhaustion limit.
 const HONEST_ABORT_BITS: u32 = 40;
 
 /// The draws a projected-L2 level at `d_a` may make: the production family
@@ -103,8 +103,9 @@ impl ProjectedLevel<'_> {
 
     /// Re-key B and D on the Euclidean keys their square-sum caps price, at
     /// their least secure ranks, and admit the level against the level checks
-    /// that do not read its successor, the prover's capacity and the run-out
-    /// limit. `None` when no key or rank serves, or the level fails one.
+    /// that do not read its successor, the prover's capacity and the
+    /// pool-exhaustion limit. `None` when no key or rank serves, or the level
+    /// fails one.
     fn finish(
         &self,
         mut params: CommittedGroupParams,
