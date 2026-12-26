@@ -5,7 +5,8 @@
 //! plans with the placement required. The proof's length matches the
 //! schedule's byte model, and its commitment and proof bytes are pinned by
 //! one golden line. A backend that fails the first image check drives the
-//! level through a second fold attempt.
+//! level through a second fold attempt. The same schedule with the level's
+//! response shifted proves and verifies under its own golden line.
 
 #![allow(missing_docs)]
 
@@ -97,13 +98,19 @@ const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();
 /// To regenerate, copy the `actual` line from the failure message.
 const GOLDEN: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73965 proof=af9002098ee9cee384553fd23b76bee69d5ba75311628e55a543bb7cbed59e0b";
 
+/// Commitment digest, proof length and proof digest of the opening below on
+/// the schedule whose projected level shifts its response.
+const GOLDEN_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73955 proof=c5a24f48ce8f1e55d9b830a65b4e90d7e4da36e453c06db6562d5ee68427aebb";
+
 /// Plans the single-group schedule and returns the trusted catalog holding
-/// it, after checking that its fold-2 level, and only that one, is projected.
-fn planned_catalog() -> TrustedScheduleCatalog<Fp128DenseProjected> {
+/// it, after checking that its fold-2 level, and only that one, is projected;
+/// with `shifted`, that level shifts its response
+/// ([`akita_params::ProjectedL2Params::shift_response`]).
+fn planned_catalog(shifted: bool) -> TrustedScheduleCatalog<Fp128DenseProjected> {
     validate_config_policy::<Fp128DenseProjected>(CHUNKING).unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(NV));
     let policy = policy_of::<Fp128DenseProjected>(CHUNKING);
-    let planned = akita_planner::find_schedule_with_required_projected_l2_level(
+    let mut planned = akita_planner::find_schedule_with_required_projected_l2_level(
         &key,
         Fp128DenseProjected::committed_source_contract().unwrap(),
         &[],
@@ -129,6 +136,39 @@ fn planned_catalog() -> TrustedScheduleCatalog<Fp128DenseProjected> {
         },
         PLACEMENT.response_digits
     );
+    if shifted {
+        let params = &mut planned.schedule.recursive_folds[PLACEMENT.fold_level - 1].params;
+        params
+            .projected_l2
+            .as_mut()
+            .unwrap()
+            .shift_response(digits)
+            .unwrap();
+        // A is priced at the level's `cap_Z2`, which the shift changes; the
+        // re-priced A keeps its rank, so the schedule's geometry stands.
+        let a = params.inner().matrix;
+        let family = params
+            .own_group()
+            .fold_challenge_family(params.fold_challenge_rule())
+            .unwrap();
+        let repriced = akita_schedules::planner_support::l2_inner_matrix(
+            &policy,
+            a.ring_dimension(),
+            a.input_width(),
+            family.collision_operator_bound(),
+            params.projected_response_cap().unwrap().unwrap(),
+            akita_params::PhysicalL2NormProofShape::Direct {
+                physical_response_len: a.input_width() * a.ring_dimension(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (repriced.output_rank(), repriced.input_width()),
+            (a.output_rank(), a.input_width())
+        );
+        params.own_group_mut().profile.inner.matrix = repriced;
+    }
     let profiles = CommittedGroupBatchProfile {
         final_group: GroupCommitPhaseParams::try_from_params(
             key.final_group,
@@ -164,8 +204,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
-        let scheme = AkitaCommitmentScheme::<Fp128DenseProjected>::new(planned_catalog());
+    fn new(shifted: bool) -> Self {
+        let scheme = AkitaCommitmentScheme::<Fp128DenseProjected>::new(planned_catalog(shifted));
         let setup = scheme.setup_prover(NV, 1).unwrap();
         let backend = Arc::new(CpuBackend::new(setup.expanded.clone()).unwrap());
         Self {
@@ -286,7 +326,7 @@ fn golden_applies() -> bool {
 #[test]
 fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
     common::run_on_large_stack(|| {
-        let fixture = Fixture::new();
+        let fixture = Fixture::new(false);
         let (commitment, proof) = fixture.prove_and_verify(|data| {
             fixture.scheme.batched_prove(
                 &fixture.setup,
@@ -304,6 +344,34 @@ fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
         );
         if golden_applies() {
             assert_eq!(actual, GOLDEN, "actual:\n{actual}");
+        }
+    });
+}
+
+/// The level's response shift costs the shift message and one linear sum per
+/// plane, which the byte model prices; the proof verifies and a wrong claim
+/// is rejected.
+#[test]
+fn a_shifted_projected_level_proves_verifies_and_keeps_its_bytes() {
+    common::run_on_large_stack(|| {
+        let fixture = Fixture::new(true);
+        let (commitment, proof) = fixture.prove_and_verify(|data| {
+            fixture.scheme.batched_prove(
+                &fixture.setup,
+                data,
+                &fixture.backend,
+                SESSION,
+                BasisMode::Lagrange,
+            )
+        });
+        let actual = format!(
+            "fp128_dense_projected_shifted final={NV}:1 commitments={} proof_len={} proof={}",
+            hex(&akita_params::digest_descriptor_bytes(&commitment)),
+            proof.len(),
+            hex(&akita_params::digest_descriptor_bytes(&proof)),
+        );
+        if golden_applies() {
+            assert_eq!(actual, GOLDEN_SHIFTED, "actual:\n{actual}");
         }
     });
 }
@@ -351,7 +419,7 @@ forward_backend!(
 #[test]
 fn a_failed_image_check_retries_the_projected_level() {
     common::run_on_large_stack(|| {
-        let fixture = Fixture::new();
+        let fixture = Fixture::new(false);
         let backend = FirstImageCheckFails {
             inner: Arc::clone(&fixture.backend),
             forks: AtomicUsize::new(0),
