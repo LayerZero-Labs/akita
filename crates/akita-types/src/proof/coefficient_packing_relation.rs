@@ -233,14 +233,12 @@ where
     }
     for group_index in 0..opening_batch.num_groups() {
         let group_params = level_params.group_params_geometry(opening_batch, group_index)?;
-        let i8_digits =
-            |log_basis| SignedDigitKernel::for_log_basis(log_basis) == Some(SignedDigitKernel::I8);
-        if !i8_digits(group_params.log_basis_open())
-            || !i8_digits(level_params.fold_digits(&group_params).log_basis)
+        if SignedDigitKernel::for_log_basis(group_params.log_basis_open())
+            != Some(SignedDigitKernel::I8)
             || SignedDigitKernel::for_log_basis(group_params.log_basis_inner()).is_none()
         {
             return Err(AkitaError::InvalidSetup(
-                "coefficient-packing group opening and fold-digit bases require i8 digits and inner bases must be supported"
+                "coefficient-packing group opening bases require i8 digits and inner bases must be supported"
                     .into(),
             ));
         }
