@@ -86,8 +86,10 @@ impl SquareSetCells {
 
     /// The cells inside `window`, as ascending, disjoint, nonempty runs: the
     /// clipped span of an interval, and for plane `k` the `a` cells at offset
-    /// `k·a` of every period of `δ·a` cells along the span. These are the
-    /// cells whose indicator [`Self::indicator_at`] extends.
+    /// `k·a` of every period of `δ·a` cells along the span. For a plane below
+    /// `δ` whose span ends are multiples of `δ·a`, which `indicator_at`
+    /// requires and the level checks ensure, these are the cells whose
+    /// indicator [`Self::indicator_at`] extends; `runs` checks neither.
     pub fn runs(&self, window: Range<usize>) -> impl Iterator<Item = Range<usize>> {
         let (span, offset, len, period) = match self {
             Self::Interval(span) => (span.clone(), 0, span.len(), span.len()),

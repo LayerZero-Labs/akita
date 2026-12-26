@@ -125,7 +125,7 @@ fn store_q128_avx2<const ADD: bool>(acc: &[Lanes], out: &mut [Prime128Offset6A23
 
 /// `Σ_i lanes[i]·2^{16i} mod q` for lanes in `(−2^31, 2^31)`: the contract
 /// of `Unreduced::reduce_wide`, which carries sixteen bits at a time and
-/// measured 1.4× slower than these two carries over 32-bit limbs.
+/// measured slower than these two carries over 32-bit limbs (PR #568).
 #[inline(always)]
 fn decode_q128(lanes: Lanes) -> Prime128Offset6A23801F {
     const OFFSET: u128 = <Prime128Offset6A23801F as PseudoMersenne>::OFFSET;
@@ -155,7 +155,7 @@ fn decode_q128(lanes: Lanes) -> Prime128Offset6A23801F {
 
 /// `Σ_i lanes[i]·2^{16i} mod p` for lanes in `(−2^31, 2^31)`: the contract
 /// of `Unreduced::reduce_wide`, which reduces the `i128` sum generically and
-/// measured 1.7× slower than this one fold of `2^64 ≡ OFFSET`.
+/// measured slower than this one fold of `2^64 ≡ OFFSET` (PR #568).
 #[inline(always)]
 fn decode_q64(lanes: [i32; 4]) -> Prime64Offset59 {
     const OFFSET: i128 = <Prime64Offset59 as PseudoMersenne>::OFFSET as i128;

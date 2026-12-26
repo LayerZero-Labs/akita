@@ -614,7 +614,9 @@ impl ProjectedL2Fixture {
     }
 
     /// A on the Euclidean route at `a_cap`, and B and D at the opening and
-    /// inner-image caps of the current segments.
+    /// inner-image caps of the current segments. B's input width counts A's
+    /// output rank, so the widths are derived again from A's priced rank
+    /// before B and D are priced.
     fn price(&mut self, a_cap: u128) {
         let lp = &mut self.lp;
         let inner_width = lp.inner().matrix.input_width();
@@ -626,6 +628,16 @@ impl ProjectedL2Fixture {
                 PhysicalL2NormProofShape::Direct {
                     physical_response_len: inner_width * Self::RING,
                 },
+            )
+            .unwrap();
+        let group = lp.own_group();
+        *lp = lp
+            .with_decomp(
+                group.num_positions_per_block(),
+                group.num_live_ring_elements_per_claim(),
+                group.num_digits_inner(),
+                group.num_digits_outer(),
+                group.num_digits_open(),
             )
             .unwrap();
         let outer_width = lp.outer().matrix.input_width();
