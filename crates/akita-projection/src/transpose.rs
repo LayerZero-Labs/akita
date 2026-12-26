@@ -1,4 +1,5 @@
-//! Streaming transpose evaluator `(Pi^T lambda)[slab]` and verifier
+//! Streaming transpose evaluator `(Pi^T lambda)[slab]`, block folds of its
+//! extension for the prover's sumcheck, and the verifier
 //! tensor evaluator `(Pi^T lambda)(r)`.
 //!
 //! ## Multilinear Bit-Order Convention (Akita Little-Endian)
@@ -39,32 +40,43 @@
 //! fan-in, keep the largest coordinate cap satisfying its layer inequality.
 //! As the cap increases, a split can only drop out of the feasible set.
 //!
-//! **Point evaluation from a seed.** Workers share one accumulator with
-//! `c_in * radix` entries for one group. The upper layers use at most
-//! `512 * 2048 * 32 = 32 MiB`. Layer zero uses at most 1 MiB after the
-//! upper buffer is freed (512 KiB for Q128). The lookup tables use at most
-//! `128 * 256 * 16 = 512 KiB`, two boundaries use at most 16 KiB together,
-//! and the largest equality table uses 32 KiB. The two layer-zero equality
-//! tables together have at most 256 + 128 entries. Thus shared payload
-//! stays below 33 MiB. Each active worker has 4,096 selector bytes, 64
-//! bytes of ChaCha scratch and up to 256 decoded elements (8,256 bytes
-//! total). The calling thread also uses one 256-element upper-layer tile.
-//! A sampled point evaluation borrows the cores and replaces the streamed
-//! accumulator and workers with an 8 KiB limb tile.
+//! **Point evaluation from a seed.** One thread streams the selectors into
+//! one accumulator with `c_in * radix` entries for one group. The upper
+//! layers use at most `512 * 2048 * 32 = 32 MiB`. Layer zero uses at most
+//! 1 MiB after the upper buffer is freed (512 KiB for Q128). The lookup
+//! tables use at most `128 * 256 * 16 = 512 KiB`, two boundaries use at most
+//! 16 KiB together, and the largest equality table uses 32 KiB. The two
+//! layer-zero equality tables together have at most 256 + 128 entries. Thus
+//! the payload stays below 33 MiB, plus 4,096 selector bytes, 64 bytes of
+//! ChaCha scratch, up to 256 decoded elements (8,256 bytes in all) and one
+//! 256-element upper-layer tile. A sampled point evaluation borrows the
+//! cores and replaces the streamed accumulator with an 8 KiB limb tile.
 //!
 //! **Slab evaluation.** [`PreparedTranspose`] shares the sampled cores,
-//! one top contraction (at most `512 * 2048` elements, 16 MiB) and one
+//! one top contraction (at most `512 * 2048` elements, 16 MiB), its encoding
+//! in 32-byte carry-free lanes for Q128, Q64 and Q64 Ext2 (32 MiB), and one
 //! cached base-3 index per layer-zero byte (at most `128 * 32768 = 4 MiB`).
-//! The cores themselves use `groups * ceil(c_out / 4) * c_in * radix` bytes
-//! per layer, at most 4 MiB for layer zero and 128 MiB for all upper layers
-//! combined. That gives a shared bound of 152 MiB after preparation.
-//! Allow another 4 MiB if collecting indices into an `Arc` first builds
-//! a temporary vector. Each worker has at most 512 fiber weights, 128
-//! lookup tables and an 8 KiB limb tile. Replacing the middle contraction
-//! on a three-layer plan can briefly hold two slices of `4 * 56 * 128` elements,
-//! 224 top weights and 14 more tables. Together these buffers stay below
-//! 1.5 MiB per worker. An owned [`TransposeEvaluator`] pays the shared
-//! storage cost for each instance.
+//! A three-layer plan also caches one index per middle-layer byte (at most
+//! `4 * 14 * 56 * 128` bytes, under 0.5 MiB), and a layer-zero radix of at
+//! most 128 caches each column's nonzero rows (under 64 KiB). The cores
+//! themselves use `groups * ceil(c_out / 4) * c_in * radix` bytes per layer,
+//! at most 4 MiB for layer zero and 128 MiB for all upper layers combined.
+//! That gives a shared bound of 185 MiB after preparation. Allow another
+//! 4 MiB if collecting indices into an `Arc` first builds a temporary
+//! vector. On the lane path each worker holds one middle-layer slice of at
+//! most `128 * 4 * 56` lanes (896 KiB), at most 14 lookup tables (36 KiB)
+//! and one lane accumulator per cell of a run inside one fiber (at most
+//! 1 MiB), under 2 MiB in all. Other fields keep at most 512 fiber weights,
+//! 128 lookup tables, an 8 KiB limb tile and, when adding, one element per
+//! cell of a run. An owned [`TransposeEvaluator`] pays the shared storage
+//! cost for each instance.
+//!
+//! **Block folds.** [`TransposeFolds`] owns one worker's scratch and adds,
+//! while layer zero is bound, an equality table and one block's cell values
+//! (at most 16,384 elements each); while a middle layer is bound, its folded
+//! table and the transposed top contraction (at most `4 * 56 * 128` elements
+//! each, 448 KiB); and on the top layer one value per top address. Reading
+//! many blocks at once adds one worker's scratch per thread on layer zero.
 //!
 //! The streaming SIMD selector contraction adapts Quang Dao's [FastBool]
 //! to Akita's ChaCha12 sampler and production primes. [Projection Certificates]
@@ -78,14 +90,19 @@ use core::borrow::Borrow;
 use jolt_field::Field;
 use std::sync::Arc;
 
-use crate::core::{Projection, TernaryCore, SELECTOR_BASE3_INDEX};
+use crate::core::{Projection, TernaryCore};
+use crate::kernels::lanes::Base3Indices;
 use crate::plan::{ProjectionPlan, Q128_MODULUS, Q64_MODULUS};
 
+mod folds;
 mod point;
 mod selectors;
+mod wide;
 
+pub use folds::TransposeFolds;
 pub use point::{dot_product, eval_transpose_at_point};
 use selectors::{SelectorIndex, SelectorLuts};
+use wide::{WideScratch, WideTables};
 
 fn check_eval_inputs<F: Field>(plan: &ProjectionPlan, lambda: &[F]) -> Result<(), AkitaError> {
     let modulus = plan.modulus();
@@ -124,18 +141,37 @@ fn contract_core_selectors<F: Field + 'static>(core: &TernaryCore, boundary: &[F
     out
 }
 
-/// Stateful streaming evaluator for `(Pi^T lambda)[slab_start..slab_start + len]`
-/// using the sampled cores and per-layer scratch space.
-///
-/// Prover fused-sumcheck loops should construct one [`TransposeEvaluator`] and
-/// stream consecutive slabs through [`Self::eval_slab`] to reuse the sampled
-/// cores, collapsed upper-layer weights, and per-fiber LUTs.
-pub struct TransposeEvaluator<F: Field + 'static, P = Projection, W = Vec<F>> {
-    projection: P,
+/// Upper-layer contraction and layer-zero indices of one projection and
+/// boundary, shared by slab workers.
+struct Tables<F> {
     /// For 2-layer: `w_1` of shape `[g][c_0][r_1]`.
     /// For 3-layer: `w_2` of shape `[g][c_1][r_2]`.
-    top_contracted: W,
-    l0_indices: Arc<[u8]>,
+    top_contracted: Vec<F>,
+    l0_indices: Base3Indices,
+    wide: Option<Arc<WideTables>>,
+}
+
+impl<F: Field + 'static> Tables<F> {
+    fn new(projection: &Projection, lambda: &[F]) -> Result<Self, AkitaError> {
+        let top_contracted = prepare_top(projection, lambda)?;
+        Ok(Self {
+            wide: WideTables::new(projection, &top_contracted).map(Arc::new),
+            top_contracted,
+            // All fibers use the same public selectors. Convert them once so
+            // each new boundary needs just the 81 distinct signed sums per
+            // block.
+            l0_indices: Base3Indices::new(&projection.cores()[0].bytes),
+        })
+    }
+}
+
+/// Per-worker scratch space of a [`TransposeEvaluator`].
+enum Scratch<F: Field + 'static> {
+    Wide(WideScratch),
+    Field(FieldScratch<F>),
+}
+
+struct FieldScratch<F: Field + 'static> {
     fiber_weights: Vec<F>,
     /// For 3-layer: cached `a_2` index currently expanded into `cached_w1_slice`.
     cached_a2: Option<usize>,
@@ -145,6 +181,20 @@ pub struct TransposeEvaluator<F: Field + 'static, P = Projection, W = Vec<F>> {
     cached_fiber: Option<usize>,
     /// Cached 4-output selector LUTs for layer 0 at `cached_fiber`.
     cached_l0_luts: SelectorLuts<F>,
+    /// Layer-0 values of the current run when adding into the output.
+    tile: Vec<F>,
+}
+
+/// Stateful streaming evaluator for `(Pi^T lambda)[slab_start..slab_start + len]`
+/// using the sampled cores and per-layer scratch space.
+///
+/// Prover fused-sumcheck loops should construct one [`TransposeEvaluator`] and
+/// stream consecutive slabs through [`Self::eval_slab`] to reuse the sampled
+/// cores, collapsed upper-layer weights, and per-fiber lookup tables.
+pub struct TransposeEvaluator<F: Field + 'static, P = Projection> {
+    projection: P,
+    tables: Arc<Tables<F>>,
+    scratch: Scratch<F>,
 }
 
 impl<F: Field + 'static> TransposeEvaluator<F> {
@@ -157,13 +207,8 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
     /// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != projection.plan().num_outputs()`.
     pub fn new(projection: Projection, lambda: &[F]) -> Result<Self, AkitaError> {
         check_eval_inputs(&projection.plan(), lambda)?;
-        Self::from_checked(projection, lambda)
-    }
-
-    fn from_checked(projection: Projection, lambda: &[F]) -> Result<Self, AkitaError> {
-        let top_contracted = prepare_top(&projection, lambda)?;
-        let indices = layer_zero_indices(&projection);
-        Ok(Self::with_top(projection, top_contracted, indices))
+        let tables = Arc::new(Tables::new(&projection, lambda)?);
+        Ok(Self::with_tables(projection, tables))
     }
 
     /// Sample the projection from `seed` and create a [`TransposeEvaluator`].
@@ -180,7 +225,7 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
     ) -> Result<Self, AkitaError> {
         // Reject an incompatible field or boundary before sampling any cores.
         check_eval_inputs(&plan, lambda)?;
-        Self::from_checked(Projection::sample(plan, seed), lambda)
+        Self::new(Projection::sample(plan, seed), lambda)
     }
 
     /// Underlying [`ProjectionPlan`].
@@ -194,8 +239,7 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
 /// Public projection and upper-layer contraction shared by slab workers.
 pub struct PreparedTranspose<'a, F: Field + 'static> {
     projection: &'a Projection,
-    top_contracted: Vec<F>,
-    l0_indices: Arc<[u8]>,
+    tables: Arc<Tables<F>>,
 }
 
 impl<'a, F: Field + 'static> PreparedTranspose<'a, F> {
@@ -210,29 +254,34 @@ impl<'a, F: Field + 'static> PreparedTranspose<'a, F> {
         check_eval_inputs(&projection.plan(), lambda)?;
         Ok(Self {
             projection,
-            top_contracted: prepare_top(projection, lambda)?,
-            l0_indices: layer_zero_indices(projection),
+            tables: Arc::new(Tables::new(projection, lambda)?),
         })
     }
 
-    /// Create mutable worker scratch space borrowing the shared weights.
-    pub fn evaluator(&self) -> TransposeEvaluator<F, &Projection, &[F]> {
-        TransposeEvaluator::with_top(
-            self.projection,
-            self.top_contracted.as_slice(),
-            Arc::clone(&self.l0_indices),
-        )
+    /// The sampled projection.
+    #[must_use]
+    pub const fn projection(&self) -> &'a Projection {
+        self.projection
     }
-}
 
-// All fibers use the same public selectors. Convert them once so each
-// new boundary needs just the 81 distinct signed sums per block.
-fn layer_zero_indices(projection: &Projection) -> Arc<[u8]> {
-    projection.cores()[0]
-        .bytes
-        .iter()
-        .map(|&byte| SELECTOR_BASE3_INDEX[usize::from(byte)])
-        .collect()
+    /// `2^ν / r_top`, the cells that share one top-layer address. An
+    /// evaluator caches the upper layers' weights of the block it last
+    /// read, so a worker given whole blocks derives them once per block.
+    #[must_use]
+    pub fn top_block_len(&self) -> usize {
+        let plan = self.projection.plan();
+        plan.domain_len() / plan.radices().last().copied().unwrap_or(1)
+    }
+
+    /// Create mutable worker scratch space borrowing the shared weights.
+    pub fn evaluator(&self) -> TransposeEvaluator<F, &'a Projection> {
+        TransposeEvaluator::with_tables(self.projection, Arc::clone(&self.tables))
+    }
+
+    /// Block values of `MLE(Pi^T lambda)` as its low variables are bound.
+    pub fn folds(&self) -> TransposeFolds<'a, F> {
+        TransposeFolds::new(self.projection, Arc::clone(&self.tables))
+    }
 }
 
 fn prepare_top<F: Field + 'static>(
@@ -246,36 +295,20 @@ fn prepare_top<F: Field + 'static>(
     Ok(contract_core_selectors(top_core, lambda))
 }
 
-impl<F: Field + 'static, P: Borrow<Projection>, W: AsRef<[F]>> TransposeEvaluator<F, P, W> {
-    fn with_top(projection: P, top_contracted: W, l0_indices: Arc<[u8]>) -> Self {
-        Self {
-            projection,
-            top_contracted,
-            l0_indices,
-            fiber_weights: Vec::new(),
-            cached_a2: None,
-            cached_w1_slice: Vec::new(),
-            cached_fiber: None,
-            cached_l0_luts: SelectorLuts::new(),
-        }
-    }
-
+impl<F: Field + 'static> FieldScratch<F> {
     /// Ensure `self.cached_l0_luts` holds the layer-0 selector LUTs for `fiber = idx / r_0`.
-    fn prepare_fiber_luts(&mut self, fiber: usize) {
+    fn prepare_fiber_luts(&mut self, cores: &[TernaryCore], top_contracted: &[F], fiber: usize) {
         if self.cached_fiber == Some(fiber) {
             return;
         }
-        let cores = self.projection.borrow().cores();
         let r1 = cores[1].radix;
         let a1 = fiber % r1;
         let w1 = if cores.len() == 2 {
-            self.top_contracted.as_ref()
+            top_contracted
         } else {
             let a2 = fiber / r1;
             if self.cached_a2 != Some(a2) {
-                let b2: Vec<_> = self
-                    .top_contracted
-                    .as_ref()
+                let b2: Vec<_> = top_contracted
                     .chunks_exact(cores[2].radix)
                     .map(|channel| channel[a2])
                     .collect();
@@ -293,6 +326,53 @@ impl<F: Field + 'static, P: Borrow<Projection>, W: AsRef<[F]>> TransposeEvaluato
         self.cached_fiber = Some(fiber);
     }
 
+    fn fiber<const ADD: bool>(
+        &mut self,
+        cores: &[TernaryCore],
+        tables: &Tables<F>,
+        fiber: usize,
+        first: usize,
+        out: &mut [F],
+    ) {
+        self.prepare_fiber_luts(cores, &tables.top_contracted, fiber);
+        let r0 = cores[0].radix;
+        if ADD {
+            let mut tile = std::mem::take(&mut self.tile);
+            tile.resize(out.len(), F::zero());
+            self.cached_l0_luts
+                .contract(&tables.l0_indices, r0, first, &mut tile);
+            for (slot, &value) in out.iter_mut().zip(&tile) {
+                *slot += value;
+            }
+            self.tile = tile;
+        } else {
+            self.cached_l0_luts
+                .contract(&tables.l0_indices, r0, first, out);
+        }
+    }
+}
+
+impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
+    fn with_tables(projection: P, tables: Arc<Tables<F>>) -> Self {
+        let scratch = if let Some(wide) = &tables.wide {
+            Scratch::Wide(WideScratch::new(Arc::clone(wide)))
+        } else {
+            Scratch::Field(FieldScratch {
+                fiber_weights: Vec::new(),
+                cached_a2: None,
+                cached_w1_slice: Vec::new(),
+                cached_fiber: None,
+                cached_l0_luts: SelectorLuts::new(),
+                tile: Vec::new(),
+            })
+        };
+        Self {
+            projection,
+            tables,
+            scratch,
+        }
+    }
+
     /// Fill `out` with `(Pi^T lambda)[slab_start..slab_start + out.len()]`.
     ///
     /// The evaluator supports aligned and unaligned slabs and avoids allocating
@@ -302,7 +382,21 @@ impl<F: Field + 'static, P: Borrow<Projection>, W: AsRef<[F]>> TransposeEvaluato
     ///
     /// Returns [`AkitaError::InvalidSize`] if `slab_start + out.len() > plan.domain_len()`.
     pub fn eval_slab(&mut self, slab_start: usize, out: &mut [F]) -> Result<(), AkitaError> {
-        let domain_len = self.projection.borrow().plan().domain_len();
+        self.run::<false>(slab_start, out)
+    }
+
+    /// Add `(Pi^T lambda)[slab_start..slab_start + out.len()]` to `out`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSize`] if `slab_start + out.len() > plan.domain_len()`.
+    pub fn add_slab(&mut self, slab_start: usize, out: &mut [F]) -> Result<(), AkitaError> {
+        self.run::<true>(slab_start, out)
+    }
+
+    fn run<const ADD: bool>(&mut self, slab_start: usize, out: &mut [F]) -> Result<(), AkitaError> {
+        let projection = self.projection.borrow();
+        let domain_len = projection.plan().domain_len();
         let slab_end = slab_start
             .checked_add(out.len())
             .ok_or(AkitaError::InvalidSize {
@@ -315,26 +409,23 @@ impl<F: Field + 'static, P: Borrow<Projection>, W: AsRef<[F]>> TransposeEvaluato
                 actual: slab_end,
             });
         }
-        if out.is_empty() {
-            return Ok(());
-        }
 
-        let r0 = self.projection.borrow().cores()[0].radix;
+        let cores = projection.cores();
+        let tables = &*self.tables;
+        let r0 = cores[0].radix;
         let mut written = 0usize;
         while written < out.len() {
             let idx = slab_start + written;
             let fiber = idx / r0;
-            let a0_start = idx % r0;
-            let take = (r0 - a0_start).min(out.len() - written);
-
-            self.prepare_fiber_luts(fiber);
-            self.cached_l0_luts.contract(
-                &self.l0_indices,
-                r0,
-                a0_start,
-                &mut out[written..written + take],
-            );
-
+            let first = idx % r0;
+            let take = (r0 - first).min(out.len() - written);
+            let run = &mut out[written..written + take];
+            match &mut self.scratch {
+                Scratch::Wide(scratch) => {
+                    scratch.fiber::<F, ADD>(cores, &tables.l0_indices, fiber, first, run);
+                }
+                Scratch::Field(scratch) => scratch.fiber::<ADD>(cores, tables, fiber, first, run),
+            }
             written += take;
         }
         Ok(())

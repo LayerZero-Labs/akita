@@ -83,6 +83,39 @@ impl SquareSetCells {
             }
         }
     }
+
+    /// The cells inside `window`, as ascending, disjoint, nonempty runs: the
+    /// clipped span of an interval, and for plane `k` the `a` cells at offset
+    /// `k·a` of every period of `δ·a` cells along the span. For a plane below
+    /// `δ` whose span ends are multiples of `δ·a`, which `indicator_at`
+    /// requires and the level checks ensure, these are the cells whose
+    /// indicator [`Self::indicator_at`] extends; `runs` checks neither.
+    pub fn runs(&self, window: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+        let (span, offset, len, period) = match self {
+            Self::Interval(span) => (span.clone(), 0, span.len(), span.len()),
+            Self::Plane {
+                span,
+                plane,
+                planes,
+            } => (
+                span.clone(),
+                plane.saturating_mul(planes.width()),
+                planes.width(),
+                planes.stride(),
+            ),
+        };
+        let (lo, hi) = (window.start.max(span.start), window.end.min(span.end));
+        let base = span.start.saturating_add(offset);
+        let period = period.max(1);
+        let first = lo.saturating_sub(base) / period;
+        (first..)
+            .map(move |block| {
+                let start = base.saturating_add(block.saturating_mul(period));
+                start.max(lo)..start.saturating_add(len).min(hi)
+            })
+            .take_while(move |run| run.start < hi)
+            .filter(|run| !run.is_empty())
+    }
 }
 
 fn interval_indicator<E: Field>(span: &Range<usize>, point: &[E]) -> Result<E, AkitaError> {
@@ -109,23 +142,26 @@ mod tests {
         (0..vars).map(|_| F::from_u64(rng.gen())).collect()
     }
 
+    /// Membership read straight from the cells' definition.
+    fn contains(cells: &SquareSetCells, index: usize) -> bool {
+        match cells {
+            SquareSetCells::Interval(span) => span.contains(&index),
+            SquareSetCells::Plane {
+                span,
+                plane,
+                planes,
+            } => {
+                span.contains(&index)
+                    && ((index - span.start) / planes.width()) % planes.count() == *plane
+            }
+        }
+    }
+
     /// The indicator's extension from its full table over the `2^vars`
-    /// addresses, membership read straight from the cells' definition.
+    /// addresses.
     fn table_extension(cells: &SquareSetCells, point: &[F]) -> F {
         let table = (0..1usize << point.len())
-            .map(|index| {
-                F::from_bool(match cells {
-                    SquareSetCells::Interval(span) => span.contains(&index),
-                    SquareSetCells::Plane {
-                        span,
-                        plane,
-                        planes,
-                    } => {
-                        span.contains(&index)
-                            && ((index - span.start) / planes.width()) % planes.count() == *plane
-                    }
-                })
-            })
+            .map(|index| F::from_bool(contains(cells, index)))
             .collect::<Vec<_>>();
         multilinear_eval(&table, point).unwrap()
     }
@@ -156,6 +192,44 @@ mod tests {
                 table_extension(cells, &point),
                 "{cells:?}"
             );
+        }
+    }
+
+    /// Over windows that start and end inside, between and outside a set's
+    /// runs, the runs are ascending, disjoint and nonempty, and cover exactly
+    /// the window's member cells.
+    #[test]
+    fn runs_cover_exactly_the_member_cells_of_a_window() {
+        let planes = ResponsePlanes::new(GadgetDigits::new(3, 4), 2).unwrap();
+        let cases = [
+            SquareSetCells::Interval(3..45),
+            SquareSetCells::Interval(17..17),
+            SquareSetCells::Plane {
+                span: 8..56,
+                plane: 3,
+                planes,
+            },
+            SquareSetCells::Plane {
+                span: 0..64,
+                plane: 0,
+                planes,
+            },
+        ];
+        for cells in &cases {
+            for window in [0..64, 0..0, 5..6, 9..10, 13..31, 40..70, 64..80] {
+                let runs: Vec<_> = cells.runs(window.clone()).collect();
+                assert!(
+                    runs.iter().all(|run| !run.is_empty()),
+                    "{cells:?} {window:?}"
+                );
+                assert!(
+                    runs.windows(2).all(|pair| pair[0].end < pair[1].start),
+                    "{cells:?} {window:?}"
+                );
+                let covered: Vec<_> = runs.into_iter().flatten().collect();
+                let members: Vec<_> = window.clone().filter(|&i| contains(cells, i)).collect();
+                assert_eq!(covered, members, "{cells:?} {window:?}");
+            }
         }
     }
 

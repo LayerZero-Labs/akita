@@ -1,25 +1,111 @@
-//! Prover forward pass `y = Pi z` (`i32 -> i64 -> i64`) fused with exact `B_z = sum z_a^2`.
+//! Prover forward pass `y = Pi w`.
 //!
-//! Layer 0 reads `&[i32]` directly and pads only the last partial fiber.
-//! The same pass over the active chunks computes
-//! `B_z = sum_a z_a^2: u128` and checks `|z_a| <= plan.z_abs_cap()`.
-//! Subsequent layers execute exact `i64 -> i64` dense ternary contractions,
+//! Layer 0 reads its input through [`ProjectionInput`], whole fibers at a
+//! time, and skips the fibers outside the input's support; every layer
+//! evaluates only the positions that its input reaches. The input folds every
+//! cell it reads into its own summary; the raw `i32` entry point
+//! [`project_and_l2_sq_i32`] summarizes `B_z = sum_a z_a^2: u128`. The pass
+//! checks `|w_a| <= plan.z_abs_cap()` after layer 0, before any upper layer.
+//!
+//! When `z_abs_cap` keeps the layer-0 sums, and for three layers the
+//! middle-layer sums, within `i32`, those layers run on `i32` lanes through
+//! lookup tables of signed sums, and the top layer sums their outputs exactly
+//! in `i64`. Otherwise layer 0 runs on the `i32 -> i64` backend kernels and
+//! the upper layers execute exact `i64 -> i64` dense ternary contractions,
 //! provably overflow-free under [`ProjectionPlan::select`].
 //!
-//! With the [certified radix bounds](crate::transpose), layer zero holds
-//! at most 16 MiB of expanded coefficients and a 128 KiB tail. Both the
-//! output and the collected tiles hold at most `4 * 56 * 32768` i64s
-//! (56 MiB each). The dense layers release those tiles and coefficients
-//! before expanding up to `512 * 512 * 2048` bytes (512 MiB) of coefficients.
-//! Each active dense worker packs at most four fibers of `512 * 2048` i64s
-//! (32 MiB). These are conservative payload bounds across all profiles,
-//! excluding the sampled cores, the input and allocator overhead.
+//! On lanes, the pass holds one `i32` per layer-0 fiber and row slot
+//! (`4 * ceil(c_0 / 4)` slots per group: 2.75 MiB for the 4096 fibers of a
+//! Q128 plan), and each worker sixteen fibers of cells, one table batch
+//! (32 KiB) and the sums of sixteen fibers (11 KiB).
+//!
+//! Otherwise, with the [certified radix bounds](crate::transpose), layer zero
+//! holds at most 16 MiB of expanded coefficients and reads at most four
+//! fibers, 512 KiB, per worker, or all active fibers at once when there are
+//! fewer than four per worker. Both the output and the collected tiles hold
+//! at most `4 * 56 * 32768` i64s (56 MiB each). The dense layers release
+//! those tiles and coefficients before expanding up to `512 * 512 * 2048`
+//! bytes (512 MiB) of coefficients. Each active dense worker packs at most
+//! four fibers of `512 * 2048` i64s (32 MiB). These are conservative payload
+//! bounds across all profiles, excluding the sampled cores, the input and
+//! allocator overhead.
 
-use akita_error::AkitaError;
+use akita_error::{checked, AkitaError};
+use std::ops::Range;
 
 use crate::core::Projection;
 use crate::kernels::{self, Backend};
 use crate::plan::ProjectionPlan;
+
+mod lanes;
+
+/// The cells of a forward-pass input, read in runs of whole layer-0 fibers.
+///
+/// Every cell outside [`Self::support`] is zero, and the pass never reads a
+/// fiber that lies wholly outside it. Each cell of the other fibers is read
+/// exactly once, so a reader can fold the cells it reads into a summary.
+pub trait ProjectionInput: Sync {
+    /// What a reader gathers from the cells it reads.
+    type Summary: Send;
+
+    /// The range of cells that may be nonzero.
+    fn support(&self) -> Range<usize>;
+
+    /// The summary of no cells.
+    fn empty_summary(&self) -> Self::Summary;
+
+    /// Write cells `start..start + out.len()` into `out`, zero outside the
+    /// support, fold them into `summary`, and return the largest magnitude
+    /// among them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a source that cannot produce the cells.
+    fn read(
+        &self,
+        start: usize,
+        out: &mut [i32],
+        summary: &mut Self::Summary,
+    ) -> Result<u32, AkitaError>;
+
+    /// Fold `other`, the summary of cells disjoint from those of `summary`,
+    /// into `summary`.
+    fn merge(&self, summary: &mut Self::Summary, other: Self::Summary);
+}
+
+/// Raw `i32` coordinates, summarized by their exact squared norm.
+struct RawCells<'a> {
+    cells: &'a [i32],
+    backend: Backend,
+}
+
+impl ProjectionInput for RawCells<'_> {
+    type Summary = u128;
+
+    fn support(&self) -> Range<usize> {
+        0..self.cells.len()
+    }
+
+    fn empty_summary(&self) -> u128 {
+        0
+    }
+
+    fn read(&self, start: usize, out: &mut [i32], summary: &mut u128) -> Result<u32, AkitaError> {
+        let live = self
+            .cells
+            .get(start..)
+            .map_or(&[][..], |rest| &rest[..rest.len().min(out.len())]);
+        out[..live.len()].copy_from_slice(live);
+        out[live.len()..].fill(0);
+        let (sum_sq, max_abs) = kernels::l2_sq_and_max_abs_i32(self.backend, live);
+        *summary += sum_sq;
+        Ok(max_abs)
+    }
+
+    fn merge(&self, summary: &mut u128, other: u128) {
+        *summary += other;
+    }
+}
 
 /// Evaluate `(y_Pi, B_z) = (Pi z, ||z||_2^2)` on raw `i32` coordinates `z`
 /// using the fastest available SIMD backend (and Rayon parallelism when
@@ -52,7 +138,8 @@ impl Projection {
         self.project_and_l2_sq_i32_with_backend(z, Backend::best_available())
     }
 
-    /// Evaluate `(y_Pi, B_z)` using a specific kernel [`Backend`].
+    /// Evaluate `(y_Pi, B_z)` using a specific kernel [`Backend`]. Layers
+    /// that run on `i32` lanes select their AVX2 build by CPU instead.
     ///
     /// # Errors
     ///
@@ -64,6 +151,29 @@ impl Projection {
         z: &[i32],
         backend: Backend,
     ) -> Result<(Vec<i64>, u128), AkitaError> {
+        self.project_with_backend(&RawCells { cells: z, backend }, backend)
+    }
+
+    /// Evaluate `y_Pi = Pi w` on the cells of `input`, with the summary the
+    /// input gathered from them, using [`Backend::best_available`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSize`] if the input's support ends past
+    /// `self.plan().domain_len()`, or [`AkitaError::InvalidInput`] if any
+    /// `|w_a| > self.plan().z_abs_cap()`.
+    pub fn project_input<I: ProjectionInput>(
+        &self,
+        input: &I,
+    ) -> Result<(Vec<i64>, I::Summary), AkitaError> {
+        self.project_with_backend(input, Backend::best_available())
+    }
+
+    fn project_with_backend<I: ProjectionInput>(
+        &self,
+        input: &I,
+        backend: Backend,
+    ) -> Result<(Vec<i64>, I::Summary), AkitaError> {
         if !backend.is_available() {
             return Err(AkitaError::InvalidInput(format!(
                 "projection kernel backend {backend:?} is not available on this target"
@@ -71,134 +181,153 @@ impl Projection {
         }
         let plan = self.plan();
         let domain_len = plan.domain_len();
-        if z.len() > domain_len {
+        let support = input.support();
+        if support.end > domain_len {
             return Err(AkitaError::InvalidSize {
                 expected: domain_len,
-                actual: z.len(),
+                actual: support.end,
             });
         }
 
-        // Layer 0: i32 -> i64 fused with B_z and max_abs check.
-        let core0 = &self.cores()[0];
-        let r0 = core0.radix;
-        let rows0 = core0.groups * core0.c_out;
-        let fibers = domain_len / r0;
-        let active_fibers = z.len().div_ceil(r0);
-        let coeffs0 = core0.expand_coeffs();
-
-        let (mut current, sum_sq_z, max_abs) =
-            run_layer0_i32(backend, &coeffs0, rows0, r0, fibers, active_fibers, z);
-
-        drop(coeffs0);
-
-        if u64::from(max_abs) > plan.z_abs_cap() {
-            return Err(AkitaError::InvalidInput(format!(
-                "projection input magnitude {max_abs} exceeds plan z_abs_cap {}",
-                plan.z_abs_cap()
-            )));
+        if support.is_empty() {
+            return Ok((vec![0; plan.num_outputs()], input.empty_summary()));
         }
 
+        // Each layer holds only the window of positions its input reaches,
+        // widened to the next layer's radix; the positions outside are zero.
+        let cores = self.cores();
+        let next_radix = |layer: usize| cores.get(layer + 1).map_or(1, |core| core.radix);
+        let lane_layers = lanes::lane_layers(self);
+        let (mut current, mut window, summary, done) = if lane_layers > 0 {
+            lanes::project(self, input, lane_layers)?
+        } else {
+            let core0 = &cores[0];
+            let r0 = core0.radix;
+            let rows0 = core0.groups * core0.c_out;
+            let coeffs0 = core0.expand_coeffs();
+            let (meeting, r1) = (support.start / r0..support.end.div_ceil(r0), next_radix(0));
+            let window = meeting.start / r1 * r1
+                ..checked::align_up(meeting.end, r1)
+                    .ok_or_else(|| AkitaError::Internal("a projection window overflows".into()))?;
+            let (current, summary, max_abs) =
+                run_layer0(backend, &coeffs0, rows0, r0, window.clone(), input)?;
+            if u64::from(max_abs) > plan.z_abs_cap() {
+                return Err(AkitaError::InvalidInput(format!(
+                    "projection input magnitude {max_abs} exceeds plan z_abs_cap {}",
+                    plan.z_abs_cap()
+                )));
+            }
+            (current, window, summary, 1)
+        };
+
         // Layers 1..L: i64 -> i64 dense ternary contractions.
-        let mut remaining = fibers;
-        for core in &self.cores()[1..] {
-            let next = remaining / core.radix;
+        for (layer, core) in cores.iter().enumerate().skip(done) {
+            let reached = window.start / core.radix..window.end / core.radix;
+            let next = next_radix(layer);
+            let next_window = reached.start / next * next
+                ..checked::align_up(reached.end, next)
+                    .ok_or_else(|| AkitaError::Internal("a projection window overflows".into()))?;
             let coeffs = core.expand_coeffs();
-            let mut next_buf = vec![0i64; core.groups * core.c_out * next];
+            let rows = core.groups * core.c_out;
+            let mut next_buf = vec![0i64; rows * reached.len()];
             run_dense_layer_i64(
                 backend,
                 core.groups,
                 core.c_in,
                 core.c_out,
                 core.radix,
-                remaining,
+                window.len(),
                 &coeffs,
                 &current,
                 &mut next_buf,
             );
-            current = next_buf;
-            remaining = next;
+            current = if next_window == reached {
+                next_buf
+            } else {
+                let mut widened = vec![0i64; rows * next_window.len()];
+                for (dst, src) in widened
+                    .chunks_exact_mut(next_window.len())
+                    .zip(next_buf.chunks_exact(reached.len()))
+                {
+                    dst[reached.start - next_window.start..][..reached.len()].copy_from_slice(src);
+                }
+                widened
+            };
+            window = next_window;
         }
-        debug_assert_eq!(remaining, 1);
+        debug_assert_eq!(window, 0..1);
         debug_assert_eq!(current.len(), plan.num_outputs());
-        Ok((current, sum_sq_z))
+        Ok((current, summary))
     }
 }
 
-/// Execute Layer 0 (`i32 -> i64`) over active fibers while fusing exact
-/// `B_z = sum z_a^2` and `max_abs = max |z_a|`.
-fn run_layer0_i32(
+/// Layer 0 on whole fibers `cells` into `out`, laid out `[row][stride]`, at
+/// columns from `col_off`.
+fn project_fibers(
+    backend: Backend,
+    coeffs: &[i8],
+    radix: usize,
+    cells: &[i32],
+    out: &mut [i64],
+    stride: usize,
+    col_off: usize,
+) {
+    let rows = coeffs.len() / radix;
+    let mut tiles = cells.chunks_exact(4 * radix);
+    let mut col = col_off;
+    for tile in &mut tiles {
+        let fibers4 = core::array::from_fn(|i| &tile[i * radix..][..radix]);
+        kernels::first_layer_i32_tile4(backend, coeffs, rows, radix, fibers4, out, stride, col);
+        col += 4;
+    }
+    for fiber in tiles.remainder().chunks_exact(radix) {
+        kernels::first_layer_i32_single(backend, coeffs, rows, radix, fiber, out, stride, col);
+        col += 1;
+    }
+}
+
+/// Layer 0 of a forward pass: its output, the input's summary and `max |w_a|`.
+type Layer0<S> = (Vec<i64>, S, u32);
+
+/// Execute Layer 0 (`i32 -> i64`) over the fibers that meet the input's
+/// support, into the fibers of `window`.
+fn run_layer0<I: ProjectionInput>(
     backend: Backend,
     coeffs_i8: &[i8],
     rows: usize,
     radix: usize,
-    fibers: usize,
-    active_fibers: usize,
-    z: &[i32],
-) -> (Vec<i64>, u128, u32) {
-    let mut out = vec![0i64; rows * fibers];
-    if active_fibers == 0 {
-        return (out, 0, 0);
+    window: Range<usize>,
+    input: &I,
+) -> Result<Layer0<I::Summary>, AkitaError> {
+    let width = window.len();
+    let mut out = vec![0i64; rows * width];
+    let support = input.support();
+    if support.is_empty() {
+        return Ok((out, input.empty_summary(), 0));
     }
-
-    let tail_len = z.len() % radix;
-    let tail = if tail_len == 0 {
-        Vec::new()
-    } else {
-        let mut tail = vec![0; radix];
-        tail[..tail_len].copy_from_slice(&z[z.len() - tail_len..]);
-        tail
-    };
-    let project_tile =
-        |coeffs: &[i8], f_start: usize, f_end: usize, stride: usize, out: &mut [i64]| {
-            let rows = coeffs.len() / radix;
-            let mut fiber = f_start;
-            while fiber + 4 <= f_end && (fiber + 4) * radix <= z.len() {
-                let fibers4 = core::array::from_fn(|i| &z[(fiber + i) * radix..][..radix]);
-                kernels::first_layer_i32_tile4(
-                    backend,
-                    coeffs,
-                    rows,
-                    radix,
-                    fibers4,
-                    out,
-                    stride,
-                    fiber - f_start,
-                );
-                fiber += 4;
-            }
-            for f in fiber..f_end {
-                let input = z.get(f * radix..(f + 1) * radix).unwrap_or(&tail);
-                kernels::first_layer_i32_single(
-                    backend,
-                    coeffs,
-                    rows,
-                    radix,
-                    input,
-                    out,
-                    stride,
-                    f - f_start,
-                );
-            }
-        };
+    let first = support.start / radix;
+    let active_fibers = support.end.div_ceil(radix) - first;
 
     #[cfg(feature = "parallel")]
     let threads = rayon::current_num_threads();
     #[cfg(not(feature = "parallel"))]
     let threads = 1;
 
+    // Few fibers: read them once and split the rows across workers.
     #[cfg(feature = "parallel")]
     if threads > 1 && active_fibers < threads * 4 && rows >= threads * 4 {
         use rayon::prelude::*;
+        let mut cells = vec![0i32; active_fibers * radix];
+        let mut summary = input.empty_summary();
+        let max_abs = input.read(first * radix, &mut cells, &mut summary)?;
         let row_tile = rows.div_ceil(threads * 2);
-        let ((), (norm, max_abs)) = rayon::join(
-            || {
-                out.par_chunks_mut(row_tile * fibers)
-                    .zip(coeffs_i8.par_chunks(row_tile * radix))
-                    .for_each(|(out, coeffs)| project_tile(coeffs, 0, active_fibers, fibers, out))
-            },
-            || kernels::l2_sq_and_max_abs_i32(backend, z),
-        );
-        return (out, norm, max_abs);
+        let col = first - window.start;
+        out.par_chunks_mut(row_tile * width)
+            .zip(coeffs_i8.par_chunks(row_tile * radix))
+            .for_each(|(out, coeffs)| {
+                project_fibers(backend, coeffs, radix, &cells, out, width, col);
+            });
+        return Ok((out, summary, max_abs));
     }
 
     // Each tile holds at most 64 fibers x 512 rows x 8 bytes = 256 KiB.
@@ -207,41 +336,60 @@ fn run_layer0_i32(
     let chunk_fibers = active_fibers.div_ceil(threads).clamp(4, 64);
     let num_chunks = active_fibers.div_ceil(chunk_fibers);
     let process_chunk = |c: usize| {
-        let start = c * chunk_fibers;
-        let end = (start + chunk_fibers).min(active_fibers);
+        let start = first + c * chunk_fibers;
+        let end = (start + chunk_fibers).min(first + active_fibers);
         let len = end - start;
         let mut local = vec![0; rows * len];
-        project_tile(coeffs_i8, start, end, len, &mut local);
-        let (norm, max_abs) =
-            kernels::l2_sq_and_max_abs_i32(backend, &z[start * radix..(end * radix).min(z.len())]);
-        (start, len, local, norm, max_abs)
+        let mut cells = vec![0i32; 4 * radix];
+        let mut summary = input.empty_summary();
+        let mut max_abs = 0u32;
+        for run in (start..end).step_by(4) {
+            let cells = &mut cells[..(end - run).min(4) * radix];
+            max_abs = max_abs.max(input.read(run * radix, cells, &mut summary)?);
+            project_fibers(
+                backend,
+                coeffs_i8,
+                radix,
+                cells,
+                &mut local,
+                len,
+                run - start,
+            );
+        }
+        Ok::<_, AkitaError>((start, len, local, summary, max_abs))
     };
 
     #[cfg(feature = "parallel")]
     let chunk_results: Vec<_> = {
         use rayon::prelude::*;
         if num_chunks > 1 && threads > 1 {
-            (0..num_chunks).into_par_iter().map(process_chunk).collect()
+            (0..num_chunks)
+                .into_par_iter()
+                .map(process_chunk)
+                .collect::<Result<_, _>>()?
         } else {
-            (0..num_chunks).map(process_chunk).collect()
+            (0..num_chunks)
+                .map(process_chunk)
+                .collect::<Result<_, _>>()?
         }
     };
     #[cfg(not(feature = "parallel"))]
-    let chunk_results: Vec<_> = (0..num_chunks).map(process_chunk).collect();
+    let chunk_results: Vec<_> = (0..num_chunks)
+        .map(process_chunk)
+        .collect::<Result<_, _>>()?;
 
-    let mut sum_sq_z_total = 0u128;
+    let mut summary = input.empty_summary();
     let mut max_abs_total = 0u32;
-    for (f_start, len, local, sum_sq_z_chunk, max_abs_chunk) in chunk_results {
-        sum_sq_z_total += sum_sq_z_chunk;
-        if max_abs_chunk > max_abs_total {
-            max_abs_total = max_abs_chunk;
-        }
+    for (f_start, len, local, chunk_summary, max_abs_chunk) in chunk_results {
+        input.merge(&mut summary, chunk_summary);
+        max_abs_total = max_abs_total.max(max_abs_chunk);
         for row in 0..rows {
-            out[row * fibers + f_start..][..len].copy_from_slice(&local[row * len..][..len]);
+            out[row * width + f_start - window.start..][..len]
+                .copy_from_slice(&local[row * len..][..len]);
         }
     }
 
-    (out, sum_sq_z_total, max_abs_total)
+    Ok((out, summary, max_abs_total))
 }
 
 /// Execute a dense `i64 -> i64` ternary layer across all groups.
@@ -324,6 +472,10 @@ mod tests {
         Backend::Avx512,
     ];
 
+    /// A coordinate cap whose layer-zero sums leave `i32` at every layer-zero
+    /// radix of at least two, so no layer runs in lanes.
+    const ABOVE_LANES: i32 = 1 << 30;
+
     /// Exact layer-by-layer reference using decoded coefficients and `i128` sums.
     fn reference_i128(projection: &Projection, z: &[i32]) -> (Vec<i128>, u128) {
         let mut cur: Vec<i128> = {
@@ -400,6 +552,10 @@ mod tests {
             (10, 777, 50_000),
             (10, 0, 50_000),
             (12, 3001, 500_000),
+            // 2-layer inputs above the lane bound, which reach the backend
+            // kernels.
+            (10, 1024, ABOVE_LANES),
+            (12, 3001, ABOVE_LANES),
             // Three-layer exact and partial inputs with magnitudes near 70 million.
             (14, 16_384, 70_000_000),
             (14, 11_111, 70_000_000),
@@ -424,6 +580,9 @@ mod tests {
                     ProjectionPlan::select_for_modulus(modulus, nu_z, h_z, cap as u64, 40).unwrap();
                 let seed = [(case_idx as u8).wrapping_mul(37).wrapping_add(11); 32];
                 let proj = Projection::sample(plan, seed);
+                if cap == ABOVE_LANES {
+                    assert_eq!(lanes::lane_layers(&proj), 0, "case {case_idx}");
+                }
                 let z = deterministic_z(len, cap, 0xDEAD_BEEF ^ (case_idx as u64));
 
                 let (ref_y, ref_bz) = reference_i128(&proj, &z);
@@ -497,13 +656,107 @@ mod tests {
         ));
     }
 
+    /// Cells of `z` inside `support`, summarized by the runs read.
+    struct Window<'a> {
+        z: &'a [i32],
+        support: Range<usize>,
+    }
+
+    impl ProjectionInput for Window<'_> {
+        type Summary = Vec<Range<usize>>;
+
+        fn support(&self) -> Range<usize> {
+            self.support.clone()
+        }
+
+        fn empty_summary(&self) -> Self::Summary {
+            Vec::new()
+        }
+
+        fn read(
+            &self,
+            start: usize,
+            out: &mut [i32],
+            runs: &mut Self::Summary,
+        ) -> Result<u32, AkitaError> {
+            runs.push(start..start + out.len());
+            for (i, cell) in out.iter_mut().enumerate() {
+                *cell = if self.support.contains(&(start + i)) {
+                    self.z[start + i]
+                } else {
+                    0
+                };
+            }
+            Ok(out.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0))
+        }
+
+        fn merge(&self, runs: &mut Self::Summary, other: Self::Summary) {
+            runs.extend(other);
+        }
+    }
+
+    #[test]
+    fn project_input_reads_each_meeting_fiber_once() {
+        for nu_z in [12, 14] {
+            let plan = ProjectionPlan::select(nu_z, 1u128 << 60, 1000, 40).unwrap();
+            check_supports(&plan);
+        }
+    }
+
+    /// Supports inside one fiber, across a few, past the first upper-layer
+    /// block and over most of the domain.
+    fn check_supports(plan: &ProjectionPlan) {
+        let proj = Projection::sample(*plan, [0x17; 32]);
+        let radix = proj.cores()[0].radix;
+        let fibers = plan.domain_len() / radix;
+        let z = deterministic_z(plan.domain_len(), 1000, 7);
+        for support in [
+            0..0,
+            radix / 2..radix / 2 + 3,
+            3 * radix + 1..9 * radix - 1,
+            fibers / 3 * radix + 3..fibers * 2 / 3 * radix,
+            radix..plan.domain_len() - 5 * radix / 2,
+        ] {
+            let mut masked = vec![0i32; plan.domain_len()];
+            masked[support.clone()].copy_from_slice(&z[support.clone()]);
+            let (expected, _) = reference_i128(&proj, &masked);
+            let window = Window {
+                z: &z,
+                support: support.clone(),
+            };
+            let (y, mut runs) = proj.project_input(&window).unwrap();
+            let y: Vec<i128> = y.into_iter().map(i128::from).collect();
+            assert_eq!(y, expected, "support {support:?}");
+            runs.sort_by_key(|run| run.start);
+            let meeting = support.start / radix..support.end.div_ceil(radix);
+            let read = runs.first().map_or(0..0, |run| run.start..run.start);
+            let read = runs.iter().fold(read, |read, run| {
+                assert_eq!(run.start, read.end, "support {support:?}");
+                read.start..run.end
+            });
+            if support.is_empty() {
+                assert!(runs.is_empty());
+            } else {
+                assert_eq!(read, meeting.start * radix..meeting.end * radix);
+            }
+        }
+    }
+
     #[test]
     fn forward_matches_dense_columns_directly() {
-        for modulus in [crate::Q128_MODULUS, crate::Q64_MODULUS] {
-            let plan =
-                ProjectionPlan::select_for_modulus(modulus, 10, 1u128 << 50, 1000, 40).unwrap();
+        for (modulus, cap) in [
+            (crate::Q128_MODULUS, 1000),
+            (crate::Q64_MODULUS, 1000),
+            (crate::Q128_MODULUS, ABOVE_LANES),
+            (crate::Q64_MODULUS, ABOVE_LANES),
+        ] {
+            let plan = ProjectionPlan::select_for_modulus(modulus, 10, 1u128 << 50, cap as u64, 40)
+                .unwrap();
             let proj = Projection::sample(plan, [0x33; 32]);
-            let z = deterministic_z(700, 1000, 99);
+            if cap == ABOVE_LANES {
+                assert_eq!(lanes::lane_layers(&proj), 0, "modulus {modulus}");
+            }
+            let z = deterministic_z(700, cap, 99);
             let mut expected = vec![0i128; plan.num_outputs()];
             for (idx, &zi) in z.iter().enumerate() {
                 for (acc, c) in expected.iter_mut().zip(proj.column_i128(idx)) {
@@ -519,7 +772,7 @@ mod tests {
                 let (actual, _) = proj
                     .project_and_l2_sq_i32_with_backend(&z, backend)
                     .unwrap();
-                assert_eq!(actual, expected, "{backend:?} modulus {modulus}");
+                assert_eq!(actual, expected, "{backend:?} modulus {modulus} cap {cap}");
             }
         }
     }

@@ -531,13 +531,15 @@ where
                 relation_range_image::DenseRelationWeights::new(evaluations, live_len)?,
             ),
         };
-        // Extension seam: projected L2 norm check (#538). The CPU backend has
-        // no kernels for its Stage 2 terms.
+        // Extension seam: projected L2 norm check (#538). `crate::projected_l2`
+        // computes its Stage 2 weights and boundary corrections; this session
+        // does not add them, so it refuses the level.
         let Some((stage1_point, &range_image_evaluation, batching_coefficient)) =
             terms.norm_check().range_image()
         else {
             return Err(AkitaError::UnsupportedSchedule(
-                "the CPU backend has no projected L2 Stage 2 kernels".into(),
+                "the CPU backend's Stage 2 session does not add projected L2 norm-check terms"
+                    .into(),
             ));
         };
         let mut linear_terms = match terms.into_opening() {

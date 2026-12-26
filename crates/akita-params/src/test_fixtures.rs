@@ -1,16 +1,17 @@
 //! Shared parameter fixtures for unit and cross-crate tests.
 
+use crate::layout::projected_l2::response_plane_envelope;
 use crate::sis::{
     ceil_supported_l2_collision_sq, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
     DEFAULT_SIS_SECURITY_POLICY,
 };
 use crate::{
-    ChallengeFilter, CommittedGroupParams, GroupCommitPhaseParams, GroupOpenPhaseParams,
-    InnerCommitMatrixParams, InnerCommitSecurityRoute, OpenCommitMatrixParams, OpeningClaimsLayout,
-    OuterCommitMatrixParams, PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells,
-    ProjectedL2Params, ProjectedPart, ProjectedPiece, RelationAddressGeometry,
-    RelationQuotientPlan, RelationWitnessGeometry, SisL2TableKey, SisModulusProfileId,
-    WitnessLayout,
+    ChallengeFilter, CommittedGroupParams, GadgetDigits, GroupCommitPhaseParams,
+    GroupOpenPhaseParams, InnerCommitMatrixParams, InnerCommitSecurityRoute,
+    OpenCommitMatrixParams, OpeningClaimsLayout, OuterCommitMatrixParams, PhysicalL2NormProofShape,
+    PolynomialGroupLayout, ProjectedCells, ProjectedL2Params, ProjectedPart, ProjectedPiece,
+    RelationAddressGeometry, RelationQuotientPlan, RelationWitnessGeometry, SisL2TableKey,
+    SisModulusProfileId, WitnessLayout,
 };
 use akita_challenges::FoldChallengeDistribution;
 
@@ -484,13 +485,16 @@ pub fn test_lp() -> CommittedGroupParams {
 /// A one-chunk Q128 level, ring dimension 64, set up for the projected L2
 /// norm check: A on the Euclidean route at [`Self::RESPONSE_CAP`], and B and
 /// D on Euclidean keys priced at the opening and inner-image caps of
-/// [`Self::stored`]. The level carries no stored form.
+/// [`Self::stored`]. The level carries no stored form, except through
+/// [`Self::with_form`].
 pub struct ProjectedL2Fixture {
     pub lp: CommittedGroupParams,
     pub opening: OpeningClaimsLayout,
     pub response_len: usize,
     pub opening_len: usize,
     pub inner_image_len: usize,
+    /// The live coefficients of the level's output witness.
+    pub witness_len: usize,
 }
 
 impl ProjectedL2Fixture {
@@ -507,58 +511,147 @@ impl ProjectedL2Fixture {
 
     /// The fixture at `fold_digits` fold digits.
     pub fn new(fold_digits: usize) -> Self {
-        let mut lp = committed_params_with_geometry(Self::RING, 4, 4);
+        let mut fixture = Self::unpriced(
+            committed_params_with_geometry(Self::RING, 4, 4),
+            4,
+            fold_digits,
+        );
+        fixture.price(Self::RESPONSE_CAP);
+        fixture
+    }
+
+    /// The fixture at `positions` positions per block and `fold_digits` fold
+    /// digits, carrying the stored form `form` builds from it, with A priced
+    /// at that form's response cap
+    /// ([`CommittedGroupParams::projected_response_cap`]). The matrices'
+    /// ranks move the segments, which move the form, so both are set until
+    /// the segments stop moving, from matrices of rank 8, above the SIS
+    /// floor at every block size.
+    pub fn with_form(
+        positions: usize,
+        fold_digits: usize,
+        form: impl Fn(&Self) -> ProjectedL2Params,
+    ) -> Self {
+        let lp = CommittedGroupParams::params_only(
+            SisModulusProfileId::Q128Offset6A23801F,
+            Self::RING,
+            3,
+            8,
+            8,
+            8,
+            FoldChallengeDistribution::production_for_ring_dim(Self::RING).unwrap(),
+        );
+        let mut fixture = Self::unpriced(lp, positions, fold_digits);
+        for _ in 0..8 {
+            fixture.lp.projected_l2 = Some(form(&fixture));
+            let a_cap = fixture.lp.projected_response_cap().unwrap().unwrap();
+            fixture.price(a_cap);
+            let lens = fixture.segments();
+            if lens == fixture.lens() {
+                return fixture;
+            }
+            fixture.set_lens(lens);
+        }
+        panic!("the segments reach a fixed point")
+    }
+
+    /// `lp` at `positions` positions per block and `fold_digits` fold digits,
+    /// before its matrices are priced, with the segments of its initial ranks.
+    fn unpriced(mut lp: CommittedGroupParams, positions: usize, fold_digits: usize) -> Self {
         lp.own_group_mut().opening.num_digits_fold = fold_digits;
-        let mut lp = lp.with_decomp(4, 4, 2, 2, 2).unwrap();
+        let lp = lp.with_decomp(positions, 4, 2, 2, 2).unwrap();
         let opening = OpeningClaimsLayout::new(lp.group().num_vars(), 1).unwrap();
-        let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
-        let relation = RelationWitnessGeometry::for_level(&lp, &opening, 1).unwrap();
+        let mut fixture = Self {
+            lp,
+            opening,
+            response_len: 0,
+            opening_len: 0,
+            inner_image_len: 0,
+            witness_len: 0,
+        };
+        fixture.set_lens(fixture.segments());
+        fixture
+    }
+
+    /// The response, opening and inner-image segment lengths and the live
+    /// witness length of the level's one witness unit.
+    fn segments(&self) -> [usize; 4] {
+        let field_bits = self.lp.inner().matrix.sis_modulus_profile().field_bits();
+        let relation = RelationWitnessGeometry::for_level(&self.lp, &self.opening, 1).unwrap();
         let layout = WitnessLayout::new(
-            &lp,
-            &opening,
+            &self.lp,
+            &self.opening,
             &relation,
             1,
-            RelationQuotientPlan::for_field_bits(&lp, field_bits).unwrap(),
+            RelationQuotientPlan::for_field_bits(&self.lp, field_bits).unwrap(),
         )
         .unwrap();
         let [unit] = layout.units() else {
             panic!("one witness unit")
         };
-        let (response_len, opening_len, inner_image_len) = (
+        [
             unit.z_range().len(),
             unit.e_range().len(),
             unit.t_range().len(),
-        );
+            layout.live_coeff_len(),
+        ]
+    }
+
+    fn lens(&self) -> [usize; 4] {
+        [
+            self.response_len,
+            self.opening_len,
+            self.inner_image_len,
+            self.witness_len,
+        ]
+    }
+
+    fn set_lens(&mut self, [response, opening, inner_image, witness]: [usize; 4]) {
+        self.response_len = response;
+        self.opening_len = opening;
+        self.inner_image_len = inner_image;
+        self.witness_len = witness;
+    }
+
+    /// A on the Euclidean route at `a_cap`, and B and D at the opening and
+    /// inner-image caps of the current segments. B's input width counts A's
+    /// output rank, so the widths are derived again from A's priced rank
+    /// before B and D are priced.
+    fn price(&mut self, a_cap: u128) {
+        let lp = &mut self.lp;
         let inner_width = lp.inner().matrix.input_width();
         lp.own_group_mut().profile.inner.matrix =
             InnerCommitMatrixParams::try_new_l2_with_min_rank(
                 Self::l2_key(1 << 50),
                 inner_width,
-                Self::RESPONSE_CAP,
+                a_cap,
                 PhysicalL2NormProofShape::Direct {
                     physical_response_len: inner_width * Self::RING,
                 },
             )
             .unwrap();
+        let group = lp.own_group();
+        *lp = lp
+            .with_decomp(
+                group.num_positions_per_block(),
+                group.num_live_ring_elements_per_claim(),
+                group.num_digits_inner(),
+                group.num_digits_outer(),
+                group.num_digits_open(),
+            )
+            .unwrap();
         let outer_width = lp.outer().matrix.input_width();
         lp.own_group_mut().profile.outer.matrix =
             OuterCommitMatrixParams::try_new_l2_with_min_rank(
-                Self::l2_key(4 * Self::DIGIT_SQ * inner_image_len as u128),
+                Self::l2_key(4 * Self::DIGIT_SQ * self.inner_image_len as u128),
                 outer_width,
             )
             .unwrap();
         lp.open_matrix = OpenCommitMatrixParams::try_new_l2_with_min_rank(
-            Self::l2_key(4 * Self::DIGIT_SQ * opening_len as u128),
+            Self::l2_key(4 * Self::DIGIT_SQ * self.opening_len as u128),
             lp.open_matrix.input_width(),
         )
         .unwrap();
-        Self {
-            lp,
-            opening,
-            response_len,
-            opening_len,
-            inner_image_len,
-        }
     }
 
     /// The fixture with A's stored response cap at `cap`, on the same key.
@@ -626,6 +719,54 @@ impl ProjectedL2Fixture {
                     Self::DIGIT_SQ * self.inner_image_len as u128,
                 ),
             ],
+            challenge_filter: ChallengeFilter::Unfiltered,
+        }
+    }
+
+    /// The digit-norm route at the acceptance cap [`Self::RESPONSE_CAP`]: one
+    /// square set per response plane, each at its envelope, and the opening
+    /// and inner image at their digit bound. With `plane_parts`, plane 0 is
+    /// a part of its own and every other piece is in the second part.
+    pub fn stored_planes(&self, plane_parts: bool) -> ProjectedL2Params {
+        let planes = self.lp.num_digits_fold();
+        let digits = GadgetDigits::new(Self::RESPONSE_LOG_BASIS, planes);
+        let plane_cells = (self.response_len / planes) as u128;
+        let piece = |cells, end: usize, cap| ProjectedPiece {
+            cells,
+            start: 0,
+            end,
+            part: u32::from(plane_parts && cells != ProjectedCells::ResponsePlane { plane: 0 }),
+            cap,
+        };
+        let mut pieces: Vec<_> = (0..planes)
+            .map(|plane| {
+                piece(
+                    ProjectedCells::ResponsePlane {
+                        plane: plane as u32,
+                    },
+                    self.response_len,
+                    response_plane_envelope(Self::RESPONSE_CAP, digits, plane, plane_cells)
+                        .expect("the envelope fits u128"),
+                )
+            })
+            .collect();
+        pieces.extend([
+            piece(
+                ProjectedCells::Opening,
+                self.opening_len,
+                Self::DIGIT_SQ * self.opening_len as u128,
+            ),
+            piece(
+                ProjectedCells::InnerImage,
+                self.inner_image_len,
+                Self::DIGIT_SQ * self.inner_image_len as u128,
+            ),
+        ]);
+        ProjectedL2Params {
+            response_acceptance_cap: Self::RESPONSE_CAP,
+            response_log_basis: Self::RESPONSE_LOG_BASIS,
+            parts: vec![Self::PART; 1 + usize::from(plane_parts)],
+            pieces,
             challenge_filter: ChallengeFilter::Unfiltered,
         }
     }
