@@ -587,14 +587,17 @@ pub(crate) fn response_norm_trace_fixture<E: Field>(
 
 /// Evaluation-trace opening terms over `live_lane_count` lanes of
 /// `coeff_count` cells, and the dense table the semantic oracle gives: one
-/// term whose blocks of two digits span two lanes, each read in two half-ring
-/// role subcolumns, from lane 2 to at most two lanes before the end.
+/// term whose source ring spans two lanes, read in two role subcolumns of one
+/// lane each, so that a block of two digits spans four lanes, from lane 2 to
+/// at most two lanes before the end. One lane is the narrowest opening ring a
+/// level presents: the lane width is the least modulus of the relation's rows,
+/// the opening rows' among them (`RelationRhsLayout::relation_coefficient_block_len`).
 #[cfg(feature = "projected-l2")]
 pub(crate) fn opening_trace_fixture<E: Field>(
     live_lane_count: usize,
     coeff_count: usize,
 ) -> (PreparedProverLinearTerms<E>, Vec<E>) {
-    let block_count = (live_lane_count - 4) / 2;
+    let block_count = (live_lane_count - 4) / 4;
     let group_block_count = block_count + 1;
     let physical_field_len = live_lane_count * coeff_count;
     let weights = EvaluationTraceWeights {
@@ -606,11 +609,11 @@ pub(crate) fn opening_trace_fixture<E: Field>(
                 .into(),
             basis: BasisMode::Lagrange,
             group_block_count,
-            source_ring_dimension: coeff_count,
-            opening_ring_dimension: coeff_count / 2,
-            coefficient_block_len: coeff_count / 2,
+            source_ring_dimension: 2 * coeff_count,
+            opening_ring_dimension: coeff_count,
+            coefficient_block_len: coeff_count,
             opening_digit_weights: vec![E::from_u64(11), E::from_u64(13)].into(),
-            inner_trace: (0..coeff_count)
+            inner_trace: (0..2 * coeff_count)
                 .map(|index| E::from_u64(17 + index as u64))
                 .collect::<Vec<_>>()
                 .into(),
