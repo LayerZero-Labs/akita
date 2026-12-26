@@ -21,6 +21,7 @@ use akita_projection::transpose::{PreparedTranspose, TransposeEvaluator};
 use akita_projection::Projection;
 use jolt_field::solinas::parallel::*;
 use jolt_field::Field;
+use std::borrow::Borrow;
 
 /// Cells per worker task of [`add_square_set_weights`].
 const WEIGHT_CHUNK: usize = 1 << 13;
@@ -90,8 +91,8 @@ pub fn add_square_set_weights<E: Field>(
 /// Returns [`AkitaError::InvalidInput`] when the part and the projection
 /// have different domains, and [`AkitaError::InvalidSize`] when the window
 /// ends past the domain.
-pub fn add_projection_weights<E: Field + 'static>(
-    prepared: &PreparedTranspose<'_, E>,
+pub fn add_projection_weights<E: Field + 'static, P: Borrow<Projection> + Sync>(
+    prepared: &PreparedTranspose<E, P>,
     part: &PartCells,
     start: usize,
     out: &mut [E],
