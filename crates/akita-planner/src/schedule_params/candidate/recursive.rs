@@ -827,7 +827,9 @@ fn derive_best_fold_candidates(
             SuccessorPolicy::RequireContraction,
         )?;
     }
-    projected::append_projected_l2_candidates(&mut candidates, &best_modeled, &request, &search)?;
+    if let Some(placed) = projected::placed_level_candidates(&best_modeled, &request, &search)? {
+        candidates = placed;
+    }
     Ok(candidates)
 }
 

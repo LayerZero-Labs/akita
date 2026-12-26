@@ -843,3 +843,21 @@ fn plane_cells_are_the_layouts_fold_digit_planes() {
     }
     assert_eq!(checked, planes);
 }
+
+#[test]
+fn a_placement_offers_only_ascending_rings_the_dispatch_admits() {
+    let placement = |outer_opening_ring_dims| ProjectedL2Placement {
+        fold_level: 2,
+        response_fold_digits: 2,
+        response_log_basis: 8,
+        outer_opening_ring_dims,
+    };
+    let profile = SisModulusProfileId::Q128Offset6A23801F;
+    assert!(placement(&[32, 64, 128, 256]).validate(profile).is_ok());
+    for rings in [&[][..], &[64, 32], &[64, 64], &[16, 64]] {
+        assert!(
+            placement(rings).validate(profile).is_err(),
+            "{rings:?} is accepted"
+        );
+    }
+}

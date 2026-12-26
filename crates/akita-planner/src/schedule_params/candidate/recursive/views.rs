@@ -177,12 +177,11 @@ pub(crate) fn derive_recursive_candidate_views(
         &search,
         SuccessorPolicy::RequireContraction,
     )?;
-    super::projected::append_projected_l2_candidates(
-        &mut folds,
-        &fold_best_modeled,
-        &request,
-        &search,
-    )?;
+    if let Some(placed) =
+        super::projected::placed_level_candidates(&fold_best_modeled, &request, &search)?
+    {
+        folds = placed;
+    }
     Ok(RecursiveCandidateViews {
         terminal: terminal_pairs
             .into_iter()

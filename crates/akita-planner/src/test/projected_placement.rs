@@ -12,6 +12,7 @@ fn a_placed_projected_level_is_admitted_and_fits_the_prover() {
         fold_level: 2,
         response_fold_digits: 2,
         response_log_basis: 8,
+        outer_opening_ring_dims: &[32, 64, 128, 256],
     };
     policy.projected_l2 = Some(placement);
     let planned = find_schedule(
@@ -21,7 +22,7 @@ fn a_placed_projected_level_is_admitted_and_fits_the_prover() {
         &policy,
         Dense::ring_challenge_config,
     );
-    if placement.validate().is_err() {
+    if placement.validate(policy.sis_modulus_profile).is_err() {
         assert!(matches!(planned, Err(AkitaError::InvalidSetup(_))));
         return;
     }

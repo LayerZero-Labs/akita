@@ -230,31 +230,40 @@ impl RecursiveCandidateContext<'_, '_> {
     }
 }
 
-/// Append the projected-L2 candidates of the level `request` plans when the
-/// policy's placement names it: an evaluation-trace level of one chunk with
-/// a raw payload and no setup prefix, read after a digit-range fold. Each
-/// seed contributes its split and relation mode, as for the selective-L2
-/// candidates.
-pub(super) fn append_projected_l2_candidates(
-    candidates: &mut Vec<(CommittedGroupParams, usize)>,
+/// The fold candidates of the level `request` plans when the policy's
+/// placement names it, `None` otherwise: only projected-L2 forms, of an
+/// evaluation-trace level of one chunk with a raw payload and no setup prefix
+/// or layout guide, read after a digit-range fold. Each seed contributes its
+/// split and relation mode, as for the selective-L2 candidates.
+///
+/// B and D take every ring of the placement up to `request`'s B and D
+/// dimensions, the largest the level admits. Of the rings that give B and D
+/// the same images, and so the same bytes, next witness and compression,
+/// only one is offered: the largest, whose setup footprint is the least, when
+/// the planner's passes run under a setup budget, and the smallest otherwise.
+pub(super) fn placed_level_candidates(
     seeds: &[BestLinfCandidate],
     request: &RecursiveCandidateRequest<'_>,
     search: &RecursiveLevelSearch,
-) -> Result<(), AkitaError> {
+) -> Result<Option<Vec<(CommittedGroupParams, usize)>>, AkitaError> {
     let policy = request.policy;
-    let Some(placement) = policy.projected_l2 else {
-        return Ok(());
+    let Some(placement) = policy
+        .projected_l2
+        .filter(|placement| placement.fold_level == request.fold_level)
+    else {
+        return Ok(None);
     };
+    let mut candidates = Vec::new();
     let crate::InnerBasisSource::BalancedDigits { log_basis } = request.source else {
-        return Ok(());
+        return Ok(Some(candidates));
     };
-    if placement.fold_level != request.fold_level
-        || search.num_chunks != 1
+    if search.num_chunks != 1
         || request.opening.is_coefficient_packing()
         || request.payload_mode.is_compressed()
         || request.guide.is_some()
+        || search.setup_prefixes.iter().any(Option::is_some)
     {
-        return Ok(());
+        return Ok(Some(candidates));
     }
     let predecessor_coeff_abs = akita_params::balanced_signed_digit_abs_bound(log_basis)
         .ok_or_else(|| {
@@ -267,12 +276,6 @@ pub(super) fn append_projected_l2_candidates(
         predecessor_coeff_abs,
         opening_layout: &opening_layout,
     };
-    let context = RecursiveCandidateContext {
-        request,
-        search,
-        source_moment: None,
-        successor_policy: SuccessorPolicy::RequireContraction,
-    };
     let delta_commit = request
         .source
         .num_digits_inner(policy.decomposition, request.log_basis_inner)?;
@@ -280,31 +283,94 @@ pub(super) fn append_projected_l2_candidates(
         log_basis: request.log_basis_open,
         ..policy.decomposition
     });
-    let mut seen = Vec::new();
-    for (block_index_bits, seed, _) in seeds {
-        let relation_transition = seed.ring_relation_mode;
-        if seen.contains(&(*block_index_bits, relation_transition)) {
-            continue;
-        }
-        seen.push((*block_index_bits, relation_transition));
-        let Some(core) = context.candidate_core(*block_index_bits, 1, delta_commit, delta_open)?
-        else {
-            continue;
+    // The passes of `find_schedule` run under a setup budget exactly when
+    // the policy names one or selects the padded setup envelope.
+    let setup_capped = policy.setup_field_budget.is_some()
+        || policy.selection_policy
+            == crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6;
+    let rings = |ceiling: usize| {
+        placement
+            .outer_opening_ring_dims
+            .iter()
+            .copied()
+            .filter(move |&ring| ring <= ceiling)
+    };
+    let mut ring_pairs: Vec<_> = rings(request.dimensions.d_b())
+        .flat_map(|outer| rings(request.dimensions.d_d()).map(move |opening| (outer, opening)))
+        .collect();
+    if setup_capped {
+        ring_pairs.reverse();
+    }
+    // B and D take their shapes from the L∞ table that covers every ring of
+    // the placement; `ProjectedLevel::finish` keys both on the Euclidean table.
+    let shape_policy = PlannerPolicy {
+        sis_table_digest: akita_params::SisTableDigest::for_outer_opening_dimensions(
+            placement.outer_opening_ring_dims.iter().copied(),
+        ),
+        ..*policy
+    };
+    let mut offered_images = Vec::new();
+    for (outer, opening) in ring_pairs {
+        let ring_request = RecursiveCandidateRequest {
+            policy: &shape_policy,
+            dimensions: CommitmentRingDims {
+                outer,
+                opening,
+                ..request.dimensions
+            },
+            ..*request
         };
-        let relation_domain = RelationSearchDomain::for_mode(relation_transition);
-        for params in context.projected_l2_candidates(&level, core, relation_domain)? {
-            let Some((_, params, next_witness_len)) =
-                finalize_recursive_level_candidate(policy, search, params)?
+        let context = RecursiveCandidateContext {
+            request: &ring_request,
+            search,
+            source_moment: None,
+            successor_policy: SuccessorPolicy::RequireContraction,
+        };
+        let mut seen = Vec::new();
+        for (block_index_bits, seed, _) in seeds {
+            let relation_transition = seed.ring_relation_mode;
+            if seen.contains(&(*block_index_bits, relation_transition)) {
+                continue;
+            }
+            seen.push((*block_index_bits, relation_transition));
+            let Some(core) =
+                context.candidate_core(*block_index_bits, 1, delta_commit, delta_open)?
             else {
                 continue;
             };
-            if context
-                .successor_policy
-                .admits(search.current_witness_len, next_witness_len)
-            {
-                candidates.push((params, next_witness_len));
+            let relation_domain = RelationSearchDomain::for_mode(relation_transition);
+            for params in context.projected_l2_candidates(&level, core, relation_domain)? {
+                let Some((_, params, next_witness_len)) =
+                    finalize_recursive_level_candidate(policy, search, params)?
+                else {
+                    continue;
+                };
+                if !context
+                    .successor_policy
+                    .admits(search.current_witness_len, next_witness_len)
+                {
+                    continue;
+                }
+                let image = (
+                    *block_index_bits,
+                    relation_transition,
+                    params.own_group().opening.fold_challenge_config,
+                    params
+                        .projected_l2
+                        .as_ref()
+                        .map(|stored| stored.challenge_filter),
+                    params.inner().matrix,
+                    params.outer_payload_geometry()?.transmitted_coefficients(),
+                    params.outer().matrix.output_rank() * outer,
+                    params.open_matrix.output_rank() * opening,
+                    next_witness_len,
+                );
+                if !offered_images.contains(&image) {
+                    offered_images.push(image);
+                    candidates.push((params, next_witness_len));
+                }
             }
         }
     }
-    Ok(())
+    Ok(Some(candidates))
 }

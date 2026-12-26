@@ -124,6 +124,17 @@ pub(crate) fn dimension_candidates(
         potential_b_dimensions,
         potential_d_dimensions,
     } = policy.ring_dimension_schedule;
+    if policy
+        .projected_l2
+        .is_some_and(|placement| placement.fold_level == level)
+    {
+        return Ok(placed_level_dimensions(
+            level >= num_search_levels,
+            suffix_dimensions,
+            potential_a_dimensions,
+            ceiling,
+        ));
+    }
     let candidates = if level >= num_search_levels {
         let Some(suffix_ceiling) = suffix_ceiling(suffix_dimensions, ceiling) else {
             return Ok(Vec::new());
@@ -181,6 +192,36 @@ pub(crate) fn dimension_candidates(
         candidates
     };
     Ok(candidates)
+}
+
+/// Extension seam: projected L2 norm check (#538). The dimensions of the
+/// level a projected-L2 placement names: each A dimension the level's domain
+/// admits, with B and D at the largest dimension `d_A` and the role's ceiling
+/// admit. The placed level takes its B and D rings from the placement, up to
+/// these.
+fn placed_level_dimensions(
+    is_suffix_level: bool,
+    suffix_dimensions: &[usize],
+    potential_a_dimensions: &[usize],
+    ceiling: CommitmentRingDims,
+) -> Vec<CommitmentRingDims> {
+    let (inner_domain, ceiling) = if is_suffix_level {
+        let Some(suffix_ceiling) = suffix_ceiling(suffix_dimensions, ceiling) else {
+            return Vec::new();
+        };
+        (suffix_dimensions, suffix_ceiling)
+    } else {
+        (potential_a_dimensions, ceiling)
+    };
+    inner_domain
+        .iter()
+        .filter(|&&inner| inner <= ceiling.d_a())
+        .map(|&inner| CommitmentRingDims {
+            inner,
+            outer: inner.min(ceiling.d_b()),
+            opening: inner.min(ceiling.d_d()),
+        })
+        .collect()
 }
 
 pub(crate) fn initial_dimension_ceiling(

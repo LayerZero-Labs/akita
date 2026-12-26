@@ -389,7 +389,7 @@ pub fn validate_policy(policy: &PlannerPolicy) -> Result<(), AkitaError> {
     validate_ring_dimension_schedule(policy)?;
     policy.terminal_response_policy.validate()?;
     if let Some(placement) = policy.projected_l2 {
-        placement.validate()?;
+        placement.validate(policy.sis_modulus_profile)?;
     }
     let expected_selection_policy = SelectionPolicyId::for_policy(policy.recursive_setup_planning);
     if policy.selection_policy != expected_selection_policy {

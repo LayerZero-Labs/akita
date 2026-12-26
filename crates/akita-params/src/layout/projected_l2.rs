@@ -9,11 +9,13 @@
 //! admissibility checks, which need the `projected-l2` feature.
 
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
+use crate::dispatch::{opening_ring_dim_supported_for_tier, outer_ring_dim_supported_for_tier};
 use crate::layout::digit_math::isqrt_ceil;
 use crate::signed_digit::balanced_digit_abs;
 use crate::{
-    CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams, InnerCommitSecurityRoute,
-    OpeningMethod, SegmentBound,
+    protocol_dispatch_tier_for_sis_profile, CommittedGroupParams, GadgetDigits,
+    GroupOpenPhaseParams, InnerCommitSecurityRoute, OpeningMethod, SegmentBound,
+    SisModulusProfileId,
 };
 use akita_challenges::{FoldChallengeDistribution, OperatorNormRejection};
 use akita_error::AkitaError;
@@ -538,11 +540,12 @@ pub struct ProjectedL2Params {
 }
 
 /// Extension seam: projected L2 norm check (#538). Where the planner places
-/// a projected-L2 level and the response digits it gives that level. A policy
-/// without one places none.
+/// a projected-L2 level, the response digits it gives that level and the
+/// rings its B and D may take. A policy without one places none.
 ///
-/// The planner places at most one projected-L2 level, at `fold_level`, so the
-/// level it places always reads the witness of a digit-range fold.
+/// The planner offers only projected-L2 folds at `fold_level`, so a schedule
+/// that reaches that level has its one projected-L2 level there, reading the
+/// witness of a digit-range fold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectedL2Placement {
     /// The fold level of the projected-L2 level; the root has none.
@@ -552,17 +555,24 @@ pub struct ProjectedL2Placement {
     /// `log₂ B`, the radix of the response digits
     /// ([`ProjectedL2Params::response_log_basis`]).
     pub response_log_basis: u32,
+    /// The ring dimensions the level's B and D may take, ascending; the
+    /// planner offers each one up to the level's `d_A` and the role's
+    /// ceiling. Every other level keeps the B and D domains of the policy's
+    /// ring-dimension schedule.
+    pub outer_opening_ring_dims: &'static [usize],
 }
 
 impl ProjectedL2Placement {
-    /// Reject a placement this build cannot plan.
+    /// Reject a placement this build cannot plan under `sis_modulus_profile`.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] without the `projected-l2`
     /// feature, at the root, for a fold-digit count that is not a power of
-    /// two, or for a radix without a balanced digit bound below `2^31`.
-    pub fn validate(self) -> Result<(), AkitaError> {
+    /// two, for a radix without a balanced digit bound below `2^31`, or for a
+    /// ring list that is empty, not ascending, or names a ring the profile's
+    /// B or D dispatch does not admit.
+    pub fn validate(self, sis_modulus_profile: SisModulusProfileId) -> Result<(), AkitaError> {
         if !cfg!(feature = "projected-l2") {
             return Err(AkitaError::InvalidSetup(
                 "a projected-L2 placement requires the projected-l2 feature".into(),
@@ -583,6 +593,19 @@ impl ProjectedL2Placement {
             return Err(AkitaError::InvalidSetup(format!(
                 "a projected-L2 placement of response radix 2^{}",
                 self.response_log_basis
+            )));
+        }
+        let tier = protocol_dispatch_tier_for_sis_profile(sis_modulus_profile);
+        let rings = self.outer_opening_ring_dims;
+        if rings.is_empty()
+            || rings.windows(2).any(|pair| pair[0] >= pair[1])
+            || rings.iter().any(|&d| {
+                !outer_ring_dim_supported_for_tier(tier, d)
+                    || !opening_ring_dim_supported_for_tier(tier, d)
+            })
+        {
+            return Err(AkitaError::InvalidSetup(format!(
+                "a projected-L2 placement of B and D rings {rings:?} under {sis_modulus_profile:?}"
             )));
         }
         Ok(())

@@ -65,6 +65,10 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
         write_u64(&mut bytes, placement.fold_level as u64);
         write_u64(&mut bytes, placement.response_fold_digits as u64);
         write_u64(&mut bytes, u64::from(placement.response_log_basis));
+        write_u64(&mut bytes, placement.outer_opening_ring_dims.len() as u64);
+        for &ring in placement.outer_opening_ring_dims {
+            write_u64(&mut bytes, ring as u64);
+        }
     }
     digest_descriptor_bytes(&bytes)
 }
@@ -191,15 +195,19 @@ mod tests {
             ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
         };
         assert!(!digests.contains(&policy_digest(&wide_terminal)));
-        let placed = PlannerPolicy {
+        let placed = |outer_opening_ring_dims| PlannerPolicy {
             projected_l2: Some(akita_params::ProjectedL2Placement {
                 fold_level: 2,
                 response_fold_digits: 2,
                 response_log_basis: 8,
+                outer_opening_ring_dims,
             }),
             ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
         };
-        assert!(!digests.contains(&policy_digest(&placed)));
+        let placed = [placed(&[64]), placed(&[64, 128])].map(|policy| policy_digest(&policy));
+        assert!(!digests.contains(&placed[0]));
+        assert!(!digests.contains(&placed[1]));
+        assert_ne!(placed[0], placed[1]);
     }
 
     #[test]

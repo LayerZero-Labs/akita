@@ -31,6 +31,7 @@ const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
     fold_level: 2,
     response_fold_digits: 2,
     response_log_basis: 8,
+    outer_opening_ring_dims: &[32, 64, 128, 256],
 };
 
 /// Every parameter of the dense fp128 preset, with [`PLACEMENT`].
