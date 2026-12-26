@@ -341,7 +341,7 @@ impl CommittedGroupParams {
 
 /// The digit-norm envelope of `cells` cells of response plane `plane`, from
 /// the acceptance cap `Z_acc` and the response digits: `cells·(B/2)²` below
-/// the top plane, and on it `⌈((√Z_acc + √N·H_low)/M)²⌉` with `N = cells`
+/// the top plane ([`digit_range_cap`]), and on it `⌈((√Z_acc + √N·H_low)/M)²⌉` with `N = cells`
 /// the top plane's cells ([`CommittedGroupParams::projected_response_cap`]).
 /// `None` below radix 2, for a plane outside the digits, or when a term
 /// overflows `u128`.
@@ -352,15 +352,22 @@ pub(crate) fn response_plane_envelope(
     cells: u128,
 ) -> Option<u128> {
     let top_plane = response_top_plane(digits).ok()?;
-    let half = balanced_digit_abs(digits.log_basis)?;
     match plane.cmp(&top_plane) {
-        std::cmp::Ordering::Less => half.checked_mul(half)?.checked_mul(cells),
+        std::cmp::Ordering::Less => digit_range_cap(digits.log_basis, cells),
         std::cmp::Ordering::Equal => {
             let (top_scale, low_reach) = top_plane_scale(digits)?;
             top_plane_cap(acceptance_cap, cells, low_reach, top_scale)
         }
         std::cmp::Ordering::Greater => None,
     }
+}
+
+/// `n·(b/2)²`, the cap on the squared norm of `count` digits in the
+/// balanced range of radix `b = 2^log_basis`. `None` below radix 2 or on
+/// overflow.
+pub(crate) fn digit_range_cap(log_basis: u32, count: u128) -> Option<u128> {
+    let half = balanced_digit_abs(log_basis)?;
+    half.checked_mul(half)?.checked_mul(count)
 }
 
 /// Bound on a balanced digit of radix `2^log_basis` in a projected-L2 cell.

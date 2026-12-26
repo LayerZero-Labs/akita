@@ -1,11 +1,11 @@
 //! The stored form of a projected-L2 level: its pieces, parts and shifts,
 //! its descriptor bytes, and its text and binary encodings.
 
+use super::response_cap::digit_range_cap;
 #[cfg(any(test, feature = "test-support"))]
 use super::response_cap::{shifted_plane_cap, shifted_plane_cells};
 use super::{response_plane_envelope, ChallengeFilter};
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
-use crate::signed_digit::balanced_digit_abs;
 use crate::{CommittedGroupParams, GadgetDigits, SegmentBound};
 use akita_error::AkitaError;
 
@@ -357,11 +357,7 @@ impl ProjectedL2Params {
                 own.log_basis_open(),
             ),
         ] {
-            let half = balanced_digit_abs(log_basis).ok_or_else(overflow)?;
-            let cap = half
-                .checked_mul(half)
-                .and_then(|square| square.checked_mul(len as u128))
-                .ok_or_else(overflow)?;
+            let cap = digit_range_cap(log_basis, len as u128).ok_or_else(overflow)?;
             pieces.push(ProjectedPiece {
                 cells,
                 start: 0,
