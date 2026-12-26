@@ -399,9 +399,9 @@ fn group_response_abs(
 
 /// Balanced digit bound of `group`'s inner basis.
 fn inner_digit_abs(group: &GroupOpenPhaseParams) -> Result<u64, AkitaError> {
-    balanced_digit_abs(group.profile.inner.digits.log_basis)
-        .and_then(|digit| u64::try_from(digit).ok())
-        .ok_or_else(|| AkitaError::InvalidSetup("inner radix is below 2 or past 2^64".into()))
+    balanced_signed_digit_abs_bound(group.profile.inner.digits.log_basis).ok_or_else(|| {
+        AkitaError::InvalidSetup("inner log basis has no signed-digit kernel".into())
+    })
 }
 
 /// Coefficient bound of the committed source a fold reads, given the bound of
@@ -898,6 +898,18 @@ mod tests {
 
         params.own_group_mut().profile.group = PolynomialGroupLayout::new(20, 3);
         assert_eq!(own_worst_response(&params, None), 32_768 * 2048 * 31 * 3);
+    }
+
+    #[test]
+    fn honest_source_energy_needs_a_signed_digit_kernel_for_the_inner_basis() {
+        let mut params = sample_level_params();
+        params.own_group_mut().profile.inner.digits.log_basis = 16;
+        assert!(params.honest_source_energy(None).is_ok());
+        params.own_group_mut().profile.inner.digits.log_basis = 17;
+        assert!(matches!(
+            params.honest_source_energy(None),
+            Err(AkitaError::InvalidSetup(_))
+        ));
     }
 
     #[test]
