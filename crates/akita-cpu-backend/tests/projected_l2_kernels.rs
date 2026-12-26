@@ -13,6 +13,7 @@ use akita_error::AkitaError;
 use akita_params::test_fixtures::ProjectedL2Fixture;
 use akita_params::{
     ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPiece, ProjectedSquareSet,
+    SquareSetCells,
 };
 use akita_projection::transpose::PreparedTranspose;
 use akita_projection::{eval_transpose_at_point, eval_transpose_slab, Projection};
@@ -35,7 +36,14 @@ fn contains(level: &Level, set: &ProjectedSquareSet, i: usize) -> bool {
     span.contains(&i)
         && match set.cells() {
             ProjectedCells::ResponsePlane { plane } => {
-                let planes = level.shape.response_planes();
+                let planes = level
+                    .shape
+                    .square_set_cells()
+                    .find_map(|cells| match cells {
+                        SquareSetCells::Plane { planes, .. } => Some(planes),
+                        SquareSetCells::Interval(_) => None,
+                    })
+                    .unwrap();
                 (i - span.start) / planes.width() % planes.count() == plane as usize
             }
             ProjectedCells::Response | ProjectedCells::Opening | ProjectedCells::InnerImage => true,

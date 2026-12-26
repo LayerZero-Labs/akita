@@ -45,6 +45,14 @@ pub(crate) fn derive_shape(
     ))
 }
 
+/// `δ − 1`, the top plane of the response digits `digits`.
+pub(crate) fn response_top_plane(digits: GadgetDigits) -> Result<usize, AkitaError> {
+    digits
+        .num_digits
+        .checked_sub(1)
+        .ok_or_else(|| AkitaError::InvalidSetup("projected L2 level has no fold digit".into()))
+}
+
 /// `(M, (M − 1)/(B − 1))` for `δ = planes` response digits of radix `B`, with
 /// `M = B^{δ−1}` the weight of the top plane and `(M − 1)/(B − 1) =
 /// 1 + B + … + B^{δ−2}`, so that `H_low = (B/2)·(M − 1)/(B − 1)` bounds the
@@ -70,9 +78,13 @@ impl CommittedGroupParams {
 
     /// The fold digits `ẑ` of `group`, a group this level opens: the response
     /// digits on a projected-L2 level ([`Self::projected_response_digits`]),
-    /// whose one group is its own, and otherwise the group's fold-digit count
-    /// in its opening radix. The fold gadget, which recomposes `z` from `ẑ`,
-    /// reads its radix here.
+    /// and otherwise the group's fold-digit count in its opening radix. The
+    /// fold gadget, which recomposes `z` from `ẑ`, reads its radix here.
+    ///
+    /// A projected-L2 level's one group is its own: the level checks
+    /// ([`FoldProofShape::derive`](crate::FoldProofShape::derive)) refuse a
+    /// projected-L2 level that opens a precommitted or setup-prefix group, so
+    /// every group a checked level hands here takes the response digits.
     #[must_use]
     pub fn fold_digits(&self, group: &GroupOpenPhaseParams) -> GadgetDigits {
         self.projected_response_digits()
@@ -125,9 +137,7 @@ impl CommittedGroupParams {
             }
         };
         let planes = digits.num_digits;
-        let top_plane = planes.checked_sub(1).ok_or_else(|| {
-            AkitaError::InvalidSetup("projected L2 level has no fold digit".into())
-        })?;
+        let top_plane = response_top_plane(digits)?;
         if top_plane == 0 {
             for piece in stored
                 .pieces
@@ -449,7 +459,11 @@ pub struct ProjectedL2Params {
     /// `log₂ B`, the radix of the response digits `ẑ`, which the level's
     /// fold-digit count `δ` counts. The opening digits `ê` keep
     /// `log_basis_open`; read through
-    /// [`CommittedGroupParams::projected_response_digits`].
+    /// [`CommittedGroupParams::projected_response_digits`]. At `δ = 1` the
+    /// response is its one digit and no bound, cap or price reads the radix,
+    /// so the level checks hold it to its canonical value there,
+    /// `log_basis_open`: the radix a digit-range level's single fold digit
+    /// takes.
     pub response_log_basis: u32,
     /// The parts, in the order of the level's projections. The order of parts
     /// and pieces is not canonical; the level descriptor binds the stored one.
@@ -649,12 +663,6 @@ impl ProjectedL2Shape {
     #[must_use]
     pub const fn cap_z2(&self) -> u128 {
         self.cap_z2
-    }
-
-    /// The response's fold-digit planes.
-    #[must_use]
-    pub const fn response_planes(&self) -> ResponsePlanes {
-        self.response_planes
     }
 
     /// The cells of every square set, in stored order.

@@ -503,7 +503,7 @@ impl ProjectedL2Fixture {
     /// Every opening and inner-image digit of radix 8 is at most 4 in size.
     pub const DIGIT_SQ: u128 = 16;
     /// The response digits of [`Self::stored`] have the opening digits'
-    /// radix, 8.
+    /// radix, 8, which a level of one fold digit must store.
     pub const RESPONSE_LOG_BASIS: u32 = 3;
     pub const PART: ProjectedPart = ProjectedPart {
         honest_abort_bits: 40,
