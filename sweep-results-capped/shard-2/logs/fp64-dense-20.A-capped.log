@@ -1,0 +1,31 @@
+### fp64-dense-20 | A-capped | caps=provable+z-shift-t1.026 opnorm=code(filters offered: ET 64/128, packed 128/256/512; rank rule, ET 64 shell searched) z=free root=inner-pinned,unshifted cells<=2^6/2^8 fit=proved cells=deterministic kept=catalog L0..L0(digit-range) terminal=i16-fit setup<=baseline first-direct root A ring<=1024 root inner base searched | objective bytes + 0*cells + 0*ms | grid 16x8 slack 24 | kept [30, 245, 503, 1409, 2323, 2595, 2798, 2536, 2304] | search 20.4s (terminals 0.6s, expansion 8.4s, dominance 0.5s; 5652717 levels priced) | 20.4s
+75512 bytes (+4541) | catalog packed L0-L0 2855 + folds 21402 in 6 levels (max blocks 12), terminal 51255 (d=128 nA=4 6x128; t=20480 e=5120 z=24989) | cells 4086848 | projections 6 | 4.54 ms
+prefixes tried | None: no schedule | DigitRange(1): 75512 | DigitRange(2): 76173 | DigitRange(3): 78355
+setup | first-direct 2^18, setup 299520 (2^18.19), verifier 299520 reused 299520 scans 1517568, root A/B/D 2^17.81/2^17.46/2^17.46 | baseline first-direct 2^18, setup 327680 (2^18.32), verifier 327680 reused 327680 scans 1212416, root A/B/D 2^17.81/2^17.46/2^17.46
+lvl | method dA | blocks x positions | nA nB@dB nD@dD | response digits(t,e) payload | family k2^2 gamma | Z E T quotient compression = cells | rounds
+L0-L0 | catalog levels kept (coefficient packing, L-inf range proofs) | 2855 bytes | 2372992 cells
+L1 | PACK/256 512 | 10 x 512 | 1 3@64 3@64 | b:2^5x2 2^4x16,2^4x16 compressed | 23 11.0 | 524288 81920 81920 25600 32768 = 746496 | 20
+L2 | PACK/256 512 | 12 x 128 | 1 3@64 3@64 | b:2^8x2 2^6x11,2^6x11 compressed | 23 11.0 | 131072 67584 67584 17600 32768 = 316608 | 19
+L3 | ET 128 | 10 x 256 | 6 3@64 3@64 | b:2^4x4 2^5x13,2^5x13 compressed | 31 31.0 | 131072 16640 99840 0 32768 = 280320 | 19
+L4 | ET 128 | 9 x 256 | 4 3@64 3@64 | b:2^7x2 2^6x11,2^6x11 raw | 31 13.0 | 65536 12672 50688 0 0 = 128896 | 17
+L5 | ET 64 | 8 x 256 | 11 3@64 2@64 | b:2^4x4 2^5x13,2^5x13 raw | 75 18.0 | 65536 6656 73216 0 0 = 145408 | 18
+L6 | ET 128 | 9 x 128 | 4 3@64 3@64 | b:2^7x2 2^6x11,2^6x11 raw | 31 13.0 | 32768 12672 50688 0 0 = 96128 | 17
+T  | ET 128 | 6 x 128 | 4 - - | clear, rice low bits 9 | 31 13.0 | log2 cap 32.28
+lvl | opening_payload outer_payload projection norm_sums range_proof stage2 evaluation eor nonces | total (baseline) | projections topology elem_bits | verifier ms
+L1 | 256 256 440 25 0 960 16 0 60 | 2013 (4361) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L2 | 256 256 480 26 0 912 16 0 58 | 2004 (6643) | 1 x FB 4g x (43, 43, 40) 24b | 0.76
+L3 | 256 256 440 42 0 912 16 624 96 | 2642 (7376) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L4 | 1536 1536 460 26 0 816 16 624 90 | 5104 (5806) | 1 x FB 4g x (43, 43, 40) 23b | 0.76
+L5 | 1024 1536 440 42 0 864 16 560 87 | 4569 (-) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L6 | 1536 1536 460 26 0 816 16 592 88 | 5070 (-) | 1 x FB 4g x (43, 43, 40) 23b | 0.76
+T  | t=20480 e=5120 z=24989 framing=68 eor=560 nonces=38 | 51255 (43674; shipped t=16384 e=2048 z=24576) | a searched Rice width would save 206
+lvl | log2 collision^2 A B D | estimator bits at exact widths A B D | log2 lift H, slack | binding
+L1 | 44.2 24.3 24.3 | 193.2 257.6 257.6 | 25.1, 12.6 | A at rank 1 (headroom 2.2 bits); lift room 26.3 bits
+L2 | 45.5 27.9 27.9 | 179.1 177.8 177.8 | 28.9, 12.6 | A at rank 1 (headroom 1.0 bits); digit base at storage cap; response base at storage cap; lift room 22.5 bits
+L3 | 54.5 26.5 23.9 | 190.3 204.3 268.7 | 24.8, 12.6 | A SIS rank (headroom 2.4 bits); lift room 26.5 bits
+L4 | 45.0 27.5 25.5 | 184.2 185.2 227.1 | 26.6, 12.6 | A SIS rank (headroom 1.4 bits); digit base at storage cap; response base at storage cap; lift room 24.7 bits
+L5 | 51.9 26.1 22.6 | 192.7 213.9 181.8 | 24.3, 12.6 | A SIS rank (headroom 2.6 bits); lift room 27.1 bits
+L6 | 44.3 27.5 25.5 | 191.9 185.2 227.1 | 26.3, 12.6 | A SIS rank (headroom 2.1 bits); digit base at storage cap; response base at storage cap; lift room 25.1 bits
+T  | 45.7 - - | 177.0 - - | terminal A headroom 0.8 bits; coefficient bound 2^14.97
+sum | bytes=75512 (catalog 70971, +4541) | next-witness cells=4086848 (catalog 3488128) | projections=6 | sumchecks=6 (degree 3 relation) | verifier model 4.54 ms | field 64 bits
+
