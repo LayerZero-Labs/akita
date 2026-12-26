@@ -4,17 +4,17 @@
 #[path = "projected_l2_kernels/levels.rs"]
 mod levels;
 
-use akita_algebra::EqPolynomial;
 use akita_cpu_backend::benchmark_support::PackedSignedDigits;
 use akita_cpu_backend::projected_l2::{
-    add_square_set_weights, fill_projection_transpose, project_segments,
+    add_projection_weights, add_square_set_weights, project_segments, PartCells, ProjectionBoundary,
 };
 use akita_error::AkitaError;
 use akita_params::{ProjectedCells, ProjectedL2Shape, ProjectedSquareSet};
+use akita_projection::transpose::PreparedTranspose;
 use akita_projection::{eval_transpose_slab, Projection};
 use akita_types::ProjectedL2Terms;
-use jolt_field::{Prime128Offset6A23801F as F, Ring};
-use levels::{level, Level};
+use jolt_field::{Field, Prime128Offset6A23801F as F, Ring};
+use levels::{level, plane_parts_level, Level};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::ops::Range;
@@ -23,16 +23,6 @@ const SEED: [u8; 32] = [0x5e; 32];
 
 fn random_field(rng: &mut StdRng, len: usize) -> Vec<F> {
     (0..len).map(|_| F::from_u64(rng.gen())).collect()
-}
-
-/// `MLE(table)(r)` by direct summation against the equality table.
-fn mle(table: &[F], r: &[F]) -> F {
-    EqPolynomial::evals(r)
-        .unwrap()
-        .iter()
-        .zip(table)
-        .map(|(&eq, &value)| eq * value)
-        .sum()
 }
 
 /// Whether witness cell `i` lies in `set`, by the definition of its cells.
@@ -181,15 +171,47 @@ fn square_set_table(shape: &ProjectedL2Shape, coefficients: &[F]) -> Vec<F> {
     table
 }
 
-/// The prover's Stage 2 tables (the square weights, each part's indicator
-/// and `Π_jᵀ(ρ_{Π,j}·λ_j)`) evaluate to the verifier's weights at a random
-/// point, and with the message of an honest witness they sum to the
-/// verifier's input claim.
+/// The table on the line through the children of pair `pair`, at `t`.
+fn line(table: &[F], pair: usize, t: F) -> F {
+    table[2 * pair] + t * (table[2 * pair + 1] - table[2 * pair])
+}
+
+fn bind(table: &mut Vec<F>, r: F) {
+    *table = (0..table.len() / 2)
+        .map(|pair| line(table, pair, r))
+        .collect();
+}
+
+/// The degree-3 polynomial through `values` at `0, 1, 2, 3`, at `r`.
+fn interpolate(values: [F; 4], r: F) -> F {
+    let nodes = [0u64, 1, 2, 3].map(F::from_u64);
+    (0..4)
+        .map(|i| {
+            let (numerator, denominator) = (0..4)
+                .filter(|&j| j != i)
+                .fold((F::from_u64(1), F::from_u64(1)), |(n, d), j| {
+                    (n * (r - nodes[j]), d * (nodes[i] - nodes[j]))
+                });
+            values[i] * numerator * denominator.inverse().unwrap()
+        })
+        .sum()
+}
+
+/// A Stage 2 sumcheck over the prover's tables (the square weights, each
+/// part's merged projection term `χ_{P_j}·Π_jᵀ(ρ_{Π,j}·λ_j)` in the linear
+/// table, and the straddling-pair corrections) meets the verifier: its
+/// first round sums to the input claim, every round to the previous
+/// round's value, and the last value to the verifier's weights at the
+/// bound point. Tables are filled window by window; with plane parts, a
+/// part has a boundary at every plane, so many pairs straddle per round.
 #[test]
-fn stage2_tables_match_the_verifier_terms() {
+fn stage2_rounds_match_the_verifier_terms() {
     let mut rng = StdRng::seed_from_u64(5);
-    for fold_digits in [1, 2] {
-        let level = level(4, fold_digits);
+    for (label, level) in [
+        ("one plane", level(4, 1)),
+        ("two planes", level(4, 2)),
+        ("plane parts", plane_parts_level(4)),
+    ] {
         let shape = &level.shape;
         let len = 1 << shape.domain_vars();
         let projections = projections(shape);
@@ -208,62 +230,93 @@ fn stage2_tables_match_the_verifier_terms() {
         let terms = terms.norm_check::<F>();
 
         let (square_batching, projection_batching) = batching.split_at(shape.square_sets().len());
-        let quadratic = square_set_table(shape, square_batching);
+        let mut quadratic = square_set_table(shape, square_batching);
         let negated: Vec<F> = square_batching.iter().map(|&rho| -rho).collect();
-        let square_linear = square_set_table(shape, &negated);
+        let mut linear = square_set_table(shape, &negated);
+        let parts: Vec<PartCells> = (0..shape.parts().len())
+            .map(|part| PartCells::new(shape, part).unwrap())
+            .collect();
         let mut lambda_rest = lambda.as_slice();
-        let products: Vec<(Vec<F>, Vec<F>)> = projections
-            .iter()
-            .enumerate()
-            .map(|(part, projection)| {
-                let membership: Vec<F> = shape
-                    .square_sets()
-                    .iter()
-                    .map(|set| F::from_u64(u64::from(set.part() == part)))
-                    .collect();
+        let scaled: Vec<Vec<F>> = (0..parts.len())
+            .map(|part| {
                 let (part_lambda, rest) = lambda_rest.split_at(shape.parts()[part].outputs());
                 lambda_rest = rest;
-                let scaled: Vec<F> = part_lambda
+                part_lambda
                     .iter()
                     .map(|&challenge| challenge * projection_batching[part])
-                    .collect();
-                let mut transpose = vec![F::from_u64(0); len];
-                for window in windows(len) {
-                    let start = window.start;
-                    fill_projection_transpose(projection, &scaled, start, &mut transpose[window])
-                        .unwrap();
-                }
-                (square_set_table(shape, &membership), transpose)
+                    .collect()
+            })
+            .collect();
+        let prepared: Vec<_> = projections
+            .iter()
+            .zip(&scaled)
+            .map(|(projection, lambda)| PreparedTranspose::new(projection, lambda).unwrap())
+            .collect();
+        for (prepared, part) in prepared.iter().zip(&parts) {
+            for window in windows(len) {
+                let start = window.start;
+                add_projection_weights(prepared, part, start, &mut linear[window]).unwrap();
+            }
+        }
+        let mut boundaries: Vec<_> = prepared
+            .iter()
+            .zip(&parts)
+            .map(|(prepared, part)| ProjectionBoundary::new(prepared, part).unwrap())
+            .collect();
+        let mut w: Vec<F> = (0..len)
+            .map(|x| {
+                digits
+                    .get(x)
+                    .map_or(F::from_u64(0), |&d| F::from_i64(d.into()))
             })
             .collect();
 
-        let r = random_field(&mut rng, shape.domain_vars());
-        let weights = terms.weights_at(&r).unwrap();
-        assert_eq!(
-            mle(&quadratic, &r),
-            weights.quadratic,
-            "{fold_digits} fold digits"
-        );
-        let linear = mle(&square_linear, &r)
-            + products
-                .iter()
-                .map(|(indicator, transpose)| mle(indicator, &r) * mle(transpose, &r))
-                .sum::<F>();
-        assert_eq!(linear, weights.linear, "{fold_digits} fold digits");
+        let mut claim = terms.claim();
+        let mut point = Vec::with_capacity(shape.domain_vars());
+        let mut straddled = 0;
+        for _ in 0..shape.domain_vars() {
+            let round: [F; 4] = std::array::from_fn(|t| {
+                let t = F::from_u64(t as u64);
+                let dense: F = (0..linear.len() / 2)
+                    .map(|pair| {
+                        let w = line(&w, pair, t);
+                        line(&linear, pair, t) * w
+                            + line(&quadratic, pair, t) * w * (w + F::from_u64(1))
+                    })
+                    .sum();
+                let corrections: F = boundaries
+                    .iter()
+                    .flat_map(ProjectionBoundary::pairs)
+                    .map(|pair| pair.correction(t) * line(&w, pair.pair, t))
+                    .sum();
+                dense + corrections
+            });
+            assert_eq!(round[0] + round[1], claim, "{label}");
+            straddled += boundaries.iter().map(|b| b.pairs().len()).sum::<usize>();
+            let r = F::from_u64(rng.gen());
+            claim = interpolate(round, r);
+            point.push(r);
+            for table in [&mut linear, &mut quadratic, &mut w] {
+                bind(table, r);
+            }
+            for boundary in &mut boundaries {
+                boundary.bind(r).unwrap();
+            }
+        }
+        assert!(straddled > 0, "{label}");
 
-        let sum: F = (0..len)
-            .map(|x| {
-                let w = digits
-                    .get(x)
-                    .map_or(F::from_u64(0), |&digit| F::from_i64(digit.into()));
-                let linear = square_linear[x]
-                    + products
-                        .iter()
-                        .map(|(indicator, transpose)| indicator[x] * transpose[x])
-                        .sum::<F>();
-                linear * w + quadratic[x] * w * (w + F::from_u64(1))
-            })
+        let weights = terms.weights_at(&point).unwrap();
+        assert_eq!(quadratic[0], weights.quadratic, "{label}");
+        let corrections: F = boundaries
+            .iter()
+            .map(|boundary| boundary.final_correction().unwrap())
             .sum();
-        assert_eq!(sum, terms.claim(), "{fold_digits} fold digits");
+        assert_eq!(linear[0] + corrections, weights.linear, "{label}");
+        let w = w[0];
+        assert_eq!(
+            claim,
+            weights.linear * w + weights.quadratic * w * (w + F::from_u64(1)),
+            "{label}"
+        );
     }
 }

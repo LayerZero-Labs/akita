@@ -21,7 +21,19 @@ pub(crate) struct Level {
 
 /// The level of `positions` positions per block at `fold_digits` fold
 /// digits: at one, the response is one square set; at two, one per plane.
+/// One part holds every segment.
 pub(crate) fn level(positions: usize, fold_digits: usize) -> Level {
+    derive_level(positions, fold_digits, false)
+}
+
+/// The level of `positions` positions per block at two fold digits, with
+/// the low response plane alone in the first part and the top plane, the
+/// opening and the inner image in the second.
+pub(crate) fn plane_parts_level(positions: usize) -> Level {
+    derive_level(positions, 2, true)
+}
+
+fn derive_level(positions: usize, fold_digits: usize, plane_parts: bool) -> Level {
     let challenges = FoldChallengeDistribution::production_for_ring_dim(RING).unwrap();
     let mut lp = CommittedGroupParams::params_only(
         SisModulusProfileId::Q128Offset6A23801F,
@@ -52,7 +64,13 @@ pub(crate) fn level(positions: usize, fold_digits: usize) -> Level {
             layout.live_coeff_len(),
         );
         let (response_len, opening_len, inner_image_len, _) = segments;
-        set_stored(&mut lp, response_len, opening_len, inner_image_len);
+        set_stored(
+            &mut lp,
+            response_len,
+            opening_len,
+            inner_image_len,
+            plane_parts,
+        );
         let a_cap = lp.projected_response_cap().unwrap().unwrap();
         let inner_width = lp.inner().matrix.input_width();
         lp.own_group_mut().profile.inner.matrix =
@@ -96,12 +114,13 @@ fn set_stored(
     response_len: usize,
     opening_len: usize,
     inner_image_len: usize,
+    plane_parts: bool,
 ) {
     let piece = |cells, end: usize, cap| ProjectedPiece {
         cells,
         start: 0,
         end,
-        part: 0,
+        part: u32::from(plane_parts && cells != ProjectedCells::ResponsePlane { plane: 0 }),
         cap,
     };
     let planes = lp.num_digits_fold();
@@ -151,19 +170,27 @@ fn set_stored(
         let top_cap = (estimate.saturating_sub(2)..=estimate + 2)
             .find(|&top_cap| {
                 let mut probe = lp.clone();
-                probe.projected_l2 = Some(stored(acceptance_cap, plane_pieces(top_cap).collect()));
+                probe.projected_l2 = Some(stored(
+                    acceptance_cap,
+                    plane_pieces(top_cap).collect(),
+                    plane_parts,
+                ));
                 probe.projected_response_cap().is_ok()
             })
             .expect("the top plane's envelope lies near its estimate");
         pieces.splice(0..0, plane_pieces(top_cap));
     }
-    lp.projected_l2 = Some(stored(acceptance_cap, pieces));
+    lp.projected_l2 = Some(stored(acceptance_cap, pieces, plane_parts));
 }
 
-fn stored(response_acceptance_cap: u128, pieces: Vec<ProjectedPiece>) -> ProjectedL2Params {
+fn stored(
+    response_acceptance_cap: u128,
+    pieces: Vec<ProjectedPiece>,
+    plane_parts: bool,
+) -> ProjectedL2Params {
     ProjectedL2Params {
         response_acceptance_cap,
-        parts: vec![ProjectedL2Fixture::PART],
+        parts: vec![ProjectedL2Fixture::PART; 1 + usize::from(plane_parts)],
         pieces,
         challenge_filter: ChallengeFilter::Unfiltered,
     }

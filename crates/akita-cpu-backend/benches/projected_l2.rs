@@ -3,7 +3,9 @@
 //! `nu17` projects 66,304 cells of a 117,056-cell next witness in a `2^17`
 //! domain, the size of a first-slice dense fold at ring dimension 64;
 //! `nu17_planes` projects the same cells with the response in two digit
-//! planes; `nu20` projects 525,056 cells of 575,808 in `2^20`.
+//! planes; `nu17_plane_parts` puts the low plane in a part of its own, whose
+//! weights and boundary the projection benchmarks measure; `nu20` projects
+//! 525,056 cells of 575,808 in `2^20`.
 //!
 //! ```bash
 //! cargo bench -p akita-cpu-backend --bench projected_l2 --features parallel,projected-l2
@@ -14,8 +16,9 @@ mod levels;
 
 use akita_cpu_backend::benchmark_support::PackedSignedDigits;
 use akita_cpu_backend::projected_l2::{
-    add_square_set_weights, fill_projection_transpose, project_segments,
+    add_projection_weights, add_square_set_weights, project_segments, PartCells, ProjectionBoundary,
 };
+use akita_projection::transpose::PreparedTranspose;
 use akita_projection::Projection;
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use jolt_field::{Prime128Offset6A23801F as F, Ring};
@@ -26,10 +29,12 @@ const SEED: [u8; 32] = [0x5e; 32];
 fn projected_l2(c: &mut Criterion) {
     let mut group = c.benchmark_group("projected_l2");
     group.sample_size(10);
-    for (name, positions, fold_digits) in
-        [("nu17", 512, 1), ("nu17_planes", 256, 2), ("nu20", 4096, 1)]
-    {
-        let level = levels::level(positions, fold_digits);
+    for (name, level) in [
+        ("nu17", levels::level(512, 1)),
+        ("nu17_planes", levels::level(256, 2)),
+        ("nu17_plane_parts", levels::plane_parts_level(256)),
+        ("nu20", levels::level(4096, 1)),
+    ] {
         let shape = &level.shape;
         let len = 1usize << shape.domain_vars();
         let digits = PackedSignedDigits::from_i8_digits_auto(
@@ -38,7 +43,9 @@ fn projected_l2(c: &mut Criterion) {
                 .collect(),
         );
         let plan = shape.projection_plan(0).unwrap();
-        let projections = vec![Projection::sample(plan, SEED)];
+        let projections: Vec<_> = (0..shape.parts().len())
+            .map(|part| Projection::sample(shape.projection_plan(part).unwrap(), SEED))
+            .collect();
 
         group.bench_function(BenchmarkId::new("project_segments", name), |b| {
             b.iter(|| {
@@ -66,9 +73,22 @@ fn projected_l2(c: &mut Criterion) {
         let lambda: Vec<F> = (0..plan.num_outputs())
             .map(|i| F::from_u64(7 + 13 * i as u64))
             .collect();
-        group.bench_function(BenchmarkId::new("projection_transpose", name), |b| {
+        let part = PartCells::new(shape, 0).unwrap();
+        group.bench_function(BenchmarkId::new("projection_weights", name), |b| {
             b.iter(|| {
-                fill_projection_transpose(&projections[0], &lambda, 0, &mut table).unwrap();
+                let prepared = PreparedTranspose::new(&projections[0], &lambda).unwrap();
+                add_projection_weights(&prepared, &part, 0, &mut table).unwrap();
+            });
+        });
+        group.bench_function(BenchmarkId::new("projection_boundary", name), |b| {
+            let prepared = PreparedTranspose::new(&projections[0], &lambda).unwrap();
+            b.iter(|| {
+                let mut boundary = ProjectionBoundary::new(&prepared, &part).unwrap();
+                for round in 0..shape.domain_vars() {
+                    black_box(boundary.pairs());
+                    boundary.bind(F::from_u64(5 + round as u64)).unwrap();
+                }
+                black_box(boundary.final_correction().unwrap())
             });
         });
     }

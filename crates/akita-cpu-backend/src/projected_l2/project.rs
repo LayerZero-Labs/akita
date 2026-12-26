@@ -54,7 +54,7 @@ pub fn project_segments(
                 "projection of part {part} was not sampled for its plan"
             )));
         }
-        let cells = PartCells::new(digits.view(), shape, part)?;
+        let cells = PartReader::new(digits.view(), shape, part)?;
         let (y, sums) = projection.project_input(&cells)?;
         for ((set_index, set, _), sum) in cells.sets.iter().zip(sums) {
             if sum > set.cap() {
@@ -88,7 +88,7 @@ pub fn project_segments(
 /// The cells of one projected part, summarized by the square sum of each of
 /// its square sets. [`ProjectionInput::read`] holds the kernel's only access
 /// to the witness store.
-struct PartCells<'a> {
+struct PartReader<'a> {
     digits: PackedSignedDigitView<'a>,
     /// The part's square sets with their shape indices and cells, in shape
     /// order.
@@ -96,7 +96,7 @@ struct PartCells<'a> {
     support: Range<usize>,
 }
 
-impl<'a> PartCells<'a> {
+impl<'a> PartReader<'a> {
     fn new(
         digits: PackedSignedDigitView<'a>,
         shape: &'a ProjectedL2Shape,
@@ -129,7 +129,7 @@ impl<'a> PartCells<'a> {
     }
 }
 
-impl ProjectionInput for PartCells<'_> {
+impl ProjectionInput for PartReader<'_> {
     type Summary = Vec<u128>;
 
     fn support(&self) -> Range<usize> {
