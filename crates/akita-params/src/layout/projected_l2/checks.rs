@@ -25,8 +25,8 @@ use crate::{
 };
 use akita_error::AkitaError;
 use akita_projection::{
-    ProjectionPlan, MAX_HONEST_ABORT_BITS, MAX_NU_Z, MIN_NU_Z, Q128_MODULUS, Q64_MODULUS,
-    TOPOLOGY_2L_4X_43_40, TOPOLOGY_3L_4X_43_43_40,
+    ProjectionPlan, MAX_NU_Z, MIN_NU_Z, Q128_MODULUS, Q64_MODULUS, TOPOLOGY_2L_4X_43_40,
+    TOPOLOGY_3L_4X_43_43_40,
 };
 use std::fmt::Display;
 use std::ops::Range;
@@ -111,12 +111,32 @@ pub(crate) fn derive_shape(
 pub(crate) struct CheckedLevel {
     modulus: u128,
     live_coeff_len: usize,
-    /// Each part's square-norm cap, cell bound and honest abort bits.
-    parts: Vec<(u128, u32, u32)>,
+    parts: Vec<PartPlanInputs>,
     square_sets: Vec<ProjectedSquareSet>,
     planes: ResponsePlanes,
     cap_z2: u128,
     response_shift: Option<ResponseShift>,
+}
+
+/// The inputs of one part's projection plan other than the round count `ν`.
+#[derive(Clone, Copy)]
+struct PartPlanInputs {
+    square_norm_cap: u128,
+    cell_abs_bound: u32,
+    honest_abort_bits: u32,
+}
+
+impl PartPlanInputs {
+    /// The inputs are in the range [`ProjectionPlan::select_for_modulus`]
+    /// accepts.
+    fn check(self, modulus: u128) -> Result<(), AkitaError> {
+        ProjectionPlan::check_inputs(
+            modulus,
+            self.square_norm_cap,
+            u64::from(self.cell_abs_bound),
+            self.honest_abort_bits,
+        )
+    }
 }
 
 /// Run the level checks on `stored` that do not read the level's Stage-2
@@ -233,20 +253,17 @@ pub(crate) fn check_level(
                 usize::try_from(piece.part).is_ok_and(|piece_part| piece_part == index)
             }))
             .ok_or_else(|| reject(format!("part {index}'s cap overflows")))?;
-            // The plan's inputs that do not depend on `ν` are in its range, so
-            // a plan refused at `ν` is refused for want of a lift budget.
-            if square_norm_cap == 0 || square_norm_cap >= modulus {
-                return Err(reject(format!(
-                    "part {index}'s cap {square_norm_cap} is outside 1..q"
-                )));
-            }
-            if !(1..=MAX_HONEST_ABORT_BITS).contains(&part.honest_abort_bits) {
-                return Err(reject(format!(
-                    "part {index}'s abort bits {} are outside 1..={MAX_HONEST_ABORT_BITS}",
-                    part.honest_abort_bits
-                )));
-            }
-            Ok((square_norm_cap, cell_abs_bound, part.honest_abort_bits))
+            let inputs = PartPlanInputs {
+                square_norm_cap,
+                cell_abs_bound,
+                honest_abort_bits: part.honest_abort_bits,
+            };
+            // With these in range, a plan refused at `ν` is refused for want
+            // of a lift budget.
+            inputs
+                .check(modulus)
+                .map_err(|error| reject(format!("part {index}: {error}")))?;
+            Ok(inputs)
         })
         .collect::<Result<Vec<_>, AkitaError>>()?;
     check_outer_open_radii(stored)?;
@@ -413,22 +430,20 @@ impl CheckedLevel {
     fn resolve(self, domain_vars: usize) -> Result<ProjectedL2Shape, AkitaError> {
         check_domain(domain_vars, self.live_coeff_len)?;
         let mut parts = Vec::with_capacity(self.parts.len());
-        for (index, &(square_norm_cap, cell_abs_bound, honest_abort_bits)) in
-            self.parts.iter().enumerate()
-        {
+        for (index, inputs) in self.parts.iter().enumerate() {
             let plan = select_plan(
                 self.modulus,
                 domain_vars,
-                square_norm_cap,
-                cell_abs_bound,
-                honest_abort_bits,
+                inputs.square_norm_cap,
+                inputs.cell_abs_bound,
+                inputs.honest_abort_bits,
             )
             .map_err(|error| no_plan(format!("part {index} has no lift budget: {error}")))?;
             check_topology(&plan)?;
             parts.push(ProjectedPartShape {
-                square_norm_cap,
-                cell_abs_bound,
-                honest_abort_bits,
+                square_norm_cap: inputs.square_norm_cap,
+                cell_abs_bound: inputs.cell_abs_bound,
+                honest_abort_bits: inputs.honest_abort_bits,
                 outputs: plan.num_outputs(),
                 packed_image_bytes: plan.packed_image_bytes(),
             });

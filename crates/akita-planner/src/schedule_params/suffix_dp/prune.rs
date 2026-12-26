@@ -5,7 +5,12 @@ use akita_params::{active_setup_field_len, OpeningClaimsLayout};
 
 use crate::schedule_params::{level_setup_field_elements, pareto};
 
-type LevelFrontierEntry = ([usize; 7], OnceCell<Vec<u8>>, super::PlannedFoldCandidate);
+type LevelFrontierEntry = (
+    [usize; 7],
+    Option<u128>,
+    OnceCell<Vec<u8>>,
+    super::PlannedFoldCandidate,
+);
 
 pub(super) fn level_candidates(
     opening_layout: &OpeningClaimsLayout,
@@ -38,12 +43,22 @@ pub(super) fn level_candidates(
             // nonce bytes, so wider nonces of the same byte length tie.
             candidate.fold_cost.nonce_max_bytes(),
         ];
+        // The coordinates do not price a projected-L2 level's messages, whose
+        // caps scale with the draw's `κ₂²`. Two projected-L2 forms are
+        // compared only at the same per-attempt loss, which separates the
+        // draws a level offers; their child states keep the loss only as its
+        // run-out horizon (`ProjectedAncestor::horizon`).
+        let projected_loss = params
+            .projected_l2
+            .is_some()
+            .then(|| params.projected_attempt_loss())
+            .transpose()?;
         let descriptor = OnceCell::new();
         pareto::insert(
             &mut frontier,
-            (coords, descriptor, candidate),
-            |(best, best_descriptor, best_candidate),
-             (candidate, candidate_descriptor, candidate_entry)| {
+            (coords, projected_loss, descriptor, candidate),
+            |(best, best_loss, best_descriptor, best_candidate),
+             (candidate, candidate_loss, candidate_descriptor, candidate_entry)| {
                 best_candidate.params.payload_mode == candidate_entry.params.payload_mode
                     && best_candidate.params.ring_relation_mode
                         == candidate_entry.params.ring_relation_mode
@@ -72,6 +87,7 @@ pub(super) fn level_candidates(
                     && best_candidate.next_witness_len == candidate_entry.next_witness_len
                     && best_candidate.next_source_moment == candidate_entry.next_source_moment
                     && best_candidate.next_projected == candidate_entry.next_projected
+                    && best_loss == candidate_loss
                     && {
                         // Descriptors only break exact coordinate ties. Cache
                         // them on demand; unequal costs need no serialization.
@@ -100,6 +116,6 @@ pub(super) fn level_candidates(
     }
     Ok(frontier
         .into_iter()
-        .map(|(_, _, candidate)| candidate)
+        .map(|(_, _, _, candidate)| candidate)
         .collect())
 }

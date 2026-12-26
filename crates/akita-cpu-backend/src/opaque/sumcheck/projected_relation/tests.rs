@@ -146,7 +146,7 @@ fn prove_level(level: &Level, relation: Relation, shift: Option<i128>, rng: &mut
         domain_len,
         weights,
         opening,
-        ProjectedL2Stage2 {
+        ProjectedL2NormCheckInputs {
             shape,
             terms: &terms,
             projections: &projections,

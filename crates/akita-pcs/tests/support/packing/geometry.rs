@@ -96,7 +96,7 @@ pub(super) fn universal_fold_digit_depth(
     num_chunks: usize,
 ) -> Result<usize, AkitaError> {
     let d_a = params.d_a;
-    let witness_norms = FoldWitnessNorms::bounded(params.log_basis_inner, d_a);
+    let witness_norms = FoldWitnessNorms::bounded(params.log_basis_inner, d_a)?;
     let width_s = params
         .num_positions_per_block
         .checked_mul(params.num_digits_inner)
@@ -149,7 +149,7 @@ pub(super) fn retarget_synthetic_terminal<Cfg: CommitmentConfig>(
     terminal.fold_challenge_config = Cfg::ring_challenge_config(terminal_d)?;
     terminal.blocks.live_ring_elements_per_claim = terminal.input_witness_len / terminal_d;
     let terminal_witness_norms =
-        FoldWitnessNorms::bounded(terminal.inner.digits.log_basis, terminal_d);
+        FoldWitnessNorms::bounded(terminal.inner.digits.log_basis, terminal_d)?;
     let ring_dimension = terminal_d
         .try_into()
         .map_err(|_| AkitaError::InvalidSetup("packing terminal dimension exceeds u32".into()))?;

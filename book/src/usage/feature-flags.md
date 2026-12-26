@@ -127,6 +127,18 @@ scripts/binary-full-size.sh --log-carriers 10 --shape binary-claim --field p64
 
 The default is `--field p128`.
 
+## Projected L2 norm check
+
+The opt-in `projected-l2` feature, off by default, compiles the
+[projected L2 norm check](../../../specs/projected-l2-norm-check.md). A fold
+level that carries it bounds its next witness with one structured random
+projection per part and exact square sums in the relation sumcheck, in place
+of the Stage 1 digit-range proof. The feature also admits `I32` terminal
+coefficients under an opted-in terminal response policy, and dimension-32 B
+and D matrices on q128 and q64. Each takes effect only where a catalog's
+policy or schedule selects it; enabling the feature leaves the setup,
+commitment, and proof bytes of every existing configuration unchanged.
+
 ## Guest inline backends
 
 These features matter only to a Jolt RISC-V guest verifier. On `riscv64` they
