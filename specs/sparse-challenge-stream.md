@@ -225,11 +225,12 @@ completeness slack at the certified rate for every count up to `d = 256` (see
 the end of the next section).
 
 The D256 and D512 rows exist only with the off-by-default `projected-l2`
-feature of `akita-challenges`. No schedule selects them: the selective-L2
+feature of `akita-challenges`. No selective-L2 schedule selects them: that
 route keeps the unfiltered shell at those dimensions, and a family draws under
-one of them only when it is built with the row's rejection, as the projected
-L2 norm check (#538) will. Their root tables reflect the first-quadrant
-entries, so the predicate is exactly invariant under `x -> x^j` for odd `j`
+one of them only when it is built with the row's rejection, as a projected-L2
+level's stored filter choice builds it (`specs/projected-l2-norm-check.md`,
+Filter choice). Their root tables reflect the first-quadrant entries, so the
+predicate is exactly invariant under `x -> x^j` for odd `j`
 (`RootRounding::Reflected` in `crates/akita-challenges/src/operator_norm.rs`).
 
 ### Pool size for the operator-norm families

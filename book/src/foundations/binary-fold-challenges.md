@@ -173,10 +173,10 @@ challenge-family table.
 
 The first profile for a scalar ring initializes one process-wide cumulative
 binomial row through `LazyLock`. Later profiles and samplers reuse it. The cold
-path now performs `d` exact binomial-recurrence steps and retains `d + 1`
-`BigUint` values: 163 entries for degree 162 or 487 for degree 486. It does not
-construct the former quadratic Pascal triangle. Keep this one-time
-initialization outside hot sampling benchmarks.
+path performs `d` exact binomial-recurrence steps and retains `d + 1`
+`BigUint` values: 163 entries for degree 162 or 487 for degree 486, with no
+quadratic Pascal triangle. Keep this one-time initialization outside hot
+sampling benchmarks.
 
 An earlier `sparse_challenge` Criterion benchmark, before the native transcript
 cutover, constructed profiles before timing and compared fixed and bounded

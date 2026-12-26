@@ -55,7 +55,7 @@ impl BinaryRootRowCounts {
     }
 }
 
-/// Row ranges in the new roster order: all coefficient rows first, then each
+/// Row ranges in roster order: all coefficient rows first, then each
 /// binary's word/B/D/prime rows, then each ordinary's linear/negative-bit rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BinaryRootGroupRows {
