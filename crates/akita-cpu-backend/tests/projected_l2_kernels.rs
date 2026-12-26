@@ -4,6 +4,7 @@
 #[path = "projected_l2_kernels/levels.rs"]
 mod levels;
 
+use akita_algebra::poly::multilinear_eval;
 use akita_cpu_backend::benchmark_support::{PackedSignedDigits, WitnessCoeffs};
 use akita_cpu_backend::projected_l2::{
     add_projection_weights, add_square_set_weights, project_segments, PartCells, ProjectionBoundary,
@@ -11,10 +12,10 @@ use akita_cpu_backend::projected_l2::{
 use akita_error::AkitaError;
 use akita_params::{ProjectedCells, ProjectedL2Shape, ProjectedSquareSet};
 use akita_projection::transpose::PreparedTranspose;
-use akita_projection::{eval_transpose_slab, Projection};
+use akita_projection::{eval_transpose_at_point, eval_transpose_slab, Projection};
 use akita_types::ProjectedL2Terms;
 use jolt_field::{Field, Prime128Offset6A23801F as F, Ring};
-use levels::{level, plane_parts_level, Level};
+use levels::{level, odd_parts_level, plane_parts_level, Level};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::ops::Range;
@@ -112,11 +113,18 @@ fn images_and_square_sums_match_their_definitions() {
                         cells[i] = F::from_i64(i64::from(digits[i]));
                     }
                 }
-                // ⟨λ, Πw⟩ = ⟨Πᵀλ, w⟩ at random λ fixes the image.
+                // ⟨λ, Πw⟩ = ⟨Πᵀλ, w⟩ at random λ fixes the image, with the
+                // table of Πᵀλ pinned to the verifier's point evaluation.
                 for _ in 0..2 {
                     let lambda = random_field(&mut rng, plan.num_outputs());
                     let mut transpose = vec![F::from_u64(0); plan.domain_len()];
                     eval_transpose_slab(&plan, SEED, &lambda, 0, &mut transpose).unwrap();
+                    let point = random_field(&mut rng, shape.domain_vars());
+                    assert_eq!(
+                        multilinear_eval(&transpose, &point).unwrap(),
+                        eval_transpose_at_point(&plan, SEED, &lambda, &point).unwrap(),
+                        "part {part} at {fold_digits} fold digits"
+                    );
                     let projected: F = lambda
                         .iter()
                         .zip(&image.y)
@@ -150,7 +158,7 @@ fn a_square_sum_above_its_cap_is_rejected() {
         &projections(&level.shape),
     );
     assert!(
-        matches!(result, Err(AkitaError::InvalidInput(_))),
+        matches!(&result, Err(AkitaError::InvalidInput(message)) if message.contains("above its cap")),
         "{result:?}"
     );
 }
@@ -202,10 +210,13 @@ fn interpolate(values: [F; 4], r: F) -> F {
 /// table, and the straddling-pair corrections) meets the verifier: its
 /// first round sums to the input claim, every round to the previous
 /// round's value, and the last value to the verifier's weights at the
-/// bound point. Tables are filled window by window; with plane parts, a
+/// bound point. Tables are filled window by window. With plane parts, a
 /// part has a boundary at every plane, so many pairs straddle per round,
 /// and at sixteen positions enough that the folds split their block reads
-/// across threads.
+/// across threads. With odd parts, edges fall on odd cells and inside
+/// layer-zero fibers, a part has a one-cell run, and pairs straddle from the
+/// first round on, while layer zero is bound: at `2^16` cells layer zero has
+/// radix 16, and at `2^20` radix 256.
 #[test]
 fn stage2_rounds_match_the_verifier_terms() {
     let mut rng = StdRng::seed_from_u64(5);
@@ -214,6 +225,8 @@ fn stage2_rounds_match_the_verifier_terms() {
         ("two planes", level(4, 2)),
         ("plane parts", plane_parts_level(4)),
         ("plane parts, many edges", plane_parts_level(16)),
+        ("odd parts", odd_parts_level(4)),
+        ("odd parts, wide layer zero", odd_parts_level(4096)),
     ] {
         let shape = &level.shape;
         let len = 1 << shape.domain_vars();
