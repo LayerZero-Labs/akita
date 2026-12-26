@@ -58,7 +58,7 @@ impl CommittedGroupParams {
     /// # Errors
     ///
     /// The errors of the draws' run-out bounds
-    /// ([`akita_challenges::FoldChallengeFamily::run_out_bound`]):
+    /// (`akita_challenges::FoldChallengeFamily::run_out_bound`):
     /// [`AkitaError::UnsupportedSchedule`] for a draw past its certificate
     /// row's run-out table, or for any fold without the `projected-l2`
     /// feature, under which no fold runs the check.
