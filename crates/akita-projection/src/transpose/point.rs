@@ -1,8 +1,6 @@
 use akita_error::AkitaError;
 use core::any::Any;
 use jolt_field::{Ext2, Field, Prime64Offset59, Unreduced, Zero};
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 
 use super::check_eval_inputs;
 use super::selectors::{
@@ -45,7 +43,10 @@ pub fn dot_product<F: Field + 'static>(a: &[F], b: &[F]) -> F {
 /// The point uses Akita's little-endian bit order (`r[0]` binds the least
 /// significant bit).
 ///
-/// Workers fill disjoint tiles of a single accumulator. See the
+/// This is the verifier's evaluator. It streams the selectors through the
+/// portable kernels on the calling thread in every build, so the `simd` and
+/// `parallel` features, which a prover dependency may turn on, leave the
+/// verifier's code path unchanged. See the
 /// [module documentation](crate::transpose) for the buffer bounds.
 ///
 /// # Errors
@@ -172,7 +173,7 @@ fn eval_point<F: Field + 'static>(
                 LayerSelectors::Stream(key) => match &luts {
                     SelectorLuts::Limbs(luts) => {
                         limb_acc.resize(width, [0; 4]);
-                        let kernel = Backend::best_available();
+                        let kernel = Backend::Portable;
                         stream_batches(
                             key,
                             group * group_bytes,
@@ -222,7 +223,7 @@ fn eval_point<F: Field + 'static>(
         LayerSelectors::Stream(key) => match luts {
             SelectorLuts::Limbs(luts) => {
                 let mut acc = vec![[0; 4]; radix];
-                let backend = Backend::best_available();
+                let backend = Backend::Portable;
                 stream_dot(
                     &key,
                     &mut acc,
@@ -253,12 +254,12 @@ fn eval_point<F: Field + 'static>(
 }
 
 /// Accumulate selector rows for the group beginning at `base`.
-fn stream_batches<A: Send, L: Sync>(
+fn stream_batches<A, L>(
     key: &[u8; 32],
     base: usize,
     acc: &mut [A],
     luts: &[L],
-    add_rows: impl Fn(&mut [A], &[u8], usize, usize, &[L], bool) + Sync,
+    add_rows: impl Fn(&mut [A], &[u8], usize, usize, &[L], bool),
 ) {
     stream_with_tail(
         key,
@@ -273,13 +274,13 @@ fn stream_batches<A: Send, L: Sync>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stream_dot<A: Send, L: Sync, F: Field + 'static>(
+fn stream_dot<A, L, F: Field + 'static>(
     key: &[u8; 32],
     acc: &mut [A],
     luts: &[L],
-    add_rows: impl Fn(&mut [A], &[u8], usize, usize, &[L], bool) + Sync,
+    add_rows: impl Fn(&mut [A], &[u8], usize, usize, &[L], bool),
     (eq_lo, eq_hi): (&[F], &[F]),
-    decode: impl Fn(&[A], &mut [F]) + Sync,
+    decode: impl Fn(&[A], &mut [F]),
 ) -> F {
     stream_with_tail(
         key,
@@ -299,18 +300,18 @@ fn stream_dot<A: Send, L: Sync, F: Field + 'static>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stream_with_tail<A: Send, L: Sync, R: Send>(
+fn stream_with_tail<A, L, R>(
     key: &[u8; 32],
     base: usize,
     acc: &mut [A],
     luts: &[L],
-    add_rows: impl Fn(&mut [A], &[u8], usize, usize, &[L], bool) + Sync,
-    finish: impl Fn(usize, &[A]) -> R + Sync,
-    zero: impl Fn() -> R + Sync + Send,
-    merge: impl Fn(R, R) -> R + Sync + Send,
+    add_rows: impl Fn(&mut [A], &[u8], usize, usize, &[L], bool),
+    finish: impl Fn(usize, &[A]) -> R,
+    zero: impl Fn() -> R,
+    merge: impl Fn(R, R) -> R,
 ) -> R {
     let width = acc.len();
-    let backend = Backend::best_available();
+    let backend = Backend::Portable;
     let update = |(tile, columns): (usize, &mut [A])| {
         let mut bytes = [0; BATCH_ROWS * TILE];
         let mut scratch = ChaChaScratch::default();
@@ -332,15 +333,6 @@ fn stream_with_tail<A: Send, L: Sync, R: Send>(
         }
         finish(tile, columns)
     };
-    #[cfg(feature = "parallel")]
-    if width >= 4096 && rayon::current_num_threads() > 1 {
-        return acc
-            .par_chunks_mut(TILE)
-            .enumerate()
-            .with_min_len(4)
-            .map(update)
-            .reduce(zero, merge);
-    }
     acc.chunks_mut(TILE)
         .enumerate()
         .map(update)

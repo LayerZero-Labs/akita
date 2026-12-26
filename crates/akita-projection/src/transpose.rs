@@ -40,18 +40,17 @@
 //! fan-in, keep the largest coordinate cap satisfying its layer inequality.
 //! As the cap increases, a split can only drop out of the feasible set.
 //!
-//! **Point evaluation from a seed.** Workers share one accumulator with
-//! `c_in * radix` entries for one group. The upper layers use at most
-//! `512 * 2048 * 32 = 32 MiB`. Layer zero uses at most 1 MiB after the
-//! upper buffer is freed (512 KiB for Q128). The lookup tables use at most
-//! `128 * 256 * 16 = 512 KiB`, two boundaries use at most 16 KiB together,
-//! and the largest equality table uses 32 KiB. The two layer-zero equality
-//! tables together have at most 256 + 128 entries. Thus shared payload
-//! stays below 33 MiB. Each active worker has 4,096 selector bytes, 64
-//! bytes of ChaCha scratch and up to 256 decoded elements (8,256 bytes
-//! total). The calling thread also uses one 256-element upper-layer tile.
-//! A sampled point evaluation borrows the cores and replaces the streamed
-//! accumulator and workers with an 8 KiB limb tile.
+//! **Point evaluation from a seed.** One thread streams the selectors into
+//! one accumulator with `c_in * radix` entries for one group. The upper
+//! layers use at most `512 * 2048 * 32 = 32 MiB`. Layer zero uses at most
+//! 1 MiB after the upper buffer is freed (512 KiB for Q128). The lookup
+//! tables use at most `128 * 256 * 16 = 512 KiB`, two boundaries use at most
+//! 16 KiB together, and the largest equality table uses 32 KiB. The two
+//! layer-zero equality tables together have at most 256 + 128 entries. Thus
+//! the payload stays below 33 MiB, plus 4,096 selector bytes, 64 bytes of
+//! ChaCha scratch, up to 256 decoded elements (8,256 bytes in all) and one
+//! 256-element upper-layer tile. A sampled point evaluation borrows the
+//! cores and replaces the streamed accumulator with an 8 KiB limb tile.
 //!
 //! **Slab evaluation.** [`PreparedTranspose`] shares the sampled cores,
 //! one top contraction (at most `512 * 2048` elements, 16 MiB), its encoding

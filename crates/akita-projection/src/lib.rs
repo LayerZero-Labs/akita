@@ -27,7 +27,9 @@
 //! The crate uses the Rust standard library. The default `simd` feature enables
 //! NEON, AVX2, and AVX-512 kernels on supported CPUs. The portable backend is
 //! always available. The optional `parallel` feature enables SIMD and Rayon
-//! parallelism for core sampling, selector expansion, and projection evaluation.
+//! parallelism for core sampling, selector expansion, and the prover's forward
+//! and transpose passes. [`eval_transpose_at_point`], the verifier's
+//! evaluator, runs the portable kernels on one thread in every build.
 //!
 //! [FastBool: Efficient Booleanity Checking via Structured Modular Projections]: https://github.com/quangvdao/fast-bool
 //! [Projection Certificates]: https://github.com/quangvdao/projection-certificates
