@@ -653,14 +653,28 @@ the top plane's mean, at most `(√(Z_acc/N) + 2·H_low)/M` in magnitude, to the
 nearest integer. `response_shift_bound` (`akita-params`) is its one owner; the
 shift check, the intermediate bound and the top plane's cell bound read it.
 
-Every envelope of a shifted response and the shifted `cap_Z2` round each
-square root and each quotient up, so each is at least its real-valued formula
-and the planner's priced caps equal the verifier's derived ones: a lower
-plane's envelope is `⌈N·(B² + 2)/12⌉`, the top plane's
-`⌈((√Z_acc + Λ)/M)² + N/4⌉` and `cap_Z2 = ⌈(√Z_acc + 2Λ + Σ_k B^k/√N)²⌉`
-(route table), each evaluated with its inner roots rounded up
-(`shifted_lower_plane_cap`, `shifted_top_plane_cap`,
-`shifted_response_norm_cap`).
+Every envelope of a shifted response and the shifted `cap_Z2` are evaluated
+in integers, in the order below, with `L = (M − 1)/(B − 1)`, `V = B² + 2` and
+`⌈√x⌉` the least integer whose square is at least `x`. Each is at least its
+real-valued formula: a lower plane's `N·u_B`, the top plane's
+`((√Z_acc + Λ)/M)² + N/4` and `cap_Z2`'s `(√Z_acc + 2Λ + Σ_k B^k/√N)²` (route
+table). The stored caps must equal these integers exactly, so the planner's
+priced caps equal the verifier's derived ones.
+
+```text
+lower plane   ⌈N·V / 12⌉
+top plane     r = ⌈√⌈Z_acc·N·V / 3⌉⌉
+              ⌈(12·Z_acc + N·V·L² + 12·L·r + 3·N·M²) / (12·M²)⌉
+cap_Z2        s = ⌈√(N·Z_acc)⌉ + ⌈√⌈N²·L²·V / 3⌉⌉ + Σ_k B^k
+              ⌈s² / N⌉
+```
+
+The top plane's numerator is `12·M²·(((√Z_acc + Λ)/M)² + N/4)` with
+`12·Λ² = N·V·L²` and `L·r ≥ 2·√Z_acc·Λ` in place of `2·√Z_acc·Λ`; `s` bounds
+`√N·(√Z_acc + 2Λ) + Σ_k B^k`, with `2·√N·Λ = √(N²·L²·V/3)`. For `B` a power
+of two, `3` divides `V`, so the quotients by `3` are exact. The owners are
+`shifted_lower_plane_cap`, `shifted_top_plane_cap` and
+`shifted_response_norm_cap` (`akita-params`).
 
 **Opening and inner-image digits `ê`, `t̂`.** A segment of `n` field scalars
 with radix `b` and `δ'` digits shifts the integers `x̄ + T`, never reducing
