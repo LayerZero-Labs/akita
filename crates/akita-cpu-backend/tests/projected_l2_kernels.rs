@@ -223,17 +223,17 @@ fn interpolate(values: [F; 4], r: F) -> F {
 /// across threads. With odd parts, edges fall on odd cells and inside
 /// layer-zero fibers, a part has a one-cell run, and pairs straddle from the
 /// first round on, while layer zero is bound: at `2^16` cells layer zero has
-/// radix 16, and at `2^20` radix 256.
+/// radix 16, and at `2^20` radix 256 (`layer_zero_straddle`).
 #[test]
 fn stage2_rounds_match_the_verifier_terms() {
     let mut rng = StdRng::seed_from_u64(5);
-    for (label, level) in [
-        ("one plane", level(4, 1)),
-        ("two planes", level(4, 2)),
-        ("plane parts", plane_parts_level(4)),
-        ("plane parts, many edges", plane_parts_level(16)),
-        ("odd parts", odd_parts_level(4)),
-        ("odd parts, wide layer zero", odd_parts_level(4096)),
+    for (label, level, layer_zero_straddle) in [
+        ("one plane", level(4, 1), None),
+        ("two planes", level(4, 2), None),
+        ("plane parts", plane_parts_level(4), None),
+        ("plane parts, many edges", plane_parts_level(16), None),
+        ("odd parts, radix 16", odd_parts_level(4), Some(16)),
+        ("odd parts, radix 256", odd_parts_level(4096), Some(256)),
     ] {
         let shape = &level.shape;
         let len = 1 << shape.domain_vars();
@@ -293,6 +293,12 @@ fn stage2_rounds_match_the_verifier_terms() {
                     .map_or(F::from_u64(0), |&d| F::from_i64(d.into()))
             })
             .collect();
+
+        if let Some(radix) = layer_zero_straddle {
+            assert_eq!(projections[0].plan().radices()[0], radix, "{label}");
+            let first_round: usize = boundaries.iter().map(|b| b.pairs().len()).sum();
+            assert!(first_round > 0, "{label}");
+        }
 
         let mut claim = terms.claim();
         let mut point = Vec::with_capacity(shape.domain_vars());
