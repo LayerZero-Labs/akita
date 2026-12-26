@@ -69,6 +69,8 @@ mod lane_weights;
 use lane_weights::LaneWindow;
 pub(crate) use lane_weights::{RelationLaneWeights, RelationWeightFactorization};
 pub(crate) use reduced_dense::build_reduced_dense_relation_weights;
+#[cfg(feature = "projected-l2")]
+pub(crate) use stage2::CompiledStage2Weights;
 
 fn relation_d_group_width(
     lp: &CommittedGroupParams,

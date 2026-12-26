@@ -49,7 +49,7 @@ where
                 let source = request.source;
                 let plan = &request.plan;
                 let binding = self.binding(session, context)?;
-                let (parameters, _) = self.admitted_group(&binding)?;
+                let (parameters, _, _) = self.admitted_group(&binding)?;
                 if plan.ring_dimension() != parameters.inner_commit_matrix_params().ring_dimension()
                     || plan.positions_per_block() != parameters.num_positions_per_block()
                     || plan.live_blocks() != parameters.num_live_blocks()
@@ -171,15 +171,7 @@ where
         let binding = opening.operation_binding();
         self.validate_binding(&binding)?;
         binding.scope_lease().validate_context(context)?;
-        let (parameters, chunks) = self.admitted_group(&binding)?;
-        let (negative, positive) = parameters.fold_acceptance_digit_bounds();
-        let l2 = match parameters.inner_commit_matrix_params().security_route() {
-            InnerCommitSecurityRoute::Linf(_)
-            | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
-            InnerCommitSecurityRoute::L2 {
-                response_l2_sq_cap, ..
-            } => Some(response_l2_sq_cap),
-        };
+        let (parameters, chunks, acceptance) = self.admitted_group(&binding)?;
         if plan.ring_dimension() != parameters.inner_commit_matrix_params().ring_dimension()
             || plan.num_positions_per_block() != parameters.num_positions_per_block()
             || plan.num_digits() != parameters.num_digits_inner()
@@ -187,9 +179,7 @@ where
             || plan.opening_method() != parameters.opening_method()
             || plan.challenges().num_claims() != parameters.profile.group.num_polynomials()
             || plan.challenges().num_live_blocks_per_claim() != parameters.num_live_blocks()
-            || plan.acceptance().digit_negative_abs_bound() != negative
-            || plan.acceptance().digit_positive_bound() != positive
-            || plan.acceptance().response_l2_sq_cap() != l2
+            || plan.acceptance().acceptance() != acceptance
             || plan
                 .geometry()
                 .chunk_ranges()

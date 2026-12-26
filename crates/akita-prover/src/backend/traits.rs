@@ -130,6 +130,44 @@ where
         relation: &akita_types::RingRelationInstance<F>,
         plan: &crate::backend::ValidatedRecursiveWitnessPlan<'_, F>,
     ) -> Result<Self::WitnessHandle, AkitaError>;
+
+    /// A second handle on the build state of `build_handle`, which a
+    /// projected-L2 level's fold attempt finishes while the original stays
+    /// for the next attempt.
+    ///
+    /// A fork shares only state that finishing a build reads and never
+    /// writes, so finishing either handle leaves the other's build intact.
+    #[cfg(feature = "projected-l2")]
+    fn fork_recursive_witness_build(
+        &self,
+        _build_handle: &Self::WitnessBuildHandle,
+    ) -> Result<Self::WitnessBuildHandle, AkitaError> {
+        Err(AkitaError::UnsupportedSchedule(
+            "backend does not fork a recursive witness build for projected L2 fold attempts".into(),
+        ))
+    }
+
+    /// A projected-L2 level's message from its successor witness: every
+    /// part's image under its projection and every square set's exact square
+    /// sum, in shape order. `projections[j]` is part `j`'s projection,
+    /// sampled from its seed with the plan
+    /// [`ProjectedL2Shape::projection_plan`](akita_params::ProjectedL2Shape::projection_plan)
+    /// selects.
+    ///
+    /// Returns `None` when an image fails its plan's acceptance check, which
+    /// aborts the fold attempt. A returned message passes every check of the
+    /// verifier's decode.
+    #[cfg(feature = "projected-l2")]
+    fn project_recursive_witness(
+        &self,
+        _witness: &Self::WitnessHandle,
+        _shape: &akita_params::ProjectedL2Shape,
+        _projections: &[akita_projection::Projection],
+    ) -> Result<Option<akita_types::ProjectedL2Message>, AkitaError> {
+        Err(AkitaError::UnsupportedSchedule(
+            "backend does not project a recursive witness for the projected L2 norm check".into(),
+        ))
+    }
 }
 
 /// Commitment transition that consumes and replaces a witness handle.

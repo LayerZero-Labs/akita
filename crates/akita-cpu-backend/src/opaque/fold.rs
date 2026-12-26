@@ -1,4 +1,4 @@
-use super::balanced_decompose_centered_i32_i8_into;
+use super::decompose_response_planes;
 use super::witness_build as recursive_witness_builder;
 use crate::opaque::*;
 use crate::opaque::{DecomposeFoldWitness, FoldResponse};
@@ -12,6 +12,7 @@ use akita_types::RingMultiplierOpeningPoint;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field};
 use std::marker::PhantomData;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[inline]
 pub(crate) fn response_model_diagnostics_enabled() -> bool {
@@ -232,14 +233,15 @@ impl<F: Field> CpuAcceptedFold<F> {
                 centered.len(),
             )));
         }
+        let fold_digits = plan.fold_digits();
         let plane_count = rows
             .len()
-            .checked_mul(plan.num_digits_fold())
+            .checked_mul(fold_digits.num_digits)
             .ok_or_else(|| AkitaError::Internal("Z plane count overflow".into()))?;
         let expected_planes = plan
             .num_positions_per_block()
             .checked_mul(plan.num_digits_inner())
-            .and_then(|count| count.checked_mul(plan.num_digits_fold()))
+            .and_then(|count| count.checked_mul(fold_digits.num_digits))
             .ok_or_else(|| AkitaError::Internal("witness Z plane count overflow".into()))?;
         let range = plan.range();
         if plane_count != expected_planes || plane_count.checked_mul(D) != Some(range.len()) {
@@ -249,19 +251,38 @@ impl<F: Field> CpuAcceptedFold<F> {
                 range.len(),
             )));
         }
-        let num_digits_fold = plan.num_digits_fold();
-        let log_basis_open = plan.log_basis_open();
-        let generate = |row: &[i32; D], planes: &mut [[i8; D]]| {
-            balanced_decompose_centered_i32_i8_into(row, planes, log_basis_open);
-        };
-        if builder.try_write_generated_planes(range.start, rows, num_digits_fold, generate)? {
-            return Ok(());
+        let (num_digits_fold, log_basis) = (fold_digits.num_digits, fold_digits.log_basis);
+        if num_digits_fold > 1 && !(1..=8).contains(&log_basis) {
+            return Err(AkitaError::UnsupportedSchedule(format!(
+                "fold digits of radix 2^{log_basis} do not fit packed digits"
+            )));
         }
-        let mut planes = vec![[0i8; D]; plane_count];
-        cfg_iter!(rows)
-            .zip(cfg_chunks_mut!(&mut planes, num_digits_fold))
-            .for_each(|(row, planes)| generate(row, planes));
-        builder.write_at(range.start, planes.as_flattened())
+        let overflow = AtomicBool::new(false);
+        let generate = |row: &[i32; D], planes: &mut [[i8; D]]| {
+            if !decompose_response_planes(row, planes, log_basis) {
+                overflow.store(true, Ordering::Relaxed);
+            }
+        };
+        if !builder.try_write_generated_planes(range.start, rows, num_digits_fold, generate)? {
+            let mut planes = vec![[0i8; D]; plane_count];
+            cfg_iter!(rows)
+                .zip(cfg_chunks_mut!(&mut planes, num_digits_fold))
+                .for_each(|(row, planes)| generate(row, planes));
+            builder.write_at(range.start, planes.as_flattened())?;
+        }
+        // Extension seam: projected L2 norm check (#538). The top digit of an
+        // accepted projected-L2 response can leave `i8`. Refusing such a level
+        // before any grinding belongs to the prover's capacity admission,
+        // `FoldSchedule::validate_fold_response_capacity`, as the level's
+        // witness bound against the backend's cell width. Until that check
+        // exists, this one refuses the level after an accepted attempt; it
+        // stays as the release guard.
+        if overflow.into_inner() {
+            return Err(AkitaError::UnsupportedSchedule(
+                "a top fold digit does not fit packed digits".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn a_relation_quotients<const D: usize>(
@@ -431,11 +452,13 @@ fn admit_fold_response(
     observed_l2_sq: &mut Option<u128>,
 ) -> Result<bool, AkitaError> {
     let acceptance = plan.acceptance();
-    let (min, max) = response.signed_extrema();
-    if (min < 0 && u128::from(min.unsigned_abs()) > acceptance.digit_negative_abs_bound())
-        || (max > 0 && u128::from(max.unsigned_abs()) > acceptance.digit_positive_bound())
-    {
-        return Ok(false);
+    if let Some((negative, positive)) = acceptance.digit_range() {
+        let (min, max) = response.signed_extrema();
+        if (min < 0 && u128::from(min.unsigned_abs()) > negative)
+            || (max > 0 && u128::from(max.unsigned_abs()) > positive)
+        {
+            return Ok(false);
+        }
     }
     // `validate_fold_response_capacity` admits no schedule whose acceptance
     // range and worst case both exceed the `i32` carrier.

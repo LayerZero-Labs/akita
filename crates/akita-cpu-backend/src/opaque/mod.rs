@@ -100,6 +100,8 @@ pub(crate) use recursive::{
     CpuPreparedOpeningHandle, CpuRelationHandle, CpuStage1SessionHandle, CpuWitnessHandle,
     CpuWitnessOpeningHandle, RecursiveWitnessFlat, WitnessPhase,
 };
+#[cfg(feature = "projected-l2")]
+pub(crate) use relation_weights::CompiledStage2Weights;
 pub(crate) use relation_weights::RelationWeightDescription;
 impl<F, E> crate::opaque::ProverHandleFamily<F, E> for crate::opaque::CpuBackend<F, E>
 where
@@ -373,6 +375,26 @@ where
         witness_handle.initialize_relation_plan(relation, &level)?;
         witness_handle.set_operation_binding(self.next_binding(parent_binding)?);
         Ok(witness_handle)
+    }
+
+    #[cfg(feature = "projected-l2")]
+    fn fork_recursive_witness_build(
+        &self,
+        build_handle: &Self::WitnessBuildHandle,
+    ) -> Result<Self::WitnessBuildHandle, AkitaError> {
+        self.validate_binding(&build_handle.binding)?;
+        Ok(build_handle.fork())
+    }
+
+    #[cfg(feature = "projected-l2")]
+    fn project_recursive_witness(
+        &self,
+        witness: &Self::WitnessHandle,
+        shape: &akita_params::ProjectedL2Shape,
+        projections: &[akita_projection::Projection],
+    ) -> Result<Option<akita_types::ProjectedL2Message>, AkitaError> {
+        self.validate_binding(&witness.operation_binding())?;
+        crate::projected_l2::project_segments(witness.logical.coeffs(), shape, projections)
     }
 }
 
@@ -939,13 +961,12 @@ where
 
 pub(crate) mod witness_build;
 pub(crate) use witness_build::CpuCommitmentMaterialHandle;
-pub(crate) use witness_build::{
-    balanced_decompose_centered_i32_i8_into, CpuCommitmentMaterial,
-    CpuRecursiveWitnessAssemblyState, OpaqueCompressionState, OpaqueInnerRelationState,
-    PreparedOpeningWitness,
-};
 #[cfg(test)]
 pub(crate) use witness_build::{cpu_recursive_witness_build, RingRelationWitness};
+pub(crate) use witness_build::{
+    decompose_response_planes, CpuCommitmentMaterial, CpuRecursiveWitnessAssemblyState,
+    OpaqueCompressionState, OpaqueInnerRelationState, PreparedOpeningWitness,
+};
 #[cfg(test)]
 pub(crate) use witness_build::{
     fold_coefficient_packing_group, materialize_coefficient_packing_d_input,

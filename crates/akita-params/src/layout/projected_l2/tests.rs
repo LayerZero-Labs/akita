@@ -581,6 +581,106 @@ fn the_response_norm_check_holds_square_sums_to_cap_z2() {
     }
 }
 
+/// `⌈((√2^30 + √512·292)/512)²⌉`, of `5,914.33…`: the top plane's cap at
+/// four fold digits of radix 8, where `M = 512` and `H_low = 292`.
+const FOUR_DIGIT_TOP_PLANE_CAP: u128 = 5_915;
+
+/// Square sums of `z`'s cells on each square set of `shape`: the whole
+/// response, or its planes in balanced digits of radix 8 below the top one
+/// and the carry in the top digit. Every other set is empty.
+fn response_square_sums(shape: &ProjectedL2Shape, planes: usize, z: &[i64]) -> Vec<u128> {
+    let mut plane_sums = vec![0u128; planes];
+    for &c in z {
+        let mut rest = c;
+        for (plane, sum) in plane_sums.iter_mut().enumerate() {
+            let digit = if plane + 1 == planes {
+                rest
+            } else {
+                (rest + 4).rem_euclid(8) - 4
+            };
+            *sum += (digit * digit) as u128;
+            rest = (rest - digit) / 8;
+        }
+    }
+    shape
+        .square_sets()
+        .iter()
+        .map(|set| match set.cells() {
+            ProjectedCells::Response => z.iter().map(|c| (c * c) as u128).sum(),
+            ProjectedCells::ResponsePlane { plane } => plane_sums[plane as usize],
+            ProjectedCells::Opening | ProjectedCells::InnerImage => 0,
+        })
+        .collect()
+}
+
+/// Acceptance at `‖z‖² ≤ Z_acc` implies the verifier's response checks at
+/// one, two and four fold digits: responses with `‖z‖² = Z_acc` exactly
+/// keep every response square set within its cap and pass the
+/// response-norm check. At one digit the response is one square set; at two
+/// and four the worst cases put every low digit at `−4`, the lower planes'
+/// cap exactly, and carry the rest into the top plane.
+#[test]
+fn an_accepted_response_passes_the_response_norm_check() {
+    let direct = Fixture::new(1);
+    let mut lp = direct.lp.clone();
+    lp.projected_l2 = Some(direct.stored());
+    let planes = digit_norm_fixture(0);
+    let mut planes_lp = planes.lp.clone();
+    planes_lp.projected_l2 = Some(digit_norms(&planes));
+    let four = Fixture::with_form(4, 4, |fixture| fixture.stored_planes(false));
+    let worst_two = [vec![1_364; 302], vec![1_412; 209], vec![9_756]].concat();
+    let worst_four = [vec![1_244; 449], vec![1_756; 61], vec![-9_508, -10_020]].concat();
+    let levels = [
+        (&direct, &lp, 1, vec![vec![-(1 << 14); 4]]),
+        (&planes, &planes_lp, 2, vec![worst_two]),
+        (&four, &four.lp, 4, vec![worst_four]),
+    ];
+    for (fixture, lp, digits, worst) in levels {
+        assert_eq!(
+            lp.fold_acceptance(&lp.groups()[0]),
+            FoldAcceptance {
+                digit_range: None,
+                response_l2_sq_cap: Some(RESPONSE_CAP),
+            }
+        );
+        let shape = fixture.derive_level(lp).unwrap();
+        let shape = shape.projected_l2().unwrap();
+        let coefficients = fixture.response_len / digits;
+        if digits == 4 {
+            assert_eq!(coefficients, 512);
+            let top = shape
+                .square_sets()
+                .iter()
+                .find(|set| set.cells() == ProjectedCells::ResponsePlane { plane: 3 })
+                .unwrap();
+            assert_eq!(top.cap(), FOUR_DIGIT_TOP_PLANE_CAP);
+        }
+        let responses = [vec![1 << 15], vec![2_048; 256]].into_iter().chain(
+            worst
+                .iter()
+                .flat_map(|z| [z.clone(), z.iter().map(|c| -c).collect()]),
+        );
+        for mut z in responses {
+            assert!(z.len() <= coefficients);
+            z.resize(coefficients, 0);
+            assert_eq!(
+                z.iter().map(|c| (c * c) as u128).sum::<u128>(),
+                RESPONSE_CAP
+            );
+            let sums = response_square_sums(shape, digits, &z);
+            for (set, &sum) in shape.square_sets().iter().zip(&sums) {
+                assert!(
+                    sum <= set.cap(),
+                    "{:?}: {sum} above {}",
+                    set.cells(),
+                    set.cap()
+                );
+            }
+            shape.check_response_norm(&sums).unwrap();
+        }
+    }
+}
+
 #[test]
 fn the_response_digits_take_their_own_radix() {
     // At two fold digits of radix 4 beside opening digits of radix 8,

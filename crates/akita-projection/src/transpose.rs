@@ -237,12 +237,15 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
 }
 
 /// Public projection and upper-layer contraction shared by slab workers.
-pub struct PreparedTranspose<'a, F: Field + 'static> {
-    projection: &'a Projection,
+///
+/// `P` holds the projection: a borrow, or an owner such as `Arc<Projection>`
+/// for folds that outlive the caller's projections.
+pub struct PreparedTranspose<F: Field + 'static, P = Projection> {
+    projection: P,
     tables: Arc<Tables<F>>,
 }
 
-impl<'a, F: Field + 'static> PreparedTranspose<'a, F> {
+impl<F: Field + 'static, P: Borrow<Projection>> PreparedTranspose<F, P> {
     /// Contract the upper layer once for this projection and lambda.
     ///
     /// # Errors
@@ -250,18 +253,16 @@ impl<'a, F: Field + 'static> PreparedTranspose<'a, F> {
     /// - Returns [`AkitaError::InvalidSetup`] if the characteristic of `F` differs
     ///   from the projection plan's modulus.
     /// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != projection.plan().num_outputs()`.
-    pub fn new(projection: &'a Projection, lambda: &[F]) -> Result<Self, AkitaError> {
-        check_eval_inputs(&projection.plan(), lambda)?;
-        Ok(Self {
-            projection,
-            tables: Arc::new(Tables::new(projection, lambda)?),
-        })
+    pub fn new(projection: P, lambda: &[F]) -> Result<Self, AkitaError> {
+        check_eval_inputs(&projection.borrow().plan(), lambda)?;
+        let tables = Arc::new(Tables::new(projection.borrow(), lambda)?);
+        Ok(Self { projection, tables })
     }
 
     /// The sampled projection.
     #[must_use]
-    pub const fn projection(&self) -> &'a Projection {
-        self.projection
+    pub fn projection(&self) -> &Projection {
+        self.projection.borrow()
     }
 
     /// `2^ν / r_top`, the cells that share one top-layer address. An
@@ -269,18 +270,21 @@ impl<'a, F: Field + 'static> PreparedTranspose<'a, F> {
     /// read, so a worker given whole blocks derives them once per block.
     #[must_use]
     pub fn top_block_len(&self) -> usize {
-        let plan = self.projection.plan();
+        let plan = self.projection().plan();
         plan.domain_len() / plan.radices().last().copied().unwrap_or(1)
     }
 
     /// Create mutable worker scratch space borrowing the shared weights.
-    pub fn evaluator(&self) -> TransposeEvaluator<F, &'a Projection> {
-        TransposeEvaluator::with_tables(self.projection, Arc::clone(&self.tables))
+    pub fn evaluator(&self) -> TransposeEvaluator<F, &Projection> {
+        TransposeEvaluator::with_tables(self.projection.borrow(), Arc::clone(&self.tables))
     }
 
     /// Block values of `MLE(Pi^T lambda)` as its low variables are bound.
-    pub fn folds(&self) -> TransposeFolds<'a, F> {
-        TransposeFolds::new(self.projection, Arc::clone(&self.tables))
+    pub fn folds(&self) -> TransposeFolds<F, P>
+    where
+        P: Clone,
+    {
+        TransposeFolds::new(self.projection.clone(), Arc::clone(&self.tables))
     }
 }
 

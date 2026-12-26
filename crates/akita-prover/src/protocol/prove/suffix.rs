@@ -180,7 +180,7 @@ where
         step.output_witness_len,
         next_params.inner_ring_dimension(),
     )?;
-    Ok(prove_fold::<Cfg::Field, Cfg::ExtField, B, C>(
+    prove_fold::<Cfg::Field, Cfg::ExtField, B, C>(
         expanded,
         prefix_slots,
         backend,
@@ -195,7 +195,7 @@ where
         prepared,
         setup_batch,
         handoff,
-    )?)
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -458,7 +458,7 @@ fn prepare_suffix<F, E, B, C>(
     session: &B::ProofSessionHandle,
     expected_witness_len: usize,
     commitment_ring_dimension: usize,
-) -> Result<PreparedFold<F, E, B::WitnessHandle>, crate::FoldResponseError>
+) -> Result<PreparedFold<F, E, B>, crate::FoldResponseError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
     F: Field + CanonicalEncoding + AkitaSerialize + Ring + Unreduced + PseudoMersenne + 'static,

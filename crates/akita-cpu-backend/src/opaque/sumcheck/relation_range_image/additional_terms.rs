@@ -72,7 +72,10 @@ pub(crate) struct NegativeBinaryTerm<E> {
 
 impl<E: Field + Ring> NegativeBinaryTerm<E> {
     /// The support's indices `x` in increasing order, and `ẽq(r, x)` for each.
-    fn support_equality(&self, domain_len: usize) -> Result<(Vec<usize>, Vec<E>), AkitaError> {
+    pub(crate) fn support_equality(
+        &self,
+        domain_len: usize,
+    ) -> Result<(Vec<usize>, Vec<E>), AkitaError> {
         let expected_equality_variables = domain_len.trailing_zeros() as usize;
         if self.point.len() != expected_equality_variables {
             return Err(AkitaError::Internal(format!(

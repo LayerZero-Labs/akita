@@ -419,7 +419,8 @@ impl<E: Field> RelationWeightCompilationPlan<E> {
         let depth_witness = group_lp.num_digits_inner();
         let depth_commit = group_lp.num_digits_outer();
         let depth_open = group_lp.num_digits_open();
-        let depth_fold = group_lp.num_digits_fold();
+        let fold_digits = lp.fold_digits(&group_lp);
+        let depth_fold = fold_digits.num_digits;
         let n_a = group_lp.a_rows_len();
         let num_positions = group_lp.num_positions_per_block();
         let slice_geometry = CommitmentSliceGeometry::try_new(
@@ -534,7 +535,7 @@ impl<E: Field> RelationWeightCompilationPlan<E> {
                 opening_gadget: lift_gadget(depth_open, group_lp.log_basis_open()),
                 commitment_gadget: lift_gadget(depth_commit, group_lp.log_basis_outer()),
                 witness_gadget: lift_gadget(depth_witness, group_lp.log_basis_inner()),
-                fold_gadget: lift_gadget(depth_fold, group_lp.log_basis_open()),
+                fold_gadget: lift_gadget(depth_fold, fold_digits.log_basis),
             },
             small_modulus: lp
                 .group_params(opening_batch, group_index)?

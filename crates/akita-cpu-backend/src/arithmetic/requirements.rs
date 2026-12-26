@@ -290,6 +290,15 @@ impl NttExecutionRequirements {
     ) -> Result<(), AkitaError> {
         match params.ring_relation_mode {
             RingRelationMode::QuotientLift => {
+                // A projected-L2 response has no digit range.
+                let folded_abs = match &params.projected_l2 {
+                    Some(stored) => stored.accepted_response_coeff_abs(),
+                    None => digit_range_folded_abs(
+                        params.open().digits.log_basis,
+                        params.num_digits_fold(),
+                        num_chunks,
+                    )?,
+                };
                 self.add_relation_ab(
                     level,
                     params.inner().matrix.ring_dimension(),
@@ -298,9 +307,7 @@ impl NttExecutionRequirements {
                     params.outer().matrix.ring_dimension(),
                     params.outer().matrix.output_rank(),
                     params.outer().matrix.input_width(),
-                    params.open().digits.log_basis,
-                    params.num_digits_fold(),
-                    num_chunks,
+                    folded_abs,
                     params.inner().matrix.sis_modulus_profile(),
                 )?;
                 for precommitted in params.precommitted_groups() {
@@ -360,9 +367,11 @@ impl NttExecutionRequirements {
             params.profile.outer.matrix.ring_dimension(),
             params.profile.outer.matrix.output_rank(),
             params.profile.outer.matrix.input_width(),
-            params.opening.log_basis_open,
-            params.opening.num_digits_fold,
-            num_chunks,
+            digit_range_folded_abs(
+                params.opening.log_basis_open,
+                params.opening.num_digits_fold,
+                num_chunks,
+            )?,
             params.profile.inner.matrix.sis_modulus_profile(),
         )
     }
@@ -423,16 +432,9 @@ impl NttExecutionRequirements {
         d_b: usize,
         n_b: usize,
         width_b: usize,
-        log_basis_open: u32,
-        num_digits_fold: usize,
-        num_chunks: usize,
+        folded_abs: u128,
         modulus_profile: SisModulusProfileId,
     ) -> Result<(), AkitaError> {
-        if num_chunks == 0 {
-            return Err(AkitaError::InvalidSetup(
-                "ring-switch relation must retain at least one fold chunk".into(),
-            ));
-        }
         let a_extent = matrix_extent(n_a, width_a)?;
         for domain in [NttTransformDomain::Negacyclic, NttTransformDomain::Cyclic] {
             self.add_matrix(
@@ -448,17 +450,11 @@ impl NttExecutionRequirements {
             NttCacheKey::from_matrix_shape(d_b, n_b, width_b, NttTransformDomain::Cyclic)?,
             matrix_extent(n_b, width_b)?,
         )?;
-        let (negative, positive) =
-            akita_params::sis::balanced_digit_representable_bounds(log_basis_open, num_digits_fold);
-        let rhs_abs_bound = negative
-            .max(positive)
-            .checked_mul(num_chunks as u128)
-            .and_then(|bound| u64::try_from(bound).ok())
-            .ok_or_else(|| {
-                AkitaError::InvalidSetup(
-                    "aggregated folded-witness bound exceeds NTT capacity model".into(),
-                )
-            })?;
+        let rhs_abs_bound = u64::try_from(folded_abs).map_err(|_| {
+            AkitaError::InvalidSetup(
+                "aggregated folded-witness bound exceeds NTT capacity model".into(),
+            )
+        })?;
         if centered_quotient_requires_i16_tail(modulus_profile, d_a, rhs_abs_bound)? {
             self.add_matrix(
                 level,
@@ -503,6 +499,31 @@ impl NttExecutionRequirements {
             )?,
         )
     }
+}
+
+/// Bound on an aggregated folded-witness coefficient of a group whose
+/// `num_chunks` chunk responses each keep `num_digits_fold` balanced digits of
+/// radix `2^log_basis_open`.
+fn digit_range_folded_abs(
+    log_basis_open: u32,
+    num_digits_fold: usize,
+    num_chunks: usize,
+) -> Result<u128, AkitaError> {
+    if num_chunks == 0 {
+        return Err(AkitaError::InvalidSetup(
+            "ring-switch relation must retain at least one fold chunk".into(),
+        ));
+    }
+    let (negative, positive) =
+        akita_params::sis::balanced_digit_representable_bounds(log_basis_open, num_digits_fold);
+    negative
+        .max(positive)
+        .checked_mul(num_chunks as u128)
+        .ok_or_else(|| {
+            AkitaError::InvalidSetup(
+                "aggregated folded-witness bound exceeds NTT capacity model".into(),
+            )
+        })
 }
 
 /// Warm the joined cache requirements for one ownership-separated relation level.
@@ -712,9 +733,7 @@ mod tests {
                 128,
                 5,
                 7,
-                1,
-                1,
-                1,
+                digit_range_folded_abs(1, 1, 1).unwrap(),
                 SisModulusProfileId::Q128Offset6A23801F,
             )
             .unwrap();
@@ -749,9 +768,7 @@ mod tests {
                 64,
                 1,
                 1,
-                4,
-                11,
-                1,
+                digit_range_folded_abs(4, 11, 1).unwrap(),
                 SisModulusProfileId::Q128Offset6A23801F,
             )
             .unwrap();
@@ -770,9 +787,7 @@ mod tests {
                 64,
                 1,
                 1,
-                4,
-                11,
-                8,
+                digit_range_folded_abs(4, 11, 8).unwrap(),
                 SisModulusProfileId::Q128Offset6A23801F,
             )
             .unwrap();
@@ -802,9 +817,7 @@ mod tests {
                 64,
                 1,
                 1,
-                4,
-                4,
-                usize::MAX,
+                digit_range_folded_abs(4, 4, usize::MAX).unwrap(),
                 SisModulusProfileId::Q128Offset6A23801F,
             ),
             Err(AkitaError::InvalidSetup(_))

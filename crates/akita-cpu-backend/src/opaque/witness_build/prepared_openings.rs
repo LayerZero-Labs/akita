@@ -7,19 +7,23 @@ use akita_error::AkitaError;
 use akita_params::CommittedGroupParams;
 use akita_types::{DigitBlocks, RingVec};
 use jolt_field::{CanonicalEncoding, Field};
+use std::sync::Arc;
 
+#[derive(Clone)]
 enum ConsumerOpeningKind<F: Field> {
     EvaluationTrace {
-        e_folded: RingVec<F>,
+        e_folded: Arc<RingVec<F>>,
     },
     CoefficientPacking {
-        partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+        partials_by_claim: Arc<[crate::opaque::SubringCoefficientPackingPartials<F>]>,
     },
 }
 
 /// Opaque consumer state joining prepared opening rows to their E digits.
+/// Cloning it shares its rows and digits.
+#[derive(Clone)]
 pub(crate) struct PreparedOpeningWitness<F: Field> {
-    e_hat: DigitBlocks,
+    e_hat: Arc<DigitBlocks>,
     kind: ConsumerOpeningKind<F>,
 }
 
@@ -77,8 +81,10 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
                 .collect(),
         );
         Ok(Self {
-            e_hat,
-            kind: ConsumerOpeningKind::EvaluationTrace { e_folded },
+            e_hat: Arc::new(e_hat),
+            kind: ConsumerOpeningKind::EvaluationTrace {
+                e_folded: Arc::new(e_folded),
+            },
         })
     }
 
@@ -97,8 +103,10 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
             &partials_by_claim,
         )?;
         Ok(Self {
-            e_hat,
-            kind: ConsumerOpeningKind::CoefficientPacking { partials_by_claim },
+            e_hat: Arc::new(e_hat),
+            kind: ConsumerOpeningKind::CoefficientPacking {
+                partials_by_claim: partials_by_claim.into(),
+            },
         })
     }
 
@@ -220,7 +228,7 @@ where
     if d_row_len == 0 {
         let quotients = match relation_mode {
             akita_params::RingRelationMode::QuotientLift => {
-                RelationDQuotientWitness::QuotientLift(RingVec::from_coeffs(Vec::new()))
+                RelationDQuotientWitness::QuotientLift(Arc::new(RingVec::from_coeffs(Vec::new())))
             }
             akita_params::RingRelationMode::ReducedEvaluation => {
                 RelationDQuotientWitness::ReducedEvaluation
@@ -237,7 +245,7 @@ where
     )? {
         d_rows::RelationDRows::QuotientLift { reduced, quotients } => Ok((
             RingVec::from_ring_elems(&reduced),
-            RelationDQuotientWitness::QuotientLift(RingVec::from_ring_elems(&quotients)),
+            RelationDQuotientWitness::QuotientLift(Arc::new(RingVec::from_ring_elems(&quotients))),
         )),
         d_rows::RelationDRows::ReducedEvaluation { reduced } => Ok((
             RingVec::from_ring_elems(&reduced),

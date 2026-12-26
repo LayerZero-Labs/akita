@@ -780,36 +780,50 @@ pub fn verifier_context(_state: &mut VerifierChannel<'_>, record: ProtocolContex
     let _ = record;
 }
 
-/// A prover-side copy of the public sponge for previewing a fold-response
-/// candidate: the nonce, the fold's proof of work, then one challenge message
-/// per commitment group.
-///
-/// Jolt's `verifier_message_oracle` evaluates only "absorb a candidate, then
-/// squeeze", so it cannot express the work between the nonce and the
-/// messages. The preview instead runs the same calls on a detached prover
-/// state built from a copy of the sponge, so it cannot mutate the live
-/// argument string or the prover's private randomness. The accepted
-/// candidate's proof of work is carried to the live channel as a
-/// [`FoldWork`], so the live prover does not search again. [`FoldWork::commit`]
-/// first checks that the live sponge matches the preview's sponge from before
-/// the work, so a preview that diverged from the channel fails loudly instead
-/// of producing an invalid proof.
+/// A prover state detached from the live channel: a copy of its public
+/// sponge, an argument string of its own, and a fixed private seed, because
+/// nothing run on it draws private randomness. Work run on it cannot mutate
+/// the live argument string or the prover's private randomness; a
+/// [`TranscriptSegment`] carries the messages it accepted to the live
+/// channel. With `logging-transcript`, the diagnostic records made on it reach
+/// the thread's log only when a segment of it is adopted, at the live
+/// argument's offsets.
 #[cfg(feature = "prover")]
-pub struct FoldPreview {
+pub struct DetachedChannel {
     state: ProverChannel,
-    counter: u32,
-    work: Option<FoldWork>,
+    #[cfg(feature = "logging-transcript")]
+    log_depth: usize,
 }
 
-/// The fold's proof of work as found on a [`FoldPreview`]: a fingerprint of
-/// the sponge right before the work, the sponge right after it, and the
-/// argument bytes the work sent.
+/// Messages run on a [`DetachedChannel`], to carry to the live channel: a
+/// fingerprint of the sponge before them, the sponge after them, and the
+/// argument bytes they wrote.
 #[cfg(feature = "prover")]
-pub struct FoldWork {
-    counter: u32,
+pub struct TranscriptSegment {
     start: [u8; 32],
     sponge: crate::TranscriptSponge,
     argument: Vec<u8>,
+    #[cfg(feature = "logging-transcript")]
+    log: DetachedLog,
+}
+
+/// The diagnostic records of a segment, made on the detached channel at
+/// `depth` from its argument offset `argument_start` on.
+#[cfg(all(feature = "prover", feature = "logging-transcript"))]
+struct DetachedLog {
+    depth: usize,
+    argument_start: usize,
+    calls: Vec<crate::logging::LogCall>,
+}
+
+/// A point of a [`DetachedChannel`] that a [`TranscriptSegment`] starts from.
+#[cfg(feature = "prover")]
+#[derive(Clone, Copy)]
+pub struct DetachedCheckpoint {
+    start: [u8; 32],
+    argument_len: usize,
+    #[cfg(feature = "logging-transcript")]
+    log_len: usize,
 }
 
 /// 32 bytes squeezed from a copy of `sponge`: equal sponges give equal
@@ -821,6 +835,139 @@ fn sponge_fingerprint(sponge: &crate::TranscriptSponge) -> [u8; 32] {
 }
 
 #[cfg(feature = "prover")]
+impl DetachedChannel {
+    /// Copy the public state of `live`.
+    #[must_use]
+    pub fn new(live: &ProverChannel) -> Self {
+        static DETACHED_SESSION: LazyLock<SessionId> = LazyLock::new(standalone_session_id);
+        let mut state =
+            ProverChannel::new_with_seed(&DETACHED_SESSION, &BytesMsg(Vec::new()), [0; 32]);
+        state.duplex_sponge_state = live.duplex_sponge_state.clone();
+        Self {
+            state,
+            #[cfg(feature = "logging-transcript")]
+            log_depth: crate::logging::push_detached_frame(),
+        }
+    }
+
+    /// The detached state, on which work runs as on the live channel.
+    pub fn state_mut(&mut self) -> &mut ProverChannel {
+        &mut self.state
+    }
+
+    /// The current point, from which [`Self::segment_since`] collects.
+    #[must_use]
+    pub fn checkpoint(&self) -> DetachedCheckpoint {
+        DetachedCheckpoint {
+            start: sponge_fingerprint(&self.state.duplex_sponge_state),
+            argument_len: self.state.narg_string().len(),
+            #[cfg(feature = "logging-transcript")]
+            log_len: crate::logging::detached_len(self.log_depth),
+        }
+    }
+
+    /// The messages run since `checkpoint`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::Internal`] when `checkpoint` lies past the
+    /// argument string.
+    pub fn segment_since(
+        &self,
+        checkpoint: DetachedCheckpoint,
+    ) -> Result<TranscriptSegment, AkitaError> {
+        let argument = self
+            .state
+            .narg_string()
+            .get(checkpoint.argument_len..)
+            .ok_or_else(|| {
+                AkitaError::Internal("detached checkpoint lies past its argument".into())
+            })?;
+        Ok(TranscriptSegment {
+            start: checkpoint.start,
+            sponge: self.state.duplex_sponge_state.clone(),
+            argument: argument.to_vec(),
+            #[cfg(feature = "logging-transcript")]
+            log: DetachedLog {
+                depth: self.log_depth,
+                argument_start: checkpoint.argument_len,
+                calls: crate::logging::detached_since(self.log_depth, checkpoint.log_len),
+            },
+        })
+    }
+}
+
+#[cfg(all(feature = "prover", feature = "logging-transcript"))]
+impl Drop for DetachedChannel {
+    fn drop(&mut self) {
+        crate::logging::pop_detached_frame(self.log_depth);
+    }
+}
+
+#[cfg(feature = "prover")]
+impl TranscriptSegment {
+    /// Carry the segment to `live`, whose sponge must be the one the segment
+    /// started from: write its argument bytes without absorbing them, then
+    /// take its sponge, which absorbed them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::Internal`], leaving the channel unchanged, when
+    /// the live sponge differs from the segment's start, so a detached run
+    /// that diverged from the channel fails loudly instead of producing an
+    /// invalid proof.
+    pub fn adopt(self, live: &mut ProverChannel) -> Result<(), AkitaError> {
+        if sponge_fingerprint(&live.duplex_sponge_state) != self.start {
+            return Err(AkitaError::Internal(
+                "live transcript diverged from its detached run".into(),
+            ));
+        }
+        #[cfg(feature = "logging-transcript")]
+        crate::logging::adopt_detached(
+            self.log.depth,
+            self.log.calls,
+            self.log.argument_start,
+            live.narg_string().len(),
+        );
+        // Spongefish has no call that writes proof bytes without absorbing,
+        // so this makes one empty absorb on the live sponge. It cannot reach
+        // the transcript: the next line replaces that sponge with the
+        // segment's.
+        live.prover_message_with(
+            &self.argument,
+            |_| [0u8; 0],
+            |argument, out| out.extend_from_slice(argument),
+        );
+        live.duplex_sponge_state = self.sponge;
+        Ok(())
+    }
+}
+
+/// A prover-side copy of the public sponge for previewing a fold-response
+/// candidate: the nonce, the fold's proof of work, then one challenge message
+/// per commitment group.
+///
+/// Jolt's `verifier_message_oracle` evaluates only "absorb a candidate, then
+/// squeeze", so it cannot express the work between the nonce and the
+/// messages. The preview instead runs the same calls on a
+/// [`DetachedChannel`]. The accepted candidate's proof of work is carried to
+/// the live channel as a [`FoldWork`], so the live prover does not search
+/// again.
+#[cfg(feature = "prover")]
+pub struct FoldPreview {
+    state: DetachedChannel,
+    counter: u32,
+    work: Option<FoldWork>,
+}
+
+/// The fold's proof of work as found on a [`FoldPreview`].
+#[cfg(feature = "prover")]
+pub struct FoldWork {
+    counter: u32,
+    segment: TranscriptSegment,
+}
+
+#[cfg(feature = "prover")]
 impl FoldWork {
     /// The fold-response nonce this work follows.
     #[must_use]
@@ -829,32 +976,14 @@ impl FoldWork {
     }
 
     /// Carry the work to the live channel, which has just sent the same
-    /// fold-response nonce: check that the live sponge is the one the preview
-    /// ground from, write the work's argument bytes without absorbing them,
-    /// then take the preview's sponge, which already holds the work's nonce
-    /// word and check.
+    /// fold-response nonce: its sponge must be the one the preview ground
+    /// from, which already holds the nonce word.
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::Internal`], leaving the channel unchanged, when
-    /// the live sponge differs from the preview's.
+    /// As [`TranscriptSegment::adopt`].
     pub fn commit(self, state: &mut ProverChannel) -> Result<(), AkitaError> {
-        if sponge_fingerprint(&state.duplex_sponge_state) != self.start {
-            return Err(AkitaError::Internal(
-                "live transcript diverged from the fold preview".into(),
-            ));
-        }
-        // Spongefish has no call that writes proof bytes without absorbing,
-        // so this makes one empty absorb on the live sponge. It cannot reach
-        // the transcript: the next line replaces that sponge with the
-        // preview's.
-        state.prover_message_with(
-            &self.argument,
-            |_| [0u8; 0],
-            |argument, out| out.extend_from_slice(argument),
-        );
-        state.duplex_sponge_state = self.sponge;
-        Ok(())
+        self.segment.adopt(state)
     }
 }
 
@@ -913,6 +1042,7 @@ impl FoldPreview {
         let mut preview = Self::detached(state, counter);
         preview
             .state
+            .state_mut()
             .public_message_as(&NonceAtom::new(counter), |atom| atom.word());
         preview
     }
@@ -929,15 +1059,8 @@ impl FoldPreview {
     }
 
     fn detached(state: &ProverChannel, counter: u32) -> Self {
-        // The preview draws no private randomness and its sponge is replaced
-        // by the live one, so it takes a fixed seed instead of OS entropy and
-        // derives the session identifier once.
-        static PREVIEW_SESSION: LazyLock<SessionId> = LazyLock::new(standalone_session_id);
-        let mut detached =
-            ProverChannel::new_with_seed(&PREVIEW_SESSION, &BytesMsg(Vec::new()), [0; 32]);
-        detached.duplex_sponge_state = state.duplex_sponge_state.clone();
         Self {
-            state: detached,
+            state: DetachedChannel::new(state),
             counter,
             work: None,
         }
@@ -956,13 +1079,11 @@ impl FoldPreview {
                 "fold preview ran its proof of work twice".into(),
             ));
         }
-        let start = sponge_fingerprint(&self.state.duplex_sponge_state);
-        grind_fold_work(&mut self.state, bits)?;
+        let start = self.state.checkpoint();
+        grind_fold_work(self.state.state_mut(), bits)?;
         self.work = Some(FoldWork {
             counter: self.counter,
-            start,
-            sponge: self.state.duplex_sponge_state.clone(),
-            argument: self.state.narg_string().to_vec(),
+            segment: self.state.segment_since(start)?,
         });
         Ok(())
     }
@@ -991,7 +1112,7 @@ impl FoldPreview {
         len: usize,
         decode: impl FnOnce(&[u8]) -> Result<T, AkitaError>,
     ) -> Result<T, AkitaError> {
-        self.state.verifier_message_as(len, decode)
+        self.state.state_mut().verifier_message_as(len, decode)
     }
 }
 

@@ -160,7 +160,7 @@ where
         next_params.inner_ring_dimension(),
         false,
     )?;
-    Ok(prove_fold::<Cfg::Field, Cfg::ExtField, B, C>(
+    prove_fold::<Cfg::Field, Cfg::ExtField, B, C>(
         expanded,
         prefix_slots,
         backend,
@@ -175,5 +175,5 @@ where
         prepared,
         setup_batch,
         handoff,
-    )?)
+    )
 }

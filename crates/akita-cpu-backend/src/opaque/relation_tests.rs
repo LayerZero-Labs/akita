@@ -1,8 +1,8 @@
 use crate::opaque::compression::{execute_compression_chains, CompressionExecutionInput};
 
 use crate::opaque::{
-    balanced_decompose_centered_i32_i8_into, cpu_recursive_witness_build,
-    quotient_decomposition_calls, reset_quotient_decomposition_calls,
+    cpu_recursive_witness_build, decompose_response_planes, quotient_decomposition_calls,
+    reset_quotient_decomposition_calls,
 };
 
 use crate::opaque::{
@@ -159,9 +159,11 @@ fn reduced_group_witness(
             vec![group_params.num_digits_open(); blocks],
             REDUCED_D,
         )
-        .expect("E digits"),
+        .expect("E digits")
+        .into(),
         RingVec::from_coeffs_with_ring_dim(vec![ReducedF::zero(); blocks * REDUCED_D], REDUCED_D)
-            .expect("folded opening"),
+            .expect("folded opening")
+            .into(),
         crate::opaque::OpaqueInnerRelationState::new(
             crate::commitment::InnerRelationStateMaterial::new(
                 &crate::opaque::CommitInnerPlan::from_profile(&group_params.profile),
@@ -385,20 +387,13 @@ fn assert_reduced_compiler_matches_structured_verifier(
     assert!(&dense[fixture.live_len..].iter().all(ReducedF::is_zero));
 }
 
+/// In the balanced range of its digits a response decomposes as the ring's
+/// balanced decomposition does; past it the top plane takes the carry, so the
+/// planes recompose the response exactly while that carry fits `i8`.
 #[test]
-fn centered_i32_decompose_matches_ring_decompose() {
+fn response_planes_balance_below_the_top_and_recompose() {
     type F = Prime128Offset6A23801F;
     const D: usize = 128;
-
-    let extremes = [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX];
-    let centered = from_fn(|i| {
-        extremes
-            .get(i)
-            .copied()
-            .unwrap_or(((37 * i as i32 + 11) % 95) - 47)
-    });
-    let ring =
-        CyclotomicRing::<F, D>::from_coefficients(from_fn(|i| F::from_i64(centered[i] as i64)));
 
     for (num_digits, log_basis) in [
         (7usize, 3u32),
@@ -408,10 +403,31 @@ fn centered_i32_decompose_matches_ring_decompose() {
         (40usize, 1u32),
         (5usize, 8u32),
         (12usize, 3u32),
+        (2usize, 8u32),
+        (1usize, 8u32),
     ] {
+        // `Σ_k B^k` over the digits, saturated past `i32`.
+        let radix = 1i128 << log_basis;
+        let weights = (0..num_digits).fold(0i128, |sum, k| {
+            sum.saturating_add(radix.saturating_pow(k as u32))
+        });
+        let clamp = |value: i128| value.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+        let (min, max) = (
+            clamp(-radix / 2 * weights),
+            clamp((radix / 2 - 1) * weights),
+        );
+        let extremes = [min, -1, 0, 1, max];
+        let centered: [i32; D] = from_fn(|i| {
+            extremes
+                .get(i)
+                .copied()
+                .unwrap_or(((37 * i as i32 + 11) % 95) - 47)
+                .clamp(min, max)
+        });
+        let ring =
+            CyclotomicRing::<F, D>::from_coefficients(from_fn(|i| F::from_i64(centered[i] as i64)));
         let mut got = vec![[0i8; D]; num_digits];
-        balanced_decompose_centered_i32_i8_into(&centered, &mut got, log_basis);
-
+        assert!(decompose_response_planes(&centered, &mut got, log_basis));
         let mut expected = vec![[0i8; D]; num_digits];
         ring.balanced_decompose_pow2_i8_into_with_params(
             &mut expected,
@@ -421,9 +437,32 @@ fn centered_i32_decompose_matches_ring_decompose() {
         );
         assert_eq!(
             got, expected,
-            "centered i32 decomposition mismatch for num_digits={num_digits} log_basis={log_basis}"
+            "decomposition mismatch for num_digits={num_digits} log_basis={log_basis}"
         );
     }
+
+    // The top plane takes the carry: up to 50 at two planes of radix 2^8 and
+    // at three of radix 2^4, past the latter's balanced 8; one plane holds the
+    // response itself.
+    let top_carry: [i32; D] = from_fn(|i| (i as i32 - 64) * 200 + (i as i32 % 7) - 3);
+    for (num_digits, log_basis) in [(2usize, 8u32), (3, 4), (1, 8)] {
+        let centered = top_carry.map(|c| if num_digits == 1 { c / 128 } else { c });
+        let mut planes = vec![[0i8; D]; num_digits];
+        assert!(decompose_response_planes(&centered, &mut planes, log_basis));
+        for (i, &c) in centered.iter().enumerate() {
+            let recomposed = planes
+                .iter()
+                .rev()
+                .fold(0i64, |sum, plane| (sum << log_basis) + i64::from(plane[i]));
+            assert_eq!(recomposed, i64::from(c));
+            for plane in &planes[..num_digits - 1] {
+                assert!((-(1i64 << (log_basis - 1))..(1i64 << (log_basis - 1)))
+                    .contains(&i64::from(plane[i])));
+            }
+        }
+    }
+    let mut planes = vec![[0i8; D]; 2];
+    assert!(!decompose_response_planes(&[200 * 256; D], &mut planes, 8));
 }
 
 fn with_reduced_setup<R>(
@@ -590,7 +629,7 @@ fn compressed_reduced_ring_switch_keeps_quotient_paths_cold() {
         let witness = RingRelationWitness::from_groups(
             vec![reduced_group_witness(&params, ctx)],
             RelationDQuotientWitness::ReducedEvaluation,
-            Some(compression),
+            Some(compression.into()),
         );
         let flat = build_reduced_without_quotients(&instance, witness, ctx, &params);
         assert!(layout.r_rows().is_empty());
@@ -645,7 +684,7 @@ fn reduced_ring_switch_rejects_quotient_witness_without_running_quotients() {
     with_reduced_setup(setup_coefficients, |ctx, _| {
         let witness = RingRelationWitness::from_groups(
             vec![reduced_group_witness(&params, ctx)],
-            RelationDQuotientWitness::QuotientLift(RingVec::from_coeffs(Vec::new())),
+            RelationDQuotientWitness::QuotientLift(RingVec::from_coeffs(Vec::new()).into()),
             None,
         );
         reset_multi_group_quotient_calls();

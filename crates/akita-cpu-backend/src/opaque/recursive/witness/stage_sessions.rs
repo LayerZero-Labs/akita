@@ -1,31 +1,121 @@
 use super::handles_and_relation::ConsumerRelationWitness;
+#[cfg(feature = "projected-l2")]
+use crate::opaque::sumcheck::projected_relation::ProjectedRelationProver;
 use crate::opaque::sumcheck::{digit_range, relation_range_image};
 use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_error::AkitaError;
 use akita_prover::backend::RelationCompiler;
+use akita_sumcheck::SumcheckInstanceProver;
 use digit_range::DigitRangeProver;
-use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
+use jolt_field::{CanonicalEncoding, ExtField, Field, Fold, Ring, Unreduced};
 use jolt_poly::{UnivariatePoly, UnivariatePolynomial};
+use relation_range_image::RelationRangeImageProver;
 
-pub struct CpuStage2SessionHandle<E: Field> {
+pub struct CpuStage2SessionHandle<E: Field + 'static> {
     binding: crate::opaque::OperationBinding,
     lease: Option<crate::opaque::ScopeLease>,
-    prover: relation_range_image::RelationRangeImageProver<E>,
+    prover: Stage2Prover<E>,
     claim: E,
     next_round: usize,
     pub(super) pending: Option<UnivariatePoly<E>>,
 }
 
+/// The prover of a Stage 2 session: a digit-range level's fused range-image
+/// prover, or a projected-L2 level's.
+#[cfg_attr(
+    feature = "projected-l2",
+    expect(
+        clippy::large_enum_variant,
+        reason = "a session holds one prover for its life and never moves it in a round"
+    )
+)]
+enum Stage2Prover<E: Field + 'static> {
+    RangeImage(RelationRangeImageProver<E>),
+    #[cfg(feature = "projected-l2")]
+    ProjectedL2(ProjectedRelationProver<E>),
+}
+
+impl<E: Field + Ring + Unreduced + Fold + 'static> Stage2Prover<E> {
+    fn num_rounds(&self) -> usize {
+        match self {
+            Self::RangeImage(prover) => prover.num_rounds(),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(prover) => prover.num_rounds(),
+        }
+    }
+
+    fn input_claim(&self) -> E {
+        match self {
+            Self::RangeImage(prover) => prover.input_claim(),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(prover) => prover.input_claim(),
+        }
+    }
+
+    fn round_polynomial(
+        &mut self,
+        round: usize,
+        previous_claim: E,
+    ) -> Result<UnivariatePoly<E>, AkitaError> {
+        match self {
+            Self::RangeImage(prover) => Ok(prover.compute_round_univariate(round, previous_claim)),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(prover) => prover.round_polynomial(previous_claim),
+        }
+    }
+
+    fn bind(&mut self, round: usize, challenge: E) -> Result<(), AkitaError> {
+        match self {
+            Self::RangeImage(prover) => {
+                prover.ingest_challenge(round, challenge);
+                Ok(())
+            }
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(prover) => prover.bind(challenge),
+        }
+    }
+
+    /// The final claim the bound tables give and the witness at the bound
+    /// point, after the last round.
+    fn finish(&mut self) -> Result<(E, E), AkitaError> {
+        match self {
+            Self::RangeImage(prover) => {
+                prover.finalize();
+                Ok((prover.expected_final_claim()?, prover.final_w_eval()?))
+            }
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(prover) => {
+                Ok((prover.expected_final_claim()?, prover.final_w_eval()?))
+            }
+        }
+    }
+}
+
+#[cfg(feature = "binary")]
+impl<E: Field + Ring + 'static> Stage2Prover<E> {
+    /// Attach a binary root's negative-binary compression equations, which
+    /// only the range-image prover carries.
+    fn attach_negative_binary_weights(
+        &mut self,
+        weights: Vec<(usize, E)>,
+    ) -> Result<(), AkitaError> {
+        match self {
+            Self::RangeImage(prover) => prover.attach_negative_binary_weights(weights),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(_) => Err(AkitaError::UnsupportedSchedule(
+                "negative-binary terms on a projected-L2 Stage 2 session".into(),
+            )),
+        }
+    }
+}
+
 #[cfg(test)]
 impl<E: Field> CpuStage2SessionHandle<E> {
-    pub(super) fn for_test(
-        prover: relation_range_image::RelationRangeImageProver<E>,
-        claim: E,
-    ) -> Self {
+    pub(super) fn for_test(prover: RelationRangeImageProver<E>, claim: E) -> Self {
         Self {
             binding: crate::opaque::OperationBinding::unbound(),
             lease: None,
-            prover,
+            prover: Stage2Prover::RangeImage(prover),
             claim,
             next_round: 0,
             pending: None,
@@ -401,7 +491,8 @@ where
             ),
             None,
         )?;
-        let claim = akita_sumcheck::SumcheckInstanceProver::input_claim(&prover);
+        let prover = Stage2Prover::RangeImage(prover);
+        let claim = prover.input_claim();
         Ok(Self {
             binding: crate::opaque::OperationBinding::unbound(),
             lease: None,
@@ -413,7 +504,7 @@ where
     }
 
     pub fn num_rounds(&self) -> usize {
-        akita_sumcheck::SumcheckInstanceProver::num_rounds(&self.prover)
+        self.prover.num_rounds()
     }
 
     pub fn input_claim(&self) -> E {
@@ -434,11 +525,7 @@ where
                 "relation session round order or claim mismatch".into(),
             ));
         }
-        let polynomial = akita_sumcheck::SumcheckInstanceProver::compute_round_univariate(
-            &mut self.prover,
-            round,
-            previous_claim,
-        );
+        let polynomial = self.prover.round_polynomial(round, previous_claim)?;
         if polynomial.degree() > 3 {
             return Err(AkitaError::Internal(
                 "relation session returned an invalid round polynomial".into(),
@@ -457,12 +544,8 @@ where
         let polynomial = self.pending.take().ok_or_else(|| {
             AkitaError::InvalidInput("relation session challenge arrived early".into())
         })?;
+        self.prover.bind(round, challenge)?;
         self.claim = polynomial.evaluate(challenge);
-        akita_sumcheck::SumcheckInstanceProver::ingest_challenge(
-            &mut self.prover,
-            round,
-            challenge,
-        );
         self.next_round += 1;
         Ok(())
     }
@@ -473,8 +556,8 @@ where
                 "relation session finished before all rounds".into(),
             ));
         }
-        akita_sumcheck::SumcheckInstanceProver::finalize(&mut self.prover);
-        let consistent = self.claim == self.prover.expected_final_claim()?;
+        let (expected_final_claim, w_eval) = self.prover.finish()?;
+        let consistent = self.claim == expected_final_claim;
         // A scope of the false-claim seam passes this comparison on its thread.
         #[cfg(any(test, feature = "false-claim-test-seam"))]
         let consistent = consistent
@@ -485,8 +568,7 @@ where
             ));
         }
         Ok(crate::opaque::RelationWitnessFinalClaims::new(
-            self.prover.final_w_eval()?,
-            self.claim,
+            w_eval, self.claim,
         ))
     }
 }
@@ -517,31 +599,10 @@ where
         let lane_bits = geometry.relation_lane_variable_count();
         let coefficient_bits = geometry.relation_coefficient_variable_count();
         let mut weights = prepared.compile_relation(&terms)?;
-        let additional =
-            weights.take_additional_terms(witness.coeffs.len(), domain.domain_len())?;
         let relation_linear_claim = terms.linear_claim();
-        let relation_weights = match weights.ordinary {
-            crate::opaque::RelationWeightDescription::QuotientFactored(weights) => {
-                relation_range_image::RelationWeightOracle::QuotientFactored(weights)
-            }
-            crate::opaque::RelationWeightDescription::ReducedEvaluations {
-                evaluations,
-                live_len,
-            } => relation_range_image::RelationWeightOracle::ReducedDense(
-                relation_range_image::DenseRelationWeights::new(evaluations, live_len)?,
-            ),
-        };
-        // Extension seam: projected L2 norm check (#538). `crate::projected_l2`
-        // computes its Stage 2 weights and boundary corrections; this session
-        // does not add them, so it refuses the level.
-        let Some((stage1_point, &range_image_evaluation, batching_coefficient)) =
-            terms.norm_check().range_image()
-        else {
-            return Err(AkitaError::UnsupportedSchedule(
-                "the CPU backend's Stage 2 session does not add projected L2 norm-check terms"
-                    .into(),
-            ));
-        };
+        let norm_check = terms.norm_check();
+        #[cfg(feature = "projected-l2")]
+        let (projected, input_claim) = (terms.projected_l2(), terms.input_claim());
         let mut linear_terms = match terms.into_opening() {
             crate::opaque::Stage2OpeningDescription::EvaluationTrace {
                 trace,
@@ -582,6 +643,46 @@ where
                 prepared
             }
         };
+        #[cfg(feature = "projected-l2")]
+        if let Some(projected) = projected {
+            linear_terms.validate_shape(live_lane_count, 1usize << coefficient_bits)?;
+            let prover = ProjectedRelationProver::new(
+                witness.coeffs,
+                domain.domain_len(),
+                weights,
+                linear_terms,
+                projected,
+                input_claim,
+            )?;
+            return Ok(Self {
+                binding: witness.binding.for_operation(0),
+                lease: None,
+                prover: Stage2Prover::ProjectedL2(prover),
+                claim: input_claim,
+                next_round: 0,
+                pending: None,
+            });
+        }
+        let Some((stage1_point, &range_image_evaluation, batching_coefficient)) =
+            norm_check.range_image()
+        else {
+            return Err(AkitaError::UnsupportedSchedule(
+                "the CPU backend was built without the projected L2 norm check".into(),
+            ));
+        };
+        let additional =
+            weights.take_additional_terms(witness.coeffs.len(), domain.domain_len())?;
+        let relation_weights = match weights.ordinary {
+            crate::opaque::RelationWeightDescription::QuotientFactored(weights) => {
+                relation_range_image::RelationWeightOracle::QuotientFactored(weights)
+            }
+            crate::opaque::RelationWeightDescription::ReducedEvaluations {
+                evaluations,
+                live_len,
+            } => relation_range_image::RelationWeightOracle::ReducedDense(
+                relation_range_image::DenseRelationWeights::new(evaluations, live_len)?,
+            ),
+        };
         if let Some(factors) = weights.response_norm {
             linear_terms.merge(
                 relation_range_image::PreparedProverLinearTerms::from_response_norm_factors(
@@ -606,7 +707,8 @@ where
             linear_terms,
             additional,
         )?;
-        let claim = akita_sumcheck::SumcheckInstanceProver::input_claim(&prover);
+        let prover = Stage2Prover::RangeImage(prover);
+        let claim = prover.input_claim();
         Ok(Self {
             binding: witness.binding.for_operation(0),
             lease: None,

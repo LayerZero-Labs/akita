@@ -1,0 +1,210 @@
+//! A projected-L2 level's fold attempts and norm-check terms (#538).
+//!
+//! A projected-L2 level accepts its fold response at nonce `n` only when the
+//! response passes the fold acceptance check and every part's image passes
+//! its plan. The images exist only after the successor witness is bound and
+//! fixes the seeds, so one attempt commits the response, builds and binds the
+//! successor witness, squeezes the seeds and projects; an attempt whose image
+//! check fails continues at the next nonce from the state before it
+//! ([`ProverGrinding::attempt`]). The accepted attempt ends with the level's
+//! message, after which the prover draws `λ`, runs the ring switch, and draws
+//! the Stage 2 batching coefficients.
+
+use super::{commit_next_witness, CommittedNextWitness, FoldSuccessorParams};
+use crate::backend::{
+    OperationCtx, PreparedRelationGroupPublic, ProjectedL2Stage2, ProverBackend, Stage2NormCheck,
+};
+use crate::protocol::ring_relation::{FoldedRingRelation, PendingRingRelationFold};
+use crate::FoldResponseError;
+use akita_error::AkitaError;
+use akita_params::{FoldProofShape, GrindingSite, NextWitnessBindingPolicy, ProjectedL2Shape};
+use akita_projection::Projection;
+use akita_serialization::AkitaSerialize;
+use akita_transcript::{ChallengeCodec, PrivateProofChannel, ProverChannel};
+use akita_types::{
+    projected_l2_message, FpExtEncoding, GrindingReplay, ProjectedL2Message, ProjectedL2Terms,
+    ProverGrinding, ProverGrindingChannel, RingRelationInstance,
+};
+use jolt_field::{CanonicalEncoding, ExtField, Field, Ring, Unreduced};
+
+/// The accepted fold attempt of a projected-L2 level.
+pub(super) struct ProjectedFold<F, E, B>
+where
+    F: Field + CanonicalEncoding,
+    E: Field,
+    B: ProverBackend<F, E>,
+{
+    pub(super) instance: RingRelationInstance<F>,
+    pub(super) committed: CommittedNextWitness<F, B::WitnessHandle, B::CommitmentMaterialHandle>,
+    pub(super) front: ProjectedL2Front,
+}
+
+/// What a projected-L2 level's accepted attempt bound after its successor
+/// witness: one seed per part, the projections sampled from them, and the
+/// level's message.
+pub(super) struct ProjectedL2Front {
+    seeds: Vec<[u8; 32]>,
+    projections: Vec<Projection>,
+    message: ProjectedL2Message,
+}
+
+/// A projected-L2 level's front with its image challenges `λ`.
+pub(super) struct ProjectedL2Challenged<E> {
+    front: ProjectedL2Front,
+    lambda: Vec<E>,
+}
+
+/// A projected-L2 level's Stage 2 terms with the projections its parts were
+/// sampled with.
+pub(super) struct ProjectedL2Proof<E> {
+    projections: Vec<Projection>,
+    terms: ProjectedL2Terms<E>,
+}
+
+/// Run fold attempts on a projected-L2 level from nonce 0 until one is
+/// accepted, and carry the accepted one to the live transcript.
+///
+/// # Errors
+///
+/// Returns [`FoldResponseError::FoldOverflow`] when a one-shot response
+/// fails, an error when the nonce space is exhausted, and the error of any
+/// step of an attempt.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn attempt_fold<F, E, B, C>(
+    ctx: &OperationCtx<'_, F, B>,
+    pending: &PendingRingRelationFold<F, E, B>,
+    groups: &[PreparedRelationGroupPublic<F, E>],
+    grinding: &mut ProverGrinding<'_, C>,
+    level: u32,
+    shape: &ProjectedL2Shape,
+    next_params: FoldSuccessorParams<'_>,
+    expected_output_witness_len: usize,
+    next_witness_binding: NextWitnessBindingPolicy,
+) -> Result<ProjectedFold<F, E, B>, FoldResponseError>
+where
+    C: ProverGrindingChannel,
+    F: Field + CanonicalEncoding + AkitaSerialize + Ring + Unreduced + 'static,
+    <F as Unreduced>::Wide: From<F>,
+    E: FpExtEncoding<F> + ChallengeCodec + ExtField<F> + AkitaSerialize,
+    B: ProverBackend<F, E>,
+{
+    let backend = ctx.backend();
+    let mut start = 0;
+    loop {
+        let attempt = grinding.attempt(|replay: &mut ProverGrinding<'_, ProverChannel>| {
+            let (
+                nonce,
+                FoldedRingRelation {
+                    instance,
+                    witness_handle,
+                },
+            ) = pending.fold_attempt(ctx, groups, replay, level, start)?;
+            // A nonce lies below `FOLD_RESPONSE_ATTEMPTS`.
+            start = nonce + 1;
+            let committed = commit_next_witness::<F, E, B, ProverChannel>(
+                backend,
+                replay,
+                level,
+                next_params,
+                expected_output_witness_len,
+                next_witness_binding,
+                witness_handle,
+            )?;
+            let seeds = replay.projection_seeds(level, shape.parts().len())?;
+            let projections = seeds
+                .iter()
+                .enumerate()
+                .map(|(part, &seed)| Ok(Projection::sample(shape.projection_plan(part)?, seed)))
+                .collect::<Result<Vec<_>, AkitaError>>()?;
+            let Some(message) = backend.project_recursive_witness(
+                &committed.witness_handle,
+                shape,
+                &projections,
+            )?
+            else {
+                tracing::info!(level, nonce, "projected L2 image check failed");
+                return Ok(None);
+            };
+            projected_l2_message::<F, _>(replay, level, shape, Some(&message))?;
+            Ok::<_, FoldResponseError>(Some(ProjectedFold {
+                instance,
+                committed,
+                front: ProjectedL2Front {
+                    seeds,
+                    projections,
+                    message,
+                },
+            }))
+        })?;
+        if let Some(fold) = attempt {
+            return Ok(fold);
+        }
+    }
+}
+
+impl ProjectedL2Front {
+    /// Draw the level's image challenges `λ`, after its message.
+    pub(super) fn draw_lambda<F, E, C>(
+        self,
+        grinding: &mut ProverGrinding<'_, C>,
+        level: u32,
+        shape: &ProjectedL2Shape,
+    ) -> Result<ProjectedL2Challenged<E>, AkitaError>
+    where
+        C: ProverGrindingChannel + PrivateProofChannel<F>,
+        F: Field + CanonicalEncoding,
+        E: ExtField<F> + ChallengeCodec,
+    {
+        let lambda = grinding.grinded_ext_challenges::<E>(
+            GrindingSite::ProjectionLambda { level },
+            shape.image_challenges(),
+        )?;
+        Ok(ProjectedL2Challenged {
+            front: self,
+            lambda,
+        })
+    }
+}
+
+impl<E: Field> ProjectedL2Challenged<E> {
+    /// Draw `ρ_σ` for every square set and then `ρ_{Π,j}` for every part at
+    /// the level's `Stage2Batch` site, after the compression check's
+    /// coefficient, and form the level's terms.
+    pub(super) fn terms<F, C>(
+        self,
+        grinding: &mut ProverGrinding<'_, C>,
+        level: u32,
+        shape: &ProjectedL2Shape,
+    ) -> Result<ProjectedL2Proof<E>, AkitaError>
+    where
+        C: ProverGrindingChannel + PrivateProofChannel<F>,
+        F: Field + CanonicalEncoding,
+        E: ExtField<F> + ChallengeCodec,
+    {
+        let batching = grinding.grinded_ext_challenges::<E>(
+            GrindingSite::Stage2Batch { level },
+            shape.stage2_batching_coefficients(),
+        )?;
+        let ProjectedL2Front {
+            seeds,
+            projections,
+            message,
+        } = self.front;
+        let terms = ProjectedL2Terms::new(shape, &seeds, &message, &self.lambda, &batching)?;
+        Ok(ProjectedL2Proof { projections, terms })
+    }
+}
+
+impl<E: Field> ProjectedL2Proof<E> {
+    /// The Stage 2 inputs of the norm check of a level of shape `fold_shape`.
+    pub(super) fn stage2<'a>(
+        &'a self,
+        fold_shape: &'a FoldProofShape,
+    ) -> Result<Stage2NormCheck<'a, E>, AkitaError> {
+        Ok(Stage2NormCheck::ProjectedL2(ProjectedL2Stage2 {
+            shape: super::projected_shape(fold_shape)?,
+            terms: &self.terms,
+            projections: &self.projections,
+        }))
+    }
+}

@@ -29,6 +29,7 @@ akita-types = { version = "0.1.0", path = "../akita-types", default-features = f
   "prover",
 ] }
 akita-params = { version = "0.1.0", path = "../akita-params", default-features = false }
+akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false, optional = true }
 tracing = "0.1"
 
 [dev-dependencies]
@@ -65,6 +66,11 @@ logging-transcript = [
   "akita-params/logging-transcript",
 ]
 response-model-diagnostics = []
+projected-l2 = [
+  "akita-params/projected-l2",
+  "akita-types/projected-l2",
+  "dep:akita-projection",
+]
 parallel = [
   "akita-transcript/parallel",
   "jolt-poly/parallel",

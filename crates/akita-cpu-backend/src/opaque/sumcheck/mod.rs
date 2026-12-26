@@ -7,6 +7,8 @@
 pub(crate) mod digit_range;
 mod physical_l2_norm;
 mod prefix_lookup;
+#[cfg(feature = "projected-l2")]
+pub(crate) mod projected_relation;
 pub(crate) mod relation_range_image;
 pub(crate) mod stage3;
 

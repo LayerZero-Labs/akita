@@ -640,16 +640,21 @@ fn read_portable<F: Field + CanonicalEncoding>(
             .groups()
             .get(unit.group_index())
             .ok_or_else(|| AkitaError::InvalidInput("producer witness group is missing".into()))?;
-        for (range, log_basis) in [
-            (unit.z_range(), group.log_basis_open()),
-            (unit.e_range(), group.log_basis_open()),
-            (unit.t_range(), group.log_basis_outer()),
+        let segment_abs = |log_basis| {
+            akita_params::balanced_signed_digit_abs_bound(log_basis).ok_or_else(|| {
+                AkitaError::InvalidInput("producer segment basis has no signed-digit kernel".into())
+            })
+        };
+        for (range, abs_bound) in [
+            (unit.z_range(), producer.fold_digit_abs(group)?),
+            (unit.e_range(), segment_abs(group.log_basis_open())?),
+            (unit.t_range(), segment_abs(group.log_basis_outer())?),
         ] {
             if !digits
                 .view()
                 .slice(range)?
                 .scan_bounds()
-                .fits_balanced_log_basis(log_basis)
+                .fits_balanced_abs(abs_bound)
             {
                 return Err(AkitaError::InvalidInput(
                     "successor digit exceeds its producer segment basis".into(),

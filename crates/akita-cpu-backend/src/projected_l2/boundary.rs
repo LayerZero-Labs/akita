@@ -14,7 +14,9 @@
 use super::PartCells;
 use akita_error::AkitaError;
 use akita_projection::transpose::{PreparedTranspose, TransposeFolds};
+use akita_projection::Projection;
 use jolt_field::Field;
+use std::borrow::Borrow;
 
 /// The tables `χ̃_P`, `ṽ` and `M̃` on the two children of a straddling pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,10 +62,11 @@ struct Node<E> {
 }
 
 /// The straddling pairs of one part's projection term through its Stage 2
-/// rounds, for the projection and scaled `λ` of a [`PreparedTranspose`].
-pub struct ProjectionBoundary<'a, E: Field + 'static> {
-    folds: TransposeFolds<'a, E>,
-    part: &'a PartCells,
+/// rounds, for the projection and scaled `λ` of a [`PreparedTranspose`]
+/// whose projection it holds as `P`.
+pub struct ProjectionBoundary<E: Field + 'static, P = Projection> {
+    folds: TransposeFolds<E, P>,
+    part: PartCells,
     /// Run endpoints of `P` strictly inside the domain, ascending.
     boundaries: Vec<usize>,
     /// The mixed blocks at the current level, ascending.
@@ -71,17 +74,14 @@ pub struct ProjectionBoundary<'a, E: Field + 'static> {
     pairs: Vec<StraddlingPair<E>>,
 }
 
-impl<'a, E: Field + 'static> ProjectionBoundary<'a, E> {
+impl<E: Field + 'static, P: Borrow<Projection> + Clone> ProjectionBoundary<E, P> {
     /// The boundary of `part` before the first round.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidInput`] when the part and the projection
     /// have different domains.
-    pub fn new(
-        prepared: &PreparedTranspose<'a, E>,
-        part: &'a PartCells,
-    ) -> Result<Self, AkitaError> {
+    pub fn new(prepared: &PreparedTranspose<E, P>, part: &PartCells) -> Result<Self, AkitaError> {
         let domain_len = prepared.projection().plan().domain_len();
         if part.domain_len() != domain_len {
             return Err(AkitaError::InvalidInput(format!(
@@ -97,7 +97,7 @@ impl<'a, E: Field + 'static> ProjectionBoundary<'a, E> {
             .collect();
         let mut boundary = Self {
             folds: prepared.folds(),
-            part,
+            part: part.clone(),
             boundaries,
             mixed: Vec::new(),
             pairs: Vec::new(),
