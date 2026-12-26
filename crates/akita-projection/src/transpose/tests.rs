@@ -1,6 +1,7 @@
 use super::*;
 use crate::forward::project_and_l2_sq_i32;
 use crate::kernels::{accum_selector_limb_rows, Backend, SelectorLimbLut};
+use akita_algebra::EqPolynomial;
 use jolt_field::{One, Prime128Offset6A23801F as F, Ring, Zero};
 
 /// Reference recursive little-endian MLE evaluator matching
@@ -128,8 +129,11 @@ fn prepared_workers_share_indices_and_seek_independently() {
     let prepared = PreparedTranspose::new(&projection, &lambda).unwrap();
     let mut first = prepared.evaluator();
     let mut second = prepared.evaluator();
-    assert!(Arc::ptr_eq(&first.l0_indices, &second.l0_indices));
-    assert_eq!(first.l0_indices.len(), projection.cores()[0].bytes.len());
+    assert!(Arc::ptr_eq(&first.tables, &second.tables));
+    assert_eq!(
+        first.tables.l0_indices.len(),
+        projection.cores()[0].bytes.len()
+    );
 
     // Cross a middle-layer boundary, seek backwards, then reuse the first
     // worker after the second has selected a different fiber.
@@ -445,4 +449,76 @@ fn transpose_rejects_mismatched_dimensions() {
         eval_transpose_slab(&plan, seed, &good_lambda, 1020, &mut buf),
         Err(AkitaError::InvalidSize { .. })
     ));
+}
+
+/// Every block value at every bound prefix is the verifier's point
+/// evaluation at the prefix followed by the block's bits, and the
+/// eq-weighted sum of the block's cells.
+#[test]
+fn folds_match_point_evaluation_with_boolean_suffix() {
+    use jolt_field::{Ext2, FpExt4, Prime64Offset59 as G};
+    type G2 = Ext2<G>;
+    type G4 = FpExt4<G>;
+    fn check<E: Field + 'static>(plan: ProjectionPlan, lambda: &[E], point: &[E]) {
+        let projection = Projection::sample(plan, [0x4b; 32]);
+        let nu_z = plan.nu_z() as usize;
+        let mut cells = vec![E::zero(); plan.domain_len()];
+        TransposeEvaluator::new(projection.clone(), lambda)
+            .unwrap()
+            .eval_slab(0, &mut cells)
+            .unwrap();
+        let prepared = PreparedTranspose::new(&projection, lambda).unwrap();
+        let mut folds = prepared.folds();
+        for k in 0..=nu_z {
+            assert_eq!(folds.bound(), k);
+            let prefix = &point[..k];
+            let blocks = 1usize << (nu_z - k);
+            let eq = EqPolynomial::evals(prefix).unwrap();
+            for block in [0, blocks / 3, blocks - 1] {
+                let bits: Vec<E> = (0..nu_z - k)
+                    .map(|bit| E::from_u64(((block >> bit) & 1) as u64))
+                    .collect();
+                let full: Vec<E> = prefix.iter().chain(&bits).copied().collect();
+                let expected = projection.eval_transpose_at_point(lambda, &full).unwrap();
+                let dense: E = eq
+                    .iter()
+                    .zip(&cells[block << k..(block + 1) << k])
+                    .map(|(&e, &v)| e * v)
+                    .sum();
+                assert_eq!(
+                    folds.block(block).unwrap(),
+                    expected,
+                    "nu_z {nu_z}, k {k}, block {block}"
+                );
+                assert_eq!(dense, expected, "nu_z {nu_z}, k {k}, block {block}");
+            }
+            assert!(matches!(
+                folds.block(blocks),
+                Err(AkitaError::InvalidSize { .. })
+            ));
+            if k < nu_z {
+                folds.bind(point[k]).unwrap();
+            }
+        }
+        assert!(matches!(
+            folds.bind(point[0]),
+            Err(AkitaError::InvalidPointDimension { .. })
+        ));
+    }
+    for nu_z in [12, 15] {
+        let plan = ProjectionPlan::select(nu_z, 1u128 << 60, 1_000_000, 40).unwrap();
+        let lambda = deterministic_field_vec(plan.num_outputs(), 31);
+        check(plan, &lambda, &deterministic_field_vec(nu_z as usize, 32));
+    }
+    let plan = ProjectionPlan::select_for_modulus(Q64_MODULUS, 14, 1u128 << 50, 1000, 40).unwrap();
+    let ext = |i: u64| G2::new(G::from_u64(i * 7 + 3), G::from_u64(i * i + 1));
+    let lambda: Vec<_> = (0..plan.num_outputs() as u64).map(ext).collect();
+    let point: Vec<_> = (100..114).map(ext).collect();
+    check(plan, &lambda, &point);
+    // A field without a lane encoding takes the field-arithmetic paths.
+    let lambda: Vec<G4> = (0..plan.num_outputs() as u64)
+        .map(|i| G4::from_u64(i * i + 5))
+        .collect();
+    let point: Vec<G4> = (200..214).map(G4::from_u64).collect();
+    check(plan, &lambda, &point);
 }
