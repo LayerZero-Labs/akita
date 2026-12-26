@@ -480,15 +480,17 @@ impl PendingScheduleCandidate {
     }
 }
 
+/// The price of `edge` into `suffix`, or `None` when the level checks refuse
+/// the edge's projected-L2 level before that successor.
 fn child_edge_price(
     edge: &ChildEdge<'_>,
     suffix: &ScheduleCandidate,
-) -> Result<ChildEdgePrice, AkitaError> {
+) -> Result<Option<ChildEdgePrice>, AkitaError> {
     let successor = suffix.folds.first().map_or_else(
         || akita_params::FoldSuccessor::Terminal(&suffix.terminal.params),
         |fold| akita_params::FoldSuccessor::Recursive(fold.params.as_ref()),
     );
-    let payload = akita_schedules::planner_support::nonterminal_level_payload_bytes(
+    let payload = match akita_schedules::planner_support::nonterminal_level_payload_bytes(
         edge.policy,
         &edge.candidate_params,
         edge.predecessor,
@@ -500,7 +502,19 @@ fn child_edge_price(
             .map_or(suffix.terminal.input_witness_len, |fold| {
                 fold.input_witness_len
             }),
-    )?;
+    ) {
+        Ok(payload) => payload,
+        // Extension seam: projected L2 norm check (#538). The level checks
+        // read the successor through the level's Stage-2 round count `ν`,
+        // which a successor ring wider than the padded next witness raises,
+        // so a level one successor admits can fail them before another.
+        Err(AkitaError::InvalidSetup(_) | AkitaError::UnsupportedSchedule(_))
+            if edge.candidate_params.projected_l2.is_some() =>
+        {
+            return Ok(None)
+        }
+        Err(error) => return Err(error),
+    };
     let direct_payload_bytes = payload.direct;
     let stage3_payload_bytes = payload.stage3;
     if edge.offloaded != (stage3_payload_bytes != 0) {
@@ -508,11 +522,11 @@ fn child_edge_price(
             "setup edge topology disagrees with Stage-3 accounting".to_string(),
         ));
     }
-    Ok(ChildEdgePrice {
+    Ok(Some(ChildEdgePrice {
         direct_payload_bytes,
         stage3_payload_bytes,
         relation_geometry: payload.relation_geometry,
-    })
+    }))
 }
 
 fn child_choice(
@@ -921,7 +935,11 @@ fn price_level_candidate_with_children(
             let Some(representative) = candidates.first() else {
                 continue;
             };
-            let priced_edge = price_child_edge(&direct_edge, successor_class, representative)?;
+            let Some(priced_edge) =
+                price_child_edge(&direct_edge, successor_class, representative)?
+            else {
+                continue;
+            };
             consider_child_suffixes(
                 &direct_edge,
                 candidates,
@@ -940,7 +958,11 @@ fn price_level_candidate_with_children(
             else {
                 continue;
             };
-            let priced_edge = price_child_edge(&direct_edge, successor_class, representative)?;
+            let Some(priced_edge) =
+                price_child_edge(&direct_edge, successor_class, representative)?
+            else {
+                continue;
+            };
             consider_child_suffixes(
                 &direct_edge,
                 choices.payload_candidates(),
@@ -966,7 +988,11 @@ fn price_level_candidate_with_children(
             else {
                 continue;
             };
-            let priced_edge = price_child_edge(&offloaded_edge, successor_class, representative)?;
+            let Some(priced_edge) =
+                price_child_edge(&offloaded_edge, successor_class, representative)?
+            else {
+                continue;
+            };
             consider_child_suffixes(
                 &offloaded_edge,
                 choices.setup_candidates(),
