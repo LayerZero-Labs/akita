@@ -53,8 +53,8 @@ Target steady state: **≤15** specs in `specs/` root with status
 The current set temporarily contains 25. The active commitment-execution,
 external-catalog, paired quotient-free tail-ring, Jolt field-unification,
 guided-adaptation and projected L2 norm-check records, the load-bearing
-Spongefish integration record, and its grinding-nonce encoding review companion
-account for most of the ten-record overage. Each record
+Spongefish integration record, its grinding-nonce encoding review companion,
+and the verifier setup-scan record account for the ten-record overage. Each record
 returns to the archive after its durable contract is folded into the Book.
 
 ## Status transitions (required actions)

@@ -4,8 +4,8 @@
 |---------------|-------|
 | Author(s)     | @quangvdao, Claude |
 | Created       | 2026-12-25 |
-| Status        | proposed |
-| PR            | |
+| Status        | active |
+| PR            | #556 |
 | Supersedes    | |
 | Superseded-by | |
 | Book-chapter  | |
