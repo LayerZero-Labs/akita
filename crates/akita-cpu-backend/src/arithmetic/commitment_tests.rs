@@ -186,7 +186,7 @@ fn a_16_bit_witness_commits_and_opens_as_its_field_values() {
         negative_abs: Some(1 << 15),
         positive: Some(i16::MAX as u128),
     };
-    let commit = |source: &dyn CommitmentSource<F>, repr, accepted| {
+    let commit = |source: &dyn CommitmentSource<F>, repr, accepted, plan: CommitInnerPlan| {
         let sources = [source];
         let resolved = compile_commitment_request(&plan, &sources, &capabilities(vec![repr]))
             .unwrap()
@@ -196,18 +196,29 @@ fn a_16_bit_witness_commits_and_opens_as_its_field_values() {
             .commit_resolved_inner_host::<D>(&prepared, &resolved, plan)
             .unwrap()
     };
-    assert_eq!(
-        commit(
-            &witness,
-            PolynomialType::ShortNorm(ShortNormType::new(16).unwrap()),
-            None
-        ),
-        commit(
-            &dense,
-            PolynomialType::Dense(DenseType::Coefficients),
-            Some(accepted)
-        )
+    let dense_rows = commit(
+        &dense,
+        PolynomialType::Dense(DenseType::Coefficients),
+        Some(accepted),
+        plan,
     );
+    // One inner digit commits each cell as it is, inside the inner basis or
+    // past it.
+    for log_basis_inner in [3, 12, 16] {
+        assert_eq!(
+            commit(
+                &witness,
+                PolynomialType::ShortNorm(ShortNormType::new(16).unwrap()),
+                None,
+                CommitInnerPlan {
+                    log_basis_inner,
+                    ..plan
+                },
+            ),
+            dense_rows,
+            "inner basis {log_basis_inner}"
+        );
+    }
 
     let witness_view =
         <RecursiveWitnessFlat as RootOpeningSource<F, D>>::opening_view(&witness).unwrap();
