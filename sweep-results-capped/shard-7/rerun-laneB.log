@@ -3,3 +3,4 @@
 2026-12-26T09:18:14Z done fp64-onehot-40 +7-capped exit=0 wall=1115.1s rss=2445MB bytes=62835
 2026-12-26T09:41:43Z done fp64-onehot-40 +7-capped-proved exit=0 wall=1409.2s rss=4500MB bytes=62835
 2026-12-26T09:58:28Z done fp64-onehot-40 +7-capped-code-filters exit=0 wall=1004.9s rss=2442MB bytes=62852
+2026-12-26T10:14:43Z done fp64-bits-36 +7-capped exit=0 wall=974.7s rss=2390MB bytes=61661
