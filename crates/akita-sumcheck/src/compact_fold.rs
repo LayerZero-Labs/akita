@@ -47,16 +47,8 @@ impl<E: Field + Ring + Unreduced> CompactPairFoldLut<E> {
         let num_values = allowed_values.len();
         let mut pair_values = Vec::with_capacity(num_values * num_values);
         for &left in allowed_values {
-            let left_field = E::from_i64(left as i64);
             for &right in allowed_values {
-                let delta = i64::from(right) - i64::from(left);
-                let delta_abs = delta.unsigned_abs();
-                let r_delta = E::reduce_small_product(r.mul_u64_unreduced(delta_abs));
-                pair_values.push(if delta < 0 {
-                    left_field - r_delta
-                } else {
-                    left_field + r_delta
-                });
+                pair_values.push(fold_small_pair(left, right, r));
             }
         }
 
@@ -77,6 +69,20 @@ impl<E: Field + Ring + Unreduced> CompactPairFoldLut<E> {
         assert!(min_value <= max_value, "invalid compact fold range");
         let allowed_values: Vec<i16> = (min_value..=max_value).collect();
         Self::from_allowed_values(&allowed_values, r)
+    }
+}
+
+/// `left + r * (right - left)`, the entry [`CompactPairFoldLut`] stores for
+/// the pair, for a fold over values too many to tabulate.
+#[inline]
+pub fn fold_small_pair<E: Field + Ring + Unreduced>(left: i16, right: i16, r: E) -> E {
+    let delta = i32::from(right) - i32::from(left);
+    let r_delta = E::reduce_small_product(r.mul_u64_unreduced(u64::from(delta.unsigned_abs())));
+    let left = E::from_i64(i64::from(left));
+    if delta < 0 {
+        left - r_delta
+    } else {
+        left + r_delta
     }
 }
 
