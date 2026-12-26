@@ -45,10 +45,9 @@ pub(crate) struct RingSwitchFinalization<'a, E: Field, RelationHandle> {
 /// Check the bound successor witness against the level and derive the fold's
 /// public relation geometry.
 ///
-/// Extension seam: projected L2 norm check (#538). This step draws no challenge and
-/// reads no backend state, so the plan is available after the successor
-/// witness is bound and before [`ring_switch_finalize`] samples the relation
-/// challenges.
+/// This step draws no challenge and reads no backend state, so the plan is
+/// available after the successor witness is bound and before
+/// [`ring_switch_finalize`] samples the relation challenges.
 pub(crate) fn ring_switch_relation_plan<F, E>(
     instance: &RingRelationInstance<F>,
     witness_len: usize,

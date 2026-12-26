@@ -702,9 +702,8 @@ where
             instance,
             witness_handle,
         }) => {
-            // Extension seam: projected L2 norm check (#538). Refuses a
-            // projected-L2 level in a prover built without its norm check,
-            // before its successor witness and norm-check messages.
+            // A prover built without the projected L2 norm check refuses a
+            // projected-L2 level here, before its successor witness.
             fold_shape.digit_range_plan()?;
             let committed = commit_next_witness::<F, E, B, C>(
                 backend,

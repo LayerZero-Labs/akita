@@ -100,6 +100,8 @@ pub(crate) use recursive::{
     CpuPreparedOpeningHandle, CpuRelationHandle, CpuStage1SessionHandle, CpuWitnessHandle,
     CpuWitnessOpeningHandle, RecursiveWitnessFlat, WitnessPhase,
 };
+#[cfg(feature = "projected-l2")]
+pub(crate) use relation_weights::CompiledStage2Weights;
 pub(crate) use relation_weights::RelationWeightDescription;
 impl<F, E> crate::opaque::ProverHandleFamily<F, E> for crate::opaque::CpuBackend<F, E>
 where
