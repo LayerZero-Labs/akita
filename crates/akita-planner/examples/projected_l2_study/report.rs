@@ -247,8 +247,8 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
         out,
         "sum | bytes={} (catalog {}, {:+}) | next-witness cells={} (catalog {}) | projections={} | sumchecks={} (degree 3 relation) | verifier model {:.2} ms | field {} bits",
         plan.bytes(),
-        baseline.case.catalog_bytes,
-        plan.bytes() as i64 - baseline.case.catalog_bytes as i64,
+        baseline.catalog_bytes,
+        plan.bytes() as i64 - baseline.catalog_bytes as i64,
         plan.witness_cells(),
         baseline.witness_cells(),
         plan.projections(),
@@ -275,7 +275,7 @@ pub(crate) fn summary(baseline: &Baseline, plan: Option<&Plan>) -> String {
     format!(
         "{} bytes ({:+}) | {}folds {} in {} levels (max blocks {}), terminal {} (d={} nA={} {}x{}; t={} e={} z={}){} | cells {} | projections {} | {:.2} ms",
         plan.bytes(),
-        plan.bytes() as i64 - baseline.case.catalog_bytes as i64,
+        plan.bytes() as i64 - baseline.catalog_bytes as i64,
         plan.prefix.map_or(String::new(), |prefix| format!(
             "catalog packed L0-L{} {} + ",
             prefix.levels - 1,

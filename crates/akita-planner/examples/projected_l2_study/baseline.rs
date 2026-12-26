@@ -5,9 +5,11 @@
 //! and the transcript grinding plan. Nothing is modelled.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use akita_challenges::FoldChallengeDistribution;
+use akita_params::sis::{CommittedSourceClass, CommittedSourceContract};
 use akita_params::{
     derive_transcript_grinding_plan_from_public_shape, extension_opening_reduction_level_bytes,
     field_bytes, nonterminal_level_layout, terminal_response_planner_bytes, ChallengeFieldOrder,
@@ -16,48 +18,161 @@ use akita_params::{
     RelationWitnessGeometry, RingRelationMode, ScheduleLookupKey, SumcheckProtocol, WitnessLayout,
     SCHEDULE_ARTIFACT_SET, TERMINAL_BLOCK_DIGEST_BYTES,
 };
-use akita_planner::generated_families::ALL_GENERATED_FAMILIES;
+use akita_planner::emit::{
+    publish_artifact_outputs, render_schedule_artifact_outputs_with_validation,
+    MaterializationDiagnostics,
+};
+use akita_planner::generated_families::{empty_emit_spec, GeneratedFamily, ALL_GENERATED_FAMILIES};
 use akita_schedules::planner_support::nonterminal_level_payload_bytes;
+use akita_schedules::ChunkedWitnessCfg;
 use akita_schedules::{
     expanded_schedule_proof_estimate_bytes, PlannerPolicy, ValidatedScheduleCatalog,
 };
 
 use crate::StudyError;
 
-/// One opening shape of the study.
-#[derive(Clone, Copy, Debug)]
+/// Base field of a case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaseField {
+    Fp128,
+    Fp64,
+}
+
+/// Committed source of a case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// Arbitrary field elements.
+    Dense,
+    /// Unit one-hot: one hot position per `DEFAULT_UNIT_ONEHOT_SOURCE_CHUNK_SIZE` coefficients.
+    OneHot,
+    /// `{0, 1}` coefficients with no one-hot condition, declared as balanced signed digits of
+    /// signed width `BITS_LOG_COMMIT_BOUND` on the dense family.
+    Bits,
+}
+
+/// Signed bit width of a bits source: `[-2, 1]` is the smallest centred range holding
+/// `{0, 1}` (the `log_commit_bound` convention of `fp128::DenseBounded`).
+pub(crate) const BITS_LOG_COMMIT_BOUND: u32 = 2;
+
+/// One opening shape of the study: a single polynomial of `num_vars` variables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Case {
-    pub(crate) label: &'static str,
-    pub(crate) family: &'static str,
+    pub(crate) field: CaseField,
+    pub(crate) source: Source,
     pub(crate) num_vars: usize,
-    pub(crate) catalog_bytes: usize,
 }
 
 impl Case {
     /// The committed source is unit one-hot rather than dense field elements.
     pub(crate) fn one_hot(&self) -> bool {
-        self.family.ends_with("onehot")
+        self.source == Source::OneHot
+    }
+
+    /// Production schedule family that plans this case.
+    pub(crate) fn family(&self) -> &'static str {
+        match (self.field, self.source) {
+            (CaseField::Fp128, Source::Dense | Source::Bits) => "fp128_dense",
+            (CaseField::Fp128, Source::OneHot) => "fp128_onehot",
+            (CaseField::Fp64, Source::Dense | Source::Bits) => "fp64_dense",
+            (CaseField::Fp64, Source::OneHot) => "fp64_onehot",
+        }
+    }
+
+    pub(crate) fn label(&self) -> String {
+        let field = match self.field {
+            CaseField::Fp128 => "fp128",
+            CaseField::Fp64 => "fp64",
+        };
+        let source = match self.source {
+            Source::Dense => "dense",
+            Source::OneHot => "onehot",
+            Source::Bits => "bits",
+        };
+        format!("{field}-{source}-{}", self.num_vars)
+    }
+
+    /// The family's planner policy, with the committed-source bound of a bits source.
+    fn policy(&self, family: &GeneratedFamily) -> PlannerPolicy {
+        let mut policy = (family.policy)();
+        if self.source == Source::Bits {
+            let field_bits = policy.decomposition.field_bits();
+            policy.decomposition.log_commit_bound = BITS_LOG_COMMIT_BOUND;
+            policy.decomposition.log_open_bound = Some(field_bits);
+        }
+        policy
+    }
+
+    /// The family's committed-source contract, with the bound of a bits source.
+    fn source_contract(
+        &self,
+        family: &GeneratedFamily,
+        policy: &PlannerPolicy,
+    ) -> Result<CommittedSourceContract, StudyError> {
+        Ok(match self.source {
+            Source::Bits => CommittedSourceContract::try_new(
+                CommittedSourceClass::BalancedSignedDigit,
+                policy.decomposition,
+            )?,
+            Source::Dense | Source::OneHot => (family.source_contract)()?,
+        })
+    }
+
+    /// Signed bit width of one committed source coefficient.
+    pub(crate) fn source_bits(&self, field_bits: u32) -> u32 {
+        match self.source {
+            Source::Bits => BITS_LOG_COMMIT_BOUND,
+            Source::Dense | Source::OneHot => field_bits,
+        }
     }
 }
 
-pub(crate) const CASES: &[Case] = &[
+impl FromStr for Case {
+    type Err = StudyError;
+
+    /// `<fp128|fp64>-<dense|onehot|bits>-<num_vars>`, as `Case::label` writes it.
+    fn from_str(label: &str) -> Result<Self, StudyError> {
+        let parts: Vec<&str> = label.split('-').collect();
+        let [field, source, num_vars] = parts.as_slice() else {
+            return Err(format!("case {label}: expected <field>-<source>-<num_vars>").into());
+        };
+        let field = match *field {
+            "fp128" => CaseField::Fp128,
+            "fp64" => CaseField::Fp64,
+            other => return Err(format!("case {label}: unknown field {other}").into()),
+        };
+        let source = match *source {
+            "dense" => Source::Dense,
+            "onehot" => Source::OneHot,
+            "bits" => Source::Bits,
+            other => return Err(format!("case {label}: unknown source {other}").into()),
+        };
+        let num_vars = num_vars
+            .parse()
+            .map_err(|error| format!("case {label}: num_vars: {error}"))?;
+        Ok(Self {
+            field,
+            source,
+            num_vars,
+        })
+    }
+}
+
+/// The cases a run covers when it names none.
+pub(crate) const DEFAULT_CASES: &[Case] = &[
     Case {
-        label: "fp128-dense-26",
-        family: "fp128_dense",
+        field: CaseField::Fp128,
+        source: Source::Dense,
         num_vars: 26,
-        catalog_bytes: 77_707,
     },
     Case {
-        label: "fp128-onehot-30",
-        family: "fp128_onehot",
+        field: CaseField::Fp128,
+        source: Source::OneHot,
         num_vars: 30,
-        catalog_bytes: 76_321,
     },
     Case {
-        label: "fp64-dense-26",
-        family: "fp64_dense",
+        field: CaseField::Fp64,
+        source: Source::Dense,
         num_vars: 26,
-        catalog_bytes: 75_062,
     },
 ];
 
@@ -167,6 +282,12 @@ impl BaselineTerminal {
 /// A shipped schedule with its exact per-level description.
 pub(crate) struct Baseline {
     pub(crate) case: Case,
+    /// Production proof estimate of the baseline row.
+    pub(crate) catalog_bytes: usize,
+    /// The shipped catalog row's estimate for the same key, where the catalog has one.
+    pub(crate) shipped_bytes: Option<usize>,
+    /// Artifact the baseline row was read from.
+    pub(crate) origin: String,
     pub(crate) claim_ext_degree: usize,
     pub(crate) grinding_order: ChallengeFieldOrder,
     pub(crate) field_bits: u32,
@@ -477,6 +598,9 @@ fn describe(
     let estimate_bytes = expanded_schedule_proof_estimate_bytes(key, schedule, &policy)?;
     let baseline = Baseline {
         case,
+        catalog_bytes: estimate_bytes,
+        shipped_bytes: None,
+        origin: String::new(),
         claim_ext_degree: policy.claim_ext_degree,
         grinding_order: policy.transcript_grinding_order()?,
         field_bits,
@@ -504,36 +628,65 @@ fn describe(
         )
         .into());
     }
-    if estimate_bytes != case.catalog_bytes {
-        return Err(format!(
-            "production estimate {estimate_bytes} != catalog {}",
-            case.catalog_bytes
-        )
-        .into());
-    }
     Ok(baseline)
 }
 
-/// Load the shipped schedule of `case` and describe it with production code.
 /// Catalog artifact of a case, relative to the repository root.
 pub(crate) fn artifact(case: Case) -> String {
-    format!("artifacts/{SCHEDULE_ARTIFACT_SET}/{}.aks", case.family)
+    format!("artifacts/{SCHEDULE_ARTIFACT_SET}/{}.aks", case.family())
 }
 
+/// The baseline schedule of `case`, described with production code. With
+/// `STUDY_BASELINE_DIR` set it is the production generator's schedule for the case's key,
+/// planned once into `<dir>/<label>/`; otherwise the shipped catalog row. Either way
+/// `shipped_bytes` carries the shipped row's estimate where the catalog has one.
 pub(crate) fn load(case: Case) -> Result<Baseline, StudyError> {
     let family = ALL_GENERATED_FAMILIES
         .iter()
-        .find(|family| family.family_name() == case.family)
-        .ok_or_else(|| format!("unknown schedule family {}", case.family))?;
-    let policy = (family.policy)();
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(artifact(case));
-    let bytes = fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
+        .find(|family| family.family_name() == case.family())
+        .ok_or_else(|| format!("unknown schedule family {}", case.family()))?;
+    let policy = case.policy(family);
+    let shipped = match case.source {
+        Source::Bits => None,
+        Source::Dense | Source::OneHot => {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(artifact(case));
+            row(case, family, &policy, &path)?.map(|baseline| Baseline {
+                origin: artifact(case),
+                ..baseline
+            })
+        }
+    };
+    let Ok(directory) = std::env::var("STUDY_BASELINE_DIR") else {
+        let mut baseline = shipped.ok_or_else(|| {
+            format!(
+                "{} has no shipped row; set STUDY_BASELINE_DIR to plan it",
+                case.label()
+            )
+        })?;
+        baseline.shipped_bytes = Some(baseline.catalog_bytes);
+        return Ok(baseline);
+    };
+    let path = generated(case, family, &policy, Path::new(&directory))?;
+    let mut baseline = row(case, family, &policy, &path)?
+        .ok_or_else(|| format!("{} lacks the row of {}", path.display(), case.label()))?;
+    baseline.shipped_bytes = shipped.map(|shipped| shipped.catalog_bytes);
+    Ok(baseline)
+}
+
+/// The single-polynomial row of `case` in the artifact at `path`, if it has one.
+fn row(
+    case: Case,
+    family: &GeneratedFamily,
+    policy: &PlannerPolicy,
+    path: &Path,
+) -> Result<Option<Baseline>, StudyError> {
+    let bytes = fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))?;
     let catalog = ValidatedScheduleCatalog::from_artifact_bytes(
         &bytes,
-        case.family,
-        &policy,
+        case.family(),
+        policy,
         family.ring_challenge_config,
     )?;
     for resolved in catalog.rows() {
@@ -549,13 +702,42 @@ pub(crate) fn load(case: Case) -> Result<Baseline, StudyError> {
             final_group: profiles.final_group.group,
             precommitteds: profiles.precommitteds.clone(),
         };
-        return describe(case, policy, &key, resolved.schedule());
+        let mut baseline = describe(case, *policy, &key, resolved.schedule())?;
+        baseline.origin = path.display().to_string();
+        return Ok(Some(baseline));
     }
-    Err(format!(
-        "{} has no single-polynomial row at {} variables",
-        case.family, case.num_vars
-    )
-    .into())
+    Ok(None)
+}
+
+/// Plan `case` alone with the production generator into `directory/<label>/`, unless an
+/// earlier run already did, and return the artifact's path.
+fn generated(
+    case: Case,
+    family: &GeneratedFamily,
+    policy: &PlannerPolicy,
+    directory: &Path,
+) -> Result<PathBuf, StudyError> {
+    let output = directory.join(case.label());
+    let path = output.join(format!("{}.aks", case.family()));
+    if path.exists() {
+        return Ok(path);
+    }
+    let mut spec = empty_emit_spec(family, ChunkedWitnessCfg::default_non_chunked(), output)?;
+    spec.policy.decomposition = policy.decomposition;
+    spec.source_contract = case.source_contract(family, &spec.policy)?;
+    spec.keys = vec![PolynomialGroupLayout::new(case.num_vars, 1)];
+    let outputs = render_schedule_artifact_outputs_with_validation(
+        &[spec],
+        MaterializationDiagnostics {
+            row_progress: true,
+            planner_cost: false,
+        },
+        |_, _| Ok(()),
+    )?;
+    fs::create_dir_all(path.parent().ok_or("artifact path has no parent")?)
+        .map_err(|error| format!("create {}: {error}", path.display()))?;
+    publish_artifact_outputs(outputs)?;
+    Ok(path)
 }
 
 fn challenge_label(challenge: FoldChallengeDistribution) -> String {
@@ -570,7 +752,11 @@ pub(crate) fn print(baseline: &Baseline) {
     let case = baseline.case;
     println!(
         "## baseline {}  ({} nv={}, base field {} bits, challenge field {} bits)",
-        case.label, case.family, case.num_vars, baseline.field_bits, baseline.challenge_field_bits
+        case.label(),
+        case.family(),
+        case.num_vars,
+        baseline.field_bits,
+        baseline.challenge_field_bits
     );
     println!("### shapes");
     println!("lvl | dA dB dD | nA nB nD | blocks x positions | inner(b,d) outer(b,d) open(b,d) fold_d | method relation payload | A route | challenge");
@@ -657,7 +843,7 @@ pub(crate) fn print(baseline: &Baseline) {
     );
     let sum = |pick: fn(&BaselineLevel) -> usize| baseline.levels.iter().map(pick).sum::<usize>();
     println!(
-        "sum | payloads={} stage1={} stage2={} evaluations={} eor={} stage3={} nonces={} terminal_t={} terminal_e={} terminal_z={} | total={} catalog={} | next-witness cells={}",
+        "sum | payloads={} stage1={} stage2={} evaluations={} eor={} stage3={} nonces={} terminal_t={} terminal_e={} terminal_z={} | total={} shipped={} | next-witness cells={}",
         sum(|level| level.opening_payload_bytes + level.next_payload_bytes),
         sum(|level| level.stage1_bytes),
         sum(|level| level.stage2_bytes),
@@ -669,7 +855,9 @@ pub(crate) fn print(baseline: &Baseline) {
         terminal.e_bytes,
         terminal.z_bytes + terminal.framing_bytes,
         baseline.total_bytes(),
-        case.catalog_bytes,
+        baseline
+            .shipped_bytes
+            .map_or_else(|| "none".to_string(), |bytes| bytes.to_string()),
         baseline.witness_cells(),
     );
     println!();

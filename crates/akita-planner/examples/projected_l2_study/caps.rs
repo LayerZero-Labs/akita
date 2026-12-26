@@ -80,13 +80,15 @@ impl Caps {
         SegmentNorm { energy: cap, cap }
     }
 
-    /// Largest absolute value of one field-scalar digit.
+    /// Largest absolute value of one field-scalar digit: the top digit's bound, or a lower
+    /// plane's `b/2` when there is more than one plane.
     pub(crate) fn field_cell_bound(self, field_bits: u32, log_basis: u32) -> f64 {
-        let lower = f64::from(log_basis - 1).exp2();
-        if self.shifts_fields() {
-            lower.max(field_top_digit(field_bits, log_basis) + 1.0)
+        let shift = if self.shifts_fields() { 1.0 } else { 0.0 };
+        let top = field_top_digit(field_bits, log_basis) + shift;
+        if digits_for(field_bits, log_basis) == 1 {
+            top
         } else {
-            lower
+            f64::from(log_basis - 1).exp2().max(top)
         }
     }
 

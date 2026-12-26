@@ -108,11 +108,16 @@ fn header(
             optional(meta.provable.map(|value| value.to_string())),
         ),
         ("status", text(meta.status)),
-        ("case", text(baseline.case.label)),
+        ("case", text(&baseline.case.label())),
         ("total_bytes", total.to_string()),
         (
             "vs_catalog_bytes",
-            (total as i64 - baseline.case.catalog_bytes as i64).to_string(),
+            (total as i64 - baseline.catalog_bytes as i64).to_string(),
+        ),
+        ("catalog_bytes", baseline.catalog_bytes.to_string()),
+        (
+            "shipped_catalog_bytes",
+            optional(baseline.shipped_bytes.map(|bytes| bytes.to_string())),
         ),
         ("next_witness_cells_total", cells.to_string()),
     ]
@@ -261,10 +266,10 @@ fn catalog_level(baseline: &Baseline, index: usize, level: &BaselineLevel) -> St
 
 /// The shipped schedule, exactly as `baseline::load` reproduces it from the catalog
 /// artifact.
-pub(crate) fn catalog_row(baseline: &Baseline, artifact: &str) -> String {
+pub(crate) fn catalog_row(baseline: &Baseline) -> String {
     let meta = RowMeta {
         row: "catalog",
-        label: format!("shipped catalog schedule ({artifact})"),
+        label: format!("production schedule ({})", baseline.origin),
         provable: None,
         status: "shipped",
     };
@@ -282,7 +287,7 @@ pub(crate) fn catalog_row(baseline: &Baseline, artifact: &str) -> String {
         baseline.total_bytes(),
         baseline.witness_cells(),
     );
-    fields.push(("source_artifact", text(artifact)));
+    fields.push(("source_artifact", text(&baseline.origin)));
     fields.push(("levels", format!("[{}]", levels.join(","))));
     fields.push((
         "terminal",

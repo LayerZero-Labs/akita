@@ -78,8 +78,12 @@ pub(crate) fn root_energy(baseline: &Baseline, caps: Caps, log_basis: u32, digit
     if baseline.case.one_hot() {
         return cells / akita_params::sis::DEFAULT_UNIT_ONEHOT_SOURCE_CHUNK_SIZE as f64;
     }
-    caps.field_digits(baseline.field_bits, log_basis, cells * digits as f64)
-        .energy
+    caps.field_digits(
+        baseline.case.source_bits(baseline.field_bits),
+        log_basis,
+        cells * digits as f64,
+    )
+    .energy
 }
 
 /// Typical-axis energy model run along the shipped schedule, against the caps the shipped
@@ -137,7 +141,7 @@ fn print_energy(baseline: &Baseline) {
 }
 
 pub(crate) fn print(baseline: &Baseline, field: &FieldModel) -> Result<(), StudyError> {
-    println!("## calibration {}", baseline.case.label);
+    println!("## calibration {}", baseline.case.label());
     println!(
         "component | production | model on shipped shapes | worst level residual | total residual"
     );

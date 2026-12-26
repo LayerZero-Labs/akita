@@ -4,9 +4,13 @@
 //!
 //! ```text
 //! cargo run --release -p akita-planner --features catalog-security \
-//!     --example projected_l2_study -- [baseline|tables|calibrate|study|probe|json-catalog] [case label]
+//!     --example projected_l2_study -- [baseline|tables|calibrate|study|probe|json-catalog] [case]
 //! cargo run ... -- terminal-sweep <case label> <waterfall step> <output.json> <level spec>...
 //! ```
+//!
+//! A case is `<fp128|fp64>-<dense|onehot|bits>-<num_vars>`; with none, the run covers
+//! `DEFAULT_CASES`. The baseline is the shipped catalog row, or with `STUDY_BASELINE_DIR` set
+//! the production generator's schedule for the case's key (see `baseline::load`).
 //!
 //! `study` runs the waterfall of `waterfall()`, or the groups named in `STUDY_GROUP`
 //! (comma-separated), `STUDY_THREADS` rows at a time, each search on
@@ -37,7 +41,7 @@ use akita_params::FOLD_RESPONSE_ATTEMPTS;
 use akita_projection::{Q128_MODULUS, Q64_MODULUS};
 use akita_sis_estimator::akita::AkitaModulusProfileId;
 
-use baseline::{Baseline, BaselineLevel};
+use baseline::{Baseline, BaselineLevel, Case, DEFAULT_CASES};
 use model::{
     Axes, Caps, CatalogPrefix, CellCap, DrawChoice, FrozenRoot, Geometry, KeptPrefix, Model,
     OpNorm, RootPin, Storage, Witness, ZRoute, SHIPPED_MARKOV,
@@ -114,7 +118,7 @@ fn kept_levels(baseline: &Baseline, axes: &Axes) -> Result<usize, StudyError> {
         CatalogPrefix::DigitRange(levels) if levels <= digit_range_levels(baseline) => Ok(levels),
         CatalogPrefix::DigitRange(levels) => Err(format!(
             "{} has {} leading digit-range levels, not {levels}",
-            baseline.case.label,
+            baseline.case.label(),
             digit_range_levels(baseline)
         )
         .into()),
@@ -163,14 +167,15 @@ fn root_sources(baseline: &Baseline, axes: &Axes) -> Result<Vec<Witness>, StudyE
     } else {
         axes.caps
     };
+    let source_bits = baseline.case.source_bits(baseline.field_bits);
     let roots = root_log_bases(axes.root, shipped.inner_log_basis)
         .into_iter()
         .map(|log_basis| {
-            let digits = baseline.field_bits.div_ceil(log_basis) as usize;
+            let digits = source_bits.div_ceil(log_basis) as usize;
             Witness {
                 cells,
                 energy: calibrate::root_energy(baseline, caps, log_basis, digits),
-                cell_bound: caps.field_cell_bound(baseline.field_bits, log_basis),
+                cell_bound: caps.field_cell_bound(source_bits, log_basis),
                 commit_digits: digits,
                 rounds: 0,
             }
@@ -231,14 +236,17 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
             status: status(run.group),
         };
         json::write_atomic(
-            &std::path::Path::new(&directory)
-                .join(format!("{}.{}.json", baseline.case.label, run.group)),
+            &std::path::Path::new(&directory).join(format!(
+                "{}.{}.json",
+                baseline.case.label(),
+                run.group
+            )),
             &json::plan_row(&meta, baseline, &model, &mut cache, root, plan),
         )?;
     }
     let mut text = format!(
         "### {} | {} | {} | objective bytes + {}*cells + {}*ms | grid {}x{} slack {}{} | kept {:?} | search {:.1}s (terminals {:.1}s, expansion {:.1}s, dominance {:.1}s; {} levels priced) | {:.1}s\n{}\n",
-        baseline.case.label,
+        baseline.case.label(),
         run.group,
         run.axes.label(),
         run.objective.bytes_per_cell,
@@ -678,7 +686,7 @@ fn print_slack(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) -> Resul
     let (Some(sources), Some(expected)) = (sources, expected) else {
         println!(
             "## slack {}: the schedule does not replay",
-            baseline.case.label
+            baseline.case.label()
         );
         return Ok(());
     };
@@ -690,7 +698,7 @@ fn print_slack(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) -> Resul
     };
     println!(
         "## slack {} | {} | {} B | per-attempt success required {:.5}, Markov leaves {:.5}",
-        baseline.case.label,
+        baseline.case.label(),
         run.axes.label(),
         plan.bytes(),
         CoefficientBound::required_success(level_failure_log2),
@@ -758,7 +766,7 @@ fn study(baselines: &[Baseline], selected: &[usize]) -> Result<(), StudyError> {
             })
             .collect();
         let outcomes = execute_all(baselines, &runs)?;
-        println!("## results {}", baseline.case.label);
+        println!("## results {}", baseline.case.label());
         for (run, outcome) in runs.iter().zip(&outcomes) {
             println!(
                 "{} | {} | grid {}x{} slack {}{} | {}",
@@ -776,7 +784,7 @@ fn study(baselines: &[Baseline], selected: &[usize]) -> Result<(), StudyError> {
             );
         }
         print_slack(baseline, &runs, &outcomes)?;
-        println!("## details {}", baseline.case.label);
+        println!("## details {}", baseline.case.label());
         for outcome in &outcomes {
             println!("{}", outcome.text);
         }
@@ -788,20 +796,15 @@ fn main() -> Result<(), StudyError> {
     let mut arguments = std::env::args().skip(1);
     let mode = arguments.next().unwrap_or_else(|| "study".to_string());
     let case_filter = arguments.next();
-    let baselines = baseline::CASES
-        .iter()
-        .map(|&case| baseline::load(case))
+    let cases: Vec<Case> = match &case_filter {
+        Some(label) => vec![label.parse()?],
+        None => DEFAULT_CASES.to_vec(),
+    };
+    let baselines = cases
+        .into_iter()
+        .map(baseline::load)
         .collect::<Result<Vec<_>, _>>()?;
-    let selected: Vec<usize> = baselines
-        .iter()
-        .enumerate()
-        .filter(|(_, baseline)| {
-            case_filter
-                .as_deref()
-                .is_none_or(|label| baseline.case.label == label)
-        })
-        .map(|(index, _)| index)
-        .collect();
+    let selected: Vec<usize> = (0..baselines.len()).collect();
     match mode.as_str() {
         "baseline" => {
             for &case in &selected {
@@ -891,7 +894,7 @@ fn main() -> Result<(), StudyError> {
                 root,
                 &specs,
                 vec![
-                    ("case", format!("{:?}", baseline.case.label)),
+                    ("case", format!("{:?}", baseline.case.label())),
                     ("schedule_row", format!("{step:?}")),
                     ("label", format!("{:?}", axes.label())),
                 ],
@@ -904,8 +907,8 @@ fn main() -> Result<(), StudyError> {
                 let baseline = &baselines[case];
                 json::write_atomic(
                     &std::path::Path::new(&directory)
-                        .join(format!("{}.catalog.json", baseline.case.label)),
-                    &json::catalog_row(baseline, &baseline::artifact(baseline.case)),
+                        .join(format!("{}.catalog.json", baseline.case.label())),
+                    &json::catalog_row(baseline),
                 )?;
             }
         }
