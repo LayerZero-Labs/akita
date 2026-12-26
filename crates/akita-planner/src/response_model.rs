@@ -15,7 +15,10 @@
 
 use akita_error::{checked, AkitaError};
 use akita_params::sis::CommittedSourceContract;
-use akita_params::{CommittedGroupParams, OpeningClaimsLayout, WitnessLayout};
+use akita_params::{
+    CommittedGroupParams, OpeningClaimsLayout, WitnessLayout, RESPONSE_MEAN_MULTIPLIER_DENOMINATOR,
+    RESPONSE_MEAN_MULTIPLIER_NUMERATOR,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -29,19 +32,6 @@ use std::collections::HashMap;
 /// report pipeline. Conservative overestimates do not consume this envelope.
 const SOURCE_MODEL_ENVELOPE_PPM: u128 = 1_030_000;
 
-/// Per-attempt response cap relative to the conditional response-energy mean.
-///
-/// Markov's inequality gives `Pr[X <= (40/39) E[X]] >= 1/40` for every
-/// nonnegative response energy `X`. Thus this is a distribution-free
-/// completeness guarantee for grinding, not a Gaussian-tail assumption. The
-/// cap is built from the modeled mean, so it applies when the source-model
-/// envelope bounds `E[X]`. In that case, with 4096 independent transcript
-/// attempts, the probability that every attempt misses this energy cap is
-/// below `2^-149`. That bounds the energy predicate
-/// only: response admission also checks the digit range, and terminal
-/// admission the Golomb-Rice payload budget.
-const RESPONSE_MEAN_MULTIPLIER_NUMERATOR: u128 = 40;
-const RESPONSE_MEAN_MULTIPLIER_DENOMINATOR: u128 = 39;
 const PPM: u128 = 1_000_000;
 const MOMENT_PPM: u128 = 1_000_000;
 
@@ -54,9 +44,9 @@ const COMPRESSION_COMPONENT: usize = 4;
 
 /// `Z_acc = ⌈t·κ₂²·E_s⌉`, the acceptance cap of a projected-L2 fold attempt
 /// with challenges of squared norm `κ₂²` over sources of energy `E_s`
-/// (`CommittedGroupParams::honest_source_energy`), at this module's Markov
-/// factor `t`. `E_s` is a deterministic bound, not a model, so no source-model
-/// envelope enters. `None` on overflow.
+/// (`CommittedGroupParams::honest_source_energy`), at the Markov factor `t`
+/// ([`RESPONSE_MEAN_MULTIPLIER_NUMERATOR`]). `E_s` is a deterministic bound,
+/// not a model, so no source-model envelope enters. `None` on overflow.
 pub(crate) fn projected_acceptance_cap(challenge_l2_sq: u128, source_energy: u128) -> Option<u128> {
     challenge_l2_sq
         .checked_mul(source_energy)?
@@ -198,7 +188,10 @@ impl SourceMomentEstimate {
             .map(|rounded| rounded / ring_dimension as u128)
     }
 
-    /// Freeze the planner's response-energy cap for one challenge family.
+    /// Freeze the planner's response-energy cap for one challenge family:
+    /// `t` ([`RESPONSE_MEAN_MULTIPLIER_NUMERATOR`]) times the enveloped mean.
+    /// It bounds the energy predicate only: response admission also checks
+    /// the digit range, and terminal admission the Golomb-Rice payload budget.
     pub(crate) fn response_l2_sq_cap(self, challenge_l2_sq: u128) -> Option<u128> {
         let numerator = self
             .mean_l2_sq

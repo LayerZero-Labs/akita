@@ -11,8 +11,8 @@ mod fold_response;
 pub use fold_response::{ProverCapacity, WitnessCoeffBound, WitnessConsumer, PROVER_CAPACITY};
 mod native_root;
 mod profiles;
-#[cfg(feature = "projected-l2")]
 mod run_out;
+pub use run_out::AttemptMargin;
 mod sis_occurrences;
 mod sizing;
 
@@ -791,6 +791,18 @@ impl FoldSchedule {
         }
         #[cfg(feature = "projected-l2")]
         if self.has_projected_l2_level() {
+            // A terminal sizes its certified response cap from balanced
+            // digits of its inner basis (`TerminalFoldParams::try_from_expanded_group`),
+            // which a projected-L2 witness can exceed.
+            let last = self
+                .recursive_folds
+                .last()
+                .map_or(&self.root.params, |fold| &fold.params);
+            if last.projected_l2.is_some() {
+                return Err(AkitaError::InvalidSetup(
+                    "the terminal fold reads the witness of a projected-L2 fold".into(),
+                ));
+            }
             self.validate_run_out_limit()?;
         }
         Ok(())

@@ -13,51 +13,107 @@ mod attempt_margin_table;
 
 use akita_error::AkitaError;
 
+#[cfg(feature = "projected-l2")]
+use super::fold_response::nonterminal_fold_label;
+#[cfg(feature = "projected-l2")]
 use super::FoldSchedule;
-use crate::CommittedGroupParams;
+use crate::{CommittedGroupParams, TerminalFoldParams};
 use attempt_margin_table::ATTEMPT_MARGIN;
 
-/// `m(num_fold_levels)` in units of `2^-64`, rounded down.
-fn attempt_margin(num_fold_levels: usize) -> Result<u128, AkitaError> {
-    num_fold_levels
-        .checked_sub(1)
-        .and_then(|index| ATTEMPT_MARGIN.get(index))
-        .map(|&margin| u128::from(margin))
-        .ok_or_else(|| {
-            AkitaError::InvalidSetup(format!(
-                "no attempt margin at {num_fold_levels} fold levels"
-            ))
-        })
+/// The margin `m(n_L)` of the run-out limit at a schedule of `n_L` fold
+/// levels, in units of `2^-64`, rounded down. It falls as `n_L` grows, since
+/// `p_req(n_L)` rises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttemptMargin(u128);
+
+impl AttemptMargin {
+    /// `m(num_fold_levels)`; `None` past the margin table.
+    #[must_use]
+    pub fn at(num_fold_levels: usize) -> Option<Self> {
+        num_fold_levels
+            .checked_sub(1)
+            .and_then(|index| ATTEMPT_MARGIN.get(index))
+            .map(|&margin| Self(u128::from(margin)))
+    }
+
+    /// Whether a fold attempt losing `loss` (in units of `2^-64`) to run-out
+    /// and image aborts fits the margin.
+    #[must_use]
+    pub const fn admits(self, loss: u128) -> bool {
+        loss <= self.0
+    }
 }
 
 /// `2^-bits` in units of `2^-64`, rounded up.
+#[cfg(feature = "projected-l2")]
 fn abort_bound(bits: u32) -> u128 {
     64u32.checked_sub(bits).map_or(1, |shift| 1u128 << shift)
 }
 
-/// The per-attempt loss of a projected-L2 fold, in units of `2^-64`: the
-/// run-out bounds of the draws of the groups it opens, and `2^-a_j` for each
-/// of its parts.
-fn projected_level_loss(params: &CommittedGroupParams) -> Result<u128, AkitaError> {
-    let rule = params.fold_challenge_rule();
-    let mut loss = params
-        .projected_l2
-        .iter()
-        .flat_map(|stored| &stored.parts)
-        .map(|part| abort_bound(part.honest_abort_bits))
-        .sum::<u128>();
-    for group in params.groups() {
-        let count = group
-            .profile
-            .group
-            .num_polynomials()
-            .checked_mul(group.num_live_blocks())
-            .ok_or_else(|| AkitaError::InvalidSetup("fold challenge count overflow".into()))?;
-        loss += u128::from(group.fold_challenge_family(rule)?.run_out_bound(count)?);
+impl CommittedGroupParams {
+    /// The per-attempt loss of this fold as a projected-L2 level, in units of
+    /// `2^-64`: the run-out bounds of the draws of the groups it opens, and
+    /// `2^-a_j` for each of its parts.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the draws' run-out bounds
+    /// ([`akita_challenges::FoldChallengeFamily::run_out_bound`]):
+    /// [`AkitaError::UnsupportedSchedule`] for a draw past its certificate
+    /// row's run-out table, or for any fold without the `projected-l2`
+    /// feature, under which no fold runs the check.
+    pub fn projected_attempt_loss(&self) -> Result<u128, AkitaError> {
+        #[cfg(not(feature = "projected-l2"))]
+        return Err(without_projected_l2());
+        #[cfg(feature = "projected-l2")]
+        {
+            let rule = self.fold_challenge_rule();
+            let mut loss = self
+                .projected_l2
+                .iter()
+                .flat_map(|stored| &stored.parts)
+                .map(|part| abort_bound(part.honest_abort_bits))
+                .sum::<u128>();
+            for group in self.groups() {
+                let count = group
+                    .profile
+                    .group
+                    .num_polynomials()
+                    .checked_mul(group.num_live_blocks())
+                    .ok_or_else(|| {
+                        AkitaError::InvalidSetup("fold challenge count overflow".into())
+                    })?;
+                loss += u128::from(group.fold_challenge_family(rule)?.run_out_bound(count)?);
+            }
+            Ok(loss)
+        }
     }
-    Ok(loss)
 }
 
+impl TerminalFoldParams {
+    /// The per-attempt loss of the terminal fold, in units of `2^-64`: the
+    /// run-out bound of its draw over its live blocks.
+    ///
+    /// # Errors
+    ///
+    /// As for [`CommittedGroupParams::projected_attempt_loss`].
+    pub fn attempt_loss(&self) -> Result<u128, AkitaError> {
+        #[cfg(not(feature = "projected-l2"))]
+        return Err(without_projected_l2());
+        #[cfg(feature = "projected-l2")]
+        Ok(u128::from(
+            self.fold_challenge_family()?
+                .run_out_bound(self.blocks.live_blocks)?,
+        ))
+    }
+}
+
+#[cfg(not(feature = "projected-l2"))]
+fn without_projected_l2() -> AkitaError {
+    AkitaError::UnsupportedSchedule("the run-out limit needs the `projected-l2` feature".into())
+}
+
+#[cfg(feature = "projected-l2")]
 impl FoldSchedule {
     /// Checks the run-out limit of a schedule with a projected-L2 level: at
     /// each projected-L2 fold and at the terminal, the per-attempt loss is at
@@ -70,39 +126,33 @@ impl FoldSchedule {
     /// ([`akita_challenges::FoldChallengeFamily::run_out_bound`]), and an
     /// error when the schedule has more fold levels than the margin table.
     pub(crate) fn validate_run_out_limit(&self) -> Result<(), AkitaError> {
-        let margin = attempt_margin(self.num_fold_levels())?;
-        let over = |fold: &str, loss: u128| {
+        let margin = AttemptMargin::at(self.num_fold_levels()).ok_or_else(|| {
             AkitaError::InvalidSetup(format!(
-                "{fold}: a fold attempt loses {loss}·2^-64 to run-out and image aborts, above \
-                 the margin {margin}·2^-64 at {} fold levels",
+                "no attempt margin at {} fold levels",
                 self.num_fold_levels()
             ))
+        })?;
+        let check = |fold: &str, loss: u128| {
+            if margin.admits(loss) {
+                return Ok(());
+            }
+            Err(AkitaError::InvalidSetup(format!(
+                "{fold}: a fold attempt loses {loss}·2^-64 to run-out and image aborts, above \
+                 the margin {}·2^-64 at {} fold levels",
+                margin.0,
+                self.num_fold_levels()
+            )))
         };
         let folds = std::iter::once(&self.root.params)
             .chain(self.recursive_folds.iter().map(|fold| &fold.params));
         for (level, params) in folds.enumerate() {
-            if params.projected_l2.is_none() {
-                continue;
-            }
-            let loss = projected_level_loss(params)?;
-            if loss > margin {
-                return Err(over(
-                    &match level.checked_sub(1) {
-                        None => "root fold".to_string(),
-                        Some(index) => format!("recursive fold {index}"),
-                    },
-                    loss,
-                ));
+            if params.projected_l2.is_some() {
+                check(
+                    &nonterminal_fold_label(level),
+                    params.projected_attempt_loss()?,
+                )?;
             }
         }
-        let terminal = u128::from(
-            self.terminal
-                .fold_challenge_family()?
-                .run_out_bound(self.terminal.blocks.live_blocks)?,
-        );
-        if terminal > margin {
-            return Err(over("terminal fold", terminal));
-        }
-        Ok(())
+        check("terminal fold", self.terminal.attempt_loss()?)
     }
 }
