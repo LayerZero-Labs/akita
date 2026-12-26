@@ -533,7 +533,7 @@ fn scanned_bounds_match_scalar_oracle_for_slices_and_zero_padding() {
 
 #[test]
 fn generated_planes_match_staged_writes_including_pending_gaps() {
-    use crate::opaque::balanced_decompose_centered_i32_i8_into;
+    use crate::opaque::decompose_response_planes;
     const D: usize = 64;
     let mut rng = StdRng::seed_from_u64(0xa701);
     for (count, depth, width) in [(3, 2, 5u8), (611, 4, 3)] {
@@ -546,7 +546,7 @@ fn generated_planes_match_staged_writes_including_pending_gaps() {
         direct.write_at(2, &[-1, 1]).unwrap();
         staged.write_at(2, &[-1, 1]).unwrap();
         let generate = |row: &[i32; D], planes: &mut [[i8; D]]| {
-            balanced_decompose_centered_i32_i8_into(row, planes, u32::from(width));
+            assert!(decompose_response_planes(row, planes, u32::from(width)));
         };
         assert!(!direct
             .try_write_generated_planes(5, &rows, depth, generate)

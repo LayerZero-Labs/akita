@@ -13,8 +13,8 @@ use crate::validation::validate_i8_setup_log_basis;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::AkitaError;
 use akita_params::{
-    dispatch_for_field, r_decomp_levels, CommitmentRingDims, CommittedGroupParams, RingRole,
-    WitnessLayout, WitnessUnitLayout,
+    dispatch_for_field, r_decomp_levels, CommitmentRingDims, CommittedGroupParams, GadgetDigits,
+    RingRole, WitnessLayout, WitnessUnitLayout,
 };
 use akita_serialization::AkitaSerialize;
 use akita_types::{
@@ -173,8 +173,7 @@ pub(crate) struct CpuRecursiveWitnessUnitPlan<'a> {
     unit: &'a WitnessUnitLayout,
     num_positions_per_block: usize,
     num_digits_inner: usize,
-    num_digits_fold: usize,
-    log_basis_open: u32,
+    fold_digits: GadgetDigits,
     expected_chunks: usize,
 }
 
@@ -183,13 +182,12 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
         unit: &'a WitnessUnitLayout,
         num_positions_per_block: usize,
         num_digits_inner: usize,
-        num_digits_fold: usize,
-        log_basis_open: u32,
+        fold_digits: GadgetDigits,
         expected_chunks: usize,
     ) -> Result<Self, AkitaError> {
         if num_positions_per_block == 0
             || num_digits_inner == 0
-            || num_digits_fold == 0
+            || fold_digits.num_digits == 0
             || expected_chunks == 0
             || unit.chunk_index() >= expected_chunks
         {
@@ -201,8 +199,7 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
             unit,
             num_positions_per_block,
             num_digits_inner,
-            num_digits_fold,
-            log_basis_open,
+            fold_digits,
             expected_chunks,
         })
     }
@@ -219,11 +216,10 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
     pub(in crate::opaque) fn num_digits_inner(&self) -> usize {
         self.num_digits_inner
     }
-    pub(in crate::opaque) fn num_digits_fold(&self) -> usize {
-        self.num_digits_fold
-    }
-    pub(in crate::opaque) fn log_basis_open(&self) -> u32 {
-        self.log_basis_open
+    /// The fold digits `ẑ` the unit's `z` decomposes into
+    /// ([`CommittedGroupParams::fold_digits`]).
+    pub(in crate::opaque) fn fold_digits(&self) -> GadgetDigits {
+        self.fold_digits
     }
     pub(in crate::opaque) fn expected_chunks(&self) -> usize {
         self.expected_chunks
@@ -398,10 +394,10 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
     out: &mut CpuRecursiveWitnessBuilder,
     unit: &WitnessUnitLayout,
     group: &PreparedRingSwitchGroup<F>,
+    fold_digits: GadgetDigits,
     num_claims: usize,
     expected_chunks: usize,
 ) -> Result<(), AkitaError> {
-    let num_digits_fold = group.params.num_digits_fold();
     {
         let _span = tracing::info_span!("ring_switch_emit_native_a_segments").entered();
         dispatch_for_field!(
@@ -413,8 +409,7 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
                     unit,
                     group.params.num_positions_per_block(),
                     group.params.num_digits_inner(),
-                    num_digits_fold,
-                    group.params.log_basis_open(),
+                    fold_digits,
                     expected_chunks,
                 )?;
                 if plan.expected_chunks() != group.fold.manifest_num_chunks() {
@@ -713,6 +708,7 @@ where
             &mut out,
             unit,
             &owned[group_index],
+            lp.fold_digits(&owned[group_index].params),
             group_layout.num_polynomials(),
             witness_layout.num_chunks_for_group(group_index),
         )?;
@@ -753,31 +749,46 @@ where
     )
 }
 
-pub(crate) fn balanced_decompose_centered_i32_i8_into<const D: usize>(
+/// Decompose a centered response row into its fold digits `ẑ`: every plane
+/// but the last holds a balanced digit of radix `2^log_basis`, and the last
+/// holds the remaining carry, so `z = Σ_k 2^(k·log_basis)·ẑ_k` exactly. For a
+/// coefficient in the balanced range of `out.len()` digits the carry is the
+/// balanced top digit. Returns whether every carry fits `i8`; a carry that
+/// does not is truncated, and the caller rejects the row.
+///
+/// `log_basis` lies in `1..=8` whenever there are two or more planes.
+#[must_use]
+pub(crate) fn decompose_response_planes<const D: usize>(
     centered: &[i32; D],
     out: &mut [[i8; D]],
     log_basis: u32,
-) {
-    assert!(
-        log_basis > 0 && log_basis <= 8,
-        "log_basis must be in 1..=8 for i8 output"
-    );
-
-    // An `i32` input stays within `i64` at every step: each carry is at most
-    // the previous one in magnitude.
-    let half_b = 1i64 << (log_basis - 1);
-    let b = half_b << 1;
-    let mask = b - 1;
-
+) -> bool {
+    let Some((top, low)) = out.split_last_mut() else {
+        return true;
+    };
     let mut carry = centered.map(i64::from);
-    for plane in out.iter_mut() {
-        for (digit, c) in plane.iter_mut().zip(&mut carry) {
-            let d = *c & mask;
-            let balanced = if d >= half_b { d - b } else { d };
-            *c = (*c - balanced) >> log_basis;
-            *digit = balanced as i8;
+    if !low.is_empty() {
+        debug_assert!((1..=8).contains(&log_basis));
+        // An `i32` input stays within `i64` at every step: each carry is at
+        // most the previous one in magnitude.
+        let half_b = 1i64 << (log_basis - 1);
+        let b = half_b << 1;
+        let mask = b - 1;
+        for plane in low {
+            for (digit, c) in plane.iter_mut().zip(&mut carry) {
+                let d = *c & mask;
+                let balanced = if d >= half_b { d - b } else { d };
+                *c = (*c - balanced) >> log_basis;
+                *digit = balanced as i8;
+            }
         }
     }
+    let mut fits = true;
+    for (digit, c) in top.iter_mut().zip(carry) {
+        fits &= i8::try_from(c).is_ok();
+        *digit = c as i8;
+    }
+    fits
 }
 
 /// Decompose centered Z fold responses into `(position, commit_digit, fold_digit)` planes.

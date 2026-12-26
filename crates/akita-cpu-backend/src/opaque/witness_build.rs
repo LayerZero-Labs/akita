@@ -26,14 +26,13 @@ pub(crate) use compression_witness::{
     materialize_compression_witness, CompressionSourceId, CompressionSourceWitness,
     CompressionWitnessMaterialization,
 };
-pub(crate) use finalize::{
-    balanced_decompose_centered_i32_i8_into, CpuRecursiveWitnessBuilder,
-    CpuRecursiveWitnessUnitPlan,
-};
 #[cfg(test)]
 pub(crate) use finalize::{
     cpu_recursive_witness_build, quotient_decomposition_calls, reset_quotient_decomposition_calls,
     RelationDQuotientWitness, RingRelationGroupWitness, RingRelationWitness,
+};
+pub(crate) use finalize::{
+    decompose_response_planes, CpuRecursiveWitnessBuilder, CpuRecursiveWitnessUnitPlan,
 };
 pub(crate) use prepared_openings::PreparedOpeningWitness;
 #[cfg(test)]

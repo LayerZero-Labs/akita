@@ -939,13 +939,12 @@ where
 
 pub(crate) mod witness_build;
 pub(crate) use witness_build::CpuCommitmentMaterialHandle;
-pub(crate) use witness_build::{
-    balanced_decompose_centered_i32_i8_into, CpuCommitmentMaterial,
-    CpuRecursiveWitnessAssemblyState, OpaqueCompressionState, OpaqueInnerRelationState,
-    PreparedOpeningWitness,
-};
 #[cfg(test)]
 pub(crate) use witness_build::{cpu_recursive_witness_build, RingRelationWitness};
+pub(crate) use witness_build::{
+    decompose_response_planes, CpuCommitmentMaterial, CpuRecursiveWitnessAssemblyState,
+    OpaqueCompressionState, OpaqueInnerRelationState, PreparedOpeningWitness,
+};
 #[cfg(test)]
 pub(crate) use witness_build::{
     fold_coefficient_packing_group, materialize_coefficient_packing_d_input,
