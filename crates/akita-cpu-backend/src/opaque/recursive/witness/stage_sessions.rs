@@ -538,7 +538,8 @@ where
             terms.norm_check().range_image()
         else {
             return Err(AkitaError::UnsupportedSchedule(
-                "the CPU backend's Stage 2 session does not weight projected L2 terms".into(),
+                "the CPU backend's Stage 2 session does not add projected L2 norm-check terms"
+                    .into(),
             ));
         };
         let mut linear_terms = match terms.into_opening() {
