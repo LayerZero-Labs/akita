@@ -574,6 +574,17 @@ impl FoldSchedule {
                 .any(|fold| fold.params.projected_l2.is_some())
     }
 
+    /// Whether a nonterminal fold of the schedule shifts its projected-L2
+    /// response, whose verifier evaluates the `A` role's setup share itself
+    /// (`specs/projected-l2-norm-check.md`, shift rules).
+    #[must_use]
+    pub fn shifts_a_projected_response(&self) -> bool {
+        std::iter::once(&self.root)
+            .chain(&self.recursive_folds)
+            .filter_map(|fold| fold.params.projected_l2.as_ref())
+            .any(|stored| stored.shifts.response)
+    }
+
     /// The predecessor of fold `level`, counting the root as level 0 and the
     /// terminal fold as level `recursive_folds.len() + 1`:
     /// [`FoldPredecessor::Root`] at level 0, otherwise the bound of the
