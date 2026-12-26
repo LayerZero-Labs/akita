@@ -1,0 +1,23 @@
+### fp128-bits-24 | +6 | caps=provable+z,e,t-shift-t1.026 opnorm=planned(filters offered: code + ET 256/512; rank rule, ET 64 shell searched) z=free root=inner-pinned,unshifted cells<=2^15 fit=runtime-check+wide-fallback cells=deterministic terminal=schedule-width B,D ring>=32 (Euclidean keys; Fp64 32 raw only) | objective bytes + 0*cells + 0*ms | grid 16x8 slack 24 | kept [89, 597, 2579, 3590, 4048, 4204, 4017, 3621, 3203, 2887] | search 297.5s (terminals 1.4s, expansion 282.4s, dominance 13.8s; 609841476 levels priced) | 297.5s
+58614 bytes (-15441) | folds 10732 in 4 levels (max blocks 64), terminal 47882 (d=64 nA=5 4x256; t=15360 e=3072 z=29378) >i16 | cells 2013504 | projections 4 | 3.03 ms
+setup | first-direct 2^21, setup 1572864 (2^20.58), verifier 1572864 reused 419328 scans 2362880, root A/B/D 2^19.00/2^20.58/2^19.58 | baseline first-direct 2^18, setup 327680 (2^18.32), verifier 327680 reused 327680 scans 1179648, root A/B/D 2^18.00/2^17.43/2^17.43
+lvl | method dA | blocks x positions | nA nB@dB nD@dD | response digits(t,e) payload | family k2^2 gamma | Z E T quotient compression = cells | rounds
+L0 | PACK/128 128 | 64 x 2048 | 2 3@32 3@32 | b:2^4x2 2^4x32,2^4x32 compressed | 31 31.0 | 524288 262144 524288 21504 32768 = 1364992 | 21
+L1 | PACK/128 128 | 21 x 512 | 2 3@32 3@32 | b:2^5x2 2^5x26,2^5x26 compressed | 31 13.0 | 131072 69888 139776 17472 32768 = 390976 | 19
+L2 | ET 64 | 12 x 512 | 4 3@32 2@32 | b:2^5x2 2^5x26,2^5x26 compressed | 75 18.0 | 65536 19968 79872 0 28672 = 194048 | 18
+L3 | ET 64 | 6 x 512 | 4 4@32 3@32 | a:1 plane 2^8x16,2^8x16 raw | 75 18.0 | 32768 6144 24576 0 0 = 63488 | 16
+T  | ET 64 | 4 x 256 | 5 - - | clear, rice low bits 11 | 75 18.0 | log2 cap 36.46 | RESPONSE BOUND EXCEEDS the verifier's i16 decode
+lvl | opening_payload outer_payload projection norm_sums range_proof stage2 evaluation eor nonces | total (baseline) | projections topology elem_bits | verifier ms
+L0 | 256 0 460 26 0 1008 16 0 62 | 1828 (3111) | 1 x FB 4g x (43, 43, 40) 23b | 0.76
+L1 | 256 256 440 59 0 912 16 0 58 | 1997 (3646) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L2 | 256 256 440 59 0 864 16 0 55 | 1946 (6640) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L3 | 1536 2048 500 44 0 768 16 0 49 | 4961 (6236) | 1 x FB 4g x (43, 43, 40) 25b | 0.76
+T  | t=15360 e=3072 z=29378 framing=68 eor=0 nonces=4 | 47882 (49210; shipped t=20480 e=5120 z=23538) | a searched Rice width would save 353
+lvl | log2 collision^2 A B D | estimator bits at exact widths A B D | log2 lift H, slack | binding
+L0 | 45.4 27.0 26.0 | 179.4 194.8 215.7 | 25.8, 12.6 | A SIS rank (headroom 1.0 bits); lift room 89.5 bits
+L1 | 44.5 25.5 24.5 | 189.7 227.9 253.3 | 24.6, 12.6 | A SIS rank (headroom 1.9 bits); lift room 90.8 bits
+L2 | 45.6 24.7 22.7 | 177.6 248.0 180.7 | 23.7, 12.6 | A SIS rank (headroom 0.8 bits); lift room 91.7 bits
+L3 | 44.3 29.2 27.2 | 192.4 232.7 191.3 | 30.2, 12.6 | A SIS rank (headroom 2.2 bits); lift room 85.2 bits
+T  | 50.8 - - | 179.4 - - | terminal A headroom 1.1 bits; coefficient bound 2^18.23
+sum | bytes=58614 (catalog 74055, -15441) | next-witness cells=2013504 (catalog 4316608) | projections=4 | sumchecks=4 (degree 3 relation) | verifier model 3.03 ms | field 128 bits
+
