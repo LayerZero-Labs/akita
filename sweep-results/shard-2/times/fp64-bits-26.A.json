@@ -1,0 +1,9 @@
+{
+ "wall_s": 23.5,
+ "cpu_s": 33.4,
+ "max_rss_mb": 678,
+ "exit": 0,
+ "load_1m": 2.81,
+ "row": "A",
+ "case": "fp64-bits-26"
+}
