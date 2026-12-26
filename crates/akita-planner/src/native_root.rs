@@ -52,7 +52,8 @@ pub fn find_native_root_schedule(
             "no ordinary suffix admits the exact native root transition".into(),
         )
     })?;
-    let schedule = native_root_schedule(seed, transition.physical_cells(), best, policy)?;
+    let mut schedule = native_root_schedule(seed, transition.physical_cells(), best);
+    schedule.fix_terminal_coeff_width(policy.terminal_response_policy, policy.claim_ext_degree)?;
     transition.resolve(seed.profiles().clone(), schedule.clone(), policy)?;
     Ok(schedule)
 }
@@ -80,7 +81,10 @@ pub struct SuffixWorkStep {
 /// root's own messages, queries, work steps and matrices are in none of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectSetupFrontierRow {
-    /// The schedule, assembled around the seed's root carrier.
+    /// The schedule, assembled around the seed's root carrier, with the
+    /// terminal cell width the policy fixes. When the width cannot be fixed
+    /// the terminal keeps its derived `I16` cells and `audit` holds the
+    /// refusal.
     pub schedule: FoldSchedule,
     /// Planner proof bytes.
     pub suffix_proof_bytes: usize,
@@ -93,8 +97,9 @@ pub struct DirectSetupFrontierRow {
     pub suffix_setup_field_elements: usize,
     /// Expanded transcript queries.
     pub suffix_query_count: u64,
-    /// The direct-setup transition's audit of the schedule, then the grinding
-    /// plan of its public shape: the largest suffix work step, or the refusal.
+    /// The terminal cell width, the direct-setup transition's audit of the
+    /// schedule, then the grinding plan of its public shape: the largest
+    /// suffix work step, or the refusal.
     pub audit: Result<SuffixWorkStep, String>,
 }
 
@@ -255,9 +260,10 @@ pub fn find_direct_setup_native_root_frontier(
     let root_layout = seed.profiles().opening_layout()?;
     let mut rows = Vec::with_capacity(candidates.len());
     for candidate in &candidates {
-        let schedule = native_root_schedule(seed, transition.physical_cells(), candidate, policy)?;
-        let audit = transition
-            .resolve(seed.profiles().clone(), schedule.clone(), policy)
+        let mut schedule = native_root_schedule(seed, transition.physical_cells(), candidate);
+        let audit = schedule
+            .fix_terminal_coeff_width(policy.terminal_response_policy, policy.claim_ext_degree)
+            .and_then(|()| transition.resolve(seed.profiles().clone(), schedule.clone(), policy))
             .and_then(|_| largest_suffix_work_step(&schedule, &root_layout, policy))
             .map_err(|refusal| refusal.to_string());
         let suffix_proof_bytes = candidate.cost.proof_bytes();
@@ -388,16 +394,17 @@ fn native_root_suffix_candidates(
 }
 
 /// A candidate suffix around the seed's root carrier, whose output becomes
-/// the native root's live span.
+/// the native root's live span. The terminal keeps the `I16` cells its shape
+/// derived; callers fix the policy's width
+/// ([`FoldSchedule::fix_terminal_coeff_width`]).
 fn native_root_schedule(
     seed: &ResolvedScheduleRow,
     physical_cells: usize,
     candidate: &ScheduleCandidate,
-    policy: &PlannerPolicy,
-) -> Result<FoldSchedule, AkitaError> {
+) -> FoldSchedule {
     let mut root = seed.schedule().root.clone();
     root.output_witness_len = physical_cells;
-    let mut schedule = FoldSchedule {
+    FoldSchedule {
         // A native root accounts for its own setup and never batches setup.
         root_accumulated_setup_prefix_len: 0,
         root,
@@ -416,9 +423,7 @@ fn native_root_schedule(
             input_witness_len: candidate.terminal.input_witness_len,
             ..candidate.terminal.params.clone()
         },
-    };
-    schedule.fix_terminal_coeff_width(policy.terminal_response_policy, policy.claim_ext_degree)?;
-    Ok(schedule)
+    }
 }
 
 #[cfg(test)]

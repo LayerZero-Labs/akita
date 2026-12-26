@@ -211,7 +211,11 @@ impl FoldSchedule {
     /// Extension seam: projected L2 norm check (#538). Store
     /// [`Self::terminal_coeff_width`] as the terminal group's cell width. The
     /// planner applies it to every schedule it assembles, after
-    /// `TerminalResponseShape::derive` fixed the rest of the shape.
+    /// `TerminalResponseShape::derive` fixed the rest of the shape. The
+    /// width depends on the producer fold, which a terminal-only suffix does
+    /// not know, so the planner ranks candidates by the descriptor of their
+    /// `I16` form; an `I32` schedule's descriptor carries the width that this
+    /// method stores after ranking.
     ///
     /// # Errors
     ///
