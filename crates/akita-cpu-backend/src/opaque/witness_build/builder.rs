@@ -3,7 +3,7 @@
 use crate::sources::packed_digits::PackedSignedDigitWriter;
 use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_error::AkitaError;
-use akita_params::WitnessCoeffBound;
+use akita_params::{WitnessCoeffBound, PROVER_CAPACITY};
 
 /// Stack buffer through which an `i16` write narrows into the packed writer.
 const NARROW_CHUNK: usize = 4096;
@@ -53,11 +53,7 @@ impl CpuRecursiveWitnessBuilder {
                 promotes: false,
             });
         }
-        let fits_i16 = match bound {
-            WitnessCoeffBound::HalfOpen(abs) => abs <= u64::from(i16::MIN.unsigned_abs()),
-            WitnessCoeffBound::Closed(abs) => abs <= i16::MAX as u64,
-        };
-        if !fits_i16 {
+        if !bound.fits_cells(PROVER_CAPACITY.cell_abs) {
             return Err(AkitaError::InvalidInput(format!(
                 "witness bound {} does not fit 16-bit cells",
                 bound.abs()

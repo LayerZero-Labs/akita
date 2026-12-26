@@ -49,14 +49,22 @@ impl WitnessCoeffBound {
         }
     }
 
+    /// Whether every coefficient the bound admits is a cell of a store that
+    /// holds every `c` with `-cell_abs ≤ c < cell_abs`, as a two's-complement
+    /// cell holds `-2^(bits−1) ≤ c < 2^(bits−1)`.
+    #[must_use]
+    pub const fn fits_cells(self, cell_abs: u64) -> bool {
+        match self {
+            Self::HalfOpen(abs) => abs <= cell_abs,
+            Self::Closed(abs) => abs < cell_abs,
+        }
+    }
+
     /// Whether every coefficient the bound admits is a signed byte, the range
     /// of the packed cell store.
     #[must_use]
     pub const fn fits_packed(self) -> bool {
-        match self {
-            Self::HalfOpen(abs) => abs <= i8::MIN.unsigned_abs() as u64,
-            Self::Closed(abs) => abs <= i8::MAX as u64,
-        }
+        self.fits_cells(i8::MIN.unsigned_abs() as u64)
     }
 }
 
@@ -107,7 +115,8 @@ impl WitnessConsumer {
 /// a schedule. The verifier never reads them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProverCapacity {
-    /// Largest magnitude the widest witness cell store holds.
+    /// The widest witness cell store holds every `c` with
+    /// `-cell_abs ≤ c < cell_abs` ([`WitnessCoeffBound::fits_cells`]).
     pub cell_abs: u64,
     /// The readers with a kernel for packed cells only.
     pub packed_only_consumers: &'static [WitnessConsumer],
@@ -119,7 +128,7 @@ pub struct ProverCapacity {
 /// The CPU backend's capacity: `I16` cells beside the packed store, and `i32`
 /// fold responses.
 pub const PROVER_CAPACITY: ProverCapacity = ProverCapacity {
-    cell_abs: i16::MAX as u64,
+    cell_abs: i16::MIN.unsigned_abs() as u64,
     packed_only_consumers: &[
         WitnessConsumer::DigitRange,
         WitnessConsumer::TensorPacking,
@@ -136,18 +145,11 @@ fn projected_digit_abs(log_basis: u32) -> Result<u128, AkitaError> {
 }
 
 /// Bound on the top fold digit of a response coefficient of magnitude at most
-/// `response`, under the response digits `digits` of radix `B` and count `δ`:
-/// `⌊(response + H_low)/M⌋` with `M = B^{δ−1}` and
-/// `H_low = (B/2)·(M − 1)/(B − 1)`, which is `response` itself at `δ = 1`.
+/// `response`, under the response digits `digits`: `⌊(response + H_low)/M⌋`
+/// ([`top_plane_scale`]), which is `response` itself at `δ = 1`.
 fn top_fold_digit_abs(digits: GadgetDigits, response: u128) -> Result<u128, AkitaError> {
-    let radix = 1u128.checked_shl(digits.log_basis).ok_or_else(overflow)?;
-    let (top_scale, low_weights) =
-        top_plane_scale(radix, digits.num_digits).ok_or_else(overflow)?;
-    Ok(low_weights
-        .checked_mul(radix / 2)
-        .and_then(|low_reach| response.checked_add(low_reach))
-        .ok_or_else(overflow)?
-        / top_scale)
+    let (top_scale, low_reach) = top_plane_scale(digits).ok_or_else(overflow)?;
+    Ok(response.checked_add(low_reach).ok_or_else(overflow)? / top_scale)
 }
 
 /// Worst-case `||z||_inf` of a response `z = sum c_{p,b} * s_{p,b}` over
@@ -532,7 +534,11 @@ impl FoldSchedule {
     /// the widest cell store, a witness whose cells leave the packed range must
     /// reach no reader with a kernel for packed cells only, and an honest fold
     /// must stay within the response carrier, in a response its prover
-    /// accepted and in one block's contribution to a response.
+    /// accepted and in one block's contribution to a response. Neither the
+    /// inner basis that commits a witness nor the radix of a fold's response
+    /// digits is a further limit: the CPU backend commits a cell past the
+    /// basis as it is, and stores a response digit of any radix in a witness
+    /// cell.
     ///
     /// Completeness only: the bounds constrain the honest prover, not a
     /// dishonest one. A witness is bounded by
@@ -586,12 +592,12 @@ impl FoldSchedule {
         };
         let folds = std::iter::once(&self.root.params)
             .chain(self.recursive_folds.iter().map(|fold| &fold.params));
-        let mut predecessor_coeff_abs = None;
         for (level, params) in folds.enumerate() {
             let fold = match level.checked_sub(1) {
                 None => "root fold".to_string(),
                 Some(index) => format!("recursive fold {index}"),
             };
+            let predecessor_coeff_abs = self.fold_predecessor(level)?.witness_coeff_abs()?;
             let accepted = params.accepted_fold_response_abs(predecessor_coeff_abs)?;
             if accepted > capacity.response_abs {
                 return Err(over_carrier(&fold, ACCEPTED, accepted));
@@ -600,13 +606,12 @@ impl FoldSchedule {
             if block > capacity.response_abs {
                 return Err(over_carrier(&fold, BLOCK, block));
             }
-            let witness = params.witness_coeff_abs(predecessor_coeff_abs)?;
-            if witness.abs() > capacity.cell_abs {
+            let witness = self.witness_coeff_abs(level)?;
+            if !witness.fits_cells(capacity.cell_abs) {
+                let (abs, cell_abs) = (witness.abs(), capacity.cell_abs);
                 return Err(AkitaError::UnsupportedSchedule(format!(
-                    "{fold}: a witness cell can reach {} in absolute value, above the prover \
-                     backend's widest cell store {}",
-                    witness.abs(),
-                    capacity.cell_abs
+                    "{fold}: a witness cell can reach {abs} in absolute value, outside the prover \
+                     backend's widest cell store [-{cell_abs}, {cell_abs})"
                 )));
             }
             if !witness.fits_packed() {
@@ -622,7 +627,6 @@ impl FoldSchedule {
                     )));
                 }
             }
-            predecessor_coeff_abs = Some(witness.abs());
         }
         let terminal = response_abs(
             1,
@@ -799,6 +803,13 @@ mod tests {
         let closed = WitnessCoeffBound::Closed(127);
         assert!(closed.admits(127, 127) && !closed.admits(128, 0));
         assert!(closed.fits_packed() && !WitnessCoeffBound::Closed(128).fits_packed());
+        // `i16` holds `[-2^15, 2^15)`: the CPU backend's builder takes the
+        // same bounds (`a_bound_beyond_16_bit_cells_has_no_store`).
+        let cell_abs = PROVER_CAPACITY.cell_abs;
+        assert!(WitnessCoeffBound::HalfOpen(32_768).fits_cells(cell_abs));
+        assert!(!WitnessCoeffBound::HalfOpen(32_769).fits_cells(cell_abs));
+        assert!(WitnessCoeffBound::Closed(32_767).fits_cells(cell_abs));
+        assert!(!WitnessCoeffBound::Closed(32_768).fits_cells(cell_abs));
     }
 
     fn schedule(root: CommittedGroupParams, recursive: Vec<CommittedGroupParams>) -> FoldSchedule {
@@ -843,7 +854,10 @@ mod tests {
             FoldPredecessor::Level(WitnessCoeffBound::Closed(10_404))
         ));
         assert!(schedule.witness_coeff_abs(3).is_err());
-        assert!(schedule.fold_predecessor(4).is_err());
+        assert!(matches!(
+            schedule.fold_predecessor(4),
+            Err(AkitaError::InvalidSetup(message)) if message.contains("past the terminal fold")
+        ));
     }
 
     fn admit(schedule: &FoldSchedule, extension_degree: usize) -> Result<(), AkitaError> {
@@ -853,8 +867,12 @@ mod tests {
     #[test]
     fn the_prover_admission_bounds_witness_cells_by_the_widest_store() {
         let (_, projected) = projected(1);
-        // Witness bounds 51·4, then 51·51·4 = 10,404, within `i16`; a third
-        // projected fold reaches the acceptance cap's 2^15, one past it.
+        // Witness bounds 51·4, then 51·51·4 = 10,404, within `i16`. Fold 1
+        // commits fold 0's cells, and the terminal fold 1's, past an inner
+        // basis of radix 8, which the CPU backend does exactly
+        // (`a_16_bit_witness_commits_and_opens_as_its_field_values`). A third
+        // projected fold reaches the acceptance cap's 2^15, which `i16`'s
+        // `[-2^15, 2^15)` cannot hold under a closed bound.
         admit(
             &schedule(sample_level_params(), vec![projected.clone(); 2]),
             1,
@@ -865,6 +883,18 @@ mod tests {
             refused,
             Err(AkitaError::UnsupportedSchedule(message))
                 if message.starts_with("recursive fold 2: a witness cell can reach 32768 ")
+        ));
+        // Two response digits of radix 2^12: a low digit reaches 2^11, an
+        // `i16` cell (`response_planes_balance_below_the_top_and_recompose`).
+        // At radix 2^16 it reaches 2^15.
+        let mut planes = projected_planes();
+        planes.projected_l2.as_mut().unwrap().response_log_basis = 12;
+        admit(&schedule(sample_level_params(), vec![planes.clone()]), 1).unwrap();
+        planes.projected_l2.as_mut().unwrap().response_log_basis = 16;
+        assert!(matches!(
+            admit(&schedule(sample_level_params(), vec![planes]), 1),
+            Err(AkitaError::UnsupportedSchedule(message))
+                if message.starts_with("recursive fold 0: a witness cell can reach 32768 ")
         ));
     }
 

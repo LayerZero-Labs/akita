@@ -584,6 +584,11 @@ impl FoldSchedule {
     /// Returns [`AkitaError::InvalidSetup`] when `level` is past the terminal
     /// fold, and the errors of [`Self::witness_coeff_abs`].
     pub fn fold_predecessor(&self, level: usize) -> Result<FoldPredecessor, AkitaError> {
+        if level > self.recursive_folds.len() + 1 {
+            return Err(AkitaError::InvalidSetup(
+                "fold level is past the terminal fold".into(),
+            ));
+        }
         match level.checked_sub(1) {
             None => Ok(FoldPredecessor::Root),
             Some(producer) => self.witness_coeff_abs(producer).map(FoldPredecessor::Level),

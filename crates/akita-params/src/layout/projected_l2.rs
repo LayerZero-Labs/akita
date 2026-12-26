@@ -55,14 +55,21 @@ pub(crate) fn response_top_plane(digits: GadgetDigits) -> Result<usize, AkitaErr
         .ok_or_else(|| AkitaError::InvalidSetup("projected L2 level has no fold digit".into()))
 }
 
-/// `(M, (M − 1)/(B − 1))` for `δ = planes` response digits of radix `B`, with
-/// `M = B^{δ−1}` the weight of the top plane and `(M − 1)/(B − 1) =
-/// 1 + B + … + B^{δ−2}`, so that `H_low = (B/2)·(M − 1)/(B − 1)` bounds the
-/// part of a response coefficient below the top plane. `None` on overflow.
-pub(crate) fn top_plane_scale(radix: u128, planes: usize) -> Option<(u128, u128)> {
-    (1..planes).try_fold((1u128, 0u128), |(scale, sum), _| {
-        Some((scale.checked_mul(radix)?, sum.checked_add(scale)?))
-    })
+/// `(M, H_low)` for the response digits `digits`, `δ` digits of radix `B`:
+/// `M = B^{δ−1}` is the weight of the top plane, and
+/// `H_low = (B/2)·(1 + B + … + B^{δ−2})` bounds the part of a response
+/// coefficient below it, every lower digit being balanced. `None` on
+/// overflow.
+pub(crate) fn top_plane_scale(digits: GadgetDigits) -> Option<(u128, u128)> {
+    let radix = 1u128.checked_shl(digits.log_basis)?;
+    let (scale, low_weights) = (1..digits.num_digits)
+        .try_fold((1u128, 0u128), |(scale, sum), _| {
+            Some((scale.checked_mul(radix)?, sum.checked_add(scale)?))
+        })?;
+    Some((
+        scale,
+        low_weights.checked_mul(balanced_digit_abs(digits.log_basis)?)?,
+    ))
 }
 
 impl CommittedGroupParams {
@@ -262,18 +269,12 @@ pub(crate) fn response_plane_envelope(
     cells: u128,
 ) -> Option<u128> {
     let top_plane = response_top_plane(digits).ok()?;
-    let radix = 1u128.checked_shl(digits.log_basis)?;
     let half = balanced_digit_abs(digits.log_basis)?;
     match plane.cmp(&top_plane) {
         std::cmp::Ordering::Less => half.checked_mul(half)?.checked_mul(cells),
         std::cmp::Ordering::Equal => {
-            let (top_scale, low_weights) = top_plane_scale(radix, digits.num_digits)?;
-            top_plane_cap(
-                acceptance_cap,
-                cells,
-                half.checked_mul(low_weights)?,
-                top_scale,
-            )
+            let (top_scale, low_reach) = top_plane_scale(digits)?;
+            top_plane_cap(acceptance_cap, cells, low_reach, top_scale)
         }
         std::cmp::Ordering::Greater => None,
     }
