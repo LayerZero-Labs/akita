@@ -994,9 +994,21 @@ fn the_shifted_response_norm_check_rejects_each_mutation() {
         check(SHIFT_BOUND as i128 + 1, [0, 0]),
         Err(AkitaError::InvalidProof)
     ));
-    // `L_0² ≤ N·S_0`: `1,201² > 512·2,816`.
+    // `L_0² ≤ N·S_0`: `1,201² > 512·2,816`, past the static bound too.
     assert!(matches!(
         check(0, [1_201, 0]),
+        Err(AkitaError::InvalidProof)
+    ));
+    // `S_0 = 0` admits no nonzero `L_0`, however far below the static bound.
+    let empty = vec![0u128; shape.square_sets().len()];
+    assert!(matches!(
+        shape.check_response_norm(
+            &empty,
+            Some(ShiftedResponseSums {
+                shift: 0,
+                linear_sums: &[1, 0],
+            }),
+        ),
         Err(AkitaError::InvalidProof)
     ));
     // `Δ = −T_max·N` with the planes at their caps.
@@ -1024,14 +1036,42 @@ fn rejects_a_shift_off_whole_planes_or_on_the_direct_route() {
         "{error:?}"
     );
 
+    // The shifted form with its top plane split in two pieces, each at the
+    // whole plane's shifted cap.
     let fixture = shifted_fixture();
-    let mut split = split_top_plane(&fixture);
-    split.shifts = ProjectedShifts {
-        response: true,
-        ..ProjectedShifts::default()
-    };
-    let error = fixture.derive(split).unwrap_err();
-    assert!(matches!(error, AkitaError::InvalidSetup(_)), "{error:?}");
+    let mut split = fixture.lp.projected_l2.clone().unwrap();
+    let half = fixture.response_len / 2;
+    let top = split.pieces[1];
+    assert_eq!(top.cells, ProjectedCells::ResponsePlane { plane: 1 });
+    assert_eq!(top.cap, SHIFTED_TOP_CAP);
+    split.pieces[1].end = half;
+    split.pieces.push(ProjectedPiece { start: half, ..top });
+    assert_rejects(fixture.derive(split), "not whole planes");
+}
+
+/// A shifted level's plane count is checked against its stored pieces
+/// before anything is sized by it, and every plane has its one piece.
+#[test]
+fn a_shifted_level_refuses_a_plane_count_its_pieces_do_not_hold() {
+    let fixture = shifted_fixture();
+    let mut lp = fixture.lp.clone();
+    lp.own_group_mut().opening.num_digits_fold = usize::MAX;
+    let error = lp.projected_response_shift_bound().unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::InvalidSetup(message) if message.contains("not whole planes")),
+        "{error:?}"
+    );
+
+    let mut lp = fixture.lp.clone();
+    let stored = lp.projected_l2.as_mut().unwrap();
+    stored
+        .pieces
+        .retain(|piece| piece.cells != ProjectedCells::ResponsePlane { plane: 0 });
+    let error = lp.projected_response_shift_bound().unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::InvalidSetup(message) if message.contains("not whole planes")),
+        "{error:?}"
+    );
 }
 
 #[test]

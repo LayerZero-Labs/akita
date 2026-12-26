@@ -37,7 +37,7 @@ pub use planes::ResponsePlanes;
 pub use response_cap::FoldAcceptance;
 pub(crate) use response_cap::{
     field_segment_cell_abs, projected_digit_abs, response_plane_envelope, response_top_plane,
-    top_plane_scale,
+    top_plane_scale, TopPlaneScale,
 };
 pub use shape::{
     FieldSegmentShift, ProjectedCellBounds, ProjectedL2Shape, ProjectedPartShape,

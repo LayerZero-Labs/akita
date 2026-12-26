@@ -37,8 +37,9 @@ impl ProjectedL2Placement {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] without the `projected-l2`
-    /// feature, at the root, for split response digits whose count is not a
+    /// Returns [`AkitaError::UnsupportedSchedule`] without the
+    /// `projected-l2` feature, and [`AkitaError::InvalidSetup`] at the root,
+    /// for split response digits whose count is not a
     /// power of two above one or whose radix has no balanced digit bound
     /// below `2^31`, or for a ring list that is empty, not ascending, names a
     /// ring the profile's B or D dispatch does not admit, or names a narrow
@@ -49,7 +50,7 @@ impl ProjectedL2Placement {
         sis_table_digest: SisTableDigest,
     ) -> Result<(), AkitaError> {
         if !cfg!(feature = "projected-l2") {
-            return Err(AkitaError::InvalidSetup(
+            return Err(AkitaError::UnsupportedSchedule(
                 "a projected-L2 placement requires the projected-l2 feature".into(),
             ));
         }
@@ -133,5 +134,5 @@ impl ProjectedResponseDigits {
     }
 }
 
-#[cfg(all(test, feature = "projected-l2"))]
+#[cfg(test)]
 mod tests;

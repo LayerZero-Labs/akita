@@ -353,6 +353,17 @@ fn a_linear_sum_outside_its_square_sum_is_rejected() {
     });
     assert_eq!(shift.unwrap(), response_shift(0));
     assert!(matches!(message, Some(Err(AkitaError::InvalidProof))));
+
+    // Every sum at zero, then `L_0 = 1` in the proof: within the shape's
+    // static bound, but `1 > 512·S_0 = 0`.
+    let mut empty = shifted_message(&shape);
+    empty.square_sums.iter_mut().for_each(|sum| *sum = 0);
+    let (shift, message) = exchange_shifted(&shape, 0, &empty, |proof| {
+        let at = proof.len() - 5;
+        proof[at..at + 2].copy_from_slice(&1i16.to_le_bytes());
+    });
+    assert_eq!(shift.unwrap(), response_shift(0));
+    assert!(matches!(message, Some(Err(AkitaError::InvalidProof))));
 }
 
 #[test]

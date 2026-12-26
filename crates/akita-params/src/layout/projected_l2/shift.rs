@@ -10,8 +10,9 @@
 //! Every bound below reads the acceptance cap `Z_acc ≥ ‖z‖²`, and rounds each
 //! square root up, so each is at least its real-valued formula.
 
-use super::{response_top_plane, top_plane_scale};
+use super::{response_top_plane, top_plane_scale, TopPlaneScale};
 use crate::layout::digit_math::isqrt_ceil;
+use crate::sis::decomposition_digits::checked_digit_series;
 use crate::GadgetDigits;
 use akita_error::AkitaError;
 
@@ -31,8 +32,11 @@ impl PlaneScale {
             return None;
         }
         let radix = 1u128.checked_shl(digits.log_basis)?;
-        let (top_scale, low_reach) = top_plane_scale(digits)?;
-        let low_weights = (top_scale - 1) / (radix - 1);
+        let TopPlaneScale {
+            top_scale,
+            low_weights,
+            low_reach,
+        } = top_plane_scale(digits)?;
         Some(Self {
             radix,
             top_scale,
@@ -45,21 +49,6 @@ impl PlaneScale {
     fn twelve_u(self) -> Option<u128> {
         self.radix.checked_mul(self.radix)?.checked_add(2)
     }
-}
-
-/// `Σ_k B^k = (B^δ − 1)/(B − 1)`, the sum of the response planes' weights;
-/// `None` on overflow.
-pub(crate) fn response_weight_sum(digits: GadgetDigits) -> Option<u128> {
-    let radix = 1u128.checked_shl(digits.log_basis)?;
-    let mut weight = 1u128;
-    let mut sum = 0u128;
-    for plane in 0..digits.num_digits {
-        if plane > 0 {
-            weight = weight.checked_mul(radix)?;
-        }
-        sum = sum.checked_add(weight)?;
-    }
-    Some(sum)
 }
 
 /// `a + b mod q` for `a, b < q`.
@@ -169,7 +158,7 @@ pub(crate) fn shifted_response_norm_cap(
     );
     let root = isqrt_ceil(cells.checked_mul(acceptance_cap)?)
         .checked_add(lambda_term)?
-        .checked_add(response_weight_sum(digits)?)?;
+        .checked_add(checked_digit_series(digits.log_basis, digits.num_digits)?)?;
     Some(root.checked_mul(root)?.div_ceil(cells))
 }
 
@@ -256,7 +245,8 @@ pub fn choose_response_shift<C: Copy + Into<i128>>(
         }
         // `Σ h·bal(r + t)` and `Σ h·bal(r + t)²` at `t = −B/2`. Moving `t`
         // up by one raises every balanced residue by one except the one at
-        // `B/2 − 1`, which wraps to `−B/2` with the same square.
+        // `B/2 − 1`, which wraps to `−B/2`, whose square is that of the
+        // unwrapped `B/2`.
         let (mut first, mut second) = histogram.iter().zip(0i128..).fold(
             (0i128, 0i128),
             |(first, second), (&cells, residue)| {
@@ -278,8 +268,11 @@ pub fn choose_response_shift<C: Copy + Into<i128>>(
         }
         let digit = best.1;
         for value in &mut values {
-            let shifted = *value + digit;
-            *value = (shifted - balanced(shifted)) / radix;
+            let carried = value
+                .checked_add(digit)
+                .and_then(|shifted| shifted.checked_sub(balanced(shifted)))
+                .ok_or_else(|| invalid("a carry leaves i128"))?;
+            *value = carried / radix;
         }
         shift = weight
             .checked_mul(digit)

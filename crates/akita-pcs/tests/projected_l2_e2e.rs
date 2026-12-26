@@ -24,16 +24,20 @@ use akita_cpu_backend::{AkitaProverSetup, CommitmentHandle, CpuBackend, DensePol
 use akita_error::AkitaError;
 use akita_params::{
     lagrange_weights, BasisMode, ChunkedWitnessCfg, CommittedGroupBatchProfile,
-    GroupCommitPhaseParams, PolynomialGroupLayout, ProjectedCells, ProjectedL2Placement,
-    ProjectedL2Shape, ProjectedResponseDigits, ScheduleLookupKey, SisModulusProfileId,
+    GroupCommitPhaseParams, OpeningScheduleSelection, PolynomialGroupLayout, ProjectedCells,
+    ProjectedL2Placement, ProjectedL2Shape, ProjectedResponseDigits, ScheduleLookupKey,
+    SisModulusProfileId,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_projection::Projection;
 use akita_prover::{BackendRegistry, FixedFoldRoute, SelectedProverOpeningData};
 use akita_serialization::AkitaSerialize;
 use akita_transcript::{ProtocolSiteId, SITE_FAMILY_PROJECTED_L2};
-use akita_types::{GroupBatchStatement, OpeningClaims, PolynomialGroupClaims, ProjectedL2Message};
-use akita_verifier::SetupPolicy;
+use akita_types::setup_claims::SetupPolynomialId;
+use akita_types::{
+    CommittedGroup, GroupBatchStatement, OpeningClaims, PolynomialGroupClaims, ProjectedL2Message,
+};
+use akita_verifier::{SetupClaimAccumulator, SetupPolicy};
 use common::proof_size::prove_matching_byte_model;
 use jolt_field::{CanonicalBytes, CanonicalEncoding, One, Ring};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -243,15 +247,9 @@ impl Fixture {
         }
     }
 
-    /// Commits the fixture polynomial and proves its opening with `prove`,
-    /// checks the proof against the schedule's byte model, verifies it and
-    /// rejects a wrong claim and every proof `tamper` makes from it, and
-    /// returns the commitment and proof bytes.
-    fn prove_and_verify(
-        &self,
-        prove: impl FnOnce(OpeningData<'_>) -> Result<Vec<u8>, AkitaError>,
-        tamper: impl FnOnce(&[u8]) -> Vec<Vec<u8>>,
-    ) -> (Vec<u8>, Vec<u8>) {
+    /// Commits the fixture polynomial and returns its commitment, opening
+    /// point and value, and the prover's data for that opening.
+    fn commit(&self) -> (CommittedGroup<F>, Vec<F>, F, OpeningData<'_>) {
         let backend = &self.backend;
         let evals = common::dense_field_evals(NV, 0x9a01_0001);
         let point = common::random_point(NV, 0x9a01_0002);
@@ -276,27 +274,47 @@ impl Fixture {
             self.scheme.schedules(),
         )
         .unwrap();
-        let selection = prover_data.selection();
-        let proof =
-            prove_matching_byte_model(self.scheme.schedules(), selection, || prove(prover_data));
+        (commitment, point, opening, prover_data)
+    }
 
+    /// Verifies `proof` for the opening `claimed` at `point` of `commitment`
+    /// under `setup_policy`.
+    fn verify(
+        &self,
+        proof: &[u8],
+        selection: OpeningScheduleSelection,
+        (commitment, point, claimed): (&CommittedGroup<F>, &[F], F),
+        setup_policy: SetupPolicy<'_, '_, E>,
+    ) -> Result<(), AkitaError> {
         let verifier = self
             .scheme
             .verifier(self.scheme.setup_verifier(&self.setup).unwrap())
             .unwrap();
+        let group = PolynomialGroupClaims::new(point.to_vec(), vec![claimed], commitment).unwrap();
+        let statement =
+            GroupBatchStatement::new(selection, OpeningClaims::from_groups(vec![group]).unwrap())
+                .unwrap();
+        verifier.batched_verify(proof, SESSION, statement, BasisMode::Lagrange, setup_policy)
+    }
+
+    /// Commits the fixture polynomial and proves its opening with `prove`,
+    /// checks the proof against the schedule's byte model, verifies it and
+    /// rejects a wrong claim and every proof `tamper` makes from it, and
+    /// returns the commitment and proof bytes.
+    fn prove_and_verify(
+        &self,
+        prove: impl FnOnce(OpeningData<'_>) -> Result<Vec<u8>, AkitaError>,
+        tamper: impl FnOnce(&[u8]) -> Vec<Vec<u8>>,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let (commitment, point, opening, prover_data) = self.commit();
+        let selection = prover_data.selection();
+        let proof =
+            prove_matching_byte_model(self.scheme.schedules(), selection, || prove(prover_data));
         let verify = |proof: &[u8], claimed| {
-            let group =
-                PolynomialGroupClaims::new(point.clone(), vec![claimed], &commitment).unwrap();
-            let statement = GroupBatchStatement::new(
-                selection,
-                OpeningClaims::from_groups(vec![group]).unwrap(),
-            )
-            .unwrap();
-            verifier.batched_verify(
+            self.verify(
                 proof,
-                SESSION,
-                statement,
-                BasisMode::Lagrange,
+                selection,
+                (&commitment, &point, claimed),
                 SetupPolicy::Check(None),
             )
         };
@@ -345,6 +363,38 @@ impl Fixture {
         )?;
         Ok(channel.narg_string().to_vec())
     }
+}
+
+/// A verifier set up to check its setup obligations, replaying a level with
+/// its response or opening digits shifted under a deferred setup policy,
+/// refuses the schedule before it reads a proof byte: the level's `ω₀` reads
+/// the relation's setup share, which a deferred contribution leaves to an
+/// external claim. The unshifted schedule reaches the empty proof instead.
+#[test]
+fn a_deferred_setup_policy_refuses_a_shifted_level_before_reading_the_proof() {
+    common::run_on_large_stack(|| {
+        for shift in [Shift::Nothing, Shift::Response, Shift::Opening] {
+            let shifted = !matches!(shift, Shift::Nothing);
+            let fixture = Fixture::new(shift);
+            let (commitment, point, opening, prover_data) = fixture.commit();
+            let polynomial = SetupPolynomialId::new::<F, E>(&fixture.setup.expanded, 32).unwrap();
+            let mut accumulator = SetupClaimAccumulator::new(polynomial);
+            let error = fixture
+                .verify(
+                    &[],
+                    prover_data.selection(),
+                    (&commitment, &point, opening),
+                    SetupPolicy::Defer(&mut accumulator),
+                )
+                .unwrap_err();
+            assert_eq!(
+                matches!(error, AkitaError::UnsupportedSchedule(_)),
+                shifted,
+                "{error:?}"
+            );
+            assert!(accumulator.into_pending().is_empty());
+        }
+    });
 }
 
 /// Whether [`GOLDEN`] pins this build: it pins the default keccak transcript
