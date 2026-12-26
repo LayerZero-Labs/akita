@@ -45,14 +45,13 @@ pub(crate) enum Source {
     Dense,
     /// Unit one-hot: one hot position per `DEFAULT_UNIT_ONEHOT_SOURCE_CHUNK_SIZE` coefficients.
     OneHot,
-    /// `{0, 1}` coefficients with no one-hot condition, declared as balanced signed digits of
-    /// signed width `BITS_LOG_COMMIT_BOUND` on the dense family.
+    /// `{0, 1}` coefficients with no one-hot condition: the dense family's policy with a
+    /// `CommittedSourceClass::Bits` producer (`‖s‖∞ = 1`, `‖s‖² ≤ n`, one digit plane).
     Bits,
 }
 
-/// Signed bit width of a bits source: `[-2, 1]` is the smallest centred range holding
-/// `{0, 1}` (the `log_commit_bound` convention of `fp128::DenseBounded`).
-pub(crate) const BITS_LOG_COMMIT_BOUND: u32 = 2;
+/// `log_commit_bound` of a bits source: one digit plane.
+pub(crate) const BITS_LOG_COMMIT_BOUND: u32 = 1;
 
 /// One opening shape of the study: a single polynomial of `num_vars` variables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,15 +108,15 @@ impl Case {
         policy: &PlannerPolicy,
     ) -> Result<CommittedSourceContract, StudyError> {
         Ok(match self.source {
-            Source::Bits => CommittedSourceContract::try_new(
-                CommittedSourceClass::BalancedSignedDigit,
-                policy.decomposition,
-            )?,
+            Source::Bits => {
+                CommittedSourceContract::try_new(CommittedSourceClass::Bits, policy.decomposition)?
+            }
             Source::Dense | Source::OneHot => (family.source_contract)()?,
         })
     }
 
-    /// Signed bit width of one committed source coefficient.
+    /// Bit width of one committed source coefficient, as the root's digit model reads it:
+    /// a bits source has one plane with `|s_i| <= 1`.
     pub(crate) fn source_bits(&self, field_bits: u32) -> u32 {
         match self.source {
             Source::Bits => BITS_LOG_COMMIT_BOUND,

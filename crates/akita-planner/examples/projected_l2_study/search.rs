@@ -24,6 +24,11 @@ const CHALLENGE_SUBRINGS: [usize; 4] = [64, 128, 256, 512];
 const TERMINAL_RING_DIMENSIONS: [usize; 4] = [64, 128, 256, 512];
 const DIGIT_LOG_BASES: [u32; 12] = [2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24];
 const MAX_BLOCKS: usize = 2048;
+/// The root level splits the committed source, which can be `2^40` coefficients: it may
+/// use more and larger blocks than a recursive level.
+const MAX_ROOT_BLOCKS: usize = 1 << 15;
+const MAX_ROOT_LOG_POSITIONS: u32 = 20;
+const MAX_LOG_POSITIONS: u32 = 16;
 const MAX_TERMINAL_BLOCKS: usize = 128;
 /// Levels below this index must use coefficient packing and compressed payloads, as in
 /// the shipped protocol.
@@ -362,12 +367,17 @@ impl Search<'_> {
             if index >= PACKED_PREFIX_LEVELS {
                 methods.push(None);
             }
-            for positions in powers_of_two(0..=16) {
+            let (max_log_positions, max_blocks) = if index == 0 {
+                (MAX_ROOT_LOG_POSITIONS, MAX_ROOT_BLOCKS)
+            } else {
+                (MAX_LOG_POSITIONS, MAX_BLOCKS)
+            };
+            for positions in powers_of_two(0..=max_log_positions) {
                 if frozen.is_some_and(|frozen| frozen.positions != positions) {
                     continue;
                 }
                 let blocks = source.cells.div_ceil(positions * d_a);
-                if !(2..=MAX_BLOCKS).contains(&blocks) {
+                if !(2..=max_blocks).contains(&blocks) {
                     continue;
                 }
                 for &subring in &methods {
