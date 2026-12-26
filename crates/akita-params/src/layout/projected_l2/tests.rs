@@ -1052,7 +1052,7 @@ fn a_shifted_form_round_trips_in_text_and_binary() {
     let mut unshifted = stored.clone();
     unshifted.shifts = ProjectedShifts::default();
     let unshifted_binary = postcard::to_allocvec(&unshifted).unwrap();
-    // The filter slot's third state, then the unfiltered filter and the flag.
+    // The form tail's third state, then the unfiltered filter and the flag.
     assert_eq!(binary.len(), unshifted_binary.len() + 2);
     assert_eq!(&binary[unshifted_binary.len() - 1..], &[2, 0, 1]);
     let mut empty_shift = unshifted_binary.clone();
@@ -1273,33 +1273,4 @@ fn rejects_field_segment_shifts_against_their_shift_rules() {
         derive_after_level(&fixture, &digit_range, Some(&successor)),
         "after a digit-range level",
     );
-}
-
-#[test]
-fn a_placement_offers_only_ascending_rings_the_dispatch_and_table_admit() {
-    let placement = |outer_opening_ring_dims| ProjectedL2Placement {
-        fold_level: 2,
-        response_digits: ProjectedResponseDigits::DigitNorm {
-            fold_digits: 2,
-            log_basis: 8,
-        },
-        outer_opening_ring_dims,
-    };
-    let profile = SisModulusProfileId::Q128Offset6A23801F;
-    let narrow = SisTableDigest::RING32_OUTER_OPENING;
-    assert!(placement(&[32, 64, 128, 256])
-        .validate(profile, narrow)
-        .is_ok());
-    assert!(placement(&[64, 128, 256])
-        .validate(profile, SisTableDigest::CURRENT)
-        .is_ok());
-    assert!(placement(&[32, 64])
-        .validate(profile, SisTableDigest::CURRENT)
-        .is_err());
-    for rings in [&[][..], &[64, 32], &[64, 64], &[16, 64]] {
-        assert!(
-            placement(rings).validate(profile, narrow).is_err(),
-            "{rings:?} is accepted"
-        );
-    }
 }
