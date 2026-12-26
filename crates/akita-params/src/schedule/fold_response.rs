@@ -155,15 +155,12 @@ pub struct ProverCapacity {
     pub exact_product_fits: fn(&InnerCommitMatrixParams, u64) -> bool,
 }
 
-/// The CPU backend's capacity: `I16` cells beside the packed store, `i32`
-/// fold responses, and the exact products every CPU plans.
+/// The CPU backend's capacity: `I16` cells beside the packed store (with only
+/// the digit-range prover restricted to packed cells), `i32` fold responses,
+/// and the exact products every CPU plans.
 pub const PROVER_CAPACITY: ProverCapacity = ProverCapacity {
     cell_abs: i16::MIN.unsigned_abs() as u64,
-    packed_only_consumers: &[
-        WitnessConsumer::DigitRange,
-        WitnessConsumer::TensorPacking,
-        WitnessConsumer::CoefficientPacking,
-    ],
+    packed_only_consumers: &[WitnessConsumer::DigitRange],
     response_abs: i32::MAX as u128,
     exact_product_fits: portable_exact_product_fits,
 };
@@ -1207,10 +1204,24 @@ mod tests {
 
     #[test]
     fn a_wide_witness_reaches_no_reader_without_a_wide_kernel() {
+        assert_eq!(
+            PROVER_CAPACITY.packed_only_consumers,
+            &[WitnessConsumer::DigitRange]
+        );
         let (_, projected) = projected(1);
+        let all_packed_only = ProverCapacity {
+            packed_only_consumers: &[
+                WitnessConsumer::DigitRange,
+                WitnessConsumer::TensorPacking,
+                WitnessConsumer::CoefficientPacking,
+            ],
+            ..PROVER_CAPACITY
+        };
         let refused_by =
-            |schedule: &FoldSchedule, extension_degree| match admit(schedule, extension_degree) {
-                Err(AkitaError::UnsupportedSchedule(message)) => PROVER_CAPACITY
+            |capacity: &ProverCapacity, schedule: &FoldSchedule, extension_degree| match schedule
+                .validate_fold_response_capacity(extension_degree, capacity)
+            {
+                Err(AkitaError::UnsupportedSchedule(message)) => capacity
                     .packed_only_consumers
                     .iter()
                     .copied()
@@ -1225,34 +1236,40 @@ mod tests {
             crate::OpeningMethod::SubringCoefficientPacking {
                 challenge_subring_dimension: 8,
             };
+        let packing_schedule = schedule(sample_level_params(), vec![projected.clone(), packing]);
+        admit(&packing_schedule, 1).unwrap();
         assert_eq!(
-            refused_by(
-                &schedule(sample_level_params(), vec![projected.clone(), packing]),
-                1
-            ),
+            refused_by(&all_packed_only, &packing_schedule, 1),
             WitnessConsumer::CoefficientPacking
         );
         let mut tensor = projected.clone();
         tensor.source_encoding = CommittedSourceEncoding::TensorSubfieldProjection {
             extension_degree: 2,
         };
+        let tensor_schedule = schedule(sample_level_params(), vec![projected.clone(), tensor]);
+        admit(&tensor_schedule, 1).unwrap();
         assert_eq!(
-            refused_by(
-                &schedule(sample_level_params(), vec![projected.clone(), tensor]),
-                1
-            ),
+            refused_by(&all_packed_only, &tensor_schedule, 1),
             WitnessConsumer::TensorPacking
         );
         // The terminal reads its producer through the projection over an
         // extension field.
         let last = schedule(sample_level_params(), vec![projected.clone()]);
         admit(&last, 1).unwrap();
-        assert_eq!(refused_by(&last, 2), WitnessConsumer::TensorPacking);
+        admit(&last, 2).unwrap();
+        assert_eq!(
+            refused_by(&all_packed_only, &last, 2),
+            WitnessConsumer::TensorPacking
+        );
         // A digit-range witness past the packed range reaches its Stage 1.
         let mut wide_digits = sample_level_params();
         wide_digits.own_group_mut().opening.log_basis_open = 9;
         assert_eq!(
-            refused_by(&schedule(sample_level_params(), vec![wide_digits]), 1),
+            refused_by(
+                &PROVER_CAPACITY,
+                &schedule(sample_level_params(), vec![wide_digits]),
+                1
+            ),
             WitnessConsumer::DigitRange
         );
     }

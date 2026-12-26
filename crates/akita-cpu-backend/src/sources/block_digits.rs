@@ -22,10 +22,17 @@ pub(crate) struct DigitShape {
 }
 
 pub(crate) trait RingValues<F: Field, const D: usize> {
+    const HAS_I16_COEFFS: bool = false;
+
     fn coeff(&self, k: usize) -> F;
     /// The ring as stored signed bytes, when `coeff(k)` is `F::from_i8` of
     /// entry `k` for every `k`.
     fn i8_coeffs(&self) -> Option<&[i8; D]> {
+        None
+    }
+    /// The ring as stored signed 16-bit cells, when `coeff(k)` is
+    /// `F::from_i16` of entry `k` for every `k`.
+    fn i16_coeffs(&self) -> Option<&[i16; D]> {
         None
     }
 }
@@ -46,8 +53,13 @@ impl<F: Field, const D: usize> RingValues<F, D> for [i8; D] {
 }
 
 impl<F: Field, const D: usize> RingValues<F, D> for [i16; D] {
+    const HAS_I16_COEFFS: bool = true;
+
     fn coeff(&self, k: usize) -> F {
         F::from_i16(self[k])
+    }
+    fn i16_coeffs(&self) -> Option<&[i16; D]> {
+        Some(self)
     }
 }
 
@@ -600,17 +612,58 @@ impl I16Rings<'_> {
     }
 }
 
+/// One ring of 16-bit cells, borrowed from contiguous storage when whole and
+/// zero-padded in place otherwise.
+pub(crate) enum I16RingValues<'a, const D: usize> {
+    Borrowed(&'a [i16; D]),
+    Padded([i16; D]),
+}
+
+impl<const D: usize> I16RingValues<'_, D> {
+    #[inline(always)]
+    fn as_array(&self) -> &[i16; D] {
+        match self {
+            Self::Borrowed(cells) => cells,
+            Self::Padded(cells) => cells,
+        }
+    }
+}
+
+impl<F: Field, const D: usize> RingValues<F, D> for I16RingValues<'_, D> {
+    const HAS_I16_COEFFS: bool = true;
+
+    #[inline(always)]
+    fn coeff(&self, k: usize) -> F {
+        F::from_i16(self.as_array()[k])
+    }
+
+    #[inline(always)]
+    fn i16_coeffs(&self) -> Option<&[i16; D]> {
+        Some(self.as_array())
+    }
+}
+
 impl<F: Field, const D: usize> RingValueSource<F, D> for I16Rings<'_> {
     type Values<'a>
-        = [i16; D]
+        = I16RingValues<'a, D>
     where
         Self: 'a;
     fn num_rings(&self) -> usize {
         self.num_rings
     }
     fn values(&self, ring: usize) -> Result<Self::Values<'_>, AkitaError> {
+        if ring >= self.num_rings {
+            return Err(AkitaError::InvalidInput(
+                "16-bit ring index is outside the source".into(),
+            ));
+        }
+        let stored = self.cells.get(ring * D..).unwrap_or_default();
+        if let Some(cells) = stored.first_chunk::<D>() {
+            return Ok(I16RingValues::Borrowed(cells));
+        }
         let mut scratch = [0; D];
-        self.ring(ring, &mut scratch).copied()
+        scratch[..stored.len()].copy_from_slice(stored);
+        Ok(I16RingValues::Padded(scratch))
     }
 }
 
