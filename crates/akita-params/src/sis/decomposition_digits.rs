@@ -648,7 +648,7 @@ mod tests {
             l1_norm: 54,
         };
         // dense: log_basis=3 ⇒ ||s||_inf = b/2 = 4, ||s||_1 = D·b/2 = 64·4.
-        let dense = FoldWitnessNorms::bounded(3, 64);
+        let dense = FoldWitnessNorms::bounded(3, 64).unwrap();
         // one-hot single-chunk: ||s||_inf = 1, ||s||_1 = 1.
         let onehot = FoldWitnessNorms::sparse_binary(64, 64).unwrap();
         let dense_beta = fold_witness_beta_inf(8, 1, challenge, dense).unwrap();
@@ -678,7 +678,7 @@ mod tests {
             infinity_norm: 8,
             l1_norm: 54,
         };
-        let witness = FoldWitnessNorms::bounded(3, 64);
+        let witness = FoldWitnessNorms::bounded(3, 64).unwrap();
         // A fold must contain at least one live block.
         assert!(fold_witness_beta_inf(0, 1, challenge, witness).is_err());
     }
