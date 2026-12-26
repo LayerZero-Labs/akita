@@ -27,12 +27,17 @@ fn dense_key(num_vars: usize) -> ScheduleLookupKey {
 }
 
 /// Whether this build plans a projected-L2 level; without the
-/// `projected-l2` feature the planner refuses a placement.
+/// `projected-l2` feature the planner refuses a placement. With it,
+/// [`PLACEMENT`] must validate.
 fn plans_projected_levels() -> bool {
+    if !crate::projected_l2_build() {
+        return false;
+    }
     let policy = dense_policy(None);
     PLACEMENT
         .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .is_ok()
+        .unwrap();
+    true
 }
 
 #[test]

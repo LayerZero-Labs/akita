@@ -726,12 +726,12 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
         },
         outer_opening_ring_dims: &[64, 128, 256],
     };
-    if placement
-        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .is_err()
-    {
+    if !crate::projected_l2_build() {
         return;
     }
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
     policy.projected_l2 = Some(placement);
     let key =
         akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(16));
@@ -874,12 +874,12 @@ fn a_terminal_after_a_projected_level_fits_the_run_out_margin() {
         response_digits: akita_params::ProjectedResponseDigits::Direct,
         outer_opening_ring_dims: &[64],
     };
-    if probe
-        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .is_err()
-    {
+    if !crate::projected_l2_build() {
         return;
     }
+    probe
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
     let key =
         akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(16));
     let ctx = super::SuffixCtx {
@@ -945,12 +945,12 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
         response_digits: akita_params::ProjectedResponseDigits::Direct,
         outer_opening_ring_dims: &[64],
     };
-    if placement
-        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .is_err()
-    {
+    if !crate::projected_l2_build() {
         return;
     }
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
     policy.projected_l2 = Some(placement);
     let key =
         akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(16));
@@ -1032,10 +1032,7 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
         outer_opening_ring_dims: &[64],
     };
     let production = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
-    if placement(ProjectedResponseDigits::Direct)
-        .validate(production.sis_modulus_profile, production.sis_table_digest)
-        .is_err()
-    {
+    if !crate::projected_l2_build() {
         return;
     }
     for response_digits in [
@@ -1140,8 +1137,8 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
 /// state whose edge costs no more: its direct payload, which carries a
 /// projected-L2 level's messages, and its fold nonce, before one fixed
 /// successor. Without the response model, the production draw and the
-/// certified shell at ring dimension 64 give projected-L2 forms of the same
-/// next state, the shell's at one more byte.
+/// certified shell at ring dimension 64 give priced projected-L2 forms of the
+/// same next state, the shell's at one more byte.
 #[test]
 fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
     use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
@@ -1160,12 +1157,12 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
         },
         outer_opening_ring_dims: &[64],
     };
-    if placement
-        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .is_err()
-    {
+    if !crate::projected_l2_build() {
         return;
     }
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
     policy.projected_l2 = Some(placement);
     let key =
         akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(20));
@@ -1278,6 +1275,10 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
                     candidate.next_witness_len,
                     candidate.next_source_moment,
                     candidate.next_projected,
+                    state.topology.direct_successor(
+                        candidate.params.payload_mode,
+                        candidate.params.ring_relation_mode,
+                    ),
                 ),
                 cost,
             )
@@ -1286,7 +1287,11 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
     assert!(edges.iter().any(|unfiltered| {
         unfiltered.1 == Some(ChallengeFilter::Unfiltered)
             && edges.iter().any(|certified| {
-                certified.1 == Some(ChallengeFilter::Certified) && certified.2 == unfiltered.2
+                certified.1 == Some(ChallengeFilter::Certified)
+                    && certified.2 == unfiltered.2
+                    && unfiltered.3.zip(certified.3).is_some_and(
+                        |(unfiltered_cost, certified_cost)| unfiltered_cost < certified_cost,
+                    )
             })
     }));
     let retained: Vec<_> = super::prune::level_candidates(
