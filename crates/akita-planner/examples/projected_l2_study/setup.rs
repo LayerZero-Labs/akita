@@ -9,20 +9,28 @@
 //! functions those two use on a direct schedule: the first direct edge is the root, and its
 //! capacity is the root's active projection (`SetupProjectionGeometry::from_groups`),
 //! padded to a power of two.
+//!
+//! A direct schedule's verifier scans every level's active setup once per proof
+//! (`verifier_active_setup_field_len`) and reads the terminal A and the compression maps as
+//! stored data. `catalog` checks the rebuilt verifier prefixes against
+//! `verifier_setup_matrix_capacity_for_schedule` and
+//! `verifier_setup_reused_prefix_capacity_for_schedule`.
 
 use akita_params::layout::setup_projection::SetupProjectionGroupGeometry;
 use akita_params::sis::SisModulusProfileId;
 use akita_params::{
     commitment_execution_setup_field_elements, opening_d_segment_width, padded_setup_prefix_len,
-    setup_matrix_capacity_for_schedule, CommitmentRingDims, CommitmentSetupMatrixShape,
-    CommitmentSliceCount, CommitmentSliceGeometry, CompressionChainPlan, FoldSchedule,
-    OpeningMethod, ScheduleLookupKey, SetupProjectionGeometry,
+    setup_matrix_capacity_for_schedule, verifier_setup_matrix_capacity_for_schedule,
+    verifier_setup_reused_prefix_capacity_for_schedule, CommitmentRingDims,
+    CommitmentSetupMatrixShape, CommitmentSliceCount, CommitmentSliceGeometry,
+    CompressionChainPlan, FoldSchedule, OpeningMethod, ScheduleLookupKey, SetupMode,
+    SetupProjectionGeometry,
 };
 use akita_schedules::planner_support::first_direct_setup_capacity_for_schedule;
 
 use crate::baseline::{Baseline, BaselineLevel};
 use crate::json::object;
-use crate::model::Model;
+use crate::model::{beyond_cap_maps, beyond_cap_setup, Model};
 use crate::search::Plan;
 use crate::StudyError;
 
@@ -30,7 +38,7 @@ use crate::StudyError;
 const MIN_DISPATCHED_RING: usize = 64;
 
 /// Setup footprint of one schedule, in base-field elements.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SetupAccount {
     /// Padded active setup of the first direct edge, the selection policy's first key.
     pub(crate) first_direct_capacity: usize,
@@ -38,9 +46,28 @@ pub(crate) struct SetupAccount {
     pub(crate) setup_fields: usize,
     /// The root's A, B and D footprints.
     pub(crate) root: [usize; 3],
+    /// Each level's direct verifier scan, root first.
+    pub(crate) scans: Vec<usize>,
+    /// The terminal A and the largest compression map: setup a verifier reads as stored data.
+    pub(crate) stored: usize,
 }
 
 impl SetupAccount {
+    /// The prefix a schedule-scoped verifier setup holds.
+    pub(crate) fn verifier_matrix(&self) -> usize {
+        self.scans.iter().copied().fold(self.stored, usize::max)
+    }
+
+    /// The prefix a verifier reads more than once: everything but the root's scan, which
+    /// can stream.
+    pub(crate) fn verifier_reused(&self) -> usize {
+        self.scans
+            .iter()
+            .skip(1)
+            .copied()
+            .fold(self.stored, usize::max)
+    }
+
     pub(crate) fn json(&self) -> String {
         object(&[
             (
@@ -48,6 +75,23 @@ impl SetupAccount {
                 self.first_direct_capacity.to_string(),
             ),
             ("setup_fields", self.setup_fields.to_string()),
+            ("verifier_matrix", self.verifier_matrix().to_string()),
+            ("verifier_reused", self.verifier_reused().to_string()),
+            (
+                "verifier_scan_total",
+                self.scans.iter().sum::<usize>().to_string(),
+            ),
+            (
+                "verifier_scans",
+                format!(
+                    "[{}]",
+                    self.scans
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ),
             (
                 "root_footprints",
                 object(&[
@@ -61,10 +105,14 @@ impl SetupAccount {
 
     pub(crate) fn label(&self) -> String {
         format!(
-            "first-direct 2^{:.0}, setup {} (2^{:.2}), root A/B/D 2^{:.2}/2^{:.2}/2^{:.2}",
+            "first-direct 2^{:.0}, setup {} (2^{:.2}), verifier {} reused {} scans {}, root \
+             A/B/D 2^{:.2}/2^{:.2}/2^{:.2}",
             (self.first_direct_capacity as f64).log2(),
             self.setup_fields,
             (self.setup_fields as f64).log2(),
+            self.verifier_matrix(),
+            self.verifier_reused(),
+            self.scans.iter().sum::<usize>(),
             (self.root[0] as f64).log2(),
             (self.root[1] as f64).log2(),
             (self.root[2] as f64).log2(),
@@ -190,24 +238,16 @@ impl LevelShape {
         }
     }
 
-    /// Largest setup prefix any matrix or compression map of this level touches.
-    fn footprint(
-        &self,
-        profile: SisModulusProfileId,
-        claim_ext_degree: usize,
-    ) -> Result<usize, StudyError> {
-        let chains = if self.compressed {
-            let b = CompressionChainPlan::for_image(
-                profile,
-                self.slice_count()?.logical_output_rows(self.n_b)?,
-                self.d_b,
-            )?;
-            let d = CompressionChainPlan::for_image(profile, self.n_d, self.d_d)?;
-            [b.max_setup_field_elements()?, d.max_setup_field_elements()?]
-        } else {
-            [0, 0]
-        };
-        self.footprint_with(claim_ext_degree, chains)
+    /// Setup of the B and D compression chains, zero when the level is not compressed.
+    fn chains(&self, profile: SisModulusProfileId) -> Result<[usize; 2], StudyError> {
+        if !self.compressed {
+            return Ok([0, 0]);
+        }
+        let rows = self.slice_count()?.logical_output_rows(self.n_b)?;
+        Ok([
+            image_setup(profile, rows, self.d_b)?,
+            image_setup(profile, self.n_d, self.d_d)?,
+        ])
     }
 
     /// `footprint` with the B and D compression chains' setup given
@@ -232,6 +272,22 @@ impl LevelShape {
             size(self.b()?),
             size(self.d(claim_ext_degree)?),
         ])
+    }
+}
+
+/// Setup of compressing an image of `rows` ring elements over `ring_dim`: production's
+/// chain, or `beyond_cap_maps` for a source above production's cap that the study's
+/// larger-cap sizing admits.
+fn image_setup(
+    profile: SisModulusProfileId,
+    rows: usize,
+    ring_dim: usize,
+) -> Result<usize, StudyError> {
+    match CompressionChainPlan::for_image(profile, rows, ring_dim) {
+        Ok(chain) => Ok(chain.max_setup_field_elements()?),
+        Err(error) => beyond_cap_maps(profile, rows * ring_dim)
+            .map(|maps| beyond_cap_setup(&maps))
+            .ok_or_else(|| error.into()),
     }
 }
 
@@ -266,13 +322,20 @@ pub(crate) fn searched(
 ) -> Result<SetupAccount, StudyError> {
     let root = levels.first().ok_or("schedule has no fold")?;
     let mut setup_fields = terminal.footprint()?;
+    let mut stored = setup_fields;
+    let mut scans = Vec::with_capacity(levels.len());
     for level in levels {
-        setup_fields = setup_fields.max(level.footprint(profile, claim_ext_degree)?);
+        let chains = level.chains(profile)?;
+        stored = chains.into_iter().fold(stored, usize::max);
+        setup_fields = setup_fields.max(level.footprint_with(claim_ext_degree, chains)?);
+        scans.push(level.active(claim_ext_degree)?);
     }
     Ok(SetupAccount {
-        first_direct_capacity: padded_setup_prefix_len(root.active(claim_ext_degree)?),
+        first_direct_capacity: padded_setup_prefix_len(scans[0]),
         setup_fields,
         root: root.root_footprints(claim_ext_degree)?,
+        scans,
+        stored,
     })
 }
 
@@ -319,28 +382,44 @@ pub(crate) fn plan(
     )
 }
 
-/// Setup of a catalog schedule, as the catalog TSV reports it.
+/// Setup of a catalog schedule rebuilt from its shapes, checked against the production
+/// functions on the schedule itself: the two the catalog TSV reports and the verifier's two
+/// prefixes.
 pub(crate) fn catalog(
     key: &ScheduleLookupKey,
     schedule: &FoldSchedule,
-    root: &LevelShape,
-    claim_ext_degree: usize,
+    rebuilt: SetupAccount,
 ) -> Result<SetupAccount, StudyError> {
-    Ok(SetupAccount {
-        first_direct_capacity: first_direct_setup_capacity_for_schedule(
-            schedule,
-            &key.opening_layout()?,
-        )?,
-        setup_fields: setup_matrix_capacity_for_schedule(schedule)?.num_field_elements,
-        root: root.root_footprints(claim_ext_degree)?,
-    })
+    let layout = key.opening_layout()?;
+    let production = [
+        first_direct_setup_capacity_for_schedule(schedule, &layout)?,
+        setup_matrix_capacity_for_schedule(schedule)?.num_field_elements,
+        verifier_setup_matrix_capacity_for_schedule(schedule, &layout, SetupMode::Check)?
+            .num_field_elements,
+        verifier_setup_reused_prefix_capacity_for_schedule(schedule, &layout)?.num_field_elements,
+    ];
+    let shapes = [
+        rebuilt.first_direct_capacity,
+        rebuilt.setup_fields,
+        rebuilt.verifier_matrix(),
+        rebuilt.verifier_reused(),
+    ];
+    if shapes != production {
+        return Err(format!(
+            "setup rebuilt from shapes (first-direct, setup, verifier matrix, verifier reused) \
+             {shapes:?} != production {production:?}"
+        )
+        .into());
+    }
+    Ok(rebuilt)
 }
 
 /// Score schedules described in `path`, one per line: `<id> <case>` then, separated by
 /// `;`, each non-terminal level's `d_a d_b d_d n_a n_b n_d positions commit_digits blocks
 /// slices digits_t digits_e subring compressed` (`subring` 0 for the evaluation-trace
 /// method) and last the terminal's `d_a n_a width`. Prints `<id> <first-direct capacity>
-/// <setup fields> <root A> <root B> <root D>` per line.
+/// <setup fields> <root A> <root B> <root D> <stored> <scans>` per line, `<scans>` the
+/// levels' direct verifier scans joined by commas.
 pub(crate) fn score(path: &str) -> Result<(), StudyError> {
     let contents = std::fs::read_to_string(path)?;
     for line in contents.lines().filter(|line| !line.trim().is_empty()) {
@@ -396,12 +475,19 @@ pub(crate) fn score(path: &str) -> Result<(), StudyError> {
             TerminalShape { d_a, n_a, width },
         )?;
         println!(
-            "{id} {} {} {} {} {}",
+            "{id} {} {} {} {} {} {} {}",
             account.first_direct_capacity,
             account.setup_fields,
             account.root[0],
             account.root[1],
-            account.root[2]
+            account.root[2],
+            account.stored,
+            account
+                .scans
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
         );
     }
     Ok(())

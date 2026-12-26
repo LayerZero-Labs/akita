@@ -648,7 +648,6 @@ fn describe(
             .into());
         }
     }
-    let setup = setup::catalog(key, schedule, &shapes[0], policy.claim_ext_degree)?;
     let rebuilt = setup::searched(
         policy.sis_modulus_profile,
         policy.claim_ext_degree,
@@ -659,14 +658,7 @@ fn describe(
             width: baseline_terminal.width_a,
         },
     )?;
-    if rebuilt != setup {
-        return Err(format!(
-            "setup rebuilt from shapes ({}) != production ({})",
-            rebuilt.label(),
-            setup.label()
-        )
-        .into());
-    }
+    let setup = setup::catalog(key, schedule, rebuilt)?;
     let baseline = Baseline {
         case,
         catalog_bytes: estimate_bytes,

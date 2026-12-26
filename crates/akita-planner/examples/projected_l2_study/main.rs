@@ -656,6 +656,10 @@ fn definition(group: &str) -> Option<&'static str> {
         "A-capped" | "+7-capped" => Some(
             "the row's cheapest schedule with first-direct setup capacity and setup prefix at most the baseline's: a searched root (B slices, a ring-1024 root A and production's root inner bases allowed) or the catalog's first k digit-range levels kept",
         ),
+        "+7-capped-proved" => Some("+7-capped without +1: every stored cell proved to fit"),
+        "+7-capped-code-filters" => Some(
+            "+7-capped without +5: no evaluation-trace filter at 256 or 512",
+        ),
         "A-catalog-shapes" => Some(
             "A at the catalog's shapes level by level, the catalog's root kept as shipped",
         ),
@@ -677,7 +681,7 @@ fn status(group: &str) -> &'static str {
         | "+5-no-i32" | "+6-no-i32" | "+7-no-i32" | "recommended" => "adopted",
         "typical" | "typical-i8" => "heuristic",
         "+4" => "not-adopted",
-        "+6+root" => "ablation",
+        "+6+root" | "+7-capped-proved" | "+7-capped-code-filters" => "ablation",
         "+7+e0" | "+6-untied" | "+5-packed-kept" | "A+6" | "recommended+6" => "proposed",
         _ => "sensitivity",
     }
@@ -731,6 +735,24 @@ fn study_runs(case: usize, kept_max: usize) -> Vec<Run> {
     push("A-capped", capped(spec), identity);
     if let Some(stack) = step("+7") {
         push("+7-capped", capped(stack), identity);
+        // The capped stack without +1, and without +5's filters: the levers' marginal
+        // bytes at the top of the capped stack.
+        push(
+            "+7-capped-proved",
+            Axes {
+                storage: Storage::Proved,
+                ..capped(stack)
+            },
+            identity,
+        );
+        push(
+            "+7-capped-code-filters",
+            Axes {
+                opnorm: OpNorm::Code,
+                ..capped(stack)
+            },
+            identity,
+        );
     }
     // The catalog's root is kept as shipped: its A collision exceeds the Euclidean
     // table's largest bucket, so no projected-L2 root has the catalog's shape.

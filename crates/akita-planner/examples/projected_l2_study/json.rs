@@ -310,7 +310,7 @@ pub(crate) fn catalog_row(baseline: &Baseline) -> String {
         baseline,
         baseline.total_bytes(),
         baseline.witness_cells(),
-        Ok(baseline.setup),
+        Ok(baseline.setup.clone()),
     );
     fields.push(("source_artifact", text(&baseline.origin)));
     fields.push(("levels", format!("[{}]", levels.join(","))));

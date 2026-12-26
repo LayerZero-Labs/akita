@@ -5,6 +5,7 @@ usage:
   run_sweep.py cases                                     print the sweep's case labels
   run_sweep.py run --binary BIN --out DIR [--rows R,...] [--row-seconds S] CASE...
   run_sweep.py assemble --out DIR                        merge every shard under DIR
+  run_sweep.py setup --binary BIN --rows DIR --out FILE  score rows' setup (production sizing)
 
 `run` plans each case's baseline with the production generator (`json-catalog` with
 `STUDY_BASELINE_DIR=DIR/baselines`), then runs the rows one process at a time and
@@ -13,7 +14,8 @@ RSS) beside it. Finished rows are skipped, so a run resumes, and shards that sha
 nothing but the case list can run on separate machines; copy their `rows/` and
 `times/` into one DIR before `assemble`.
 
-Rows `A-i16` and `+3` run only when a larger row cannot stand in for them. Each added
+Rows `A-i16` and `+3` run only when a larger row cannot stand in for them, and likewise
+`+7-capped-proved` and `+7-capped-code-filters` after `+7-capped`. Each added
 lever only enlarges the search space, so a smaller row equals the larger row whenever
 the larger row's optimum lies in the smaller space:
 - `A-i16` equals `+1` when `+1` needs no I32 witness cells (every deterministic cell
@@ -22,11 +24,20 @@ the larger row's optimum lies in the smaller space:
 The two rows search on different grids, so an inferred row can differ from a run one by
 the search's slack. `assemble` marks every inferred cell.
 
+`assemble` also writes `DIR/capped.md` from any setup-capped rows (`A-capped`,
+`+7-capped` and its two ablations). The ablations follow the same superset rule:
+`+7-capped-proved` equals `+7-capped` when `+7-capped` needs no I32 witness cells, and
+`+7-capped-code-filters` equals it when it uses no evaluation-trace 256/512 filter.
+
+When `DIR/setup.json` exists (`setup --rows DIR/rows --out DIR/setup.json`), `assemble`
+adds each row's first-direct setup capacity and setup prefix to the tables.
+
 `BIN` is the `projected_l2_study` example built with `--features catalog-security`.
 """
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -36,6 +47,7 @@ SOURCES = {"dense": range(18, 31, 2), "onehot": range(28, 41, 2), "bits": range(
 FIELDS = ["fp128", "fp64"]
 ROWS = ["A", "+1", "+2", "+5", "+6", "+7"]
 TABLE_ROWS = ["catalog", "A", "A-i16", "+1", "+2", "+3", "+5", "+6", "+7"]
+CAPPED_ROWS = ["A-capped", "+7-capped", "+7-capped-proved", "+7-capped-code-filters"]
 I32 = "I32 witness cells"
 ET_FILTER = "evaluation-trace 256/512 filter"
 
@@ -83,8 +95,14 @@ def run_row(args, case, row, env):
     code, usage = timed([args.binary, *mode], env, f"{out}/logs/{case}.{row}")
     usage["row"], usage["case"] = row, case
     write_json(f"{out}/times/{case}.{row}.json", usage)
-    print(f"{case} {row} exit={code} wall={usage['wall_s']}s", flush=True)
-    return read_json(row_path) if os.path.exists(row_path) else None
+    result = read_json(row_path) if os.path.exists(row_path) else None
+    print(
+        f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} done {case} {row} exit={code} "
+        f"wall={usage['wall_s']}s rss={usage['max_rss_mb']}MB "
+        f"bytes={result['total_bytes'] if result else 'none'}",
+        flush=True,
+    )
+    return result
 
 
 def run(args):
@@ -107,6 +125,11 @@ def run(args):
             run_row(args, case, "A-i16", env)
         if plus5 is not None and ET_FILTER in plus5["needs"]:
             run_row(args, case, "+3", env)
+        capped = results.get("+7-capped")
+        if capped is not None and I32 in capped["needs"]:
+            run_row(args, case, "+7-capped-proved", env)
+        if capped is not None and ET_FILTER in capped["needs"]:
+            run_row(args, case, "+7-capped-code-filters", env)
 
 
 STEPS = [("A", "catalog"), ("A-i16", "A"), ("+1", "A-i16"), ("+2", "+1"), ("+3", "+2"), ("+5", "+3"), ("+6", "+5"), ("+7", "+6")]
@@ -143,7 +166,9 @@ def setup_shape_line(ident, row, catalog):
 
 def score_setup(binary, rows_dir, out_path):
     """Score every study row in `rows_dir` with production's setup sizing. A catalog row
-    carries its own `setup`, from the production functions on its schedule."""
+    written with verifier scans carries its own `setup`, from the production functions on
+    its schedule; an older one is rebuilt from its shapes, which `baseline` checks equal
+    production on every catalog schedule."""
     lines, scores, rows = [], {}, {}
     for name in sorted(os.listdir(rows_dir)):
         if name.endswith(".json"):
@@ -151,9 +176,8 @@ def score_setup(binary, rows_dir, out_path):
                 rows[name[: -len(".json")]] = json.load(handle)
     catalogs = {row["case"]: row for row in rows.values() if row.get("row") == "catalog"}
     for ident, row in rows.items():
-        if row.get("row", "").startswith("catalog"):
-            if "setup" in row:
-                scores[ident] = row["setup"]
+        if row.get("row", "").startswith("catalog") and "verifier_scans" in row.get("setup", {}):
+            scores[ident] = row["setup"]
             continue
         line = setup_shape_line(ident, row, catalogs.get(row.get("case")))
         if line:
@@ -163,10 +187,15 @@ def score_setup(binary, rows_dir, out_path):
         handle.write("\n".join(lines) + "\n")
     output = subprocess.run([binary, "setup-score", shapes], check=True, capture_output=True, text=True).stdout
     for line in output.splitlines():
-        ident, first, fields, a, b, d = line.split()
+        ident, first, fields, a, b, d, stored, scans = line.split()
+        scans = [int(scan) for scan in scans.split(",")]
         scores[ident] = {
             "first_direct_setup_capacity": int(first),
             "setup_fields": int(fields),
+            "verifier_matrix": max([int(stored)] + scans),
+            "verifier_reused": max([int(stored)] + scans[1:]),
+            "verifier_scan_total": sum(scans),
+            "verifier_scans": scans,
             "root_footprints": {"A": int(a), "B": int(b), "D": int(d)},
         }
     with open(out_path, "w") as handle:
@@ -218,11 +247,22 @@ def assemble(args):
             }
             for row, (value, source) in resolved.items()
         }
+    setup_path = f"{out}/setup.json"
+    setups = read_json(setup_path) if os.path.exists(setup_path) else {}
+    for case, rows_of_case in cells.items():
+        for row, entry in rows_of_case.items():
+            entry["setup"] = setups.get(f"{case}.{entry['inferred_from'] or row}")
     write_json(f"{out}/sweep.json", cells)
     os.makedirs(f"{out}/tables", exist_ok=True)
     for field in FIELDS:
         for source, sizes in SOURCES.items():
-            lines = [f"# {field} {source}", "", "Bytes, and % against the production baseline (`catalog`). `= R` marks a row equal to row R by the superset rule.", ""]
+            lines = [
+                f"# {field} {source}",
+                "",
+                "Bytes, and % against the production baseline (`catalog`). `≡ R` marks a row that was not run: "
+                "it takes row R's bytes by the superset rule.",
+                "",
+            ]
             lines.append("| row | " + " | ".join(f"2^{nv}" for nv in sizes) + " |")
             lines.append("|---|" + "---|" * len(sizes))
             for row in TABLE_ROWS:
@@ -237,12 +277,96 @@ def assemble(args):
                     if base is not None and row != "catalog":
                         text += f" ({100 * (entry['total_bytes'] - base['total_bytes']) / base['total_bytes']:+.1f}%)"
                     if entry["inferred_from"]:
-                        text += f" = {entry['inferred_from']}"
+                        text += f" ≡ {entry['inferred_from']}"
                     entries.append(text)
                 lines.append(f"| {row} | " + " | ".join(entries) + " |")
+            if setups:
+                lines += ["", "Setup: first-direct capacity / setup prefix, log2 field elements (`setup_fields`; production sizing).", ""]
+                lines.append("| row | " + " | ".join(f"2^{nv}" for nv in sizes) + " |")
+                lines.append("|---|" + "---|" * len(sizes))
+                for row in TABLE_ROWS:
+                    entries = []
+                    for nv in sizes:
+                        setup = (cells[f"{field}-{source}-{nv}"].get(row) or {}).get("setup")
+                        entries.append(
+                            f"{math.log2(setup['first_direct_setup_capacity']):.0f} / {math.log2(setup['setup_fields']):.2f}"
+                            if setup
+                            else "pending"
+                        )
+                    lines.append(f"| {row} | " + " | ".join(entries) + " |")
             with open(f"{out}/tables/{field}-{source}.md", "w") as handle:
                 handle.write("\n".join(lines) + "\n")
     write_summary(out, cells)
+    write_capped(out, rows, setups)
+
+
+def kept_levels(row):
+    """Leading catalog levels the row keeps (digit-range levels in front of its search)."""
+    count = 0
+    for level in row.get("levels", []):
+        if level.get("norm_route") == "projected-l2":
+            break
+        count += 1
+    return count
+
+
+def write_capped(out, rows, setups):
+    """Setup-capped rows against the catalog, and the +1 and +5 marginals at the top of the
+    capped stack."""
+    lines = []
+    for case in sweep_cases():
+        capped = rows.get((case, "+7-capped"))
+        catalog = rows.get((case, "catalog"))
+        if not capped or not catalog:
+            continue
+        base = catalog["total_bytes"]
+
+        def cell(row):
+            value = rows.get((case, row))
+            if value is None:
+                return None, "pending"
+            delta = value["total_bytes"] - base
+            return value, f"{value['total_bytes']:,} ({100 * delta / base:+.1f}%)"
+
+        a_capped, a_text = cell("A-capped")
+        _, top_text = cell("+7-capped")
+        marginals = []
+        for ablation, need in (("+7-capped-proved", I32), ("+7-capped-code-filters", ET_FILTER)):
+            if need not in capped["needs"]:
+                marginals.append("0≡")
+            elif (case, ablation) in rows:
+                marginals.append(f"{capped['total_bytes'] - rows[(case, ablation)]['total_bytes']:+,}")
+            else:
+                marginals.append("pending")
+        setup = setups.get(f"{case}.+7-capped") or capped.get("setup")
+        catalog_setup = setups.get(f"{case}.catalog") or catalog.get("setup")
+        within = (
+            "yes"
+            if setup and catalog_setup
+            and setup["first_direct_setup_capacity"] <= catalog_setup["first_direct_setup_capacity"]
+            and setup["setup_fields"] <= catalog_setup["setup_fields"]
+            else ("NO" if setup and catalog_setup else "?")
+        )
+        kept = kept_levels(capped)
+        lines.append(
+            f"| {case} | {base:,} | {a_text} | {top_text} | {f'kept {kept}' if kept else 'searched root'} | "
+            f"{marginals[0]} | {marginals[1]} | {within} |"
+        )
+    if not lines:
+        return
+    header = [
+        "# Setup-capped rows",
+        "",
+        "Each row's cheapest schedule with first-direct setup capacity and setup prefix at most the "
+        "catalog's: a searched root or the catalog's first k digit-range levels kept. The +1 and +5 "
+        "columns are `+7-capped` minus the row without that lever; `0≡` marks a lever the schedule does "
+        "not use, so removing it changes nothing.",
+        "",
+        "| case | catalog | A-capped | +7-capped | +7-capped root | +1 | +5 | setup within catalog's |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    with open(f"{out}/capped.md", "w") as handle:
+        handle.write("\n".join(header + lines) + "\n")
 
 
 def median(values):
@@ -253,29 +377,41 @@ def median(values):
 def write_summary(out, cells):
     """Per-step marginal bytes, the +1 and +5 verdicts per case, and planner time."""
     lines = ["# Sweep summary", "", "## Marginal bytes per step", ""]
-    lines.append("Each column is the row minus the row before it; `=` marks a step that is zero by the superset rule.")
+    lines.append(
+        "Each column is the row minus the row before it. `≡` marks a step whose row was not run: it takes the "
+        "bytes of the larger row named in the per-cell tables, by the superset rule. The last column checks "
+        "that each case's steps sum to +7 − catalog."
+    )
     lines.append("")
-    lines.append("| case | catalog | " + " | ".join(f"{row} − {prev}" for row, prev in STEPS) + " | +7 vs catalog |")
-    lines.append("|---|---|" + "---|" * (len(STEPS) + 1))
+    lines.append("| case | catalog | " + " | ".join(f"{row} − {prev}" for row, prev in STEPS) + " | +7 vs catalog | sum check |")
+    lines.append("|---|---|" + "---|" * (len(STEPS) + 2))
     marginals = {row: [] for row, _ in STEPS}
     verdicts = []
     for case, rows in cells.items():
         if "catalog" not in rows:
             continue
         entries = [f"{rows['catalog']['total_bytes']:,}"]
+        steps = []
         for row, prev in STEPS:
             if row in rows and prev in rows:
                 delta = rows[row]["total_bytes"] - rows[prev]["total_bytes"]
                 marginals[row].append(delta)
-                entries.append("=" if rows[row]["inferred_from"] else f"{delta:+,}")
+                steps.append(delta)
+                entries.append(f"{delta:+,}" + ("≡" if rows[row]["inferred_from"] else ""))
             else:
                 entries.append("pending")
         last = rows.get("+7")
-        entries.append(
-            f"{100 * (last['total_bytes'] - rows['catalog']['total_bytes']) / rows['catalog']['total_bytes']:+.1f}%"
-            if last
-            else "pending"
-        )
+        if last:
+            total = last["total_bytes"] - rows["catalog"]["total_bytes"]
+            entries.append(f"{total:+,} ({100 * total / rows['catalog']['total_bytes']:+.1f}%)")
+            if len(steps) == len(STEPS):
+                if sum(steps) != total:
+                    raise ValueError(f"{case}: steps sum to {sum(steps)}, +7 − catalog is {total}")
+                entries.append("ok")
+            else:
+                entries.append("pending")
+        else:
+            entries += ["pending", "pending"]
         lines.append(f"| {case} | " + " | ".join(entries) + " |")
         plus1, plus5 = rows.get("+1"), rows.get("+5")
         if plus1 and "A-i16" in rows:
@@ -297,6 +433,20 @@ def write_summary(out, cells):
             )
     lines += ["", "## Do +1 and +5 move bytes?", "", "| case | step | bytes vs the row without it | why |", "|---|---|---|---|"]
     lines += [f"| {case} | {step} | {delta:+,} | {reason} |" for case, step, delta, reason in verdicts]
+    setup_lines = []
+    for case, rows in cells.items():
+        catalog, last = (rows.get("catalog") or {}).get("setup"), (rows.get("+7") or {}).get("setup")
+        if catalog and last:
+            setup_lines.append(
+                f"| {case} | 2^{math.log2(catalog['first_direct_setup_capacity']):.0f} / {catalog['setup_fields']:,} | "
+                f"2^{math.log2(last['first_direct_setup_capacity']):.0f} / {last['setup_fields']:,} | "
+                f"{last['setup_fields'] / catalog['setup_fields']:.1f}x |"
+            )
+    if setup_lines:
+        lines += ["", "## Setup of +7 against the catalog", "",
+                  "First-direct capacity / setup prefix (`setup_fields`). The rows here minimize bytes with setup uncapped.", "",
+                  "| case | catalog | +7 | +7 setup prefix / catalog's |", "|---|---|---|---|"]
+        lines += setup_lines
     lines += ["", "## Baseline against the shipped catalog", "", "| case | generator | shipped |", "|---|---|---|"]
     for case, rows in cells.items():
         catalog = rows.get("catalog")

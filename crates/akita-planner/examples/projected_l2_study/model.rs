@@ -152,10 +152,12 @@ impl CellCap {
 /// Which operator-norm filters the fold challenges carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpNorm {
-    /// The filters dev's code has: evaluation-trace draws at 64 and 128, packed draws at
-    /// 128, 256 and 512 (`filter_family`).
+    /// The filters a digit-range level or a packed draw takes: evaluation-trace draws at 64
+    /// and 128, packed draws at 128, 256 and 512 (`filter_family`).
     Code,
-    /// `Code`'s filters plus the evaluation-trace filters at 256 and 512.
+    /// `Code`'s filters plus the evaluation-trace filters at 256 and 512. Dev's
+    /// `fold_challenge_family` draws them on a projected-L2 level from the certificate rows
+    /// the packed 256 and 512 draws use, so they need no code of their own.
     Planned,
 }
 
@@ -299,8 +301,8 @@ pub(crate) struct Family {
     /// Operator-norm bound used in the A collision: a certified filter's threshold, or
     /// `kappa_1` unfiltered.
     pub(crate) gamma: f64,
-    /// A filter `fold_challenge_family` does not offer for this draw: evaluation-trace
-    /// draws at 256 and 512.
+    /// An evaluation-trace filter at 256 or 512: a certificate row of the packed draws that
+    /// no digit-range level selects.
     pub(crate) beyond_code: bool,
     /// Certified lower bound on the filter's acceptance over the uniform shell; 1 unfiltered.
     pub(crate) acceptance: f64,
@@ -317,11 +319,12 @@ impl Family {
 /// The filtered family a draw in `ring` may take, `None` where `opnorm` offers no filter;
 /// `packed` for a coefficient-packing subring draw.
 ///
-/// `GroupOpenPhaseParams::fold_challenge_family` (dev) has filters for evaluation-trace
-/// draws at 64 and 128, and for packed draws wherever a certificate covers the subring's
-/// production shell: 128, and 256 and 512 under `projected-l2`. Packing at 64 keeps the
-/// (31, 10) shell, which no certificate covers. `OpNorm::Planned` adds the 256 and 512
-/// filters for evaluation-trace draws.
+/// `GroupOpenPhaseParams::fold_challenge_family` (dev) draws a selective-L2 filter for
+/// evaluation-trace draws at 64 and 128, and a certified filter for packed draws wherever
+/// a certificate covers the subring's production shell: 128, and 256 and 512 under
+/// `projected-l2`. Packing at 64 keeps the (31, 10) shell, which no certificate covers.
+/// `OpNorm::Planned` adds the 256 and 512 filters for evaluation-trace draws, which dev
+/// serves on a projected-L2 level from the same certificate rows.
 ///
 /// A filter is a choice, not a default (`DrawChoice`), as the selective-L2 policy filters
 /// an evaluation-trace level only on the L2 A route.
@@ -382,29 +385,62 @@ impl CompressedImage {
         })
     }
 
-    /// The two-map ladder over a source above `MAX_COMPRESSION_INPUT_BYTES`, which
-    /// `CompressionChainPlan` refuses: each map is still production's
-    /// (`CompressionMapPlan::new`, with its SIS check), and the totals sum the maps as the
-    /// chain's own accessors do. Only the study's larger-source sizing reads it.
+    /// The two-map ladder over a source above `MAX_COMPRESSION_INPUT_BYTES`
+    /// (`beyond_cap_maps`); the totals sum the maps as the chain's own accessors do.
     fn beyond_cap(
         profile: SisModulusProfileId,
         source_coefficients: usize,
-        dims: [usize; 2],
         field_bytes: usize,
     ) -> Option<Self> {
-        let first = CompressionMapPlan::new(profile, source_coefficients, dims[0], 1).ok()?;
-        let second =
-            CompressionMapPlan::new(profile, first.output_coefficients(), dims[1], 1).ok()?;
-        let maps = [first, second];
+        let maps = beyond_cap_maps(profile, source_coefficients)?;
         Some(Self {
-            payload_bytes: second.output_coefficients() * field_bytes,
+            payload_bytes: maps[1].output_coefficients() * field_bytes,
             witness_cells: maps.iter().map(|map| map.real_digit_count()).sum(),
-            setup_fields: maps
-                .iter()
-                .map(|map| map.output_rank() * map.input_width() * map.ring_dimension())
-                .max()?,
+            setup_fields: beyond_cap_setup(&maps),
         })
     }
+}
+
+/// The two compression maps over a source above `MAX_COMPRESSION_INPUT_BYTES`, which
+/// `CompressionChainPlan` refuses, at most `STUDY_COMPRESSION_INPUT_BYTES`: each map is
+/// production's (`CompressionMapPlan::new`, with its SIS check) at the ring dimensions of
+/// production's chain. Only the study's larger-source sizing reads them.
+pub(crate) fn beyond_cap_maps(
+    profile: SisModulusProfileId,
+    source_coefficients: usize,
+) -> Option<[CompressionMapPlan; 2]> {
+    let input_cap = compression_input_cap().ok()?;
+    let source_bytes = source_coefficients * field_bytes(profile.field_bits());
+    if source_bytes <= MAX_COMPRESSION_INPUT_BYTES || source_bytes > input_cap {
+        return None;
+    }
+    let chain = CompressionChainPlan::for_image(profile, 1, 64).ok()?;
+    let [first_shape, second_shape] = chain.maps() else {
+        return None;
+    };
+    let first = CompressionMapPlan::new(
+        profile,
+        source_coefficients,
+        first_shape.ring_dimension(),
+        1,
+    )
+    .ok()?;
+    let second = CompressionMapPlan::new(
+        profile,
+        first.output_coefficients(),
+        second_shape.ring_dimension(),
+        1,
+    )
+    .ok()?;
+    Some([first, second])
+}
+
+/// Largest setup prefix of `beyond_cap_maps`'s two maps.
+pub(crate) fn beyond_cap_setup(maps: &[CompressionMapPlan; 2]) -> usize {
+    maps.iter()
+        .map(|map| map.output_rank() * map.input_width() * map.ring_dimension())
+        .max()
+        .unwrap_or(0)
 }
 
 /// Field-dependent constants and the production formulas bound to them.
@@ -483,17 +519,14 @@ impl FieldModel {
             .collect::<Result<_, _>>()?;
         let bytes = field_bytes(bits);
         let dims = [first.ring_dimension(), second.ring_dimension()];
-        let input_cap = compression_input_cap()?;
         let compressed_images = (0..=MAX_TABLED_IMAGE_ROWS)
             .map(|rows| {
                 let coefficients = rows * 64;
                 if coefficients * bytes <= MAX_COMPRESSION_INPUT_BYTES {
                     let chain = CompressionChainPlan::for_image(sis_profile, rows, 64).ok()?;
                     CompressedImage::of_chain(&chain, bytes)
-                } else if rows > 0 && coefficients * bytes <= input_cap {
-                    CompressedImage::beyond_cap(sis_profile, coefficients, dims, bytes)
                 } else {
-                    None
+                    CompressedImage::beyond_cap(sis_profile, coefficients, bytes)
                 }
             })
             .collect();
