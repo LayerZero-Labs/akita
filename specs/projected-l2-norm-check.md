@@ -1005,7 +1005,14 @@ prover admission.
   generic over `CoeffSlab`. A recursive commitment takes one inner digit per
   cell, so a cell past both the committing fold's inner basis and a signed
   byte commits as it is, through the exact 16-bit product at basis 16: no
-  inner basis limits a wide witness. The decomposition of an accepted
+  inner basis limits a wide witness. The prover admission checks this
+  product, and every other exact 16-bit product a proof's commitments run,
+  against the plans every CPU builds (`ProverCapacity::exact_product_fits`):
+  the protocol CRT primes with the `i16` tail, or, over whole matrix rows, a
+  limb split under the two Q32 primes. At bound `2^15` that admits a width
+  `w` at ring dimension `D` up to about `w·D = 2^36` on Q64 and past
+  `w·D = 2^50` on Q128, and a refusal comes before the proof, not at a
+  domain build mid-proof. The decomposition of an accepted
   response into `ẑ` writes `i16` digits of any radix up to `2^16`. The first
   bind folds each pair directly with the
   compact-fold lookup table's own entry formula, and the fold's digit bound

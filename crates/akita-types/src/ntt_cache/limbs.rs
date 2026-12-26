@@ -9,12 +9,11 @@
 
 use super::exact::{ifma52_cache_enabled, I32_TRANSFORM_DOTS, IFMA52_TRANSFORM_DOTS};
 use super::*;
+use akita_algebra::ntt::ExactLimbSplit;
 use jolt_field::{cfg_chunks, cfg_into_iter};
 
 /// CRT primes per limb accumulation.
 const LIMB_PRIMES: usize = 2;
-/// Largest limb count considered by the planner.
-const MAX_LIMBS: usize = 8;
 /// Matrix columns split and transformed per parallel preparation task.
 const PREPARE_TILE_COLUMNS: usize = 16;
 
@@ -26,27 +25,6 @@ pub(super) struct LimbSplit {
 }
 
 impl LimbSplit {
-    /// Smallest split whose limbs cover `modulus_bits` and whose accumulation
-    /// fits `capacity` at this width and bound.
-    ///
-    /// Covering requires `bits * count >= modulus_bits + 1`: after `count - 1`
-    /// balanced steps the remaining top value of a centered coefficient
-    /// `|A| < 2^(modulus_bits - 1)` is then at most `2^(bits - 1)`.
-    fn fitting(
-        modulus_bits: u32,
-        capacity: &CrtCapacity,
-        ring_dimension: usize,
-        width: usize,
-        rhs_abs_bound: u64,
-    ) -> Option<Self> {
-        (2..=MAX_LIMBS).find_map(|count| {
-            let bits = (modulus_bits + 1).div_ceil(count as u32);
-            (bits < 127
-                && capacity.supports_modulus(width, ring_dimension, 1u128 << bits, rhs_abs_bound))
-            .then_some(Self { count, bits })
-        })
-    }
-
     /// Move the balanced low limb of every coefficient of `rest` into `low`,
     /// leaving the remaining high part in `rest`.
     ///
@@ -119,19 +97,21 @@ impl LimbCandidate {
         width: usize,
         rhs_abs_bound: u64,
     ) -> Result<Option<Self>, AkitaError> {
-        let modulus_bits = u128::BITS - field_modulus::<F>()?.leading_zeros();
+        let modulus = field_modulus::<F>()?;
         let ifma = ifma52_cache_enabled::<D>();
         let capacity = if ifma {
             CrtCapacity::from_prime_moduli([IFMA52_PRIMES[0], IFMA52_PRIMES[1]].map(u128::from))
-        } else if D <= Q32_MAX_RING_D {
-            CrtCapacity::from_prime_moduli(Q32_PRIMES.map(|prime| prime.p as u128))
+        } else if let Some(capacity) = CrtCapacity::portable_limb_primes(D) {
+            capacity
         } else {
             return Ok(None);
         };
-        Ok(
-            LimbSplit::fitting(modulus_bits, &capacity, D, width, rhs_abs_bound)
-                .map(|split| Self { split, ifma }),
-        )
+        Ok(capacity
+            .exact_limb_split(width, D, modulus, rhs_abs_bound)
+            .map(|ExactLimbSplit { count, bits }| Self {
+                split: LimbSplit { count, bits },
+                ifma,
+            }))
     }
 
     /// Per-column cost over `rows` output rows, in half prime-row dots.
@@ -353,6 +333,7 @@ impl<const D: usize> PreparedLimbMatrix<D> {
 mod tests {
     use super::super::exact::ExactCachePlan;
     use super::*;
+    use akita_algebra::ntt::exact_product_fits_portably;
     use akita_algebra::CyclotomicRing;
     use akita_params::FlatMatrix;
     use jolt_field::{Prime128Offset275, Prime32Offset99, Prime64Offset59};
@@ -473,6 +454,34 @@ mod tests {
         assert!(matches!(plan, ExactCachePlan::Limbs(_)));
         // A partial row cannot be limb split, and the base cannot hold it.
         assert!(prover_exact_cache_plan::<F, D>(selected(), width, bound, width + 1).is_err());
+    }
+
+    #[test]
+    fn a_q64_exact_product_is_planned_exactly_where_the_portable_capacity_admits_it() {
+        // Below ring dimension 64 no platform kernel adds capacity.
+        const D: usize = 32;
+        type F = Prime64Offset59;
+        // Eight 9-bit limbs under the two Q32 primes: `2·w·32·2^8·2^15 < p1·p2`
+        // holds up to this width; the base primes with the tail stop at 786,342.
+        let (limit, bound) = (2_147_237_898, 1 << 15);
+        let profile = SisModulusProfileId::Q64Offset59;
+        let selected = || select_crt_ntt_params::<F, D>().expect("protocol parameters");
+        for (width, fits) in [(limit, true), (limit + 1, false)] {
+            assert_eq!(
+                prover_exact_cache_plan::<F, D>(selected(), width, bound, width).is_ok(),
+                fits
+            );
+            assert_eq!(
+                exact_product_fits_portably(
+                    &profile.protocol_crt_capacity(),
+                    width,
+                    D,
+                    profile.modulus(),
+                    bound
+                ),
+                fits
+            );
+        }
     }
 
     #[test]

@@ -607,7 +607,8 @@ impl<F: Field, E> CpuBackend<F, E> {
             let raw = !extrema.fits_balanced_log_basis(log_basis_inner);
             // One inner digit commits each cell as it is. Cells past both the
             // inner basis and a signed byte take the exact 16-bit product at
-            // the basis whose balanced range is all of `i16`.
+            // the basis whose balanced range is all of `i16`; the prover
+            // admission bounds that product by `WitnessCoeffBound::raw_commit_abs`.
             let (shape, signed_digit_kernel) = if raw && !extrema.fits_packed() {
                 let shape = DigitShape {
                     num_digits: 1,

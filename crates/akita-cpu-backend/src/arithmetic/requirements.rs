@@ -4,8 +4,9 @@ use super::{ComputeBackendSetup, CpuBackend, CpuPreparedSetup};
 use crate::commitment::{CommitmentNttRoute, CommitmentNttStage};
 use akita_error::AkitaError;
 use akita_params::{
-    CommittedGroupParams, FoldAcceptance, FoldSchedule, GroupOpenPhaseParams, RingRelationMode,
-    SetupPrefixSlotId, SisModulusProfileId, TerminalFoldParams,
+    CommittedGroupParams, FoldAcceptance, FoldSchedule, GroupOpenPhaseParams, InnerRoleParams,
+    RingRelationMode, SetupPrefixSlotId, SisModulusProfileId, TerminalFoldParams,
+    WitnessCoeffBound,
 };
 use akita_types::{centered_quotient_requires_i16_tail, NttCacheKey, NttTransformDomain};
 
@@ -88,6 +89,12 @@ impl NttExecutionRequirements {
                 &step.params,
                 SignedCommitSource::RecursiveWitness,
             )?;
+            requirements.add_raw_witness_commit(
+                predecessor_level,
+                CommitmentNttRoute::InnerOuter,
+                step.params.inner(),
+                schedule.witness_coeff_abs(predecessor_level)?,
+            )?;
             requirements.add_group_relation(level, &step.params, num_chunks)?;
             if let Some(prefix) = &step.params.setup_prefix() {
                 requirements.add_setup_prefix_commitment(
@@ -101,7 +108,14 @@ impl NttExecutionRequirements {
             requirements.add_opening_relation(level, &step.params)?;
         }
 
-        requirements.add_terminal(schedule.recursive_folds.len(), &schedule.terminal)?;
+        let terminal_level = schedule.recursive_folds.len();
+        requirements.add_terminal(terminal_level, &schedule.terminal)?;
+        requirements.add_raw_witness_commit(
+            terminal_level,
+            CommitmentNttRoute::InnerOnly,
+            &schedule.terminal.inner,
+            schedule.witness_coeff_abs(terminal_level)?,
+        )?;
         Ok(requirements)
     }
 
@@ -280,6 +294,38 @@ impl NttExecutionRequirements {
             )?,
         )?;
         Ok(())
+    }
+
+    /// Add the exact 16-bit product of an inner commitment under `inner` that
+    /// takes the cells of a witness within `witness` as they are
+    /// ([`WitnessCoeffBound::raw_commit_abs`]).
+    fn add_raw_witness_commit(
+        &mut self,
+        level: usize,
+        route: CommitmentNttRoute,
+        inner: &InnerRoleParams,
+        witness: WitnessCoeffBound,
+    ) -> Result<(), AkitaError> {
+        let Some(rhs_abs_bound) = witness.raw_commit_abs(inner.digits) else {
+            return Ok(());
+        };
+        let (rows, width) = (inner.matrix.output_rank(), inner.matrix.input_width());
+        let key = NttCacheKey::from_matrix_shape(
+            inner.matrix.ring_dimension(),
+            rows,
+            width,
+            NttTransformDomain::ExactNegacyclicI16 {
+                width,
+                rhs_abs_bound,
+            },
+        )?;
+        self.add_commitment_matrix(
+            level,
+            route,
+            CommitmentNttStage::Inner,
+            key,
+            matrix_extent(rows, width)?,
+        )
     }
 
     fn add_group_relation(
