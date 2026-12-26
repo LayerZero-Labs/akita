@@ -1,0 +1,34 @@
+## results fp64-dense-26
+A-capped | caps=provable+z-shift-t1.026 opnorm=code(filters offered: ET 64/128, packed 128/256/512; rank rule, ET 64 shell searched) z=free root=inner-pinned,unshifted cells<=2^6/2^8 fit=proved cells=deterministic terminal=i16-fit setup<=baseline first-direct root A ring<=1024 root inner base searched | grid 16x8 slack 24 | 78770 bytes (+3708) | catalog packed L0-L1 6946 + folds 20727 in 6 levels (max blocks 16), terminal 51097 (d=128 nA=4 6x128; t=20480 e=5120 z=24831) | cells 26476160 | projections 6 | 4.54 ms
+## details fp64-dense-26
+### fp64-dense-26 | A-capped | caps=provable+z-shift-t1.026 opnorm=code(filters offered: ET 64/128, packed 128/256/512; rank rule, ET 64 shell searched) z=free root=inner-pinned,unshifted cells<=2^6/2^8 fit=proved cells=deterministic kept=catalog L0..L1(digit-range) terminal=i16-fit setup<=baseline first-direct root A ring<=1024 root inner base searched | objective bytes + 0*cells + 0*ms | grid 16x8 slack 24 | kept [202, 753, 1746, 3198, 3360, 3225, 2783, 2491] | search 23.2s (terminals 0.6s, expansion 10.0s, dominance 0.9s; 22037673 levels priced) | 23.2s
+78770 bytes (+3708) | catalog packed L0-L1 6946 + folds 20727 in 6 levels (max blocks 16), terminal 51097 (d=128 nA=4 6x128; t=20480 e=5120 z=24831) | cells 26476160 | projections 6 | 4.54 ms
+prefixes tried | None: no schedule | DigitRange(1): 903086 | DigitRange(2): 78770 | DigitRange(3): 80264 | DigitRange(4): 82308
+setup | first-direct 2^21, setup 1441792 (2^20.46), verifier 1441792 reused 917504 scans 4368128, root A/B/D 2^20.00/2^20.46/2^20.46 | baseline first-direct 2^21, setup 1441792 (2^20.46), verifier 1441792 reused 786432 scans 3211264, root A/B/D 2^20.00/2^20.46/2^20.46
+lvl | method dA | blocks x positions | nA nB@dB nD@dD | response digits(t,e) payload | family k2^2 gamma | Z E T quotient compression = cells | rounds
+L0-L1 | catalog levels kept (coefficient packing, L-inf range proofs) | 6946 bytes | 24665472 cells
+L2 | PACK/64 128 | 16 x 1024 | 7 3@64 2@64 | b:2^4x4 2^4x16,2^4x16 compressed | 71 51.0 | 524288 32768 229376 24576 28672 = 839680 | 20
+L3 | PACK/128 256 | 13 x 256 | 2 4@64 3@64 | b:2^7x2 2^6x11,2^6x11 compressed | 31 13.0 | 131072 36608 73216 15488 36864 = 293248 | 19
+L4 | PACK/64 128 | 9 x 256 | 6 3@64 3@64 | b:2^4x4 2^5x13,2^5x13 compressed | 71 51.0 | 131072 14976 89856 19136 32768 = 287808 | 19
+L5 | ET 128 | 9 x 256 | 4 3@64 3@64 | b:2^7x2 2^6x11,2^6x11 raw | 31 13.0 | 65536 12672 50688 0 0 = 128896 | 17
+L6 | ET 128 | 8 x 128 | 5 3@64 2@64 | b:2^4x4 2^4x16,2^4x16 raw | 31 13.0 | 65536 16384 81920 0 0 = 163840 | 18
+L7 | ET 64 | 5 x 512 | 8 3@64 3@64 | b:2^6x2 2^6x11,2^6x11 raw | 75 18.0 | 65536 3520 28160 0 0 = 97216 | 17
+T  | ET 128 | 6 x 128 | 4 - - | clear, rice low bits 8 | 31 13.0 | log2 cap 31.29
+lvl | opening_payload outer_payload projection norm_sums range_proof stage2 evaluation eor nonces | total (baseline) | projections topology elem_bits | verifier ms
+L2 | 256 256 440 42 0 960 16 0 60 | 2030 (4361) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L3 | 256 256 480 26 0 912 16 0 58 | 2004 (6643) | 1 x FB 4g x (43, 43, 40) 24b | 0.76
+L4 | 256 256 440 42 0 912 16 0 58 | 1980 (7376) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L5 | 1536 1536 460 26 0 816 16 624 90 | 5104 (5806) | 1 x FB 4g x (43, 43, 40) 23b | 0.76
+L6 | 1024 1536 420 32 0 864 16 560 88 | 4540 (-) | 1 x FB 4g x (43, 43, 40) 21b | 0.76
+L7 | 1536 1536 460 26 0 816 16 592 87 | 5069 (-) | 1 x FB 4g x (43, 43, 40) 23b | 0.76
+T  | t=20480 e=5120 z=24831 framing=68 eor=560 nonces=38 | 51097 (43674; shipped t=16384 e=2048 z=24576) | a searched Rice width would save 1151
+lvl | log2 collision^2 A B D | estimator bits at exact widths A B D | log2 lift H, slack | binding
+L2 | 57.4 25.8 23.0 | 203.8 220.0 173.6 | 24.6, 12.6 | A SIS rank (headroom 4.1 bits); lift room 26.8 bits
+L3 | 45.2 28.0 27.0 | 182.6 258.9 194.2 | 27.5, 12.6 | A SIS rank (headroom 1.3 bits); digit base at storage cap; response base at storage cap; lift room 23.8 bits
+L4 | 55.9 26.4 23.8 | 177.6 207.5 273.2 | 24.7, 12.6 | A SIS rank (headroom 1.0 bits); lift room 26.6 bits
+L5 | 45.1 27.5 25.5 | 183.4 185.2 227.1 | 26.6, 12.6 | A SIS rank (headroom 1.4 bits); digit base at storage cap; response base at storage cap; lift room 24.7 bits
+L6 | 50.7 24.3 22.0 | 181.0 257.6 195.8 | 22.8, 12.6 | A SIS rank (headroom 1.3 bits); lift room 28.5 bits
+L7 | 44.9 26.7 23.7 | 185.0 201.7 277.2 | 25.3, 12.6 | A SIS rank (headroom 1.5 bits); digit base at storage cap; lift room 26.1 bits
+T  | 44.7 - - | 187.9 - - | terminal A headroom 1.8 bits; coefficient bound 2^14.87
+sum | bytes=78770 (catalog 75062, +3708) | next-witness cells=26476160 (catalog 25700608) | projections=6 | sumchecks=6 (degree 3 relation) | verifier model 4.54 ms | field 64 bits
+

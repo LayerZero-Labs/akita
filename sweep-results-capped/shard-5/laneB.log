@@ -1,0 +1,6 @@
+2026-12-26T05:45:10Z done fp64-dense-26 catalog exit=0 wall=86.2s rss=1493MB bytes=75062
+2026-12-26T05:45:33Z done fp64-dense-26 A-capped exit=0 wall=23.2s rss=440MB bytes=78770
+2026-12-26T05:49:33Z done fp64-dense-26 +7-capped exit=0 wall=239.8s rss=1301MB bytes=62351
+2026-12-26T05:50:19Z done fp64-onehot-36 catalog exit=0 wall=46.5s rss=932MB bytes=76694
+2026-12-26T05:51:08Z done fp64-onehot-36 A-capped exit=0 wall=48.9s rss=740MB bytes=78865
+2026-12-26T06:00:57Z done fp64-onehot-36 +7-capped exit=0 wall=589.0s rss=1679MB bytes=61661
