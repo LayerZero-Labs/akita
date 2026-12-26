@@ -55,6 +55,10 @@ ET_FILTER = "evaluation-trace 256/512 filter"
 # use the lever `row` lacks.
 INFERENCES = [("A-i16", "+1", I32), ("+3", "+5", ET_FILTER)]
 CAPPED_INFERENCES = [("+7-capped-proved", "+7-capped", I32), ("+7-capped-code-filters", "+7-capped", ET_FILTER)]
+# (row, smaller row in its space): a run of the smaller row that comes out cheaper shows the
+# row's own search lost bytes to pruning, so the row takes the smaller row's schedule.
+CONTAINS = [("+1", "A-i16"), ("+5", "+3"), ("+6", "+5"), ("+7", "+6")]
+CAPPED_CONTAINS = [("+7-capped", "+7-capped-proved"), ("+7-capped", "+7-capped-code-filters")]
 
 
 def sweep_cases():
@@ -229,8 +233,10 @@ def assemble(args):
         if name.endswith(".json"):
             case, row = name[: -len(".json")].split(".", 1)
             times[(case, row)] = read_json(f"{out}/times/{name}")
-    table_rows, inferences = (
-        (CAPPED_TABLE_ROWS, CAPPED_INFERENCES) if args.capped else (TABLE_ROWS, INFERENCES)
+    table_rows, inferences, contains = (
+        (CAPPED_TABLE_ROWS, CAPPED_INFERENCES, CAPPED_CONTAINS)
+        if args.capped
+        else (TABLE_ROWS, INFERENCES, CONTAINS)
     )
     cells = {}
     for case in sweep_cases():
@@ -241,10 +247,19 @@ def assemble(args):
         for inferred, larger, need in inferences:
             if inferred not in resolved and larger in resolved and need not in resolved[larger][0]["needs"]:
                 resolved[inferred] = (resolved[larger][0], larger)
+        floors = {}
+        for larger, smaller in contains:
+            own, run = resolved.get(larger), resolved.get(smaller)
+            if own and run and run[1] is None and run[0]["total_bytes"] < own[0]["total_bytes"]:
+                floors[larger] = (run[0], smaller, own[0]["total_bytes"])
+        for larger, (value, smaller, _) in floors.items():
+            resolved[larger] = (value, resolved[larger][1])
         cells[case] = {
             row: {
                 "total_bytes": value["total_bytes"],
                 "inferred_from": source,
+                "floored_from": floors[row][1] if row in floors else None,
+                "searched_bytes": floors[row][2] if row in floors else None,
                 "needs": value.get("needs", []),
                 "summary": level_summary(value),
                 "i32_levels": levels_needing(value, I32),
@@ -261,7 +276,7 @@ def assemble(args):
     setups = read_json(setup_path) if os.path.exists(setup_path) else {}
     for case, rows_of_case in cells.items():
         for row, entry in rows_of_case.items():
-            entry["setup"] = setups.get(f"{case}.{entry['inferred_from'] or row}")
+            entry["setup"] = setups.get(f"{case}.{entry['inferred_from'] or entry['floored_from'] or row}")
     write_json(f"{out}/sweep.json", cells)
     os.makedirs(f"{out}/tables", exist_ok=True)
     for field in FIELDS:
@@ -270,7 +285,8 @@ def assemble(args):
                 f"# {field} {source}",
                 "",
                 "Bytes, and % against the production baseline (`catalog`). `≡ R` marks a row that was not run: "
-                "it takes row R's bytes by the superset rule.",
+                "it takes row R's bytes by the superset rule. `⊇ R` marks a row whose own search came out "
+                "above row R, a smaller row in its space: it takes row R's schedule.",
                 "",
             ]
             lines.append("| row | " + " | ".join(f"2^{nv}" for nv in sizes) + " |")
@@ -288,6 +304,8 @@ def assemble(args):
                         text += f" ({100 * (entry['total_bytes'] - base['total_bytes']) / base['total_bytes']:+.1f}%)"
                     if entry["inferred_from"]:
                         text += f" ≡ {entry['inferred_from']}"
+                    if entry["floored_from"]:
+                        text += f" ⊇ {entry['floored_from']}"
                     entries.append(text)
                 lines.append(f"| {row} | " + " | ".join(entries) + " |")
             if setups:
@@ -331,23 +349,36 @@ def write_capped_summary(out, cells):
         "Each capped row is the row's cheapest schedule whose first-direct setup capacity and setup "
         "prefix (`setup_fields`) are at most the catalog's: a searched root or the catalog's first k "
         "digit-range levels kept. The +1 and +5 columns are `+7-capped` minus the row without that "
-        "lever; `0≡` marks a lever the schedule does not use, so removing it changes nothing.",
+        "lever; `0≡` marks a lever the schedule does not use, so removing it changes nothing. "
+        "`⊇ R` marks a `+7-capped` whose own search came out above ablation R, which its space "
+        "contains: it takes R's schedule (see the last section).",
         "",
         "| case | catalog | A-capped | +7-capped | +7-capped root | +1 | +5 | setup within catalog's |",
         "|---|---|---|---|---|---|---|---|",
     ]
     by_cell = {}
+    pending = [case for case in sweep_cases() if not cells.get(case, {}).get("+7-capped")]
     for case, rows in cells.items():
         catalog, top = rows.get("catalog"), rows.get("+7-capped")
-        if not catalog or not top:
+        if not catalog:
             continue
         base = catalog["total_bytes"]
+        if not top:
+            a_capped = rows.get("A-capped")
+            a_text = (
+                f"{a_capped['total_bytes']:,} ({100 * (a_capped['total_bytes'] - base) / base:+.1f}%)"
+                if a_capped
+                else "pending"
+            )
+            lines.append(f"| {case} | {base:,} | {a_text} | pending | | | | |")
+            continue
 
         def text(row):
             entry = rows.get(row)
             if entry is None:
                 return "pending"
-            return f"{entry['total_bytes']:,} ({100 * (entry['total_bytes'] - base) / base:+.1f}%)"
+            mark = f" ⊇ {entry['floored_from']}" if entry["floored_from"] else ""
+            return f"{entry['total_bytes']:,} ({100 * (entry['total_bytes'] - base) / base:+.1f}%){mark}"
 
         marginals = []
         for ablation in ("+7-capped-proved", "+7-capped-code-filters"):
@@ -373,6 +404,8 @@ def write_capped_summary(out, cells):
         )
         field, source, _ = case.split("-")
         by_cell.setdefault(f"{field} {source}", []).append((case, 100 * (top["total_bytes"] - base) / base, top["total_bytes"] - base))
+    if pending:
+        lines += ["", f"Pending: `+7-capped` for {len(pending)} cases ({', '.join(pending)}), whose runs on the current revision have not landed."]
     lines += ["", "## +7-capped against the catalog, per cell", "", "| cell | cases | min | max |", "|---|---|---|---|"]
     for cell, values in by_cell.items():
         low, high = min(values, key=lambda v: v[1]), max(values, key=lambda v: v[1])
@@ -385,6 +418,7 @@ def write_capped_summary(out, cells):
             roots[rows["+7-capped"]["chosen_root"]] = roots.get(rows["+7-capped"]["chosen_root"], 0) + 1
     lines += ["", "## Chosen root of +7-capped", "", "| root | cases |", "|---|---|"]
     lines += [f"| {root} | {count} |" for root, count in sorted(roots.items())]
+    lines += floor_lines(cells)
     lines += planner_time_lines(cells, ["catalog", *CAPPED_ROWS])
     with open(f"{out}/summary.md", "w") as handle:
         handle.write("\n".join(lines) + "\n")
@@ -475,9 +509,39 @@ def write_summary(out, cells):
             shipped = catalog["shipped_catalog_bytes"]
             mark = "" if shipped == catalog["total_bytes"] else " (differs)"
             lines.append(f"| {case} | {catalog['total_bytes']:,} | {shipped:,}{mark} |")
+    lines += floor_lines(cells)
     lines += planner_time_lines(cells, TABLE_ROWS)
     with open(f"{out}/summary.md", "w") as handle:
         handle.write("\n".join(lines) + "\n")
+
+
+def floor_lines(cells):
+    """Rows whose own search came out above a smaller row in their space."""
+    floored = [
+        (case, row, entry)
+        for case, rows in cells.items()
+        for row, entry in rows.items()
+        if entry.get("floored_from")
+    ]
+    if not floored:
+        return []
+    lines = [
+        "",
+        "## Rows that take a smaller row's schedule",
+        "",
+        "Each row below searched a space that contains the smaller row's, yet its own search came "
+        "out higher: its grid pruning lost the smaller row's optimum, within the search's "
+        "24-byte-per-level slack. Against a proved-fit row the two searches also prune on different "
+        "grids: two cell-bound cells per octave with the wide fallback, eight with the proved fit.",
+        "",
+        "| case | row | own search | taken from | bytes |",
+        "|---|---|---|---|---|",
+    ]
+    lines += [
+        f"| {case} | {row} | {entry['searched_bytes']:,} | {entry['floored_from']} | {entry['total_bytes']:,} |"
+        for case, row, entry in floored
+    ]
+    return lines
 
 
 def planner_time_lines(cells, table_rows):
