@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use akita_challenges::FoldChallengeDistribution;
-use akita_params::sis::{CommittedSourceClass, CommittedSourceContract};
+use akita_params::sis::{CommittedSourceClass, CommittedSourceContract, SisModulusProfileId};
 use akita_params::{
     derive_transcript_grinding_plan_from_public_shape, extension_opening_reduction_level_bytes,
     field_bytes, nonterminal_level_layout, terminal_response_planner_bytes, ChallengeFieldOrder,
@@ -23,12 +23,15 @@ use akita_planner::emit::{
     MaterializationDiagnostics,
 };
 use akita_planner::generated_families::{empty_emit_spec, GeneratedFamily, ALL_GENERATED_FAMILIES};
+use akita_planner::InnerBasisSource;
 use akita_schedules::planner_support::nonterminal_level_payload_bytes;
 use akita_schedules::ChunkedWitnessCfg;
 use akita_schedules::{
-    expanded_schedule_proof_estimate_bytes, PlannerPolicy, ValidatedScheduleCatalog,
+    expanded_schedule_proof_estimate_bytes, PlannerPolicy, SelectionPolicyId,
+    ValidatedScheduleCatalog,
 };
 
+use crate::setup::{self, LevelShape, SetupAccount, TerminalShape};
 use crate::StudyError;
 
 /// Base field of a case.
@@ -113,6 +116,17 @@ impl Case {
             }
             Source::Dense | Source::OneHot => (family.source_contract)()?,
         })
+    }
+
+    /// The root's A-basis source as production's planner reads the case's producer
+    /// (`schedule_params::root_inner_basis_source`).
+    pub(crate) fn root_basis_source(&self, policy: &PlannerPolicy) -> InnerBasisSource {
+        match self.source {
+            Source::OneHot => InnerBasisSource::UnitOneHot,
+            Source::Dense | Source::Bits => InnerBasisSource::RawCoefficients {
+                log_bound: policy.decomposition.log_commit_bound,
+            },
+        }
     }
 
     /// Bit width of one committed source coefficient, as the root's digit model reads it:
@@ -228,6 +242,25 @@ pub(crate) struct BaselineLevel {
 }
 
 impl BaselineLevel {
+    pub(crate) fn shape(&self) -> LevelShape {
+        LevelShape {
+            d_a: self.d_a,
+            d_b: self.d_b,
+            d_d: self.d_d,
+            n_a: self.n_a,
+            n_b: self.n_b,
+            n_d: self.n_d,
+            positions: self.positions_per_block,
+            commit_digits: self.inner_digits,
+            blocks: self.live_blocks,
+            slices: self.outer_slices,
+            digits_t: self.outer_digits,
+            digits_e: self.open_digits,
+            subring: self.subring,
+            compressed: self.compressed,
+        }
+    }
+
     /// The level checks its digits with a range proof and keys A by an L-infinity bound.
     pub(crate) fn digit_range(&self) -> bool {
         self.a_route.starts_with("Linf")
@@ -250,6 +283,7 @@ impl BaselineLevel {
 pub(crate) struct BaselineTerminal {
     pub(crate) d_a: usize,
     pub(crate) n_a: usize,
+    pub(crate) width_a: usize,
     pub(crate) live_blocks: usize,
     pub(crate) positions_per_block: usize,
     pub(crate) inner_log_basis: u32,
@@ -293,6 +327,13 @@ pub(crate) struct Baseline {
     pub(crate) challenge_field_bits: u32,
     pub(crate) levels: Vec<BaselineLevel>,
     pub(crate) terminal: BaselineTerminal,
+    pub(crate) sis_profile: SisModulusProfileId,
+    /// Setup of the baseline schedule, by the production functions on its `FoldSchedule`.
+    pub(crate) setup: SetupAccount,
+    /// Production's root inner digit-base domain for the case's source.
+    pub(crate) root_basis_range: (u32, u32),
+    /// The objective the schedule was selected under.
+    pub(crate) selection: SelectionPolicyId,
 }
 
 impl Baseline {
@@ -574,6 +615,7 @@ fn describe(
     let baseline_terminal = BaselineTerminal {
         d_a: terminal.d_a(),
         n_a: terminal.inner.matrix.output_rank(),
+        width_a: terminal.inner.matrix.input_width(),
         live_blocks: terminal.blocks.live_blocks,
         positions_per_block: terminal.blocks.positions_per_block,
         inner_log_basis: terminal.inner.digits.log_basis,
@@ -595,6 +637,36 @@ fn describe(
         nonce_bytes: level_nonce_bytes(&plan, nonterminal)?.0,
     };
     let estimate_bytes = expanded_schedule_proof_estimate_bytes(key, schedule, &policy)?;
+    let shapes: Vec<LevelShape> = levels.iter().map(BaselineLevel::shape).collect();
+    for (index, (level, shape)) in levels.iter().zip(&shapes).enumerate() {
+        let widths = (shape.b_width()?, shape.d_width(policy.claim_ext_degree)?);
+        if widths != (level.width_b, level.width_d) {
+            return Err(format!(
+                "L{index}: rebuilt B/D widths {widths:?} != scheduled ({}, {})",
+                level.width_b, level.width_d
+            )
+            .into());
+        }
+    }
+    let setup = setup::catalog(key, schedule, &shapes[0], policy.claim_ext_degree)?;
+    let rebuilt = setup::searched(
+        policy.sis_modulus_profile,
+        policy.claim_ext_degree,
+        &shapes,
+        TerminalShape {
+            d_a: baseline_terminal.d_a,
+            n_a: baseline_terminal.n_a,
+            width: baseline_terminal.width_a,
+        },
+    )?;
+    if rebuilt != setup {
+        return Err(format!(
+            "setup rebuilt from shapes ({}) != production ({})",
+            rebuilt.label(),
+            setup.label()
+        )
+        .into());
+    }
     let baseline = Baseline {
         case,
         catalog_bytes: estimate_bytes,
@@ -606,6 +678,10 @@ fn describe(
         challenge_field_bits,
         levels,
         terminal: baseline_terminal,
+        sis_profile: policy.sis_modulus_profile,
+        setup,
+        root_basis_range: case.root_basis_source(&policy).search_range(&policy)?,
+        selection: policy.selection_policy,
     };
     let attributed_nonces: usize = baseline
         .levels
@@ -630,6 +706,16 @@ fn describe(
     Ok(baseline)
 }
 
+/// Production's modulus profile and claim extension degree of `case`'s policy.
+pub(crate) fn sizing(case: Case) -> Result<(SisModulusProfileId, usize), StudyError> {
+    let family = ALL_GENERATED_FAMILIES
+        .iter()
+        .find(|family| family.family_name() == case.family())
+        .ok_or_else(|| format!("unknown schedule family {}", case.family()))?;
+    let policy = case.policy(family);
+    Ok((policy.sis_modulus_profile, policy.claim_ext_degree))
+}
+
 /// Catalog artifact of a case, relative to the repository root.
 pub(crate) fn artifact(case: Case) -> String {
     format!("artifacts/{SCHEDULE_ARTIFACT_SET}/{}.aks", case.family())
@@ -639,12 +725,22 @@ pub(crate) fn artifact(case: Case) -> String {
 /// `STUDY_BASELINE_DIR` set it is the production generator's schedule for the case's key,
 /// planned once into `<dir>/<label>/`; otherwise the shipped catalog row. Either way
 /// `shipped_bytes` carries the shipped row's estimate where the catalog has one.
+///
+/// `STUDY_CATALOG_OBJECTIVE=proof-first` plans the generator's schedule with exact
+/// proof-and-work cost ranked before setup
+/// (`SelectionPolicyId::MinExactProofAndWorkThenFirstDirectSetupStudy`); it needs
+/// `STUDY_BASELINE_DIR`.
 pub(crate) fn load(case: Case) -> Result<Baseline, StudyError> {
     let family = ALL_GENERATED_FAMILIES
         .iter()
         .find(|family| family.family_name() == case.family())
         .ok_or_else(|| format!("unknown schedule family {}", case.family()))?;
     let policy = case.policy(family);
+    let proof_first = match std::env::var("STUDY_CATALOG_OBJECTIVE").as_deref() {
+        Ok("proof-first") => true,
+        Ok(other) => return Err(format!("unknown catalog objective {other}").into()),
+        Err(_) => false,
+    };
     let shipped = match case.source {
         Source::Bits => None,
         Source::Dense | Source::OneHot => {
@@ -658,6 +754,9 @@ pub(crate) fn load(case: Case) -> Result<Baseline, StudyError> {
         }
     };
     let Ok(directory) = std::env::var("STUDY_BASELINE_DIR") else {
+        if proof_first {
+            return Err("a proof-first catalog needs STUDY_BASELINE_DIR".into());
+        }
         let mut baseline = shipped.ok_or_else(|| {
             format!(
                 "{} has no shipped row; set STUDY_BASELINE_DIR to plan it",
@@ -666,6 +765,14 @@ pub(crate) fn load(case: Case) -> Result<Baseline, StudyError> {
         })?;
         baseline.shipped_bytes = Some(baseline.catalog_bytes);
         return Ok(baseline);
+    };
+    let policy = PlannerPolicy {
+        selection_policy: if proof_first {
+            SelectionPolicyId::MinExactProofAndWorkThenFirstDirectSetupStudy
+        } else {
+            policy.selection_policy
+        },
+        ..policy
     };
     let path = generated(case, family, &policy, Path::new(&directory))?;
     let mut baseline = row(case, family, &policy, &path)?
@@ -723,6 +830,7 @@ fn generated(
     }
     let mut spec = empty_emit_spec(family, ChunkedWitnessCfg::default_non_chunked(), output)?;
     spec.policy.decomposition = policy.decomposition;
+    spec.policy.selection_policy = policy.selection_policy;
     spec.source_contract = case.source_contract(family, &spec.policy)?;
     spec.keys = vec![PolynomialGroupLayout::new(case.num_vars, 1)];
     let outputs = render_schedule_artifact_outputs_with_validation(
@@ -859,5 +967,6 @@ pub(crate) fn print(baseline: &Baseline) {
             .map_or_else(|| "none".to_string(), |bytes| bytes.to_string()),
         baseline.witness_cells(),
     );
+    println!("setup | {}", baseline.setup.label());
     println!();
 }

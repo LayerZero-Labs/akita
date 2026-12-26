@@ -112,6 +112,68 @@ def run(args):
 STEPS = [("A", "catalog"), ("A-i16", "A"), ("+1", "A-i16"), ("+2", "+1"), ("+3", "+2"), ("+5", "+3"), ("+6", "+5"), ("+7", "+6")]
 
 
+def level_slices(level, catalog):
+    """B slices of a row level: its own field, else a kept catalog level's slices from the
+    case's catalog row, else one (a searched level written before slices were recorded)."""
+    if "slices" in level:
+        return level["slices"]
+    if level.get("norm_route") != "projected-l2" and catalog:
+        return catalog["levels"][level["index"]]["slices"]
+    return 1
+
+
+def setup_shape_line(ident, row, catalog):
+    """One `setup-score` line for a row JSON, or None when the row has no levels."""
+    if not row.get("levels") or "terminal" not in row:
+        return None
+    parts = [f"{ident} {row['case']}"]
+    for level in row["levels"]:
+        dims, ranks, digits = level["ring_dims"], level["ranks"], level["digits"]
+        subring = dims["challenge"] if level["packing"] == "coefficient" else 0
+        fields = [
+            dims["A"], dims["B"], dims["D"], ranks["A"], ranks["B"], ranks["D"],
+            level["positions"], digits["inner"], level["blocks"], level_slices(level, catalog),
+            digits["t"], digits["e"], subring, 1 if level["commitment"] == "compressed" else 0,
+        ]
+        parts.append(" ".join(str(field) for field in fields))
+    terminal = row["terminal"]
+    parts.append(f"{terminal['ring_dims']['A']} {terminal['ranks']['A']} {terminal['positions']}")
+    return ";".join(parts)
+
+
+def score_setup(binary, rows_dir, out_path):
+    """Score every study row in `rows_dir` with production's setup sizing. A catalog row
+    carries its own `setup`, from the production functions on its schedule."""
+    lines, scores, rows = [], {}, {}
+    for name in sorted(os.listdir(rows_dir)):
+        if name.endswith(".json"):
+            with open(os.path.join(rows_dir, name)) as handle:
+                rows[name[: -len(".json")]] = json.load(handle)
+    catalogs = {row["case"]: row for row in rows.values() if row.get("row") == "catalog"}
+    for ident, row in rows.items():
+        if row.get("row", "").startswith("catalog"):
+            if "setup" in row:
+                scores[ident] = row["setup"]
+            continue
+        line = setup_shape_line(ident, row, catalogs.get(row.get("case")))
+        if line:
+            lines.append(line)
+    shapes = out_path + ".shapes"
+    with open(shapes, "w") as handle:
+        handle.write("\n".join(lines) + "\n")
+    output = subprocess.run([binary, "setup-score", shapes], check=True, capture_output=True, text=True).stdout
+    for line in output.splitlines():
+        ident, first, fields, a, b, d = line.split()
+        scores[ident] = {
+            "first_direct_setup_capacity": int(first),
+            "setup_fields": int(fields),
+            "root_footprints": {"A": int(a), "B": int(b), "D": int(d)},
+        }
+    with open(out_path, "w") as handle:
+        json.dump(scores, handle, indent=1, sort_keys=True)
+    return scores
+
+
 def levels_needing(row, need):
     return [f"L{level['index']}" for level in row.get("levels", []) if need in level.get("needs", [])]
 
@@ -270,11 +332,17 @@ def main():
     runner.add_argument("cases", nargs="+")
     assembler = commands.add_parser("assemble")
     assembler.add_argument("--out", required=True)
+    scorer = commands.add_parser("setup", help="score rows' shared setup with production's sizing")
+    scorer.add_argument("--binary", required=True)
+    scorer.add_argument("--rows", required=True)
+    scorer.add_argument("--out", required=True)
     args = parser.parse_args()
     if args.command == "cases":
         print("\n".join(sweep_cases()))
     elif args.command == "run":
         run(args)
+    elif args.command == "setup":
+        score_setup(args.binary, args.rows, args.out)
     else:
         assemble(args)
 

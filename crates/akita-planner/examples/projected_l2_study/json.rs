@@ -5,11 +5,14 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use akita_schedules::SelectionPolicyId;
+
 use crate::baseline::{Baseline, BaselineLevel};
 use crate::model::{DrawChoice, Family, Geometry, Level, Model, RankRule, Witness};
 use crate::pool::{Draw, PoolSizing};
 use crate::proj::ProjectionCache;
 use crate::search::{FilterGain, Plan};
+use crate::setup::{self, SetupAccount};
 use crate::sis;
 use crate::tail::CoefficientBound;
 use crate::StudyError;
@@ -99,6 +102,7 @@ fn header(
     baseline: &Baseline,
     total: usize,
     cells: usize,
+    setup: Result<SetupAccount, String>,
 ) -> Vec<(&'static str, String)> {
     vec![
         ("row", text(meta.row)),
@@ -120,6 +124,14 @@ fn header(
             optional(baseline.shipped_bytes.map(|bytes| bytes.to_string())),
         ),
         ("next_witness_cells_total", cells.to_string()),
+        (
+            "setup",
+            setup.map_or_else(
+                |error| object(&[("error", text(&error))]),
+                |setup| setup.json(),
+            ),
+        ),
+        ("catalog_setup", baseline.setup.json()),
     ]
 }
 
@@ -194,6 +206,7 @@ fn catalog_level(baseline: &Baseline, index: usize, level: &BaselineLevel) -> St
             ]),
         ),
         ("blocks", level.live_blocks.to_string()),
+        ("slices", level.outer_slices.to_string()),
         ("positions", level.positions_per_block.to_string()),
         ("chunks", level.chunks.to_string()),
         (
@@ -266,9 +279,20 @@ fn catalog_level(baseline: &Baseline, index: usize, level: &BaselineLevel) -> St
 
 /// The shipped schedule, exactly as `baseline::load` reproduces it from the catalog
 /// artifact.
+/// `catalog`, or `catalog-proof-first` for a schedule selected with cost before setup.
+pub(crate) fn catalog_row_name(baseline: &Baseline) -> &'static str {
+    match baseline.selection {
+        SelectionPolicyId::MinExactProofAndWorkThenFirstDirectSetupStudy => "catalog-proof-first",
+        SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5
+        | SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6 => {
+            "catalog"
+        }
+    }
+}
+
 pub(crate) fn catalog_row(baseline: &Baseline) -> String {
     let meta = RowMeta {
-        row: "catalog",
+        row: catalog_row_name(baseline),
         label: format!("production schedule ({})", baseline.origin),
         provable: None,
         status: "shipped",
@@ -286,6 +310,7 @@ pub(crate) fn catalog_row(baseline: &Baseline) -> String {
         baseline,
         baseline.total_bytes(),
         baseline.witness_cells(),
+        Ok(baseline.setup),
     );
     fields.push(("source_artifact", text(&baseline.origin)));
     fields.push(("levels", format!("[{}]", levels.join(","))));
@@ -582,6 +607,7 @@ fn searched_level(
             ]),
         ),
         ("blocks", level.blocks.to_string()),
+        ("slices", level.slices.to_string()),
         ("positions", level.geometry.positions.to_string()),
         ("chunks", "1".into()),
         ("claims", "1".into()),
@@ -701,7 +727,6 @@ fn searched_level(
     ])
 }
 
-/// One searched schedule. `root` is the source its first level folds.
 /// The rank rule's two A ranks at a draw a same-shell filter is offered for; `null` elsewhere.
 fn rank_rule(rule: Option<RankRule>) -> String {
     rule.map_or_else(
@@ -738,12 +763,12 @@ pub(crate) fn plan_row(
     baseline: &Baseline,
     model: &Model,
     cache: &mut ProjectionCache,
-    root: &Witness,
     plan: &Plan,
 ) -> String {
-    let gains = plan.filter_gains(model, cache, root);
+    let gains = plan.filter_gains(model, cache);
     let first = plan.prefix.map_or(0, |prefix| prefix.levels);
-    let root_inner = baseline.levels.first().map(|level| level.inner_log_basis);
+    let root = &plan.root.witness;
+    let root_inner = plan.root.inner_log_basis;
     let sources = std::iter::once(root).chain(plan.levels.iter().map(|level| &level.output));
     let mut levels: Vec<String> = baseline.levels[..first]
         .iter()
@@ -825,7 +850,8 @@ pub(crate) fn plan_row(
     } else {
         "proved"
     };
-    let mut fields = header(meta, baseline, plan.bytes(), plan.witness_cells());
+    let setup = setup::plan(baseline, model, plan).map_err(|error| error.to_string());
+    let mut fields = header(meta, baseline, plan.bytes(), plan.witness_cells(), setup);
     fields.push(("pool_run_out_enforced", "true".into()));
     fields.push((
         "cell_bound",

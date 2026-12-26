@@ -6,16 +6,29 @@
 //! cargo run --release -p akita-planner --features catalog-security \
 //!     --example projected_l2_study -- [baseline|tables|calibrate|study|probe|json-catalog] [case]
 //! cargo run ... -- terminal-sweep <case label> <waterfall step> <output.json> <level spec>...
+//! cargo run ... -- setup-floor <case> [waterfall step]
+//! cargo run ... -- setup-score <shapes file>
 //! ```
 //!
 //! A case is `<fp128|fp64>-<dense|onehot|bits>-<num_vars>`; with none, the run covers
 //! `DEFAULT_CASES`. The baseline is the shipped catalog row, or with `STUDY_BASELINE_DIR` set
 //! the production generator's schedule for the case's key (see `baseline::load`).
 //!
+//! A setup-capped row caps the root's first-direct setup capacity and the schedule's
+//! setup prefix (`SetupAccount`) at the baseline's, or both at `2^STUDY_SETUP_CAP_LOG2`
+//! when that is set. It is the planner's choice under the cap: the cheapest of a searched
+//! root and the catalog's first `k` digit-range levels kept in front of searched levels.
+//! `STUDY_COMPRESSION_INPUT_BYTES` sizes a compressed-image cap above production's.
+//!
 //! `study` runs the waterfall of `waterfall()`, or the groups named in `STUDY_GROUP`
 //! (comma-separated), `STUDY_THREADS` rows at a time, each search on
 //! `STUDY_SEARCH_THREADS` threads; `STUDY_ROW_SECONDS` caps one row. With `STUDY_JSON_DIR` set, every row
-//! also writes `<case>.<row>.json` there, and `json-catalog` writes `<case>.catalog.json`.
+//! also writes `<case>.<row>.json` there, and `json-catalog` writes `<case>.catalog.json`
+//! (`<case>.catalog-proof-first.json` under `STUDY_CATALOG_OBJECTIVE=proof-first`).
+//!
+//! `setup-floor` lists the root folds of a waterfall step with the smallest first-direct
+//! setup capacity; `setup-score` prices the setup of schedules described one per line
+//! (`setup::score`).
 
 mod baseline;
 mod calibrate;
@@ -27,6 +40,7 @@ mod pool;
 mod proj;
 mod report;
 mod search;
+mod setup;
 mod sis;
 mod sweep;
 mod tail;
@@ -43,16 +57,28 @@ use akita_sis_estimator::akita::AkitaModulusProfileId;
 
 use baseline::{Baseline, BaselineLevel, Case, DEFAULT_CASES};
 use model::{
-    Axes, Caps, CatalogPrefix, CellCap, DrawChoice, FrozenRoot, Geometry, KeptPrefix, Model,
-    OpNorm, RootPin, Storage, Witness, ZRoute, SHIPPED_MARKOV,
+    Axes, Caps, CatalogPins, CatalogPrefix, CellCap, DrawChoice, FrozenRoot, Geometry, KeptPrefix,
+    LevelPin, Model, OpNorm, RootPin, Storage, Witness, ZRoute, SHIPPED_MARKOV,
 };
 use proj::ProjectionCache;
-use search::{root_log_bases, Grid, Objective, Plan, Search, Searched};
+use search::{root_log_bases, Grid, Objective, Plan, RootSource, Search, Searched};
 use tail::{CoefficientBound, MAX_GRINDS, PROOF_FAILURE_BITS};
 
 type StudyError = Box<dyn Error>;
 
 fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
+    let caps = axes.setup_capped.then(|| {
+        match std::env::var("STUDY_SETUP_CAP_LOG2")
+            .ok()
+            .and_then(|log2| log2.parse::<u32>().ok())
+        {
+            Some(log2) => (1 << log2, 1 << log2),
+            None => (
+                baseline.setup.first_direct_capacity,
+                baseline.setup.setup_fields,
+            ),
+        }
+    });
     let field = calibrate::field_model(baseline)?;
     let sis = sis::SisTable::build(field.estimator_profile);
     let root = &baseline.levels[0];
@@ -81,12 +107,35 @@ fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
             || kept.iter().any(|level| level.subring.is_none()),
         raw_started: kept.iter().any(|level| !level.compressed),
     });
+    let pins = axes.catalog_shapes.then(|| CatalogPins {
+        levels: baseline
+            .levels
+            .iter()
+            .map(|level| LevelPin {
+                d_a: level.d_a,
+                subring: level.subring,
+                positions: level.positions_per_block,
+                d_b: level.d_b,
+                d_d: level.d_d,
+                slices: level.outer_slices,
+                log_basis_t: level.outer_log_basis,
+                log_basis_e: level.open_log_basis,
+                compressed: level.compressed,
+            })
+            .collect(),
+        terminal_d_a: baseline.terminal.d_a,
+        terminal_positions: baseline.terminal.positions_per_block,
+    });
     Ok(Model {
         prefix,
         field,
         sis,
         axes,
         frozen_root,
+        setup_cap: caps.map(|(first_direct, _)| first_direct),
+        setup_fields_cap: caps.map(|(_, setup_fields)| setup_fields),
+        sis_profile: baseline.sis_profile,
+        pins,
     })
 }
 
@@ -125,7 +174,7 @@ fn kept_levels(baseline: &Baseline, axes: &Axes) -> Result<usize, StudyError> {
     }
 }
 
-fn root_sources(baseline: &Baseline, axes: &Axes) -> Result<Vec<Witness>, StudyError> {
+fn root_sources(baseline: &Baseline, axes: &Axes) -> Result<Vec<RootSource>, StudyError> {
     let kept = kept_levels(baseline, axes)?;
     if let Some(last) = kept.checked_sub(1) {
         let last = &baseline.levels[last];
@@ -141,23 +190,29 @@ fn root_sources(baseline: &Baseline, axes: &Axes) -> Result<Vec<Witness>, StudyE
                     + last.compression_len as f64)
         };
         let digit_bound = f64::from(last.open_log_basis.max(last.outer_log_basis)).exp2() / 2.0;
-        return Ok(vec![Witness {
-            cells: last.output_len,
-            energy,
-            cell_bound: calibrate::field_model(baseline)?.packed_cell() * digit_bound,
-            commit_digits: 1,
-            rounds: last.rounds,
+        return Ok(vec![RootSource {
+            witness: Witness {
+                cells: last.output_len,
+                energy,
+                cell_bound: calibrate::field_model(baseline)?.packed_cell() * digit_bound,
+                commit_digits: 1,
+                rounds: last.rounds,
+            },
+            inner_log_basis: None,
         }]);
     }
     let cells = 1usize << baseline.case.num_vars;
     let shipped = &baseline.levels[0];
     if baseline.case.one_hot() {
-        return Ok(vec![Witness {
-            cells,
-            energy: calibrate::root_energy(baseline, axes.caps, 1, 1),
-            cell_bound: 1.0,
-            commit_digits: 1,
-            rounds: 0,
+        return Ok(vec![RootSource {
+            witness: Witness {
+                cells,
+                energy: calibrate::root_energy(baseline, axes.caps, 1, 1),
+                cell_bound: 1.0,
+                commit_digits: 1,
+                rounds: 0,
+            },
+            inner_log_basis: None,
         }]);
     }
     // The source digits are fixed at commitment time: their shift is part of the root
@@ -168,16 +223,19 @@ fn root_sources(baseline: &Baseline, axes: &Axes) -> Result<Vec<Witness>, StudyE
         axes.caps
     };
     let source_bits = baseline.case.source_bits(baseline.field_bits);
-    let roots = root_log_bases(axes.root, shipped.inner_log_basis)
+    let roots = root_log_bases(axes, shipped.inner_log_basis, baseline.root_basis_range)
         .into_iter()
         .map(|log_basis| {
             let digits = source_bits.div_ceil(log_basis) as usize;
-            Witness {
-                cells,
-                energy: calibrate::root_energy(baseline, caps, log_basis, digits),
-                cell_bound: caps.field_cell_bound(source_bits, log_basis),
-                commit_digits: digits,
-                rounds: 0,
+            RootSource {
+                witness: Witness {
+                    cells,
+                    energy: calibrate::root_energy(baseline, caps, log_basis, digits),
+                    cell_bound: caps.field_cell_bound(source_bits, log_basis),
+                    commit_digits: digits,
+                    rounds: 0,
+                },
+                inner_log_basis: Some(log_basis),
             }
         })
         .collect();
@@ -199,40 +257,74 @@ struct Outcome {
 
 fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
     let started = Instant::now();
-    let model = build_model(baseline, run.axes)?;
     let deadline = std::env::var("STUDY_ROW_SECONDS")
         .ok()
         .and_then(|seconds| seconds.parse::<u64>().ok())
         .map(|seconds| started + Duration::from_secs(seconds));
-    let search = Search {
-        model: &model,
-        objective: run.objective,
-        grid: run.grid,
-        deadline,
-        threads: std::env::var("STUDY_SEARCH_THREADS")
-            .ok()
-            .and_then(|threads| threads.parse::<usize>().ok())
-            .unwrap_or(1),
+    let threads = std::env::var("STUDY_SEARCH_THREADS")
+        .ok()
+        .and_then(|threads| threads.parse::<usize>().ok())
+        .unwrap_or(1);
+    let candidates: Vec<Axes> = if run.axes.setup_capped {
+        std::iter::once(CatalogPrefix::None)
+            .chain((1..=digit_range_levels(baseline)).map(CatalogPrefix::DigitRange))
+            .map(|prefix| Axes { prefix, ..run.axes })
+            .collect()
+    } else {
+        vec![run.axes]
     };
-    let roots = root_sources(baseline, &run.axes)?;
-    let Searched {
-        plan,
-        kept,
-        timed_out,
-        phases,
-    } = search.run(&roots);
+    let mut chosen: Option<(Model, Searched)> = None;
+    let mut tried = Vec::new();
+    for axes in candidates {
+        let model = build_model(baseline, axes)?;
+        let searched = Search {
+            model: &model,
+            objective: run.objective,
+            grid: run.grid,
+            deadline,
+            threads,
+        }
+        .run(&root_sources(baseline, &axes)?);
+        tried.push(format!(
+            "{:?}: {}",
+            axes.prefix,
+            searched
+                .plan
+                .as_ref()
+                .map_or("no schedule".to_string(), |plan| plan.bytes().to_string())
+        ));
+        let better = match (&chosen, &searched.plan) {
+            (None, _) => true,
+            (Some((_, best)), Some(plan)) => best
+                .plan
+                .as_ref()
+                .is_none_or(|best| plan.bytes() < best.bytes()),
+            (Some(_), None) => false,
+        };
+        if better {
+            chosen = Some((model, searched));
+        }
+    }
+    let (
+        model,
+        Searched {
+            plan,
+            kept,
+            timed_out,
+            phases,
+        },
+    ) = chosen.ok_or("no candidate prefix")?;
+    let axes = model.axes;
     let searched = started.elapsed();
     let mut cache = ProjectionCache::new(model.field.modulus);
-    if let (Some(plan), Some(root), Ok(directory)) =
-        (&plan, roots.first(), std::env::var("STUDY_JSON_DIR"))
-    {
+    if let (Some(plan), Ok(directory)) = (&plan, std::env::var("STUDY_JSON_DIR")) {
         let meta = json::RowMeta {
             row: run.group,
             label: match definition(run.group) {
-                Some(definition) => format!("{definition} | {}", run.axes.label()),
-                None => run.axes.label(),
+                Some(definition) => format!("{definition} | {}", axes.label()),
+                None => axes.label(),
             },
-            provable: Some(run.axes.caps != Caps::Typical),
+            provable: Some(axes.caps != Caps::Typical),
             status: status(run.group),
         };
         json::write_atomic(
@@ -241,14 +333,14 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
                 baseline.case.label(),
                 run.group
             )),
-            &json::plan_row(&meta, baseline, &model, &mut cache, root, plan),
+            &json::plan_row(&meta, baseline, &model, &mut cache, plan),
         )?;
     }
     let mut text = format!(
         "### {} | {} | {} | objective bytes + {}*cells + {}*ms | grid {}x{} slack {}{} | kept {:?} | search {:.1}s (terminals {:.1}s, expansion {:.1}s, dominance {:.1}s; {} levels priced) | {:.1}s\n{}\n",
         baseline.case.label(),
         run.group,
-        run.axes.label(),
+        axes.label(),
         run.objective.bytes_per_cell,
         run.objective.bytes_per_ms,
         run.grid.cells_per_octave,
@@ -272,11 +364,96 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
             report::summary(baseline, plan.as_ref())
         },
     );
+    if tried.len() > 1 {
+        text.push_str(&format!("prefixes tried | {}\n", tried.join(" | ")));
+    }
     if let Some(plan) = &plan {
+        text.push_str(&match setup::plan(baseline, &model, plan) {
+            Ok(account) => format!(
+                "setup | {} | baseline {}\n",
+                account.label(),
+                baseline.setup.label()
+            ),
+            Err(error) => format!("setup | error: {error}\n"),
+        });
         text.push_str(&report::plan(baseline, &model, plan));
     }
     eprintln!("{text}");
     Ok(Outcome { plan, text })
+}
+
+/// Print the root folds of `axes` with the smallest first-direct setup capacity.
+fn setup_floor(baseline: &Baseline, axes: Axes) -> Result<(), StudyError> {
+    let model = build_model(baseline, axes)?;
+    let search = Search {
+        model: &model,
+        objective: Objective::BYTES,
+        grid: Grid::for_axes(&axes),
+        deadline: None,
+        threads: 1,
+    };
+    let mut cache = ProjectionCache::new(model.field.modulus);
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for root in root_sources(baseline, &axes)? {
+        let state = search::State::after(root.witness, &[]);
+        search.for_each_level(&mut cache, 0, &state, |level| {
+            let shape = setup::LevelShape {
+                d_a: level.geometry.d_a,
+                d_b: level.d_b,
+                d_d: level.d_d,
+                n_a: level.n_a,
+                n_b: level.n_b,
+                n_d: level.n_d,
+                positions: level.geometry.positions,
+                commit_digits: root.witness.commit_digits,
+                blocks: level.blocks,
+                slices: 1,
+                digits_t: level.digits_t,
+                digits_e: level.digits_e,
+                subring: level.geometry.subring,
+                compressed: level.compressed,
+            };
+            let best = model
+                .slice_options(0, &shape)
+                .into_iter()
+                .map(|(slices, active)| (active, slices))
+                .min();
+            if let Some((active, slices)) = best {
+                found.push((
+                    active,
+                    format!(
+                        "2^{:.2} | dA {} sub {:?} pos {} blocks {} digits {} | nA {} nB {} nD {} slices {} | t digits {} e digits {} | A coll 2^{:.1} | bytes {}",
+                        (active as f64).log2(),
+                        level.geometry.d_a,
+                        level.geometry.subring,
+                        level.geometry.positions,
+                        level.blocks,
+                        root.witness.commit_digits,
+                        level.n_a,
+                        level.n_b,
+                        level.n_d,
+                        slices,
+                        level.digits_t,
+                        level.digits_e,
+                        level.log2_a_collision,
+                        level.bytes(),
+                    ),
+                ));
+            }
+        });
+    }
+    found.sort_by_key(|(active, _)| *active);
+    found.dedup_by(|a, b| a.1 == b.1);
+    println!(
+        "## setup floor {} ({} root folds; baseline first-direct 2^{:.0})",
+        baseline.case.label(),
+        found.len(),
+        (baseline.setup.first_direct_capacity as f64).log2()
+    );
+    for (_, line) in found.iter().take(12) {
+        println!("{line}");
+    }
+    Ok(())
 }
 
 fn execute_all(baselines: &[Baseline], runs: &[Run]) -> Result<Vec<Outcome>, StudyError> {
@@ -332,6 +509,10 @@ fn spec_as_written() -> Axes {
         rice_searched: false,
         level0_e_shift: false,
         i16_cells_only: false,
+        setup_capped: false,
+        root_ring_1024: false,
+        root_basis_searched: false,
+        catalog_shapes: false,
     }
 }
 
@@ -472,6 +653,12 @@ fn definition(group: &str) -> Option<&'static str> {
         "+6+root" => Some("+6+root = +6 + root shift (ablation)"),
         "+7" => Some("+7 = +6 + terminal Rice width k* = argmin P(k)"),
         "+7+e0" => Some("+7+e0 = +7 + fixed-lift shift of level 0's e-hat"),
+        "A-capped" | "+7-capped" => Some(
+            "the row's cheapest schedule with first-direct setup capacity and setup prefix at most the baseline's: a searched root (B slices, a ring-1024 root A and production's root inner bases allowed) or the catalog's first k digit-range levels kept",
+        ),
+        "A-catalog-shapes" => Some(
+            "A at the catalog's shapes level by level, the catalog's root kept as shipped",
+        ),
         "+5-no-i32" | "+6-no-i32" | "+7-no-i32" | "+7+e0-no-i32" => {
             Some("the row without -no-i32, every recursive witness in I16 cells")
         }
@@ -482,11 +669,12 @@ fn definition(group: &str) -> Option<&'static str> {
 /// Standing of a row's levers: the JSON `status` field.
 fn status(group: &str) -> &'static str {
     match group {
-        "A" | "A-i16" | "A-grid2" | "A-untied" | "A-packed-kept" => "spec",
+        "A" | "A-i16" | "A-grid2" | "A-untied" | "A-packed-kept" | "A-capped"
+        | "A-catalog-shapes" => "spec",
         _ if group.starts_with("A-kept") => "spec",
         _ if group.starts_with("+7-kept") => "adopted",
-        "+1" | "+1-grid2" | "+2" | "+3" | "+5" | "+5-grid2" | "+6" | "+7" | "+5-no-i32"
-        | "+6-no-i32" | "+7-no-i32" | "recommended" => "adopted",
+        "+1" | "+1-grid2" | "+2" | "+3" | "+5" | "+5-grid2" | "+6" | "+7" | "+7-capped"
+        | "+5-no-i32" | "+6-no-i32" | "+7-no-i32" | "recommended" => "adopted",
         "typical" | "typical-i8" => "heuristic",
         "+4" => "not-adopted",
         "+6+root" => "ablation",
@@ -532,6 +720,29 @@ fn study_runs(case: usize, kept_max: usize) -> Vec<Run> {
     // Search checks: a grid twice as fine with half the slack, and the opening digit base
     // searched apart from the inner-image one.
     push("A-grid2", spec, Grid::doubled);
+    // Setup: the root's first-direct capacity capped at the baseline's, with B slices and
+    // a ring-1024 root A available to meet it; and A at the catalog's exact shapes.
+    let capped = |axes: Axes| Axes {
+        setup_capped: true,
+        root_ring_1024: true,
+        root_basis_searched: true,
+        ..axes
+    };
+    push("A-capped", capped(spec), identity);
+    if let Some(stack) = step("+7") {
+        push("+7-capped", capped(stack), identity);
+    }
+    // The catalog's root is kept as shipped: its A collision exceeds the Euclidean
+    // table's largest bucket, so no projected-L2 root has the catalog's shape.
+    push(
+        "A-catalog-shapes",
+        Axes {
+            catalog_shapes: true,
+            prefix: CatalogPrefix::DigitRange(1),
+            ..spec
+        },
+        identity,
+    );
     if let Some(decoupled) = step("+1") {
         push("+1-grid2", decoupled, Grid::doubled);
     }
@@ -674,10 +885,12 @@ fn print_slack(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) -> Resul
             ..run.axes
         },
     )?;
-    let (Some(root), Some(typical_root)) = (
-        root_sources(baseline, &run.axes)?.first().copied(),
-        root_sources(baseline, &typical.axes)?.first().copied(),
-    ) else {
+    let root = plan.root.witness;
+    let Some(typical_root) = root_sources(baseline, &typical.axes)?
+        .into_iter()
+        .find(|source| source.inner_log_basis == plan.root.inner_log_basis)
+        .map(|source| source.witness)
+    else {
         return Ok(());
     };
     let mut cache = ProjectionCache::new(rigorous.field.modulus);
@@ -796,6 +1009,9 @@ fn main() -> Result<(), StudyError> {
     let mut arguments = std::env::args().skip(1);
     let mode = arguments.next().unwrap_or_else(|| "study".to_string());
     let case_filter = arguments.next();
+    if mode == "setup-score" {
+        return setup::score(&case_filter.ok_or("setup-score needs a shapes file")?);
+    }
     let cases: Vec<Case> = match &case_filter {
         Some(label) => vec![label.parse()?],
         None => DEFAULT_CASES.to_vec(),
@@ -856,6 +1072,23 @@ fn main() -> Result<(), StudyError> {
             }
         }
         "study" => study(&baselines, &selected)?,
+        "setup-floor" => {
+            let step = arguments.next().unwrap_or_else(|| "A-capped".to_string());
+            let axes = study_runs(0, 0)
+                .into_iter()
+                .find(|run| run.group == step)
+                .map(|run| run.axes)
+                .ok_or_else(|| format!("unknown row {step}"))?;
+            for &case in &selected {
+                setup_floor(
+                    &baselines[case],
+                    Axes {
+                        setup_capped: false,
+                        ..axes
+                    },
+                )?;
+            }
+        }
         "pool-check" => {
             let &[case, ..] = &selected[..] else {
                 return Err("pool-check needs a case".into());
@@ -891,7 +1124,7 @@ fn main() -> Result<(), StudyError> {
             let root = roots.first().ok_or("no root source")?;
             let sweep = sweep::terminal_sweep(
                 &search,
-                root,
+                &root.witness,
                 &specs,
                 vec![
                     ("case", format!("{:?}", baseline.case.label())),
@@ -906,8 +1139,11 @@ fn main() -> Result<(), StudyError> {
             for &case in &selected {
                 let baseline = &baselines[case];
                 json::write_atomic(
-                    &std::path::Path::new(&directory)
-                        .join(format!("{}.catalog.json", baseline.case.label())),
+                    &std::path::Path::new(&directory).join(format!(
+                        "{}.{}.json",
+                        baseline.case.label(),
+                        json::catalog_row_name(baseline)
+                    )),
                     &json::catalog_row(baseline),
                 )?;
             }

@@ -15,9 +15,10 @@ use akita_params::tail_golomb_rice_low_bits::{
 };
 use akita_params::{
     extension_opening_reduction_level_bytes, field_bytes, multilinear_point_loss_factor,
-    polynomial_identity_loss_factor, ring_switch_alpha_loss_factor, terminal_sent_blocks,
-    ChallengeFieldOrder, CompressionChainPlan, GrindingRun, GrindingSite, OpeningMethod,
-    PolynomialGroupLayout, TERMINAL_BLOCK_DIGEST_BYTES,
+    padded_setup_prefix_len, polynomial_identity_loss_factor, ring_switch_alpha_loss_factor,
+    terminal_sent_blocks, ChallengeFieldOrder, CommitmentPayloadMode, CommitmentSliceCount,
+    CompressionChainPlan, CompressionMapPlan, GrindingRun, GrindingSite, OpeningMethod,
+    PolynomialGroupLayout, MAX_COMPRESSION_INPUT_BYTES, TERMINAL_BLOCK_DIGEST_BYTES,
 };
 use akita_projection::{Q128_MODULUS, Q64_MODULUS};
 use akita_sis_estimator::akita::AkitaModulusProfileId;
@@ -25,6 +26,7 @@ use akita_sis_estimator::akita::AkitaModulusProfileId;
 pub(crate) use crate::caps::{Caps, SegmentNorm, SHIPPED_MARKOV};
 use crate::pool::{Draw, PoolFamily, PoolSizing};
 use crate::proj::{project, ProjectedSegment, Projection, ProjectionCache, ProjectionLimit};
+use crate::setup::{LevelShape, TerminalShape};
 use crate::sis::SisTable;
 use crate::tail::{CoefficientBound, MAX_GRINDS};
 use crate::StudyError;
@@ -198,12 +200,24 @@ pub(crate) struct Axes {
     /// Level 0's `ê` takes the fixed-lift shift, a proof-only scalar; otherwise it keeps
     /// its worst-case envelope.
     pub(crate) level0_e_shift: bool,
+    /// The root's first-direct setup capacity may not exceed the baseline's, and the root
+    /// may take B slices to meet it.
+    pub(crate) setup_capped: bool,
+    /// The root A matrix may sit over ring dimension 1024, beyond the Euclidean width
+    /// table's 512.
+    pub(crate) root_ring_1024: bool,
+    /// The root inner digit base ranges over production's domain for the source, not
+    /// only the shipped base.
+    pub(crate) root_basis_searched: bool,
+    /// Every level keeps the catalog's shape: ring dimensions, positions, packing, B
+    /// slices, digit bases and payload mode, and the terminal's ring and positions.
+    pub(crate) catalog_shapes: bool,
 }
 
 impl Axes {
     pub(crate) fn label(&self) -> String {
         format!(
-            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{}{}{}",
+            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{}{}{}{}{}{}{}",
             self.caps.label(),
             self.opnorm.label(),
             self.z_route.map_or("free", ZRoute::label),
@@ -245,6 +259,26 @@ impl Axes {
             },
             if self.level0_e_shift {
                 " e0=shifted"
+            } else {
+                ""
+            },
+            if self.setup_capped {
+                " setup<=baseline first-direct"
+            } else {
+                ""
+            },
+            if self.root_ring_1024 {
+                " root A ring<=1024"
+            } else {
+                ""
+            },
+            if self.root_basis_searched {
+                " root inner base searched"
+            } else {
+                ""
+            },
+            if self.catalog_shapes {
+                " shapes=catalog"
             } else {
                 ""
             },
@@ -330,11 +364,47 @@ fn unfiltered_family(ring: usize) -> Option<Family> {
     })
 }
 
-/// Payload and witness cost of one compressed commitment image.
+/// Payload, witness and setup cost of one compressed commitment image.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CompressedImage {
     pub(crate) payload_bytes: usize,
     pub(crate) witness_cells: usize,
+    /// Largest setup prefix any map of its chain reads.
+    pub(crate) setup_fields: usize,
+}
+
+impl CompressedImage {
+    fn of_chain(chain: &CompressionChainPlan, field_bytes: usize) -> Option<Self> {
+        Some(Self {
+            payload_bytes: chain.terminal_coefficients() * field_bytes,
+            witness_cells: chain.unpacked_witness_bytes().ok()?,
+            setup_fields: chain.max_setup_field_elements().ok()?,
+        })
+    }
+
+    /// The two-map ladder over a source above `MAX_COMPRESSION_INPUT_BYTES`, which
+    /// `CompressionChainPlan` refuses: each map is still production's
+    /// (`CompressionMapPlan::new`, with its SIS check), and the totals sum the maps as the
+    /// chain's own accessors do. Only the study's larger-source sizing reads it.
+    fn beyond_cap(
+        profile: SisModulusProfileId,
+        source_coefficients: usize,
+        dims: [usize; 2],
+        field_bytes: usize,
+    ) -> Option<Self> {
+        let first = CompressionMapPlan::new(profile, source_coefficients, dims[0], 1).ok()?;
+        let second =
+            CompressionMapPlan::new(profile, first.output_coefficients(), dims[1], 1).ok()?;
+        let maps = [first, second];
+        Some(Self {
+            payload_bytes: second.output_coefficients() * field_bytes,
+            witness_cells: maps.iter().map(|map| map.real_digit_count()).sum(),
+            setup_fields: maps
+                .iter()
+                .map(|map| map.output_rank() * map.input_width() * map.ring_dimension())
+                .max()?,
+        })
+    }
 }
 
 /// Field-dependent constants and the production formulas bound to them.
@@ -356,6 +426,15 @@ pub(crate) struct FieldModel {
 }
 
 const MAX_TABLED_LOSS: u64 = 8192;
+
+/// Largest compressed B/D image in bytes: production's `MAX_COMPRESSION_INPUT_BYTES`, or
+/// `STUDY_COMPRESSION_INPUT_BYTES` to size a larger cap.
+fn compression_input_cap() -> Result<usize, StudyError> {
+    match std::env::var("STUDY_COMPRESSION_INPUT_BYTES") {
+        Ok(bytes) => Ok(bytes.parse::<usize>()?),
+        Err(_) => Ok(MAX_COMPRESSION_INPUT_BYTES),
+    }
+}
 const MAX_TABLED_IMAGE_ROWS: usize = 64;
 
 impl FieldModel {
@@ -403,13 +482,19 @@ impl FieldModel {
             })
             .collect::<Result<_, _>>()?;
         let bytes = field_bytes(bits);
+        let dims = [first.ring_dimension(), second.ring_dimension()];
+        let input_cap = compression_input_cap()?;
         let compressed_images = (0..=MAX_TABLED_IMAGE_ROWS)
             .map(|rows| {
-                let chain = CompressionChainPlan::for_image(sis_profile, rows, 64).ok()?;
-                Some(CompressedImage {
-                    payload_bytes: chain.terminal_coefficients() * bytes,
-                    witness_cells: chain.unpacked_witness_bytes().ok()?,
-                })
+                let coefficients = rows * 64;
+                if coefficients * bytes <= MAX_COMPRESSION_INPUT_BYTES {
+                    let chain = CompressionChainPlan::for_image(sis_profile, rows, 64).ok()?;
+                    CompressedImage::of_chain(&chain, bytes)
+                } else if rows > 0 && coefficients * bytes <= input_cap {
+                    CompressedImage::beyond_cap(sis_profile, coefficients, dims, bytes)
+                } else {
+                    None
+                }
             })
             .collect();
         Ok(Self {
@@ -420,7 +505,7 @@ impl FieldModel {
             claim_ext_degree,
             modulus,
             estimator_profile,
-            compression_dims: [first.ring_dimension(), second.ring_dimension()],
+            compression_dims: dims,
             pow_nonce_bytes,
             compressed_images,
         })
@@ -806,6 +891,37 @@ pub(crate) struct Model {
     pub(crate) sis: SisTable,
     pub(crate) axes: Axes,
     pub(crate) frozen_root: Option<FrozenRoot>,
+    /// Largest first-direct setup capacity the root may need, when the row caps it.
+    pub(crate) setup_cap: Option<usize>,
+    /// Largest setup prefix any searched level or the terminal may read, when the row
+    /// caps it (`SetupAccount::setup_fields`).
+    pub(crate) setup_fields_cap: Option<usize>,
+    /// Production's modulus profile, for the setup-sizing functions.
+    pub(crate) sis_profile: SisModulusProfileId,
+    /// Every level's shape pinned to the catalog's.
+    pub(crate) pins: Option<CatalogPins>,
+}
+
+/// The catalog's shape of one non-terminal level: what a row on catalog shapes keeps.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LevelPin {
+    pub(crate) d_a: usize,
+    pub(crate) subring: Option<usize>,
+    pub(crate) positions: usize,
+    pub(crate) d_b: usize,
+    pub(crate) d_d: usize,
+    pub(crate) slices: usize,
+    pub(crate) log_basis_t: u32,
+    pub(crate) log_basis_e: u32,
+    pub(crate) compressed: bool,
+}
+
+/// The catalog's shapes, level by level, and its terminal geometry.
+#[derive(Clone, Debug)]
+pub(crate) struct CatalogPins {
+    pub(crate) levels: Vec<LevelPin>,
+    pub(crate) terminal_d_a: usize,
+    pub(crate) terminal_positions: usize,
 }
 
 /// What a level costs and what it hands to the next one.
@@ -824,6 +940,8 @@ pub(crate) struct Level {
     pub(crate) n_a: usize,
     pub(crate) n_b: usize,
     pub(crate) d_b: usize,
+    /// B commitment slices: `n_b * slices * d_b` image coefficients.
+    pub(crate) slices: usize,
     pub(crate) n_d: usize,
     pub(crate) d_d: usize,
     pub(crate) z_cells: usize,
@@ -1053,18 +1171,21 @@ impl Model {
     }
 
     /// `(rank, ring dimension, image coefficients)` of the smallest outer or opening
-    /// matrix that admits a collision norm. Ties go to ring 32, so B and D, once at 32,
-    /// stay there (the narrow-role ceiling of `quang/pl2-outer-ring-32`).
+    /// matrix that admits a collision norm, at the `pinned` ring dimension when given.
+    /// Ties go to ring 32, so B and D, once at 32, stay there (the narrow-role ceiling of
+    /// `quang/pl2-outer-ring-32`).
     fn outer_matrix(
         &self,
         log2_collision_sq: f64,
         compressed: bool,
+        pinned: Option<usize>,
     ) -> Option<(usize, usize, usize)> {
         let priced = self.priced(log2_collision_sq)?;
-        let dimensions: &[usize] = if self.axes.outer_ring_32 {
-            &[32, OUTER_RING_DIMENSION]
-        } else {
-            &[OUTER_RING_DIMENSION]
+        let pinned = pinned.map(|dimension| [dimension]);
+        let dimensions: &[usize] = match &pinned {
+            Some(dimension) => dimension,
+            None if self.axes.outer_ring_32 => &[32, OUTER_RING_DIMENSION],
+            None => &[OUTER_RING_DIMENSION],
         };
         dimensions
             .iter()
@@ -1086,6 +1207,66 @@ impl Model {
     fn accumulator_fits(&self, source: &Witness, blocks: usize, family: &Family) -> bool {
         self.axes.storage == Storage::Fallback
             || source.cell_bound * blocks as f64 * family.kappa1 <= f64::from(i32::MAX)
+    }
+
+    /// `(slices, active setup)` of each B slice count in production's domain
+    /// (`CommitmentSliceCount::ALL` under `validate_for_commitment`) whose B image the
+    /// compression chain admits, fewest slices first.
+    pub(crate) fn slice_options(&self, index: usize, shape: &LevelShape) -> Vec<(usize, usize)> {
+        let payload_mode = if shape.compressed {
+            CommitmentPayloadMode::Compressed
+        } else {
+            CommitmentPayloadMode::Raw
+        };
+        CommitmentSliceCount::ALL
+            .into_iter()
+            .filter(|count| {
+                count
+                    .validate_for_commitment(index, payload_mode, shape.blocks)
+                    .is_ok()
+            })
+            .map(CommitmentSliceCount::get)
+            .filter(|&slices| {
+                !shape.compressed
+                    || self
+                        .field
+                        .compressed_image(shape.n_b * slices * shape.d_b)
+                        .is_some()
+            })
+            .filter_map(|slices| {
+                let active = LevelShape { slices, ..*shape }
+                    .active(self.field.claim_ext_degree)
+                    .ok()?;
+                Some((slices, active))
+            })
+            .collect()
+    }
+
+    /// B slices of a searched level: one, except at a root whose setup is capped, which
+    /// takes the fewest `slice_options` that bring the root's active setup under the cap;
+    /// more slices only add image coefficients. `None` when no slice count fits.
+    fn root_slices(&self, index: usize, shape: &LevelShape) -> Option<usize> {
+        let Some(cap) = self.setup_cap.filter(|_| index == 0) else {
+            return Some(1);
+        };
+        self.slice_options(index, shape)
+            .into_iter()
+            .find(|&(_, active)| padded_setup_prefix_len(active) <= cap)
+            .map(|(slices, _)| slices)
+    }
+
+    /// B slices of a level on catalog shapes: the catalog's, or where a grown B rank makes
+    /// that image too large for the compression chain, the most slices below it that fit.
+    fn pinned_slices(
+        &self,
+        catalog: usize,
+        n_b: usize,
+        d_b: usize,
+        compressed: bool,
+    ) -> Option<usize> {
+        std::iter::successors(Some(catalog), |&slices| (slices > 1).then_some(slices / 2)).find(
+            |&slices| !compressed || self.field.compressed_image(n_b * slices * d_b).is_some(),
+        )
     }
 
     /// Live blocks of a fold of `source` under `geometry`.
@@ -1364,20 +1545,63 @@ impl Model {
         }
         let (e_cap, t_cap) = (e_norm.cap, t_norm.cap);
 
+        let pin = match &self.pins {
+            Some(pins) => Some(*pins.levels.get(index)?),
+            None => None,
+        };
         let log2_b_collision = (4.0 * t_cap).log2();
-        let (n_b, d_b, b_image) = match frozen {
-            Some(frozen) => (
-                frozen.n_b,
-                frozen.d_b,
-                frozen.n_b * frozen.slices * frozen.d_b,
-            ),
-            None => self.outer_matrix(log2_b_collision, compressed)?,
+        let (n_b, d_b) = match frozen {
+            Some(frozen) => (frozen.n_b, frozen.d_b),
+            None => {
+                let (n_b, d_b, _) =
+                    self.outer_matrix(log2_b_collision, compressed, pin.map(|pin| pin.d_b))?;
+                (n_b, d_b)
+            }
         };
         let log2_d_collision = (4.0 * e_cap).log2();
-        let (n_d, d_d, d_image) = self.outer_matrix(log2_d_collision, compressed)?;
+        let (n_d, d_d, d_image) =
+            self.outer_matrix(log2_d_collision, compressed, pin.map(|pin| pin.d_d))?;
+        let shape = LevelShape {
+            d_a: geometry.d_a,
+            d_b,
+            d_d,
+            n_a,
+            n_b,
+            n_d,
+            positions: geometry.positions,
+            commit_digits: source.commit_digits,
+            blocks,
+            slices: 1,
+            digits_t,
+            digits_e,
+            subring: geometry.subring,
+            compressed,
+        };
+        let slices = match (frozen, pin) {
+            (Some(frozen), _) => frozen.slices,
+            (None, Some(pin)) => self.pinned_slices(pin.slices, n_b, d_b, compressed)?,
+            (None, None) => self.root_slices(index, &shape)?,
+        };
+        let b_image = n_b * slices * d_b;
 
         let payload_b_bytes = field.payload_bytes(b_image, compressed)?;
         let payload_d_bytes = field.payload_bytes(d_image, compressed)?;
+        if let Some(cap) = self.setup_fields_cap {
+            let chains = if compressed {
+                [
+                    field.compressed_image(b_image)?.setup_fields,
+                    field.compressed_image(d_image)?.setup_fields,
+                ]
+            } else {
+                [0, 0]
+            };
+            let footprint = LevelShape { slices, ..shape }
+                .footprint_with(field.claim_ext_degree, chains)
+                .ok()?;
+            if footprint > cap {
+                return None;
+            }
+        }
         let shape = Shape {
             blocks,
             positions: geometry.positions,
@@ -1499,6 +1723,7 @@ impl Model {
             n_a,
             n_b,
             d_b,
+            slices,
             n_d,
             d_d,
             z_cells,
@@ -1576,6 +1801,16 @@ impl Model {
         } = self.rank_rule(&geometry, blocks, cap, |log2| {
             self.sis.min_rank(d_a, self.priced(log2)?)
         })?;
+        if let Some(setup_cap) = self.setup_fields_cap {
+            let matrix = TerminalShape {
+                d_a,
+                n_a,
+                width: positions * source.commit_digits,
+            };
+            if matrix.footprint().ok()? > setup_cap {
+                return None;
+            }
+        }
         let coordinates = positions * d_a;
         let response = terminal_response_bytes(coordinates, cap.ceil() as u128)?;
         let (t_bytes, e_bytes) = field.terminal_clear_bytes(blocks, n_a, d_a)?;

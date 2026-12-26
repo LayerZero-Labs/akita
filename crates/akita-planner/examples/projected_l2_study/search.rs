@@ -13,13 +13,15 @@ use std::time::{Duration, Instant};
 
 use crate::hash::FxHashMap;
 use crate::model::{
-    Axes, Choice, DrawChoice, Family, Geometry, KeptPrefix, Level, Model, RootPin, Storage,
-    Terminal, TerminalWire, Witness,
+    Axes, CatalogPins, Choice, DrawChoice, Family, Geometry, KeptPrefix, Level, LevelPin, Model,
+    RootPin, Storage, Terminal, TerminalWire, Witness,
 };
 use crate::proj::ProjectionCache;
 
-/// Ring dimensions of the Euclidean width table.
-const INNER_RING_DIMENSIONS: [usize; 4] = [64, 128, 256, 512];
+/// Ring dimensions of the Euclidean width table, then the catalog's widest root ring.
+const INNER_RING_DIMENSIONS: [usize; 5] = [64, 128, 256, 512, 1024];
+/// The widest inner ring a searched level may take without `Axes::root_ring_1024`.
+const EUCLIDEAN_MAX_RING: usize = 512;
 const CHALLENGE_SUBRINGS: [usize; 4] = [64, 128, 256, 512];
 const TERMINAL_RING_DIMENSIONS: [usize; 4] = [64, 128, 256, 512];
 const DIGIT_LOG_BASES: [u32; 12] = [2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24];
@@ -98,8 +100,18 @@ impl Grid {
 #[derive(Clone, Debug)]
 pub(crate) struct Plan {
     pub(crate) prefix: Option<KeptPrefix>,
+    /// The source the first searched level folds.
+    pub(crate) root: RootSource,
     pub(crate) levels: Vec<Level>,
     pub(crate) terminal: Terminal,
+}
+
+/// A source the first searched level may fold, with the inner digit base of its digits
+/// when it is the committed root split into several digits.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RootSource {
+    pub(crate) witness: Witness,
+    pub(crate) inner_log_basis: Option<u32>,
 }
 
 impl Plan {
@@ -137,15 +149,9 @@ impl Plan {
     /// This schedule's choices rebuilt from `root` under `model` with draw `flip` (the
     /// terminal at `levels.len()`) unfiltered on the production shell; `None` when the
     /// rebuilt schedule leaves the model.
-    fn flipped(
-        &self,
-        model: &Model,
-        cache: &mut ProjectionCache,
-        root: &Witness,
-        flip: usize,
-    ) -> Option<Self> {
+    fn flipped(&self, model: &Model, cache: &mut ProjectionCache, flip: usize) -> Option<Self> {
         let first = model.prefix.map_or(0, |prefix| prefix.levels);
-        let mut source = *root;
+        let mut source = self.root.witness;
         let mut levels = Vec::with_capacity(self.levels.len());
         for (position, (index, level)) in (first..).zip(&self.levels).enumerate() {
             let geometry = Geometry {
@@ -188,6 +194,7 @@ impl Plan {
         )?;
         Some(Self {
             prefix: self.prefix,
+            root: self.root,
             levels,
             terminal,
         })
@@ -199,14 +206,13 @@ impl Plan {
         &self,
         model: &Model,
         cache: &mut ProjectionCache,
-        root: &Witness,
     ) -> Vec<Option<FilterGain>> {
         (0..=self.levels.len())
             .map(|flip| {
                 self.families()
                     .nth(flip)
                     .filter(|family| family.filtered())?;
-                Some(match self.flipped(model, cache, root, flip) {
+                Some(match self.flipped(model, cache, flip) {
                     Some(plan) => FilterGain::Bytes(plan.bytes() as i64 - self.bytes() as i64),
                     None => FilterGain::Required,
                 })
@@ -234,6 +240,8 @@ pub(crate) struct State {
     witness: Witness,
     cost: f64,
     node: Option<usize>,
+    /// Index of the root source this partial schedule started from.
+    root: usize,
     raw_started: bool,
     /// An evaluation-trace level has run: no later level may pack, since the ring
     /// relation phase only moves from quotient lift to reduced evaluation
@@ -352,8 +360,19 @@ impl Search<'_> {
             .frozen_root
             .filter(|_| index == 0)
             .map(|frozen| frozen.geometry);
+        let pin = self.pin(index);
+        if self.model.pins.is_some() && pin.is_none() {
+            return geometries;
+        }
         for d_a in INNER_RING_DIMENSIONS {
-            if frozen.is_some_and(|frozen| frozen.d_a != d_a) {
+            if frozen.is_some_and(|frozen| frozen.d_a != d_a)
+                || pin.is_some_and(|pin| pin.d_a != d_a)
+            {
+                continue;
+            }
+            let pinned_wide = pin.is_some() || frozen.is_some();
+            let root_wide = index == 0 && self.axes().root_ring_1024;
+            if d_a > EUCLIDEAN_MAX_RING && !pinned_wide && !root_wide {
                 continue;
             }
             let mut methods: Vec<Option<usize>> = CHALLENGE_SUBRINGS
@@ -373,7 +392,9 @@ impl Search<'_> {
                 (MAX_LOG_POSITIONS, MAX_BLOCKS)
             };
             for positions in powers_of_two(0..=max_log_positions) {
-                if frozen.is_some_and(|frozen| frozen.positions != positions) {
+                if frozen.is_some_and(|frozen| frozen.positions != positions)
+                    || pin.is_some_and(|pin| pin.positions != positions)
+                {
                     continue;
                 }
                 let blocks = source.cells.div_ceil(positions * d_a);
@@ -381,6 +402,9 @@ impl Search<'_> {
                     continue;
                 }
                 for &subring in &methods {
+                    if pin.is_some_and(|pin| pin.subring != subring) {
+                        continue;
+                    }
                     let ruled = Geometry {
                         d_a,
                         subring,
@@ -400,8 +424,19 @@ impl Search<'_> {
         geometries
     }
 
+    /// The catalog's shape of level `index`, on a row that keeps catalog shapes.
+    fn pin(&self, index: usize) -> Option<LevelPin> {
+        self.model
+            .pins
+            .as_ref()
+            .and_then(|pins| pins.levels.get(index).copied())
+    }
+
     /// `(inner-image, opening)` digit bases of one level.
     fn digit_bases(&self, index: usize) -> Vec<(u32, u32)> {
+        if let Some(pin) = self.pin(index) {
+            return vec![(pin.log_basis_t, pin.log_basis_e)];
+        }
         let allowed: Vec<u32> = DIGIT_LOG_BASES
             .into_iter()
             .filter(|&log_basis| log_basis <= self.axes().cells.digit_log_basis)
@@ -434,12 +469,12 @@ impl Search<'_> {
         mut visit: impl FnMut(Level),
     ) {
         let bases = self.digit_bases(index);
-        let payload_modes: &[bool] = if index < PACKED_PREFIX_LEVELS {
-            &[true]
-        } else if state.raw_started {
-            &[false]
-        } else {
-            &[true, false]
+        let payload_modes: &[bool] = match self.pin(index) {
+            Some(pin) if pin.compressed => &[true],
+            Some(_) => &[false],
+            None if index < PACKED_PREFIX_LEVELS => &[true],
+            None if state.raw_started => &[false],
+            None => &[true, false],
         };
         for geometry in self.geometries(index, state) {
             for response in self.model.response_options(&state.witness, &geometry) {
@@ -479,6 +514,7 @@ impl Search<'_> {
                 witness: level.output,
                 cost,
                 node: None,
+                root: state.root,
                 raw_started: state.raw_started || !compressed,
                 packing_ended: state.packing_ended || geometry.subring.is_none(),
             };
@@ -522,10 +558,32 @@ impl Search<'_> {
         }
     }
 
+    /// The cheapest terminal of `witness`: at the catalog's terminal shape when the
+    /// levels are pinned and that shape admits one (a catalog terminal whose i16 fit is
+    /// only modelled may fail the proved fit), else over the whole terminal grid.
     pub(crate) fn best_terminal(&self, witness: &Witness, wire: TerminalWire) -> Option<Terminal> {
+        self.model
+            .pins
+            .as_ref()
+            .and_then(|pins| self.terminal_over(witness, wire, Some(pins)))
+            .or_else(|| self.terminal_over(witness, wire, None))
+    }
+
+    fn terminal_over(
+        &self,
+        witness: &Witness,
+        wire: TerminalWire,
+        pins: Option<&CatalogPins>,
+    ) -> Option<Terminal> {
         let mut best: Option<Terminal> = None;
         for d_a in TERMINAL_RING_DIMENSIONS {
+            if pins.is_some_and(|pins| pins.terminal_d_a != d_a) {
+                continue;
+            }
             for positions in powers_of_two(0..=14) {
+                if pins.is_some_and(|pins| pins.terminal_positions != positions) {
+                    continue;
+                }
                 let blocks = witness.cells.div_ceil(positions * d_a);
                 if !(2..=MAX_TERMINAL_BLOCKS).contains(&blocks) {
                     continue;
@@ -604,7 +662,7 @@ impl Search<'_> {
 
     /// Cheapest schedule from any of the root sources, with the number of partial
     /// schedules kept per level.
-    pub(crate) fn run(&self, roots: &[Witness]) -> Searched {
+    pub(crate) fn run(&self, roots: &[RootSource]) -> Searched {
         let mut caches: Vec<ProjectionCache> = (0..self.threads.max(1))
             .map(|_| ProjectionCache::new(self.model.field.modulus))
             .collect();
@@ -612,21 +670,25 @@ impl Search<'_> {
         let prefix = self.model.prefix;
         let mut frontier: Vec<State> = roots
             .iter()
-            .map(|&witness| State {
-                witness,
+            .enumerate()
+            .map(|(root, source)| State {
+                witness: source.witness,
                 cost: 0.0,
                 node: None,
+                root,
                 raw_started: prefix.is_some_and(|prefix| prefix.raw_started),
                 packing_ended: prefix.is_some_and(|prefix| prefix.packing_ended),
             })
             .collect();
-        let mut best: Option<(f64, Option<usize>, Terminal)> = None;
+        let mut best: Option<(f64, State, Terminal)> = None;
         let mut kept = Vec::new();
         let mut archive = Archive::default();
         let mut phases = Phases::default();
         let first = self.model.prefix.map_or(0, |prefix| prefix.levels);
-        for index in first..=self.grid.max_levels {
-            if index > 0 {
+        let pinned_levels = self.model.pins.as_ref().map(|pins| pins.levels.len());
+        let max_levels = pinned_levels.unwrap_or(self.grid.max_levels);
+        for index in first..=max_levels {
+            if index > 0 && pinned_levels.is_none_or(|levels| levels == index) {
                 let started = Instant::now();
                 for state in &frontier {
                     let Some(terminal) =
@@ -636,12 +698,12 @@ impl Search<'_> {
                     };
                     let cost = state.cost + terminal.bytes() as f64;
                     if best.as_ref().is_none_or(|best| cost < best.0) {
-                        best = Some((cost, state.node, terminal));
+                        best = Some((cost, *state, terminal));
                     }
                 }
                 phases.terminals += started.elapsed();
             }
-            if index == self.grid.max_levels {
+            if index == max_levels {
                 break;
             }
             // A partial schedule already costlier than a complete one cannot win.
@@ -651,7 +713,9 @@ impl Search<'_> {
                 .copied()
                 .collect();
             let started = Instant::now();
-            if index >= PACKED_PREFIX_LEVELS {
+            // Pinned shapes depend on the depth, which the archive's argument excludes.
+            let archived = index >= PACKED_PREFIX_LEVELS && self.model.pins.is_none();
+            if archived {
                 for state in &live {
                     archive.insert(self.grid_key(state), *state);
                 }
@@ -669,7 +733,7 @@ impl Search<'_> {
             phases.expansion += started.elapsed();
             phases.levels_priced += priced;
             let started = Instant::now();
-            if index + 1 >= PACKED_PREFIX_LEVELS {
+            if index + 1 >= PACKED_PREFIX_LEVELS && self.model.pins.is_none() {
                 next.retain(|&key, (state, _)| {
                     !archive.dominates(key, state, self.grid.cost_slack)
                 });
@@ -694,7 +758,8 @@ impl Search<'_> {
                 break;
             }
         }
-        let plan = best.map(|(_, mut node, terminal)| {
+        let plan = best.map(|(_, state, terminal)| {
+            let mut node = state.node;
             let mut levels = Vec::new();
             while let Some(index) = node {
                 levels.push(nodes[index].level);
@@ -703,6 +768,7 @@ impl Search<'_> {
             levels.reverse();
             Plan {
                 prefix: self.model.prefix,
+                root: roots[state.root],
                 levels,
                 terminal,
             }
@@ -723,6 +789,7 @@ impl State {
             witness,
             cost: 0.0,
             node: None,
+            root: 0,
             raw_started: levels.iter().any(|level| !level.compressed),
             packing_ended: levels.iter().any(|level| level.geometry.subring.is_none()),
         }
@@ -761,12 +828,18 @@ fn undominated(
     kept
 }
 
-/// Root inner digit bases the search may use.
-pub(crate) fn root_log_bases(root: RootPin, shipped: u32) -> Vec<u32> {
-    match root {
-        RootPin::Frozen
-        | RootPin::InnerBasis
-        | RootPin::InnerBasisNoShift
-        | RootPin::InnerBasisSetupRandom => vec![shipped],
+/// Root inner digit bases the search may use: the shipped one, or with
+/// `Axes::root_basis_searched` production's range for the source (`InnerBasisSource`).
+pub(crate) fn root_log_bases(axes: &Axes, shipped: u32, range: (u32, u32)) -> Vec<u32> {
+    match axes.root {
+        RootPin::Frozen => vec![shipped],
+        RootPin::InnerBasis | RootPin::InnerBasisNoShift | RootPin::InnerBasisSetupRandom
+            if axes.root_basis_searched =>
+        {
+            (range.0..=range.1).collect()
+        }
+        RootPin::InnerBasis | RootPin::InnerBasisNoShift | RootPin::InnerBasisSetupRandom => {
+            vec![shipped]
+        }
     }
 }
