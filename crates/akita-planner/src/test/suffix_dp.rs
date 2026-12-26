@@ -858,3 +858,73 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
     assert!(response_energy / coefficients < (1 << 8) * (1 << 8) / 16);
     assert!(moment.mean_l2_sq() >= response_energy * 3 / 4);
 }
+
+/// A projected-L2 ancestor's attempt loss counts against the run-out margin
+/// of every terminal after it: an ancestor that loses every attempt leaves
+/// no suffix, and a lossless one leaves the terminals.
+#[test]
+fn a_terminal_after_a_projected_level_fits_the_run_out_margin() {
+    use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
+    let policy = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
+    let probe = akita_params::ProjectedL2Placement {
+        fold_level: 1,
+        response_digits: akita_params::ProjectedResponseDigits::Direct,
+        outer_opening_ring_dims: &[64],
+    };
+    if probe
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .is_err()
+    {
+        return;
+    }
+    let key =
+        akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(16));
+    let ctx = super::SuffixCtx {
+        policy: &policy,
+        challenge_order: policy.transcript_grinding_order().unwrap(),
+        diagnostics: None,
+        ring_challenge_config: &Dense::ring_challenge_config,
+        key: key.final_group,
+        setup_field_budget: None,
+        root_lookup_key: Some(&key),
+        root_main_constraint: None,
+        adaptation_guide: None,
+        root_setup_mode: None,
+        root_source_contract: Some(Dense::committed_source_contract().unwrap()),
+        precommitted_source_contracts: &[],
+        level_zero_is_root: true,
+        relation_traversal_order: super::RelationTraversalOrder::Canonical,
+        relation_mode_filter: super::RelationModeFilter::All,
+        projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
+    };
+    let suffixes = |attempt_loss| {
+        let state = super::SuffixState {
+            input_chunks: None,
+            level: 3,
+            current_witness_len: 2_048,
+            current_lb: 4,
+            projected: Some(super::ProjectedAncestor {
+                source_abs: None,
+                attempt_loss,
+            }),
+            source_moment: crate::response_model::SourceMomentEstimate::new(2_048 * 6),
+            dimension_ceiling: akita_params::CommitmentRingDims::uniform(64),
+            topology: super::SuffixTopology::Direct {
+                payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
+                relation_phase: super::RingRelationPhase::QuotientPrefix,
+            },
+        };
+        super::derive_selected_suffix_schedule(
+            &ctx,
+            &mut super::ScheduleMemo::new(),
+            state,
+            3,
+            super::QuerySearch::Unconstrained,
+        )
+        .unwrap()
+        .payload_candidates()
+        .count()
+    };
+    assert_eq!(suffixes(1 << 64), 0);
+    assert!(suffixes(0) > 0);
+}

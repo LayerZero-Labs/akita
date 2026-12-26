@@ -156,3 +156,15 @@ impl FoldSchedule {
         check("terminal fold", self.terminal.attempt_loss()?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The planner bounds the margin of every schedule longer than `n` fold
+    /// levels by `m(n)`.
+    #[test]
+    fn the_attempt_margin_never_increases() {
+        assert!(ATTEMPT_MARGIN.windows(2).all(|pair| pair[1] <= pair[0]));
+    }
+}

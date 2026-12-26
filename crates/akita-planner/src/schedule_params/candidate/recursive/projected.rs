@@ -336,3 +336,101 @@ pub(super) fn projected_level_candidates(
     Ok(candidates)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A response digit of radix `2^15` fits the prover's `i16` cells and one of
+    /// radix `2^16` does not (`ProverCapacity::admit_fold`), so only the first
+    /// placement has projected-L2 forms; a one-digit response takes the opening
+    /// radix. Every form passes the level checks at its predecessor's bound.
+    /// The request is fold 2 of the dense fp128 plan at `2^16`.
+    #[test]
+    fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
+        use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
+        use akita_params::{
+            FoldPredecessor, FoldProofShape, ProjectedL2Placement, ProjectedResponseDigits,
+            WitnessCoeffBound,
+        };
+
+        let predecessor_log_basis = 3;
+        let forms = |response_digits| {
+            let placement = ProjectedL2Placement {
+                fold_level: 2,
+                response_digits,
+                outer_opening_ring_dims: &[64],
+            };
+            let mut policy =
+                policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
+            placement
+                .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+                .ok()?;
+            policy.projected_l2 = Some(placement);
+            let request = RecursiveCandidateRequest {
+                input_chunks: None,
+                policy: &policy,
+                payload_mode: akita_params::CommitmentPayloadMode::Raw,
+                opening: PlannerOpeningCandidate::evaluation_trace(
+                    Dense::ring_challenge_config(64).unwrap(),
+                ),
+                dimensions: CommitmentRingDims::uniform(64),
+                current_witness_len: 494_848,
+                source: crate::InnerBasisSource::BalancedDigits {
+                    log_basis: predecessor_log_basis,
+                },
+                log_basis_inner: 3,
+                log_basis_open: 3,
+                fold_level: 2,
+                source_moment: None,
+                relation_traversal_order: RelationTraversalOrder::Canonical,
+                guide: None,
+            };
+            let search = prepare_recursive_level_search(&request, RecursiveSetupPrefix::None)
+                .unwrap()
+                .unwrap();
+            let forms = projected_level_candidates(
+                &request,
+                &search,
+                RelationSearchDomain::QuotientAndReduced,
+            )
+            .unwrap();
+            let predecessor = FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
+                akita_params::balanced_signed_digit_abs_bound(predecessor_log_basis).unwrap(),
+            ));
+            for (params, next_witness_len) in &forms {
+                let opening_layout = params
+                    .opening_layout_for_final_group(params.group())
+                    .unwrap();
+                let relation_geometry = params
+                    .relation_address_geometry(
+                        &opening_layout,
+                        policy.claim_ext_degree,
+                        1,
+                        *next_witness_len,
+                    )
+                    .unwrap();
+                FoldProofShape::derive(
+                    params,
+                    &opening_layout,
+                    policy.claim_ext_degree,
+                    relation_geometry,
+                    predecessor,
+                    None,
+                )
+                .unwrap();
+            }
+            Some(forms.len())
+        };
+        let digit_norm = |log_basis| ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis,
+        };
+        let Some(radix_8) = forms(digit_norm(8)) else {
+            return;
+        };
+        assert!(radix_8 > 0);
+        assert!(forms(digit_norm(15)).unwrap() > 0);
+        assert_eq!(forms(digit_norm(16)), Some(0));
+        assert!(forms(ProjectedResponseDigits::Direct).unwrap() > 0);
+    }
+}

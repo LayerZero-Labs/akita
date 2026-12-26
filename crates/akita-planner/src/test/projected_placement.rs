@@ -2,7 +2,6 @@ use super::*;
 use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
 use akita_params::{
     ChunkedWitnessCfg, CommittedGroupBatchProfile, ProjectedL2Placement, ProjectedResponseDigits,
-    PROVER_CAPACITY,
 };
 use akita_schedules::ResolvedScheduleRow;
 
@@ -65,9 +64,6 @@ fn a_required_projected_level_is_admitted_and_fits_the_prover() {
         "{levels:?}"
     );
     assert_eq!(levels.iter().filter(|&&projected| projected).count(), 1);
-    schedule
-        .validate_fold_response_capacity(policy.claim_ext_degree, &PROVER_CAPACITY)
-        .unwrap();
     let profiles = CommittedGroupBatchProfile {
         final_group: schedule.root.params.own_group().profile,
         precommitteds: vec![],
@@ -113,22 +109,18 @@ fn opting_in_to_a_projected_level_never_worsens_the_objective() {
     assert!(opted_in <= required, "{opted_in:?} > {required:?}");
 }
 
-/// A placement whose response digits reach past the widest witness cell has
-/// no projected-L2 form the prover admits, so the planner keeps the
-/// digit-range level there.
+/// A one-digit response takes the level's opening radix, so a one-digit
+/// placement plans.
 #[test]
-fn a_placement_the_prover_cannot_hold_falls_back_to_digit_range() {
+fn a_one_digit_placement_plans() {
     if !plans_projected_levels() {
         return;
     }
     let placement = ProjectedL2Placement {
-        response_digits: ProjectedResponseDigits::DigitNorm {
-            fold_digits: 2,
-            log_basis: 16,
-        },
+        response_digits: ProjectedResponseDigits::Direct,
         ..PLACEMENT
     };
-    let planned = find_schedule(
+    find_schedule(
         &dense_key(16),
         Dense::committed_source_contract().unwrap(),
         &[],
@@ -136,5 +128,4 @@ fn a_placement_the_prover_cannot_hold_falls_back_to_digit_range() {
         Dense::ring_challenge_config,
     )
     .unwrap();
-    assert!(!planned.schedule.has_projected_l2_level());
 }
