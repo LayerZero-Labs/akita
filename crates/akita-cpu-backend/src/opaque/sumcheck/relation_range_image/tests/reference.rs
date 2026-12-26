@@ -138,9 +138,11 @@ fn check_configuration(coefficient_bits: usize, live_lanes: usize, mode: WeightM
             &packed_witness,
             domain_len,
             weights.to_vec(),
-            &intervals,
-            &binary_point,
-            rho,
+            Some(&NegativeBinaryTerm {
+                intervals: intervals.to_vec(),
+                point: binary_point,
+                batching: rho,
+            }),
         )
         .unwrap()
     });

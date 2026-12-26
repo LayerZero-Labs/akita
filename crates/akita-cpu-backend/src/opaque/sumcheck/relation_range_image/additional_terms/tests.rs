@@ -120,9 +120,11 @@ fn multi_task_rounds_and_binds_match_serial_reference() {
         &packed_witness,
         domain_len,
         linear,
-        &[5..9_001, 20_000..40_000],
-        &equality_point(domain_len),
-        F::from_u64(13),
+        Some(&NegativeBinaryTerm {
+            intervals: vec![5..9_001, 20_000..40_000],
+            point: equality_point(domain_len),
+            batching: F::from_u64(13),
+        }),
     )
     .unwrap();
     assert!(parent_ranges(&terms.weights)
@@ -215,15 +217,16 @@ fn round_polynomial_matches_boolean_sum_and_fold() {
             sum + witness * F::from_u64(linear) + rho * binary * witness * (witness + F::one())
         },
     );
-    let binary_interval = 0..2;
     let packed_witness = packed(&witness);
     let mut prover = AdditionalRelationTerms::new(
         &packed_witness,
         4,
         linear,
-        std::slice::from_ref(&binary_interval),
-        &equality_point,
-        rho,
+        Some(&NegativeBinaryTerm {
+            intervals: std::iter::once(0..2).collect(),
+            point: equality_point.clone(),
+            batching: rho,
+        }),
     )
     .unwrap();
     assert_eq!(prover.input_claim(packed_witness.view()), claim);
@@ -249,28 +252,22 @@ fn round_polynomial_matches_boolean_sum_and_fold() {
 #[test]
 fn nonbinary_digit_inside_support_contributes_a_nonzero_constraint() {
     let rho = F::from_u64(13);
-    let binary_interval = 0..1;
-    let support = std::slice::from_ref(&binary_interval);
     let equality_point = equality_point(2);
+    let binary = NegativeBinaryTerm {
+        intervals: std::iter::once(0..1).collect(),
+        point: equality_point.clone(),
+        batching: rho,
+    };
     let invalid_witness = packed(&[2, 0]);
-    let invalid = AdditionalRelationTerms::new(
-        &invalid_witness,
-        2,
-        Vec::new(),
-        support,
-        &equality_point,
-        rho,
-    )
-    .unwrap();
+    let invalid =
+        AdditionalRelationTerms::new(&invalid_witness, 2, Vec::new(), Some(&binary)).unwrap();
     assert_eq!(
         invalid.input_claim(invalid_witness.view()),
         rho * eq_eval_at_index(&equality_point, 0) * F::from_u64(6)
     );
 
     let valid_witness = packed(&[-1, 0]);
-    let valid =
-        AdditionalRelationTerms::new(&valid_witness, 2, Vec::new(), support, &equality_point, rho)
-            .unwrap();
+    let valid = AdditionalRelationTerms::new(&valid_witness, 2, Vec::new(), Some(&binary)).unwrap();
     assert_eq!(valid.input_claim(valid_witness.view()), F::zero());
 }
 
@@ -288,9 +285,11 @@ fn coefficient_kernel_matches_direct_cubic_evaluation() {
         &packed_witness,
         8,
         linear,
-        &[1..4, 6..8],
-        &equality_point(8),
-        F::from_u64(13),
+        Some(&NegativeBinaryTerm {
+            intervals: vec![1..4, 6..8],
+            point: equality_point(8),
+            batching: F::from_u64(13),
+        }),
     )
     .unwrap();
     let claim = reference_round_evaluation(&terms, &witness, F::zero())
@@ -320,9 +319,11 @@ fn construction_linearly_merges_duplicates_and_binary_support() {
             (3, F::from_u64(7)),
             (7, F::from_u64(11)),
         ],
-        &[1..4, 6..8],
-        &equality_point,
-        F::from_u64(13),
+        Some(&NegativeBinaryTerm {
+            intervals: vec![1..4, 6..8],
+            point: equality_point.clone(),
+            batching: F::from_u64(13),
+        }),
     )
     .unwrap();
     assert_eq!(
@@ -349,9 +350,7 @@ fn construction_rejects_unsorted_linear_weights() {
         &packed_witness,
         4,
         vec![(2, F::one()), (1, F::one())],
-        &[],
-        &equality_point(4),
-        F::one(),
+        None,
     )
     .is_err());
 }

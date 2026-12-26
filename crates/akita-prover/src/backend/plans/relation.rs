@@ -96,20 +96,24 @@ pub enum Stage2OpeningDescription<'a, E: Field> {
 
 /// The Stage 2 terms a backend compiles into one session.
 ///
-/// Each term is one summand of the normal form
-/// `Σ_x L(x)·w(x) + Q(x)·w(x)(w(x)+1)` (see
+/// Each term is one summand of the accumulator form
+/// `Σ_x ω₀(x) + ω₁(x)·w(x) + ω₂(x)·w(x)(w(x)+1)` (see
 /// [`RelationSumcheckWeights`](akita_types::RelationSumcheckWeights)), given by
-/// the sources of its weights and its share of the input claim. A term the
-/// fold does not run is `None`, so no claim outlives its weights. The relation
-/// request compiles the ring relation, compressed RHS rows included, and its
-/// plan fixes the session geometry. Only the fold orchestration builds this
-/// value.
+/// the sources of its weights and its share of the input claim. No term here
+/// has a public weight `ω₀`. A term the fold does not run is `None`, so no
+/// claim outlives its weights. The relation request compiles the ring
+/// relation, compressed RHS rows included, and its plan fixes the session
+/// geometry. Only the fold orchestration builds this value.
 ///
 /// Extension seam: projected L2 norm check (#538). The projected L2 norm check
-/// enters as a [`NormCheckTerms`] variant. Its segment shifts and compression
-/// flip bit add a term whose public weight `ω₀` rescales the recomposition
-/// weights of the shifted segments and the compression rows; that term is a
-/// new field here, compiled by the backend next to the relation it corrects.
+/// enters as a [`NormCheckTerms`] variant. A shift `T_g` of a witness segment
+/// `g` adds `−T_g·μ_g·ω_g^rec` to `ω₀`, where `ω_g^rec` is the part of `ω₁`
+/// through which consumers read `g` in recomposed form (the relation, opening
+/// and response-norm weights on `g`'s cells) and `μ_g = (Σ_k w_{g,k})⁻¹`
+/// inverts the sum of `g`'s digit-plane weights. The compression flip bit `f`
+/// rescales the compression rows' weight `ω_C` by `(1 − 2f)` in `ω₁` and adds
+/// `−f·ω_C` to `ω₀`. The relation request compiles `ω_C` with the ring
+/// relation, so both corrections are one new field here.
 pub struct RelationSumcheckTerms<'a, F: Field, E: Field> {
     pub(crate) norm_check: NormCheckTerms<'a, E>,
     pub(crate) relation: RelationWeightRequest<'a, F, E>,

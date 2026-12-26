@@ -26,6 +26,26 @@ pub enum FoldChallengeDrawDomain {
     SubringCoefficientPacking { challenge_subring_dimension: usize },
 }
 
+/// Map from each decoded challenge to the challenge a fold uses.
+///
+/// Extension seam: projected L2 norm check (#538). The norm check prices a
+/// fold response at its mean, `E‖Σ_b c_b s_b‖² = κ₂² Σ_b ‖s_b‖²`
+/// (`specs/projected-l2-norm-check.md`), which holds for a challenge law
+/// invariant under negation and the Galois automorphisms; a filtered family
+/// obtains that invariance from `SignedAutomorphism` (feature `projected-l2`)
+/// whatever its filter. Every other family draws [`Self::Identity`]: it
+/// reads no trailer and uses each decoded challenge as is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoldChallengeSymmetry {
+    /// The decoded challenge itself.
+    Identity,
+    /// `ε σ_J(c)` for the decoded challenge `c`, with `σ_J: X -> X^J` for an
+    /// odd `J` modulo `2d` and a sign `ε`, uniform and read from the message
+    /// after the candidate pool. Only an operator-norm family takes it.
+    #[cfg(feature = "projected-l2")]
+    SignedAutomorphism,
+}
+
 /// The sparse challenge family one fold group draws from: its algebraic
 /// domain, ring dimension, distribution and operator-norm policy.
 ///
@@ -142,7 +162,8 @@ impl FoldChallengeFamily {
     /// Guaranteed `log2` size of the set each challenge is uniform on, for
     /// any challenge count: `K` for an unfiltered family, the certified
     /// exponent for an operator-norm one, and the floor of the exact support
-    /// entropy for the binary root family.
+    /// entropy for the binary root family. A symmetrized challenge need not be
+    /// uniform on any set, but no value has probability above `2^-set_bits`.
     #[must_use]
     pub fn set_bits(&self) -> u32 {
         match self.shell {
@@ -188,12 +209,49 @@ impl FoldChallengeFamily {
         }
     }
 
+    #[must_use]
+    pub const fn symmetry(&self) -> FoldChallengeSymmetry {
+        match self.shell {
+            FamilyShell::SignedSparse(shell) => shell.symmetry(),
+            #[cfg(feature = "binary")]
+            FamilyShell::BinaryRoot { .. } => FoldChallengeSymmetry::Identity,
+        }
+    }
+
+    /// This family, mapping each decoded challenge by `symmetry`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when a symmetry other than the
+    /// identity is requested for a family without an operator-norm filter or
+    /// whose ring dimension is not a power of two.
+    pub fn with_symmetry(self, symmetry: FoldChallengeSymmetry) -> Result<Self, AkitaError> {
+        let shell = match self.shell {
+            FamilyShell::SignedSparse(shell) => {
+                FamilyShell::SignedSparse(shell.with_symmetry(symmetry)?)
+            }
+            #[cfg(feature = "binary")]
+            FamilyShell::BinaryRoot { ring_d } => match symmetry {
+                FoldChallengeSymmetry::Identity => FamilyShell::BinaryRoot { ring_d },
+                #[cfg(feature = "projected-l2")]
+                FoldChallengeSymmetry::SignedAutomorphism => {
+                    return Err(AkitaError::InvalidSetup(
+                        "binary root family has no operator-norm filter to symmetrize".into(),
+                    ));
+                }
+            },
+        };
+        Ok(Self { shell, ..self })
+    }
+
     /// Operator-norm bound `Γ` a collision argument may use for one challenge
     /// of this family: the certified threshold of the filter the family draws
     /// under, or the worst-case ℓ1 norm when it draws unfiltered. A family
     /// whose shell has a certified filter but draws unfiltered, as an
     /// L-infinity fold does, gets the ℓ1 norm. A coefficient-packing
-    /// challenge has the same bound after its embedding into the A ring.
+    /// challenge has the same bound after its embedding into the A ring, and
+    /// a symmetrized challenge has it because the symmetry only permutes and
+    /// negates the challenge's values at the roots of `X^d + 1`.
     #[must_use]
     pub fn collision_operator_bound(&self) -> u128 {
         self.rejection().map_or_else(

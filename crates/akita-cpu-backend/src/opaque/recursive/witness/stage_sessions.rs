@@ -516,24 +516,8 @@ where
         let live_lane_count = geometry.live_relation_lane_count();
         let lane_bits = geometry.relation_lane_variable_count();
         let coefficient_bits = geometry.relation_coefficient_variable_count();
-        let weights = prepared.compile_relation(&terms)?;
-        let additional = (!weights.linear.is_empty() || !weights.binary_intervals.is_empty())
-            .then(|| {
-                let binary = terms.compression_binary().ok_or_else(|| {
-                    AkitaError::Internal(
-                        "compressed Stage 2 weights lack the compression binary term".into(),
-                    )
-                })?;
-                relation_range_image::AdditionalRelationTerms::new(
-                    &witness.packed,
-                    domain.domain_len(),
-                    weights.linear,
-                    &weights.binary_intervals,
-                    binary.point,
-                    binary.batching,
-                )
-            })
-            .transpose()?;
+        let mut weights = prepared.compile_relation(&terms)?;
+        let additional = weights.take_additional_terms(&witness.packed, domain.domain_len())?;
         let relation_linear_claim = terms.linear_claim();
         let relation_weights = match weights.ordinary {
             crate::opaque::RelationWeightDescription::QuotientFactored(weights) => {

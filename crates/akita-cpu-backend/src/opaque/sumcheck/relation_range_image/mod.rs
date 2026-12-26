@@ -391,7 +391,7 @@ mod round_flow;
 mod weight_oracle;
 mod wide_mass;
 
-pub(crate) use additional_terms::AdditionalRelationTerms;
+pub(crate) use additional_terms::{AdditionalRelationTerms, NegativeBinaryTerm};
 pub(crate) use coefficient_packing_terms::prepare_coefficient_packing_linear_terms;
 #[allow(unused_imports)]
 pub(crate) use evaluation_trace::build_evaluation_trace_weights;
