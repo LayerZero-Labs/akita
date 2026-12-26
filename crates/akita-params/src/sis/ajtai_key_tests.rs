@@ -16,6 +16,42 @@ fn l2_key_rounds_the_complete_collision_to_a_power_of_two() {
 }
 
 #[test]
+fn a_euclidean_key_has_a_frozen_descriptor() {
+    let digest = SisL2TableDigest([0xa5; 32]);
+    let matrix = OuterCommitMatrixParams {
+        output_rank: 1,
+        input_width: 300,
+        key: SisKey::L2(SisL2TableKey {
+            policy: DEFAULT_SIS_SECURITY_POLICY,
+            table_digest: digest,
+            modulus_profile: SisModulusProfileId::Q128Offset6A23801F,
+            ring_dimension: 64,
+            collision_l2_sq: 1 << 14,
+        }),
+        role: core::marker::PhantomData,
+    };
+    let mut bytes = Vec::new();
+    matrix.append_descriptor_bytes(&mut bytes);
+    let hex = bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    // Profile, policy and role tags, `b"akita-l2-key-v1"`, the digest, then
+    // ring dimension, rank, width and collision bound in little-endian.
+    assert_eq!(
+        hex,
+        format!(
+            "020202616b6974612d6c322d6b65792d7631{}\
+             40000000\
+             0100000000000000\
+             2c01000000000000\
+             00400000000000000000000000000000",
+            "a5".repeat(32)
+        )
+    );
+}
+
+#[test]
 fn l2_table_has_the_expected_q128_d64_rank_boundary() {
     let key = sis_l2_table_key_for_collision_sq(
         DEFAULT_SIS_SECURITY_POLICY,

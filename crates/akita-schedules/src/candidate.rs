@@ -72,26 +72,48 @@ pub fn selective_l2_inner_matrix(
             .operator_norm_rejection(geometry.ring_dimension),
     )?
     .collision_operator_bound();
+    l2_inner_matrix(
+        policy,
+        geometry.ring_dimension,
+        geometry.inner_width,
+        challenge_mass,
+        response_l2_sq_cap,
+        norm_proof_shape,
+    )
+}
+
+/// The canonical L2 A matrix of `inner_width` inputs at ring dimension
+/// `ring_dimension` for challenges of collision operator bound `Γ` and the
+/// response cap `cap`: the Euclidean table key of A's collision at that cap,
+/// at its least secure rank. `None` when the table has no secure row.
+pub(crate) fn l2_inner_matrix(
+    policy: &PlannerPolicy,
+    ring_dimension: usize,
+    inner_width: usize,
+    collision_operator_bound: u128,
+    response_l2_sq_cap: u128,
+    norm_proof_shape: PhysicalL2NormProofShape,
+) -> Result<Option<InnerCommitMatrixParams>, AkitaError> {
     let collision_l2_sq =
-        role_a_collision_l2_sq_for_response_bound(challenge_mass, response_l2_sq_cap)
+        role_a_collision_l2_sq_for_response_bound(collision_operator_bound, response_l2_sq_cap)
             .ok_or_else(|| AkitaError::InvalidSetup("L2 collision bound overflow".into()))?;
     let Some(table_key) = sis_l2_table_key_for_collision_sq(
         policy.sis_security_policy,
         policy.sis_l2_table_digest,
         policy.sis_modulus_profile,
-        geometry.ring_dimension as u32,
+        ring_dimension as u32,
         collision_l2_sq,
     ) else {
         return Ok(None);
     };
-    let width = u64::try_from(geometry.inner_width)
+    let width = u64::try_from(inner_width)
         .map_err(|_| AkitaError::InvalidSetup("L2 A matrix input width exceeds u64".into()))?;
     if min_secure_l2_rank(table_key, width).is_none() {
         return Ok(None);
     }
     InnerCommitMatrixParams::try_new_l2_with_min_rank(
         table_key,
-        geometry.inner_width,
+        inner_width,
         response_l2_sq_cap,
         norm_proof_shape,
     )
@@ -134,6 +156,7 @@ pub fn projected_collision_role_price(
     let ScheduleSisBound::Linf(coeff_linf_bound) = rounded_up_collision_bound(
         policy.sis_security_policy,
         policy.sis_table_digest,
+        policy.sis_l2_table_digest,
         policy.sis_modulus_profile,
         role,
         role_dimension,

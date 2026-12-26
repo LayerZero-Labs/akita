@@ -26,8 +26,13 @@ where
         let group = u32::try_from(group_index).map_err(|_| AkitaError::InvalidProof)?;
         let drawn = {
             let mut live = VerifierFoldDraw::new(grinding.state_mut(), level, group);
-            draw_group_fold_challenges::<F, E, _>(&mut live, &group_lp, k_g)?
-                .ok_or(AkitaError::InvalidProof)?
+            draw_group_fold_challenges::<F, E, _>(
+                &mut live,
+                &group_lp,
+                lp.fold_challenge_rule(),
+                k_g,
+            )?
+            .ok_or(AkitaError::InvalidProof)?
         };
         let coordinate_count = group_lp
             .num_live_blocks()

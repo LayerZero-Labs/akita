@@ -292,7 +292,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod masked_tests {
+pub(crate) mod masked_tests {
     use super::*;
     use akita_params::PolynomialGroupLayout;
     use akita_transcript::{ProofChannel, ProtocolContextRecord};
@@ -301,8 +301,9 @@ mod masked_tests {
     type F = Prime32Offset99;
     type E = FpExt4<F>;
 
-    struct MaskedMockChannel {
-        touched: bool,
+    /// A masked channel that records whether a caller touched it.
+    pub(crate) struct MaskedMockChannel {
+        pub(crate) touched: bool,
     }
 
     impl ProofChannel for MaskedMockChannel {
@@ -365,9 +366,9 @@ mod masked_tests {
         }
     }
 
-    struct MaskedMockReplay {
-        channel: MaskedMockChannel,
-        grinding_touched: bool,
+    pub(crate) struct MaskedMockReplay {
+        pub(crate) channel: MaskedMockChannel,
+        pub(crate) grinding_touched: bool,
     }
 
     impl GrindingReplay for MaskedMockReplay {

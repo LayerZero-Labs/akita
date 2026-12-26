@@ -3,6 +3,8 @@
 pub(crate) mod opening_claims;
 pub(crate) mod opening_semantics;
 pub(crate) mod physical_l2_norm;
+#[cfg(feature = "projected-l2")]
+pub(crate) mod projected_l2;
 pub(crate) mod relation_claim;
 pub(crate) mod ring_switch;
 pub(crate) mod stage1;

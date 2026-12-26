@@ -47,6 +47,8 @@ pub use golomb_rice::{
     golomb_rice_encode_vec, golomb_rice_max_quotient_for_cap, golomb_rice_total_wire_bits,
     golomb_rice_values_within_cap, golomb_rice_zigzag_width,
 };
+#[cfg(feature = "projected-l2")]
+pub use layout::SquareSetCells;
 pub use layout::{
     accumulate_matrix_field_elements_for_level, accumulate_terminal_matrix_field_elements,
     active_setup_field_len, basis_weights, basis_weights_prefix, checked_opening_source_index,
@@ -63,15 +65,17 @@ pub use layout::{
     validate_setup_prefix_domain, verifier_setup_matrix_capacity_for_schedule,
     verifier_setup_resident_prefix_capacity_for_schedule,
     verifier_setup_reused_prefix_capacity_for_schedule, witness_commitment_domain_len, BasisMode,
-    BlockGeometry, CommitmentRingDims, CommitmentSetupMatrixShape, CommittedGroupParams,
-    CompressionRelationAddressGeometry, DigitRangePlan, FlatBooleanDomain, FlatMatrix,
-    GadgetDigits, GroupOpenPhaseParams, GroupOpeningPlan, InnerRoleParams, IntegerQuotientBounds,
-    IntegerQuotientRows, NttPrefixRequirement, OpenRoleParams, OpeningClaimsLayout, OpeningMethod,
-    OuterRoleParams, PolynomialGroupLayout, PrecommittedGroupAdmissionPolicy,
+    BlockGeometry, ChallengeFilter, CommitmentRingDims, CommitmentSetupMatrixShape,
+    CommittedGroupParams, CompressionRelationAddressGeometry, DigitRangePlan, FlatBooleanDomain,
+    FlatMatrix, FoldChallengeRule, GadgetDigits, GroupOpenPhaseParams, GroupOpeningPlan,
+    InnerRoleParams, IntegerQuotientBounds, IntegerQuotientRows, NttPrefixRequirement,
+    OpenRoleParams, OpeningClaimsLayout, OpeningMethod, OuterRoleParams, PolynomialGroupLayout,
+    PrecommittedGroupAdmissionPolicy, ProjectedCellBounds, ProjectedCells, ProjectedL2Params,
+    ProjectedL2Shape, ProjectedPart, ProjectedPartShape, ProjectedPiece, ProjectedSquareSet,
     RelationAddressGeometry, RelationGroupRows, RelationPolynomial, RelationPolynomialKind,
     RelationRhsLayout, RelationRowFamily, RelationRowGeometry, RelationWitnessGeometry,
-    RingMatrixView, RingOpeningPoint, RingRole, RoleParams, SegmentBound, SetupMatrixCapacity,
-    SetupPrefixSlotId, SetupProjectionGeometry, Stage1StageShape,
+    ResponsePlanes, RingMatrixView, RingOpeningPoint, RingRole, RoleParams, SegmentBound,
+    SetupMatrixCapacity, SetupPrefixSlotId, SetupProjectionGeometry, Stage1StageShape,
     SubringCoefficientPackingGeometry, TailSegmentGroupLayout, TailSegmentLayout,
     TerminalResponseShape, DEV_PROTOCOL, EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS,
     MIN_A_ROLE_FOLD_CHALLENGE_RING_D, SCHEDULE_ARTIFACT_SET, SCHEDULE_CATALOG_SNAPSHOT,
@@ -85,7 +89,7 @@ pub use ring_relation_mode::{RelationCandidateTopology, RingRelationMode, RingRe
 pub use schedule::{
     detect_field_modulus, fold_requires_coefficient_packing, r_decomp_levels,
     root_input_witness_len, CommittedGroupBatchProfile, CommittedSourceEncoding, FoldParams,
-    FoldSchedule, FoldScheduleDescriptorStep, FoldScheduleEstimate, FoldSuccessor,
+    FoldPredecessor, FoldSchedule, FoldScheduleDescriptorStep, FoldScheduleEstimate, FoldSuccessor,
     GroupCommitPhaseParams, NextWitnessBindingPolicy, PlannedFoldSchedule,
     PrecommittedGroupProfiles, ScheduleLookupKey, ScheduleLookupOrderKey, ScheduleSisOccurrence,
     ScheduleSisRole, ScheduleSmallModulusOccurrence, TerminalFoldParams,
@@ -105,7 +109,7 @@ pub use sis::{
 };
 pub use tail_golomb_rice_low_bits::{rice_low_bits_for_cap, wire_rice_low_bits};
 pub use terminal_response_policy::{
-    TerminalCell, TerminalCoeffWidth, TerminalResponsePolicyId, TerminalZEncoding,
+    TerminalCell, TerminalCoeffWidth, TerminalResponsePolicyId, TerminalRiceEncoding,
     TERMINAL_I32_CELL_LIMIT,
 };
 pub use transcript_grinding::{
@@ -116,7 +120,8 @@ pub use transcript_grinding::{
     FOLD_COORDINATE_ORACLE_REVISION, FOLD_RESPONSE_ATTEMPTS, FOLD_RESPONSE_NONCE_BITS,
     GRINDING_CHECK_BYTES, GRINDING_ENCODING_VERSION, GRINDING_LITTLE_ENDIAN_BIT_ORDER,
     GRINDING_NONCE_SLACK_BITS, GRINDING_QUERY_POLICY_REVISION, MAX_GRINDING_BITS,
-    MAX_SETUP_BATCH_CLAIMS, TRANSCRIPT_GRINDING_QUERY_LIMIT, TRANSCRIPT_SECURITY_BITS,
+    MAX_PROJECTION_PARTS, MAX_SETUP_BATCH_CLAIMS, TRANSCRIPT_GRINDING_QUERY_LIMIT,
+    TRANSCRIPT_SECURITY_BITS,
 };
 pub use transcript_grinding_plan::{
     derive_setup_batch_grinding_plan, derive_transcript_grinding_plan_from_public_shape,

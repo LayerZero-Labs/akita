@@ -178,16 +178,24 @@ schedule-selected Linf security cap on an L2 route.
 With the off-by-default `projected-l2` feature, a catalog whose policy is
 `TerminalResponsePolicyId::I32CellsSearchedRiceV1` fixes an L2-route
 terminal's encoding by schedule constants, never by the proof. Its cell width
-is `I32` with $X_{\mathrm{term}}=\lfloor B_{2,z}\rfloor$ when that exceeds
-`32767`, and `I16` otherwise; every coefficient of a response that satisfies
-(8) is at most $\lfloor B_{2,z}\rfloor$. An `I32` group carries no Linf cap
-(the route stays L2), and its values decode as `i32` within
+is `I32` with
+$X_{\mathrm{term}}=\min(\lfloor B_{2,z}\rfloor,\beta_\infty)$ when that
+exceeds `32767`, and `I16` otherwise. Every coefficient of a response that
+satisfies (8) is at most $\lfloor B_{2,z}\rfloor$, and every coefficient of an
+honest response is at most $\beta_\infty$, the `sis::fold_witness_beta_inf`
+envelope of the terminal fold at the witness bound of the fold it reads,
+doubled under the tensor subfield projection
+(`FoldSchedule::terminal_response_beta_inf`). An `I32` group carries no Linf
+cap (the route stays L2), and its values decode as `i32` within
 $X_{\mathrm{term}}\le 2^{31}-2^{15}-1$. Its Golomb Rice width is $k^*$, the
 least $k<64$ minimizing the Cauchy-Schwarz payload bound
 $P(k)=\lceil(n(k+1)+\lfloor 2\lfloor\sqrt{n B_{2,z}^2}\rfloor/2^k\rfloor)/8\rceil$
 for $n$ coefficients, and its payload budget is $P(k^*)$. Schedule validation
-recomputes all three. Every response that satisfies (8) fits the width and the
-budget, so neither refuses an honest response.
+recomputes all three. On each proof the verifier, which sees the terminal
+alone, checks that `I32` cells sit on an L2 route with
+$X_{\mathrm{term}}\le\lfloor B_{2,z}\rfloor$; soundness rests on (8). Every
+honest response that satisfies (8) fits the width and the budget, so neither
+refuses it.
 
 The prover may search over the bounded fold-response nonces to find a
 response that satisfies these bounds. The verifier reconstructs the selected

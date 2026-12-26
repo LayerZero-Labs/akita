@@ -1,6 +1,6 @@
 use akita_params::schedule::*;
 use akita_params::test_fixtures::{committed_params, committed_params_with_geometry};
-use akita_params::{CommittedGroupParams, OpeningMethod};
+use akita_params::{CommittedGroupParams, FoldPredecessor, OpeningMethod};
 use jolt_poly::{CompressedPoly, OmittedConstantPoly};
 
 #[test]
@@ -739,6 +739,8 @@ fn planned_level_bytes_match_non_offloaded_payload_at_all_bases() {
         assert_eq!(
                 FoldProofShape::derive(
                     &lp,
+                    &opening_layout,
+                    1,
                     lp.relation_address_geometry(
                         &opening_layout,
                         1,
@@ -746,6 +748,7 @@ fn planned_level_bytes_match_non_offloaded_payload_at_all_bases() {
                         output_witness_len,
                     )
                     .unwrap(),
+                    FoldPredecessor::Root,
                     Some(&next_lp),
                 )
                 .and_then(|shape| shape.encoded_len(128, 128))
@@ -879,6 +882,8 @@ fn planned_batched_root_bytes_match_non_offloaded_payload_at_all_bases() {
         assert_eq!(
                 FoldProofShape::derive(
                     &lp,
+                    &opening_layout,
+                    1,
                     lp.relation_address_geometry(
                         &opening_layout,
                         1,
@@ -886,6 +891,7 @@ fn planned_batched_root_bytes_match_non_offloaded_payload_at_all_bases() {
                         output_witness_len,
                     )
                     .unwrap(),
+                    FoldPredecessor::Root,
                     Some(&next_lp),
                 )
                 .and_then(|shape| shape.encoded_len(128, 128))

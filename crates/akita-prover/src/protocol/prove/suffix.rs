@@ -188,6 +188,7 @@ where
         grinding,
         level,
         &step.params,
+        schedule.fold_predecessor(index + 1)?,
         next_params,
         step.output_witness_len,
         next_binding,

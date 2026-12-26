@@ -7,12 +7,13 @@ use crate::coefficient_packing_relation::{
 use crate::fold::FoldSetup;
 use crate::relation::evaluation_trace::PreparedEvaluationTrace;
 use crate::relation::Stage2RelationWeights;
-use crate::stages::ring_switch::RingSwitchVerifyOutput;
-use crate::stages::stage1::Stage1Replay;
+use crate::stages::ring_switch::{PreparedStage2Compression, RingSwitchVerifyOutput};
 use akita_error::AkitaError;
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
 use akita_types::AkitaVerifierSetup;
+#[cfg(feature = "projected-l2")]
+use akita_types::ProjectedL2Terms;
 use akita_types::{
     AkitaExpandedSetup, CompressionRelationWeights, FpExtEncoding, NegativeBinarySupport,
     NormCheckTerms, OpeningFamily, ReducedCompressionRelationWeights, RelationSumcheckWeights,
@@ -143,6 +144,38 @@ impl<E: Field, V> Stage2OpeningSemantics<'_, E, V> {
     }
 }
 
+/// What a fold's norm-check terms read: Stage 1's final point, range image
+/// and batching coefficient `γ` on a digit-range level, the square and
+/// projection terms on a projected-L2 level.
+pub(crate) enum NormCheckReplay<E: Field, V = E> {
+    DigitRange {
+        point: Vec<E>,
+        range_image_evaluation: V,
+        batching: E,
+    },
+    #[cfg(feature = "projected-l2")]
+    ProjectedL2(ProjectedL2Terms<E>),
+}
+
+impl<E: Field, V: Clone> NormCheckReplay<E, V> {
+    /// The level's norm-check terms of Stage 2.
+    pub(crate) fn terms(&self) -> NormCheckTerms<'_, E, V> {
+        match self {
+            Self::DigitRange {
+                point,
+                range_image_evaluation,
+                batching,
+            } => NormCheckTerms::RangeImage {
+                point,
+                range_image_evaluation: range_image_evaluation.clone(),
+                batching: *batching,
+            },
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(terms) => terms.norm_check(),
+        }
+    }
+}
+
 /// The verifier's Stage 2 terms: the terms of the prover's
 /// `RelationSumcheckTerms`, each with the source the verifier evaluates its
 /// weights from.
@@ -152,11 +185,11 @@ impl<E: Field, V> Stage2OpeningSemantics<'_, E, V> {
 /// [`Self::weights_at`] evaluates each term at the Stage 2 point `r`, and
 /// [`RelationSumcheckTermWeights::accumulate`] sums the terms.
 pub(crate) struct RelationSumcheckTerms<'a, F: Field, E: Field, V = E> {
-    norm_check: NormCheckTerms<'a, E, V>,
-    relation: RelationTerm<'a, F, E>,
-    opening: Stage2OpeningSemantics<'a, E, V>,
-    response_norm: Option<&'a ResponseNormTerm<E>>,
-    compression: Option<&'a CompressionTerms<'a, E>>,
+    pub(crate) norm_check: NormCheckTerms<'a, E, V>,
+    pub(crate) relation: RelationTerm<'a, F, E>,
+    pub(crate) opening: Stage2OpeningSemantics<'a, E, V>,
+    pub(crate) response_norm: Option<ResponseNormTerm<E>>,
+    pub(crate) compression: Option<CompressionTerms<'a, E>>,
 }
 
 /// The ring relation's Stage 2 term, compressed RHS included: its claim and
@@ -184,10 +217,49 @@ pub(crate) enum RelationWeightSource<E> {
 pub(crate) struct CompressionTerms<'a, E: Field> {
     pub(crate) relation: CompressionRelation<'a, E>,
     pub(crate) support: &'a NegativeBinarySupport,
-    /// Equality point `r₁` of the binary check, Stage 1's final point.
+    /// Equality point `r₁` of the binary check: Stage 1's final point on a
+    /// digit-range level, `τ_C` on a projected-L2 level.
     pub(crate) point: Vec<E>,
     /// Batching coefficient `ρ` of the binary check.
     pub(crate) binary_batching: E,
+}
+
+impl<'a, E: Field> CompressionTerms<'a, E> {
+    /// The terms of a compressed level, at the binary check's equality point
+    /// `point`, with `ρ` drawn at the level's `CompressionBinary` site; `None`
+    /// on a raw level, which draws nothing.
+    pub(crate) fn draw<F, G>(
+        rs: &'a RingSwitchVerifyOutput<E>,
+        point: Option<&[E]>,
+        grinding: &mut G,
+        level: u32,
+    ) -> Result<Option<Self>, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: ExtField<F> + ChallengeCodec,
+        G: ClaimReplay<F, E>,
+    {
+        let (relation, support) = match &rs.compression {
+            PreparedStage2Compression::Raw => return Ok(None),
+            PreparedStage2Compression::QuotientLift { weights, support } => {
+                (CompressionRelation::QuotientLift(weights), support)
+            }
+            PreparedStage2Compression::ReducedEvaluation { weights, support } => {
+                (CompressionRelation::ReducedEvaluation(weights), support)
+            }
+        };
+        let point = point.ok_or_else(|| {
+            AkitaError::Internal("a compressed level has no binary-check point".into())
+        })?;
+        Ok(Some(Self {
+            relation,
+            support,
+            point: point.to_vec(),
+            binary_batching: grinding.grinded_ext_challenge::<E>(
+                akita_params::GrindingSite::CompressionBinary { level },
+            )?,
+        }))
+    }
 }
 
 /// The prepared relation rows of the compression digits, by relation mode.
@@ -226,15 +298,17 @@ impl<E: Field> CompressionTerms<'_, E> {
 /// Each Stage 2 term's weights at the Stage 2 point, before
 /// [`Self::accumulate`] sums them into `ω₀`, `ω₁` and `ω₂`.
 ///
-/// Extension seam: projected L2 norm check (#538). A shift `T_g` of a segment
-/// `g` adds `−T_g·μ_g·ω_g^rec(r)` to `ω₀`, and the compression flip bit `f`
-/// replaces `ω_C(r)` by `(1 − 2f)·ω_C(r)` in `ω₁` and adds `−f·ω_C(r)` to
-/// `ω₀`. Both corrections read components this value keeps apart:
-/// `ω_C(r)` is [`CompressionWeights::relation`], and `ω_g^rec(r)` is the part
-/// of the relation, opening and response-norm weights at `g`'s cells, which
-/// their evaluators split out once a segment is shifted. The corrections are
-/// applied in [`Self::accumulate`], so the terms' evaluators and the
-/// verifier's final check stay as they are.
+/// Extension seam: projected L2 norm check (#538). A shift `T_g` of a witness
+/// segment `g` adds `−T_g·μ_g·ω_g^rec(r)` to `ω₀`, where `ω_g^rec(r)` is the
+/// part of `ω₁(r)` through which consumers read `g` in recomposed form (the
+/// relation, opening and response-norm weights on `g`'s cells) and
+/// `μ_g = (Σ_k w_{g,k})⁻¹` inverts the sum of `g`'s digit-plane weights. The
+/// compression flip bit `f` rescales `ω_C(r)` by `(1 − 2f)` in `ω₁` and adds
+/// `−f·ω_C(r)` to `ω₀`. This value keeps `ω_C(r)`
+/// ([`CompressionWeights::relation`]) apart from the other weights; reading
+/// `ω_g^rec(r)` takes evaluators restricted to `g`'s cells. Both corrections
+/// are applied in [`Self::accumulate`], and the final check reads only the
+/// accumulators.
 pub(crate) struct RelationSumcheckTermWeights<E> {
     pub(crate) norm_check: RelationSumcheckWeights<E>,
     /// The ring relation's linear weight.
@@ -279,34 +353,11 @@ impl<E: Field> RelationSumcheckTermWeights<E> {
     }
 }
 
-impl<'a, F, E, V> RelationSumcheckTerms<'a, F, E, V>
+impl<F, E, V> RelationSumcheckTerms<'_, F, E, V>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
 {
-    /// Collect the fold's terms: the norm check, response norm and
-    /// compression terms Stage 1 drew, the ring relation, and the opening.
-    pub(crate) fn new(
-        stage1: &'a Stage1Replay<'a, E, V>,
-        relation: RelationTerm<'a, F, E>,
-        opening: Stage2OpeningSemantics<'a, E, V>,
-    ) -> Self
-    where
-        V: Clone,
-    {
-        Self {
-            norm_check: NormCheckTerms::RangeImage {
-                point: &stage1.point,
-                range_image_evaluation: stage1.range_image_evaluation.clone(),
-                batching: stage1.batching_coeff,
-            },
-            relation,
-            opening,
-            response_norm: stage1.response_norm.as_ref(),
-            compression: stage1.compression.as_ref(),
-        }
-    }
-
     /// The Stage 2 input claim in the claim algebra of `G`. The compression
     /// binary check claims zero.
     pub(crate) fn input_claim<G>(&self) -> V
@@ -314,19 +365,14 @@ where
         E: ChallengeCodec,
         G: ClaimReplay<F, E, Claim = V>,
     {
-        let NormCheckTerms::RangeImage {
-            range_image_evaluation,
-            batching,
-            ..
-        } = &self.norm_check;
         let claim = G::add(
             &G::add(
-                &G::scale(range_image_evaluation, *batching),
+                &self.norm_check.claim_with(G::scale, G::constant),
                 &G::constant(self.relation.claim),
             ),
             self.opening.opening_claim(),
         );
-        match self.response_norm {
+        match &self.response_norm {
             Some(term) => G::add(&claim, &G::constant(term.claim())),
             None => claim,
         }
@@ -380,6 +426,7 @@ where
         };
         let compression = self
             .compression
+            .as_ref()
             .map(|compression| {
                 let _span = tracing::info_span!(
                     "stage2_compression_oracle",
@@ -394,6 +441,7 @@ where
             .transpose()?;
         let response_norm = self
             .response_norm
+            .as_ref()
             .map(|response_norm| response_norm.weights_at(point))
             .transpose()?;
         let norm_check = {

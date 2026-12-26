@@ -125,7 +125,11 @@ compression-weights-crosscheck = ["akita-types/compression-weights-crosscheck"]
 # Dev protocol (`docs/branches.md`); see `akita-params`.
 dev-protocol = ["akita-params/dev-protocol"]
 # Projected L2 norm check (#538, default off); see `akita-params`.
-projected-l2 = ["akita-params/projected-l2"]
+projected-l2 = [
+  "akita-params/projected-l2",
+  "akita-types/projected-l2",
+  "akita-verifier/projected-l2",
+]
 [dependencies]
 akita-error = { version = "0.1.0", path = "../akita-error" }
 akita-algebra = { version = "0.1.0", path = "../akita-algebra" }

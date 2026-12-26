@@ -135,21 +135,23 @@ fn check_configuration(coefficient_bits: usize, live_lanes: usize, mode: WeightM
             }
         }
         AdditionalRelationTerms::new(
-            &packed_witness,
+            packed_witness.len(),
             domain_len,
             weights.to_vec(),
-            &intervals,
-            &binary_point,
-            rho,
+            Some(&NegativeBinaryTerm {
+                intervals: intervals.to_vec(),
+                point: binary_point,
+                batching: rho,
+            }),
         )
         .unwrap()
     });
     let additional_claim = additional
         .as_ref()
-        .map_or_else(F::zero, |terms| terms.input_claim(&packed_witness));
+        .map_or_else(F::zero, |terms| terms.input_claim(packed_witness.view()));
     let mut prover = RelationRangeImageProver::new(
         gamma,
-        packed_witness,
+        WitnessCoeffs::Packed(packed_witness),
         &point,
         direct.range_image,
         8,
@@ -355,7 +357,7 @@ fn check_response_norm_source(basis: usize, with_trace: bool, wide_digits: bool)
     }
     let mut prover = RelationRangeImageProver::new(
         batching,
-        packed_witness,
+        WitnessCoeffs::Packed(packed_witness),
         &point,
         range_image_evaluation,
         basis,

@@ -100,6 +100,7 @@ pub(super) fn derive_outer_commitment_candidate(
     let Some(ScheduleSisBound::Linf(norm_t)) = rounded_up_collision_bound(
         policy.sis_security_policy,
         policy.sis_table_digest,
+        policy.sis_l2_table_digest,
         policy.sis_modulus_profile,
         akita_params::SisMatrixRole::Outer,
         dimensions.d_b(),

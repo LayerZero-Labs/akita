@@ -15,7 +15,7 @@ use super::{
     AKITA_INSTANCE_DESCRIPTOR_VERSION, MAX_TRUSTED_CATALOG_ROWS,
     MAX_TRUSTED_SCHEDULE_ARTIFACT_ROW_BYTES,
 };
-use akita_params::{OpeningScheduleSelection, ScheduleRowDigest};
+use akita_params::{FoldSchedule, OpeningScheduleSelection, ScheduleRowDigest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -23,6 +23,28 @@ use std::collections::BTreeSet;
 /// `FoldSchedule::root_accumulated_setup_prefix_len` to every carried row, so
 /// views written by an earlier version must be regenerated.
 const VERIFIER_MAGIC: [u8; 8] = *b"AKSCVFY2";
+
+/// Magic of a view that carries a row a version-2 reader cannot decode
+/// ([`needs_version_3`]). A view is written at the oldest version that
+/// carries every one of its rows, and a version-2 reader rejects this magic
+/// as an unsupported version.
+const VERIFIER_MAGIC_V3: [u8; 8] = *b"AKSCVFY3";
+
+/// Whether `schedule`'s binary form needs version 3: a level with a
+/// projected-L2 stored form, whose Euclidean B and D keys are bare table keys
+/// and whose form takes the third state of its `successor_block_len` slot, or
+/// a terminal group with `I32` cells, which take the third state of its
+/// `z_linf_cap` slot. A version-2 reader decodes both slots as `Option`s.
+pub(super) fn needs_version_3(schedule: &FoldSchedule) -> bool {
+    schedule.has_projected_l2_level()
+        || schedule
+            .terminal
+            .response_shape
+            .layout
+            .groups
+            .iter()
+            .any(|group| !group.coeff_width.is_i16())
+}
 
 /// Byte bound for a view: the full identity list plus one JSON row's budget
 /// for the carried rows. It bounds decoding before any count check runs.
@@ -87,6 +109,11 @@ impl ValidatedScheduleCatalog {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let magic = if rows.iter().any(|row| needs_version_3(&row.schedule)) {
+            VERIFIER_MAGIC_V3
+        } else {
+            VERIFIER_MAGIC
+        };
         let row_digests = match &self.coverage {
             CatalogCoverage::Complete => self
                 .rows()
@@ -96,7 +123,7 @@ impl ValidatedScheduleCatalog {
             CatalogCoverage::Selected { row_digests } => row_digests.concat(),
         };
         let artifact = BinaryVerifierCatalog {
-            magic: VERIFIER_MAGIC,
+            magic,
             protocol_epoch: AKITA_INSTANCE_DESCRIPTOR_VERSION,
             policy_digest: self.policy_digest,
             family_name: self.family_name.clone(),
@@ -140,7 +167,7 @@ impl ValidatedScheduleCatalog {
             .map_err(|error| {
                 AkitaError::InvalidSetup(format!("invalid verifier catalog header: {error}"))
             })?;
-        if header.magic != VERIFIER_MAGIC
+        if ![VERIFIER_MAGIC, VERIFIER_MAGIC_V3].contains(&header.magic)
             || header.protocol_epoch != AKITA_INSTANCE_DESCRIPTOR_VERSION
         {
             return Err(AkitaError::InvalidSetup(
@@ -213,7 +240,8 @@ impl ValidatedScheduleCatalog {
         );
         catalog.coverage = CatalogCoverage::Selected { row_digests };
         // Like the JSON artifact, a view has one encoding: re-encoding rejects
-        // overlong varints and carried rows out of digest order.
+        // overlong varints, carried rows out of digest order and a version
+        // other than the one the carried rows select.
         let selections = catalog
             .rows()
             .map(|row| row.selection())

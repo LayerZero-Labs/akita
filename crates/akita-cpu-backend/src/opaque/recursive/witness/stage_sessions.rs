@@ -1,5 +1,6 @@
 use super::handles_and_relation::ConsumerRelationWitness;
 use crate::opaque::sumcheck::{digit_range, relation_range_image};
+use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_error::AkitaError;
 use akita_prover::backend::RelationCompiler;
 use digit_range::DigitRangeProver;
@@ -385,7 +386,7 @@ where
         let live_lanes = witness.len() >> coefficient_bits;
         let prover = relation_range_image::RelationRangeImageProver::new(
             batching,
-            witness,
+            WitnessCoeffs::Packed(witness),
             stage1_point,
             range_image_evaluation,
             8,
@@ -506,7 +507,7 @@ where
         let request = terms.relation();
         let domain = request.relation_plan.digit_witness_domain();
         let geometry = request.relation_plan.relation_address_geometry();
-        if witness.packed.len() != domain.live_len() {
+        if witness.coeffs.len() != domain.live_len() {
             return Err(AkitaError::InvalidInput(
                 "Stage 2 plan disagrees with its witness manifest".into(),
             ));
@@ -515,24 +516,9 @@ where
         let live_lane_count = geometry.live_relation_lane_count();
         let lane_bits = geometry.relation_lane_variable_count();
         let coefficient_bits = geometry.relation_coefficient_variable_count();
-        let weights = prepared.compile_relation(&terms)?;
-        let additional = (!weights.linear.is_empty() || !weights.binary_intervals.is_empty())
-            .then(|| {
-                let binary = terms.compression_binary().ok_or_else(|| {
-                    AkitaError::Internal(
-                        "compressed Stage 2 weights lack the compression binary term".into(),
-                    )
-                })?;
-                relation_range_image::AdditionalRelationTerms::new(
-                    &witness.packed,
-                    domain.domain_len(),
-                    weights.linear,
-                    &weights.binary_intervals,
-                    binary.point,
-                    binary.batching,
-                )
-            })
-            .transpose()?;
+        let mut weights = prepared.compile_relation(&terms)?;
+        let additional =
+            weights.take_additional_terms(witness.coeffs.len(), domain.domain_len())?;
         let relation_linear_claim = terms.linear_claim();
         let relation_weights = match weights.ordinary {
             crate::opaque::RelationWeightDescription::QuotientFactored(weights) => {
@@ -545,11 +531,15 @@ where
                 relation_range_image::DenseRelationWeights::new(evaluations, live_len)?,
             ),
         };
-        let akita_types::NormCheckTerms::RangeImage {
-            point: stage1_point,
-            range_image_evaluation,
-            batching: batching_coefficient,
-        } = terms.norm_check();
+        // Extension seam: projected L2 norm check (#538). The CPU backend has
+        // no kernels for its Stage 2 terms.
+        let Some((stage1_point, &range_image_evaluation, batching_coefficient)) =
+            terms.norm_check().range_image()
+        else {
+            return Err(AkitaError::UnsupportedSchedule(
+                "the CPU backend has no projected L2 Stage 2 kernels".into(),
+            ));
+        };
         let mut linear_terms = match terms.into_opening() {
             crate::opaque::Stage2OpeningDescription::EvaluationTrace {
                 trace,
@@ -602,7 +592,7 @@ where
         }
         let prover = relation_range_image::RelationRangeImageProver::new(
             batching_coefficient,
-            witness.packed,
+            witness.coeffs,
             stage1_point,
             range_image_evaluation,
             basis,
@@ -643,7 +633,7 @@ where
         }
         let session_state = digit_range::DigitRangeSession::new(
             DigitRangeProver::from_packed_digits(
-                witness.packed.clone(),
+                witness.coeffs.packed()?.clone(),
                 plan.digit_range(),
                 plan.domain(),
                 plan.equality(),

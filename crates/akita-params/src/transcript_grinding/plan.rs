@@ -1,14 +1,16 @@
 //! Schedule-owned grinding-plan derivation from public geometry.
 
+use crate::proof_size::NormCheck;
 use crate::transcript_grinding::{
     GrindingPlanAccumulator, GrindingPlanSink, PlannerEdgeSink, SumcheckRoundBatch,
 };
 use crate::{
     independent_batch_loss_factor, multilinear_point_loss_factor, polynomial_identity_loss_factor,
     powers_batch_loss_factor, ring_switch_alpha_loss_factor, ChallengeFieldOrder,
-    CommittedGroupParams, FoldChallengeCost, FoldProofShape, FoldSchedule, FoldSuccessor,
-    GrindingPlan, GrindingRun, GrindingSite, OpeningClaimsLayout, PolynomialGroupLayout,
-    RelationAddressGeometry, SumcheckProtocol, TranscriptGrindingCost, MAX_SETUP_BATCH_CLAIMS,
+    CommittedGroupParams, FoldChallengeCost, FoldPredecessor, FoldProofShape, FoldSchedule,
+    FoldSuccessor, GrindingPlan, GrindingRun, GrindingSite, OpeningClaimsLayout,
+    PolynomialGroupLayout, RelationAddressGeometry, SumcheckProtocol, TranscriptGrindingCost,
+    MAX_SETUP_BATCH_CLAIMS,
 };
 use akita_error::{
     narrowing::{usize_to_u32, usize_to_u64},
@@ -66,6 +68,10 @@ pub fn transcript_grinding_cost_for_planner_edge(
         claim_extension_degree,
         level,
         params,
+        // Extension seam: projected L2 norm check (#538). Only a projected-L2
+        // level reads its predecessor, and the planner places none;
+        // projected-L2 placement passes the edge's predecessor here.
+        FoldPredecessor::Unplanned,
         relation_geometry,
         layout,
         successor,
@@ -131,6 +137,7 @@ pub fn derive_transcript_grinding_plan_from_public_shape(
         claim_extension_degree,
         0,
         &schedule.root.params,
+        FoldPredecessor::Root,
         root_relation_geometry,
         root_layout,
         root_successor,
@@ -160,6 +167,7 @@ pub fn derive_transcript_grinding_plan_from_public_shape(
             claim_extension_degree,
             level,
             &fold.params,
+            schedule.fold_predecessor(index + 1)?,
             relation_geometry,
             &layout,
             successor,
@@ -188,6 +196,7 @@ fn append_nonterminal(
     extension_degree: usize,
     level: u32,
     params: &CommittedGroupParams,
+    predecessor: FoldPredecessor<'_>,
     relation_geometry: RelationAddressGeometry,
     layout: &OpeningClaimsLayout,
     successor: FoldSuccessor<'_>,
@@ -208,6 +217,36 @@ fn append_nonterminal(
     sink.push(GrindingRun::fold_response(level))?;
     sink.fold_queries(level, params, layout)?;
 
+    let successor_opening_vars = successor.recursive_opening_num_vars()?;
+    let rounds = relation_geometry.relation_point_variable_count();
+    if rounds > successor_opening_vars {
+        return Err(AkitaError::InvalidSetup(
+            "grinding Stage 2 point exceeds successor opening width".into(),
+        ));
+    }
+    let shape = FoldProofShape::derive(
+        params,
+        layout,
+        extension_degree,
+        relation_geometry,
+        predecessor,
+        match successor {
+            FoldSuccessor::Recursive(next) => Some(next),
+            FoldSuccessor::Terminal(_) => None,
+        },
+    )?;
+    if let Some(projected) = shape.projected_l2() {
+        sink.push(GrindingRun::projection_seeds(
+            level,
+            projected.parts().len(),
+        )?)?;
+        sink.push(GrindingRun::proof_of_work(
+            GrindingSite::ProjectionLambda { level },
+            independent_batch_loss_factor(projected.image_challenges())?,
+            challenge_order,
+        )?)?;
+    }
+
     let alpha_loss = params
         .validated_groups(layout)?
         .iter()
@@ -223,81 +262,70 @@ fn append_nonterminal(
         challenge_order,
     )?)?;
 
-    let successor_opening_vars = successor.recursive_opening_num_vars()?;
-    let rounds = relation_geometry.relation_point_variable_count();
-    if rounds > successor_opening_vars {
-        return Err(AkitaError::InvalidSetup(
-            "grinding Stage 2 point exceeds successor opening width".into(),
-        ));
+    if shape.draws_tau0_point(params.payload_mode) {
+        sink.push(GrindingRun::proof_of_work(
+            GrindingSite::Tau0Point { level },
+            multilinear_point_loss_factor(rounds)?,
+            challenge_order,
+        )?)?;
     }
-    sink.push(GrindingRun::proof_of_work(
-        GrindingSite::Tau0Point { level },
-        multilinear_point_loss_factor(rounds)?,
-        challenge_order,
-    )?)?;
     sink.push(GrindingRun::proof_of_work(
         GrindingSite::Tau1Point { level },
         multilinear_point_loss_factor(params.relation_row_index_num_vars(layout)?)?,
         challenge_order,
     )?)?;
 
-    let shape = FoldProofShape::derive(
-        params,
-        relation_geometry,
-        match successor {
-            FoldSuccessor::Recursive(next) => Some(next),
-            FoldSuccessor::Terminal(_) => None,
-        },
-    )?;
-    let stage1 = shape.norm_check();
-    for (stage_index, stage_shape) in stage1.stages().enumerate() {
-        let stage = usize_to_u32(stage_index, "Stage 1 grinding stage")?;
-        let full_round_degree =
-            stage_shape.sumcheck_proof.1.checked_add(1).ok_or_else(|| {
-                AkitaError::InvalidSetup("Stage 1 full round degree overflow".into())
+    // A projected-L2 level has no Stage 1 and runs no physical-L2 engine.
+    if let NormCheck::DigitRange(stage1) = shape.norm_check() {
+        for (stage_index, stage_shape) in stage1.stages().enumerate() {
+            let stage = usize_to_u32(stage_index, "Stage 1 grinding stage")?;
+            let full_round_degree =
+                stage_shape.sumcheck_proof.1.checked_add(1).ok_or_else(|| {
+                    AkitaError::InvalidSetup("Stage 1 full round degree overflow".into())
+                })?;
+            sink.sumcheck_rounds(SumcheckRoundBatch {
+                challenge_order,
+                protocol: SumcheckProtocol::Stage1,
+                level,
+                stage,
+                rounds: stage_shape.sumcheck_proof.0,
+                degree: full_round_degree,
             })?;
-        sink.sumcheck_rounds(SumcheckRoundBatch {
-            challenge_order,
-            protocol: SumcheckProtocol::Stage1,
-            level,
-            stage,
-            rounds: stage_shape.sumcheck_proof.0,
-            degree: full_round_degree,
-        })?;
-        if stage_shape.child_claims > 0 {
+            if stage_shape.child_claims > 0 {
+                sink.push(GrindingRun::proof_of_work(
+                    GrindingSite::Stage1InterstageBatch { level, stage },
+                    powers_batch_loss_factor(stage_shape.child_claims)?,
+                    challenge_order,
+                )?)?;
+            }
+        }
+        if let Some(norm) = stage1.norm {
+            if norm.subclaims > 0 {
+                sink.push(GrindingRun::proof_of_work(
+                    GrindingSite::L2SubclaimBatch { level },
+                    powers_batch_loss_factor(norm.subclaims)?,
+                    challenge_order,
+                )?)?;
+            }
             sink.push(GrindingRun::proof_of_work(
-                GrindingSite::Stage1InterstageBatch { level, stage },
-                powers_batch_loss_factor(stage_shape.child_claims)?,
+                GrindingSite::L2NormMerge { level },
+                1,
+                challenge_order,
+            )?)?;
+            sink.sumcheck_rounds(SumcheckRoundBatch {
+                challenge_order,
+                protocol: SumcheckProtocol::PhysicalL2,
+                level,
+                stage: 0,
+                rounds: norm.rounds,
+                degree: norm.degree,
+            })?;
+            sink.push(GrindingRun::proof_of_work(
+                GrindingSite::L2VirtualBatch { level },
+                polynomial_identity_loss_factor(norm.virtual_evaluations)?,
                 challenge_order,
             )?)?;
         }
-    }
-    if let Some(norm) = stage1.norm {
-        if norm.subclaims > 0 {
-            sink.push(GrindingRun::proof_of_work(
-                GrindingSite::L2SubclaimBatch { level },
-                powers_batch_loss_factor(norm.subclaims)?,
-                challenge_order,
-            )?)?;
-        }
-        sink.push(GrindingRun::proof_of_work(
-            GrindingSite::L2NormMerge { level },
-            1,
-            challenge_order,
-        )?)?;
-        sink.sumcheck_rounds(SumcheckRoundBatch {
-            challenge_order,
-            protocol: SumcheckProtocol::PhysicalL2,
-            level,
-            stage: 0,
-            rounds: norm.rounds,
-            degree: norm.degree,
-        })?;
-        sink.push(GrindingRun::proof_of_work(
-            GrindingSite::L2VirtualBatch { level },
-            polynomial_identity_loss_factor(norm.virtual_evaluations)?,
-            challenge_order,
-        )?)?;
     }
     if params.payload_mode.is_compressed() {
         sink.push(GrindingRun::proof_of_work(
@@ -306,9 +334,13 @@ fn append_nonterminal(
             challenge_order,
         )?)?;
     }
+    let stage2_batch_loss = match shape.projected_l2() {
+        Some(projected) => independent_batch_loss_factor(projected.stage2_batching_coefficients())?,
+        None => 1,
+    };
     sink.push(GrindingRun::proof_of_work(
         GrindingSite::Stage2Batch { level },
-        1,
+        stage2_batch_loss,
         challenge_order,
     )?)?;
     let stage2 = shape.stage2_sumcheck();
@@ -430,7 +462,7 @@ pub fn fold_challenge_runs(
             .num_polynomials()
             .checked_mul(group_params.num_live_blocks())
             .ok_or_else(|| AkitaError::InvalidSetup("fold coordinate count overflow".into()))?;
-        let family = group_params.fold_challenge_family()?;
+        let family = group_params.fold_challenge_family(params.fold_challenge_rule())?;
         // The set size does not depend on the count, but the message must fit.
         family.message_len(count)?;
         set_bits = set_bits.min(family.set_bits());
@@ -592,6 +624,7 @@ mod tests {
                         1,
                         0,
                         &current,
+                        FoldPredecessor::Root,
                         relation_geometry,
                         &layout,
                         FoldSuccessor::Recursive(&successor),
@@ -608,6 +641,112 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The runs of the projected-L2 fixture's level under `payload_mode`.
+    #[cfg(feature = "projected-l2")]
+    fn projected_l2_level_runs(payload_mode: crate::CommitmentPayloadMode) -> Vec<GrindingRun> {
+        use crate::test_fixtures::{
+            committed_params_with_geometry, projected_l2_relation_geometry, ProjectedL2Fixture,
+        };
+        let fixture = ProjectedL2Fixture::new(1);
+        let mut lp = fixture.lp.clone();
+        lp.payload_mode = payload_mode;
+        lp.projected_l2 = Some(fixture.stored());
+        let geometry = projected_l2_relation_geometry(&lp, &fixture.opening);
+        let successor = committed_params_with_geometry(64, 4, 1024);
+        let mut runs = Vec::new();
+        let mut push = |run| {
+            runs.push(run);
+            Ok(())
+        };
+        append_nonterminal(
+            &mut push,
+            ChallengeFieldOrder::from_full_capacity(128).unwrap(),
+            1,
+            2,
+            &lp,
+            FoldPredecessor::Root,
+            geometry,
+            &fixture.opening,
+            FoldSuccessor::Recursive(&successor),
+            false,
+        )
+        .unwrap();
+        runs
+    }
+
+    /// The sites of `runs` other than fold challenges and sumcheck rounds.
+    #[cfg(feature = "projected-l2")]
+    fn message_and_batch_sites(runs: &[GrindingRun]) -> Vec<GrindingSite> {
+        runs.iter()
+            .map(|run| run.site())
+            .filter(|site| {
+                !matches!(
+                    site,
+                    GrindingSite::FoldChallengeGroup { .. }
+                        | GrindingSite::FoldChallengeWork { .. }
+                        | GrindingSite::SumcheckRound { .. }
+                )
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "projected-l2")]
+    #[test]
+    fn projected_l2_level_replaces_stage1_with_its_sites() {
+        let runs = projected_l2_level_runs(crate::CommitmentPayloadMode::Compressed);
+        let sites = message_and_batch_sites(&runs);
+        let level = 2;
+        assert_eq!(
+            sites,
+            [
+                GrindingSite::FoldResponse { level },
+                GrindingSite::ProjectionSeeds { level },
+                GrindingSite::ProjectionLambda { level },
+                GrindingSite::RingSwitchAlpha { level },
+                GrindingSite::Tau0Point { level },
+                GrindingSite::Tau1Point { level },
+                GrindingSite::CompressionBinary { level },
+                GrindingSite::Stage2Batch { level },
+            ]
+        );
+        assert!(runs.iter().all(|run| !matches!(
+            run.site(),
+            GrindingSite::SumcheckRound {
+                protocol: SumcheckProtocol::Stage1,
+                ..
+            }
+        )));
+        let loss = |site| {
+            runs.iter()
+                .find(|run| run.site() == site)
+                .map(|run| (run.loss_factor(), run.multiplicity()))
+                .unwrap()
+        };
+        assert_eq!(loss(GrindingSite::ProjectionSeeds { level }), (0, 1));
+        // One part of a primary topology has 160 image coordinates.
+        assert_eq!(loss(GrindingSite::ProjectionLambda { level }), (160, 1));
+        // Three square sets and one image part, batched independently.
+        assert_eq!(loss(GrindingSite::Stage2Batch { level }), (4, 1));
+    }
+
+    #[cfg(feature = "projected-l2")]
+    #[test]
+    fn an_uncompressed_projected_l2_level_draws_no_tau0_point() {
+        let runs = projected_l2_level_runs(crate::CommitmentPayloadMode::Raw);
+        let level = 2;
+        assert_eq!(
+            message_and_batch_sites(&runs),
+            [
+                GrindingSite::FoldResponse { level },
+                GrindingSite::ProjectionSeeds { level },
+                GrindingSite::ProjectionLambda { level },
+                GrindingSite::RingSwitchAlpha { level },
+                GrindingSite::Tau1Point { level },
+                GrindingSite::Stage2Batch { level },
+            ]
+        );
     }
 
     #[test]
@@ -638,6 +777,7 @@ mod tests {
             1,
             0,
             &current,
+            FoldPredecessor::Root,
             relation_geometry,
             &layout,
             FoldSuccessor::Recursive(&successor),
@@ -765,6 +905,7 @@ mod tests {
                             1,
                             2,
                             &current,
+                            FoldPredecessor::Root,
                             relation_geometry,
                             &layout,
                             FoldSuccessor::Recursive(&successor),
@@ -778,6 +919,7 @@ mod tests {
                             1,
                             2,
                             &current,
+                            FoldPredecessor::Root,
                             relation_geometry,
                             &layout,
                             FoldSuccessor::Recursive(&successor),
@@ -1013,6 +1155,7 @@ mod tests {
                 1,
                 0,
                 &current,
+                FoldPredecessor::Root,
                 relation_geometry,
                 &layout,
                 FoldSuccessor::Recursive(&successor),

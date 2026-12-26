@@ -45,6 +45,9 @@ mod root_candidates;
 #[cfg(test)]
 #[path = "test/root_setup_accumulation.rs"]
 mod root_setup_accumulation_tests;
+#[cfg(test)]
+#[path = "test/terminal_coeff_width.rs"]
+mod terminal_coeff_width_tests;
 #[cfg(all(test, feature = "catalog-gen"))]
 pub(crate) use root_candidates::{
     exhaustive_root_candidates_for_reference, root_level_candidates_with_fresh_preparation,
@@ -182,6 +185,7 @@ fn materialize_precommitted_group_for_open_basis(
     let Some(required_b_bound) = rounded_up_collision_bound(
         policy.sis_security_policy,
         policy.sis_table_digest,
+        policy.sis_l2_table_digest,
         policy.sis_modulus_profile,
         SisMatrixRole::Outer,
         layout.outer.matrix.ring_dimension(),

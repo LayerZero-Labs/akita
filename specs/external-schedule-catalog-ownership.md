@@ -479,7 +479,17 @@ The magic's last byte is the view format version, and the loader checks it and
 the protocol epoch before decoding any row. Version 2 (`AKSCVFY2`) added the
 root accumulation demand to every carried schedule; a view written by an
 earlier version fails with a version error and must be regenerated with
-`to_verifier_view`.
+`to_verifier_view`. A view is written at the oldest version that carries every
+one of its rows. Version 3 (`AKSCVFY3`) carries the binary states a version-2
+reader cannot decode, each the third state of a slot whose first two encode as
+an `Option`: a level that runs the projected L2 norm check, whose stored form
+takes the `successor_block_len` slot and whose Euclidean B and D keys are bare
+Euclidean table keys, told apart from coefficient-`L∞` keys by the table
+digest; and a terminal group with `I32` cells, which take the `z_linf_cap`
+slot. Every other view is version 2, and a version-2 reader rejects a
+version-3 view with the version error. The binary key form's discriminator is
+the build's current Euclidean table digest, so a new Euclidean table comes with
+a new view version.
 
 A view is as trusted as its bytes. It reproduces the full catalog's digest, but
 it does not authenticate the omitted identities: an application that needs the

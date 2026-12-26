@@ -5,7 +5,7 @@ mod tests {
     //! in the PCS transcript-hardening and protocol-soundness suites.
 
     use akita_params::proof_size::*;
-    use akita_params::{CommittedGroupParams, DigitRangePlan};
+    use akita_params::{CommittedGroupParams, DigitRangePlan, FoldPredecessor};
 
     use akita_challenges::FoldChallengeDistribution;
     use akita_error::AkitaError;
@@ -72,8 +72,15 @@ mod tests {
             successor_ring_dimension,
             output_witness_len,
         )?;
-        FoldProofShape::derive(lp, relation_geometry, next_outer_payload)?
-            .encoded_len(base_field_bits, challenge_field_bits)
+        FoldProofShape::derive(
+            lp,
+            &opening_layout,
+            extension_degree,
+            relation_geometry,
+            FoldPredecessor::Root,
+            next_outer_payload,
+        )?
+        .encoded_len(base_field_bits, challenge_field_bits)
     }
 
     fn terminal_response_fixture(
@@ -400,6 +407,8 @@ mod tests {
         assert_eq!(
             FoldProofShape::derive(
                 &current,
+                &opening_layout,
+                1,
                 current
                     .relation_address_geometry(
                         &opening_layout,
@@ -408,6 +417,7 @@ mod tests {
                         output_witness_len,
                     )
                     .unwrap(),
+                FoldPredecessor::Root,
                 Some(&successor),
             )
             .and_then(|shape| shape.encoded_len(128, 128))

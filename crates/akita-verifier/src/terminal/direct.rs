@@ -299,24 +299,17 @@ where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
 {
     let witness = terminal_response;
-    if witness.layout.ring_dimension != params.d_a() || witness.layout.groups.len() != 1 {
-        return Err(AkitaError::InvalidProof);
+    if witness.layout != params.response_shape.layout {
+        return Err(AkitaError::Internal(
+            "terminal response layout differs from its schedule".into(),
+        ));
     }
-    let group_layout = witness
-        .layout
-        .groups
-        .first()
-        .ok_or(AkitaError::InvalidProof)?;
-    if params
-        .validate_terminal_linf_cap(group_layout.z_linf_cap)
-        .is_err()
-    {
-        return Err(AkitaError::InvalidProof);
+    if witness.layout.ring_dimension != params.d_a() {
+        return Err(AkitaError::InvalidSetup(
+            "terminal response ring dimension differs from the terminal fold's".into(),
+        ));
     }
-    if params.validate_terminal_coeff_width().is_err() {
-        return Err(AkitaError::InvalidProof);
-    }
-    let coeff_width = group_layout.coeff_width;
+    let coeff_width = params.validate_terminal_coeff_width()?;
     dispatch_for_field!(
         akita_params::ProtocolDispatchSlot::Role(akita_params::RingRole::Inner),
         F,
@@ -345,8 +338,9 @@ where
 /// [`verify_terminal_ring_relations`] for a response whose scheduled cells
 /// are `C`.
 ///
-/// Extension seam: projected L2 norm check (#538). `C` is `i16` for every
-/// schedule without a projected-L2 terminal.
+/// Extension seam: projected L2 norm check (#538). `C` is `i16` unless the
+/// catalog's terminal response policy fixes `I32` cells for an L2-route
+/// terminal (`FoldSchedule::terminal_coeff_width`).
 fn terminal_ring_relations<F, C: TerminalNttCell, const D_A: usize>(
     terminal_ntt: &TerminalNttCache,
     challenges: &Challenges,

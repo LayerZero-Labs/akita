@@ -1,13 +1,14 @@
-use super::{RecursiveWitnessFlat, SuffixWitnessBatchView};
+use super::{RecursiveWitnessFlat, SuffixRingGeometry, SuffixWitnessBatchView};
 use crate::arithmetic::coefficient_packing::FusedPackingWeights;
 use crate::opaque::{
     CpuBackend, SubringCoefficientPackingBatchKernel, SubringCoefficientPackingPartials,
     SubringCoefficientPackingPlan,
 };
-use crate::sources::block_digits::PackedDigits;
 use crate::sources::dense::seam_packing_partials;
+use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab};
 use akita_error::AkitaError;
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
+use std::marker::PhantomData;
 
 pub(crate) fn suffix_witness_coefficient_packing_partials<F, E, const D: usize>(
     witness: &RecursiveWitnessFlat,
@@ -18,23 +19,43 @@ where
     E: ExtField<F> + akita_types::FpExtEncoding<F> + MulBaseUnreduced<F>,
 {
     let point = fused_weights.tables().point();
-    let view = witness.view::<F, D>()?;
-    if view.live_ring_elems != point.num_live_positions() {
+    let geometry = witness.ring_geometry::<D>()?;
+    if geometry.live_ring_elems != point.num_live_positions() {
         return Err(AkitaError::InvalidSize {
             expected: point.num_live_positions(),
-            actual: view.live_ring_elems,
+            actual: geometry.live_ring_elems,
         });
     }
-    let coordinates = seam_packing_partials::<F, E, _, D>(
-        &PackedDigits {
-            digits: view.packed_digits(),
-            num_rings: view.live_ring_elems,
-        },
-        view.live_coeff_len,
-        view.num_vars(),
+    let coordinates = witness.coeffs().dispatch(PackingPartials::<F, E, D> {
+        geometry,
         fused_weights,
-    )?;
+        _marker: PhantomData,
+    })?;
     SubringCoefficientPackingPartials::new(point.geometry(), point.num_live_blocks(), coordinates)
+}
+
+/// Packing partials of one witness's live rings.
+struct PackingPartials<'w, 't, F, E: Field, const D: usize> {
+    geometry: SuffixRingGeometry,
+    fused_weights: &'w FusedPackingWeights<'t, E>,
+    _marker: PhantomData<F>,
+}
+
+impl<F, E, const D: usize> CoeffKernel for PackingPartials<'_, '_, F, E, D>
+where
+    F: Field,
+    E: ExtField<F> + akita_types::FpExtEncoding<F> + MulBaseUnreduced<F>,
+{
+    type Output = Result<Vec<F>, AkitaError>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+        seam_packing_partials::<F, E, _, D>(
+            &slab.rings::<F, D>(self.geometry.live_ring_elems)?,
+            self.geometry.live_coeff_len,
+            self.geometry.num_vars(),
+            self.fused_weights,
+        )
+    }
 }
 
 impl<F, E, const D: usize>

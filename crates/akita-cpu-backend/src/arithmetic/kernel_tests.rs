@@ -108,15 +108,7 @@ fn recursive_commit_ignores_commitment_padding_blocks() {
     let packed =
         PackedSignedDigits::from_i8_digits(coeffs.into_iter().flatten().collect(), 2).unwrap();
     let rows = CpuBackend::<F, F>::for_arithmetic_tests()
-        .recursive_packed_witness_commit_rows::<D>(
-            &prepared,
-            packed.zero_padded(6 * D).unwrap(),
-            1,
-            2,
-            2,
-            1,
-            3,
-        )
+        .recursive_witness_commit_rows::<D>(&prepared, packed.view(), 6 * D, 1, 2, 2, 1, 3)
         .expect("recursive commit rows");
 
     assert_eq!(rows.len(), 2);
@@ -131,9 +123,10 @@ fn packed_recursive_commit_matches_predecoded_block_parallel_kernel() {
     let packed =
         PackedSignedDigits::from_i8_digits(coeffs.iter().flatten().copied().collect(), 3).unwrap();
     let got = CpuBackend::<F, F>::for_arithmetic_tests()
-        .recursive_packed_witness_commit_rows::<D>(
+        .recursive_witness_commit_rows::<D>(
             &prepared,
-            packed.zero_padded(coeffs.len() * D).unwrap(),
+            packed.view(),
+            coeffs.len() * D,
             1,
             2,
             20,
@@ -160,9 +153,10 @@ fn packed_recursive_raw_commit_matches_predecoded_kernel() {
     let packed =
         PackedSignedDigits::from_i8_digits(coeffs.iter().flatten().copied().collect(), 4).unwrap();
     let got = CpuBackend::<F, F>::for_arithmetic_tests()
-        .recursive_packed_witness_commit_rows::<D>(
+        .recursive_witness_commit_rows::<D>(
             &prepared,
-            packed.zero_padded(coeffs.len() * D).unwrap(),
+            packed.view(),
+            coeffs.len() * D,
             1,
             2,
             20,
@@ -301,9 +295,10 @@ fn recursive_raw_commit_matches_schoolbook_across_decode_batches() {
         let packed =
             PackedSignedDigits::from_i8_digits_auto(coeffs.iter().flatten().copied().collect());
         let got = CpuBackend::<F, F>::for_arithmetic_tests()
-            .recursive_packed_witness_commit_rows::<D>(
+            .recursive_witness_commit_rows::<D>(
                 &prepared,
                 packed.view(),
+                coeffs.len() * D,
                 2,
                 width,
                 num_blocks,

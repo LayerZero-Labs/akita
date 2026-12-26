@@ -40,7 +40,7 @@ where
     E: ExtField<F>,
 {
     let (_split_bits, width) = tensor_extension_split::<F, E>("packing")?;
-    let digits = logical_w.packed_digits();
+    let digits = logical_w.coeffs().packed()?;
     let packed = if D == 64
         && E::DEGREE == 2
         && width == 2
@@ -73,7 +73,7 @@ fn tensor_pack_digits<const D: usize>(
 ) -> Result<Vec<i8>, AkitaError> {
     #[cfg(feature = "parallel")]
     {
-        let digits = logical_w.packed_digits().view();
+        let digits = logical_w.coeffs().packed()?.view();
         let len = digits.len();
         let task_digits = D.saturating_mul(TENSOR_PACK_RINGS_PER_TASK);
         if extension_degree > 1
@@ -110,7 +110,11 @@ fn tensor_pack_digits<const D: usize>(
             return Ok(packed);
         }
     }
-    pack_tensor_base_lift_i8_digits::<D>(logical_w.packed_digits().iter(), extension_degree, width)
+    pack_tensor_base_lift_i8_digits::<D>(
+        logical_w.coeffs().packed()?.iter(),
+        extension_degree,
+        width,
+    )
 }
 
 // For a fixed quarter-lane j, let (a,b) and (c,d) be the two head
@@ -178,10 +182,10 @@ mod tests {
         let packed = tensor_pack_recursive_witness::<F, E, D>(&witness).unwrap();
         let stored = packed.to_i8_digits();
         assert!(stored[logical_len..].contains(&3));
-        let digits = packed.packed_digits();
+        let digits = packed.coeffs().packed().unwrap();
         let bounds = digits.bounds();
 
-        crate::commitment::ShortNormRepresentation::new(
+        crate::sources::packed_digits::PackedSignedDigitView::from_encoded(
             digits.encoded_bytes(),
             packed.live_coeff_len(),
             stored.len(),
@@ -217,7 +221,7 @@ mod tests {
                 continue;
             }
             let result = result.unwrap();
-            let got = result.packed_digits();
+            let got = result.coeffs().packed().unwrap();
             assert_eq!(got.encoded_bytes(), reference.encoded_bytes());
             assert_eq!(got.bit_width(), reference.bit_width());
             assert_eq!(got.bounds(), reference.bounds());
@@ -226,10 +230,10 @@ mod tests {
         sparse[0] = -4;
         let source = RecursiveWitnessFlat::from_i8_digits(sparse);
         let narrow = tensor_pack_recursive_witness::<F, E, 64>(&source).unwrap();
-        assert_eq!(narrow.packed_digits().bit_width(), 3);
+        assert_eq!(narrow.coeffs().packed().unwrap().bit_width(), 3);
         assert_eq!(
-            narrow.packed_digits().encoded_bytes(),
-            source.packed_digits().encoded_bytes()
+            narrow.coeffs().packed().unwrap().encoded_bytes(),
+            source.coeffs().packed().unwrap().encoded_bytes()
         );
         let mut invalid = vec![0i8; 64];
         invalid[1] = 100;

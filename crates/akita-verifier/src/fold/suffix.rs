@@ -1,7 +1,7 @@
 use super::terminal::verify_terminal_suffix;
 use super::{
-    receive_opening_payload, verify_fold, NextWitness, NextWitnessPlan, PreparedFoldReplay,
-    SetupPrefixOpening,
+    check_norm_check_support, receive_opening_payload, verify_fold, NextWitness, NextWitnessPlan,
+    PreparedFoldReplay, SetupPrefixOpening,
 };
 use crate::claims::ClaimReplay;
 use crate::prepared_cache::TerminalNttCache;
@@ -11,8 +11,8 @@ use crate::stages::opening_claims::{
 };
 use akita_error::AkitaError;
 use akita_params::{
-    BasisMode, CommittedGroupParams, FoldParams, FoldProofShape, FoldSchedule, OpeningClaimsLayout,
-    RelationWitnessGeometry, SetupContributionMode, TerminalFoldParams,
+    BasisMode, CommittedGroupParams, FoldParams, FoldPredecessor, FoldProofShape, FoldSchedule,
+    OpeningClaimsLayout, RelationWitnessGeometry, SetupContributionMode, TerminalFoldParams,
 };
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
@@ -104,6 +104,7 @@ fn prepare_fold_replay<'a, F, E, G: ClaimReplay<F, E>>(
     level: u32,
     current_state: &SuffixVerifierState<F, E, G::Claim>,
     lp: &'a CommittedGroupParams,
+    predecessor: FoldPredecessor<'_>,
     output_witness_len: usize,
     next_params: Option<&'a FoldParams>,
     terminal: &TerminalFoldParams,
@@ -262,14 +263,18 @@ where
         };
     let fold_shape = FoldProofShape::derive(
         lp,
+        &opening_batch,
+        E::DEGREE,
         lp.relation_address_geometry(
             &opening_batch,
             E::DEGREE,
             next_witness_ring_dim,
             output_witness_len,
         )?,
+        predecessor,
         next_params.map(|next| &next.params),
     )?;
+    check_norm_check_support(&fold_shape)?;
     fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     let opening_payload = receive_opening_payload::<F, E, _>(
         grinding,
@@ -327,12 +332,14 @@ where
         return Err(AkitaError::InvalidProof);
     }
     let next = schedule.recursive_folds.get(offset + 1);
+    let predecessor = schedule.fold_predecessor(offset + 1)?;
     let prepared = prepare_fold_replay::<F, E, _>(
         setup,
         grinding,
         level,
         &current_state,
         &step.params,
+        predecessor,
         step.output_witness_len,
         next,
         &schedule.terminal,

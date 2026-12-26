@@ -183,7 +183,7 @@ where
 {
     let _sumcheck_span = tracing::info_span!("stage1_sumcheck").entered();
     let domain = plan.digit_witness_domain();
-    let digit_range = fold_shape.digit_range_plan();
+    let digit_range = fold_shape.digit_range_plan()?;
     let digit_range_equality_col_bits = rs
         .tau0
         .len()

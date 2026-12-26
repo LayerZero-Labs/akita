@@ -5,8 +5,8 @@ mod verifier_view;
 use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 use akita_params::{
-    digest_descriptor_bytes, CommittedGroupBatchProfile, FoldSchedule, OpeningScheduleSelection,
-    ScheduleRowDigest, AKITA_INSTANCE_DESCRIPTOR_VERSION,
+    digest_descriptor_bytes, CommittedGroupBatchProfile, FoldChallengeRule, FoldSchedule,
+    OpeningScheduleSelection, ScheduleRowDigest, AKITA_INSTANCE_DESCRIPTOR_VERSION,
 };
 use akita_params::{ScheduleLookupKey, ScheduleLookupOrderKey};
 use serde::de::{self, DeserializeSeed, SeqAccess, Visitor};
@@ -891,18 +891,29 @@ pub(crate) fn validate_schedule_challenge_hooks(
             ),
             position,
         ),
+        // A projected-L2 level draws the shell its stored filter selects.
         ScheduleGroup::Final {
             position, params, ..
-        } => validate(
-            params.fold_challenge_config(),
-            params.opening_method(),
-            params.d_a(),
-            matches!(
-                params.inner().matrix.security_route(),
-                akita_params::InnerCommitSecurityRoute::L2 { .. }
+        } => match params.fold_challenge_rule() {
+            FoldChallengeRule::ProjectedL2(filter) => filter
+                .check_config(params.own_group())
+                .map_err(|error| match error {
+                    AkitaError::InvalidSetup(message) => {
+                        AkitaError::InvalidSetup(format!("{position}: {message}"))
+                    }
+                    error => error,
+                }),
+            FoldChallengeRule::SelectiveL2 => validate(
+                params.fold_challenge_config(),
+                params.opening_method(),
+                params.d_a(),
+                matches!(
+                    params.inner().matrix.security_route(),
+                    akita_params::InnerCommitSecurityRoute::L2 { .. }
+                ),
+                position,
             ),
-            position,
-        ),
+        },
         ScheduleGroup::Terminal {
             position, params, ..
         } => validate(
@@ -1038,6 +1049,335 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn euclidean_keys_and_projected_l2_forms_have_frozen_text_and_binary_forms() {
+        use akita_params::sis::{
+            sis_l2_table_key_for_collision_sq, OuterCommitMatrixParams, SisL2TableDigest,
+            SisModulusProfileId, SisTableDigest, DEFAULT_SIS_SECURITY_POLICY,
+        };
+        use akita_params::{
+            ChallengeFilter, CommittedGroupParams, ProjectedCells, ProjectedL2Params,
+            ProjectedPart, ProjectedPiece,
+        };
+        let hex = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        let key = sis_l2_table_key_for_collision_sq(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisL2TableDigest::CURRENT,
+            SisModulusProfileId::Q128Offset6A23801F,
+            64,
+            1 << 14,
+        )
+        .unwrap();
+        let matrix = OuterCommitMatrixParams::try_new_l2_with_min_rank(key, 300).unwrap();
+        let digest = SisL2TableDigest::CURRENT.0;
+        let json = serde_json::to_string(&matrix).unwrap();
+        assert_eq!(
+            json,
+            format!(
+                "{{\"output_rank\":1,\"input_width\":300,\"sis_table_key\":{{\"L2\":{{\
+                 \"policy\":\"Quantum169BitADPS16\",\"table_digest\":{digest:?},\
+                 \"modulus_profile\":\"Q128Offset6A23801F\",\"ring_dimension\":64,\
+                 \"collision_l2_sq\":16384}}}},\"role\":null}}"
+            )
+            .replace(", ", ",")
+        );
+        assert_eq!(
+            serde_json::from_str::<OuterCommitMatrixParams>(&json).unwrap(),
+            matrix
+        );
+        // Rank, width, then the bare Euclidean key, its digest second.
+        let binary = postcard::to_allocvec(&matrix).unwrap();
+        assert_eq!(hex(&binary), format!("01ac0200{}0240808001", hex(&digest)));
+        assert_eq!(
+            postcard::from_bytes::<OuterCommitMatrixParams>(&binary).unwrap(),
+            matrix
+        );
+        // A coefficient-L∞ key under the Euclidean table's digest would read
+        // back as a Euclidean key, so it has no binary form.
+        let collided = OuterCommitMatrixParams::new_unchecked(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisTableDigest(digest),
+            SisModulusProfileId::Q128Offset6A23801F,
+            2,
+            300,
+            7,
+            64,
+        );
+        assert!(postcard::to_allocvec(&collided).is_err());
+        // Nor does a Euclidean key under another table's digest.
+        let compact = |digest: [u8; 32]| format!("{digest:?}").replace(", ", ",");
+        let stale: OuterCommitMatrixParams =
+            serde_json::from_str(&json.replace(&compact(digest), &compact([7; 32]))).unwrap();
+        assert!(postcard::to_allocvec(&stale).is_err());
+
+        let mut params = CommittedGroupParams::params_only(
+            SisModulusProfileId::Q128Offset6A23801F,
+            64,
+            3,
+            2,
+            2,
+            2,
+            FoldChallengeDistribution::production_for_ring_dim(64).unwrap(),
+        )
+        .with_decomp(4, 4, 2, 2, 2)
+        .unwrap();
+        let plain_json = serde_json::to_string(&params).unwrap();
+        assert!(!plain_json.contains("projected_l2"));
+        // The level's binary form with no projected-L2 form, its three keys
+        // under the coefficient-L∞ table, and the last two bytes the absent
+        // `successor_block_len` slot and the empty `witness_chunk_ends`.
+        let plain_binary = postcard::to_allocvec(&params).unwrap();
+        let linf = hex(&SisTableDigest::CURRENT.0);
+        assert_eq!(
+            hex(&plain_binary),
+            format!(
+                "0104000104040101030202080000{linf}020040000302020400{linf}\
+                 02014000001f0a03020100020200{linf}0202400000000001000000"
+            )
+        );
+        assert_eq!(
+            postcard::from_bytes::<CommittedGroupParams>(&plain_binary).unwrap(),
+            params
+        );
+        let slot = plain_binary.len() - 2;
+        // A successor block width without a form is the `Some` tag and the
+        // width.
+        params.successor_block_len = Some(5);
+        let binary = postcard::to_allocvec(&params).unwrap();
+        assert_eq!(binary[..slot], plain_binary[..slot]);
+        assert_eq!(binary[slot..], [1, 5, 0]);
+        assert_eq!(
+            postcard::from_bytes::<CommittedGroupParams>(&binary).unwrap(),
+            params
+        );
+        params.successor_block_len = None;
+        let piece = |cells, start, end, cap| ProjectedPiece {
+            cells,
+            start,
+            end,
+            part: 0,
+            cap,
+        };
+        let form = ProjectedL2Params {
+            response_acceptance_cap: 1 << 30,
+            response_log_basis: 6,
+            parts: vec![ProjectedPart {
+                honest_abort_bits: 40,
+            }],
+            pieces: vec![
+                piece(ProjectedCells::Response, 0, 64, 1 << 30),
+                piece(ProjectedCells::ResponsePlane { plane: 1 }, 0, 128, 1 << 20),
+                piece(ProjectedCells::Opening, 0, 32, 5),
+                piece(ProjectedCells::InnerImage, 8, 16, 7),
+            ],
+            challenge_filter: ChallengeFilter::Certified,
+        };
+        assert_eq!(
+            serde_json::to_string(&form).unwrap(),
+            "{\"response_acceptance_cap\":1073741824,\"response_log_basis\":6,\
+             \"parts\":[{\"honest_abort_bits\":40}],\"pieces\":[\
+             {\"cells\":\"Response\",\"start\":0,\"end\":64,\"part\":0,\"cap\":1073741824},\
+             {\"cells\":{\"ResponsePlane\":{\"plane\":1}},\"start\":0,\"end\":128,\"part\":0,\
+             \"cap\":1048576},\
+             {\"cells\":\"Opening\",\"start\":0,\"end\":32,\"part\":0,\"cap\":5},\
+             {\"cells\":\"InnerImage\",\"start\":8,\"end\":16,\"part\":0,\"cap\":7}],\
+             \"challenge_filter\":\"Certified\"}"
+        );
+        // `Z_acc`, the response radix, one part, then four pieces, each its
+        // cell tag (and plane), span, part and cap, then the filter.
+        assert_eq!(
+            hex(&postcard::to_allocvec(&form).unwrap()),
+            "808080800406012804\
+             000040008080808004\
+             010100800100808040\
+             0200200005\
+             0308100007\
+             01"
+        );
+        params.projected_l2 = Some(form.clone());
+        let json = serde_json::to_string(&params).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CommittedGroupParams>(&json).unwrap(),
+            params
+        );
+        // The form takes the third state of the `successor_block_len` slot,
+        // whose absent state is the `None` tag, and every other byte stays.
+        let binary = postcard::to_allocvec(&params).unwrap();
+        assert_eq!(binary[..slot], plain_binary[..slot]);
+        let mut tail = vec![2, 0];
+        tail.extend(postcard::to_allocvec(&form).unwrap());
+        tail.push(0);
+        assert_eq!(binary[slot..], tail);
+        assert_eq!(
+            postcard::from_bytes::<CommittedGroupParams>(&binary).unwrap(),
+            params
+        );
+        params.successor_block_len = Some(5);
+        let binary = postcard::to_allocvec(&params).unwrap();
+        assert_eq!(binary[slot..slot + 4], [2, 1, 5, 0x80]);
+        assert_eq!(
+            postcard::from_bytes::<CommittedGroupParams>(&binary).unwrap(),
+            params
+        );
+        // An unfiltered level omits its filter in text and reads back
+        // unfiltered; the binary form always carries it.
+        params.projected_l2.as_mut().unwrap().challenge_filter = ChallengeFilter::Unfiltered;
+        let json = serde_json::to_string(&params).unwrap();
+        assert!(!json.contains("challenge_filter"), "{json}");
+        assert_eq!(
+            serde_json::from_str::<CommittedGroupParams>(&json).unwrap(),
+            params
+        );
+        let binary = postcard::to_allocvec(&params).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<CommittedGroupParams>(&binary).unwrap(),
+            params
+        );
+    }
+
+    /// A root, one recursive fold and a terminal, each the same Q128 level of
+    /// ring dimension 64 on its production challenge family.
+    fn one_recursive_fold_schedule() -> FoldSchedule {
+        use akita_params::sis::SisModulusProfileId;
+        use akita_params::{CommittedGroupParams, FoldParams, TerminalFoldParams};
+        let production = FoldChallengeDistribution::production_for_ring_dim(64).unwrap();
+        let level = CommittedGroupParams::params_only(
+            SisModulusProfileId::Q128Offset6A23801F,
+            64,
+            3,
+            2,
+            2,
+            2,
+            production,
+        )
+        .with_decomp(4, 4, 2, 2, 2)
+        .unwrap();
+        let fold = |params: &CommittedGroupParams| FoldParams {
+            params: params.clone(),
+            input_witness_len: 64,
+            output_witness_len: 64,
+        };
+        FoldSchedule {
+            root_accumulated_setup_prefix_len: 0,
+            root: fold(&level),
+            recursive_folds: vec![fold(&level)],
+            terminal: TerminalFoldParams::from_expanded_group(level.clone()),
+        }
+    }
+
+    #[test]
+    fn a_view_takes_version_3_for_either_third_slot_state() {
+        use akita_params::{
+            ChallengeFilter, ProjectedL2Params, TailSegmentGroupLayout, TerminalCoeffWidth,
+        };
+        let mut schedule = one_recursive_fold_schedule();
+        let mut group = TailSegmentGroupLayout {
+            z_coords: 64,
+            e_field_elems: 1,
+            t_field_elems: 1,
+            z_linf_cap: None,
+            z_rice_low_bits: 4,
+            z_payload_bytes: 64,
+            coeff_width: TerminalCoeffWidth::I16,
+        };
+        schedule.terminal.response_shape.layout.groups = vec![group];
+        assert!(!verifier_view::needs_version_3(&schedule));
+        group.coeff_width = TerminalCoeffWidth::I32 { x_term: 1 << 20 };
+        schedule.terminal.response_shape.layout.groups = vec![group];
+        assert!(verifier_view::needs_version_3(&schedule));
+        group.coeff_width = TerminalCoeffWidth::I16;
+        schedule.terminal.response_shape.layout.groups = vec![group];
+        schedule.recursive_folds[0].params.projected_l2 = Some(ProjectedL2Params {
+            response_acceptance_cap: 1 << 30,
+            response_log_basis: 3,
+            parts: Vec::new(),
+            pieces: Vec::new(),
+            challenge_filter: ChallengeFilter::Unfiltered,
+        });
+        assert!(verifier_view::needs_version_3(&schedule));
+    }
+
+    #[test]
+    fn a_projected_level_draws_the_shell_its_filter_selects() {
+        use akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG;
+        use akita_params::sis::{
+            sis_l2_table_key_for_collision_sq, SisL2TableDigest, SisModulusProfileId,
+            DEFAULT_SIS_SECURITY_POLICY,
+        };
+        use akita_params::{
+            ChallengeFilter, InnerCommitMatrixParams, PhysicalL2NormProofShape, ProjectedL2Params,
+        };
+        let mut schedule = one_recursive_fold_schedule();
+        let hook = |d: usize| {
+            FoldChallengeDistribution::production_for_ring_dim(d)
+                .ok_or_else(|| AkitaError::InvalidSetup(format!("no production family at {d}")))
+        };
+        validate_schedule_challenge_hooks(&schedule, &hook).unwrap();
+
+        // Off a projected level an L2 A route draws the selective-L2 shell.
+        let params = &mut schedule.recursive_folds[0].params;
+        let width = params.inner().matrix.input_width();
+        let key = sis_l2_table_key_for_collision_sq(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisL2TableDigest::CURRENT,
+            SisModulusProfileId::Q128Offset6A23801F,
+            64,
+            1 << 50,
+        )
+        .unwrap();
+        params.own_group_mut().profile.inner.matrix =
+            InnerCommitMatrixParams::try_new_l2_with_min_rank(
+                key,
+                width,
+                1 << 30,
+                PhysicalL2NormProofShape::Direct {
+                    physical_response_len: width * 64,
+                },
+            )
+            .unwrap();
+        assert!(validate_schedule_challenge_hooks(&schedule, &hook).is_err());
+
+        // On a projected level the stored filter selects the shell.
+        let set_filter = |schedule: &mut FoldSchedule, challenge_filter| {
+            schedule.recursive_folds[0].params.projected_l2 = Some(ProjectedL2Params {
+                response_acceptance_cap: 1 << 30,
+                response_log_basis: 3,
+                parts: Vec::new(),
+                pieces: Vec::new(),
+                challenge_filter,
+            });
+        };
+        set_filter(&mut schedule, ChallengeFilter::Unfiltered);
+        validate_schedule_challenge_hooks(&schedule, &hook).unwrap();
+        // The production (31, 10) family at 64 has no certificate row; a
+        // build without the projected-l2 feature refuses any certified filter.
+        set_filter(&mut schedule, ChallengeFilter::Certified);
+        let error = validate_schedule_challenge_hooks(&schedule, &hook)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("recursive") || error.contains("projected-l2 feature"),
+            "{error}"
+        );
+        set_filter(&mut schedule, ChallengeFilter::Unfiltered);
+        schedule.recursive_folds[0]
+            .params
+            .own_group_mut()
+            .opening
+            .fold_challenge_config =
+            FoldChallengeDistribution::SignedSparse(D64_SELECTIVE_L2_CHALLENGE_CONFIG);
+        let error = validate_schedule_challenge_hooks(&schedule, &hook).unwrap_err();
+        assert!(
+            error.to_string().contains("not the production family"),
+            "{error}"
+        );
     }
 
     #[test]
