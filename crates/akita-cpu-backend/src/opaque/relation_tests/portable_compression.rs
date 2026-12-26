@@ -119,7 +119,8 @@ fn portable_fragments_match_complete_cpu_witness_in_both_modes() {
                         vec![ReducedF::zero(); opening_plan.source_coefficients()],
                         REDUCED_D,
                     )
-                    .unwrap(),
+                    .unwrap()
+                    .into(),
                 ),
                 RingRelationMode::ReducedEvaluation => RelationDQuotientWitness::ReducedEvaluation,
             };
@@ -128,11 +129,12 @@ fn portable_fragments_match_complete_cpu_witness_in_both_modes() {
                 RingRelationWitness::from_groups(
                     vec![reduced_group_witness(&params, ctx)],
                     d,
-                    Some(compression),
+                    Some(compression.into()),
                 ),
                 ctx,
                 ctx,
                 &params,
+                params.witness_coeff_abs(None).unwrap(),
                 REDUCED_D,
                 crate::opaque::OperationBinding::unbound(),
             )

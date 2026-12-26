@@ -1,11 +1,10 @@
 //! Bind reusable commitments to a validated public proof request.
 use super::CpuCommitmentMaterialHandle;
-use crate::opaque::decompose_fold::FOLD_RESPONSE_ABS_CAPACITY;
 use crate::opaque::lifecycle::CpuProofSessionHandle;
 use crate::opaque::CpuBackend;
 use akita_config::{CommitmentConfig, TrustedScheduleCatalog};
 use akita_error::AkitaError;
-use akita_params::{FoldSchedule, GroupCommitPhaseParams, OpeningClaimsLayout};
+use akita_params::{FoldSchedule, GroupCommitPhaseParams, OpeningClaimsLayout, PROVER_CAPACITY};
 use akita_prover::backend::{ProofAdmission, ProofContext};
 use akita_serialization::{AkitaSerialize, Valid};
 use akita_types::{AkitaSetupDescriptor, Commitment};
@@ -29,7 +28,14 @@ impl<F: Field, E> CpuBackend<F, E> {
     pub(crate) fn admitted_group(
         &self,
         binding: &crate::opaque::OperationBinding,
-    ) -> Result<(akita_params::GroupOpenPhaseParams, usize), AkitaError> {
+    ) -> Result<
+        (
+            akita_params::GroupOpenPhaseParams,
+            usize,
+            akita_params::FoldAcceptance,
+        ),
+        AkitaError,
+    > {
         self.validate_binding(binding)?;
         let (schedule, _) = binding.scope_lease().proof_plan()?;
         let level = if binding.fold_level() == 0 {
@@ -48,13 +54,13 @@ impl<F: Field, E> CpuBackend<F, E> {
         let index = binding.group_index().ok_or_else(|| {
             AkitaError::InvalidInput("group operation requires an ordered group context".into())
         })?;
+        let group = *level.groups().get(index).ok_or_else(|| {
+            AkitaError::Internal("admitted group index is missing from the validated fold".into())
+        })?;
         Ok((
-            *level.groups().get(index).ok_or_else(|| {
-                AkitaError::Internal(
-                    "admitted group index is missing from the validated fold".into(),
-                )
-            })?,
+            group,
             level.witness_chunk.num_chunks,
+            level.fold_acceptance(&group),
         ))
     }
 }
@@ -86,7 +92,7 @@ where
         Self::validate_proof_configuration(schedules, plan, layout)?;
         plan.validate_structure()?;
         plan.validate_nonterminal_opening_execution(E::DEGREE)?;
-        plan.validate_fold_response_capacity(E::DEGREE, FOLD_RESPONSE_ABS_CAPACITY)?;
+        plan.validate_fold_response_capacity(E::DEGREE, &PROVER_CAPACITY)?;
         plan.root.params.validate_opening_batch(layout)?;
         let proof = self.owner().begin_proof(plan, layout)?;
         Ok(CpuProofSessionHandle::new(
@@ -277,16 +283,15 @@ mod tests {
     use akita_error::AkitaError;
     use akita_params::{
         ChunkedWitnessCfg, FoldSchedule, MultiChunkProfileId, PolynomialGroupLayout,
+        PROVER_CAPACITY,
     };
-
-    use super::FOLD_RESPONSE_ABS_CAPACITY;
 
     /// Check every row of the shipped catalog of `Cfg`; return its family.
     fn shipped_family_fits<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> String {
         let catalog = workspace_schedule_catalog::<Cfg>(chunking).expect("shipped catalog");
         for row in catalog.catalog().rows() {
             row.schedule()
-                .validate_fold_response_capacity(Cfg::EXT_DEGREE, FOLD_RESPONSE_ABS_CAPACITY)
+                .validate_fold_response_capacity(Cfg::EXT_DEGREE, &PROVER_CAPACITY)
                 .expect("shipped schedule fits the fold response capacity");
         }
         Cfg::schedule_family_name().to_owned()
@@ -356,10 +361,7 @@ mod tests {
             .schedule()
             .clone();
         let validate = |schedule: &FoldSchedule| {
-            schedule.validate_fold_response_capacity(
-                fp128::Dense::EXT_DEGREE,
-                FOLD_RESPONSE_ABS_CAPACITY,
-            )
+            schedule.validate_fold_response_capacity(fp128::Dense::EXT_DEGREE, &PROVER_CAPACITY)
         };
         // Every other factor of the worst case is at least one, and one
         // balanced digit of an i8 opening basis is at most 128.

@@ -12,7 +12,8 @@ use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
 use crate::layout::digit_math::isqrt_ceil;
 use crate::signed_digit::balanced_digit_abs;
 use crate::{
-    CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams, OpeningMethod, SegmentBound,
+    CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams, InnerCommitSecurityRoute,
+    OpeningMethod, SegmentBound,
 };
 use akita_challenges::{FoldChallengeDistribution, OperatorNormRejection};
 use akita_error::AkitaError;
@@ -54,14 +55,21 @@ pub(crate) fn response_top_plane(digits: GadgetDigits) -> Result<usize, AkitaErr
         .ok_or_else(|| AkitaError::InvalidSetup("projected L2 level has no fold digit".into()))
 }
 
-/// `(M, (M − 1)/(B − 1))` for `δ = planes` response digits of radix `B`, with
-/// `M = B^{δ−1}` the weight of the top plane and `(M − 1)/(B − 1) =
-/// 1 + B + … + B^{δ−2}`, so that `H_low = (B/2)·(M − 1)/(B − 1)` bounds the
-/// part of a response coefficient below the top plane. `None` on overflow.
-pub(crate) fn top_plane_scale(radix: u128, planes: usize) -> Option<(u128, u128)> {
-    (1..planes).try_fold((1u128, 0u128), |(scale, sum), _| {
-        Some((scale.checked_mul(radix)?, sum.checked_add(scale)?))
-    })
+/// `(M, H_low)` for the response digits `digits`, `δ` digits of radix `B`:
+/// `M = B^{δ−1}` is the weight of the top plane, and
+/// `H_low = (B/2)·(1 + B + … + B^{δ−2})` bounds the part of a response
+/// coefficient below it, every lower digit being balanced. `None` on
+/// overflow.
+pub(crate) fn top_plane_scale(digits: GadgetDigits) -> Option<(u128, u128)> {
+    let radix = 1u128.checked_shl(digits.log_basis)?;
+    let (scale, low_weights) = (1..digits.num_digits)
+        .try_fold((1u128, 0u128), |(scale, sum), _| {
+            Some((scale.checked_mul(radix)?, sum.checked_add(scale)?))
+        })?;
+    Some((
+        scale,
+        low_weights.checked_mul(balanced_digit_abs(digits.log_basis)?)?,
+    ))
 }
 
 impl CommittedGroupParams {
@@ -205,6 +213,52 @@ impl CommittedGroupParams {
     }
 }
 
+/// The honest prover's fold acceptance check on one group's response, which
+/// [`CommittedGroupParams::fold_acceptance`] derives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FoldAcceptance {
+    /// `(R⁻, R⁺)` with `−R⁻ ≤ c ≤ R⁺` required of every response coefficient,
+    /// the balanced range of the fold digits, or `None` when no digit range
+    /// applies.
+    pub digit_range: Option<(u128, u128)>,
+    /// The cap on `‖z‖²`, summed over a chunked fold's chunk responses, or
+    /// `None` when no norm is checked.
+    pub response_l2_sq_cap: Option<u128>,
+}
+
+impl CommittedGroupParams {
+    /// The fold acceptance check on the response of `group`, a group this
+    /// level opens.
+    ///
+    /// On a projected-L2 level the level's one group accepts iff
+    /// `‖z‖² ≤ Z_acc`, the stored [`ProjectedL2Params::response_acceptance_cap`],
+    /// with no digit range: every response cap of the level derives from
+    /// `Z_acc` ([`Self::projected_response_cap`]), so an accepted response
+    /// passes the verifier's response-norm check and every square-set cap of
+    /// its response. Any other group keeps its fold digits in their balanced
+    /// range and, under an L2 A route, `‖z‖²` within that route's cap.
+    #[must_use]
+    pub fn fold_acceptance(&self, group: &GroupOpenPhaseParams) -> FoldAcceptance {
+        if let Some(stored) = &self.projected_l2 {
+            return FoldAcceptance {
+                digit_range: None,
+                response_l2_sq_cap: Some(stored.response_acceptance_cap),
+            };
+        }
+        let response_l2_sq_cap = match group.inner_commit_matrix_params().security_route() {
+            InnerCommitSecurityRoute::Linf(_)
+            | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
+            InnerCommitSecurityRoute::L2 {
+                response_l2_sq_cap, ..
+            } => Some(response_l2_sq_cap),
+        };
+        FoldAcceptance {
+            digit_range: Some(group.fold_acceptance_digit_bounds()),
+            response_l2_sq_cap,
+        }
+    }
+}
+
 /// The digit-norm envelope of `cells` cells of response plane `plane`, from
 /// the acceptance cap `Z_acc` and the response digits: `cells·(B/2)²` below
 /// the top plane, and on it `⌈((√Z_acc + √N·H_low)/M)²⌉` with `N = cells`
@@ -218,18 +272,12 @@ pub(crate) fn response_plane_envelope(
     cells: u128,
 ) -> Option<u128> {
     let top_plane = response_top_plane(digits).ok()?;
-    let radix = 1u128.checked_shl(digits.log_basis)?;
     let half = balanced_digit_abs(digits.log_basis)?;
     match plane.cmp(&top_plane) {
         std::cmp::Ordering::Less => half.checked_mul(half)?.checked_mul(cells),
         std::cmp::Ordering::Equal => {
-            let (top_scale, low_weights) = top_plane_scale(radix, digits.num_digits)?;
-            top_plane_cap(
-                acceptance_cap,
-                cells,
-                half.checked_mul(low_weights)?,
-                top_scale,
-            )
+            let (top_scale, low_reach) = top_plane_scale(digits)?;
+            top_plane_cap(acceptance_cap, cells, low_reach, top_scale)
         }
         std::cmp::Ordering::Greater => None,
     }
@@ -338,6 +386,9 @@ pub struct ProjectedPart {
 pub struct ProjectedCellBounds {
     /// `min(β_∞, ⌊√Z_acc⌋)`, the bound on a response coefficient.
     pub response: u128,
+    /// The largest bound of a response digit: the top fold digit's, and at
+    /// two or more fold digits at least `B/2`.
+    pub response_digit: u128,
     /// The cell bound of each stored piece, in piece order.
     pub pieces: Vec<u128>,
     /// `X_j`, the largest piece bound of each part, in part order.

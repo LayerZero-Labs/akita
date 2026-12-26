@@ -145,6 +145,7 @@ fn run(signed: bool) {
                 CpuImportPacket::new(descriptor, sections)?
             };
             check_malformed_digits(plan, &packet);
+            check_16_bit_digits_refused(plan, &packet);
             Ok(packet)
         })
         .unwrap();
@@ -306,4 +307,105 @@ fn check_malformed_digits(
             assert_rejected(range.end - 1, -2);
         }
     }
+}
+
+/// A producer whose witness bound keeps it packed has no 16-bit section.
+fn check_16_bit_digits_refused(
+    plan: &ValidatedSuccessorHandoffPlan<'_, F>,
+    packet: &CpuImportPacket<F>,
+) {
+    assert!(plan
+        .schedule()
+        .witness_coeff_abs(plan.producer_level())
+        .unwrap()
+        .fits_packed());
+    let mut descriptor = packet.descriptor.clone();
+    let logical = descriptor
+        .sections
+        .iter_mut()
+        .find(|s| s.section == SuccessorSection::LogicalDigits)
+        .unwrap();
+    logical.encoding = SuccessorEncoding::SignedI16;
+    logical.bytes = 2 * logical.coefficients;
+    assert!(matches!(
+        descriptor.validate(plan),
+        Err(AkitaError::InvalidInput(message)) if message.contains("16-bit")
+    ));
+}
+
+/// A projected-L2 producer's witness of bound `X` with response cells at
+/// `±X`: its 16-bit section re-imports byte-identically, and the import
+/// accepts `±X` and rejects `X + 1`.
+#[test]
+fn a_16_bit_witness_reimports_within_its_closed_bound() {
+    use akita_params::test_fixtures::ProjectedL2Fixture;
+    use akita_params::{RelationRowGeometry, WitnessUnitLayout};
+
+    const X: i16 = 300;
+    let bound = WitnessCoeffBound::Closed(X as u64);
+    let fixture = ProjectedL2Fixture::new(1);
+    let mut producer = fixture.lp.clone();
+    producer.projected_l2 = Some(fixture.stored());
+    let ring = ProjectedL2Fixture::RING;
+    let (z, e, t) = (0..4 * ring, 4 * ring..6 * ring, 6 * ring..7 * ring);
+    let layout = WitnessLayout::new_for_test(
+        vec![WitnessUnitLayout::new_for_test(
+            0,
+            0,
+            0,
+            1,
+            z.clone(),
+            e.clone(),
+            RelationRowGeometry::native(ring).unwrap(),
+            t.clone(),
+        )],
+        Vec::new(),
+        1,
+    );
+    let group = &producer.groups()[0];
+    let balanced = |i: usize, log_basis: u32| {
+        let half = 1i16 << (log_basis - 1);
+        (i % (2 * half as usize)) as i16 - half
+    };
+    let witness = |response: i16| {
+        WitnessCoeffs::from_i16_cells(
+            (0..t.end)
+                .map(|i| match i {
+                    _ if z.contains(&i) && i % 2 == 0 => response,
+                    _ if z.contains(&i) => -X,
+                    _ if e.contains(&i) => balanced(i, group.log_basis_open()),
+                    _ => balanced(i, group.log_basis_outer()),
+                })
+                .collect(),
+        )
+    };
+
+    let coeffs = witness(X);
+    let encoding = logical_encoding(&coeffs);
+    let bytes = logical_payload(&coeffs);
+    assert_eq!(encoding, SuccessorEncoding::SignedI16);
+    assert_eq!(
+        logical_section_bytes(encoding, coeffs.len(), bound).unwrap(),
+        2 * coeffs.len()
+    );
+    assert_eq!(bytes.len(), 2 * coeffs.len());
+    let imported = decode_digits(encoding, coeffs.len(), bytes.clone()).unwrap();
+    assert_eq!(imported, coeffs);
+    assert_eq!(logical_payload(&imported), bytes);
+    assert!(logical_section_bytes(encoding, coeffs.len(), WitnessCoeffBound::Closed(127)).is_err());
+
+    certify_portable_digits(imported, &producer, &layout, bound).unwrap();
+    for response in [X + 1, -X - 1] {
+        assert!(matches!(
+            certify_portable_digits(witness(response), &producer, &layout, bound),
+            Err(AkitaError::InvalidInput(_))
+        ));
+    }
+    // A digit-range producer's response digits stay within its opening basis.
+    let mut digit_range = producer.clone();
+    digit_range.projected_l2 = None;
+    assert!(matches!(
+        certify_portable_digits(witness(X), &digit_range, &layout, bound),
+        Err(AkitaError::InvalidInput(message)) if message.contains("segment basis")
+    ));
 }

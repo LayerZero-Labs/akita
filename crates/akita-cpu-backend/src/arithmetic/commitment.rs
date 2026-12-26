@@ -16,7 +16,9 @@ use crate::validation::signed_digit_kernel_for_setup;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_algebra::CyclotomicRing;
 use akita_error::AkitaError;
-use akita_params::{balanced_signed_digit_abs_bound, field_modulus, SignedDigitKernel};
+use akita_params::{
+    balanced_signed_digit_abs_bound, field_modulus, SignedDigitKernel, MAX_I16_LOG_BASIS,
+};
 use akita_types::RingVec;
 use akita_types::{dense_i8_commit_prefers_exact_ifma52, NttCacheKey, NttTransformDomain};
 use jolt_field::solinas::parallel::*;
@@ -601,8 +603,19 @@ impl<F: Field, E> CpuBackend<F, E> {
             log_basis: log_basis_inner,
         };
         if num_digits_inner == 1 {
-            let policy = I8CommitPolicy::Recursive {
-                raw: !coeffs.extrema().fits_balanced_log_basis(log_basis_inner),
+            let extrema = coeffs.extrema();
+            let raw = !extrema.fits_balanced_log_basis(log_basis_inner);
+            // One inner digit commits each cell as it is. Cells past both the
+            // inner basis and a signed byte take the exact 16-bit product at
+            // the basis whose balanced range is all of `i16`.
+            let (shape, signed_digit_kernel) = if raw && !extrema.fits_packed() {
+                let shape = DigitShape {
+                    num_digits: 1,
+                    log_basis: MAX_I16_LOG_BASIS,
+                };
+                (shape, SignedDigitKernel::I16)
+            } else {
+                (shape, signed_digit_kernel)
             };
             self.commit_rows(
                 prepared,
@@ -613,7 +626,7 @@ impl<F: Field, E> CpuBackend<F, E> {
                 shape,
                 signed_digit_kernel,
                 true,
-                policy,
+                I8CommitPolicy::Recursive { raw },
             )
         } else {
             let source = coeffs.decomposed_digits::<F, D>(
@@ -637,11 +650,11 @@ impl<F: Field, E> CpuBackend<F, E> {
 
 /// [`CpuBackend::recursive_witness_commit_rows`] over a short-norm source's
 /// store.
-struct RecursiveWitnessCommitRows<'a, F: Field, E, const D: usize> {
-    backend: &'a CpuBackend<F, E>,
-    prepared: &'a CpuPreparedSetup<F>,
-    physical_len: usize,
-    plan: CommitInnerPlan,
+pub(crate) struct RecursiveWitnessCommitRows<'a, F: Field, E, const D: usize> {
+    pub(crate) backend: &'a CpuBackend<F, E>,
+    pub(crate) prepared: &'a CpuPreparedSetup<F>,
+    pub(crate) physical_len: usize,
+    pub(crate) plan: CommitInnerPlan,
 }
 
 impl<F: Field + CanonicalEncoding, E, const D: usize> CoeffKernel

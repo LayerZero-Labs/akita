@@ -5,11 +5,11 @@ use crate::sources::poly_helpers::{
     I8DigitSpan, NarrowKernel, ShiftScratch, ShiftedChallenge, SignedDigitBasis,
     ValidatedSparseChallenge, WidePlan,
 };
-use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
+use akita_algebra::ring::cyclotomic::{BalancedDecomposePow2Params, SmallSignedValue};
 use akita_algebra::CyclotomicRing;
 use akita_challenges::SparseChallenge;
 use akita_error::AkitaError;
-use akita_params::SignedDigitKernel;
+use akita_params::{balanced_signed_digit_abs_bound, SignedDigitKernel};
 use jolt_field::{CanonicalEncoding, Field};
 use std::ops::Range;
 
@@ -472,31 +472,46 @@ impl<const D: usize> I16Rows<D> for PackedDigits<'_> {
     }
 }
 
-/// Packed small integers split into `num_digits` balanced planes.
-pub(crate) struct DecomposedPackedDigits<'a, F: Field + CanonicalEncoding> {
-    pub(crate) packed: PackedDigits<'a>,
-    pub(crate) params: BalancedDecomposePow2Params<F>,
-}
+/// Rings of small signed cells, decoded by range for [`DecomposedDigits`].
+pub(crate) trait SignedRingCells<const D: usize>: Sync {
+    type Cell: SmallSignedValue + Default + Send;
 
-impl<F: Field + CanonicalEncoding> DecomposedPackedDigits<'_, F> {
-    fn decode<'s, const D: usize>(
+    /// Copies rings `rings` into the front of `out`.
+    fn decode_rings(
         &self,
         rings: Range<usize>,
-        decoded: &'s mut [[i8; D]],
-    ) -> Result<&'s [[i8; D]], AkitaError> {
-        let decoded = &mut decoded[..rings.len()];
-        self.packed
-            .digits
-            .decode_range(rings.start * D, decoded.as_flattened_mut())?;
-        Ok(decoded)
+        out: &mut [[Self::Cell; D]],
+    ) -> Result<(), AkitaError>;
+}
+
+impl<const D: usize> SignedRingCells<D> for PackedDigits<'_> {
+    type Cell = i8;
+
+    fn decode_rings(&self, rings: Range<usize>, out: &mut [[i8; D]]) -> Result<(), AkitaError> {
+        let out = out.get_mut(..rings.len()).ok_or_else(|| {
+            AkitaError::InvalidInput("decoded ring range exceeds its scratch".into())
+        })?;
+        self.digits
+            .decode_range(rings.start * D, out.as_flattened_mut())
+            .map(drop)
     }
 }
 
-impl<F: Field + CanonicalEncoding, const D: usize> I8Rows<D> for DecomposedPackedDigits<'_, F> {
-    type I8Scratch = (Vec<[i8; D]>, Vec<[i8; D]>);
+/// Small signed rings split into `num_digits` balanced planes.
+pub(crate) struct DecomposedDigits<S, F: Field + CanonicalEncoding> {
+    pub(crate) rings: S,
+    pub(crate) params: BalancedDecomposePow2Params<F>,
+}
+
+impl<S, F, const D: usize> I8Rows<D> for DecomposedDigits<S, F>
+where
+    S: SignedRingCells<D>,
+    F: Field + CanonicalEncoding,
+{
+    type I8Scratch = (Vec<[S::Cell; D]>, Vec<[i8; D]>);
     fn i8_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I8Scratch {
         (
-            vec![[0; D]; max_rings],
+            vec![[S::Cell::default(); D]; max_rings],
             vec![[0; D]; shape.num_digits * max_rings],
         )
     }
@@ -512,8 +527,10 @@ impl<F: Field + CanonicalEncoding, const D: usize> I8Rows<D> for DecomposedPacke
         s: &'a mut Self::I8Scratch,
     ) -> Result<&'a [[i8; D]], AkitaError> {
         let width = rings.len() * shape.num_digits;
-        let decoded = self.decode(block_start + rings.start..block_start + rings.end, &mut s.0)?;
-        for (ring, planes) in decoded
+        let count = rings.len();
+        self.rings
+            .decode_rings(block_start + rings.start..block_start + rings.end, &mut s.0)?;
+        for (ring, planes) in s.0[..count]
             .iter()
             .zip(s.1[..width].chunks_mut(shape.num_digits))
         {
@@ -523,11 +540,15 @@ impl<F: Field + CanonicalEncoding, const D: usize> I8Rows<D> for DecomposedPacke
     }
 }
 
-impl<F: Field + CanonicalEncoding, const D: usize> I16Rows<D> for DecomposedPackedDigits<'_, F> {
-    type I16Scratch = (Vec<[i8; D]>, Vec<[i16; D]>);
+impl<S, F, const D: usize> I16Rows<D> for DecomposedDigits<S, F>
+where
+    S: SignedRingCells<D>,
+    F: Field + CanonicalEncoding,
+{
+    type I16Scratch = (Vec<[S::Cell; D]>, Vec<[i16; D]>);
     fn i16_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I16Scratch {
         (
-            vec![[0; D]; max_rings],
+            vec![[S::Cell::default(); D]; max_rings],
             vec![[0; D]; shape.num_digits * max_rings],
         )
     }
@@ -537,12 +558,170 @@ impl<F: Field + CanonicalEncoding, const D: usize> I16Rows<D> for DecomposedPack
         shape: DigitShape,
         s: &'a mut Self::I16Scratch,
     ) -> Result<&'a [[i16; D]], AkitaError> {
-        let decoded = self.decode(rings, &mut s.0)?;
+        let count = rings.len();
+        self.rings.decode_rings(rings, &mut s.0)?;
         s.1.fill([0; D]);
-        for (ring, planes) in decoded.iter().zip(s.1.chunks_mut(shape.num_digits)) {
+        for (ring, planes) in s.0[..count].iter().zip(s.1.chunks_mut(shape.num_digits)) {
             self.params.decompose_small_signed_into(ring, planes);
         }
         Ok(&s.1)
+    }
+}
+
+/// The first `num_rings` rings of `D` consecutive 16-bit cells, zero past
+/// the stored cells.
+pub(crate) struct I16Rings<'a> {
+    pub(crate) cells: &'a [i16],
+    pub(crate) num_rings: usize,
+    /// The largest magnitude of a cell.
+    pub(crate) abs_max: u64,
+}
+
+impl I16Rings<'_> {
+    /// Ring `ring`, borrowed when all its cells are stored and otherwise
+    /// copied into `scratch` and zero-padded.
+    fn ring<'s, const D: usize>(
+        &'s self,
+        ring: usize,
+        scratch: &'s mut [i16; D],
+    ) -> Result<&'s [i16; D], AkitaError> {
+        if ring >= self.num_rings {
+            return Err(AkitaError::InvalidInput(
+                "16-bit ring index is outside the source".into(),
+            ));
+        }
+        let stored = self.cells.get(ring * D..).unwrap_or_default();
+        if let Some(cells) = stored.first_chunk::<D>() {
+            return Ok(cells);
+        }
+        scratch[..stored.len()].copy_from_slice(stored);
+        scratch[stored.len()..].fill(0);
+        Ok(scratch)
+    }
+}
+
+impl<F: Field, const D: usize> RingValueSource<F, D> for I16Rings<'_> {
+    type Values<'a>
+        = [i16; D]
+    where
+        Self: 'a;
+    fn num_rings(&self) -> usize {
+        self.num_rings
+    }
+    fn values(&self, ring: usize) -> Result<Self::Values<'_>, AkitaError> {
+        let mut scratch = [0; D];
+        self.ring(ring, &mut scratch).copied()
+    }
+}
+
+impl<const D: usize> BlockDigits<D> for I16Rings<'_> {
+    type Scratch = [[i16; D]; 1];
+    type Planes<'a>
+        = DigitPlanes<'a, D>
+    where
+        Self: 'a;
+    fn num_rings(&self) -> usize {
+        self.num_rings
+    }
+    fn digit_abs_bound(&self, _shape: DigitShape) -> u64 {
+        self.abs_max
+    }
+    fn i8_digit_span(&self, _shape: DigitShape) -> Option<I8DigitSpan> {
+        None
+    }
+    fn scratch(&self, _shape: DigitShape, _max_rings: usize) -> Self::Scratch {
+        [[0; D]]
+    }
+    fn digit_planes<'a>(
+        &'a self,
+        ring: usize,
+        shape: DigitShape,
+        s: &'a mut Self::Scratch,
+    ) -> Result<Self::Planes<'a>, AkitaError> {
+        debug_assert_eq!(shape.num_digits, 1);
+        let [scratch] = s;
+        Ok(DigitPlanes::I16(std::slice::from_ref(
+            self.ring(ring, scratch)?,
+        )))
+    }
+}
+
+impl<const D: usize> I8Rows<D> for I16Rings<'_> {
+    type I8Scratch = ();
+    fn i8_scratch(&self, _shape: DigitShape, _max_rings: usize) {}
+    fn digit_abs_bound(&self, _shape: DigitShape) -> u64 {
+        self.abs_max
+    }
+    fn i8_rows<'a>(
+        &'a self,
+        _block_index: usize,
+        _block_start: usize,
+        _rings: Range<usize>,
+        _shape: DigitShape,
+        _s: &'a mut (),
+    ) -> Result<&'a [[i8; D]], AkitaError> {
+        Err(AkitaError::UnsupportedSchedule(
+            "16-bit witness cells have no 8-bit commitment rows".into(),
+        ))
+    }
+}
+
+impl<const D: usize> I16Rows<D> for I16Rings<'_> {
+    type I16Scratch = Vec<[i16; D]>;
+    fn i16_scratch(&self, _shape: DigitShape, max_rings: usize) -> Self::I16Scratch {
+        vec![[0; D]; max_rings]
+    }
+    /// Borrows a block whose cells are all stored, and copies and pads any
+    /// other.
+    fn i16_rows<'a>(
+        &'a self,
+        rings: Range<usize>,
+        shape: DigitShape,
+        s: &'a mut Self::I16Scratch,
+    ) -> Result<&'a [[i16; D]], AkitaError> {
+        if shape.num_digits != 1 {
+            return Err(AkitaError::InvalidInput(
+                "16-bit rows require one inner digit".into(),
+            ));
+        }
+        // The exact product's primes cover cells of the balanced basis bound
+        // only.
+        if balanced_signed_digit_abs_bound(shape.log_basis).is_none_or(|abs| self.abs_max > abs) {
+            return Err(AkitaError::InvalidSetup(
+                "16-bit cells exceed the balanced bound of the inner basis".into(),
+            ));
+        }
+        if rings.end > self.num_rings || rings.len() > s.len() {
+            return Err(AkitaError::InvalidInput(
+                "16-bit row range is outside the source".into(),
+            ));
+        }
+        if rings.len() == s.len() {
+            if let Some(cells) = self.cells.get(rings.start * D..rings.end * D) {
+                return Ok(cells.as_chunks::<D>().0);
+            }
+        }
+        self.decode_rings(rings, s)?;
+        Ok(s)
+    }
+}
+
+impl<const D: usize> SignedRingCells<D> for I16Rings<'_> {
+    type Cell = i16;
+
+    /// Zero-fills the rest of `out`.
+    fn decode_rings(&self, rings: Range<usize>, out: &mut [[i16; D]]) -> Result<(), AkitaError> {
+        if rings.end > self.num_rings || rings.len() > out.len() {
+            return Err(AkitaError::InvalidInput(
+                "16-bit ring range is outside the source".into(),
+            ));
+        }
+        let out = out.as_flattened_mut();
+        let stored = self.cells.get(rings.start * D..).unwrap_or_default();
+        let take = stored.len().min(rings.len() * D);
+        out[..take].copy_from_slice(&stored[..take]);
+        out[take..].fill(0);
+        Ok(())
     }
 }
 

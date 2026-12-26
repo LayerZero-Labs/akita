@@ -690,3 +690,63 @@ fn projection_seeds_are_one_squeeze_per_part_after_their_run() {
     assert!(verifier.projection_seeds(4, 2).is_err());
     assert!(verifier.finish().is_err());
 }
+
+/// A refused attempt leaves the replay where it was, and an adopted one
+/// leaves it where running the attempt directly leaves it.
+#[cfg(feature = "projected-l2")]
+#[test]
+fn an_attempt_commits_only_when_it_returns_some() {
+    let order = ChallengeFieldOrder::from_full_capacity(128).unwrap();
+    let plan = GrindingPlan::new(
+        vec![
+            GrindingRun::fold_response(4),
+            fold_work(4, 2),
+            GrindingRun::fold_challenge_group(4, 0, 2).unwrap(),
+            GrindingRun::projection_seeds(4, 2).unwrap(),
+        ],
+        order,
+    )
+    .unwrap();
+    let site = GrindingSite::FoldResponse { level: 4 };
+    let fold = |replay: &mut ProverGrinding<'_, ProverChannel>, nonce: u32| {
+        let work = replay
+            .preview_fold_response(site, nonce)
+            .unwrap()
+            .take_work()
+            .unwrap();
+        replay.commit_fold_response(site, work).unwrap();
+        replay.record_fold_challenges(4, 0, 2).unwrap();
+        replay.state_mut().prover_message(&[nonce as u8; 32]);
+        replay.projection_seeds(4, 2).unwrap()
+    };
+
+    let mut state = new_prover_channel(b"projected-attempt");
+    let mut prover = ProverGrinding::new(&mut state, &plan);
+    let refused = prover
+        .attempt(|replay| {
+            fold(replay, 0);
+            Ok::<Option<Vec<[u8; 32]>>, AkitaError>(None)
+        })
+        .unwrap();
+    assert!(refused.is_none());
+    let seeds = prover
+        .attempt(|replay| Ok::<_, AkitaError>(Some(fold(replay, 1))))
+        .unwrap()
+        .unwrap();
+    prover.finish().unwrap();
+    let proof = state.narg_string().to_vec();
+
+    let mut direct_state = new_prover_channel(b"projected-attempt");
+    let mut direct = ProverGrinding::new(&mut direct_state, &plan);
+    assert_eq!(fold(&mut direct, 1), seeds);
+    direct.finish().unwrap();
+    assert_eq!(direct_state.narg_string(), proof.as_slice());
+
+    let mut state = new_verifier_channel(b"projected-attempt", &proof);
+    let mut verifier = VerifierGrinding::new(&mut state, &plan);
+    assert_eq!(verifier.read_fold_response(site).unwrap(), 1);
+    verifier.record_fold_challenges(4, 0, 2).unwrap();
+    let _: [u8; 32] = verifier.state_mut().prover_message().unwrap();
+    assert_eq!(verifier.projection_seeds(4, 2).unwrap(), seeds);
+    verifier.finish().unwrap().check_eof(state).unwrap();
+}

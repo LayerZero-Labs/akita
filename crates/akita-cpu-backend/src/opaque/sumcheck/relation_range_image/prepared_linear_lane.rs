@@ -5,6 +5,8 @@ use super::evaluation_trace::{
     PreparedProverLinearTerms, PreparedTraceSource,
 };
 use jolt_field::Field;
+#[cfg(feature = "projected-l2")]
+use std::ops::Range;
 
 enum PreparedLinearLaneKind<'a, E: Field> {
     Dense(E),
@@ -84,9 +86,62 @@ impl<E: Field> PreparedLinearLane<'_, E> {
         let [left, right] = self.evaluated_values([left, left + 1]);
         (left, right)
     }
+
+    /// Add the lane's values at `coefficients` to `out`, one per slot.
+    #[cfg(feature = "projected-l2")]
+    fn add_values(&self, coefficients: Range<usize>, out: &mut [E]) {
+        match &self.kind {
+            PreparedLinearLaneKind::Dense(value) => {
+                for slot in out.iter_mut() {
+                    *slot += *value;
+                }
+            }
+            PreparedLinearLaneKind::Packing { factor, values } => {
+                for (slot, &value) in out.iter_mut().zip(&values[coefficients]) {
+                    *slot += *factor * value;
+                }
+            }
+            PreparedLinearLaneKind::Sparse {
+                terms,
+                sources,
+                coeff_count,
+            } => {
+                for term in *terms {
+                    let Some(source) = sources.get(term.source_index) else {
+                        continue;
+                    };
+                    let start = term.lane * coeff_count;
+                    let values = source
+                        .values
+                        .get(start + coefficients.start..)
+                        .unwrap_or_default();
+                    for (slot, &value) in out.iter_mut().zip(values) {
+                        *slot += term.factor * value;
+                    }
+                }
+            }
+            PreparedLinearLaneKind::Zero => {}
+        }
+    }
 }
 
 impl<E: Field> PreparedProverLinearTerms<E> {
+    /// Add the terms' values on the flat cells `start..start + out.len()` to
+    /// `out`.
+    #[cfg(feature = "projected-l2")]
+    pub(crate) fn add_window(&self, start: usize, out: &mut [E]) {
+        let coeff_count = self.coeff_count;
+        let (mut cell, mut rest) = (start, out);
+        while !rest.is_empty() {
+            let (lane, coefficient) = (cell / coeff_count, cell % coeff_count);
+            let len = (coeff_count - coefficient).min(rest.len());
+            let (head, tail) = rest.split_at_mut(len);
+            self.resolve_lane(lane)
+                .add_values(coefficient..coefficient + len, head);
+            (cell, rest) = (cell + len, tail);
+        }
+    }
+
     /// Visit `(factor, source_index, source_lane)` for every source term of
     /// witness lane `lane`. Dense weights have no source terms.
     #[inline]

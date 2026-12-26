@@ -85,6 +85,7 @@ disk-persistence = []
 # Projected L2 norm check (#538, default off); see `akita-params`.
 projected-l2 = [
   "akita-params/projected-l2",
+  "akita-prover/projected-l2",
   "akita-types/projected-l2",
   "dep:akita-projection",
 ]
@@ -139,6 +140,10 @@ harness = false
 
 [[bench]]
 name = "range_sumcheck_rounds"
+harness = false
+
+[[bench]]
+name = "recursive_witness_commit"
 harness = false
 
 [[bench]]

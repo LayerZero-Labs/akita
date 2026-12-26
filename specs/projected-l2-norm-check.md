@@ -1002,7 +1002,12 @@ prover admission.
   `WitnessCoeffs::packed()`, a typed error on any other store. Commit, fold,
   opening and evaluation, `build_w_evals_compact`, the Stage-2 first bind, and
   `project_segments` with its square sums have `I16` kernels,
-  generic over `CoeffSlab`. The first bind folds each pair directly with the
+  generic over `CoeffSlab`. A recursive commitment takes one inner digit per
+  cell, so a cell past both the committing fold's inner basis and a signed
+  byte commits as it is, through the exact 16-bit product at basis 16: no
+  inner basis limits a wide witness. The decomposition of an accepted
+  response into `ẑ` writes `i16` digits of any radix up to `2^16`. The first
+  bind folds each pair directly with the
   compact-fold lookup table's own entry formula, and the fold's digit bound
   comes from the exact extrema and feeds `FoldAccumulatorRanges::certify`.
   Coefficient packing has an `I16` path:
@@ -1043,7 +1048,8 @@ prover admission.
   deterministic cell bound exceeds `2^15 − 1`.
 - **Prover admission** holds the only width rules left, and the verifier never
   checks them. It is one comparison function in `akita-params` between those
-  bounds and a capacity declared there: the widest cell store (`2^15 − 1`, or
+  bounds and a capacity declared there: the widest cell store (`i16`, which
+  holds `−2^15 ≤ c < 2^15` and so a closed bound up to `2^15 − 1`, or
   `2^31 − 1` with the `I32` store and one block's worst case inside `i64`), the
   consumers without a kernel for each store, and the `i32` response carrier. A
   schedule is admitted only if every bound fits the widest store, a witness

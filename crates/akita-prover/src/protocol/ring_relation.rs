@@ -33,18 +33,44 @@ fn validate_i8_setup_log_basis(log_basis: u32, context: &str) -> Result<(), Akit
     }
 }
 
-pub(crate) struct PreparedRingRelation<F: Field + CanonicalEncoding, E: Field, WitnessHandle> {
-    pub(crate) instance: RingRelationInstance<F>,
-    pub(crate) witness_handle: WitnessHandle,
-    pub(crate) groups: Vec<PreparedRelationGroupPublic<F, E>>,
+/// A level's ring relation once its fold response is committed: the relation
+/// instance and the successor witness built from the accepted response.
+pub(in crate::protocol) struct FoldedRingRelation<F: Field + CanonicalEncoding, WitnessHandle> {
+    pub(in crate::protocol) instance: RingRelationInstance<F>,
+    pub(in crate::protocol) witness_handle: WitnessHandle,
 }
 
-pub(in crate::protocol) struct PreparedRingRelationOutput<
+/// A level's ring relation once its opening payload and claim batching are
+/// bound, before its fold response: the backend's witness build state and the
+/// public inputs the response and the relation instance need.
+pub(in crate::protocol) struct PendingRingRelationFold<F, E, B>
+where
     F: Field + CanonicalEncoding,
     E: Field,
-    WitnessHandle,
-> {
-    pub(in crate::protocol) relation: PreparedRingRelation<F, E, WitnessHandle>,
+    B: crate::backend::ProverHandleFamily<F, E>,
+{
+    lp: CommittedGroupParams,
+    opening_batch: akita_params::OpeningClaimsLayout,
+    relation_geometry: akita_params::RelationWitnessGeometry,
+    dims: akita_params::CommitmentRingDims,
+    prepared_opening_handles: Vec<B::PreparedOpeningHandle>,
+    build_handle: B::WitnessBuildHandle,
+    opening_payload: RingVec<F>,
+    group_commitments: Vec<RingVec<F>>,
+    gamma: Vec<F>,
+    row_coefficient_rings: RingVec<F>,
+    expected_witness_len: usize,
+    commitment_ring_dimension: usize,
+}
+
+pub(in crate::protocol) struct PreparedRingRelationOutput<F, E, B>
+where
+    F: Field + CanonicalEncoding,
+    E: Field,
+    B: crate::backend::ProverHandleFamily<F, E>,
+{
+    pub(in crate::protocol) fold: PendingRingRelationFold<F, E, B>,
+    pub(in crate::protocol) groups: Vec<PreparedRelationGroupPublic<F, E>>,
     pub(in crate::protocol) trace_claim: crate::protocol::prove::PreparedEvaluationTraceClaim<E>,
     pub(in crate::protocol) row_coefficients: Vec<E>,
 }
@@ -123,15 +149,15 @@ pub struct RingRelationProver;
 
 impl RingRelationProver {
     /// Prepare the relation for one or more group-local opening points and
-    /// polynomial slots, preserving payload-before-claim transcript order.
+    /// polynomial slots, preserving payload-before-claim transcript order, up
+    /// to its fold response ([`PendingRingRelationFold`]).
     ///
     /// Private arithmetic stays inside the backend; only scheduled public
     /// relation messages and opaque successor handles cross this boundary.
     ///
     /// # Errors
     ///
-    /// Rejects inconsistent public geometry, malformed backend messages, and
-    /// fold responses that fail the scheduled admission policy.
+    /// Rejects inconsistent public geometry and malformed backend messages.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     #[allow(private_bounds)]
     #[tracing::instrument(skip_all, name = "RingRelationProver::prepare")]
@@ -154,7 +180,7 @@ impl RingRelationProver {
         trace_opening_batch: &akita_params::OpeningClaimsLayout,
         expected_witness_len: usize,
         commitment_ring_dimension: usize,
-    ) -> Result<PreparedRingRelationOutput<F, PointF, B::WitnessHandle>, crate::FoldResponseError>
+    ) -> Result<PreparedRingRelationOutput<F, PointF, B>, crate::FoldResponseError>
     where
         C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
         F: Field
@@ -310,6 +336,189 @@ impl RingRelationProver {
             .step_by(dims.d_a())
             .collect::<Vec<_>>();
 
+        Ok(PreparedRingRelationOutput {
+            fold: PendingRingRelationFold {
+                lp,
+                opening_batch,
+                relation_geometry,
+                dims,
+                prepared_opening_handles,
+                build_handle,
+                opening_payload,
+                group_commitments,
+                gamma,
+                row_coefficient_rings,
+                expected_witness_len,
+                commitment_ring_dimension,
+            },
+            groups: prepared_relation_groups,
+            trace_claim,
+            row_coefficients,
+        })
+    }
+}
+
+impl<F, E, B> PendingRingRelationFold<F, E, B>
+where
+    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring + Unreduced + 'static,
+    <F as Unreduced>::Wide: From<F>,
+    E: akita_types::FpExtEncoding<F>
+        + ChallengeCodec
+        + jolt_field::ExtField<F>
+        + akita_serialization::AkitaSerialize,
+    B: crate::backend::ProverBackend<F, E>,
+{
+    /// Commit the first accepted fold response and build the successor
+    /// witness from it.
+    ///
+    /// # Errors
+    ///
+    /// Rejects fold responses that fail the scheduled admission policy and
+    /// malformed backend outputs.
+    #[tracing::instrument(skip_all, name = "RingRelationProver::fold")]
+    pub(in crate::protocol) fn fold<C>(
+        self,
+        opening_ctx: &OperationCtx<'_, F, B>,
+        groups: &[PreparedRelationGroupPublic<F, E>],
+        grinding: &mut akita_types::ProverGrinding<'_, C>,
+        level: u32,
+    ) -> Result<FoldedRingRelation<F, B::WitnessHandle>, crate::FoldResponseError>
+    where
+        C: akita_types::ProverGrindingChannel,
+    {
+        let (_, instance, folds) = self.respond(opening_ctx, groups, grinding, level, 0)?;
+        let witness_plan = crate::backend::ValidatedRecursiveWitnessPlan::new(
+            self.expected_witness_len,
+            self.commitment_ring_dimension,
+        );
+        let (expected_witness_len, commitment_ring_dimension) =
+            (self.expected_witness_len, self.commitment_ring_dimension);
+        let witness_handle =
+            crate::backend::OpaqueRecursiveWitnessBuildKernel::finish_recursive_witness(
+                opening_ctx.backend(),
+                self.build_handle,
+                folds,
+                &instance,
+                &witness_plan,
+            )?;
+        Self::checked(
+            expected_witness_len,
+            commitment_ring_dimension,
+            instance,
+            witness_handle,
+        )
+    }
+
+    /// One fold attempt of a projected-L2 level: commit the first fold
+    /// response accepted at a nonce of at least `start`, and build the
+    /// successor witness from a fork of the build state, which stays for the
+    /// next attempt. Returns the accepted nonce with the folded relation.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fold`], and the backend's error when it cannot fork its
+    /// build state.
+    #[cfg(feature = "projected-l2")]
+    pub(in crate::protocol) fn fold_attempt<C>(
+        &self,
+        opening_ctx: &OperationCtx<'_, F, B>,
+        groups: &[PreparedRelationGroupPublic<F, E>],
+        grinding: &mut akita_types::ProverGrinding<'_, C>,
+        level: u32,
+        start: u32,
+    ) -> Result<(u32, FoldedRingRelation<F, B::WitnessHandle>), crate::FoldResponseError>
+    where
+        C: akita_types::ProverGrindingChannel,
+    {
+        let (nonce, instance, folds) = self.respond(opening_ctx, groups, grinding, level, start)?;
+        let backend = opening_ctx.backend();
+        let build_handle =
+            crate::backend::OpaqueRecursiveWitnessBuildKernel::fork_recursive_witness_build(
+                backend,
+                &self.build_handle,
+            )?;
+        let witness_plan = crate::backend::ValidatedRecursiveWitnessPlan::new(
+            self.expected_witness_len,
+            self.commitment_ring_dimension,
+        );
+        let witness_handle =
+            crate::backend::OpaqueRecursiveWitnessBuildKernel::finish_recursive_witness(
+                backend,
+                build_handle,
+                folds,
+                &instance,
+                &witness_plan,
+            )?;
+        Ok((
+            nonce,
+            Self::checked(
+                self.expected_witness_len,
+                self.commitment_ring_dimension,
+                instance,
+                witness_handle,
+            )?,
+        ))
+    }
+
+    /// The folded relation, once its witness manifest is the scheduled one.
+    fn checked(
+        expected_witness_len: usize,
+        commitment_ring_dimension: usize,
+        instance: RingRelationInstance<F>,
+        witness_handle: B::WitnessHandle,
+    ) -> Result<FoldedRingRelation<F, B::WitnessHandle>, crate::FoldResponseError> {
+        let manifest = crate::backend::RecursiveWitnessHandle::manifest(&witness_handle);
+        if manifest.logical_len() != expected_witness_len
+            || manifest.commitment_ring_dimension() != commitment_ring_dimension
+        {
+            return Err(AkitaError::Internal(
+                "recursive witness manifest differs from scheduled witness plan".into(),
+            )
+            .into());
+        }
+        Ok(FoldedRingRelation {
+            instance,
+            witness_handle,
+        })
+    }
+
+    /// Commit the first fold response accepted at a nonce of at least
+    /// `start` and form the relation instance its challenges fix. Returns
+    /// the accepted nonce, the instance and the backend's fold inputs.
+    #[allow(clippy::type_complexity)]
+    fn respond<C>(
+        &self,
+        opening_ctx: &OperationCtx<'_, F, B>,
+        prepared_relation_groups: &[PreparedRelationGroupPublic<F, E>],
+        grinding: &mut akita_types::ProverGrinding<'_, C>,
+        level: u32,
+        start: u32,
+    ) -> Result<
+        (
+            u32,
+            RingRelationInstance<F>,
+            Vec<crate::backend::RecursiveWitnessFoldInput<B::AcceptedFoldHandle>>,
+        ),
+        crate::FoldResponseError,
+    >
+    where
+        C: akita_types::ProverGrindingChannel,
+    {
+        let Self {
+            lp,
+            opening_batch,
+            relation_geometry,
+            dims,
+            prepared_opening_handles,
+            opening_payload,
+            group_commitments,
+            gamma,
+            row_coefficient_rings,
+            ..
+        } = self;
+        let num_groups = opening_batch.num_groups();
+        let num_claims = opening_batch.num_total_polynomials();
+        let relation_rhs_layout = relation_geometry.rhs_layout();
         // Distributed-prover chunked layout: the grind emits one folded response
         // per block window (`z_i`), and the global response is their sum
         // (`Σ_i z_i = z`, exact coefficient-wise i32 accumulation).
@@ -329,20 +538,20 @@ impl RingRelationProver {
                         )
                     })?,
                     num_polynomials: opening_batch.group_layout(group_index)?.num_polynomials(),
-                    params: lp.group_params_geometry(&opening_batch, group_index)?,
+                    params: lp.group_params_geometry(opening_batch, group_index)?,
                 })
             })
             .collect::<Result<Vec<_>, AkitaError>>()?;
         let _grind_span = tracing::info_span!("fold_grind_sample").entered();
-        let grind_outputs =
-            fold_grind::sample_multi_group_fold_decompose_witnesses::<F, PointF, B, C>(
+        let (nonce, grind_outputs) =
+            fold_grind::sample_multi_group_fold_decompose_witnesses::<F, E, B, C>(
                 opening_ctx,
                 grinding,
                 level,
-                &lp,
-                &opening_batch,
+                lp,
+                opening_batch,
                 &grind_groups,
-                None,
+                start,
             )?;
         drop(_grind_span);
         if grind_outputs.len() != num_groups {
@@ -355,7 +564,7 @@ impl RingRelationProver {
             .into_iter()
             .enumerate()
             .map(|(group_index, output)| {
-                let group = lp.group_params_geometry(&opening_batch, group_index)?;
+                let group = lp.group_params_geometry(opening_batch, group_index)?;
                 let expected_coefficients = group
                     .num_positions_per_block()
                     .checked_mul(group.num_digits_inner())
@@ -382,7 +591,7 @@ impl RingRelationProver {
             .collect::<Result<Vec<_>, AkitaError>>()?;
         let group_openings = folds
             .iter()
-            .zip(&prepared_relation_groups)
+            .zip(prepared_relation_groups)
             .map(|(fold, group)| match (fold.challenges(), group.kind()) {
                 (
                     OpeningFamily::EvaluationTrace(challenges),
@@ -434,55 +643,20 @@ impl RingRelationProver {
                     .copied()
                     .collect(),
             );
-            akita_types::assemble_relation_rhs(relation_rhs_layout, &opening_payload, &rows)?
+            akita_types::assemble_relation_rhs(relation_rhs_layout, opening_payload, &rows)?
         };
         let instance = RingRelationInstance::new(
             group_openings,
-            PointF::DEGREE,
+            E::DEGREE,
             opening_batch.clone(),
             gamma.clone(),
             row_coefficient_rings.clone(),
             relation_rhs,
-            dims,
+            *dims,
         )?;
-        validate_prepared_relation_groups(
-            &prepared_relation_groups,
-            &lp,
-            &opening_batch,
-            &instance,
-        )?;
-        let witness_plan = crate::backend::ValidatedRecursiveWitnessPlan::new(
-            expected_witness_len,
-            commitment_ring_dimension,
-        );
-        let witness_handle =
-            crate::backend::OpaqueRecursiveWitnessBuildKernel::finish_recursive_witness(
-                consumer,
-                build_handle,
-                folds,
-                &instance,
-                &witness_plan,
-            )?;
+        validate_prepared_relation_groups(prepared_relation_groups, lp, opening_batch, &instance)?;
         drop(fold_grind_span);
-
-        let manifest = crate::backend::RecursiveWitnessHandle::manifest(&witness_handle);
-        if manifest.logical_len() != expected_witness_len
-            || manifest.commitment_ring_dimension() != commitment_ring_dimension
-        {
-            return Err(AkitaError::Internal(
-                "recursive witness manifest differs from scheduled witness plan".into(),
-            )
-            .into());
-        }
-        Ok(PreparedRingRelationOutput {
-            relation: PreparedRingRelation {
-                instance,
-                witness_handle,
-                groups: prepared_relation_groups,
-            },
-            trace_claim,
-            row_coefficients,
-        })
+        Ok((nonce, instance, folds))
     }
 }
 

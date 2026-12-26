@@ -104,7 +104,7 @@ fn prepare_fold_replay<'a, F, E, G: ClaimReplay<F, E>>(
     level: u32,
     current_state: &SuffixVerifierState<F, E, G::Claim>,
     lp: &'a CommittedGroupParams,
-    predecessor: FoldPredecessor<'_>,
+    predecessor: FoldPredecessor,
     output_witness_len: usize,
     next_params: Option<&'a FoldParams>,
     terminal: &TerminalFoldParams,

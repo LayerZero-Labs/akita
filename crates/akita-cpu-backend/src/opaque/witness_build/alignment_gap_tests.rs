@@ -4,6 +4,7 @@ use std::cell::RefCell;
 
 use crate::opaque::RecursiveWitnessFlat;
 use crate::sources::packed_digits::PackedSignedDigits;
+use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_error::AkitaError;
 use akita_params::WitnessLayout;
 
@@ -23,13 +24,14 @@ thread_local! {
 }
 
 pub(super) fn fill_alignment_gaps(
-    packed: PackedSignedDigits,
+    coeffs: WitnessCoeffs,
     layout: &WitnessLayout,
-) -> Result<PackedSignedDigits, AkitaError> {
+) -> Result<WitnessCoeffs, AkitaError> {
     INJECTION.with_borrow_mut(|injection| {
         let Some(injection) = injection else {
-            return Ok(packed);
+            return Ok(coeffs);
         };
+        let packed = coeffs.into_packed()?;
         assert!(
             injection.pending.is_empty(),
             "previous witness was not committed"
@@ -66,7 +68,7 @@ pub(super) fn fill_alignment_gaps(
         if !injection.pending.is_empty() {
             injection.built_witnesses += 1;
         }
-        PackedSignedDigits::from_i8_digits(digits, packed.bit_width())
+        PackedSignedDigits::from_i8_digits(digits, packed.bit_width()).map(WitnessCoeffs::Packed)
     })
 }
 

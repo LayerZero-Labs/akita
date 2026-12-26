@@ -1,5 +1,6 @@
 use akita_challenges::Challenges;
 use akita_error::AkitaError;
+use akita_params::FoldAcceptance;
 use jolt_field::Field;
 use std::marker::PhantomData;
 use std::ops::Range;
@@ -8,9 +9,11 @@ mod handoff;
 mod relation;
 
 pub use handoff::*;
+#[cfg(feature = "projected-l2")]
+pub use relation::ProjectedL2Stage2;
 pub use relation::{
     CompressionBinaryTerm, EvaluationTraceDescription, RelationCompiler, RelationSumcheckTerms,
-    RelationWeightRequest, Stage2OpeningDescription,
+    RelationWeightRequest, Stage2NormCheck, Stage2OpeningDescription,
 };
 
 /// Canonical response geometry for one validated fold probe.
@@ -32,41 +35,33 @@ impl FoldProbeGeometry<'_> {
     }
 }
 
-/// Schedule-derived fold-response admission policy.
-#[derive(Debug, Clone, Copy)]
+/// Schedule-derived fold-response admission policy
+/// ([`CommittedGroupParams::fold_acceptance`](akita_params::CommittedGroupParams::fold_acceptance)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidatedFoldAcceptancePlan {
-    digit_negative_abs_bound: u128,
-    digit_positive_bound: u128,
-    response_l2_sq_cap: Option<u128>,
+    acceptance: FoldAcceptance,
 }
 
 impl ValidatedFoldAcceptancePlan {
     /// Public admission bounds, checked against the admitted schedule by each backend.
-    pub fn new(
-        digit_negative_abs_bound: u128,
-        digit_positive_bound: u128,
-        response_l2_sq_cap: Option<u128>,
-    ) -> Self {
-        Self {
-            digit_negative_abs_bound,
-            digit_positive_bound,
-            response_l2_sq_cap,
-        }
+    pub fn new(acceptance: FoldAcceptance) -> Self {
+        Self { acceptance }
     }
 
-    /// Largest admitted absolute value on the negative side.
-    pub const fn digit_negative_abs_bound(&self) -> u128 {
-        self.digit_negative_abs_bound
-    }
-
-    /// Largest admitted value on the positive side.
-    pub const fn digit_positive_bound(&self) -> u128 {
-        self.digit_positive_bound
+    /// `(R⁻, R⁺)` with `−R⁻ ≤ c ≤ R⁺` required of every coefficient, or
+    /// `None` when no digit range applies.
+    pub const fn digit_range(&self) -> Option<(u128, u128)> {
+        self.acceptance.digit_range
     }
 
     /// Optional squared-L2 admission cap.
     pub const fn response_l2_sq_cap(&self) -> Option<u128> {
-        self.response_l2_sq_cap
+        self.acceptance.response_l2_sq_cap
+    }
+
+    /// The admission policy.
+    pub const fn acceptance(&self) -> FoldAcceptance {
+        self.acceptance
     }
 }
 

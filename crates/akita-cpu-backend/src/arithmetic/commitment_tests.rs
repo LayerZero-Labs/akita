@@ -148,6 +148,131 @@ fn resolved_packed_short_norm_commits_without_full_decode() {
 }
 
 #[test]
+fn a_16_bit_witness_commits_and_opens_as_its_field_values() {
+    use crate::commitment::AcceptedReach;
+    use crate::opaque::{DecomposeFoldPlan, OpeningFoldKernel, OpeningFoldPlan, RootOpeningSource};
+    use akita_algebra::ring::cyclotomic::decompose_centering_threshold;
+    use akita_challenges::SparseChallenge;
+
+    const VARS: usize = 9;
+    let plan = CommitInnerPlan {
+        log_basis_inner: 16,
+        ..plan()
+    };
+    let (_setup, prepared) = prepared();
+    let backend = CpuBackend::<F, F>::for_arithmetic_tests();
+    let cells: Vec<i16> = [i16::MIN, -32_767, -129, -128, -1, 0, 1, 127, 128, 32_767]
+        .into_iter()
+        .cycle()
+        .take(1 << VARS)
+        .collect();
+    let witness = RecursiveWitnessFlat::from_i16_cells(cells.clone());
+    assert!(matches!(
+        witness.coeffs(),
+        crate::sources::witness_coeffs::WitnessCoeffs::I16(_)
+    ));
+    let dense = DensePoly::from_field_evals(
+        VARS,
+        cells
+            .iter()
+            .map(|&cell| F::from_i32(cell.into()))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let modulus = akita_params::field_modulus::<F>().unwrap();
+    let accepted = AcceptedReach {
+        modulus,
+        centering_threshold: decompose_centering_threshold(1, 16, modulus),
+        negative_abs: Some(1 << 15),
+        positive: Some(i16::MAX as u128),
+    };
+    let commit = |source: &dyn CommitmentSource<F>, repr, accepted, plan: CommitInnerPlan| {
+        let sources = [source];
+        let resolved = compile_commitment_request(&plan, &sources, &capabilities(vec![repr]))
+            .unwrap()
+            .materialize(accepted)
+            .unwrap();
+        backend
+            .commit_resolved_inner_host::<D>(&prepared, &resolved, plan)
+            .unwrap()
+    };
+    let dense_rows = commit(
+        &dense,
+        PolynomialType::Dense(DenseType::Coefficients),
+        Some(accepted),
+        plan,
+    );
+    // One inner digit commits each cell as it is, inside the inner basis or
+    // past it.
+    for log_basis_inner in [3, 12, 16] {
+        assert_eq!(
+            commit(
+                &witness,
+                PolynomialType::ShortNorm(ShortNormType::new(16).unwrap()),
+                None,
+                CommitInnerPlan {
+                    log_basis_inner,
+                    ..plan
+                },
+            ),
+            dense_rows,
+            "inner basis {log_basis_inner}"
+        );
+    }
+
+    let witness_view =
+        <RecursiveWitnessFlat as RootOpeningSource<F, D>>::opening_view(&witness).unwrap();
+    let dense_view = <DensePoly<F> as RootOpeningSource<F, D>>::opening_view(&dense).unwrap();
+    let challenges = [SparseChallenge {
+        positions: vec![0, 7].into(),
+        coeffs: vec![2, -1].into(),
+    }];
+    let fold = DecomposeFoldPlan {
+        challenges: &challenges,
+        num_positions_per_block: plan.num_positions_per_block,
+        num_digits: 1,
+        log_basis: 16,
+    };
+    assert_eq!(
+        <CpuBackend<F, F> as OpeningFoldKernel<_, F, D>>::decompose_fold(
+            &backend,
+            None,
+            witness_view,
+            fold
+        )
+        .unwrap()
+        .centered_coeffs_flat(),
+        <CpuBackend<F, F> as OpeningFoldKernel<_, F, D>>::decompose_fold(
+            &backend, None, dense_view, fold
+        )
+        .unwrap()
+        .centered_coeffs_flat()
+    );
+    let block_weights = [F::from_u64(7)];
+    let position_weights: Vec<F> = (2..2 + plan.num_positions_per_block as u64)
+        .map(F::from_u64)
+        .collect();
+    let opening = OpeningFoldPlan::Base {
+        live_block_weights: &block_weights,
+        position_weights: &position_weights,
+        num_positions_per_block: plan.num_positions_per_block,
+    };
+    assert_eq!(
+        <CpuBackend<F, F> as OpeningFoldKernel<_, F, D>>::evaluate_and_fold(
+            &backend,
+            None,
+            witness_view,
+            opening
+        )
+        .unwrap(),
+        <CpuBackend<F, F> as OpeningFoldKernel<_, F, D>>::evaluate_and_fold(
+            &backend, None, dense_view, opening
+        )
+        .unwrap()
+    );
+}
+
+#[test]
 fn resolved_sources_reject_a_different_execution_plan() {
     let (_setup, prepared) = prepared();
     let dense = DensePoly::from_field_evals(9, vec![F::from_u64(0); 512]).unwrap();

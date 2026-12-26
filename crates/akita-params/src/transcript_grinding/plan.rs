@@ -196,7 +196,7 @@ fn append_nonterminal(
     extension_degree: usize,
     level: u32,
     params: &CommittedGroupParams,
-    predecessor: FoldPredecessor<'_>,
+    predecessor: FoldPredecessor,
     relation_geometry: RelationAddressGeometry,
     layout: &OpeningClaimsLayout,
     successor: FoldSuccessor<'_>,

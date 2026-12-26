@@ -132,7 +132,7 @@ impl FoldProofShape {
         opening_batch: &OpeningClaimsLayout,
         extension_degree: usize,
         relation_geometry: RelationAddressGeometry,
-        predecessor: FoldPredecessor<'_>,
+        predecessor: FoldPredecessor,
         next_outer_payload: Option<&CommittedGroupParams>,
     ) -> Result<Self, AkitaError> {
         let rounds = relation_geometry.relation_point_variable_count();
@@ -209,11 +209,10 @@ impl FoldProofShape {
 
     /// Topology of the Stage 1 digit-range proof.
     ///
-    /// Extension seam: projected L2 norm check (#538). The prover calls this
-    /// once a level's opening claims are bound and reduced, before its opening
-    /// payload and norm-check messages, so it refuses a projected-L2 level,
-    /// which it has no engine for, before those messages. The verifier
-    /// branches on [`Self::projected_l2`] and reads this plan only on a
+    /// A prover built without the projected L2 norm check calls this after a
+    /// level's fold response and before its successor witness, so it refuses
+    /// a projected-L2 level there. The verifier and a prover with the check
+    /// branch on [`Self::projected_l2`] and read this plan only on a
     /// digit-range level.
     ///
     /// # Errors

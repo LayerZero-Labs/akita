@@ -9,7 +9,7 @@ use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab, WitnessCoeffs};
 use akita_algebra::CyclotomicRing;
 use akita_challenges::SparseChallenge;
 use akita_error::{checked, AkitaError};
-use akita_params::WitnessLayout;
+use akita_params::{WitnessCoeffBound, WitnessLayout};
 #[cfg(test)]
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, ExtField, Field};
@@ -136,25 +136,38 @@ impl RecursiveWitnessFlat {
         }
     }
 
+    #[doc(hidden)]
+    pub(crate) fn from_i16_cells(cells: Vec<i16>) -> Self {
+        let live_coeff_len = cells.len();
+        Self {
+            coeffs: WitnessCoeffs::from_i16_cells(cells),
+            live_coeff_len,
+            committed_coeff_len: None,
+            commitment_ring_dim: None,
+        }
+    }
+
+    /// The witness `coeffs` a producer generated for `layout`, each
+    /// coefficient within the producer's `bound`.
     pub(crate) fn from_witness_layout(
-        digits: PackedSignedDigits,
+        coeffs: WitnessCoeffs,
         layout: &WitnessLayout,
-        coeff_abs: u64,
+        bound: WitnessCoeffBound,
     ) -> Result<Self, AkitaError> {
         let expected = layout.live_coeff_len();
-        if digits.len() != expected {
+        if coeffs.len() != expected {
             return Err(AkitaError::Internal(format!(
                 "generated recursive witness length mismatch: expected {expected}, actual {}",
-                digits.len(),
+                coeffs.len(),
             )));
         }
-        if !digits.bounds().fits_balanced_abs(coeff_abs) {
+        if !coeffs.extrema().fits(bound) {
             return Err(AkitaError::Internal(
                 "recursive witness contains coefficients outside its declared bound".into(),
             ));
         }
         Ok(Self {
-            coeffs: WitnessCoeffs::Packed(digits),
+            coeffs,
             live_coeff_len: expected,
             committed_coeff_len: None,
             commitment_ring_dim: None,

@@ -625,7 +625,7 @@ pub struct NonterminalLevelPayloadBytes {
 pub fn nonterminal_level_payload_bytes(
     policy: &PlannerPolicy,
     params: &CommittedGroupParams,
-    predecessor: FoldPredecessor<'_>,
+    predecessor: FoldPredecessor,
     opening_layout: &OpeningClaimsLayout,
     successor: FoldSuccessor<'_>,
     output_witness_len: usize,

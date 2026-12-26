@@ -7,6 +7,8 @@ use akita_params::{
 #[cfg(feature = "prover")]
 use akita_sumcheck::SumcheckProverChannel;
 use akita_sumcheck::{SumcheckRole, SumcheckVerifierChannel};
+#[cfg(all(feature = "prover", feature = "projected-l2"))]
+use akita_transcript::DetachedChannel;
 use akita_transcript::{
     check_channel, ext_challenges, nonce_max_bytes, receive_nonce, reject, verifier_context,
     ChallengeCodec, ProofChannel, ProtocolContextRecord, ProtocolMessageKind, ProtocolSiteId,
@@ -31,6 +33,7 @@ struct GrindingPlanEntry {
     fold_search: Option<FoldResponseSearch>,
 }
 
+#[derive(Clone, Copy)]
 struct GrindingPlanCursor<'a> {
     plan: &'a GrindingPlan,
     run_index: usize,
@@ -629,6 +632,59 @@ impl<'plan, C: ProverGrindingChannel> ProverGrinding<'plan, C> {
             });
         self.invalid |= result.is_err();
         result
+    }
+
+    /// Run `attempt` against a detached copy of the clear channel and of the
+    /// plan's progress, and carry its messages and progress to the live
+    /// replay only when it returns `Some`; on `None` or an error the live
+    /// replay is unchanged.
+    ///
+    /// A projected-L2 level's fold attempt runs here: whether its images pass
+    /// is known only after the successor's binding and the seeds it fixes,
+    /// and an attempt whose image check fails continues at the next nonce
+    /// from the state before it. The attempt runs on, and is carried to, the
+    /// clear channel: a projected-L2 level opens no masked group
+    /// (shape derivation rejects one: "the level masks its opening"), so
+    /// every message of its attempt belongs there.
+    ///
+    /// # Errors
+    ///
+    /// Returns the attempt's error, or [`AkitaError::Internal`] when the live
+    /// channel diverged from the detached copy.
+    #[cfg(feature = "projected-l2")]
+    pub fn attempt<T, E: From<AkitaError>>(
+        &mut self,
+        attempt: impl FnOnce(&mut ProverGrinding<'_, ProverChannel>) -> Result<Option<T>, E>,
+    ) -> Result<Option<T>, E> {
+        if self.invalid {
+            return Err(AkitaError::InvalidInput("an earlier grinding step failed".into()).into());
+        }
+        let mut detached = DetachedChannel::new(self.state.clear_state_ref());
+        let start = detached.checkpoint();
+        let mut replay = ProverGrinding {
+            state: detached.state_mut(),
+            cursor: self.cursor,
+            serialized_nonce_bytes: self.serialized_nonce_bytes,
+            invalid: false,
+        };
+        let Some(value) = attempt(&mut replay)? else {
+            return Ok(None);
+        };
+        if replay.invalid {
+            return Err(AkitaError::InvalidInput("an earlier grinding step failed".into()).into());
+        }
+        let (run_index, run_offset, serialized_nonce_bytes) = (
+            replay.cursor.run_index,
+            replay.cursor.run_offset,
+            replay.serialized_nonce_bytes,
+        );
+        detached
+            .segment_since(start)?
+            .adopt(self.state.clear_state())?;
+        self.cursor.run_index = run_index;
+        self.cursor.run_offset = run_offset;
+        self.serialized_nonce_bytes = serialized_nonce_bytes;
+        Ok(Some(value))
     }
 
     /// Consume a projected-L2 level's seed run and squeeze its `parts` seeds.

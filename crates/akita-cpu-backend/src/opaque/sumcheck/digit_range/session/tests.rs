@@ -1,5 +1,6 @@
 use super::*;
 use crate::sources::packed_digits::PackedSignedDigits;
+use crate::sources::witness_coeffs::WitnessCoeffs;
 use jolt_field::{One, Prime128Offset6A23801F as F, Zero};
 
 // Same four-digit setup as the existing recursive witness session tests.
@@ -11,8 +12,8 @@ fn stage1_session() -> DigitRangeSession<F> {
         1,
     )
     .unwrap();
-    let prover = DigitRangeProver::from_packed_digits(
-        PackedSignedDigits::from_i8_digits_auto(vec![-2, -1, 0, 1]),
+    let prover = DigitRangeProver::from_witness_coeffs(
+        &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(vec![-2, -1, 0, 1])),
         akita_params::DigitRangePlan::new(16).unwrap(),
         domain,
         equality,

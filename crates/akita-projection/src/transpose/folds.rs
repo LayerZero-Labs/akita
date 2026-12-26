@@ -24,6 +24,7 @@
 
 use akita_error::AkitaError;
 use jolt_field::Field;
+use std::borrow::Borrow;
 use std::sync::Arc;
 
 use super::{Tables, TransposeEvaluator};
@@ -37,8 +38,8 @@ const PARALLEL_BLOCKS: usize = 16;
 
 /// Block values of `MLE(Pi^T lambda)` at a growing prefix of bound low
 /// variables, built from [`super::PreparedTranspose::folds`].
-pub struct TransposeFolds<'a, F: Field + 'static> {
-    evaluator: TransposeEvaluator<F, &'a Projection>,
+pub struct TransposeFolds<F: Field + 'static, P = Projection> {
+    evaluator: TransposeEvaluator<F, P>,
     tables: Arc<Tables<F>>,
     prefix: Vec<F>,
     /// The layer holding bit `prefix.len()`, or the top layer once every
@@ -57,8 +58,8 @@ pub struct TransposeFolds<'a, F: Field + 'static> {
     cells: Vec<F>,
 }
 
-impl<'a, F: Field + 'static> TransposeFolds<'a, F> {
-    pub(super) fn new(projection: &'a Projection, tables: Arc<Tables<F>>) -> Self {
+impl<F: Field + 'static, P: Borrow<Projection>> TransposeFolds<F, P> {
+    pub(super) fn new(projection: P, tables: Arc<Tables<F>>) -> Self {
         Self {
             evaluator: TransposeEvaluator::with_tables(projection, Arc::clone(&tables)),
             tables,
@@ -71,8 +72,8 @@ impl<'a, F: Field + 'static> TransposeFolds<'a, F> {
         }
     }
 
-    fn projection(&self) -> &'a Projection {
-        self.evaluator.projection
+    fn projection(&self) -> &Projection {
+        self.evaluator.projection.borrow()
     }
 
     /// Rows of the folded table of `layer`.
@@ -98,8 +99,7 @@ impl<'a, F: Field + 'static> TransposeFolds<'a, F> {
     /// Returns [`AkitaError::InvalidPointDimension`] when every variable is
     /// already bound.
     pub fn bind(&mut self, challenge: F) -> Result<(), AkitaError> {
-        let projection = self.projection();
-        let nu_z = projection.plan().nu_z() as usize;
+        let nu_z = self.projection().plan().nu_z() as usize;
         if self.prefix.len() == nu_z {
             return Err(AkitaError::InvalidPointDimension {
                 expected: nu_z,
@@ -107,7 +107,7 @@ impl<'a, F: Field + 'static> TransposeFolds<'a, F> {
             });
         }
         self.prefix.push(challenge);
-        let cores = projection.cores();
+        let cores = self.evaluator.projection.borrow().cores();
         if self.layer == 0 {
             let half = self.eq.len();
             self.eq.resize(2 * half, F::zero());
@@ -145,7 +145,7 @@ impl<'a, F: Field + 'static> TransposeFolds<'a, F> {
     /// Start binding `layer` above the fully bound layers below it, which
     /// collapse to `psi`, `[group][input]`.
     fn enter(&mut self, layer: usize, psi: &[F]) {
-        let cores = self.projection().cores();
+        let cores = self.evaluator.projection.borrow().cores();
         let core = &cores[layer];
         self.layer = layer;
         let top_contracted = &self.tables.top_contracted;
@@ -184,13 +184,6 @@ impl<'a, F: Field + 'static> TransposeFolds<'a, F> {
         }
         if self.layer == 0 {
             let eq = &self.eq;
-            let slab = |evaluator: &mut TransposeEvaluator<F, &'a Projection>,
-                        cells: &mut Vec<F>,
-                        block: usize| {
-                cells.resize(eq.len(), F::zero());
-                evaluator.eval_slab(block << k, cells)?;
-                Ok(super::dot_product(cells, eq))
-            };
             #[cfg(feature = "parallel")]
             if blocks.len() >= PARALLEL_BLOCKS {
                 let tables = &self.tables;
@@ -202,13 +195,13 @@ impl<'a, F: Field + 'static> TransposeFolds<'a, F> {
                                 TransposeEvaluator::with_tables(projection, Arc::clone(tables));
                             (evaluator, Vec::new())
                         },
-                        |(evaluator, cells), &block| slab(evaluator, cells, block),
+                        |(evaluator, cells), &block| run_value(evaluator, cells, eq, block << k),
                     )
                     .collect();
             }
             return blocks
                 .iter()
-                .map(|&block| slab(&mut self.evaluator, &mut self.cells, block))
+                .map(|&block| run_value(&mut self.evaluator, &mut self.cells, eq, block << k))
                 .collect();
         }
         let rows = self.rows();
@@ -227,6 +220,18 @@ impl<'a, F: Field + 'static> TransposeFolds<'a, F> {
         }
         Ok(blocks.iter().map(value).collect())
     }
+}
+
+/// `⟨(Pi^T lambda)[start..start + eq.len()], eq⟩`, with `cells` as scratch.
+fn run_value<F: Field + 'static, P: Borrow<Projection>>(
+    evaluator: &mut TransposeEvaluator<F, P>,
+    cells: &mut Vec<F>,
+    eq: &[F],
+    start: usize,
+) -> Result<F, AkitaError> {
+    cells.resize(eq.len(), F::zero());
+    evaluator.eval_slab(start, cells)?;
+    Ok(super::dot_product(cells, eq))
 }
 
 /// `table` laid out `[row][column]` with `columns` columns, laid out
