@@ -1,12 +1,14 @@
 //! Ring-switch replay: the fold's public relation geometry, then the challenges
-//! alpha, tau0, and tau1 with the prepared relation evaluator and Stage 2
-//! compression state they determine.
+//! alpha, tau0 (when the level draws it), and tau1 with the prepared relation
+//! evaluator and Stage 2 compression state they determine.
 
 use crate::relation::{
     prepare_relation_matrix_evaluator, RelationMatrixEvaluator, RingSwitchReplay,
 };
 use akita_error::AkitaError;
-use akita_params::{RelationAddressGeometry, RelationWitnessGeometry, RingRelationMode};
+use akita_params::{
+    FoldProofShape, RelationAddressGeometry, RelationWitnessGeometry, RingRelationMode,
+};
 use akita_transcript::ChallengeCodec;
 use akita_types::GrindingReplay;
 use akita_types::{
@@ -27,8 +29,11 @@ pub(crate) struct RingSwitchVerifyOutput<E: Field> {
     pub relation_address_geometry: RelationAddressGeometry,
     /// Low-variable count used by the protocol's Stage-1 tau0 equality point.
     pub digit_range_equality_low_variable_count: usize,
-    /// Challenge tau0 for the stage-1 sumcheck.
-    pub tau0: Vec<E>,
+    /// The point drawn at the `Tau0Point` site: the Stage-1 equality point of
+    /// a digit-range level, the compression point `τ_C` of a compressed
+    /// projected-L2 level, and `None` on an uncompressed projected-L2 level
+    /// ([`FoldProofShape::draws_tau0_point`]).
+    pub tau0: Option<Vec<E>>,
     /// Challenge tau1 for the stage-2 M-row combination.
     pub tau1: Vec<E>,
     /// Ring-switch challenge alpha.
@@ -84,9 +89,9 @@ where
 /// Check the reconstructed relation instance against the level and derive the
 /// fold's public relation geometry.
 ///
-/// Extension seam: projected L2 norm check (#538). This step draws no challenge, so
-/// the plan is available after the successor witness is received and before
-/// [`ring_switch_verifier`] draws alpha, tau0, and tau1.
+/// This step draws no challenge, so the plan is available after the successor
+/// witness is received and before [`ring_switch_verifier`] draws its
+/// challenges.
 pub(crate) fn ring_switch_relation_plan<F, E>(
     replay: &RingSwitchReplay<'_, F, E>,
     w_len: usize,
@@ -139,6 +144,7 @@ where
 pub(crate) fn ring_switch_verifier<F, E, G: GrindingReplay>(
     replay: &RingSwitchReplay<'_, F, E>,
     relation_plan: &RelationRangeImagePlan,
+    fold_shape: &FoldProofShape,
     grinding: &mut G,
     level: u32,
 ) -> Result<RingSwitchVerifyOutput<E>, AkitaError>
@@ -147,12 +153,19 @@ where
     E: FpExtEncoding<F> + Ring + MulBaseUnreduced<F> + ChallengeCodec,
 {
     let mut challenges = RingSwitchChallenges(grinding);
-    ring_switch_verifier_with_challenges::<F, E, _>(replay, relation_plan, &mut challenges, level)
+    ring_switch_verifier_with_challenges::<F, E, _>(
+        replay,
+        relation_plan,
+        fold_shape.draws_tau0_point(replay.lp.payload_mode),
+        &mut challenges,
+        level,
+    )
 }
 
 fn ring_switch_verifier_with_challenges<F, E, C>(
     replay: &RingSwitchReplay<'_, F, E>,
     relation_plan: &RelationRangeImagePlan,
+    draws_tau0: bool,
     challenges: &mut C,
     level: u32,
 ) -> Result<RingSwitchVerifyOutput<E>, AkitaError>
@@ -190,7 +203,11 @@ where
             tau1_len = num_i
         )
         .entered();
-        let tau0 = challenges.tau0(level, num_sc_vars)?;
+        let tau0 = if draws_tau0 {
+            Some(challenges.tau0(level, num_sc_vars)?)
+        } else {
+            None
+        };
         let tau1 = challenges.tau1(level, num_i)?;
         (tau0, tau1)
     };

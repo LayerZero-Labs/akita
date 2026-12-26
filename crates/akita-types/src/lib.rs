@@ -97,6 +97,8 @@ pub(crate) use proof::{
     FoldLevelProof, NextWitnessBinding, PhysicalL2NormProof, SetupSumcheckProof,
     TerminalLevelProof,
 };
+#[cfg(feature = "projected-l2")]
+pub use proof::{ProjectedL2Terms, ProjectedSquareTerm, ProjectionTerm};
 #[cfg(feature = "binary")]
 pub use relation_bridge::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};
 #[cfg(feature = "binary")]

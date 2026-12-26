@@ -7,11 +7,13 @@ use crate::coefficient_packing_relation::{
 use crate::fold::FoldSetup;
 use crate::relation::evaluation_trace::PreparedEvaluationTrace;
 use crate::relation::Stage2RelationWeights;
-use crate::stages::ring_switch::RingSwitchVerifyOutput;
+use crate::stages::ring_switch::{PreparedStage2Compression, RingSwitchVerifyOutput};
 use akita_error::AkitaError;
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
 use akita_types::AkitaVerifierSetup;
+#[cfg(feature = "projected-l2")]
+use akita_types::ProjectedL2Terms;
 use akita_types::{
     AkitaExpandedSetup, CompressionRelationWeights, FpExtEncoding, NegativeBinarySupport,
     NormCheckTerms, OpeningFamily, ReducedCompressionRelationWeights, RelationSumcheckWeights,
@@ -142,6 +144,38 @@ impl<E: Field, V> Stage2OpeningSemantics<'_, E, V> {
     }
 }
 
+/// What a fold's norm-check terms read: Stage 1's final point, range image
+/// and batching coefficient `γ` on a digit-range level, the square and
+/// projection terms on a projected-L2 level.
+pub(crate) enum NormCheckReplay<E: Field, V = E> {
+    DigitRange {
+        point: Vec<E>,
+        range_image_evaluation: V,
+        batching: E,
+    },
+    #[cfg(feature = "projected-l2")]
+    ProjectedL2(ProjectedL2Terms<E>),
+}
+
+impl<E: Field, V: Clone> NormCheckReplay<E, V> {
+    /// The level's norm-check terms of Stage 2.
+    pub(crate) fn terms(&self) -> NormCheckTerms<'_, E, V> {
+        match self {
+            Self::DigitRange {
+                point,
+                range_image_evaluation,
+                batching,
+            } => NormCheckTerms::RangeImage {
+                point,
+                range_image_evaluation: range_image_evaluation.clone(),
+                batching: *batching,
+            },
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(terms) => terms.norm_check(),
+        }
+    }
+}
+
 /// The verifier's Stage 2 terms: the terms of the prover's
 /// `RelationSumcheckTerms`, each with the source the verifier evaluates its
 /// weights from.
@@ -183,10 +217,49 @@ pub(crate) enum RelationWeightSource<E> {
 pub(crate) struct CompressionTerms<'a, E: Field> {
     pub(crate) relation: CompressionRelation<'a, E>,
     pub(crate) support: &'a NegativeBinarySupport,
-    /// Equality point `r₁` of the binary check, Stage 1's final point.
+    /// Equality point `r₁` of the binary check: Stage 1's final point on a
+    /// digit-range level, `τ_C` on a projected-L2 level.
     pub(crate) point: Vec<E>,
     /// Batching coefficient `ρ` of the binary check.
     pub(crate) binary_batching: E,
+}
+
+impl<'a, E: Field> CompressionTerms<'a, E> {
+    /// The terms of a compressed level, at the binary check's equality point
+    /// `point`, with `ρ` drawn at the level's `CompressionBinary` site; `None`
+    /// on a raw level, which draws nothing.
+    pub(crate) fn draw<F, G>(
+        rs: &'a RingSwitchVerifyOutput<E>,
+        point: Option<&[E]>,
+        grinding: &mut G,
+        level: u32,
+    ) -> Result<Option<Self>, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: ExtField<F> + ChallengeCodec,
+        G: ClaimReplay<F, E>,
+    {
+        let (relation, support) = match &rs.compression {
+            PreparedStage2Compression::Raw => return Ok(None),
+            PreparedStage2Compression::QuotientLift { weights, support } => {
+                (CompressionRelation::QuotientLift(weights), support)
+            }
+            PreparedStage2Compression::ReducedEvaluation { weights, support } => {
+                (CompressionRelation::ReducedEvaluation(weights), support)
+            }
+        };
+        let point = point.ok_or_else(|| {
+            AkitaError::Internal("a compressed level has no binary-check point".into())
+        })?;
+        Ok(Some(Self {
+            relation,
+            support,
+            point: point.to_vec(),
+            binary_batching: grinding.grinded_ext_challenge::<E>(
+                akita_params::GrindingSite::CompressionBinary { level },
+            )?,
+        }))
+    }
 }
 
 /// The prepared relation rows of the compression digits, by relation mode.
@@ -292,14 +365,9 @@ where
         E: ChallengeCodec,
         G: ClaimReplay<F, E, Claim = V>,
     {
-        let NormCheckTerms::RangeImage {
-            range_image_evaluation,
-            batching,
-            ..
-        } = &self.norm_check;
         let claim = G::add(
             &G::add(
-                &G::scale(range_image_evaluation, *batching),
+                &self.norm_check.claim_with(G::scale, G::constant),
                 &G::constant(self.relation.claim),
             ),
             self.opening.opening_claim(),

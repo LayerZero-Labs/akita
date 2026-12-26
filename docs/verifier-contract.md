@@ -16,6 +16,9 @@ internal-consistency failures use their own error variants.
 - `akita-config` policy validation and trusted artifact binding used by `batched_verify`
 - `akita-schedules` trusted artifact decoding, row identity, row resolution,
   and canonical resolved-row audit paths
+- `akita-projection`, verifier-reachable with the `projected-l2` feature: plan
+  selection for a projected-L2 level, the image decoder, and the evaluation of
+  a plan's transpose at the Stage 2 point
 
 The verifier never invokes planner search. It accepts only an explicit
 `OpeningScheduleSelection` that resolves in a caller supplied trusted catalog.

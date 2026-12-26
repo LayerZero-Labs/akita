@@ -18,8 +18,12 @@ use akita_error::AkitaError;
 use std::ops::Range;
 
 #[cfg(feature = "projected-l2")]
+mod cells;
+#[cfg(feature = "projected-l2")]
 mod checks;
 mod planes;
+#[cfg(feature = "projected-l2")]
+pub use cells::SquareSetCells;
 #[cfg(feature = "projected-l2")]
 pub(crate) use checks::derive_shape;
 use planes::digit_norm_bound;
@@ -70,6 +74,17 @@ impl CommittedGroupParams {
         self.projected_l2
             .as_ref()
             .map(|stored| GadgetDigits::new(stored.response_log_basis, self.num_digits_fold()))
+    }
+
+    /// The fold digits `ẑ` of `group`, a group this level opens: the response
+    /// digits on a projected-L2 level ([`Self::projected_response_digits`]),
+    /// whose one group is its own, and otherwise the group's fold-digit count
+    /// in its opening radix. The fold gadget, which recomposes `z` from `ẑ`,
+    /// reads its radix here.
+    #[must_use]
+    pub fn fold_digits(&self, group: &GroupOpenPhaseParams) -> GadgetDigits {
+        self.projected_response_digits()
+            .unwrap_or_else(|| GadgetDigits::new(group.log_basis_open(), group.num_digits_fold()))
     }
 
     /// `cap_Z2`, the cap on `‖z‖²` the verifier's response-norm check
@@ -624,6 +639,21 @@ impl ProjectedL2Shape {
     #[must_use]
     pub const fn response_planes(&self) -> ResponsePlanes {
         self.response_planes
+    }
+
+    /// The cells of every square set, in stored order.
+    #[cfg(feature = "projected-l2")]
+    pub fn square_set_cells(&self) -> impl ExactSizeIterator<Item = SquareSetCells> + '_ {
+        self.square_sets.iter().map(|set| match set.cells {
+            ProjectedCells::ResponsePlane { plane } => SquareSetCells::Plane {
+                span: set.span.clone(),
+                plane: plane as usize,
+                planes: self.response_planes,
+            },
+            ProjectedCells::Response | ProjectedCells::Opening | ProjectedCells::InnerImage => {
+                SquareSetCells::Interval(set.span.clone())
+            }
+        })
     }
 
     /// Check that the response norm the square sums bound is at most
