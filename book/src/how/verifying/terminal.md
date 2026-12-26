@@ -183,7 +183,8 @@ $X_{\mathrm{term}}=\min(\lfloor B_{2,z}\rfloor,\beta_\infty)$ when that
 exceeds `32767`, and `I16` otherwise. Every coefficient of a response that
 satisfies (8) is at most $\lfloor B_{2,z}\rfloor$, and every coefficient of an
 honest response is at most $\beta_\infty$, the `sis::fold_witness_beta_inf`
-envelope of the terminal fold at the witness bound of the fold it reads
+envelope of the terminal fold at the witness bound of the fold it reads,
+doubled under the tensor subfield projection
 (`FoldSchedule::terminal_response_beta_inf`). An `I32` group carries no Linf
 cap (the route stays L2), and its values decode as `i32` within
 $X_{\mathrm{term}}\le 2^{31}-2^{15}-1$. Its Golomb Rice width is $k^*$, the

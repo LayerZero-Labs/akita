@@ -77,8 +77,8 @@ pub struct TailSegmentGroupLayout {
     ///
     /// `None` means the terminal uses the complete L2 check instead. The wire
     /// still requires canonical Golomb-Rice encoding within `z_payload_bytes`
-    /// and coefficients within the cell bound
-    /// ([`Self::z_coefficient_cap`]).
+    /// and coefficients within [`Self::z_coefficient_cap`] when it is set,
+    /// otherwise the `i16` range.
     pub z_linf_cap: Option<u128>,
     /// Exact Golomb-Rice remainder width used on the wire.
     pub z_rice_low_bits: u32,
