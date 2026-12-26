@@ -1,1 +1,3 @@
 2026-12-26T10:33:39Z done fp128-bits-36 A-capped exit=0 wall=81.8s rss=837MB bytes=79372
+2026-12-26T10:59:26Z done fp128-bits-36 +7-capped exit=0 wall=1092.7s rss=2630MB bytes=62789
+2026-12-26T11:01:21Z done fp128-dense-30 A-capped exit=0 wall=114.9s rss=815MB bytes=77485
