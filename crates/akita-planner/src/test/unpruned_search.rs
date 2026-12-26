@@ -1,4 +1,5 @@
 use super::*;
+use akita_params::TerminalResponsePolicyId;
 
 #[path = "unpruned_search/candidate.rs"]
 mod candidate;
@@ -302,7 +303,12 @@ pub(super) fn find_schedule(
         selected.folds.to_vec(),
         selected.terminal.as_ref().clone(),
     )?;
-    if selected_descriptor != planned.schedule.canonical_descriptor_bytes() {
+    let mut ranked_form = planned.schedule.clone();
+    ranked_form.fix_terminal_coeff_width(
+        TerminalResponsePolicyId::I16CellsScaleRiceV1,
+        policy.claim_ext_degree,
+    )?;
+    if selected_descriptor != ranked_form.canonical_descriptor_bytes() {
         return Err(AkitaError::InvalidSetup(
             "oracle candidate descriptor disagrees with its materialized schedule".into(),
         ));
