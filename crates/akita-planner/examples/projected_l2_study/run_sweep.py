@@ -174,10 +174,10 @@ def setup_shape_line(ident, row, catalog):
 
 
 def score_setup(binary, rows_dir, out_path):
-    """Score every study row in `rows_dir` with production's setup sizing. A catalog row
-    written with verifier scans carries its own `setup`, from the production functions on
-    its schedule; an older one is rebuilt from its shapes, which `baseline` checks equal
-    production on every catalog schedule."""
+    """Score every study row in `rows_dir` with production's setup sizing, rebuilt from its
+    shapes. A catalog row written with verifier scans keeps its own `setup`, from the
+    production functions on its schedule, and takes only the per-level footprints from the
+    rebuild, which `baseline` checks equals production on every catalog schedule."""
     lines, scores, rows = [], {}, {}
     for name in sorted(os.listdir(rows_dir)):
         if name.endswith(".json"):
@@ -185,9 +185,6 @@ def score_setup(binary, rows_dir, out_path):
                 rows[name[: -len(".json")]] = json.load(handle)
     catalogs = {row["case"]: row for row in rows.values() if row.get("row") == "catalog"}
     for ident, row in rows.items():
-        if row.get("row", "").startswith("catalog") and "verifier_scans" in row.get("setup", {}):
-            scores[ident] = row["setup"]
-            continue
         line = setup_shape_line(ident, row, catalogs.get(row.get("case")))
         if line:
             lines.append(line)
@@ -196,7 +193,7 @@ def score_setup(binary, rows_dir, out_path):
         handle.write("\n".join(lines) + "\n")
     output = subprocess.run([binary, "setup-score", shapes], check=True, capture_output=True, text=True).stdout
     for line in output.splitlines():
-        ident, first, fields, a, b, d, stored, scans = line.split()
+        ident, first, fields, a, b, d, stored, scans, footprints = line.split()
         scans = [int(scan) for scan in scans.split(",")]
         scores[ident] = {
             "first_direct_setup_capacity": int(first),
@@ -205,8 +202,12 @@ def score_setup(binary, rows_dir, out_path):
             "verifier_reused": max([int(stored)] + scans[1:]),
             "verifier_scan_total": sum(scans),
             "verifier_scans": scans,
+            "level_footprints": [int(footprint) for footprint in footprints.split(",")],
             "root_footprints": {"A": int(a), "B": int(b), "D": int(d)},
         }
+        own = rows[ident]
+        if own.get("row", "").startswith("catalog") and "verifier_scans" in own.get("setup", {}):
+            scores[ident] = {**own["setup"], "level_footprints": scores[ident]["level_footprints"]}
     with open(out_path, "w") as handle:
         json.dump(scores, handle, indent=1, sort_keys=True)
     return scores
