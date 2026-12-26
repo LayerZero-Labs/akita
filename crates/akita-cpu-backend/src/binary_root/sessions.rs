@@ -201,7 +201,7 @@ where
     };
     let Some((stage1_point, &range_image_evaluation, batching)) = norm_check.range_image() else {
         return Err(AkitaError::UnsupportedSchedule(
-            "a binary root proves its norm check with Stage 1's digit range".into(),
+            "a native root has no projected L2 norm check (audit_native_root refuses one)".into(),
         ));
     };
     let mut session = CpuStage2SessionHandle::from_structured_relation(

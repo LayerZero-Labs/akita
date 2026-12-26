@@ -56,6 +56,7 @@ dependencies = [
  "akita-config",
  "akita-error",
  "akita-params",
+ "akita-projection",
  "akita-prover",
  "akita-serialization",
  "akita-sumcheck",
@@ -159,6 +160,18 @@ dependencies = [
  "jolt-field",
  "rayon",
  "tracing",
+]
+
+[[package]]
+name = "akita-projection"
+version = "0.1.0"
+dependencies = [
+ "akita-algebra",
+ "akita-error",
+ "jolt-field",
+ "rayon",
+ "serde",
+ "shake",
 ]
 
 [[package]]

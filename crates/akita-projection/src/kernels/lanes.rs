@@ -1,6 +1,11 @@
 //! Eight `i32` lanes with wrapping arithmetic, tables of their signed sums,
 //! and run-time AVX2 dispatch for the portable lane loops built on them.
 
+use crate::core::{selector_coefficient, SELECTOR_BASE3_INDEX};
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+pub(crate) mod avx2;
+
 pub(crate) type Lanes = [i32; 8];
 
 #[inline(always)]
@@ -39,9 +44,9 @@ pub(crate) const SELECTOR_DIGITS: [u32; 256] = {
     while byte < 256 {
         let mut j = 0;
         while j < 4 {
-            let digit = match (byte >> (2 * j)) & 3 {
+            let digit = match selector_coefficient(byte as u8, j) {
                 1 => 1,
-                2 => 2,
+                -1 => 2,
                 _ => 0,
             };
             table[byte] |= digit << (8 * j);
@@ -51,6 +56,45 @@ pub(crate) const SELECTOR_DIGITS: [u32; 256] = {
     }
     table
 };
+
+/// The four signed coefficients of every selector byte.
+pub(crate) const SELECTOR_SIGNS: [[i32; 4]; 256] = {
+    let mut table = [[0; 4]; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let mut j = 0;
+        while j < 4 {
+            table[byte][j] = selector_coefficient(byte as u8, j) as i32;
+            j += 1;
+        }
+        byte += 1;
+    }
+    table
+};
+
+/// The base-3 indices of a run of selector bytes, every one below 81: only
+/// [`Self::new`] builds them, through [`SELECTOR_BASE3_INDEX`], so lookup
+/// tables of 81 entries may be read at them unchecked.
+pub(crate) struct Base3Indices(Vec<u8>);
+
+impl Base3Indices {
+    pub(crate) fn new(bytes: &[u8]) -> Self {
+        Self(
+            bytes
+                .iter()
+                .map(|&byte| SELECTOR_BASE3_INDEX[usize::from(byte)])
+                .collect(),
+        )
+    }
+}
+
+impl std::ops::Deref for Base3Indices {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 /// Fill `table` with the signed sums of `inputs`, indexed by
 /// [`SELECTOR_DIGITS`]: entry `Σ_t 3^t·d_t` holds `Σ_t s(d_t)·inputs[t]`

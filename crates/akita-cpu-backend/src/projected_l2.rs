@@ -27,7 +27,7 @@ pub use project::project_segments;
 pub use weights::{add_projection_weights, add_square_set_weights};
 
 use akita_error::AkitaError;
-use akita_params::{ProjectedL2Shape, SquareSetCells};
+use akita_params::ProjectedL2Shape;
 use std::ops::Range;
 
 /// The cells of one part `P_j`: the union of its square sets, as ascending
@@ -35,7 +35,7 @@ use std::ops::Range;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PartCells {
     runs: Vec<Range<usize>>,
-    domain_len: usize,
+    domain_vars: usize,
 }
 
 impl PartCells {
@@ -51,13 +51,13 @@ impl PartCells {
                 shape.parts().len()
             )));
         }
-        let domain_len = 1usize << shape.domain_vars();
+        let domain_vars = shape.domain_vars();
         let mut cells: Vec<_> = shape
             .square_sets()
             .iter()
             .zip(shape.square_set_cells())
             .filter(|(set, _)| set.part() == part)
-            .flat_map(|(_, cells)| runs(&cells, 0..domain_len).collect::<Vec<_>>())
+            .flat_map(|(_, cells)| cells.runs(0..1 << domain_vars).collect::<Vec<_>>())
             .collect();
         cells.sort_unstable_by_key(|run| run.start);
         let mut merged: Vec<Range<usize>> = Vec::with_capacity(cells.len());
@@ -69,7 +69,7 @@ impl PartCells {
         }
         Ok(Self {
             runs: merged,
-            domain_len,
+            domain_vars,
         })
     }
 
@@ -79,10 +79,16 @@ impl PartCells {
         &self.runs
     }
 
+    /// `ν`, the variables of the Stage 2 domain.
+    #[must_use]
+    pub const fn domain_vars(&self) -> usize {
+        self.domain_vars
+    }
+
     /// `2^ν`, the length of the Stage 2 domain.
     #[must_use]
     pub const fn domain_len(&self) -> usize {
-        self.domain_len
+        1 << self.domain_vars
     }
 
     /// Whether `cell` lies in the part.
@@ -104,33 +110,4 @@ impl PartCells {
             .take_while(move |run| run.start < window.end)
             .map(move |run| run.start.max(window.start)..run.end.min(window.end))
     }
-}
-
-/// The cells of `set` inside `window`, as ascending disjoint runs.
-fn runs(set: &SquareSetCells, window: Range<usize>) -> impl Iterator<Item = Range<usize>> {
-    // An interval is one block, its span; a plane is one ring element of
-    // every `δ` along its span.
-    let (span, offset, len, period) = match set {
-        SquareSetCells::Interval(span) => (span.clone(), 0, span.len(), span.len()),
-        SquareSetCells::Plane {
-            span,
-            plane,
-            planes,
-        } => (
-            span.clone(),
-            plane * planes.width(),
-            planes.width(),
-            planes.count() * planes.width(),
-        ),
-    };
-    let (lo, hi) = (window.start.max(span.start), window.end.min(span.end));
-    let period = period.max(1);
-    let first = lo.saturating_sub(span.start + offset) / period;
-    (first..)
-        .map(move |block| {
-            let start = span.start + offset + block * period;
-            start.max(lo)..(start + len).min(hi)
-        })
-        .take_while(move |run| run.start < hi)
-        .filter(|run| !run.is_empty())
 }

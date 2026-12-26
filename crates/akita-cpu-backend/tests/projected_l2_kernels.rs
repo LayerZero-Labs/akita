@@ -4,17 +4,22 @@
 #[path = "projected_l2_kernels/levels.rs"]
 mod levels;
 
+use akita_algebra::poly::multilinear_eval;
 use akita_cpu_backend::benchmark_support::{PackedSignedDigits, WitnessCoeffs};
 use akita_cpu_backend::projected_l2::{
     add_projection_weights, add_square_set_weights, project_segments, PartCells, ProjectionBoundary,
 };
 use akita_error::AkitaError;
-use akita_params::{ProjectedCells, ProjectedL2Shape, ProjectedSquareSet};
+use akita_params::test_fixtures::ProjectedL2Fixture;
+use akita_params::{
+    ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPiece, ProjectedSquareSet,
+    SquareSetCells,
+};
 use akita_projection::transpose::PreparedTranspose;
-use akita_projection::{eval_transpose_slab, Projection};
+use akita_projection::{eval_transpose_at_point, eval_transpose_slab, Projection};
 use akita_types::ProjectedL2Terms;
 use jolt_field::{Field, Prime128Offset6A23801F as F, Ring};
-use levels::{level, plane_parts_level, Level};
+use levels::{derive, level, plane_parts_level, Level};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::ops::Range;
@@ -31,7 +36,14 @@ fn contains(level: &Level, set: &ProjectedSquareSet, i: usize) -> bool {
     span.contains(&i)
         && match set.cells() {
             ProjectedCells::ResponsePlane { plane } => {
-                let planes = level.shape.response_planes();
+                let planes = level
+                    .shape
+                    .square_set_cells()
+                    .find_map(|cells| match cells {
+                        SquareSetCells::Plane { planes, .. } => Some(planes),
+                        SquareSetCells::Interval(_) => None,
+                    })
+                    .unwrap();
                 (i - span.start) / planes.width() % planes.count() == plane as usize
             }
             ProjectedCells::Response | ProjectedCells::Opening | ProjectedCells::InnerImage => true,
@@ -112,11 +124,18 @@ fn images_and_square_sums_match_their_definitions() {
                         cells[i] = F::from_i64(i64::from(digits[i]));
                     }
                 }
-                // ⟨λ, Πw⟩ = ⟨Πᵀλ, w⟩ at random λ fixes the image.
+                // ⟨λ, Πw⟩ = ⟨Πᵀλ, w⟩ at random λ fixes the image, with the
+                // table of Πᵀλ pinned to the verifier's point evaluation.
                 for _ in 0..2 {
                     let lambda = random_field(&mut rng, plan.num_outputs());
                     let mut transpose = vec![F::from_u64(0); plan.domain_len()];
                     eval_transpose_slab(&plan, SEED, &lambda, 0, &mut transpose).unwrap();
+                    let point = random_field(&mut rng, shape.domain_vars());
+                    assert_eq!(
+                        multilinear_eval(&transpose, &point).unwrap(),
+                        eval_transpose_at_point(&plan, SEED, &lambda, &point).unwrap(),
+                        "part {part} at {fold_digits} fold digits"
+                    );
                     let projected: F = lambda
                         .iter()
                         .zip(&image.y)
@@ -150,9 +169,40 @@ fn a_square_sum_above_its_cap_is_rejected() {
         &projections(&level.shape),
     );
     assert!(
-        matches!(result, Err(AkitaError::InvalidInput(_))),
+        matches!(&result, Err(AkitaError::InvalidInput(message)) if message.contains("above its cap")),
         "{result:?}"
     );
+}
+
+/// The level of `positions` positions per block at one fold digit, whose
+/// two parts split the opening and the inner image at odd cells: the
+/// response, opening cells `[0, 37)` and `[38, 51)` and inner-image cells
+/// `[0, 5)` in the first part, and the rest, a one-cell run included, in the
+/// second. Its parts' edges fall inside layer-zero fibers.
+fn odd_parts_level(positions: usize) -> Level {
+    derive(ProjectedL2Fixture::with_form(positions, 1, |fixture| {
+        let piece = |cells, start: usize, end: usize, part| ProjectedPiece {
+            cells,
+            start,
+            end,
+            part,
+            cap: ProjectedL2Fixture::DIGIT_SQ * (end - start) as u128,
+        };
+        let mut stored: ProjectedL2Params = fixture.stored();
+        stored
+            .pieces
+            .retain(|piece| piece.cells == ProjectedCells::Response);
+        stored.pieces.extend([
+            piece(ProjectedCells::Opening, 0, 37, 0),
+            piece(ProjectedCells::Opening, 37, 38, 1),
+            piece(ProjectedCells::Opening, 38, 51, 0),
+            piece(ProjectedCells::Opening, 51, fixture.opening_len, 1),
+            piece(ProjectedCells::InnerImage, 0, 5, 0),
+            piece(ProjectedCells::InnerImage, 5, fixture.inner_image_len, 1),
+        ]);
+        stored.parts.push(ProjectedL2Fixture::PART);
+        stored
+    }))
 }
 
 /// Splits of a `len`-cell domain into windows off every alignment.
@@ -202,10 +252,13 @@ fn interpolate(values: [F; 4], r: F) -> F {
 /// table, and the straddling-pair corrections) meets the verifier: its
 /// first round sums to the input claim, every round to the previous
 /// round's value, and the last value to the verifier's weights at the
-/// bound point. Tables are filled window by window; with plane parts, a
+/// bound point. Tables are filled window by window. With plane parts, a
 /// part has a boundary at every plane, so many pairs straddle per round,
 /// and at sixteen positions enough that the folds split their block reads
-/// across threads.
+/// across threads. With odd parts, edges fall on odd cells and inside
+/// layer-zero fibers, a part has a one-cell run, and pairs straddle from the
+/// first round on, while layer zero is bound: at `2^16` cells layer zero has
+/// radix 16, and at `2^20` radix 256.
 #[test]
 fn stage2_rounds_match_the_verifier_terms() {
     let mut rng = StdRng::seed_from_u64(5);
@@ -214,6 +267,8 @@ fn stage2_rounds_match_the_verifier_terms() {
         ("two planes", level(4, 2)),
         ("plane parts", plane_parts_level(4)),
         ("plane parts, many edges", plane_parts_level(16)),
+        ("odd parts", odd_parts_level(4)),
+        ("odd parts, wide layer zero", odd_parts_level(4096)),
     ] {
         let shape = &level.shape;
         let len = 1 << shape.domain_vars();

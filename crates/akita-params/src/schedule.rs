@@ -489,7 +489,7 @@ impl FoldPredecessor<'_> {
     /// Returns [`AkitaError::UnsupportedSchedule`] for
     /// [`Self::Unplanned`], and the errors of
     /// [`CommittedGroupParams::witness_coeff_abs`].
-    pub fn witness_coeff_abs(self) -> Result<Option<u64>, AkitaError> {
+    pub(crate) fn witness_coeff_abs(self) -> Result<Option<u64>, AkitaError> {
         match self {
             Self::Root => Ok(None),
             Self::Level(params) => params.witness_coeff_abs().map(Some),
@@ -575,19 +575,17 @@ impl FoldSchedule {
                 .any(|fold| fold.params.projected_l2.is_some())
     }
 
-    /// The predecessor of nonterminal fold `level`: [`FoldPredecessor::Root`]
-    /// at level 0, otherwise the fold at `level − 1`, the root's at level 1.
+    /// The predecessor of fold `level`, counting the root as level 0 and the
+    /// terminal fold as level `recursive_folds.len() + 1`:
+    /// [`FoldPredecessor::Root`] at level 0, otherwise the fold at
+    /// `level − 1`, the root's at level 1.
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when `level` is past the last
-    /// nonterminal fold.
+    /// Returns [`AkitaError::InvalidSetup`] when `level` is past the terminal
+    /// fold.
     pub fn fold_predecessor(&self, level: usize) -> Result<FoldPredecessor<'_>, AkitaError> {
-        let past_last =
-            || AkitaError::InvalidSetup("fold level is past the last nonterminal fold".into());
-        if level > self.recursive_folds.len() {
-            return Err(past_last());
-        }
+        let past_last = || AkitaError::InvalidSetup("fold level is past the terminal fold".into());
         Ok(match level {
             0 => FoldPredecessor::Root,
             1 => FoldPredecessor::Level(&self.root.params),

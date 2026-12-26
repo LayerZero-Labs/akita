@@ -10,6 +10,7 @@
 
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
 use crate::layout::digit_math::isqrt_ceil;
+use crate::signed_digit::balanced_digit_abs;
 use crate::{
     CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams, InnerCommitSecurityRoute,
     OpeningMethod, SegmentBound,
@@ -46,6 +47,14 @@ pub(crate) fn derive_shape(
     ))
 }
 
+/// `δ − 1`, the top plane of the response digits `digits`.
+pub(crate) fn response_top_plane(digits: GadgetDigits) -> Result<usize, AkitaError> {
+    digits
+        .num_digits
+        .checked_sub(1)
+        .ok_or_else(|| AkitaError::InvalidSetup("projected L2 level has no fold digit".into()))
+}
+
 /// `(M, (M − 1)/(B − 1))` for `δ = planes` response digits of radix `B`, with
 /// `M = B^{δ−1}` the weight of the top plane and `(M − 1)/(B − 1) =
 /// 1 + B + … + B^{δ−2}`, so that `H_low = (B/2)·(M − 1)/(B − 1)` bounds the
@@ -71,9 +80,13 @@ impl CommittedGroupParams {
 
     /// The fold digits `ẑ` of `group`, a group this level opens: the response
     /// digits on a projected-L2 level ([`Self::projected_response_digits`]),
-    /// whose one group is its own, and otherwise the group's fold-digit count
-    /// in its opening radix. The fold gadget, which recomposes `z` from `ẑ`,
-    /// reads its radix here.
+    /// and otherwise the group's fold-digit count in its opening radix. The
+    /// fold gadget, which recomposes `z` from `ẑ`, reads its radix here.
+    ///
+    /// A projected-L2 level's one group is its own: the level checks
+    /// ([`FoldProofShape::derive`](crate::FoldProofShape::derive)) refuse a
+    /// projected-L2 level that opens a precommitted or setup-prefix group, so
+    /// every group a checked level hands here takes the response digits.
     #[must_use]
     pub fn fold_digits(&self, group: &GroupOpenPhaseParams) -> GadgetDigits {
         self.projected_response_digits()
@@ -149,9 +162,7 @@ impl CommittedGroupParams {
             }
         };
         let planes = digits.num_digits;
-        let top_plane = planes.checked_sub(1).ok_or_else(|| {
-            AkitaError::InvalidSetup("projected L2 level has no fold digit".into())
-        })?;
+        let top_plane = response_top_plane(digits)?;
         if top_plane == 0 {
             for piece in stored
                 .pieces
@@ -165,9 +176,6 @@ impl CommittedGroupParams {
         let overflow =
             || AkitaError::InvalidSetup("projected L2 level: a response envelope overflows".into());
         let radix = 1u128.checked_shl(digits.log_basis).ok_or_else(overflow)?;
-        let half = radix / 2;
-        let (top_scale, low_weights) = top_plane_scale(radix, planes).ok_or_else(overflow)?;
-        let low_reach = half.checked_mul(low_weights).ok_or_else(overflow)?;
         let plane_pieces = || {
             stored.pieces.iter().filter_map(|piece| match piece.cells {
                 ProjectedCells::ResponsePlane { plane } => Some((piece, plane as usize)),
@@ -188,8 +196,8 @@ impl CommittedGroupParams {
             .try_fold(0u128, |sum, (piece, _)| {
                 sum.checked_add(cells(piece)?).ok_or_else(overflow)
             })?;
-        let top_cap =
-            top_plane_cap(acceptance_cap, top_cells, low_reach, top_scale).ok_or_else(overflow)?;
+        let top_cap = response_plane_envelope(acceptance_cap, digits, top_plane, top_cells)
+            .ok_or_else(overflow)?;
         let mut plane_caps = vec![0u128; planes];
         if let Some(cap) = plane_caps.get_mut(top_plane) {
             *cap = top_cap;
@@ -197,10 +205,9 @@ impl CommittedGroupParams {
         for (piece, plane) in plane_pieces() {
             let expected = match plane.cmp(&top_plane) {
                 std::cmp::Ordering::Less => {
-                    let expected = half
-                        .checked_mul(half)
-                        .and_then(|digit_sq| cells(piece).ok()?.checked_mul(digit_sq))
-                        .ok_or_else(overflow)?;
+                    let expected =
+                        response_plane_envelope(acceptance_cap, digits, plane, cells(piece)?)
+                            .ok_or_else(overflow)?;
                     let plane_cap = plane_caps.get_mut(plane).ok_or_else(overflow)?;
                     *plane_cap = plane_cap.checked_add(expected).ok_or_else(overflow)?;
                     expected
@@ -263,6 +270,35 @@ impl CommittedGroupParams {
             digit_range: Some(group.fold_acceptance_digit_bounds()),
             response_l2_sq_cap,
         }
+    }
+}
+
+/// The digit-norm envelope of `cells` cells of response plane `plane`, from
+/// the acceptance cap `Z_acc` and the response digits: `cells·(B/2)²` below
+/// the top plane, and on it `⌈((√Z_acc + √N·H_low)/M)²⌉` with `N = cells`
+/// the top plane's cells ([`CommittedGroupParams::projected_response_cap`]).
+/// `None` for a plane outside the digits or when a term overflows `u128`.
+pub(crate) fn response_plane_envelope(
+    acceptance_cap: u128,
+    digits: GadgetDigits,
+    plane: usize,
+    cells: u128,
+) -> Option<u128> {
+    let top_plane = response_top_plane(digits).ok()?;
+    let radix = 1u128.checked_shl(digits.log_basis)?;
+    let half = balanced_digit_abs(digits.log_basis)?;
+    match plane.cmp(&top_plane) {
+        std::cmp::Ordering::Less => half.checked_mul(half)?.checked_mul(cells),
+        std::cmp::Ordering::Equal => {
+            let (top_scale, low_weights) = top_plane_scale(radix, digits.num_digits)?;
+            top_plane_cap(
+                acceptance_cap,
+                cells,
+                half.checked_mul(low_weights)?,
+                top_scale,
+            )
+        }
+        std::cmp::Ordering::Greater => None,
     }
 }
 
@@ -494,7 +530,11 @@ pub struct ProjectedL2Params {
     /// `log₂ B`, the radix of the response digits `ẑ`, which the level's
     /// fold-digit count `δ` counts. The opening digits `ê` keep
     /// `log_basis_open`; read through
-    /// [`CommittedGroupParams::projected_response_digits`].
+    /// [`CommittedGroupParams::projected_response_digits`]. At `δ = 1` the
+    /// response is its one digit and no bound, cap or price reads the radix,
+    /// so the level checks hold it to its canonical value there,
+    /// `log_basis_open`: the radix a digit-range level's single fold digit
+    /// takes.
     pub response_log_basis: u32,
     /// The parts, in the order of the level's projections. The order of parts
     /// and pieces is not canonical; the level descriptor binds the stored one.
@@ -694,12 +734,6 @@ impl ProjectedL2Shape {
     #[must_use]
     pub const fn cap_z2(&self) -> u128 {
         self.cap_z2
-    }
-
-    /// The response's fold-digit planes.
-    #[must_use]
-    pub const fn response_planes(&self) -> ResponsePlanes {
-        self.response_planes
     }
 
     /// The cells of every square set, in stored order.
