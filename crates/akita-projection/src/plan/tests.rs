@@ -294,10 +294,7 @@ fn rejects_inconsistent_certificate_parameters() {
             ..original
         },
     ] {
-        assert!(matches!(
-            certificate::validate(&invalid),
-            Err(AkitaError::InvalidSetup(_))
-        ));
+        assert!(!certificate::holds(&invalid));
     }
 }
 
@@ -336,16 +333,11 @@ fn exact_rational_constants_verified_by_big_integer_arithmetic() {
             .then_with(|| a.iter().rev().cmp(b.iter().rev()))
     }
 
-    for topo in [
-        &TOPOLOGY_3L_4X_43_43_40,
-        &TOPOLOGY_2L_4X_43_40,
-        &TOPOLOGY_2L_4X_64_64,
-        &TOPOLOGY_3L_4X_56_56_56,
-        &TOPOLOGY_2L_2X_128_128,
-        &TOPOLOGY_2L_1X_384_384,
-        &TOPOLOGY_2L_1X_512_512,
-    ] {
-        certificate::validate(topo).unwrap();
+    for topo in TOPOLOGIES_BELOW_THREE_LAYER_MIN_NU_Z
+        .into_iter()
+        .chain(TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z)
+    {
+        assert!(certificate::holds(topo));
         // Check rho_lb_num * 1024^L * 32^e <= 2^64 * 33^e
         // and (rho_lb_num + 1) * 1024^L * 32^e > 2^64 * 33^e (tight floor!).
         let mut lhs_lo = from_u128(topo.rho_lb_num);

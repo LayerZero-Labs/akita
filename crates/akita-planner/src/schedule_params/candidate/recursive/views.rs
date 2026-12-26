@@ -177,11 +177,17 @@ pub(crate) fn derive_recursive_candidate_views(
         &search,
         SuccessorPolicy::RequireContraction,
     )?;
-    folds.extend(super::projected::projected_level_candidates(
-        &request,
-        &search,
-        relation_domain,
-    )?);
+    if let Some(placed) = super::projected::placed_level(&request, &search)? {
+        let context = RecursiveCandidateContext {
+            source_moment: None,
+            successor_policy: SuccessorPolicy::RequireContraction,
+            ..base_context
+        };
+        let seeds = super::best_linf_candidates_for(&context, relation_domain)?;
+        folds.extend(super::projected::projected_level_candidates(
+            &context, placed, &seeds,
+        )?);
+    }
     Ok(RecursiveCandidateViews {
         terminal: terminal_pairs
             .into_iter()

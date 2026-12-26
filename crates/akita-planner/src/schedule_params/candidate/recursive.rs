@@ -806,18 +806,24 @@ fn derive_best_fold_candidates(
         .iter()
         .map(|(_, candidate, next)| (candidate.clone(), *next))
         .collect();
-    if request.source_moment.is_some() {
-        let universal_context = RecursiveCandidateContext {
-            source_moment: None,
-            ..modeled_context
-        };
-        for (_, candidate, next) in best_linf_candidates_for(&universal_context, relation_domain)? {
-            let universal = (candidate, next);
-            if !candidates.contains(&universal) {
-                candidates.push(universal);
+    let universal_context = RecursiveCandidateContext {
+        source_moment: None,
+        ..modeled_context
+    };
+    let modeled_universal;
+    let best_universal = match request.source_moment {
+        Some(_) => {
+            modeled_universal = best_linf_candidates_for(&universal_context, relation_domain)?;
+            for (_, candidate, next) in &modeled_universal {
+                let universal = (candidate.clone(), *next);
+                if !candidates.contains(&universal) {
+                    candidates.push(universal);
+                }
             }
+            &modeled_universal
         }
-    }
+        None => &best_modeled,
+    };
     if !request.opening.is_coefficient_packing() {
         append_selective_l2_candidates(
             &mut candidates,
@@ -827,11 +833,13 @@ fn derive_best_fold_candidates(
             SuccessorPolicy::RequireContraction,
         )?;
     }
-    candidates.extend(projected::projected_level_candidates(
-        &request,
-        &search,
-        relation_domain,
-    )?);
+    if let Some(placed) = projected::placed_level(&request, &search)? {
+        candidates.extend(projected::projected_level_candidates(
+            &universal_context,
+            placed,
+            best_universal,
+        )?);
+    }
     Ok(candidates)
 }
 
