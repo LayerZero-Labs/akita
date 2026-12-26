@@ -1,4 +1,5 @@
 use super::*;
+use crate::response_model::SourceMomentEstimate;
 use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
 use akita_params::{
     ChunkedWitnessCfg, CommitmentPayloadMode, FoldPredecessor, FoldProofShape,
@@ -7,13 +8,12 @@ use akita_params::{
 
 const PREDECESSOR_LOG_BASIS: u32 = 3;
 
-/// The projected-L2 forms of fold `fold_level` of the dense fp128 plan at
-/// `2^16` under a placement of `response_digits` there, each with its next
-/// witness length; `None` when the build refuses the placement.
-fn projected_forms(
+/// The dense fp128 policy at `2^16` with a placement of `response_digits` at
+/// fold `fold_level`; `None` when the build refuses the placement.
+fn placed_policy(
     response_digits: ProjectedResponseDigits,
     fold_level: usize,
-) -> Option<Vec<(CommittedGroupParams, usize)>> {
+) -> Option<PlannerPolicy> {
     let placement = ProjectedL2Placement {
         fold_level,
         response_digits,
@@ -24,38 +24,68 @@ fn projected_forms(
         .validate(policy.sis_modulus_profile, policy.sis_table_digest)
         .ok()?;
     policy.projected_l2 = Some(placement);
-    let request = RecursiveCandidateRequest {
+    Some(policy)
+}
+
+/// The request planning fold `fold_level` at ring dimension 64 from a
+/// balanced-digit witness of `current_witness_len` coefficients.
+fn level_request(
+    policy: &PlannerPolicy,
+    fold_level: usize,
+    current_witness_len: usize,
+    source_moment: Option<SourceMomentEstimate>,
+) -> RecursiveCandidateRequest<'_> {
+    RecursiveCandidateRequest {
         input_chunks: None,
-        policy: &policy,
+        policy,
         payload_mode: CommitmentPayloadMode::Raw,
         opening: PlannerOpeningCandidate::evaluation_trace(
             Dense::ring_challenge_config(64).unwrap(),
         ),
         dimensions: CommitmentRingDims::uniform(64),
-        current_witness_len: 494_848,
+        current_witness_len,
         source: crate::InnerBasisSource::BalancedDigits {
             log_basis: PREDECESSOR_LOG_BASIS,
         },
-        log_basis_inner: 3,
-        log_basis_open: 3,
+        log_basis_inner: PREDECESSOR_LOG_BASIS,
+        log_basis_open: PREDECESSOR_LOG_BASIS,
         fold_level,
-        source_moment: None,
+        source_moment,
         relation_traversal_order: RelationTraversalOrder::Canonical,
         guide: None,
-    };
-    let search = prepare_recursive_level_search(&request, RecursiveSetupPrefix::None)
-        .unwrap()
-        .unwrap();
-    let context = RecursiveCandidateContext {
-        request: &request,
-        search: &search,
-        source_moment: None,
-        successor_policy: SuccessorPolicy::RequireContraction,
-    };
-    let seeds =
-        best_linf_candidates_for(&context, RelationSearchDomain::QuotientAndReduced).unwrap();
-    let placed = placed_level(&request, &search).unwrap().unwrap();
-    Some(projected_level_candidates(&context, placed, &seeds).unwrap())
+    }
+}
+
+/// The fold candidates the suffix search plans for `request`.
+fn planned_folds(request: RecursiveCandidateRequest<'_>) -> Vec<(CommittedGroupParams, usize)> {
+    derive_recursive_candidate_views(
+        request,
+        FoldCandidatePolicy::Best,
+        RelationSearchDomain::QuotientAndReduced,
+    )
+    .unwrap()
+    .folds
+}
+
+/// The projected-L2 forms among `folds`.
+fn projected(folds: Vec<(CommittedGroupParams, usize)>) -> Vec<(CommittedGroupParams, usize)> {
+    folds
+        .into_iter()
+        .filter(|(params, _)| params.projected_l2.is_some())
+        .collect()
+}
+
+/// The projected-L2 forms the search plans at fold `fold_level` of the dense
+/// fp128 plan at `2^16` under a placement of `response_digits` there, each
+/// with its next witness length; `None` when the build refuses the placement.
+fn projected_forms(
+    response_digits: ProjectedResponseDigits,
+    fold_level: usize,
+) -> Option<Vec<(CommittedGroupParams, usize)>> {
+    let policy = placed_policy(response_digits, fold_level)?;
+    Some(projected(planned_folds(level_request(
+        &policy, fold_level, 494_848, None,
+    ))))
 }
 
 /// A response digit of radix `2^15` fits the prover's `i16` cells and one of
@@ -78,7 +108,9 @@ fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
         policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked()).claim_ext_degree;
     let derive_all = |forms: Vec<(CommittedGroupParams, usize)>| {
         for (params, next_witness_len) in &forms {
-            let opening_layout = akita_params::suffix_opening_layout(494_848, None).unwrap();
+            let opening_layout = params
+                .opening_layout_for_final_group(params.group())
+                .unwrap();
             let relation_geometry = params
                 .relation_address_geometry(&opening_layout, extension_degree, 1, *next_witness_len)
                 .unwrap();
@@ -119,5 +151,46 @@ fn a_projected_level_needs_a_run_out_margin_at_three_more_levels() {
     assert_eq!(
         projected_forms(direct, past_the_table).map(|forms| forms.len()),
         Some(0)
+    );
+}
+
+/// A projected-L2 level reads no source moment, so both fold searches plan the
+/// same projected-L2 forms whether or not the request carries one, though the
+/// moment changes the level's best digit-range forms.
+#[test]
+fn projected_forms_do_not_read_the_source_moment() {
+    let Some(policy) = placed_policy(
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
+        2,
+    ) else {
+        return;
+    };
+    let moment = SourceMomentEstimate::new(256);
+    let request = |source_moment| level_request(&policy, 2, 300_000, source_moment);
+    let best_folds = |source_moment| {
+        derive_fold_candidates(
+            request(source_moment),
+            RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced),
+            FoldCandidatePolicy::Best,
+        )
+        .unwrap()
+    };
+    let forms = projected(planned_folds(request(None)));
+    assert!(!forms.is_empty());
+    assert_eq!(projected(planned_folds(request(moment))), forms);
+    assert_eq!(projected(best_folds(None)), forms);
+    assert_eq!(projected(best_folds(moment)), forms);
+    let digit_range = |folds: Vec<(CommittedGroupParams, usize)>| {
+        folds
+            .into_iter()
+            .filter(|(params, _)| params.projected_l2.is_none())
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(
+        digit_range(best_folds(moment)),
+        digit_range(best_folds(None))
     );
 }

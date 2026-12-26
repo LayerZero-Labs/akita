@@ -253,8 +253,8 @@ impl RecursiveCandidateContext<'_, '_> {
 }
 
 /// The placement and the predecessor's balanced-digit bound when `request`
-/// plans the level the policy's placement names and that level has
-/// projected-L2 forms: an evaluation-trace level of one chunk with a raw
+/// plans the level the policy's placement names and that level is eligible
+/// for projected-L2 forms: an evaluation-trace level of one chunk with a raw
 /// payload and no setup prefix or layout guide, read after a digit-range fold.
 pub(super) fn placed_level(
     request: &RecursiveCandidateRequest<'_>,
@@ -288,7 +288,7 @@ pub(super) fn placed_level(
     }))
 }
 
-/// A level with projected-L2 forms ([`placed_level`]).
+/// A level eligible for projected-L2 forms ([`placed_level`]).
 pub(super) struct PlacedLevel {
     placement: ProjectedL2Placement,
     predecessor_coeff_abs: u64,
