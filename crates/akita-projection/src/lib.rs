@@ -11,6 +11,10 @@
 //!   [`eval_transpose_at_point`]: streaming transpose evaluation for fused
 //!   sumchecks and verifier point evaluation in Akita's little-endian
 //!   multilinear bit order. The verifier avoids allocating a full-domain vector.
+//! - [`ProjectionInput`] and [`Projection::project_input`]: the forward pass
+//!   over a reader that supplies runs of whole fibers and its own summary of
+//!   them; [`transpose::TransposeFolds`]: `MLE(Pi^T lambda)` on aligned blocks
+//!   as a sumcheck binds the low variables.
 //! - [`ProjectionResponse`]: canonical minimal-width packed `(y_Pi, B_z)` codec
 //!   with fail-fast integer bound checks, and [`ProjectionImage`], the same
 //!   codec for the image `y_Pi` alone.

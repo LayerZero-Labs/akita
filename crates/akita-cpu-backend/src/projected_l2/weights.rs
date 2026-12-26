@@ -29,9 +29,7 @@ const WEIGHT_CHUNK: usize = 1 << 13;
 /// `start..start + out.len()`, with `χ_σ` the indicator of square set `σ`.
 ///
 /// With `coefficients[σ] = ρ_σ` this adds the square terms' quadratic weight,
-/// and with `−ρ_σ` their linear weight. Into a zero table, with
-/// `coefficients[σ] = 1` exactly when `σ` lies in part `j`, it writes the
-/// part's indicator `χ_{P_j}`, since a part is the union of its sets.
+/// and with `−ρ_σ` their linear weight.
 ///
 /// # Errors
 ///
@@ -111,11 +109,7 @@ pub fn add_projection_weights<E: Field + 'static>(
             expected: domain_len,
             actual: start.saturating_add(out.len()),
         })?;
-    let top_radix = plan.radices()[..plan.num_layers()]
-        .last()
-        .copied()
-        .unwrap_or(1);
-    let block = domain_len / top_radix;
+    let block = prepared.top_block_len();
     let mut slabs = Vec::with_capacity((end - start).div_ceil(block) + 1);
     let mut rest = out;
     let mut slab_start = start;

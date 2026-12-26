@@ -66,21 +66,6 @@ pub(crate) const SELECTOR_BASE3_INDEX: [u8; 256] = {
     table
 };
 
-/// The four signed coefficients of every selector byte.
-pub(crate) const SELECTOR_SIGNS: [[i32; 4]; 256] = {
-    let mut table = [[0; 4]; 256];
-    let mut byte = 0;
-    while byte < 256 {
-        let mut j = 0;
-        while j < 4 {
-            table[byte][j] = selector_coefficient(byte as u8, j) as i32;
-            j += 1;
-        }
-        byte += 1;
-    }
-    table
-};
-
 /// One layer's sampled ternary core stored compactly as selector bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TernaryCore {

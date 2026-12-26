@@ -19,12 +19,12 @@
 //! middle-layer position, so every worker owns whole positions and the middle
 //! layer reads sixteen positions at a fixed stride.
 
-use akita_error::AkitaError;
+use akita_error::{checked, AkitaError};
 use std::ops::Range;
 
-use super::{aligned, ProjectionInput};
-use crate::core::{Projection, TernaryCore, SELECTOR_SIGNS};
-use crate::kernels::lanes::{add, build_table, with_avx2, Lanes, SELECTOR_DIGITS};
+use super::ProjectionInput;
+use crate::core::{Projection, TernaryCore};
+use crate::kernels::lanes::{add, build_table, with_avx2, Lanes, SELECTOR_DIGITS, SELECTOR_SIGNS};
 
 const LANES: usize = 8;
 /// Two lane vectors: the positions one table entry covers.
@@ -58,20 +58,18 @@ const TABLES1: usize = 8;
 /// one (layer zero) or two (layer zero and a middle layer).
 pub(super) fn lane_layers(projection: &Projection) -> usize {
     let cores = projection.cores();
-    let fits = |layers: &[TernaryCore]| {
-        layers
-            .iter()
-            .try_fold(projection.plan().z_abs_cap(), |bound, core| {
-                bound.checked_mul((core.c_in * core.radix) as u64)
-            })
-            .is_some_and(|bound| bound <= i32::MAX as u64)
+    let plan = projection.plan();
+    let fits = |layers: usize| {
+        plan.layer_det_abs_bounds()
+            .get(layers - 1)
+            .is_some_and(|&bound| bound <= i64::from(i32::MAX))
     };
     let shaped = |layer: usize, k: usize| {
         cores[layer].radix.is_multiple_of(k) && cores[layer + 1].radix.is_multiple_of(BATCH)
     };
-    if cores.len() < 2 || !shaped(0, K0) || !fits(&cores[..1]) {
+    if cores.len() < 2 || !shaped(0, K0) || !fits(1) {
         0
-    } else if cores.len() > 2 && shaped(1, K1) && fits(&cores[..2]) {
+    } else if cores.len() > 2 && shaped(1, K1) && fits(2) {
         2
     } else {
         1
@@ -197,7 +195,9 @@ pub(super) fn project<I: ProjectionInput>(
     let (r0, r1) = (core0.radix, core1.radix);
     let support = input.support();
     let meeting = support.start / r0..support.end.div_ceil(r0);
-    let fibers = aligned(meeting.clone(), r1);
+    let fibers = meeting.start / r1 * r1
+        ..checked::align_up(meeting.end, r1)
+            .ok_or_else(|| AkitaError::Internal("a projection window overflows".into()))?;
     let positions = fibers.start / r1..fibers.end / r1;
     let blocks0 = core0.groups * core0.output_blocks();
     let slots = 4 * blocks0;

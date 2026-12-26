@@ -90,7 +90,8 @@ use core::borrow::Borrow;
 use jolt_field::Field;
 use std::sync::Arc;
 
-use crate::core::{Projection, TernaryCore, SELECTOR_BASE3_INDEX};
+use crate::core::{Projection, TernaryCore};
+use crate::kernels::lanes::Base3Indices;
 use crate::plan::{ProjectionPlan, Q128_MODULUS, Q64_MODULUS};
 
 mod folds;
@@ -146,17 +147,20 @@ struct Tables<F> {
     /// For 2-layer: `w_1` of shape `[g][c_0][r_1]`.
     /// For 3-layer: `w_2` of shape `[g][c_1][r_2]`.
     top_contracted: Vec<F>,
-    l0_indices: Vec<u8>,
-    wide: Option<WideTables>,
+    l0_indices: Base3Indices,
+    wide: Option<Arc<WideTables>>,
 }
 
 impl<F: Field + 'static> Tables<F> {
     fn new(projection: &Projection, lambda: &[F]) -> Result<Self, AkitaError> {
         let top_contracted = prepare_top(projection, lambda)?;
         Ok(Self {
-            wide: WideTables::new(projection, &top_contracted),
+            wide: WideTables::new(projection, &top_contracted).map(Arc::new),
             top_contracted,
-            l0_indices: layer_zero_indices(projection),
+            // All fibers use the same public selectors. Convert them once so
+            // each new boundary needs just the 81 distinct signed sums per
+            // block.
+            l0_indices: Base3Indices::new(&projection.cores()[0].bytes),
         })
     }
 }
@@ -260,6 +264,15 @@ impl<'a, F: Field + 'static> PreparedTranspose<'a, F> {
         self.projection
     }
 
+    /// `2^ν / r_top`, the cells that share one top-layer address. An
+    /// evaluator caches the upper layers' weights of the block it last
+    /// read, so a worker given whole blocks derives them once per block.
+    #[must_use]
+    pub fn top_block_len(&self) -> usize {
+        let plan = self.projection.plan();
+        plan.domain_len() / plan.radices().last().copied().unwrap_or(1)
+    }
+
     /// Create mutable worker scratch space borrowing the shared weights.
     pub fn evaluator(&self) -> TransposeEvaluator<F, &'a Projection> {
         TransposeEvaluator::with_tables(self.projection, Arc::clone(&self.tables))
@@ -269,16 +282,6 @@ impl<'a, F: Field + 'static> PreparedTranspose<'a, F> {
     pub fn folds(&self) -> TransposeFolds<'a, F> {
         TransposeFolds::new(self.projection, Arc::clone(&self.tables))
     }
-}
-
-// All fibers use the same public selectors. Convert them once so each
-// new boundary needs just the 81 distinct signed sums per block.
-fn layer_zero_indices(projection: &Projection) -> Vec<u8> {
-    projection.cores()[0]
-        .bytes
-        .iter()
-        .map(|&byte| SELECTOR_BASE3_INDEX[usize::from(byte)])
-        .collect()
 }
 
 fn prepare_top<F: Field + 'static>(
@@ -351,8 +354,8 @@ impl<F: Field + 'static> FieldScratch<F> {
 
 impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
     fn with_tables(projection: P, tables: Arc<Tables<F>>) -> Self {
-        let scratch = if tables.wide.is_some() {
-            Scratch::Wide(WideScratch::default())
+        let scratch = if let Some(wide) = &tables.wide {
+            Scratch::Wide(WideScratch::new(Arc::clone(wide)))
         } else {
             Scratch::Field(FieldScratch {
                 fiber_weights: Vec::new(),
@@ -417,18 +420,11 @@ impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
             let first = idx % r0;
             let take = (r0 - first).min(out.len() - written);
             let run = &mut out[written..written + take];
-            match (&mut self.scratch, &tables.wide) {
-                (Scratch::Wide(scratch), Some(wide)) => {
-                    scratch.fiber::<F, ADD>(cores, wide, &tables.l0_indices, fiber, first, run);
+            match &mut self.scratch {
+                Scratch::Wide(scratch) => {
+                    scratch.fiber::<F, ADD>(cores, &tables.l0_indices, fiber, first, run);
                 }
-                (Scratch::Field(scratch), _) => {
-                    scratch.fiber::<ADD>(cores, tables, fiber, first, run);
-                }
-                (Scratch::Wide(_), None) => {
-                    return Err(AkitaError::Internal(
-                        "wide transpose scratch without wide tables".into(),
-                    ));
-                }
+                Scratch::Field(scratch) => scratch.fiber::<ADD>(cores, tables, fiber, first, run),
             }
             written += take;
         }
