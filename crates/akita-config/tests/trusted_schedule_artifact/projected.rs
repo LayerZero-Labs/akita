@@ -14,7 +14,8 @@ use akita_params::{
     ChallengeFilter, ChunkedWitnessCfg, CommittedGroupBatchProfile, CommittedGroupParams,
     CommittedSourceEncoding, FoldSchedule, InnerCommitMatrixParams, OpenCommitMatrixParams,
     OpeningMethod, OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells,
-    ProjectedL2Params, ProjectedPart, ProjectedPiece, RingRelationMode, SisL2TableKey,
+    ProjectedL2Params, ProjectedPart, ProjectedPiece, ProjectedShifts, RingRelationMode,
+    SisL2TableKey,
 };
 use akita_schedules::planner_support::planned_next_witness_len;
 use akita_schedules::{PlannerPolicy, SelectiveL2ResponseModelId};
@@ -324,6 +325,7 @@ fn project_level(
         }],
         pieces,
         challenge_filter: filter,
+        shifts: ProjectedShifts::default(),
     });
 
     let ranks = (

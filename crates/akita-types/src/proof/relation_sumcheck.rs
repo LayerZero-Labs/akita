@@ -7,7 +7,7 @@
 //! the terms a fold runs; the terms both sides share live here.
 
 #[cfg(feature = "projected-l2")]
-use super::projected_l2_terms::{ProjectedSquareTerm, ProjectionTerm};
+use super::projected_l2_terms::{LinearSumTerm, ProjectedSquareTerm, ProjectionTerm};
 use super::relation_range_image::batch_l2_virtual_evaluations;
 use crate::PhysicalResponsePlan;
 use akita_algebra::eq_poly::EqPolynomial;
@@ -20,9 +20,11 @@ use std::ops::{Add, AddAssign};
 /// `linear` (`ω₁`) multiplies the witness evaluation `w`, and `quadratic`
 /// (`ω₂`) multiplies `w(w+1)`.
 ///
-/// Extension seam: projected L2 norm check (#538). Its segment shift and
-/// compression flip corrections are added to `public`; no other term has a
-/// public weight.
+/// Only a projected-L2 level's response shift adds to `public`
+/// (`ProjectedL2Terms::response_shift_scale`, with the `projected-l2` feature).
+///
+/// Extension seam: projected L2 norm check (#538). Shifts of `ê` and `t̂`
+/// and the compression flip bit would add their corrections to `public`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelationSumcheckWeights<E> {
     /// Public weight `ω₀`.
@@ -105,6 +107,8 @@ pub enum NormCheckTerms<'a, E, V = E> {
         squares: &'a [ProjectedSquareTerm<E>],
         /// One term per part, in the shape's order.
         projection: &'a [ProjectionTerm<E>],
+        /// One term per response plane of a shifted level, in plane order.
+        linear_sums: &'a [LinearSumTerm<E>],
     },
 }
 
@@ -147,7 +151,8 @@ impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
             Self::ProjectedL2 {
                 squares,
                 projection,
-            } => super::projected_l2_terms::weights_at(squares, projection, point),
+                linear_sums,
+            } => super::projected_l2_terms::weights_at(squares, projection, linear_sums, point),
         }
     }
 
@@ -176,7 +181,12 @@ impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
             Self::ProjectedL2 {
                 squares,
                 projection,
-            } => constant(super::projected_l2_terms::claim(squares, projection)),
+                linear_sums,
+            } => constant(super::projected_l2_terms::claim(
+                squares,
+                projection,
+                linear_sums,
+            )),
         }
     }
 }

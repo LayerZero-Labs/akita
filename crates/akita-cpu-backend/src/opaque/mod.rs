@@ -394,7 +394,21 @@ where
         projections: &[akita_projection::Projection],
     ) -> Result<Option<akita_types::ProjectedL2Message>, AkitaError> {
         self.validate_binding(&witness.operation_binding())?;
-        crate::projected_l2::project_segments(witness.logical.coeffs(), shape, projections)
+        crate::projected_l2::project_segments(
+            witness.logical.coeffs(),
+            shape,
+            projections,
+            witness.response_shift,
+        )
+    }
+
+    #[cfg(feature = "projected-l2")]
+    fn recursive_witness_response_shift(
+        &self,
+        witness: &Self::WitnessHandle,
+    ) -> Result<Option<i128>, AkitaError> {
+        self.validate_binding(&witness.operation_binding())?;
+        Ok(witness.response_shift)
     }
 }
 

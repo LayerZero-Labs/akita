@@ -1,0 +1,463 @@
+//! The stored form of a projected-L2 level: its pieces, parts and shifts,
+//! its descriptor bytes, and its text and binary encodings.
+
+use super::response_cap::digit_range_cap;
+#[cfg(any(test, feature = "test-support"))]
+use super::response_cap::{shifted_plane_cap, shifted_plane_cells};
+use super::{response_plane_envelope, ChallengeFilter};
+use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
+use crate::{CommittedGroupParams, GadgetDigits, SegmentBound};
+use akita_error::AkitaError;
+
+/// Domain tag of the stored form in a level descriptor, after the
+/// setup-prefix flag byte. Without the form, a level's descriptor is followed
+/// by a little-endian `u64` group count at the root, which these eight bytes
+/// would make larger than any group limit, or by the D key's modulus-profile
+/// tag at a recursive level, which is never `a`. So a level with the form
+/// never encodes like one without it.
+const DESCRIPTOR_TAG: &[u8] = b"akita-projected-l2-v1";
+
+/// Added to the filter byte, the last byte of an unshifted form, when the
+/// form shifts something; a byte of the shift flags then follows. An
+/// unshifted form's filter byte is 0 or 1, so the two never encode alike.
+const SHIFTS_PRESENT_OFFSET: u8 = 2;
+
+/// Committed cells a stored piece covers.
+///
+/// The level's fold-digit count `δ` fixes how its response is covered: at
+/// `δ = 1` by [`Self::Response`] pieces, at most one per part (the direct
+/// route); above by pieces of the planes, [`Self::ResponsePlane`] (the
+/// digit-norm route).
+///
+/// Variants are append-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ProjectedCells {
+    /// Response digits `I_Z`.
+    Response,
+    /// The response digits of one fold-digit plane, `I_{Z,plane}`.
+    ResponsePlane {
+        /// Fold-digit index, below the level's fold-digit count.
+        plane: u32,
+    },
+    /// Opening digits `I_E`.
+    Opening,
+    /// Inner-image digits `I_T`.
+    InnerImage,
+}
+
+impl ProjectedCells {
+    fn append_descriptor_bytes(self, bytes: &mut Vec<u8>) {
+        match self {
+            Self::Response => bytes.push(0),
+            Self::ResponsePlane { plane } => {
+                bytes.push(1);
+                push_u32(bytes, plane);
+            }
+            Self::Opening => bytes.push(2),
+            Self::InnerImage => bytes.push(3),
+        }
+    }
+}
+
+/// One stored piece: the cells of `cells` whose offset from the start of their
+/// segment lies in `[start, end)`, in projected part `part`, with squared-norm
+/// cap `cap`. A [`ProjectedCells::ResponsePlane`] piece covers only its
+/// plane's cells inside that span. On a level of several witness chunks a
+/// segment is its chunks' segments in chunk order, and the level checks
+/// require every piece to lie in one chunk's.
+///
+/// Every piece is a square set, whose exact squared norm the level proves and
+/// the verifier holds to `cap`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectedPiece {
+    pub cells: ProjectedCells,
+    pub start: usize,
+    pub end: usize,
+    pub part: u32,
+    pub cap: u128,
+}
+
+/// Stored constants of one projected part `P_j`. Its honest squared-norm cap
+/// `H_j` is the sum of its pieces' caps, and its cell bound `X_j` comes from
+/// [`CommittedGroupParams::projected_cell_bounds`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectedPart {
+    /// `a_j`, the honest abort bits of the part's projection plan.
+    pub honest_abort_bits: u32,
+}
+
+/// The shifts the prover of a projected-L2 level sends
+/// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
+/// Without one the level's messages, transcript and stored encodings are
+/// those of an unshifted level.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectedShifts {
+    /// Whether the response digits `ẑ` decompose `z + T·1` for a public shift
+    /// `T` the prover sends; the digit-norm route alone admits it.
+    pub response: bool,
+}
+
+impl ProjectedShifts {
+    /// Whether the level shifts nothing.
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        !self.response
+    }
+}
+
+/// Stored form of a projected-L2 level.
+///
+/// It names no response-norm route: the fold-digit count fixes it
+/// ([`ProjectedCells`]). Every response cap derives from
+/// [`Self::response_acceptance_cap`]: the level's checks reject a response
+/// piece whose cap is not its derived envelope, and the level unless A's
+/// stored `response_l2_sq_cap` equals the derived `cap_Z2`, the enforced cap
+/// on the response's squared norm.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ProjectedL2Params {
+    /// `Z_acc`, the cap on `‖z‖²` of the honest prover's acceptance event.
+    pub response_acceptance_cap: u128,
+    /// `log₂ B`, the radix of the response digits `ẑ`, which the level's
+    /// fold-digit count `δ` counts. The opening digits `ê` keep
+    /// `log_basis_open`; read through
+    /// [`CommittedGroupParams::projected_response_digits`]. At `δ = 1` the
+    /// response is its one digit and no bound, cap or price reads the radix,
+    /// so the level checks hold it to its canonical value there,
+    /// `log_basis_open`: the radix a digit-range level's single fold digit
+    /// takes.
+    pub response_log_basis: u32,
+    /// The parts, in the order of the level's projections. The order of parts
+    /// and pieces is not canonical; the level descriptor binds the stored one.
+    pub parts: Vec<ProjectedPart>,
+    /// The pieces, in the order of the level's square sets.
+    pub pieces: Vec<ProjectedPiece>,
+    /// Omitted in text formats when unfiltered, and read as unfiltered when
+    /// absent.
+    pub challenge_filter: ChallengeFilter,
+    /// Omitted in text formats when the level shifts nothing, and read as no
+    /// shift when absent.
+    pub shifts: ProjectedShifts,
+}
+
+/// The binary form's tail, in its challenge-filter position.
+/// [`Self::Unfiltered`] and [`Self::Certified`] encode as the
+/// [`ChallengeFilter`] they name; the third state adds the level's shifts, so
+/// an unshifted form encodes as it would without them.
+///
+/// Variants are append-only.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+enum BinaryFormTail {
+    #[default]
+    Unfiltered,
+    Certified,
+    Shifted {
+        challenge_filter: ChallengeFilter,
+        shifts: ProjectedShifts,
+    },
+}
+
+impl BinaryFormTail {
+    fn new(challenge_filter: ChallengeFilter, shifts: ProjectedShifts) -> Self {
+        match (challenge_filter, shifts.is_none()) {
+            (ChallengeFilter::Unfiltered, true) => Self::Unfiltered,
+            (ChallengeFilter::Certified, true) => Self::Certified,
+            (challenge_filter, false) => Self::Shifted {
+                challenge_filter,
+                shifts,
+            },
+        }
+    }
+
+    /// `None` for a shifted tail that shifts nothing, which no form encodes.
+    fn split(self) -> Option<(ChallengeFilter, ProjectedShifts)> {
+        match self {
+            Self::Unfiltered => Some((ChallengeFilter::Unfiltered, ProjectedShifts::default())),
+            Self::Certified => Some((ChallengeFilter::Certified, ProjectedShifts::default())),
+            Self::Shifted {
+                challenge_filter,
+                shifts,
+            } => (!shifts.is_none()).then_some((challenge_filter, shifts)),
+        }
+    }
+}
+
+/// Text formats omit an unfiltered challenge filter and absent shifts.
+/// Binary formats are positional, so they always carry the filter, in a tail
+/// that carries the shifts too (`BinaryFormTail`).
+impl serde::Serialize for ProjectedL2Params {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+
+        let text = serializer.is_human_readable();
+        let mut state = serializer.serialize_struct("ProjectedL2Params", 6)?;
+        state.serialize_field("response_acceptance_cap", &self.response_acceptance_cap)?;
+        state.serialize_field("response_log_basis", &self.response_log_basis)?;
+        state.serialize_field("parts", &self.parts)?;
+        state.serialize_field("pieces", &self.pieces)?;
+        if !text {
+            state.serialize_field(
+                "challenge_filter",
+                &BinaryFormTail::new(self.challenge_filter, self.shifts),
+            )?;
+            state.skip_field("shifts")?;
+            return state.end();
+        }
+        if self.challenge_filter.is_unfiltered() {
+            state.skip_field("challenge_filter")?;
+        } else {
+            state.serialize_field("challenge_filter", &self.challenge_filter)?;
+        }
+        if self.shifts.is_none() {
+            state.skip_field("shifts")?;
+        } else {
+            state.serialize_field("shifts", &self.shifts)?;
+        }
+        state.end()
+    }
+}
+
+/// The stored fields, with `Filter` read in the `challenge_filter` position
+/// and `Shifts` in the `shifts` position.
+#[derive(serde::Deserialize)]
+#[serde(rename = "ProjectedL2Params", deny_unknown_fields)]
+struct StoredForm<Filter, Shifts> {
+    response_acceptance_cap: u128,
+    response_log_basis: u32,
+    parts: Vec<ProjectedPart>,
+    pieces: Vec<ProjectedPiece>,
+    #[serde(default)]
+    challenge_filter: Filter,
+    #[serde(default)]
+    shifts: Shifts,
+}
+
+/// The binary form's empty `shifts` position, which reads no bytes.
+#[derive(Default, serde::Deserialize)]
+struct NoBinaryShifts;
+
+impl<Filter, Shifts> StoredForm<Filter, Shifts> {
+    fn into_params(
+        self,
+        challenge_filter: ChallengeFilter,
+        shifts: ProjectedShifts,
+    ) -> ProjectedL2Params {
+        ProjectedL2Params {
+            response_acceptance_cap: self.response_acceptance_cap,
+            response_log_basis: self.response_log_basis,
+            parts: self.parts,
+            pieces: self.pieces,
+            challenge_filter,
+            shifts,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectedL2Params {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            let stored = StoredForm::<ChallengeFilter, ProjectedShifts>::deserialize(deserializer)?;
+            let (filter, shifts) = (stored.challenge_filter, stored.shifts);
+            return Ok(stored.into_params(filter, shifts));
+        }
+        let mut stored = StoredForm::<BinaryFormTail, NoBinaryShifts>::deserialize(deserializer)?;
+        let (filter, shifts) = std::mem::take(&mut stored.challenge_filter)
+            .split()
+            .ok_or_else(|| serde::de::Error::custom("a shifted form tail that shifts nothing"))?;
+        Ok(stored.into_params(filter, shifts))
+    }
+}
+
+impl ProjectedL2Params {
+    /// The stored form of `lp` as a projected-L2 level of one part, whose
+    /// pieces each cover one chunk's whole response plane, opening digits
+    /// `ê` or inner-image digits `t̂`, chunk by chunk, each at its envelope: a
+    /// response plane's from `response_acceptance_cap`
+    /// ([`CommittedGroupParams::projected_response_cap`]), and `n·(b/2)²`
+    /// for the `n` balanced digits of radix `b` of `ê` and of `t̂`.
+    ///
+    /// `lp` is a level of one group whose fold-digit count is the
+    /// response's `δ`. The level checks run on the level this form
+    /// completes, not here.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`crate::WitnessLayout::new`], and
+    /// [`AkitaError::InvalidSetup`] when `lp` has a witness unit other than
+    /// one per chunk, a chunk's response cells do not split into its planes,
+    /// a radix has no balanced digit bound, or an envelope overflows `u128`.
+    pub fn whole_segments(
+        lp: &CommittedGroupParams,
+        opening_batch: &crate::OpeningClaimsLayout,
+        extension_degree: usize,
+        response_acceptance_cap: u128,
+        response_log_basis: u32,
+        challenge_filter: ChallengeFilter,
+        honest_abort_bits: u32,
+    ) -> Result<Self, AkitaError> {
+        let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
+        let relation =
+            crate::RelationWitnessGeometry::for_level(lp, opening_batch, extension_degree)?;
+        let num_chunks = lp.witness_chunk.num_chunks;
+        let layout = crate::WitnessLayout::new(
+            lp,
+            opening_batch,
+            &relation,
+            num_chunks,
+            crate::RelationQuotientPlan::for_field_bits(lp, field_bits)?,
+        )?;
+        if layout.units().len() != num_chunks {
+            return Err(AkitaError::InvalidSetup(
+                "a projected-L2 level has one witness unit per chunk".into(),
+            ));
+        }
+        let overflow = || AkitaError::InvalidSetup("projected L2 envelope overflows u128".into());
+        let digits = GadgetDigits::new(response_log_basis, lp.num_digits_fold());
+        let own = lp.own_group();
+        let mut pieces = Vec::new();
+        let mut offsets = [0usize; 3];
+        for unit in layout.units() {
+            let [response_offset, inner_image_offset, opening_offset] = &mut offsets;
+            let response = unit.z_range().len();
+            let plane_cells = response
+                .checked_div(digits.num_digits)
+                .filter(|cells| cells * digits.num_digits == response)
+                .ok_or_else(|| {
+                    AkitaError::InvalidSetup("response cells do not split into its planes".into())
+                })?;
+            let response_end = response_offset.checked_add(response).ok_or_else(overflow)?;
+            for plane in 0..digits.num_digits {
+                let cells = if digits.num_digits == 1 {
+                    ProjectedCells::Response
+                } else {
+                    ProjectedCells::ResponsePlane {
+                        plane: u32::try_from(plane).map_err(|_| overflow())?,
+                    }
+                };
+                pieces.push(ProjectedPiece {
+                    cells,
+                    start: *response_offset,
+                    end: response_end,
+                    part: 0,
+                    cap: response_plane_envelope(
+                        response_acceptance_cap,
+                        digits,
+                        plane,
+                        plane_cells as u128,
+                    )
+                    .ok_or_else(overflow)?,
+                });
+            }
+            *response_offset = response_end;
+            for (cells, offset, len, log_basis) in [
+                (
+                    ProjectedCells::InnerImage,
+                    inner_image_offset,
+                    unit.t_range().len(),
+                    own.log_basis_outer(),
+                ),
+                (
+                    ProjectedCells::Opening,
+                    opening_offset,
+                    unit.e_range().len(),
+                    own.log_basis_open(),
+                ),
+            ] {
+                let cap = digit_range_cap(log_basis, len as u128).ok_or_else(overflow)?;
+                let end = offset.checked_add(len).ok_or_else(overflow)?;
+                pieces.push(ProjectedPiece {
+                    cells,
+                    start: *offset,
+                    end,
+                    part: 0,
+                    cap,
+                });
+                *offset = end;
+            }
+        }
+        Ok(Self {
+            response_acceptance_cap,
+            response_log_basis,
+            parts: vec![ProjectedPart { honest_abort_bits }],
+            pieces,
+            challenge_filter,
+            shifts: ProjectedShifts::default(),
+        })
+    }
+
+    /// Shift the response of a level whose response digits are `digits` and
+    /// whose square sets split the response into whole planes: select the
+    /// shift and hold each plane at its shifted envelope.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the square sets are not
+    /// whole planes, the response has one digit, or an envelope overflows.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shift_response(&mut self, digits: GadgetDigits) -> Result<(), AkitaError> {
+        let cells = shifted_plane_cells(self, digits)?;
+        let acceptance_cap = self.response_acceptance_cap;
+        for piece in &mut self.pieces {
+            if let ProjectedCells::ResponsePlane { plane } = piece.cells {
+                piece.cap = shifted_plane_cap(acceptance_cap, digits, cells, plane)?;
+            }
+        }
+        self.shifts.response = true;
+        Ok(())
+    }
+
+    /// `⌊√Z_acc⌋`: no coefficient of a response whose `‖z‖²` the acceptance
+    /// cap `Z_acc` admits exceeds it in magnitude.
+    #[must_use]
+    pub const fn accepted_response_coeff_abs(&self) -> u128 {
+        self.response_acceptance_cap.isqrt()
+    }
+
+    /// The bound the verifier enforces on the square sets of `cells`: the sum
+    /// of their caps. B is priced at the bound on `InnerImage`, D at the
+    /// bound on `Opening`; the level's checks and trusted catalog admission
+    /// both read it. `None` when the sum overflows.
+    #[must_use]
+    pub fn segment_bound(&self, cells: ProjectedCells) -> Option<SegmentBound> {
+        self.pieces
+            .iter()
+            .filter(|piece| piece.cells == cells)
+            .try_fold(0u128, |sum, piece| sum.checked_add(piece.cap))
+            .map(|cap| SegmentBound::L2Squared { cap })
+    }
+
+    pub(crate) fn append_descriptor_bytes(&self, bytes: &mut Vec<u8>) {
+        bytes.extend_from_slice(DESCRIPTOR_TAG);
+        push_u128(bytes, self.response_acceptance_cap);
+        push_u32(bytes, self.response_log_basis);
+        push_usize(bytes, self.parts.len());
+        for part in &self.parts {
+            push_u32(bytes, part.honest_abort_bits);
+        }
+        push_usize(bytes, self.pieces.len());
+        for piece in &self.pieces {
+            piece.cells.append_descriptor_bytes(bytes);
+            push_usize(bytes, piece.start);
+            push_usize(bytes, piece.end);
+            push_u32(bytes, piece.part);
+            push_u128(bytes, piece.cap);
+        }
+        let filter = match self.challenge_filter {
+            ChallengeFilter::Unfiltered => 0,
+            ChallengeFilter::Certified => 1,
+        };
+        if self.shifts.is_none() {
+            bytes.push(filter);
+        } else {
+            bytes.push(SHIFTS_PRESENT_OFFSET + filter);
+            bytes.push(u8::from(self.shifts.response));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

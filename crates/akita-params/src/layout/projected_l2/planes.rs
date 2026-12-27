@@ -83,24 +83,21 @@ pub(crate) fn digit_norm_bound(radix: u128, plane_sums: &[u128]) -> Option<u128>
     root_sum.checked_mul(root_sum)
 }
 
-/// The bound on `‖z‖²` that values of a level's square sets give, each
-/// value `(cells, chunk, v_σ)` bounding its set's squared norm: the quantity
-/// of the response-norm check. Each chunk's values give its route's bound
-/// `V_i` on `‖z^{(i)}‖²`: the sum over its `I_Z` sets with one plane, and
-/// [`digit_norm_bound`] over its plane sums with `δ ≥ 2` planes. One chunk's
-/// bound is `V_0`; over `C ≥ 2` chunks it is `(Σ_i ⌈√V_i⌉)²`, because
-/// `z = Σ_i z^{(i)}` and the norm is subadditive. `Ok(None)` on overflow.
+/// The values of a level's response square sets, each `(cells, chunk, v_σ)`
+/// bounding its set's squared norm, summed per chunk and plane, in chunk
+/// order; the sets of the opening and the inner image are skipped.
+/// `Ok(None)` on overflow.
 ///
 /// # Errors
 ///
 /// Returns [`AkitaError::Internal`] when a response set does not match the
 /// plane count or names a plane or chunk outside the level, which the level
 /// checks rule out.
-pub(super) fn response_norm_bound(
+pub(super) fn response_plane_sums(
     planes: ResponsePlanes,
     num_chunks: usize,
     sets: impl IntoIterator<Item = (ProjectedCells, usize, u128)>,
-) -> Result<Option<u128>, AkitaError> {
+) -> Result<Option<Vec<Vec<u128>>>, AkitaError> {
     let single = planes.is_single();
     let mut plane_sums = vec![vec![0u128; planes.count()]; num_chunks];
     for (cells, chunk, value) in sets {
@@ -127,11 +124,25 @@ pub(super) fn response_norm_bound(
         };
         *sum = next;
     }
+    Ok(Some(plane_sums))
+}
+
+/// The bound on `‖z‖²` that the per-chunk plane sums `chunk_sums`
+/// ([`response_plane_sums`]) give: the quantity of the response-norm check.
+/// Each chunk's sums give its route's bound `V_i` on `‖z^{(i)}‖²`: its one
+/// sum with one plane, and [`digit_norm_bound`] over its plane sums with
+/// `δ ≥ 2` planes. One chunk's bound is `V_0`; over `C ≥ 2` chunks it is
+/// `(Σ_i ⌈√V_i⌉)²`, because `z = Σ_i z^{(i)}` and the norm is subadditive.
+/// `None` on overflow.
+pub(super) fn response_norm_bound(
+    planes: ResponsePlanes,
+    chunk_sums: &[Vec<u128>],
+) -> Option<u128> {
     let chunk_bound = |sums: &[u128]| match sums {
-        [response] if single => Some(*response),
+        [response] if planes.is_single() => Some(*response),
         _ => digit_norm_bound(planes.radix(), sums),
     };
-    Ok(match plane_sums.as_slice() {
+    match chunk_sums {
         [sums] => chunk_bound(sums),
         chunks => chunks
             .iter()
@@ -139,7 +150,7 @@ pub(super) fn response_norm_bound(
                 root_sum.checked_add(isqrt_ceil(chunk_bound(sums)?))
             })
             .and_then(|root_sum| root_sum.checked_mul(root_sum)),
-    })
+    }
 }
 
 #[cfg(test)]
