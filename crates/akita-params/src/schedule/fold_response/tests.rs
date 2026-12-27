@@ -82,7 +82,8 @@ fn an_i16_terminal_refuses_a_projected_l2_witness_whose_responses_leave_its_cell
     );
 }
 
-/// `⌊√cap⌋` and `β_∞` both past the `I32` cell limit, so `X_term` is too.
+/// `⌊√cap⌋` and `β_∞` both past the `I32` cell limit, so `X_term` is too; a
+/// build without the `projected-l2` feature refuses the policy itself.
 #[test]
 fn an_i32_terminal_refuses_a_projected_l2_witness_whose_responses_leave_its_cells() {
     let past_limit = TERMINAL_I32_CELL_LIMIT + 1;
@@ -99,11 +100,7 @@ fn an_i32_terminal_refuses_a_projected_l2_witness_whose_responses_leave_its_cell
         1,
         witness_abs,
     );
-    if cfg!(feature = "projected-l2") {
-        assert!(matches!(width, Err(AkitaError::UnsupportedSchedule(_))));
-    } else {
-        assert!(matches!(width, Err(AkitaError::InvalidSetup(_))));
-    }
+    assert!(matches!(width, Err(AkitaError::UnsupportedSchedule(_))));
 }
 
 #[test]
