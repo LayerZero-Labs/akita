@@ -8,11 +8,12 @@
 //! response bound needs. Each proof's length matches the schedule's byte
 //! model, and its commitment and proof bytes are pinned by a golden line. A
 //! backend that fails the first image check drives the level through a
-//! second fold attempt. The first schedule with the level's response
-//! shifted, or with its opening digits shifted, proves and verifies under its
-//! own golden line. Checked-in one-hot schedules whose fold 1 packs, on one
-//! chunk and on two, prove and verify with that fold made a projected-L2
-//! level.
+//! second fold attempt. Each schedule with the level's response shifted, and
+//! the first with its opening digits shifted, proves and verifies under its
+//! own golden line; the one ending at the level with its response shifted is
+//! planned over quotient-lift relations. Checked-in one-hot schedules whose
+//! fold 1 packs, on one chunk and on two, prove and verify with that fold made
+//! a projected-L2 level.
 
 #![allow(missing_docs)]
 
@@ -36,9 +37,10 @@ use akita_params::{
     PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells, ProjectedL2Params,
     ProjectedL2Placement, ProjectedL2Shape, ProjectedResponseDigits, ScheduleLookupKey,
     ScheduleSisBound, SegmentBound, SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId,
+    TerminalResponseShape,
 };
 use akita_pcs::AkitaCommitmentScheme;
-use akita_planner::ProjectedL2Suffix;
+use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
 use akita_projection::Projection;
 use akita_prover::backend::{OpaqueRecursiveWitnessBuildKernel, ProverHandleFamily};
 use akita_prover::{BackendRegistry, FixedFoldRoute, SelectedProverOpeningData};
@@ -155,6 +157,10 @@ const GOLDEN_OPENING_SHIFTED: &str =
 /// witness.
 const GOLDEN_TERMINAL_AFTER_PROJECTED: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=91291 proof=f24af2cd72be0eb95a62dc3aed9056e96e0984c329c6d3b590607372695bbf86";
 
+/// [`GOLDEN_SHIFTED`] for the schedule whose terminal reads the shifted
+/// projected-L2 witness.
+const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=91307 proof=82d87cae1df11c8670adf65c515a9a8acac140396e49bfd09eff693562bd23fb";
+
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the schedule whose packed fold 1 is projected.
 const GOLDEN_PACKED: &str = "fp128_onehot_packed_projected final=15:4 commitments=3e20ae00a41f71da3d39d4cd9321e4c53859c6859df0f91236749ba8a2b2a6c7 proof_len=64160 proof=c2bd0c401a380f0004a2e1b89a38b3187946b2e72f2e616f2054224fc402669f";
@@ -189,7 +195,10 @@ impl Shift {
 /// projected-L2 level and returns the trusted catalog holding it, after
 /// checking that its fold-2 level, and only that one, is projected, and
 /// that under [`ProjectedL2Suffix::Terminal`] the terminal reads it, and
-/// shifts that level as `shift` says.
+/// shifts that level as `shift` says. A response shift needs a quotient-lift
+/// relation at the level, which the cheapest schedule ending at the level
+/// does not give it, so that schedule is planned over quotient-lift
+/// relations alone.
 fn planned_catalog<Cfg: CommitmentConfig>(
     suffix: ProjectedL2Suffix,
     shift: Shift,
@@ -197,6 +206,12 @@ fn planned_catalog<Cfg: CommitmentConfig>(
     validate_config_policy::<Cfg>(CHUNKING).unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(NV));
     let policy = policy_of::<Cfg>(CHUNKING);
+    let relation_mode_filter = if shift == Shift::Response && suffix == ProjectedL2Suffix::Terminal
+    {
+        TestRelationModeFilter::QuotientOnly
+    } else {
+        TestRelationModeFilter::All
+    };
     let mut planned = akita_planner::find_schedule_with_required_projected_l2_level(
         &key,
         Cfg::committed_source_contract().unwrap(),
@@ -204,6 +219,7 @@ fn planned_catalog<Cfg: CommitmentConfig>(
         &policy,
         Cfg::ring_challenge_config,
         suffix,
+        relation_mode_filter,
     )
     .unwrap();
     let projected: Vec<_> = std::iter::once(&planned.schedule.root)
@@ -265,11 +281,11 @@ fn planned_catalog<Cfg: CommitmentConfig>(
         )
         .unwrap()
         .unwrap();
-        assert_eq!(
-            (repriced.output_rank(), repriced.input_width()),
-            (a.output_rank(), a.input_width())
-        );
+        assert_eq!(repriced.output_rank(), a.output_rank());
         params.own_group_mut().profile.inner.matrix = repriced;
+        if suffix == ProjectedL2Suffix::Terminal {
+            reprice_terminal(&mut planned.schedule, &policy);
+        }
     }
     let profiles = CommittedGroupBatchProfile {
         final_group: GroupCommitPhaseParams::try_from_params(
@@ -287,6 +303,61 @@ fn planned_catalog<Cfg: CommitmentConfig>(
     )
     .unwrap();
     TrustedScheduleCatalog::new(validated, CHUNKING).unwrap()
+}
+
+/// Re-price the terminal of `schedule`, which reads its projected-L2 level,
+/// at the acceptance cap of that level's witness energy: A at the cap, and
+/// the response shape at `X_term = min(⌊√cap⌋, β_∞)` in the cells the policy
+/// fixes for it. The re-priced A keeps its rank, so the schedule's geometry
+/// stands.
+fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
+    let level = &schedule.recursive_folds[PLACEMENT.fold_level - 1].params;
+    let energy = level
+        .projected_witness_energy(
+            &level.opening_layout_for_final_group(level.group()).unwrap(),
+            policy.claim_ext_degree,
+            schedule.fold_predecessor(PLACEMENT.fold_level).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    let witness_abs = schedule
+        .witness_coeff_abs(PLACEMENT.fold_level)
+        .unwrap()
+        .abs();
+    let rule = schedule.terminal_fold_challenge_rule();
+    let terminal = &mut schedule.terminal;
+    let cap = terminal
+        .projected_acceptance_cap(policy.claim_ext_degree, energy)
+        .unwrap();
+    let a = terminal.inner.matrix;
+    let repriced = akita_schedules::planner_support::l2_inner_matrix(
+        policy,
+        a.ring_dimension(),
+        a.input_width(),
+        terminal
+            .fold_challenge_family(rule)
+            .unwrap()
+            .collision_operator_bound(),
+        cap,
+        akita_params::PhysicalL2NormProofShape::Direct {
+            physical_response_len: a.input_width() * a.ring_dimension(),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(repriced.output_rank(), a.output_rank());
+    terminal.inner.matrix = repriced;
+    let encoding_scale = cap.isqrt().min(
+        terminal
+            .response_beta_inf(policy.claim_ext_degree, witness_abs)
+            .unwrap(),
+    );
+    terminal.response_shape =
+        TerminalResponseShape::derive(terminal, encoding_scale, policy.terminal_response_policy)
+            .unwrap();
+    schedule
+        .fix_terminal_coeff_width(policy.terminal_response_policy, policy.claim_ext_degree)
+        .unwrap();
 }
 
 const SHA3_256_EMPTY: [u8; 32] = [
@@ -571,6 +642,18 @@ fn a_terminal_reading_a_projected_witness_proves_verifies_and_keeps_its_bytes() 
         ProjectedL2Suffix::Terminal,
         Shift::Nothing,
         GOLDEN_TERMINAL_AFTER_PROJECTED,
+        |_| Vec::new(),
+    );
+}
+
+/// The terminal reads the shifted level's witness at the acceptance cap of
+/// its shifted envelopes, which the audit derives, and the proof verifies.
+#[test]
+fn a_terminal_reading_a_shifted_projected_witness_proves_verifies_and_keeps_its_bytes() {
+    assert_keeps_its_bytes::<Fp128DenseProjectedI32Terminal>(
+        ProjectedL2Suffix::Terminal,
+        Shift::Response,
+        GOLDEN_TERMINAL_AFTER_SHIFTED,
         |_| Vec::new(),
     );
 }

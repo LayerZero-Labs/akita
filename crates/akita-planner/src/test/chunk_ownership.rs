@@ -152,7 +152,6 @@ impl IncomingWidthFixture {
             None,
             None,
             None,
-            None,
         )
         .unwrap()
         .unwrap();
