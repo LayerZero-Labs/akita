@@ -60,14 +60,17 @@ pub(crate) struct TerminalFoldGrindOutput {
 }
 
 /// Sample the flat scalar terminal fold against its capacity-based response
-/// cap. The returned witness retains centered `z` coefficients only; terminal
-/// `e` and `t` are never gadget decomposed.
+/// cap, drawing its challenges under `rule`
+/// ([`akita_params::FoldSchedule::terminal_fold_challenge_rule`]). The
+/// returned witness retains centered `z` coefficients only; terminal `e` and
+/// `t` are never gadget decomposed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sample_terminal_fold_response<F, E, H, B, const D: usize>(
     backend: &B,
     grinding: &mut akita_types::ProverGrinding<'_>,
     level: u32,
     params: &TerminalFoldParams,
+    rule: akita_params::FoldChallengeRule,
     witness: &H,
     shape: &TerminalResponseShape,
 ) -> Result<TerminalFoldGrindOutput, AkitaError>
@@ -101,7 +104,7 @@ where
     params.validate_terminal_coeff_width()?;
     let linf_cap = expected_group.z_coefficient_cap();
     let response_l2_sq_cap = params.response_l2_sq_cap();
-    let family = params.fold_challenge_family()?;
+    let family = params.fold_challenge_family(rule)?;
     let point_indices = [0usize];
     let site = akita_params::GrindingSite::FoldResponse { level };
     let (nonce, (work, fold_handle, challenges, encoding, diagnostics)) =

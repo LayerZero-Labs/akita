@@ -1,6 +1,7 @@
 use super::*;
 use crate::response_model::SourceMomentEstimate;
 use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
+use akita_params::sis::InnerCommitSecurityRoute;
 use akita_params::{
     ChunkedWitnessCfg, CommitmentPayloadMode, FoldPredecessor, FoldProofShape,
     ProjectedResponseDigits, WitnessCoeffBound,
@@ -9,7 +10,7 @@ use akita_params::{
 const PREDECESSOR_LOG_BASIS: u32 = 3;
 
 /// The dense fp128 policy at `2^16` with a placement of `response_digits` at
-/// fold `fold_level`; `None` when the build refuses the placement.
+/// fold `fold_level`; `None` in a build without the `projected-l2` feature.
 fn placed_policy(
     response_digits: ProjectedResponseDigits,
     fold_level: usize,
@@ -19,10 +20,13 @@ fn placed_policy(
         response_digits,
         outer_opening_ring_dims: &[64],
     };
+    if !crate::projected_l2_build() {
+        return None;
+    }
     let mut policy = policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked());
     placement
         .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .ok()?;
+        .unwrap();
     policy.projected_l2 = Some(placement);
     Some(policy)
 }
@@ -135,18 +139,18 @@ fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
     assert!(derive_all(projected_forms(ProjectedResponseDigits::Direct, 2).unwrap()) > 0);
 }
 
-/// A recursive fold and the terminal follow a projected-L2 level at fold `L`,
-/// so its schedule has at least `L + 3` fold levels; where the pool-exhaustion
+/// The terminal follows a projected-L2 level at fold `L` at the earliest, so
+/// its schedule has at least `L + 2` fold levels; where the pool-exhaustion
 /// limit has no margin at that count, the level has no forms.
 #[test]
-fn a_projected_level_needs_a_pool_exhaustion_margin_at_three_more_levels() {
+fn a_projected_level_needs_a_pool_exhaustion_margin_at_two_more_levels() {
     let direct = ProjectedResponseDigits::Direct;
     let Some(at_fold_2) = projected_forms(direct, 2) else {
         return;
     };
     assert!(!at_fold_2.is_empty());
     let past_the_table = (1..)
-        .find(|&level| AttemptMargin::at(level + 3).is_none())
+        .find(|&level| AttemptMargin::at(level + 2).is_none())
         .unwrap();
     assert_eq!(
         projected_forms(direct, past_the_table).map(|forms| forms.len()),
@@ -156,7 +160,10 @@ fn a_projected_level_needs_a_pool_exhaustion_margin_at_three_more_levels() {
 
 /// A projected-L2 level reads no source moment, so both fold searches plan the
 /// same projected-L2 forms whether or not the request carries one, though the
-/// moment changes the level's best digit-range forms.
+/// moment changes the level's best L∞ forms, which seed the projected-L2
+/// forms when no moment is read. Each search walks the level's splits once
+/// without a moment ([`super::super::UNIVERSAL_SPLIT_WALKS`]), so its seeds
+/// are the frontier of that walk.
 #[test]
 fn projected_forms_do_not_read_the_source_moment() {
     let Some(policy) = placed_policy(
@@ -170,27 +177,44 @@ fn projected_forms_do_not_read_the_source_moment() {
     };
     let moment = SourceMomentEstimate::new(256);
     let request = |source_moment| level_request(&policy, 2, 300_000, source_moment);
-    let best_folds = |source_moment| {
-        derive_fold_candidates(
-            request(source_moment),
-            RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced),
-            FoldCandidatePolicy::Best,
-        )
-        .unwrap()
+    let universal_walks = |plan: &dyn Fn() -> Vec<(CommittedGroupParams, usize)>| {
+        super::super::UNIVERSAL_SPLIT_WALKS.with(|walks| walks.set(0));
+        let folds = plan();
+        let walks = super::super::UNIVERSAL_SPLIT_WALKS.with(std::cell::Cell::get);
+        (folds, walks)
     };
-    let forms = projected(planned_folds(request(None)));
+    let views = |source_moment| universal_walks(&|| planned_folds(request(source_moment)));
+    let best = |source_moment| {
+        universal_walks(&|| {
+            derive_fold_candidates(
+                request(source_moment),
+                RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced),
+                FoldCandidatePolicy::Best,
+            )
+            .unwrap()
+        })
+    };
+    let (forms, walks) = views(None);
+    let forms = projected(forms);
     assert!(!forms.is_empty());
-    assert_eq!(projected(planned_folds(request(moment))), forms);
-    assert_eq!(projected(best_folds(None)), forms);
-    assert_eq!(projected(best_folds(moment)), forms);
-    let digit_range = |folds: Vec<(CommittedGroupParams, usize)>| {
+    assert_eq!(walks, 1);
+    for (folds, walks) in [views(moment), best(None), best(moment)] {
+        assert_eq!(projected(folds), forms);
+        assert_eq!(walks, 1);
+    }
+    let linf = |folds: Vec<(CommittedGroupParams, usize)>| {
         folds
             .into_iter()
-            .filter(|(params, _)| params.projected_l2.is_none())
+            .filter(|(params, _)| {
+                params.projected_l2.is_none()
+                    && !matches!(
+                        params.inner().matrix.security_route(),
+                        InnerCommitSecurityRoute::L2 { .. }
+                    )
+            })
             .collect::<Vec<_>>()
     };
-    assert_ne!(
-        digit_range(best_folds(moment)),
-        digit_range(best_folds(None))
-    );
+    let modeled = linf(best(moment).0);
+    assert!(!modeled.is_empty());
+    assert_ne!(modeled, linf(best(None).0));
 }

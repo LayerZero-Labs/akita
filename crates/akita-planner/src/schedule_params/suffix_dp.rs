@@ -859,6 +859,7 @@ fn price_terminal_candidate(
         state.level,
         None,
         state.source_moment,
+        state.projected_source(),
         ctx.adaptation_guide.map(|schedule| {
             CandidateInnerRoute::of(schedule.terminal.inner.matrix.security_route())
         }),
@@ -871,7 +872,10 @@ fn price_terminal_candidate(
     // this terminal as fold `state.level`
     // (`akita_params::FoldSchedule::validate_structure`).
     if let Some(ancestor) = state.projected {
-        let terminal_loss = match direct_step.params.attempt_loss() {
+        let terminal_loss = match direct_step
+            .params
+            .attempt_loss(terminal_source(state.projected_source()).fold_challenge_rule())
+        {
             Ok(loss) => loss,
             Err(AkitaError::UnsupportedSchedule(_)) => return Ok(()),
             Err(error) => return Err(error),

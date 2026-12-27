@@ -100,6 +100,7 @@ fn message(shape: &ProjectedL2Shape) -> ProjectedL2Message {
             })
             .collect(),
         square_sums: shape.square_sets().iter().map(|set| set.cap()).collect(),
+        linear_sums: Vec::new(),
     }
 }
 
@@ -115,12 +116,15 @@ fn plan() -> GrindingPlan {
 fn message_round_trips_at_the_shape_length() {
     let shape = route_a_shape();
     let sent = message(&shape);
-    assert_eq!(sent.encode(&shape).unwrap().len(), shape.message_bytes());
+    assert_eq!(
+        sent.encode(&shape, None).unwrap().len(),
+        shape.message_bytes()
+    );
     let plan = plan();
     let mut state = new_prover_channel(b"projected-l2");
     let mut prover = ProverGrinding::new(&mut state, &plan);
     assert_eq!(
-        projected_l2_message::<F, _>(&mut prover, 3, &shape, Some(&sent)).unwrap(),
+        projected_l2_message::<F, _>(&mut prover, 3, &shape, None, Some(&sent)).unwrap(),
         sent
     );
     prover.finish().unwrap();
@@ -129,7 +133,7 @@ fn message_round_trips_at_the_shape_length() {
     let mut state = new_verifier_channel(b"projected-l2", &proof);
     let mut verifier = VerifierGrinding::new(&mut state, &plan);
     assert_eq!(
-        projected_l2_message::<F, _>(&mut verifier, 3, &shape, None).unwrap(),
+        projected_l2_message::<F, _>(&mut verifier, 3, &shape, None, None).unwrap(),
         sent
     );
     verifier.finish().unwrap().check_eof(state).unwrap();
@@ -139,17 +143,17 @@ fn message_round_trips_at_the_shape_length() {
 fn a_square_sum_above_its_cap_is_rejected() {
     let shape = route_a_shape();
     let mut sent = message(&shape);
-    let mut bytes = sent.encode(&shape).unwrap();
+    let mut bytes = sent.encode(&shape, None).unwrap();
     let width = shape.square_sets().last().unwrap().square_sum_bytes();
     let len = bytes.len();
     bytes[len - width..].fill(u8::MAX);
     assert!(matches!(
-        ProjectedL2Message::decode(&shape, &bytes),
+        ProjectedL2Message::decode(&shape, &bytes, None),
         Err(AkitaError::InvalidProof)
     ));
     *sent.square_sums.last_mut().unwrap() += 1;
     assert!(matches!(
-        sent.encode(&shape),
+        sent.encode(&shape, None),
         Err(AkitaError::InvalidInput(_))
     ));
 }
@@ -162,7 +166,7 @@ fn a_masked_channel_is_refused_before_any_transcript_activity() {
         grinding_touched: false,
     };
     assert!(matches!(
-        projected_l2_message::<F, _>(&mut replay, 3, &shape, None),
+        projected_l2_message::<F, _>(&mut replay, 3, &shape, None, None),
         Err(AkitaError::InvalidInput(message)) if message.contains("clear channel")
     ));
     assert!(!replay.channel.touched);
@@ -175,8 +179,11 @@ fn a_masked_channel_is_refused_before_any_transcript_activity() {
 fn assert_only_the_response_norm_rejects(shape: &ProjectedL2Shape, set: usize, sum: u128) {
     let mut sent = message(shape);
     sent.square_sums[set] = 0;
-    let mut bytes = sent.encode(shape).unwrap();
-    assert_eq!(ProjectedL2Message::decode(shape, &bytes).unwrap(), sent);
+    let mut bytes = sent.encode(shape, None).unwrap();
+    assert_eq!(
+        ProjectedL2Message::decode(shape, &bytes, None).unwrap(),
+        sent
+    );
     assert!(sum <= shape.square_sets()[set].cap());
     let offset = square_sums_offset(shape)
         + shape.square_sets()[..set]
@@ -186,13 +193,13 @@ fn assert_only_the_response_norm_rejects(shape: &ProjectedL2Shape, set: usize, s
     let width = shape.square_sets()[set].square_sum_bytes();
     bytes[offset..offset + width].copy_from_slice(&sum.to_le_bytes()[..width]);
     assert!(matches!(
-        ProjectedL2Message::decode(shape, &bytes),
+        ProjectedL2Message::decode(shape, &bytes, None),
         Err(AkitaError::InvalidProof)
     ));
     sent.square_sums[set] = sum;
     assert!(matches!(
-        sent.encode(shape),
-        Err(AkitaError::InvalidInput(message)) if message.contains("cap_Z2")
+        sent.encode(shape, None),
+        Err(AkitaError::InvalidInput(message)) if message.contains("response-norm check")
     ));
 }
 
@@ -210,4 +217,148 @@ fn response_square_sums_that_each_fit_but_exceed_cap_z2_together_are_rejected() 
         .position(|set| set.cells() == ProjectedCells::ResponsePlane { plane: 1 })
         .unwrap();
     assert_only_the_response_norm_rejects(&shape, top, TOP_PLANE_CAP);
+}
+
+/// The digit-norm route at two fold digits with a shifted response
+/// ([`ProjectedL2Fixture::stored_shifted_planes`]).
+fn shifted_shape() -> ProjectedL2Shape {
+    let fixture = ProjectedL2Fixture::with_form(4, 2, ProjectedL2Fixture::stored_shifted_planes);
+    derive(&fixture, fixture.lp.projected_l2.clone().unwrap())
+}
+
+/// A shifted message whose planes sit at their caps with zero mean, which
+/// the shifted response-norm check admits at `T = 0`.
+fn shifted_message(shape: &ProjectedL2Shape) -> ProjectedL2Message {
+    let mut sent = message(shape);
+    for (sum, set) in sent.square_sums.iter_mut().zip(shape.square_sets()) {
+        if !matches!(set.cells(), ProjectedCells::ResponsePlane { .. }) {
+            *sum = 0;
+        }
+    }
+    sent.linear_sums = vec![0; 2];
+    sent
+}
+
+/// The verifier's received shift and, when the shift passed, its message.
+type ShiftedExchange = (
+    Result<Option<i128>, AkitaError>,
+    Option<Result<ProjectedL2Message, AkitaError>>,
+);
+
+/// Exchange `shift` and `sent` as the prover, then replay both as the
+/// verifier from the proof bytes after `tamper`.
+fn exchange_shifted(
+    shape: &ProjectedL2Shape,
+    shift: i128,
+    sent: &ProjectedL2Message,
+    tamper: impl FnOnce(&mut Vec<u8>),
+) -> ShiftedExchange {
+    let plan = plan();
+    let mut state = new_prover_channel(b"projected-l2");
+    let mut prover = ProverGrinding::new(&mut state, &plan);
+    assert_eq!(
+        projected_l2_shift::<F, _>(&mut prover, 3, shape, Some(shift)).unwrap(),
+        Some(shift)
+    );
+    projected_l2_message::<F, _>(&mut prover, 3, shape, Some(shift), Some(sent)).unwrap();
+    prover.finish().unwrap();
+    let mut proof = state.narg_string().to_vec();
+    tamper(&mut proof);
+
+    let mut state = new_verifier_channel(b"projected-l2", &proof);
+    let mut verifier = VerifierGrinding::new(&mut state, &plan);
+    let received = projected_l2_shift::<F, _>(&mut verifier, 3, shape, None);
+    let message = received
+        .as_ref()
+        .ok()
+        .map(|&shift| projected_l2_message::<F, _>(&mut verifier, 3, shape, shift, None));
+    (received, message)
+}
+
+#[test]
+fn a_shifted_level_exchanges_its_shift_then_its_linear_sums() {
+    let shape = shifted_shape();
+    let sent = shifted_message(&shape);
+    let shift_bytes = shape.shift_message_bytes();
+    assert_eq!(shift_bytes, 2);
+    let mut bytes = sent.encode(&shape, Some(0)).unwrap();
+    assert_eq!(bytes.len(), shape.message_bytes());
+    // The linear sums close the message at 2 and 3 bytes.
+    assert_eq!(bytes.split_off(bytes.len() - 5), vec![0; 5]);
+
+    let (shift, message) = exchange_shifted(&shape, -3, &shifted_message(&shape), |_| {});
+    assert_eq!(shift.unwrap(), Some(-3));
+    // At `T = −3` the planes at their caps leave `Δ = 3·512`, which the
+    // shifted check still admits.
+    assert_eq!(message.unwrap().unwrap(), sent);
+}
+
+#[test]
+fn a_shift_above_t_max_is_rejected() {
+    let shape = shifted_shape();
+    let bound = shape.response_shift().unwrap().bound() as i128;
+    let plan = plan();
+    let mut state = new_prover_channel(b"projected-l2");
+    let mut prover = ProverGrinding::new(&mut state, &plan);
+    assert!(matches!(
+        projected_l2_shift::<F, _>(&mut prover, 3, &shape, Some(bound + 1)),
+        Err(AkitaError::InvalidInput(_))
+    ));
+
+    // `T_max + 1` in the proof, whose first two bytes are the shift message.
+    let (shift, message) = exchange_shifted(&shape, 0, &shifted_message(&shape), |proof| {
+        let raised = (bound + 1).to_le_bytes();
+        proof[..2].copy_from_slice(&raised[..2]);
+    });
+    assert!(matches!(shift, Err(AkitaError::InvalidProof)), "{shift:?}");
+    assert!(message.is_none());
+}
+
+#[test]
+fn a_linear_sum_outside_its_square_sum_is_rejected() {
+    let shape = shifted_shape();
+    let mut sent = shifted_message(&shape);
+    sent.linear_sums[0] = 1_201;
+    assert!(matches!(
+        sent.encode(&shape, Some(0)),
+        Err(AkitaError::InvalidInput(_))
+    ));
+    let sent = shifted_message(&shape);
+    // `L_0 = 1,201` in the proof, where `1,201² > 512·2,816`.
+    let (shift, message) = exchange_shifted(&shape, 0, &sent, |proof| {
+        let at = proof.len() - 5;
+        proof[at..at + 2].copy_from_slice(&1_201i16.to_le_bytes());
+    });
+    assert_eq!(shift.unwrap(), Some(0));
+    assert!(matches!(message, Some(Err(AkitaError::InvalidProof))));
+
+    // Every sum at zero, then `L_0 = 1` in the proof: within the shape's
+    // static bound, but `1 > 512·S_0 = 0`.
+    let mut empty = shifted_message(&shape);
+    empty.square_sums.iter_mut().for_each(|sum| *sum = 0);
+    let (shift, message) = exchange_shifted(&shape, 0, &empty, |proof| {
+        let at = proof.len() - 5;
+        proof[at..at + 2].copy_from_slice(&1i16.to_le_bytes());
+    });
+    assert_eq!(shift.unwrap(), Some(0));
+    assert!(matches!(message, Some(Err(AkitaError::InvalidProof))));
+}
+
+#[test]
+fn an_unshifted_level_exchanges_no_shift() {
+    let shape = route_a_shape();
+    assert_eq!(shape.shift_message_bytes(), 0);
+    let plan = plan();
+    let mut state = new_prover_channel(b"projected-l2");
+    let mut prover = ProverGrinding::new(&mut state, &plan);
+    assert_eq!(
+        projected_l2_shift::<F, _>(&mut prover, 3, &shape, None).unwrap(),
+        None
+    );
+    assert!(matches!(
+        projected_l2_shift::<F, _>(&mut prover, 3, &shape, Some(0)),
+        Err(AkitaError::InvalidInput(_))
+    ));
+    prover.finish().unwrap();
+    assert!(state.narg_string().is_empty());
 }

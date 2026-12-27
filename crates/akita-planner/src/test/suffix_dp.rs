@@ -350,7 +350,11 @@ fn query_prefix_checks_cached_suffix_against_the_complete_root_path() {
         }),
         terminal: std::sync::Arc::new(super::CandidateTerminalResponse {
             params: terminal_params.clone(),
-            fold_cost: akita_params::FoldChallengeCost::terminal(&terminal_params).unwrap(),
+            fold_cost: akita_params::FoldChallengeCost::terminal(
+                &terminal_params,
+                akita_params::FoldChallengeRule::SelectiveL2,
+            )
+            .unwrap(),
             input_witness_len: 512,
             estimated_direct_payload_bytes: 0,
             response_shape: response_shape.clone(),
@@ -726,12 +730,12 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
         },
         outer_opening_ring_dims: &[64, 128, 256],
     };
-    if placement
-        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .is_err()
-    {
+    if !crate::projected_l2_build() {
         return;
     }
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
     policy.projected_l2 = Some(placement);
     let key =
         akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(16));
@@ -742,7 +746,9 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
         &policy,
         Dense::ring_challenge_config,
         crate::planner::ScheduleSearchOptions {
-            projected_l2_route: crate::schedule_params::ProjectedL2Route::Required,
+            projected_l2_route: crate::schedule_params::ProjectedL2Route::Required(
+                crate::schedule_params::ProjectedL2Suffix::Searched,
+            ),
             ..crate::planner::ScheduleSearchOptions::canonical()
         },
     )
@@ -780,7 +786,10 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
             current_witness_len: projected.output_witness_len,
             current_lb: successor_lb,
             projected: source_abs.map(|abs| super::ProjectedAncestor {
-                source_abs: Some(abs),
+                source: Some(super::ProjectedSource {
+                    abs,
+                    energy: projected.output_witness_len as u128 * u128::from(abs).pow(2),
+                }),
                 horizon: akita_params::AttemptMargin::horizon(0),
             }),
             source_moment: None,
@@ -874,12 +883,12 @@ fn a_terminal_after_a_projected_level_fits_the_pool_exhaustion_margin() {
         response_digits: akita_params::ProjectedResponseDigits::Direct,
         outer_opening_ring_dims: &[64],
     };
-    if probe
-        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .is_err()
-    {
+    if !crate::projected_l2_build() {
         return;
     }
+    probe
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
     let key =
         akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(16));
     let ctx = super::SuffixCtx {
@@ -907,7 +916,7 @@ fn a_terminal_after_a_projected_level_fits_the_pool_exhaustion_margin() {
             current_witness_len: 2_048,
             current_lb: 4,
             projected: Some(super::ProjectedAncestor {
-                source_abs: None,
+                source: None,
                 horizon: akita_params::AttemptMargin::horizon(attempt_loss),
             }),
             source_moment: crate::response_model::SourceMomentEstimate::new(2_048 * 6),
@@ -945,12 +954,12 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
         response_digits: akita_params::ProjectedResponseDigits::Direct,
         outer_opening_ring_dims: &[64],
     };
-    if placement
-        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .is_err()
-    {
+    if !crate::projected_l2_build() {
         return;
     }
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
     policy.projected_l2 = Some(placement);
     let key =
         akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(16));
@@ -981,7 +990,10 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
             current_witness_len,
             current_lb,
             projected: Some(super::ProjectedAncestor {
-                source_abs: Some(source_abs),
+                source: Some(super::ProjectedSource {
+                    abs: source_abs,
+                    energy: current_witness_len as u128 * u128::from(source_abs).pow(2),
+                }),
                 horizon: akita_params::AttemptMargin::horizon(0),
             }),
             source_moment: crate::response_model::SourceMomentEstimate::new(
@@ -1032,10 +1044,7 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
         outer_opening_ring_dims: &[64],
     };
     let production = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
-    if placement(ProjectedResponseDigits::Direct)
-        .validate(production.sis_modulus_profile, production.sis_table_digest)
-        .is_err()
-    {
+    if !crate::projected_l2_build() {
         return;
     }
     for response_digits in [
@@ -1139,9 +1148,10 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
 /// The level prune drops a form only for a retained form with the same next
 /// state whose edge costs no more: its direct payload, which carries a
 /// projected-L2 level's messages, and its fold nonce, before one fixed
-/// successor. Without the response model, the production draw and the
-/// certified shell at ring dimension 64 give projected-L2 forms of the same
-/// next state, the shell's at one more byte.
+/// successor. The production draw and the certified shell at ring dimension
+/// 64 give priced projected-L2 forms whose next states differ only in the
+/// witness energy their response caps bound, the shell's at one more byte;
+/// the prune keeps both.
 #[test]
 fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
     use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
@@ -1160,12 +1170,12 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
         },
         outer_opening_ring_dims: &[64],
     };
-    if placement
-        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .is_err()
-    {
+    if !crate::projected_l2_build() {
         return;
     }
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
     policy.projected_l2 = Some(placement);
     let key =
         akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(20));
@@ -1278,17 +1288,15 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
                     candidate.next_witness_len,
                     candidate.next_source_moment,
                     candidate.next_projected,
+                    state.topology.direct_successor(
+                        candidate.params.payload_mode,
+                        candidate.params.ring_relation_mode,
+                    ),
                 ),
                 cost,
             )
         })
         .collect();
-    assert!(edges.iter().any(|unfiltered| {
-        unfiltered.1 == Some(ChallengeFilter::Unfiltered)
-            && edges.iter().any(|certified| {
-                certified.1 == Some(ChallengeFilter::Certified) && certified.2 == unfiltered.2
-            })
-    }));
     let retained: Vec<_> = super::prune::level_candidates(
         &super::suffix_opening_layout(current_witness_len, None).unwrap(),
         false,
@@ -1298,6 +1306,33 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
     .iter()
     .map(|candidate| candidate.params.canonical_descriptor_bytes())
     .collect();
+    // The next state with the projected-L2 witness energy left out.
+    let without_energy = |(len, moment, projected, topology): &(
+        usize,
+        Option<crate::response_model::SourceMomentEstimate>,
+        Option<super::ProjectedAncestor>,
+        super::SuffixTopology,
+    )| {
+        (
+            *len,
+            *moment,
+            projected.map(|ancestor| (ancestor.source.map(|source| source.abs), ancestor.horizon)),
+            *topology,
+        )
+    };
+    assert!(edges.iter().any(|unfiltered| {
+        unfiltered.1 == Some(ChallengeFilter::Unfiltered)
+            && retained.contains(&unfiltered.0)
+            && edges.iter().any(|certified| {
+                certified.1 == Some(ChallengeFilter::Certified)
+                    && retained.contains(&certified.0)
+                    && certified.2 != unfiltered.2
+                    && without_energy(&certified.2) == without_energy(&unfiltered.2)
+                    && unfiltered.3.zip(certified.3).is_some_and(
+                        |(unfiltered_cost, certified_cost)| unfiltered_cost < certified_cost,
+                    )
+            })
+    }));
     for (descriptor, _, next_state, cost) in &edges {
         if retained.contains(descriptor) {
             continue;

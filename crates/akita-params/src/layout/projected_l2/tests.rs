@@ -557,10 +557,10 @@ fn the_response_norm_check_holds_square_sums_to_cap_z2() {
     let shape = direct.derive(stored).unwrap();
     let shape = shape.projected_l2().unwrap();
     let mut sums = vec![0, 16, 16, RESPONSE_CAP];
-    shape.check_response_norm(&sums).unwrap();
+    shape.check_response_norm(&sums, None).unwrap();
     sums[0] = 1;
     assert!(matches!(
-        shape.check_response_norm(&sums),
+        shape.check_response_norm(&sums, None),
         Err(AkitaError::InvalidProof)
     ));
 
@@ -573,7 +573,7 @@ fn the_response_norm_check_holds_square_sums_to_cap_z2() {
         .map(|set| set.cap())
         .collect::<Vec<_>>();
     // At the caps, `(Σ_k B^k·⌈√S_k⌉)²` is `cap_Z2` itself.
-    shape.check_response_norm(&sums).unwrap();
+    shape.check_response_norm(&sums, None).unwrap();
     let top = shape
         .square_sets()
         .iter()
@@ -584,7 +584,7 @@ fn the_response_norm_check_holds_square_sums_to_cap_z2() {
     for top_sum in [4_108 * 4_108 + 1, u128::MAX] {
         sums[top] = top_sum;
         assert!(matches!(
-            shape.check_response_norm(&sums),
+            shape.check_response_norm(&sums, None),
             Err(AkitaError::InvalidProof)
         ));
     }
@@ -685,7 +685,7 @@ fn an_accepted_response_passes_the_response_norm_check() {
                     set.cap()
                 );
             }
-            shape.check_response_norm(&sums).unwrap();
+            shape.check_response_norm(&sums, None).unwrap();
         }
     }
 }
@@ -716,7 +716,7 @@ fn the_response_digits_take_their_own_radix() {
         .iter()
         .map(|set| set.cap())
         .collect::<Vec<_>>();
-    shape.check_response_norm(&sums).unwrap();
+    shape.check_response_norm(&sums, None).unwrap();
     let top = shape
         .square_sets()
         .iter()
@@ -724,7 +724,7 @@ fn the_response_digits_take_their_own_radix() {
         .unwrap();
     sums[top] = 8_204 * 8_204 + 1;
     assert!(matches!(
-        shape.check_response_norm(&sums),
+        shape.check_response_norm(&sums, None),
         Err(AkitaError::InvalidProof)
     ));
 
@@ -768,11 +768,11 @@ fn a_split_top_plane_is_held_to_cap_z2_by_the_response_norm_alone() {
     // `⌈√33,740,052⌉ = 5,809` and `91 + 8·5,809 = 46,563` exceed
     // `√cap_Z2 = 32,955`.
     assert!(matches!(
-        shape.check_response_norm(&sums),
+        shape.check_response_norm(&sums, None),
         Err(AkitaError::InvalidProof)
     ));
     sums[top[1]] = 0;
-    shape.check_response_norm(&sums).unwrap();
+    shape.check_response_norm(&sums, None).unwrap();
 }
 
 #[test]
@@ -853,31 +853,269 @@ fn plane_cells_are_the_layouts_fold_digit_planes() {
     assert_eq!(checked, planes);
 }
 
+// At two fold digits of radix 8 over 512-cell planes and `Z_acc = 2^30`,
+// computed independently: the shifted lower plane caps at
+// `⌈512·66/12⌉ = 2,816`, the top plane at `⌈((√2^30 + √2,816)/8)² + 128⌉ =
+// 16,831,728` (its root rounded up), and `T_max = 4 + 8·⌊(⌈√2,097,152⌉ + 8)/8
+// + 1/2⌋ = 1,460`.
+const SHIFTED_LOW_CAP: u128 = 2_816;
+const SHIFTED_TOP_CAP: u128 = 16_831_728;
+const SHIFT_BOUND: u128 = 1_460;
+
+fn shifted_fixture() -> Fixture {
+    Fixture::with_form(4, 2, Fixture::stored_shifted_planes)
+}
+
+fn shifted_shape(fixture: &Fixture) -> ProjectedL2Shape {
+    fixture
+        .derive_level(&fixture.lp)
+        .unwrap()
+        .projected_l2()
+        .unwrap()
+        .clone()
+}
+
 #[test]
-fn a_placement_offers_only_ascending_rings_the_dispatch_and_table_admit() {
-    let placement = |outer_opening_ring_dims| ProjectedL2Placement {
-        fold_level: 2,
-        response_digits: ProjectedResponseDigits::DigitNorm {
-            fold_digits: 2,
-            log_basis: 8,
-        },
-        outer_opening_ring_dims,
-    };
-    let profile = SisModulusProfileId::Q128Offset6A23801F;
-    let narrow = SisTableDigest::RING32_OUTER_OPENING;
-    assert!(placement(&[32, 64, 128, 256])
-        .validate(profile, narrow)
-        .is_ok());
-    assert!(placement(&[64, 128, 256])
-        .validate(profile, SisTableDigest::CURRENT)
-        .is_ok());
-    assert!(placement(&[32, 64])
-        .validate(profile, SisTableDigest::CURRENT)
-        .is_err());
-    for rings in [&[][..], &[64, 32], &[64, 64], &[16, 64]] {
-        assert!(
-            placement(rings).validate(profile, narrow).is_err(),
-            "{rings:?} is accepted"
-        );
+fn a_shifted_level_derives_its_shift_and_message() {
+    let fixture = shifted_fixture();
+    assert_eq!(fixture.response_len, 1024);
+    let shape = shifted_shape(&fixture);
+    let caps: Vec<u128> = shape.square_sets().iter().map(|set| set.cap()).collect();
+    assert!(
+        caps.starts_with(&[SHIFTED_LOW_CAP, SHIFTED_TOP_CAP]),
+        "{caps:?}"
+    );
+    let shift = shape.response_shift().unwrap();
+    assert_eq!(shift.bound(), SHIFT_BOUND);
+    assert_eq!(shift.plane_cells(), 512);
+    assert_eq!(shift.weight_sum(), 9);
+    // `⌊√(512·2,816)⌋ = 1,200` and `⌊√(512·16,831,728)⌋ = 92,832`.
+    assert_eq!(shift.linear_sum_bounds(), &[1_200, 92_832]);
+    assert_eq!(shape.shift_message_bytes(), 2);
+
+    let mut unshifted = fixture.lp.clone();
+    let stored = unshifted.projected_l2.as_mut().unwrap();
+    stored.shifts = ProjectedShifts::default();
+    let unshifted = fixture.derive_level(&unshifted);
+    // The unshifted form keeps the shifted caps, which are not its envelopes.
+    assert_rejects(unshifted, "not its envelope");
+    assert_eq!(
+        shape.stage2_batching_coefficients(),
+        shape.square_sets().len() + shape.parts().len() + 2
+    );
+    let unshifted_bytes: usize = shape
+        .parts()
+        .iter()
+        .map(ProjectedPartShape::packed_image_bytes)
+        .chain(
+            shape
+                .square_sets()
+                .iter()
+                .map(ProjectedSquareSet::square_sum_bytes),
+        )
+        .sum();
+    // Linear sums of 2 and 3 bytes.
+    assert_eq!(shape.message_bytes(), unshifted_bytes + 5);
+}
+
+/// A response at `‖z‖² = Z_acc` exactly, shifted by the greedy choice, keeps
+/// each plane within its shifted cap and passes the shifted response-norm
+/// check; its digits are balanced digits of `z + T`.
+#[test]
+fn a_greedily_shifted_accepted_response_passes_the_shifted_checks() {
+    let fixture = shifted_fixture();
+    let shape = shifted_shape(&fixture);
+    let digits = GadgetDigits::new(Fixture::RESPONSE_LOG_BASIS, 2);
+    // Every cell at `B/2`, whose unshifted low plane is at `N·(B/2)²`, and
+    // the worst unshifted responses at two digits.
+    let responses = [
+        vec![4; 512],
+        [vec![1_364; 302], vec![1_412; 209], vec![9_756]].concat(),
+        vec![1 << 15],
+    ];
+    for mut z in responses {
+        z.resize(512, 0);
+        let norm: u128 = z.iter().map(|&c| (c * c) as u128).sum();
+        assert!(norm <= RESPONSE_CAP, "{norm}");
+        let shift = choose_response_shift(&z, digits).unwrap();
+        let shifted: Vec<i64> = z.iter().map(|&c| c + shift as i64).collect();
+        let sums = response_square_sums(&shape, 2, &shifted);
+        let mut linear = [0i128; 2];
+        for &c in &shifted {
+            let low = (c + 4).rem_euclid(8) - 4;
+            linear[0] += i128::from(low);
+            linear[1] += i128::from((c - low) / 8);
+        }
+        for (set, &sum) in shape.square_sets().iter().zip(&sums) {
+            assert!(
+                sum <= set.cap(),
+                "{:?}: {sum} above {}",
+                set.cells(),
+                set.cap()
+            );
+        }
+        shape
+            .check_response_norm(
+                &sums,
+                Some(ShiftedResponseSums {
+                    shift,
+                    linear_sums: &linear,
+                }),
+            )
+            .unwrap();
     }
+}
+
+#[test]
+fn the_shifted_response_norm_check_rejects_each_mutation() {
+    let shape = shifted_shape(&shifted_fixture());
+    let mut sums = vec![0u128; shape.square_sets().len()];
+    sums[0] = SHIFTED_LOW_CAP;
+    sums[1] = SHIFTED_TOP_CAP;
+    let check = |shift: i128, linear: [i128; 2]| {
+        shape.check_response_norm(
+            &sums,
+            Some(ShiftedResponseSums {
+                shift,
+                linear_sums: &linear,
+            }),
+        )
+    };
+    // Planes at their caps with zero mean: `U ≤ Σ_k B^k·⌈√(N·cap_k)⌉`.
+    check(0, [0, 0]).unwrap();
+    assert!(matches!(
+        check(SHIFT_BOUND as i128 + 1, [0, 0]),
+        Err(AkitaError::InvalidProof)
+    ));
+    // `L_0² ≤ N·S_0`: `1,201² > 512·2,816`, past the static bound too.
+    assert!(matches!(
+        check(0, [1_201, 0]),
+        Err(AkitaError::InvalidProof)
+    ));
+    // `S_0 = 0` admits no nonzero `L_0`, however far below the static bound.
+    let empty = vec![0u128; shape.square_sets().len()];
+    assert!(matches!(
+        shape.check_response_norm(
+            &empty,
+            Some(ShiftedResponseSums {
+                shift: 0,
+                linear_sums: &[1, 0],
+            }),
+        ),
+        Err(AkitaError::InvalidProof)
+    ));
+    // `Δ = −T_max·N` with the planes at their caps.
+    assert!(matches!(
+        check(-(SHIFT_BOUND as i128), [0, 0]),
+        Err(AkitaError::InvalidProof)
+    ));
+    assert!(matches!(
+        shape.check_response_norm(&sums, None),
+        Err(AkitaError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn rejects_a_shift_off_whole_planes_or_on_the_direct_route() {
+    let direct = Fixture::new(1);
+    let mut stored = direct.stored();
+    stored.shifts = ProjectedShifts { response: true };
+    let error = direct.derive(stored).unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::InvalidSetup(message) if message.contains("direct route")),
+        "{error:?}"
+    );
+
+    // The shifted form with its top plane split in two pieces, each at the
+    // whole plane's shifted cap.
+    let fixture = shifted_fixture();
+    let mut split = fixture.lp.projected_l2.clone().unwrap();
+    let half = fixture.response_len / 2;
+    let top = split.pieces[1];
+    assert_eq!(top.cells, ProjectedCells::ResponsePlane { plane: 1 });
+    assert_eq!(top.cap, SHIFTED_TOP_CAP);
+    split.pieces[1].end = half;
+    split.pieces.push(ProjectedPiece { start: half, ..top });
+    assert_rejects(fixture.derive(split), "not whole planes");
+}
+
+/// A shifted level's plane count is checked against its stored pieces
+/// before anything is sized by it, and every plane has its one piece.
+#[test]
+fn a_shifted_level_refuses_a_plane_count_its_pieces_do_not_hold() {
+    let fixture = shifted_fixture();
+    let mut lp = fixture.lp.clone();
+    lp.own_group_mut().opening.num_digits_fold = usize::MAX;
+    let error = lp.projected_response_shift_bound().unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::InvalidSetup(message) if message.contains("not whole planes")),
+        "{error:?}"
+    );
+
+    let mut lp = fixture.lp.clone();
+    let stored = lp.projected_l2.as_mut().unwrap();
+    stored
+        .pieces
+        .retain(|piece| piece.cells != ProjectedCells::ResponsePlane { plane: 0 });
+    let error = lp.projected_response_shift_bound().unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::InvalidSetup(message) if message.contains("not whole planes")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_shifted_form_round_trips_in_text_and_binary() {
+    let fixture = shifted_fixture();
+    let stored = fixture.lp.projected_l2.clone().unwrap();
+    let text = serde_json::to_string(&stored).unwrap();
+    assert!(text.ends_with(",\"shifts\":{\"response\":true}}"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<ProjectedL2Params>(&text).unwrap(),
+        stored
+    );
+    let binary = postcard::to_allocvec(&stored).unwrap();
+    assert_eq!(
+        postcard::from_bytes::<ProjectedL2Params>(&binary).unwrap(),
+        stored
+    );
+    let mut unshifted = stored.clone();
+    unshifted.shifts = ProjectedShifts::default();
+    let unshifted_binary = postcard::to_allocvec(&unshifted).unwrap();
+    // The form tail's third state, then the unfiltered filter and the flag.
+    assert_eq!(binary.len(), unshifted_binary.len() + 2);
+    assert_eq!(&binary[unshifted_binary.len() - 1..], &[2, 0, 1]);
+    let mut empty_shift = unshifted_binary.clone();
+    *empty_shift.last_mut().unwrap() = 2;
+    empty_shift.extend([0, 0]);
+    assert!(postcard::from_bytes::<ProjectedL2Params>(&empty_shift).is_err());
+}
+
+/// A successor that consumes a setup prefix gives the level a Stage 3 setup
+/// claim over the whole setup term, of which a shifted response reads the
+/// `A` share alone.
+#[test]
+fn a_shifted_level_refuses_a_successor_with_a_setup_prefix() {
+    let (mut successor, _) = sample_multi_group_root_params();
+    successor
+        .preceding_group_mut_for_test(0)
+        .unwrap()
+        .setup_natural_len = Some(64);
+    assert!(successor.setup_prefix().is_some());
+    let derive = |fixture: &Fixture| {
+        FoldProofShape::derive(
+            &fixture.lp,
+            &fixture.opening,
+            1,
+            projected_l2_relation_geometry(&fixture.lp, &fixture.opening),
+            FoldPredecessor::Root,
+            Some(&successor),
+        )
+    };
+    let unshifted = Fixture::with_form(4, 2, |fixture| fixture.stored_planes(false));
+    derive(&unshifted).unwrap();
+    let Err(AkitaError::UnsupportedSchedule(message)) = derive(&shifted_fixture()) else {
+        panic!("a shifted level derived a shape before a setup prefix");
+    };
+    assert!(message.contains("setup contribution"), "{message}");
 }

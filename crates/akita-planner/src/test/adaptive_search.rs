@@ -93,8 +93,11 @@ fn assert_selected_grinding_edge_parity(
             &layout,
             successor,
             folds.get(index + 1).is_none().then(|| {
-                akita_params::FoldChallengeCost::terminal(&schedule.terminal)
-                    .expect("selected terminal fold cost")
+                akita_params::FoldChallengeCost::terminal(
+                    &schedule.terminal,
+                    schedule.terminal_fold_challenge_rule(),
+                )
+                .expect("selected terminal fold cost")
             }),
             challenge_order,
             extension_degree,

@@ -226,7 +226,10 @@ pub(super) fn terminal(
         setup_field_elements: reference_terminal_setup_field_elements(&terminal_params)?,
         folds: CandidateFoldChain::default(),
         terminal: Arc::new(CandidateTerminalResponse {
-            fold_cost: akita_params::FoldChallengeCost::terminal(&terminal_params)?,
+            fold_cost: akita_params::FoldChallengeCost::terminal(
+                &terminal_params,
+                akita_params::FoldChallengeRule::SelectiveL2,
+            )?,
             params: terminal_params,
             input_witness_len,
             estimated_direct_payload_bytes: opening_reduction_bytes,

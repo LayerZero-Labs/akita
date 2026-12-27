@@ -65,6 +65,15 @@ fn packed_group_refuses_an_l2_route_without_the_norm_check() {
         packed_group(128, true).fold_challenge_family(FoldChallengeRule::SelectiveL2),
         Err(akita_error::AkitaError::InvalidSetup(_))
     ));
+    // A projected-L2 level's packed group needs the feature, not another
+    // A route.
+    assert!(matches!(
+        packed_group(128, true).fold_challenge_family(FoldChallengeRule::ProjectedL2(
+            crate::ChallengeFilter::Unfiltered
+        )),
+        Err(akita_error::AkitaError::UnsupportedSchedule(message))
+            if message.contains("requires the projected-l2 feature")
+    ));
 }
 
 #[cfg(feature = "projected-l2")]

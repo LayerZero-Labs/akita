@@ -22,6 +22,26 @@ pub trait Stage2RelationWeights<F: Field, E: Field>: Sync {
     ) -> Result<E, AkitaError>;
 
     fn is_reduced_evaluation(&self) -> bool;
+
+    /// [`Self::evaluate`] without a setup claim, with the weight's share on
+    /// the response cells, `ω_Z^rec(point)`, which a shifted projected-L2
+    /// level reads apart from the rest
+    /// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::UnsupportedSchedule`] for weights that do not
+    /// separate the response cells' share, as the default does.
+    fn evaluate_with_response(
+        &self,
+        _point: &[E],
+        _setup: &AkitaExpandedSetup<F>,
+        _alpha: E,
+    ) -> Result<(E, E), AkitaError> {
+        Err(AkitaError::UnsupportedSchedule(
+            "relation weights without the response cells' share".into(),
+        ))
+    }
 }
 
 impl<F, E> Stage2RelationWeights<F, E> for RelationMatrixEvaluator<E>
@@ -44,5 +64,14 @@ where
 
     fn is_reduced_evaluation(&self) -> bool {
         matches!(self.groups, PreparedRelationGroups::ReducedEvaluation(_))
+    }
+
+    fn evaluate_with_response(
+        &self,
+        point: &[E],
+        setup: &AkitaExpandedSetup<F>,
+        alpha: E,
+    ) -> Result<(E, E), AkitaError> {
+        self.eval_flat_at_point_with_response::<F>(point, setup, alpha)
     }
 }

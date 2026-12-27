@@ -5,9 +5,9 @@ use super::*;
 use akita_challenges::FoldChallengeDistribution;
 use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq, SisL2TableKey};
 use akita_params::{
-    AttemptMargin, ChallengeFilter, FoldPredecessor, FoldProofShape, OuterCommitMatrixParams,
-    PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params, ProjectedL2Placement,
-    ScheduleSisBound, WitnessCoeffBound,
+    projected_acceptance_cap, AttemptMargin, ChallengeFilter, FoldPredecessor, FoldProofShape,
+    OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params,
+    ProjectedL2Placement, ScheduleSisBound, WitnessCoeffBound,
 };
 use akita_schedules::planner_support::l2_inner_matrix;
 
@@ -81,8 +81,7 @@ impl ProjectedLevel<'_> {
             return Ok(None);
         }
         let energy = params.honest_source_energy(Some(self.predecessor_coeff_abs))?;
-        let Some(acceptance_cap) =
-            crate::response_model::projected_acceptance_cap(config.challenge_l2_sq_max(), energy)
+        let Some(acceptance_cap) = projected_acceptance_cap(config.challenge_l2_sq_max(), energy)
         else {
             return Ok(None);
         };
@@ -172,9 +171,9 @@ impl ProjectedLevel<'_> {
             Err(AkitaError::UnsupportedSchedule(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        // A recursive fold reads the level's witness before the terminal, so
-        // its schedule has at least `level + 3` fold levels.
-        if AttemptMargin::horizon(loss) < level + 3 {
+        // The terminal reads the level's witness at the earliest, so its
+        // schedule has at least `level + 2` fold levels.
+        if AttemptMargin::horizon(loss) < level + 2 {
             return Ok(None);
         }
         Ok(Some(params))

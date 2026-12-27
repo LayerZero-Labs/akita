@@ -205,6 +205,7 @@ pub(super) fn prove_terminal_suffix<F, E, B>(
     level: usize,
     current_state: SuffixProverState<F, E, B::CommitmentMaterialHandle, B::WitnessHandle>,
     scheduled: &TerminalFoldParams,
+    rule: akita_params::FoldChallengeRule,
     session: &B::ProofSessionHandle,
 ) -> Result<(), AkitaError>
 where
@@ -413,6 +414,7 @@ where
                     grinding,
                     fold_level,
                     params,
+                    rule,
                     witness_source,
                     &scheduled.response_shape,
                 )?;

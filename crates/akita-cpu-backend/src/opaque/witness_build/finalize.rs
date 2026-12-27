@@ -143,6 +143,7 @@ pub(crate) struct CpuRecursiveWitnessUnitPlan<'a> {
     num_digits_inner: usize,
     fold_digits: GadgetDigits,
     expected_chunks: usize,
+    shifts_response: bool,
 }
 
 impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
@@ -152,6 +153,7 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
         num_digits_inner: usize,
         fold_digits: GadgetDigits,
         expected_chunks: usize,
+        shifts_response: bool,
     ) -> Result<Self, AkitaError> {
         if num_positions_per_block == 0
             || num_digits_inner == 0
@@ -169,6 +171,7 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
             num_digits_inner,
             fold_digits,
             expected_chunks,
+            shifts_response,
         })
     }
 
@@ -191,6 +194,11 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
     }
     pub(in crate::opaque) fn expected_chunks(&self) -> usize {
         self.expected_chunks
+    }
+    /// Whether the unit's `ẑ` decomposes `z + T·1` for the shift `T` the
+    /// response picks ([`akita_params::choose_response_shift`]).
+    pub(in crate::opaque) fn shifts_response(&self) -> bool {
+        self.shifts_response
     }
 }
 
@@ -367,7 +375,8 @@ fn trace_witness_source_moments(
     );
 }
 
-/// Emit one physical `[Z | E | T]` ownership unit directly into packed storage.
+/// Emit one physical `[Z | E | T]` ownership unit directly into packed
+/// storage; the response shift its `ẑ` decomposes with, when it shifts.
 fn build_witness_unit<F: Field + CanonicalEncoding>(
     out: &mut CpuRecursiveWitnessBuilder,
     unit: &WitnessUnitLayout,
@@ -375,8 +384,9 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
     fold_digits: GadgetDigits,
     num_claims: usize,
     expected_chunks: usize,
-) -> Result<(), AkitaError> {
-    {
+    shifts_response: bool,
+) -> Result<Option<i128>, AkitaError> {
+    let response_shift = {
         let _span = tracing::info_span!("ring_switch_emit_native_a_segments").entered();
         dispatch_for_field!(
             ProtocolDispatchSlot::Role(RingRole::Inner),
@@ -389,6 +399,7 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
                     group.params.num_digits_inner(),
                     fold_digits,
                     expected_chunks,
+                    shifts_response,
                 )?;
                 if plan.expected_chunks() != group.fold.manifest_num_chunks() {
                     return Err(AkitaError::Internal(
@@ -397,8 +408,8 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
                 }
                 group.fold.emit_z_planes::<D_G>(&plan, out)
             }
-        )?;
-    }
+        )?
+    };
     {
         let _span = tracing::info_span!("ring_switch_emit_e_segments").entered();
         let opening_width = unit.e_geometry().physical_coefficient_width();
@@ -445,7 +456,7 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
             }
         )?;
     }
-    Ok(())
+    Ok(response_shift)
 }
 
 /// Build the witness vector `w` from the ring-relation witness.
@@ -670,6 +681,11 @@ where
         let _span = tracing::info_span!("ring_switch_allocate_output").entered();
         CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), coeff_bound)?
     };
+    let shifts_response = lp
+        .projected_l2
+        .as_ref()
+        .is_some_and(|form| form.shifts.response);
+    let mut response_shift = None;
     for unit in witness_layout.units() {
         let group_index = unit.group_index();
         let _span = tracing::info_span!(
@@ -679,14 +695,22 @@ where
         )
         .entered();
         let group_layout = opening_batch.group_layout(group_index)?;
-        build_witness_unit::<F>(
+        let unit_shift = build_witness_unit::<F>(
             &mut out,
             unit,
             &owned[group_index],
             lp.fold_digits(&owned[group_index].params),
             group_layout.num_polynomials(),
             witness_layout.num_chunks_for_group(group_index),
+            shifts_response,
         )?;
+        // The level's checks admit a shift on one group of one chunk.
+        if unit_shift.is_some() && response_shift.is_some() {
+            return Err(AkitaError::Internal(
+                "a shifted response spans several witness units".into(),
+            ));
+        }
+        response_shift = response_shift.or(unit_shift);
     }
     {
         let _span = tracing::info_span!("ring_switch_emit_tail").entered();
@@ -717,26 +741,31 @@ where
     let out = super::alignment_gap_tests::fill_alignment_gaps(out, &witness_layout)?;
     #[cfg(feature = "response-model-diagnostics")]
     trace_witness_source_moments(&out, &witness_layout, lp);
-    crate::opaque::CpuWitnessHandle::from_cpu(
+    let mut handle = crate::opaque::CpuWitnessHandle::from_cpu(
         RecursiveWitnessFlat::from_witness_layout(out, &witness_layout, coeff_bound)?,
         commitment_ring_dimension,
         binding,
-    )
+    )?;
+    handle.response_shift = response_shift;
+    Ok(handle)
 }
 
-/// Decompose a centered response row into its fold digits `ẑ`: every plane
-/// but the last holds a balanced digit of radix `2^log_basis`, and the last
-/// holds the remaining carry, so `z = Σ_k 2^(k·log_basis)·ẑ_k` exactly. For a
-/// coefficient in the balanced range of `out.len()` digits the carry is the
-/// balanced top digit. Returns whether every digit fits the digit type `T`;
-/// a digit that does not is truncated, and the caller rejects the row.
+/// Decompose a centered response row, shifted by `shift`, into its fold
+/// digits `ẑ`: every plane but the last holds a balanced digit of radix
+/// `2^log_basis`, and the last holds the remaining carry, so
+/// `z + shift = Σ_k 2^(k·log_basis)·ẑ_k` exactly. For a value in the balanced
+/// range of `out.len()` digits the carry is the balanced top digit. Returns
+/// whether every digit fits the digit type `T`; a digit that does not is
+/// truncated, and the caller rejects the row.
 ///
-/// `log_basis` lies in `1..=31` whenever there are two or more planes.
+/// `log_basis` lies in `1..=31` whenever there are two or more planes, and
+/// `|shift| < 2^62`.
 #[must_use]
 pub(crate) fn decompose_response_planes<T, const D: usize>(
     centered: &[i32; D],
     out: &mut [[T; D]],
     log_basis: u32,
+    shift: i64,
 ) -> bool
 where
     T: Copy + From<i8> + TryFrom<i64>,
@@ -744,7 +773,7 @@ where
     let Some((top, low)) = out.split_last_mut() else {
         return true;
     };
-    let mut carry = centered.map(i64::from);
+    let mut carry = centered.map(|c| i64::from(c) + shift);
     let mut fits = true;
     let mut store = |digit: &mut T, value: i64| {
         let cell = T::try_from(value);
@@ -753,8 +782,8 @@ where
     };
     if !low.is_empty() {
         debug_assert!((1..=31).contains(&log_basis));
-        // An `i32` input stays within `i64` at every step: each carry is at
-        // most the previous one in magnitude.
+        // A shifted `i32` input stays within `i64` at every step: each carry
+        // is at most the previous one in magnitude.
         let half_b = 1i64 << (log_basis - 1);
         let b = half_b << 1;
         let mask = b - 1;

@@ -173,18 +173,18 @@ impl RecursiveWitnessFlat {
         })
     }
 
-    pub(crate) fn from_tensor_packed_digits(
-        digits: PackedSignedDigits,
+    pub(crate) fn from_tensor_packed_coeffs(
+        coeffs: WitnessCoeffs,
         live_coeff_len: usize,
     ) -> Result<Self, AkitaError> {
-        if live_coeff_len > digits.len() {
+        if live_coeff_len > coeffs.len() {
             return Err(AkitaError::InvalidSize {
-                expected: digits.len(),
+                expected: coeffs.len(),
                 actual: live_coeff_len,
             });
         }
         Ok(Self {
-            coeffs: WitnessCoeffs::Packed(digits),
+            coeffs,
             live_coeff_len,
             committed_coeff_len: None,
             commitment_ring_dim: None,

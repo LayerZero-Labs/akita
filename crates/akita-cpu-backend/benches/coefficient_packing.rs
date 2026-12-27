@@ -4,7 +4,8 @@ use akita_algebra::CyclotomicRing;
 use akita_config::proof_optimized::{fp128, fp32, fp64};
 use akita_cpu_backend::standalone::{
     dense_coefficient_packing, onehot_coefficient_packing,
-    recursive_witness_coefficient_packing_partials, recursive_witness_from_i8_digits,
+    recursive_witness_coefficient_packing_partials, recursive_witness_from_i16_cells,
+    recursive_witness_from_i8_digits,
 };
 use akita_cpu_backend::{DensePoly, OneHotPoly};
 use akita_params::{BasisMode, SubringCoefficientPackingGeometry};
@@ -106,6 +107,37 @@ fn bench_recursive_shape<const D: usize>(
     group.finish();
 }
 
+fn bench_recursive_i16_shape<const D: usize>(
+    c: &mut Criterion,
+    name: &str,
+    num_positions: usize,
+    positions_per_block: usize,
+) {
+    type F = fp32::Field;
+    type E = fp32::ExtensionField;
+    let live_len = num_positions * D;
+    let source_num_vars = live_len.trailing_zeros() as usize;
+    let tables = prepared_tables::<F, E, D>(num_positions, positions_per_block, source_num_vars);
+    let cells = (0..live_len)
+        .map(|index| (index.wrapping_mul(0x9e37) % 65_536) as u16 as i16)
+        .collect();
+    let poly = recursive_witness_from_i16_cells(cells);
+    let mut group = c.benchmark_group("coefficient_packing");
+    group.sample_size(20);
+    group.measurement_time(Duration::from_secs(5));
+    group.throughput(Throughput::Elements(live_len as u64));
+    group.bench_function(name, |b| {
+        b.iter(|| {
+            recursive_witness_coefficient_packing_partials::<F, E, D>(
+                black_box(&poly),
+                black_box(&tables),
+            )
+            .unwrap()
+        })
+    });
+    group.finish();
+}
+
 fn bench_onehot_shape<F, E, const D: usize>(
     c: &mut Criterion,
     name: &str,
@@ -153,6 +185,7 @@ fn bench_coefficient_packing(c: &mut Criterion) {
     bench_dense_shape::<fp32::Field, fp32::ExtensionField, 512>(c, "fp32_stride8_d512", 8192, 1024);
     bench_dense_shape::<fp32::Field, fp32::ExtensionField, 256>(c, "fp32_level1_d256", 16384, 2048);
     bench_recursive_shape::<256>(c, "fp32_level1_recursive_d256", 16384, 2048);
+    bench_recursive_i16_shape::<256>(c, "fp32_level1_recursive_d256_i16", 16384, 2048);
     bench_onehot_shape::<fp32::Field, fp32::ExtensionField, 256>(
         c,
         "fp32_level1_onehot_d256",

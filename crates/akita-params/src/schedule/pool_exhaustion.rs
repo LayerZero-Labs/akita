@@ -112,17 +112,23 @@ impl CommittedGroupParams {
 
 impl TerminalFoldParams {
     /// The per-attempt loss of the terminal fold, in units of `2^-64`: the
-    /// exhaustion bound of its draw over its live blocks.
+    /// exhaustion bound of its draw under `rule`
+    /// ([`crate::FoldSchedule::terminal_fold_challenge_rule`]) over its live blocks.
     ///
     /// # Errors
     ///
-    /// As for [`CommittedGroupParams::projected_attempt_loss`].
-    pub fn attempt_loss(&self) -> Result<u128, AkitaError> {
+    /// As for [`CommittedGroupParams::projected_attempt_loss`], and the errors
+    /// of [`TerminalFoldParams::fold_challenge_family`].
+    #[cfg_attr(
+        not(feature = "projected-l2"),
+        expect(unused_variables, reason = "only the exhaustion bound reads the rule")
+    )]
+    pub fn attempt_loss(&self, rule: crate::FoldChallengeRule) -> Result<u128, AkitaError> {
         #[cfg(not(feature = "projected-l2"))]
         return Err(without_projected_l2());
         #[cfg(feature = "projected-l2")]
         Ok(u128::from(
-            self.fold_challenge_family()?
+            self.fold_challenge_family(rule)?
                 .exhaustion_bound(self.blocks.live_blocks)?,
         ))
     }
@@ -175,7 +181,11 @@ impl FoldSchedule {
                 )?;
             }
         }
-        check("terminal fold", self.terminal.attempt_loss()?)
+        check(
+            "terminal fold",
+            self.terminal
+                .attempt_loss(self.terminal_fold_challenge_rule())?,
+        )
     }
 }
 
