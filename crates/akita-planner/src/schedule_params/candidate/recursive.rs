@@ -18,6 +18,7 @@ use level_search::{
 pub(crate) use oracle::{
     derive_unpruned_fold_candidates_for_oracle, derive_unpruned_terminal_candidates_for_oracle,
 };
+pub(crate) use projected::projected_root_forms;
 pub(crate) use split::recursive_split_search_domain;
 use split::recursive_witness_body_lower_bound;
 use split::{fold_nonce_bytes, SplitFrontier};
@@ -62,10 +63,12 @@ pub(crate) struct RecursiveCandidateRequest<'a> {
     pub(crate) fold_level: usize,
     pub(crate) source_moment: Option<crate::response_model::SourceMomentEstimate>,
     pub(crate) relation_traversal_order: RelationTraversalOrder,
-    /// Extension seam: projected L2 norm check (#538). Whether a projected-L2
-    /// level precedes this one. A schedule has at most one, so such a level
-    /// is offered no projected-L2 form.
-    pub(crate) follows_projected_l2_level: bool,
+    /// Extension seam: projected L2 norm check (#538). The latest projected-L2
+    /// level before this one, with the witness it emits when it is the fold
+    /// right before. Only an offer that chains projected-L2 levels
+    /// ([`crate::schedule_params::ProjectedL2Offer::chains`]) offers such a
+    /// level projected-L2 forms.
+    pub(crate) projected_ancestor: Option<crate::schedule_params::ProjectedAncestor>,
     /// Extension seam: projected L2 norm check (#538). The projected-L2
     /// forms the search offers; `None` without a placement.
     pub(crate) projected_l2_offer: Option<crate::schedule_params::ProjectedL2Offer<'a>>,

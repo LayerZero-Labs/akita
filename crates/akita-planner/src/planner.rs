@@ -18,7 +18,6 @@ use akita_params::sis::{
     rounded_up_role_a_inf_norm, CommittedSourceContract, FoldFailureTarget, HonestFoldPolicy,
     HonestFoldSizingQuery, OpenCommitMatrixParams, SisMatrixRole,
 };
-#[cfg(feature = "test-support")]
 use akita_params::ProjectedL2Levels;
 use akita_params::ScheduleLookupKey;
 use akita_params::{
@@ -697,20 +696,27 @@ pub(crate) fn find_schedule_in_relation_order(
     if let Some(offer) = ProjectedL2Offer::placed(placement.levels) {
         return Ok(search(policy, Some(offer), ScheduleMemo::new())?.0);
     }
-    // A guided placement plans the schedule without a placement, then
-    // searches the priors' forms within that schedule's setup field
-    // elements. The second search's space holds the first schedule, so the
-    // guided schedule is never worse under the policy's objective. It reuses
-    // the states of the first search that it would repeat exactly
+    // A guided or every-level placement plans the schedule without a
+    // placement, then searches its forms within that schedule's setup field
+    // elements. The second search's space holds the first schedule, so its
+    // schedule is never worse under the policy's objective. A guided search
+    // reuses the states of the first search that it would repeat exactly
     // ([`ScheduleMemo::reusable_under`]).
-    let (rule, forms) = crate::projected_l2_priors::guided_forms(
-        policy,
-        final_source_contract,
-        key.final_group.num_vars(),
-    )?;
-    if let Some(diagnostics) = diagnostics {
-        diagnostics.record_projected_l2_guidance(rule);
-    }
+    let forms;
+    let offer = if placement.levels == ProjectedL2Levels::Every {
+        ProjectedL2Offer::Every
+    } else {
+        let rule;
+        (rule, forms) = crate::projected_l2_priors::guided_forms(
+            policy,
+            final_source_contract,
+            key.final_group.num_vars(),
+        )?;
+        if let Some(diagnostics) = diagnostics {
+            diagnostics.record_projected_l2_guidance(rule);
+        }
+        ProjectedL2Offer::Guided(&forms)
+    };
     let (opted_out, memo) = search(
         &PlannerPolicy {
             projected_l2: None,
@@ -719,18 +725,25 @@ pub(crate) fn find_schedule_in_relation_order(
         None,
         ScheduleMemo::new(),
     )?;
-    let offer = ProjectedL2Offer::Guided(&forms);
-    let Some(deepest_offered_level) = offer.deepest_level() else {
-        return Ok(opted_out);
-    };
     let setup_field_budget = opted_out.estimate.estimated_num_setup_field_elements;
+    let memo = match offer {
+        ProjectedL2Offer::Guided(_) => {
+            let Some(deepest_offered_level) = offer.deepest_level() else {
+                return Ok(opted_out);
+            };
+            memo.reusable_under(setup_field_budget, deepest_offered_level)
+        }
+        ProjectedL2Offer::At { .. } | ProjectedL2Offer::Full | ProjectedL2Offer::Every => {
+            ScheduleMemo::new()
+        }
+    };
     Ok(search(
         &PlannerPolicy {
             setup_field_budget: Some(setup_field_budget),
             ..*policy
         },
         Some(offer),
-        memo.reusable_under(setup_field_budget, deepest_offered_level),
+        memo,
     )?
     .0)
 }

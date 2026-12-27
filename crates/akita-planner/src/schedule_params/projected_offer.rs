@@ -67,11 +67,18 @@ pub(crate) enum ProjectedL2Offer<'a> {
     /// [`ProjectedL2Levels::Guided`]: the forms the planner's priors give
     /// the shape.
     Guided(&'a [GuidedForm]),
+    /// [`ProjectedL2Levels::Every`]: every response digits of
+    /// [`Self::Full`] from the splits of each level's best L∞ forms, at every
+    /// fold level, the root included, at any number of levels of a
+    /// schedule.
+    Every,
 }
 
 impl ProjectedL2Offer<'static> {
-    /// The offer of a placement at one level or at every level; `None` for a
-    /// guided placement, whose forms the planner resolves for each shape.
+    /// The offer of a placement at one level or of the full search; `None`
+    /// for a guided placement, whose forms the planner resolves for each
+    /// shape, and for an every-level placement, which the planner searches
+    /// within the setup of the schedule planned without it.
     pub(crate) const fn placed(levels: ProjectedL2Levels) -> Option<Self> {
         match levels {
             ProjectedL2Levels::At {
@@ -82,7 +89,7 @@ impl ProjectedL2Offer<'static> {
                 response_digits,
             }),
             ProjectedL2Levels::Full => Some(Self::Full),
-            ProjectedL2Levels::Guided => None,
+            ProjectedL2Levels::Guided | ProjectedL2Levels::Every => None,
         }
     }
 }
@@ -95,8 +102,14 @@ impl ProjectedL2Offer<'_> {
                 fold_level: placed, ..
             } => placed == fold_level,
             Self::Full => fold_level != 0,
+            Self::Every => true,
             Self::Guided(forms) => forms.iter().any(|form| form.fold_level == fold_level),
         }
+    }
+
+    /// Whether a level after a projected-L2 level may be one too.
+    pub(crate) const fn chains(self) -> bool {
+        matches!(self, Self::Every)
     }
 
     /// The deepest fold level the offer names; `None` for an offer at every
@@ -104,7 +117,7 @@ impl ProjectedL2Offer<'_> {
     pub(crate) fn deepest_level(self) -> Option<usize> {
         match self {
             Self::At { fold_level, .. } => Some(fold_level),
-            Self::Full => None,
+            Self::Full | Self::Every => None,
             Self::Guided(forms) => forms.iter().map(|form| form.fold_level).max(),
         }
     }
@@ -123,6 +136,9 @@ impl ProjectedL2Offer<'_> {
             Self::Full if fold_level == 0 => Vec::new(),
             Self::Full => ProjectedResponseDigits::full_search()
                 .map(|response_digits| (response_digits, ProjectedSplits::Every))
+                .collect(),
+            Self::Every => ProjectedResponseDigits::full_search()
+                .map(|response_digits| (response_digits, ProjectedSplits::BestLinf))
                 .collect(),
             Self::Guided(forms) => forms
                 .iter()

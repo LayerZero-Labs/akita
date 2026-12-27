@@ -90,10 +90,17 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
             // that rule takes a new tag. The priors table the rule reads is
             // planner data, which the catalog check regenerates against.
             ProjectedL2Levels::Guided => bytes.extend_from_slice(b"projected-l2-guided-v1"),
+            // As for `Full`, with chained projected-L2 levels.
+            ProjectedL2Levels::Every => bytes.extend_from_slice(b"projected-l2-every-level-v1"),
         }
         write_u64(&mut bytes, placement.outer_opening_ring_dims.len() as u64);
         for &ring in placement.outer_opening_ring_dims {
             write_u64(&mut bytes, ring as u64);
+        }
+        // A projected opening range equal to the policy's writes nothing.
+        if placement.opening_basis_range != opening_basis_range {
+            write_u64(&mut bytes, u64::from(placement.opening_basis_range.0));
+            write_u64(&mut bytes, u64::from(placement.opening_basis_range.1));
         }
     }
     digest_descriptor_bytes(&bytes)
@@ -234,10 +241,12 @@ mod tests {
                 response_digits,
             },
             outer_opening_ring_dims,
+            opening_basis_range: (3, 6),
         };
         let full = |outer_opening_ring_dims| ProjectedL2Placement {
             levels: ProjectedL2Levels::Full,
             outer_opening_ring_dims,
+            opening_basis_range: (3, 6),
         };
         let placed = [
             at(2, digit_norm(2, 8), &[64]),
@@ -255,6 +264,12 @@ mod tests {
             ProjectedL2Placement {
                 levels: ProjectedL2Levels::Guided,
                 outer_opening_ring_dims: &[64],
+                opening_basis_range: (3, 6),
+            },
+            ProjectedL2Placement {
+                levels: ProjectedL2Levels::Every,
+                outer_opening_ring_dims: &[64],
+                opening_basis_range: (3, 6),
             },
         ]
         .map(|placement| {
@@ -278,6 +293,7 @@ mod tests {
                 projected_l2: Some(ProjectedL2Placement {
                     levels,
                     outer_opening_ring_dims: &[64],
+                    opening_basis_range: (3, 6),
                 }),
                 ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
             })
@@ -307,6 +323,10 @@ mod tests {
         assert_eq!(
             hex(ProjectedL2Levels::Guided),
             "7309e7e81f5eb43b414cf375d0724fd4eb31413db284b343643ac25fb60df720"
+        );
+        assert_eq!(
+            hex(ProjectedL2Levels::Every),
+            "0457a0bc690ec0abfedcf6845ef4c880c66ac9f1497e998b984474b573588e2a"
         );
     }
 

@@ -141,6 +141,7 @@ fn plan<Cfg: CommitmentConfig>(
         let placement = ProjectedL2Placement {
             levels,
             outer_opening_ring_dims: GUIDED_OUTER_OPENING_RING_DIMS,
+            opening_basis_range: (3, 6),
         };
         placement
             .validate(policy.sis_modulus_profile, policy.sis_table_digest)

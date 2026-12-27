@@ -247,7 +247,7 @@ fn response_model_keeps_one_split_per_fold_work_size() {
                 crate::response_model::SourceMomentEstimate::new(1_000_000).unwrap(),
             ),
             relation_traversal_order: RelationTraversalOrder::Canonical,
-            follows_projected_l2_level: false,
+            projected_ancestor: None,
             projected_l2_offer: policy.projected_l2.and_then(|placement| {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
@@ -316,7 +316,7 @@ fn recursive_packing_candidate_uses_exact_geometry_and_linf_route() {
         fold_level: 1,
         source_moment: Some(crate::response_model::SourceMomentEstimate::new(1_000_000).unwrap()),
         relation_traversal_order: RelationTraversalOrder::Canonical,
-        follows_projected_l2_level: false,
+        projected_ancestor: None,
         projected_l2_offer: policy.projected_l2.and_then(|placement| {
             crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
         }),
@@ -492,7 +492,7 @@ fn packing_split_bounds_preserve_the_exhaustive_candidate_frontier() {
                     crate::response_model::SourceMomentEstimate::new(1_000_000).unwrap(),
                 ),
                 relation_traversal_order: RelationTraversalOrder::Canonical,
-                follows_projected_l2_level: false,
+                projected_ancestor: None,
                 projected_l2_offer: policy.projected_l2.and_then(|placement| {
                     crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
                 }),

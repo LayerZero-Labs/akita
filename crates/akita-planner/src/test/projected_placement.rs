@@ -23,6 +23,7 @@ const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
         },
     },
     outer_opening_ring_dims: &[64, 128, 256],
+    opening_basis_range: (3, 6),
 };
 
 fn dense_policy(placement: Option<ProjectedL2Placement>) -> PlannerPolicy {
@@ -177,6 +178,7 @@ fn the_guided_search_reuses_only_states_it_would_repeat() {
         policy.projected_l2 = Some(ProjectedL2Placement {
             levels: ProjectedL2Levels::Guided,
             outer_opening_ring_dims: &[64, 128, 256],
+            opening_basis_range: (3, 6),
         });
         policy.setup_field_budget = Some(setup_field_budget);
         let forms = [2, 3].map(|fold_level| GuidedForm {
@@ -210,6 +212,7 @@ fn w2r3_policy() -> PlannerPolicy {
             response_digits: ProjectedResponseDigits::Direct,
         },
         outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 6),
     });
     policy
 }

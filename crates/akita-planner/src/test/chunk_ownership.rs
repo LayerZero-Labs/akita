@@ -86,7 +86,7 @@ impl IncomingWidthFixture {
             fold_level: 1,
             source_moment: None,
             relation_traversal_order: RelationTraversalOrder::Canonical,
-            follows_projected_l2_level: false,
+            projected_ancestor: None,
             projected_l2_offer: policy.projected_l2.and_then(|placement| {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
@@ -700,6 +700,7 @@ fn contracting_chunk_pruning_preserves_consumer_widths_in_both_orders() {
                             &ctx,
                             state,
                             basis,
+                            true,
                             &mut memo.setup_prefixes,
                         )
                         .unwrap()

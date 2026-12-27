@@ -161,7 +161,7 @@ mod tests {
                 fold_level,
                 source_moment: None,
                 relation_traversal_order: RelationTraversalOrder::Canonical,
-                follows_projected_l2_level: false,
+                projected_ancestor: None,
                 projected_l2_offer: policy.projected_l2.and_then(|placement| {
                     crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
                 }),

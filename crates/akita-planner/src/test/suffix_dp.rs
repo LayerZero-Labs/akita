@@ -499,7 +499,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     let mut memo = super::ScheduleMemo::new();
     let domain = super::candidates::CandidateDomain::prepare(&ctx, state).unwrap();
     let generated = domain
-        .generate_recursive_for_opening_basis(&ctx, state, 6, &mut memo.setup_prefixes)
+        .generate_recursive_for_opening_basis(&ctx, state, 6, true, &mut memo.setup_prefixes)
         .unwrap();
     let candidates = super::attach_source_moments(&ctx, state, false, generated.folds).unwrap();
     let coords = |candidate: &super::PlannedFoldCandidate| {
@@ -768,6 +768,7 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
             response_digits,
         },
         outer_opening_ring_dims: &[64, 128, 256],
+        opening_basis_range: (3, 6),
     };
     if !crate::projected_l2_build() {
         return;
@@ -852,6 +853,7 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
                 &ctx,
                 state,
                 successor.params.open().digits.log_basis,
+                true,
                 &mut memo.setup_prefixes,
             )
             .unwrap();
@@ -925,6 +927,7 @@ fn a_terminal_after_a_projected_level_fits_the_pool_exhaustion_margin() {
             response_digits: akita_params::ProjectedResponseDigits::Direct,
         },
         outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 6),
     };
     if !crate::projected_l2_build() {
         return;
@@ -1001,6 +1004,7 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
             response_digits: akita_params::ProjectedResponseDigits::Direct,
         },
         outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 6),
     };
     if !crate::projected_l2_build() {
         return;
@@ -1096,6 +1100,7 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
             response_digits,
         },
         outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 6),
     };
     let production = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
     if !crate::projected_l2_build() {
@@ -1131,7 +1136,7 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
             fold_level,
             source_moment: None,
             relation_traversal_order: super::RelationTraversalOrder::Canonical,
-            follows_projected_l2_level: false,
+            projected_ancestor: None,
             projected_l2_offer: policy.projected_l2.and_then(|placement| {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
@@ -1242,6 +1247,7 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
             },
         },
         outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 6),
     };
     if !crate::projected_l2_build() {
         return;
@@ -1303,7 +1309,7 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
         fold_level,
         source_moment: None,
         relation_traversal_order: super::RelationTraversalOrder::Canonical,
-        follows_projected_l2_level: false,
+        projected_ancestor: None,
         projected_l2_offer: policy.projected_l2.and_then(|placement| {
             crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
         }),

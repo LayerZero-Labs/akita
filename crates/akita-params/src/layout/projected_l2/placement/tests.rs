@@ -13,6 +13,7 @@ fn placement(outer_opening_ring_dims: &'static [usize]) -> ProjectedL2Placement 
             },
         },
         outer_opening_ring_dims,
+        opening_basis_range: (3, 6),
     }
 }
 

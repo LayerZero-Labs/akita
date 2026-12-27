@@ -23,6 +23,7 @@ fn policy<Cfg: CommitmentConfig>(
     policy.projected_l2 = levels.map(|levels| ProjectedL2Placement {
         levels,
         outer_opening_ring_dims: GUIDED_OUTER_OPENING_RING_DIMS,
+        opening_basis_range: (3, 6),
     });
     policy.setup_field_budget = setup_field_budget;
     policy

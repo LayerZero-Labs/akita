@@ -41,6 +41,7 @@ const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
         },
     },
     outer_opening_ring_dims: &[64, 128, 256],
+    opening_basis_range: (3, 6),
 };
 
 const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();

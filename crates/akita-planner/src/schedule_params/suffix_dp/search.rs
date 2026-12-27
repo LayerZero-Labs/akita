@@ -1,5 +1,5 @@
 use super::*;
-use crate::schedule_params::ReducedTransitionRejection;
+use crate::schedule_params::{ProjectedL2Offer, ReducedTransitionRejection};
 
 struct OpeningSearch<'a> {
     state: SuffixState<'a>,
@@ -346,10 +346,23 @@ pub(super) fn process_candidate_batch(
             continue;
         }
         if let Some(source_abs) = projected_source_abs {
+            // Under an offer that chains projected-L2 levels, a level reading
+            // a projected-L2 witness takes a projected-L2 form or the
+            // terminal: the response model sizes a digit-range level's fold
+            // digits from balanced response planes
+            // (`response_model::next_source_moment`), which a projected-L2
+            // level's unreduced top plane is not.
+            if candidate.params.projected_l2.is_none()
+                && ctx.projected_l2_offer.is_some_and(ProjectedL2Offer::chains)
+            {
+                continue;
+            }
             if !crate::schedule_params::prover_admits_fold_reading(
                 state.level,
                 &candidate.params,
-                akita_params::WitnessCoeffBound::Closed(source_abs),
+                akita_params::FoldPredecessor::Level(akita_params::WitnessCoeffBound::Closed(
+                    source_abs,
+                )),
                 ctx.policy.claim_ext_degree,
             )? {
                 continue;
@@ -471,6 +484,8 @@ pub(crate) fn derive_selected_suffix_schedule(
     if policy.selective_l2_response_model_enabled()
         && !(ctx.level_zero_is_root && state.level == 0)
         && state.source_moment.is_none()
+        && !(state.projected_source().is_some()
+            && ctx.projected_l2_offer.is_some_and(ProjectedL2Offer::chains))
     {
         return Err(AkitaError::InvalidSetup(
             "recursive suffix is missing its response source moment".into(),
@@ -483,28 +498,34 @@ pub(crate) fn derive_selected_suffix_schedule(
     let root_level_key = candidate_domain.root_level_key;
     let opening_layout = &candidate_domain.opening_layout;
     let mut frontiers = StateFrontiers::new();
-    for open_log_basis in candidate_domain.opening_basis_range.clone() {
+    for (open_log_basis, linf_opening) in candidate_domain.opening_bases() {
         if root_level_key.is_some() {
-            candidate_domain.visit_root_batches(ctx, open_log_basis, |generated| {
-                process_candidate_batch(
-                    ctx,
-                    memo,
-                    state,
-                    depth,
-                    open_log_basis,
-                    opening_layout,
-                    true,
-                    candidate_domain.require_child_fold,
-                    generated,
-                    &mut frontiers,
-                    &query_search,
-                )
-            })?;
+            candidate_domain.visit_root_batches(
+                ctx,
+                open_log_basis,
+                linf_opening,
+                |generated| {
+                    process_candidate_batch(
+                        ctx,
+                        memo,
+                        state,
+                        depth,
+                        open_log_basis,
+                        opening_layout,
+                        true,
+                        candidate_domain.require_child_fold,
+                        generated,
+                        &mut frontiers,
+                        &query_search,
+                    )
+                },
+            )?;
         } else {
             let generated = candidate_domain.generate_recursive_for_opening_basis(
                 ctx,
                 state,
                 open_log_basis,
+                linf_opening,
                 &mut memo.setup_prefixes,
             )?;
             process_candidate_batch(

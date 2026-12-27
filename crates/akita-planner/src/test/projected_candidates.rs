@@ -24,6 +24,7 @@ fn placed_policy(
             response_digits,
         },
         outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 6),
     };
     if !crate::projected_l2_build() {
         return None;
@@ -61,7 +62,7 @@ fn level_request(
         fold_level,
         source_moment,
         relation_traversal_order: RelationTraversalOrder::Canonical,
-        follows_projected_l2_level: false,
+        projected_ancestor: None,
         projected_l2_offer: policy.projected_l2.and_then(|placement| {
             crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
         }),
@@ -79,6 +80,7 @@ fn packed_policy<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> Option<P
             response_digits: ProjectedResponseDigits::Direct,
         },
         outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 6),
     };
     if !crate::projected_l2_build() {
         return None;
@@ -129,7 +131,7 @@ fn packed_request(
         fold_level: 1,
         source_moment: None,
         relation_traversal_order: RelationTraversalOrder::Canonical,
-        follows_projected_l2_level: false,
+        projected_ancestor: None,
         projected_l2_offer: policy.projected_l2.and_then(|placement| {
             crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
         }),

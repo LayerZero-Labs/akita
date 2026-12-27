@@ -46,7 +46,9 @@ pub(crate) use precommit_openings::MAX_PRECOMMIT_OPENING_PRODUCTS;
 pub(crate) use search::derive_selected_suffix_schedule;
 use source::attach_source_moments;
 use state::*;
-pub(crate) use state::{ScheduleMemo, SetupFieldBudget, SuffixCtx, SuffixState, SuffixTopology};
+pub(crate) use state::{
+    ProjectedAncestor, ScheduleMemo, SetupFieldBudget, SuffixCtx, SuffixState, SuffixTopology,
+};
 pub(crate) use terminal::try_terminal_direct_suffix_cost;
 
 const SETUP_AND_PAYLOAD_PROJECTIONS: &[Projection] =

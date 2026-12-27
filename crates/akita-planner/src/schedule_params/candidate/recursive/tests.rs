@@ -39,7 +39,7 @@ fn combined_terminal_and_fold_views_match_independent_searches() {
             fold_level: 3,
             source_moment,
             relation_traversal_order: RelationTraversalOrder::Canonical,
-            follows_projected_l2_level: false,
+            projected_ancestor: None,
             projected_l2_offer: policy.projected_l2.and_then(|placement| {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
@@ -96,7 +96,7 @@ fn guided_search_forces_a_split_outside_the_bounded_domain() {
         fold_level: 3,
         source_moment: crate::response_model::SourceMomentEstimate::new(1_000_000),
         relation_traversal_order: RelationTraversalOrder::Canonical,
-        follows_projected_l2_level: false,
+        projected_ancestor: None,
         projected_l2_offer: policy.projected_l2.and_then(|placement| {
             crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
         }),
@@ -190,7 +190,7 @@ fn guided_recursive_l2_survives_the_profitability_filter() {
                 fold_level: 3,
                 source_moment: crate::response_model::SourceMomentEstimate::new(source_bound),
                 relation_traversal_order: RelationTraversalOrder::Canonical,
-                follows_projected_l2_level: false,
+                projected_ancestor: None,
                 projected_l2_offer: policy.projected_l2.and_then(|placement| {
                     crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
                 }),
@@ -298,7 +298,7 @@ fn universal_linf_fold_digit_model_sizes_recursive_linf_digits_by_the_universal_
             fold_level: 3,
             source_moment: crate::response_model::SourceMomentEstimate::new(source_bound),
             relation_traversal_order: RelationTraversalOrder::Canonical,
-            follows_projected_l2_level: false,
+            projected_ancestor: None,
             projected_l2_offer: typed_policy.projected_l2.and_then(|placement| {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
@@ -404,7 +404,7 @@ fn combined_relation_views_match_mode_specific_searches() {
         fold_level: 3,
         source_moment: crate::response_model::SourceMomentEstimate::new(1_000_000),
         relation_traversal_order: RelationTraversalOrder::Canonical,
-        follows_projected_l2_level: false,
+        projected_ancestor: None,
         projected_l2_offer: policy.projected_l2.and_then(|placement| {
             crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
         }),
@@ -480,7 +480,7 @@ fn reduced_only_views_keep_quotient_terminal_and_exclusively_reduced_folds() {
         fold_level: 3,
         source_moment: crate::response_model::SourceMomentEstimate::new(1_000_000),
         relation_traversal_order: RelationTraversalOrder::Canonical,
-        follows_projected_l2_level: false,
+        projected_ancestor: None,
         projected_l2_offer: policy.projected_l2.and_then(|placement| {
             crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
         }),
@@ -534,7 +534,7 @@ fn combined_views_keep_a_noncontracting_terminal_candidate() {
                 fold_level: 2,
                 source_moment: None,
                 relation_traversal_order: RelationTraversalOrder::Canonical,
-                follows_projected_l2_level: false,
+                projected_ancestor: None,
                 projected_l2_offer: policy.projected_l2.and_then(|placement| {
                     crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
                 }),
@@ -578,7 +578,7 @@ fn late_consumer_keeps_setup_prefix_slices_eligible() {
         fold_level: 2,
         source_moment: None,
         relation_traversal_order: RelationTraversalOrder::Canonical,
-        follows_projected_l2_level: false,
+        projected_ancestor: None,
         projected_l2_offer: policy.projected_l2.and_then(|placement| {
             crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
         }),

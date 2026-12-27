@@ -1,4 +1,5 @@
 use super::*;
+use crate::schedule_params::ProjectedL2Offer;
 
 pub(super) fn attach_source_moments(
     ctx: &SuffixCtx<'_>,
@@ -57,7 +58,13 @@ pub(super) fn attach_source_moments(
         } else {
             None
         };
-        let next_source_moment = if policy.selective_l2_response_model_enabled() {
+        // Under an offer that chains projected-L2 levels, the level after a
+        // projected-L2 one takes a projected-L2 form or the terminal, neither
+        // of which reads a source moment (`search::process_candidate_batch`),
+        // so the states after one share their memo entries across moments.
+        let reads_moment = params.projected_l2.is_none()
+            || !ctx.projected_l2_offer.is_some_and(ProjectedL2Offer::chains);
+        let next_source_moment = if policy.selective_l2_response_model_enabled() && reads_moment {
             let source_groups = if is_root_level {
                 crate::response_model::root_group_source_moments(
                     &params,

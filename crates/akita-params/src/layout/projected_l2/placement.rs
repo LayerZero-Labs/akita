@@ -3,7 +3,9 @@
 
 use crate::dispatch::{opening_ring_dim_supported_for_tier, outer_ring_dim_supported_for_tier};
 use crate::sis::is_narrow_outer_opening_dimension;
-use crate::{protocol_dispatch_tier_for_sis_profile, SisModulusProfileId, SisTableDigest};
+use crate::{
+    protocol_dispatch_tier_for_sis_profile, SisModulusProfileId, SisTableDigest, MAX_I8_LOG_BASIS,
+};
 use akita_error::AkitaError;
 
 /// Extension seam: projected L2 norm check (#538). Where the planner places
@@ -29,6 +31,11 @@ pub struct ProjectedL2Placement {
     /// divides the level's `d_A`, fits the role's ceiling and, when narrow,
     /// has a key in the policy's L∞ table.
     pub outer_opening_ring_dims: &'static [usize],
+    /// The opening radices `2^b` a projected-L2 level may take, inclusive,
+    /// in place of the policy's opening range, which the level's L∞ forms
+    /// keep. A direct-route response takes its level's opening radix, so
+    /// this range bounds it too.
+    pub opening_basis_range: (u32, u32),
 }
 
 impl ProjectedL2Placement {
@@ -41,9 +48,11 @@ impl ProjectedL2Placement {
     /// `projected-l2` feature, and [`AkitaError::InvalidSetup`] for a level
     /// at the root, for split response digits whose count is not a power of
     /// two above one or whose radix has no balanced digit bound below `2^31`,
-    /// or for a ring list that is empty, not ascending, names a ring the
+    /// for a ring list that is empty, not ascending, names a ring the
     /// profile's B or D dispatch does not admit, or names a narrow ring the
-    /// L∞ table has no key for.
+    /// L∞ table has no key for, or for an opening range outside
+    /// `1..=MAX_I8_LOG_BASIS`, the radices of the opening digits' `i8`
+    /// kernels.
     pub fn validate(
         self,
         sis_modulus_profile: SisModulusProfileId,
@@ -80,6 +89,12 @@ impl ProjectedL2Placement {
                     )));
                 }
             }
+        }
+        let (min, max) = self.opening_basis_range;
+        if min == 0 || min > max || max > MAX_I8_LOG_BASIS {
+            return Err(AkitaError::InvalidSetup(format!(
+                "a projected-L2 opening range [{min}, {max}] outside 1..={MAX_I8_LOG_BASIS}"
+            )));
         }
         let tier = protocol_dispatch_tier_for_sis_profile(sis_modulus_profile);
         let rings = self.outer_opening_ring_dims;
@@ -119,6 +134,14 @@ pub enum ProjectedL2Levels {
     /// schedule's setup field elements, the projected-L2 forms its priors
     /// table names for the shape's field, source and size.
     Guided,
+    /// Every fold level but the root, in every response digits of
+    /// [`ProjectedResponseDigits::full_search`], from every split of the
+    /// level, with any number of projected-L2 levels in a schedule: each
+    /// level takes its cheapest form among its projected-L2 and L∞ forms,
+    /// and a projected-L2 level may read a projected-L2 witness at its
+    /// closed bound. The planner plans the schedule without a placement,
+    /// then searches within that schedule's setup field elements.
+    Every,
 }
 
 /// The widest response radix [`ProjectedResponseDigits::full_search`]

@@ -67,10 +67,10 @@ pub(crate) use akita_schedules::planner_support::{
 };
 pub(crate) use candidate::{
     derive_ab_commitment_candidate, derive_fold_candidates, derive_recursive_candidate_views,
-    derive_terminal_candidates, recursive_split_search_domain, AbCommitmentCandidateRequest,
-    CandidateInnerRoute, CandidateLayoutGuide, FoldCandidate, FoldCandidatePolicy,
-    PlannerOpeningCandidate, RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide,
-    SetupPrefixSearchCache, SplitBoundPolicy,
+    derive_terminal_candidates, projected_root_forms, recursive_split_search_domain,
+    AbCommitmentCandidateRequest, CandidateInnerRoute, CandidateLayoutGuide, FoldCandidate,
+    FoldCandidatePolicy, PlannerOpeningCandidate, RecursiveCandidateRequest, RecursiveFoldWork,
+    SetupPrefixLayoutGuide, SetupPrefixSearchCache, SplitBoundPolicy,
 };
 #[cfg(all(test, feature = "catalog-gen"))]
 pub(crate) use candidate::{
@@ -124,7 +124,10 @@ impl ProjectedL2Route {
             #[cfg(any(test, feature = "test-support"))]
             (Self::Required(_), ProjectedL2Levels::At { fold_level, .. }) => Some(fold_level),
             #[cfg(any(test, feature = "test-support"))]
-            (Self::Required(_), ProjectedL2Levels::Full | ProjectedL2Levels::Guided) => None,
+            (
+                Self::Required(_),
+                ProjectedL2Levels::Full | ProjectedL2Levels::Guided | ProjectedL2Levels::Every,
+            ) => None,
         }
     }
 
@@ -148,8 +151,8 @@ impl ProjectedL2Route {
     }
 }
 pub(crate) use suffix_dp::{
-    derive_selected_suffix_schedule, QuerySearch, ScheduleMemo, SetupFieldBudget, SuffixCtx,
-    SuffixState, SuffixTopology, MAX_PRECOMMIT_OPENING_PRODUCTS,
+    derive_selected_suffix_schedule, ProjectedAncestor, QuerySearch, ScheduleMemo,
+    SetupFieldBudget, SuffixCtx, SuffixState, SuffixTopology, MAX_PRECOMMIT_OPENING_PRODUCTS,
 };
 
 pub(crate) fn root_inner_basis_source(
@@ -304,34 +307,34 @@ pub(crate) fn placed_dimension_candidates(
 }
 
 /// Extension seam: projected L2 norm check (#538). Whether the prover admits
-/// `params` as nonterminal fold `level` reading a witness of bound
-/// `predecessor`: the fold itself and its commitment of that witness, as the
-/// assembled schedule's admission checks them
+/// `params` as nonterminal fold `level` reading the witness `predecessor`:
+/// the fold itself and, after the root, its commitment of that witness, as
+/// the assembled schedule's admission checks them
 /// ([`akita_params::FoldSchedule::validate_fold_response_capacity`]).
 pub(crate) fn prover_admits_fold_reading(
     level: usize,
     params: &CommittedGroupParams,
-    predecessor: akita_params::WitnessCoeffBound,
+    predecessor: akita_params::FoldPredecessor,
     extension_degree: usize,
 ) -> Result<bool, AkitaError> {
-    let producer = level
-        .checked_sub(1)
-        .ok_or_else(|| AkitaError::Internal("the root reads no fold's witness".into()))?;
     let capacity = &akita_params::PROVER_CAPACITY;
-    match capacity
-        .admit_fold(
-            level,
-            params,
-            akita_params::FoldPredecessor::Level(predecessor),
-        )
+    let admitted = capacity
+        .admit_fold(level, params, predecessor)
         .and_then(|_| {
+            let akita_params::FoldPredecessor::Level(bound) = predecessor else {
+                return Ok(());
+            };
+            let producer = level
+                .checked_sub(1)
+                .ok_or_else(|| AkitaError::Internal("the root reads no fold's witness".into()))?;
             capacity.admit_witness_reader(
                 producer,
-                predecessor,
+                bound,
                 akita_params::FoldSuccessor::Recursive(params),
                 extension_degree,
             )
-        }) {
+        });
+    match admitted {
         Ok(()) => Ok(true),
         Err(AkitaError::UnsupportedSchedule(_)) => Ok(false),
         Err(error) => Err(error),

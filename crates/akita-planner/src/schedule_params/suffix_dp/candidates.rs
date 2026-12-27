@@ -78,7 +78,13 @@ pub(super) struct CandidateDomain<'a> {
     pub(super) opening_layout: OpeningClaimsLayout,
     inner_source: crate::InnerBasisSource,
     inner_basis_range: std::ops::RangeInclusive<u32>,
-    pub(super) opening_basis_range: std::ops::RangeInclusive<u32>,
+    opening_basis_range: std::ops::RangeInclusive<u32>,
+    /// Extension seam: projected L2 norm check (#538). The opening radices
+    /// the level's projected-L2 forms take
+    /// ([`akita_params::ProjectedL2Placement::opening_basis_range`]) at a
+    /// level the offer names; an offer that chains projected-L2 levels does
+    /// not hold them to the witness basis the level reads.
+    projected_opening_basis_range: Option<std::ops::RangeInclusive<u32>>,
     opening_work: Vec<OpeningWork>,
     fold_policy: FoldCandidatePolicy,
     pub(super) require_child_fold: bool,
@@ -657,6 +663,20 @@ impl<'a> CandidateDomain<'a> {
         };
         let require_child_fold =
             root_level_key.is_some_and(|root_key| !root_key.precommitteds.is_empty());
+        let projected_opening_basis_range = match (policy.projected_l2, ctx.projected_l2_offer) {
+            (Some(placement), Some(offer))
+                if guided_bases.is_none() && offer.offers_at(state.level) =>
+            {
+                let (min, max) = placement.opening_basis_range;
+                let min = if offer.chains() {
+                    min
+                } else {
+                    min.max(state.current_lb)
+                };
+                Some(min..=max)
+            }
+            _ => None,
+        };
 
         Ok(Self {
             root_level_key,
@@ -668,10 +688,33 @@ impl<'a> CandidateDomain<'a> {
             inner_source,
             inner_basis_range: min_inner_basis..=max_inner_basis,
             opening_basis_range: min_open_basis.max(state.current_lb)..=max_open_basis,
+            projected_opening_basis_range,
             opening_work,
             fold_policy,
             require_child_fold,
         })
+    }
+
+    /// The opening radices the level searches, ascending, each with whether
+    /// its L∞ forms and terminals take it; the others are offered only to
+    /// projected-L2 forms.
+    pub(super) fn opening_bases(&self) -> Vec<(u32, bool)> {
+        let mut bases: Vec<u32> = self
+            .opening_basis_range
+            .clone()
+            .chain(
+                self.projected_opening_basis_range
+                    .clone()
+                    .into_iter()
+                    .flatten(),
+            )
+            .collect();
+        bases.sort_unstable();
+        bases.dedup();
+        bases
+            .into_iter()
+            .map(|basis| (basis, self.opening_basis_range.contains(&basis)))
+            .collect()
     }
 
     pub(super) fn generate_recursive_for_opening_basis(
@@ -679,6 +722,7 @@ impl<'a> CandidateDomain<'a> {
         ctx: &SuffixCtx<'_>,
         state: SuffixState<'_>,
         open_lb: u32,
+        linf_opening: bool,
         setup_prefixes: &mut SetupPrefixSearchCache,
     ) -> Result<GeneratedCandidates, AkitaError> {
         let policy = ctx.policy;
@@ -688,6 +732,7 @@ impl<'a> CandidateDomain<'a> {
 
         for inner_lb in self.inner_basis_range.clone() {
             for work in &self.opening_work {
+                let projected_only = work.projected_only || !linf_opening;
                 for &payload_mode in state
                     .topology
                     .payload_phase()
@@ -722,7 +767,7 @@ impl<'a> CandidateDomain<'a> {
                         fold_level: state.level,
                         source_moment: state.source_moment,
                         relation_traversal_order: ctx.relation_traversal_order,
-                        follows_projected_l2_level: state.projected.is_some(),
+                        projected_ancestor: state.projected,
                         projected_l2_offer: ctx.projected_l2_offer,
                         guide,
                     };
@@ -742,7 +787,7 @@ impl<'a> CandidateDomain<'a> {
                             relation_domain,
                         )?;
                         terminal.extend(views.terminal.into_iter().filter_map(|params| {
-                            (!work.projected_only
+                            (!projected_only
                                 && (!self.adaptation_guided
                                     || self.guide_terminal.is_some_and(|guide| {
                                         terminal_candidate_matches_guide(&params, guide)
@@ -756,7 +801,7 @@ impl<'a> CandidateDomain<'a> {
                                         .into(),
                                 ));
                             }
-                            if (work.projected_only && candidate.params.projected_l2.is_none())
+                            if (projected_only && candidate.params.projected_l2.is_none())
                                 || (self.adaptation_guided
                                     && !self.guide_fold.is_some_and(|guide| {
                                         recursive_candidate_matches_guide(&candidate.params, guide)
@@ -768,7 +813,7 @@ impl<'a> CandidateDomain<'a> {
                         }
                         continue;
                     }
-                    if work.purpose.allows_terminal() && !work.projected_only {
+                    if work.purpose.allows_terminal() && !projected_only {
                         terminal.extend(
                             derive_terminal_candidates(request)?
                                 .into_iter()
@@ -792,7 +837,7 @@ impl<'a> CandidateDomain<'a> {
                     let level_candidates =
                         derive_fold_candidates(request, fold_work, self.fold_policy)?;
                     for candidate in level_candidates {
-                        if (work.projected_only && candidate.params.projected_l2.is_none())
+                        if (projected_only && candidate.params.projected_l2.is_none())
                             || (self.adaptation_guided
                                 && !self.guide_fold.is_some_and(|guide| {
                                     recursive_candidate_matches_guide(&candidate.params, guide)
@@ -818,6 +863,7 @@ impl<'a> CandidateDomain<'a> {
         &self,
         ctx: &SuffixCtx<'_>,
         open_lb: u32,
+        linf_opening: bool,
         mut visit: impl FnMut(GeneratedCandidates) -> Result<(), AkitaError>,
     ) -> Result<(), AkitaError> {
         let root_key = self.root_level_key.ok_or_else(|| {
@@ -880,6 +926,44 @@ impl<'a> CandidateDomain<'a> {
                 }
                 let mut terminal = Vec::new();
                 let mut folds = Vec::new();
+                // Extension seam: projected L2 norm check (#538). Each L∞
+                // root seeds the projected-L2 forms of its split.
+                let projected_root = self
+                    .projected_opening_basis_range
+                    .as_ref()
+                    .is_some_and(|range| range.contains(&open_lb))
+                    && self.root_main_constraint.is_none()
+                    && !self.adaptation_guided
+                    && work.purpose.allows_fold();
+                if let (true, Some(offer)) = (projected_root, ctx.projected_l2_offer) {
+                    let opening_batch = root_key.opening_layout()?;
+                    for (seed, _) in &dimension_candidates {
+                        for (params, checked_level) in crate::schedule_params::projected_root_forms(
+                            ctx.policy,
+                            offer,
+                            work.opening,
+                            seed,
+                        )? {
+                            let Some(next_witness_len) = crate::planner::root_batch_next_w_len(
+                                ctx.policy.decomposition.field_bits(),
+                                ctx.policy.claim_ext_degree,
+                                &params,
+                                &opening_batch,
+                            )?
+                            else {
+                                continue;
+                            };
+                            folds.push(FoldCandidate {
+                                params,
+                                next_witness_len,
+                                checked_level: Some(checked_level),
+                            });
+                        }
+                    }
+                }
+                if !linf_opening || work.projected_only {
+                    dimension_candidates.clear();
+                }
                 for (params, next_witness_len) in dimension_candidates {
                     if (!self.adaptation_guided || self.guide_terminal.is_some())
                         && work.purpose.allows_terminal()

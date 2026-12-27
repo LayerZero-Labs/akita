@@ -75,6 +75,7 @@ const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
         response_digits: RESPONSE_DIGITS,
     },
     outer_opening_ring_dims: &[64, 128, 256],
+    opening_basis_range: (3, 6),
 };
 
 /// A config with every parameter of the dense fp128 preset, [`PLACEMENT`],
@@ -196,6 +197,7 @@ impl CommitmentConfig for Fp128OneHotW2R3Projected {
                 response_digits: ProjectedResponseDigits::Direct,
             },
             outer_opening_ring_dims: &[64],
+            opening_basis_range: (3, 6),
         })
     }
     fn schedule_family_name() -> &'static str {

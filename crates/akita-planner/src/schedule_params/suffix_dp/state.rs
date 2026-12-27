@@ -465,16 +465,16 @@ pub(crate) struct SuffixState<'a> {
     pub(crate) topology: SuffixTopology,
 }
 
-/// Extension seam: projected L2 norm check (#538). What the one projected-L2
-/// level of a schedule leaves the levels after it.
+/// Extension seam: projected L2 norm check (#538). What the projected-L2
+/// levels of a schedule leave the levels after them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ProjectedAncestor {
     /// The witness this level reads when the fold before it is the
     /// projected-L2 level; `None` further on, where the witness is balanced
     /// digits of `current_lb`.
     pub(crate) source: Option<ProjectedSource>,
-    /// The largest fold-level count whose pool-exhaustion margin admits the
-    /// projected-L2 level's per-attempt loss
+    /// The largest fold-level count whose pool-exhaustion margin admits
+    /// every projected-L2 level's per-attempt loss
     /// ([`akita_params::AttemptMargin::horizon`] of
     /// [`CommittedGroupParams::projected_attempt_loss`]). The levels after it
     /// read the loss only through this count, so states whose losses share
@@ -495,6 +495,30 @@ pub(crate) struct ProjectedSource {
     /// ([`CommittedGroupParams::projected_witness_energy`]), which prices a
     /// terminal reading it.
     pub(crate) energy: u128,
+}
+
+impl ProjectedSource {
+    /// The source of cell bound `abs` and energy `energy`, each rounded up
+    /// to its grid: four significant bits, so within an eighth above the
+    /// exact value, and a cell bound of the form `j·2^e − 1`, whose grid
+    /// holds every `2^k − 1` a storage width admits. A level planned for a
+    /// looser source admits the exact one at the same cost, so sources in
+    /// one grid cell share one memo entry, as in the study's search
+    /// (`specs/projected-l2-norm-check.md`, Placement).
+    fn at_grid(abs: u64, energy: u128) -> Self {
+        let abs_grid = |value: u64| {
+            let shift = (u64::BITS - (value + 1).leading_zeros()).saturating_sub(4);
+            ((value + 1).div_ceil(1 << shift) << shift) - 1
+        };
+        let energy_grid = |value: u128| {
+            let shift = (u128::BITS - value.leading_zeros()).saturating_sub(4);
+            value.div_ceil(1 << shift).saturating_mul(1 << shift)
+        };
+        Self {
+            abs: abs_grid(abs),
+            energy: energy_grid(energy),
+        }
+    }
 }
 
 /// Extension seam: projected L2 norm check (#538). The witness a terminal
@@ -629,8 +653,9 @@ impl SuffixState<'_> {
     /// Extension seam: projected L2 norm check (#538). The projected-L2
     /// ancestor of the level after a fold planned from this state at
     /// `params`, checked as `checked_level`: `params` itself when it is a
-    /// projected-L2 level, with the witness it emits; otherwise this state's
-    /// ancestor, whose witness the next level no longer reads.
+    /// projected-L2 level, with the witness it emits and the horizon of every
+    /// projected-L2 level so far; otherwise this state's ancestor, whose
+    /// witness the next level no longer reads.
     pub(super) fn successor_projected(
         self,
         level_zero_is_root: bool,
@@ -657,11 +682,16 @@ impl SuffixState<'_> {
             AkitaError::Internal("a projected-L2 fold without its witness energy".into())
         })?;
         Ok(Some(ProjectedAncestor {
-            source: Some(ProjectedSource {
-                abs: params.witness_coeff_abs(predecessor_abs)?.abs(),
+            source: Some(ProjectedSource::at_grid(
+                params.witness_coeff_abs(predecessor_abs)?.abs(),
                 energy,
-            }),
-            horizon: akita_params::AttemptMargin::horizon(params.projected_attempt_loss()?),
+            )),
+            horizon: self
+                .projected
+                .map_or(usize::MAX, |ancestor| ancestor.horizon)
+                .min(akita_params::AttemptMargin::horizon(
+                    params.projected_attempt_loss()?,
+                )),
         }))
     }
 
