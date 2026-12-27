@@ -309,9 +309,9 @@ pub(crate) fn placed_dimension_candidates(
 }
 
 /// Extension seam: projected L2 norm check (#538). Whether the prover admits
-/// `params` as nonterminal fold `level` reading the witness `predecessor`:
-/// the fold itself and, after the root, its commitment of that witness, as
-/// the assembled schedule's admission checks them
+/// `params` as nonterminal fold `level` reading the witness `predecessor`
+/// names: the fold itself and, after another fold, its commitment of that
+/// fold's witness, as the assembled schedule's admission checks them
 /// ([`akita_params::FoldSchedule::validate_fold_response_capacity`]).
 pub(crate) fn prover_admits_fold_reading(
     level: usize,
@@ -319,24 +319,28 @@ pub(crate) fn prover_admits_fold_reading(
     predecessor: akita_params::FoldPredecessor,
     extension_degree: usize,
 ) -> Result<bool, AkitaError> {
-    let capacity = &akita_params::PROVER_CAPACITY;
-    let admitted = capacity
-        .admit_fold(level, params, predecessor)
-        .and_then(|_| {
-            let akita_params::FoldPredecessor::Level(bound) = predecessor else {
-                return Ok(());
-            };
+    let read = match predecessor {
+        akita_params::FoldPredecessor::Level(witness) => {
             let producer = level
                 .checked_sub(1)
                 .ok_or_else(|| AkitaError::Internal("the root reads no fold's witness".into()))?;
-            capacity.admit_witness_reader(
-                producer,
-                bound,
-                akita_params::FoldSuccessor::Recursive(params),
-                extension_degree,
-            )
-        });
-    match admitted {
+            Some((producer, witness))
+        }
+        akita_params::FoldPredecessor::Root | akita_params::FoldPredecessor::Unplanned => None,
+    };
+    let capacity = &akita_params::PROVER_CAPACITY;
+    match capacity
+        .admit_fold(level, params, predecessor)
+        .and_then(|_| {
+            read.map_or(Ok(()), |(producer, witness)| {
+                capacity.admit_witness_reader(
+                    producer,
+                    witness,
+                    akita_params::FoldSuccessor::Recursive(params),
+                    extension_degree,
+                )
+            })
+        }) {
         Ok(()) => Ok(true),
         Err(AkitaError::UnsupportedSchedule(_)) => Ok(false),
         Err(error) => Err(error),

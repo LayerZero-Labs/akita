@@ -13,13 +13,13 @@ use akita_error::AkitaError;
 /// rings B and D may take in its schedule. A policy without one places none.
 ///
 /// The planner offers projected-L2 folds beside the digit-range ones at the
-/// levels and in the response digits `levels` names, after a digit-range
-/// fold, and ends no schedule at the level that reads a projected-L2
-/// witness; a planned schedule has at most one projected-L2 level. The
-/// placement only adds candidates, so the planned schedule is never worse
-/// under the policy's selection objective (setup, then exact work score,
-/// then proof bytes) than the one planned without it; its proof bytes do not
-/// grow while its setup and score tie.
+/// levels and in the response digits `levels` names: the root at 0, whose
+/// cells the committed source bounds, and otherwise a level after a
+/// digit-range fold. It ends no schedule at the level that reads a
+/// projected-L2 witness. The placement only adds candidates, so the planned
+/// schedule is never worse under the policy's selection objective (setup,
+/// then exact work score, then proof bytes) than the one planned without it;
+/// its proof bytes do not grow while its setup and score tie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectedL2Placement {
     /// The levels the planner offers projected-L2 forms at, and their
@@ -45,14 +45,13 @@ impl ProjectedL2Placement {
     /// # Errors
     ///
     /// Returns [`AkitaError::UnsupportedSchedule`] without the
-    /// `projected-l2` feature, and [`AkitaError::InvalidSetup`] for a level
-    /// at the root, for split response digits whose count is not a power of
-    /// two above one or whose radix has no balanced digit bound below `2^31`,
-    /// for a ring list that is empty, not ascending, names a ring the
-    /// profile's B or D dispatch does not admit, or names a narrow ring the
-    /// L∞ table has no key for, or for an opening range outside
-    /// `1..=MAX_I8_LOG_BASIS`, the radices of the opening digits' `i8`
-    /// kernels.
+    /// `projected-l2` feature, and [`AkitaError::InvalidSetup`] for split
+    /// response digits whose count is not a power of two above one or whose
+    /// radix has no balanced digit bound below `2^31`, for a ring list that
+    /// is empty, not ascending, names a ring the profile's B or D dispatch
+    /// does not admit, or names a narrow ring the L∞ table has no key for, or
+    /// for an opening range outside `1..=MAX_I8_LOG_BASIS`, the radices of
+    /// the opening digits' `i8` kernels.
     pub fn validate(
         self,
         sis_modulus_profile: SisModulusProfileId,
@@ -64,30 +63,23 @@ impl ProjectedL2Placement {
             ));
         }
         if let ProjectedL2Levels::At {
-            fold_level,
-            response_digits,
+            response_digits:
+                ProjectedResponseDigits::DigitNorm {
+                    fold_digits,
+                    log_basis,
+                },
+            ..
         } = self.levels
         {
-            if fold_level == 0 {
-                return Err(AkitaError::InvalidSetup(
-                    "a projected-L2 placement at the root".into(),
-                ));
+            if fold_digits < 2 || !fold_digits.is_power_of_two() {
+                return Err(AkitaError::InvalidSetup(format!(
+                    "a projected-L2 placement of {fold_digits} split response digits"
+                )));
             }
-            if let ProjectedResponseDigits::DigitNorm {
-                fold_digits,
-                log_basis,
-            } = response_digits
-            {
-                if fold_digits < 2 || !fold_digits.is_power_of_two() {
-                    return Err(AkitaError::InvalidSetup(format!(
-                        "a projected-L2 placement of {fold_digits} split response digits"
-                    )));
-                }
-                if !(1..=31).contains(&log_basis) {
-                    return Err(AkitaError::InvalidSetup(format!(
-                        "a projected-L2 placement of response radix 2^{log_basis}"
-                    )));
-                }
+            if !(1..=31).contains(&log_basis) {
+                return Err(AkitaError::InvalidSetup(format!(
+                    "a projected-L2 placement of response radix 2^{log_basis}"
+                )));
             }
         }
         let (min, max) = self.opening_basis_range;
@@ -120,7 +112,7 @@ impl ProjectedL2Placement {
 /// offers projected-L2 forms at, and the response digits of each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectedL2Levels {
-    /// Fold level `fold_level`, not the root, in `response_digits`.
+    /// Fold level `fold_level`, the root at 0, in `response_digits`.
     At {
         fold_level: usize,
         response_digits: ProjectedResponseDigits,
@@ -134,13 +126,13 @@ pub enum ProjectedL2Levels {
     /// schedule's setup field elements, the projected-L2 forms its priors
     /// table names for the shape's field, source and size.
     Guided,
-    /// Every fold level but the root, in every response digits of
-    /// [`ProjectedResponseDigits::full_search`], from every split of the
-    /// level, with any number of projected-L2 levels in a schedule: each
-    /// level takes its cheapest form among its projected-L2 and L∞ forms,
-    /// and a projected-L2 level may read a projected-L2 witness at its
-    /// closed bound. The planner plans the schedule without a placement,
-    /// then searches within that schedule's setup field elements.
+    /// Every fold level, the root included, with any number of projected-L2
+    /// levels in a schedule: each level takes its cheapest form among its
+    /// projected-L2 and L∞ forms, and a projected-L2 level may read a
+    /// projected-L2 witness at its closed bound. The planner offers the
+    /// response digits its every-level table names, from each level's best
+    /// L∞ splits, and searches within the setup field elements of the
+    /// schedule it plans without a placement.
     Every,
 }
 

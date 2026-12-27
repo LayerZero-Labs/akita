@@ -81,7 +81,8 @@ struct ProjectedLevel<'a> {
 impl ProjectedLevel<'_> {
     /// Give `params` the stored form of a projected-L2 level of `config`
     /// drawn under `filter`, at the acceptance cap of its honest sources.
-    /// `None` when `filter` cannot draw `config` or the cap overflows.
+    /// `None` when `filter` cannot draw `config`, or the cap or an envelope
+    /// overflows.
     fn attach_stored_form(
         &self,
         params: &mut CommittedGroupParams,
@@ -132,11 +133,74 @@ impl ProjectedLevel<'_> {
         Ok(Some(()))
     }
 
+    /// The draws and A matrices of the projected-L2 forms of `probe`, which
+    /// opens by `opening` and carries the level's response digits: under
+    /// every draw [`projected_draws`] offers, A on the Euclidean key of
+    /// `cap_Z2` at the drawn family's `Γ`.
+    fn inner_routes(
+        &self,
+        probe: &CommittedGroupParams,
+        opening: PlannerOpeningCandidate,
+    ) -> Result<
+        Vec<(
+            FoldChallengeDistribution,
+            ChallengeFilter,
+            InnerCommitMatrixParams,
+        )>,
+        AkitaError,
+    > {
+        let d_a = probe.d_a();
+        let inner_width = probe.inner().matrix.input_width();
+        let response_cells = checked::product([inner_width, d_a])
+            .ok_or_else(|| AkitaError::InvalidSetup("response width overflow".into()))?;
+        let response_shape = PhysicalL2NormProofShape::Direct {
+            physical_response_len: response_cells,
+        };
+        let mut routes = Vec::new();
+        for (config, filter) in projected_draws(opening, d_a) {
+            // `cap_Z2` and `Γ` read only the response and the draw, which no
+            // slice count or relation transition changes.
+            let mut probe = probe.clone();
+            if self
+                .attach_stored_form(&mut probe, config, filter)?
+                .is_none()
+            {
+                continue;
+            }
+            let Some(cap_z2) = probe.projected_response_cap()? else {
+                continue;
+            };
+            // A packed group draws a certified filter only on an L2 A route
+            // (`GroupOpenPhaseParams::fold_challenge_family`). The probe's A
+            // takes the key of `cap_Z2` at `Γ = 1`, which A at the drawn
+            // `Γ ≥ 1` only raises.
+            if opening.is_coefficient_packing() && filter == ChallengeFilter::Certified {
+                let Some(inner) =
+                    l2_inner_matrix(self.policy, d_a, inner_width, 1, cap_z2, response_shape)?
+                else {
+                    continue;
+                };
+                probe.own_group_mut().profile.inner.matrix = inner;
+            }
+            let gamma = probe
+                .own_group()
+                .fold_challenge_family(probe.fold_challenge_rule())?
+                .collision_operator_bound();
+            if let Some(inner) =
+                l2_inner_matrix(self.policy, d_a, inner_width, gamma, cap_z2, response_shape)?
+            {
+                routes.push((config, filter, inner));
+            }
+        }
+        Ok(routes)
+    }
+
     /// Re-key B and D on the Euclidean keys their square-sum caps price, at
-    /// their least secure ranks, and admit the level against its compression
-    /// ladder, the level checks that do not read its successor, the prover's
-    /// capacity and the pool-exhaustion limit. Returns the level with its
-    /// check. `None` when no key or rank serves, or the level fails one.
+    /// their least secure ranks over the inputs A's rank gives them, and
+    /// admit the level against its compression ladder, the level checks that
+    /// do not read its successor, the prover's capacity and the
+    /// pool-exhaustion limit. Returns the level with its check. `None` when
+    /// no key or rank serves, or the level fails one.
     fn finish(
         &self,
         mut params: CommittedGroupParams,
@@ -156,12 +220,19 @@ impl ProjectedLevel<'_> {
         ) else {
             return Ok(None);
         };
-        let outer = params.outer().matrix;
-        let Some(outer_key) = radius_key(self.policy, outer.ring_dimension(), outer_cap) else {
+        let outer_width = params
+            .own_group()
+            .profile
+            .derive_slice_geometry()?
+            .physical_input_width();
+        let Some(outer_key) = radius_key(
+            self.policy,
+            params.outer().matrix.ring_dimension(),
+            outer_cap,
+        ) else {
             return Ok(None);
         };
-        let Ok(outer) =
-            OuterCommitMatrixParams::try_new_l2_with_min_rank(outer_key, outer.input_width())
+        let Ok(outer) = OuterCommitMatrixParams::try_new_l2_with_min_rank(outer_key, outer_width)
         else {
             return Ok(None);
         };
@@ -221,77 +292,25 @@ impl ProjectedLevel<'_> {
 }
 
 impl RecursiveCandidateContext<'_, '_> {
-    /// The projected-L2 forms of `core`'s candidates, under every draw
-    /// [`projected_draws`] offers: A on the Euclidean key of `cap_Z2` at the
-    /// drawn family's `Γ`, the response in `level`'s digits.
+    /// The projected-L2 forms of `core`'s candidates, with the response in
+    /// `level`'s digits, under every draw and A matrix
+    /// [`ProjectedLevel::inner_routes`] offers.
     fn projected_l2_candidates(
         &self,
         level: &ProjectedLevel<'_>,
         mut core: RecursiveCandidateCore,
         relation_domain: RelationSearchDomain,
     ) -> Result<Vec<(CommittedGroupParams, CheckedFoldLevel)>, AkitaError> {
-        let policy = self.request.policy;
-        let d_a = self.request.dimensions.d_a();
         core.num_digits_fold = level.response_digits.fold_digits();
-        let response_cells = checked::product([core.inner_commit_matrix.input_width(), d_a])
-            .ok_or_else(|| AkitaError::InvalidSetup("response width overflow".into()))?;
-        let mut projected = Vec::new();
-        let response_shape = PhysicalL2NormProofShape::Direct {
-            physical_response_len: response_cells,
+        let Some(probe) = self
+            .candidates_from_core(&core, relation_domain)?
+            .into_iter()
+            .next()
+        else {
+            return Ok(Vec::new());
         };
-        for (config, filter) in projected_draws(self.request.opening, d_a) {
-            // `cap_Z2` and `Γ` read only the response and the draw, which no
-            // slice count or relation transition changes.
-            let Some(mut probe) = self
-                .candidates_from_core(&core, relation_domain)?
-                .into_iter()
-                .next()
-            else {
-                return Ok(projected);
-            };
-            if level
-                .attach_stored_form(&mut probe, config, filter)?
-                .is_none()
-            {
-                continue;
-            }
-            let Some(cap_z2) = probe.projected_response_cap()? else {
-                continue;
-            };
-            // A packed group draws a certified filter only on an L2 A route
-            // (`GroupOpenPhaseParams::fold_challenge_family`). The probe's A
-            // takes the key of `cap_Z2` at `Γ = 1`, which A at the drawn
-            // `Γ ≥ 1` only raises.
-            if self.request.opening.is_coefficient_packing() && filter == ChallengeFilter::Certified
-            {
-                let Some(inner) = l2_inner_matrix(
-                    policy,
-                    d_a,
-                    core.inner_commit_matrix.input_width(),
-                    1,
-                    cap_z2,
-                    response_shape,
-                )?
-                else {
-                    continue;
-                };
-                probe.own_group_mut().profile.inner.matrix = inner;
-            }
-            let gamma = probe
-                .own_group()
-                .fold_challenge_family(probe.fold_challenge_rule())?
-                .collision_operator_bound();
-            let Some(inner) = l2_inner_matrix(
-                policy,
-                d_a,
-                core.inner_commit_matrix.input_width(),
-                gamma,
-                cap_z2,
-                response_shape,
-            )?
-            else {
-                continue;
-            };
+        let mut projected = Vec::new();
+        for (config, filter, inner) in level.inner_routes(&probe, self.request.opening)? {
             let l2_core = RecursiveCandidateCore {
                 inner_commit_matrix: inner,
                 ..core.clone()
@@ -314,9 +333,8 @@ impl RecursiveCandidateContext<'_, '_> {
 
 /// Extension seam: projected L2 norm check (#538). The projected-L2 forms of
 /// the root `seed`, an L∞ root of one group opened by `opening`, in each
-/// response digits `offer` names at the root, under every draw
-/// [`projected_draws`] offers: A on the Euclidean key of `cap_Z2` at the
-/// drawn family's `Γ`, and B over A's rank.
+/// response digits `offer` names at the root, under every draw and A matrix
+/// [`ProjectedLevel::inner_routes`] offers, and B over A's rank.
 pub(crate) fn projected_root_forms(
     policy: &PlannerPolicy,
     offer: ProjectedL2Offer<'_>,
@@ -332,12 +350,6 @@ pub(crate) fn projected_root_forms(
     {
         return Ok(Vec::new());
     }
-    let d_a = seed.d_a();
-    let inner_width = seed.inner().matrix.input_width();
-    let response_shape = PhysicalL2NormProofShape::Direct {
-        physical_response_len: checked::product([inner_width, d_a])
-            .ok_or_else(|| AkitaError::InvalidSetup("response width overflow".into()))?,
-    };
     let mut forms = Vec::new();
     for (response_digits, splits) in offer.forms_at(0) {
         if let ProjectedSplits::Only(split) = splits {
@@ -354,36 +366,10 @@ pub(crate) fn projected_root_forms(
             response_digits,
             predecessor: FoldPredecessor::Root,
         };
-        for (config, filter) in projected_draws(opening, d_a) {
-            let mut params = seed.clone();
-            params.own_group_mut().opening.num_digits_fold = response_digits.fold_digits();
-            if level
-                .attach_stored_form(&mut params, config, filter)?
-                .is_none()
-            {
-                continue;
-            }
-            let Some(cap_z2) = params.projected_response_cap()? else {
-                continue;
-            };
-            // As for a recursive level (`projected_l2_candidates`).
-            if opening.is_coefficient_packing() && filter == ChallengeFilter::Certified {
-                let Some(inner) =
-                    l2_inner_matrix(policy, d_a, inner_width, 1, cap_z2, response_shape)?
-                else {
-                    continue;
-                };
-                params.own_group_mut().profile.inner.matrix = inner;
-            }
-            let gamma = params
-                .own_group()
-                .fold_challenge_family(params.fold_challenge_rule())?
-                .collision_operator_bound();
-            let Some(inner) =
-                l2_inner_matrix(policy, d_a, inner_width, gamma, cap_z2, response_shape)?
-            else {
-                continue;
-            };
+        let mut probe = seed.clone();
+        probe.own_group_mut().opening.num_digits_fold = response_digits.fold_digits();
+        for (config, filter, inner) in level.inner_routes(&probe, opening)? {
+            let mut params = probe.clone();
             let own = params.own_group().profile;
             let Some(outer) = derive_outer_commitment_candidate(OuterCommitmentCandidateRequest {
                 policy,
