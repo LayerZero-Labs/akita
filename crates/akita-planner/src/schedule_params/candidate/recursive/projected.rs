@@ -5,9 +5,10 @@ use super::*;
 use akita_challenges::FoldChallengeDistribution;
 use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq, SisL2TableKey};
 use akita_params::{
-    projected_acceptance_cap, AttemptMargin, ChallengeFilter, CheckedFoldLevel, FoldPredecessor,
-    OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params,
-    ProjectedResponseDigits, ScheduleSisBound, WitnessCoeffBound,
+    projected_acceptance_cap, AttemptMargin, ChallengeFilter, CheckedFoldLevel,
+    CommitmentPayloadMode, CommitmentPayloadPhase, FoldPredecessor, OuterCommitMatrixParams,
+    PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params, ProjectedResponseDigits,
+    ScheduleSisBound, WitnessCoeffBound,
 };
 use akita_schedules::planner_support::l2_inner_matrix;
 
@@ -15,16 +16,24 @@ use akita_schedules::planner_support::l2_inner_matrix;
 /// abort per attempt is part of the level's pool-exhaustion limit.
 const HONEST_ABORT_BITS: u32 = 40;
 
-/// The draws a projected-L2 level at `d_a` may make: the production family
-/// unfiltered, and certified both the production family and the selective-L2
-/// shell. A certified draw needs a certificate row for its family at `d_a`
-/// (`ChallengeFilter::check_config`), which the production family has at 128,
-/// 256 and 512 and the `(31, 11)` shell at 64. The planner keeps the cheapest.
-fn projected_draws(d_a: usize) -> Vec<(FoldChallengeDistribution, ChallengeFilter)> {
-    let production = FoldChallengeDistribution::production_for_ring_dim(d_a);
+/// The draws a projected-L2 level opening by `opening` at `d_a` may make at
+/// its draw dimension (`d_a`, or the packing subring's `s`): the production
+/// family unfiltered and certified, and on an evaluation-trace level also the
+/// certified selective-L2 shell. A packing opening fixes the production
+/// family at `s` (`SubringCoefficientPackingGeometry::fold_challenge_config`).
+/// A certified draw needs a certificate row for its family at the draw
+/// dimension (`ChallengeFilter::check_config`), which the production family
+/// has at 128, 256 and 512 and the `(31, 11)` shell at 64. The planner keeps
+/// the cheapest.
+fn projected_draws(
+    opening: PlannerOpeningCandidate,
+    d_a: usize,
+) -> Vec<(FoldChallengeDistribution, ChallengeFilter)> {
+    let production =
+        FoldChallengeDistribution::production_for_ring_dim(opening.challenge_dimension(d_a));
     let shell = akita_challenges::selective_l2_challenge_config(d_a)
         .map(FoldChallengeDistribution::SignedSparse)
-        .filter(|shell| Some(shell) != production.as_ref());
+        .filter(|shell| !opening.is_coefficient_packing() && Some(shell) != production.as_ref());
     production
         .map(|config| (config, ChallengeFilter::Unfiltered))
         .into_iter()
@@ -101,10 +110,10 @@ impl ProjectedLevel<'_> {
     }
 
     /// Re-key B and D on the Euclidean keys their square-sum caps price, at
-    /// their least secure ranks, and admit the level against the level checks
-    /// that do not read its successor, the prover's capacity and the
-    /// pool-exhaustion limit. Returns the level with its check. `None` when no
-    /// key or rank serves, or the level fails one.
+    /// their least secure ranks, and admit the level against its compression
+    /// ladder, the level checks that do not read its successor, the prover's
+    /// capacity and the pool-exhaustion limit. Returns the level with its
+    /// check. `None` when no key or rank serves, or the level fails one.
     fn finish(
         &self,
         mut params: CommittedGroupParams,
@@ -145,6 +154,11 @@ impl ProjectedLevel<'_> {
         };
         params.own_group_mut().profile.outer.matrix = outer;
         params.open_matrix = open;
+        // The re-keyed ranks size the B and D images a compressed payload
+        // compresses.
+        if !params.compression_sources_supported()? {
+            return Ok(None);
+        }
         let predecessor = WitnessCoeffBound::HalfOpen(self.predecessor_coeff_abs);
         // The checks on the round count `ν` run at each successor
         // (`suffix_dp::edge_payload_bytes`).
@@ -182,8 +196,8 @@ impl ProjectedLevel<'_> {
 
 impl RecursiveCandidateContext<'_, '_> {
     /// The projected-L2 forms of `core`'s candidates, under every draw
-    /// [`projected_draws`] offers: A on the Euclidean key of `cap_Z2`, the
-    /// response in `level`'s digits.
+    /// [`projected_draws`] offers: A on the Euclidean key of `cap_Z2` at the
+    /// drawn family's `Γ`, the response in `level`'s digits.
     fn projected_l2_candidates(
         &self,
         level: &ProjectedLevel<'_>,
@@ -196,7 +210,10 @@ impl RecursiveCandidateContext<'_, '_> {
         let response_cells = checked::product([core.inner_commit_matrix.input_width(), d_a])
             .ok_or_else(|| AkitaError::InvalidSetup("response width overflow".into()))?;
         let mut projected = Vec::new();
-        for (config, filter) in projected_draws(d_a) {
+        let response_shape = PhysicalL2NormProofShape::Direct {
+            physical_response_len: response_cells,
+        };
+        for (config, filter) in projected_draws(self.request.opening, d_a) {
             // `cap_Z2` and `Γ` read only the response and the draw, which no
             // slice count or relation transition changes.
             let Some(mut probe) = self
@@ -215,6 +232,25 @@ impl RecursiveCandidateContext<'_, '_> {
             let Some(cap_z2) = probe.projected_response_cap()? else {
                 continue;
             };
+            // A packed group draws a certified filter only on an L2 A route
+            // (`GroupOpenPhaseParams::fold_challenge_family`). The probe's A
+            // takes the key of `cap_Z2` at `Γ = 1`, which A at the drawn
+            // `Γ ≥ 1` only raises.
+            if self.request.opening.is_coefficient_packing() && filter == ChallengeFilter::Certified
+            {
+                let Some(inner) = l2_inner_matrix(
+                    policy,
+                    d_a,
+                    core.inner_commit_matrix.input_width(),
+                    1,
+                    cap_z2,
+                    response_shape,
+                )?
+                else {
+                    continue;
+                };
+                probe.own_group_mut().profile.inner.matrix = inner;
+            }
             let gamma = probe
                 .own_group()
                 .fold_challenge_family(probe.fold_challenge_rule())?
@@ -225,9 +261,7 @@ impl RecursiveCandidateContext<'_, '_> {
                 core.inner_commit_matrix.input_width(),
                 gamma,
                 cap_z2,
-                PhysicalL2NormProofShape::Direct {
-                    physical_response_len: response_cells,
-                },
+                response_shape,
             )?
             else {
                 continue;
@@ -263,11 +297,9 @@ enum ProjectedLevelRefusal {
     /// The level's witness is not balanced digits, so its predecessor bound
     /// has no signed-digit form.
     UnbalancedSource,
-    /// The level opens by coefficient packing.
-    CoefficientPacking,
-    /// The level's witness has more than one chunk.
-    MultiChunk,
-    /// The level's payload is compressed.
+    /// The level's payload is compressed where the protocol also admits a
+    /// raw one (`CommitmentPayloadPhase::candidate_modes`), so the level
+    /// offers its forms on the raw payload only.
     CompressedPayload,
     /// The level follows a layout guide.
     LayoutGuide,
@@ -288,9 +320,11 @@ struct EligibleLevel {
 
 /// The level `request` plans, when it may carry projected-L2 forms: a level
 /// the search offers forms at, at the opening radix and ring dimensions of a
-/// form that names one split, opening by evaluation trace a witness of one
-/// chunk of balanced digits, with a raw payload and no setup prefix or layout
-/// guide, and no projected-L2 level before it.
+/// form that names one split, reading balanced digits, with no setup prefix,
+/// layout guide or projected-L2 level before it, and with a raw payload, or a
+/// compressed one where the protocol admits no other. It may open by
+/// evaluation trace or by coefficient packing, on one witness chunk or
+/// several.
 ///
 /// # Errors
 ///
@@ -321,20 +355,21 @@ fn eligibility(
     let crate::InnerBasisSource::BalancedDigits { log_basis } = request.source else {
         return Err(ProjectedLevelRefusal::UnbalancedSource);
     };
-    if request.opening.is_coefficient_packing() {
-        return Err(ProjectedLevelRefusal::CoefficientPacking);
-    }
-    if search.num_chunks != 1 {
-        return Err(ProjectedLevelRefusal::MultiChunk);
-    }
-    if request.payload_mode.is_compressed() {
-        return Err(ProjectedLevelRefusal::CompressedPayload);
-    }
     if request.guide.is_some() {
         return Err(ProjectedLevelRefusal::LayoutGuide);
     }
-    if search.setup_prefixes.iter().any(Option::is_some) {
+    let consumes_setup_prefix = search.setup_prefixes.iter().any(Option::is_some);
+    if consumes_setup_prefix {
         return Err(ProjectedLevelRefusal::SetupPrefix);
+    }
+    // The raw suffix issues a compressed request only where both phases admit
+    // compression alone, so the compressed prefix's modes are the request's.
+    if request.payload_mode.is_compressed()
+        && CommitmentPayloadPhase::CompressedPrefix
+            .candidate_modes(request.fold_level, consumes_setup_prefix)
+            .contains(&CommitmentPayloadMode::Raw)
+    {
+        return Err(ProjectedLevelRefusal::CompressedPayload);
     }
     Ok(EligibleLevel {
         forms,

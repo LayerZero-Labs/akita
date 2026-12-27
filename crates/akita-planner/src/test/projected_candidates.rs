@@ -1,10 +1,13 @@
 use super::*;
 use crate::response_model::SourceMomentEstimate;
-use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
+use akita_config::proof_optimized::fp128::{Dense, OneHot, OneHotMultiChunkW2R3};
+use akita_config::{policy_of, CommitmentConfig};
 use akita_params::sis::InnerCommitSecurityRoute;
 use akita_params::{
-    ChunkedWitnessCfg, CommitmentPayloadMode, FoldPredecessor, FoldProofShape, ProjectedL2Levels,
-    ProjectedL2Placement, ProjectedResponseDigits, WitnessCoeffBound,
+    ChunkedWitnessCfg, CommitmentPayloadMode, CommitmentSliceCount, CompressionChainPlan,
+    FoldPredecessor, FoldProofShape, MultiChunkProfileId, ProjectedL2Levels, ProjectedL2Placement,
+    ProjectedResponseDigits, WitnessChunkShape, WitnessCoeffBound, WitnessTailShape,
+    MAX_WITNESS_CHUNKS,
 };
 
 const PREDECESSOR_LOG_BASIS: u32 = 3;
@@ -66,6 +69,104 @@ fn level_request(
     }
 }
 
+/// The fp128 one-hot policy of `Cfg` under `chunking` with a `Direct`
+/// projected-L2 level at fold 1; `None` in a build without the
+/// `projected-l2` feature.
+fn packed_policy<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> Option<PlannerPolicy> {
+    let placement = ProjectedL2Placement {
+        levels: ProjectedL2Levels::At {
+            fold_level: 1,
+            response_digits: ProjectedResponseDigits::Direct,
+        },
+        outer_opening_ring_dims: &[64],
+    };
+    if !crate::projected_l2_build() {
+        return None;
+    }
+    let mut policy = policy_of::<Cfg>(chunking);
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
+    policy.projected_l2 = Some(placement);
+    Some(policy)
+}
+
+/// The compressed request planning fold 1 at `d_A = 256`, `d_B = d_D = 64`,
+/// packing at `s`, from a balanced-digit witness of `current_witness_len`
+/// coefficients laid out as `input_chunks`, opening in radix
+/// `2^log_basis_open`. Every fold-1 payload is compressed
+/// (`CommitmentPayloadPhase::candidate_modes`).
+fn packed_request(
+    policy: &PlannerPolicy,
+    s: usize,
+    current_witness_len: usize,
+    input_chunks: Option<WitnessChunkShape>,
+    log_basis_open: u32,
+) -> RecursiveCandidateRequest<'_> {
+    let dimensions = CommitmentRingDims {
+        inner: 256,
+        outer: 64,
+        opening: 64,
+    };
+    RecursiveCandidateRequest {
+        input_chunks,
+        policy,
+        payload_mode: CommitmentPayloadMode::Compressed,
+        opening: PlannerOpeningCandidate::coefficient_packing(
+            policy.claim_ext_degree,
+            dimensions,
+            s,
+        )
+        .unwrap()
+        .unwrap(),
+        dimensions,
+        current_witness_len,
+        source: crate::InnerBasisSource::BalancedDigits {
+            log_basis: PREDECESSOR_LOG_BASIS,
+        },
+        log_basis_inner: PREDECESSOR_LOG_BASIS,
+        log_basis_open,
+        fold_level: 1,
+        source_moment: None,
+        relation_traversal_order: RelationTraversalOrder::Canonical,
+        follows_projected_l2_level: false,
+        projected_l2_offer: policy.projected_l2.and_then(|placement| {
+            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
+        }),
+        guide: None,
+    }
+}
+
+/// A two-chunk W2R3 fold-1 request of 400,000 coefficients packing at
+/// `s = 128`: two equal bodies, then an unaligned tail and a 64-aligned one.
+fn two_chunk_request(policy: &PlannerPolicy) -> RecursiveCandidateRequest<'_> {
+    let mut tail = WitnessTailShape::default();
+    tail.push_step(1, 41_280).unwrap();
+    tail.push_step(64, 53_312).unwrap();
+    let mut body_lengths = [0; MAX_WITNESS_CHUNKS];
+    body_lengths[..2].fill(152_704);
+    let chunks = WitnessChunkShape {
+        body_lengths,
+        num_chunks: 2,
+        tail,
+    };
+    packed_request(policy, 128, 400_000, Some(chunks), 6)
+}
+
+/// The fold candidates the packed `request` plans under `fold_policy`; the
+/// combined view refuses a packing opening.
+fn packed_folds(
+    request: RecursiveCandidateRequest<'_>,
+    fold_policy: FoldCandidatePolicy,
+) -> Vec<FoldCandidate> {
+    derive_fold_candidates(
+        request,
+        RecursiveFoldWork::direct(RelationSearchDomain::QuotientOnly),
+        fold_policy,
+    )
+    .unwrap()
+}
+
 /// The fold candidates the suffix search plans for `request`.
 fn planned_folds(request: RecursiveCandidateRequest<'_>) -> Vec<FoldCandidate> {
     derive_recursive_candidate_views(
@@ -98,28 +199,16 @@ fn projected_forms(
     ))))
 }
 
-/// A response digit of radix `2^15` fits the prover's `i16` cells and one of
-/// radix `2^16` does not (`ProverCapacity::admit_fold`), so radix 8 and radix
-/// 15 have projected-L2 forms and radix 16 none; a one-digit response takes
-/// the opening radix. Every form derives its shape at its predecessor's bound
-/// and carries the level check that bound gives, which the suffix search
-/// reuses for the form's witness energy and at every edge.
-#[test]
-fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
-    let digit_norm = |log_basis| ProjectedResponseDigits::DigitNorm {
-        fold_digits: 2,
-        log_basis,
-    };
-    let Some(radix_8) = projected_forms(digit_norm(8), 2) else {
-        return;
-    };
+/// Each form's shape at its predecessor's balanced-digit bound, which the
+/// level check the form carries gives, as the suffix search reuses it for the
+/// form's witness energy and at every edge.
+fn derive_shapes(forms: &[FoldCandidate], extension_degree: usize) -> Vec<FoldProofShape> {
     let predecessor = FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
         akita_params::balanced_signed_digit_abs_bound(PREDECESSOR_LOG_BASIS).unwrap(),
     ));
-    let extension_degree =
-        policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked()).claim_ext_degree;
-    let derive_all = |forms: Vec<FoldCandidate>| {
-        for fold in &forms {
+    forms
+        .iter()
+        .map(|fold| {
             let params = &fold.params;
             let opening_layout = params
                 .opening_layout_for_final_group(params.group())
@@ -136,19 +225,42 @@ fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
                 CheckedFoldLevel::new(params, &opening_layout, extension_degree, predecessor)
                     .unwrap();
             assert_eq!(fold.checked_level.as_ref(), Some(&checked_level));
+            let shape = FoldProofShape::derive(
+                params,
+                &opening_layout,
+                extension_degree,
+                relation_geometry,
+                predecessor,
+                None,
+            )
+            .unwrap();
             assert_eq!(
                 checked_level.proof_shape(relation_geometry, None).unwrap(),
-                FoldProofShape::derive(
-                    params,
-                    &opening_layout,
-                    extension_degree,
-                    relation_geometry,
-                    predecessor,
-                    None,
-                )
-                .unwrap()
+                shape
             );
-        }
+            shape
+        })
+        .collect()
+}
+
+/// A response digit of radix `2^15` fits the prover's `i16` cells and one of
+/// radix `2^16` does not (`ProverCapacity::admit_fold`), so radix 8 and radix
+/// 15 have projected-L2 forms and radix 16 none; a one-digit response takes
+/// the opening radix. Every form derives its shape at its predecessor's bound
+/// from the level check it carries.
+#[test]
+fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
+    let digit_norm = |log_basis| ProjectedResponseDigits::DigitNorm {
+        fold_digits: 2,
+        log_basis,
+    };
+    let Some(radix_8) = projected_forms(digit_norm(8), 2) else {
+        return;
+    };
+    let extension_degree =
+        policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked()).claim_ext_degree;
+    let derive_all = |forms: Vec<FoldCandidate>| {
+        derive_shapes(&forms, extension_degree);
         forms.len()
     };
     assert!(derive_all(radix_8) > 0);
@@ -278,11 +390,10 @@ fn every_fold_path_plans_the_same_projected_forms() {
 }
 
 /// A placed level offers no projected-L2 forms when it carries a setup
-/// prefix, which the forms are built without, or opens by coefficient
-/// packing: the refusals that keep the setup-prefixed states and the packed
-/// levels of the frontier fold path without them.
+/// prefix, which the forms are built without: the refusal that keeps the
+/// setup-prefixed states of the frontier fold path without them.
 #[test]
-fn a_placed_level_refuses_a_setup_prefix_and_coefficient_packing() {
+fn a_placed_level_refuses_a_setup_prefix() {
     let Some(policy) = placed_policy(
         ProjectedResponseDigits::DigitNorm {
             fold_digits: 2,
@@ -308,28 +419,220 @@ fn a_placed_level_refuses_a_setup_prefix_and_coefficient_packing() {
         eligibility(&request, &search).err(),
         Some(ProjectedLevelRefusal::SetupPrefix)
     );
+}
 
-    let dimensions = CommitmentRingDims {
-        inner: 256,
-        outer: 128,
-        opening: 64,
+/// A placed level past fold 1, where the protocol admits a raw payload as
+/// well as a compressed one, offers its projected-L2 forms on the raw
+/// payload only.
+#[test]
+fn a_placed_level_with_a_raw_payload_refuses_its_compressed_one() {
+    let Some(policy) = placed_policy(ProjectedResponseDigits::Direct, 2) else {
+        return;
     };
-    let packed = RecursiveCandidateRequest {
-        opening: PlannerOpeningCandidate::coefficient_packing(
-            policy.claim_ext_degree,
-            dimensions,
+    let request = |payload_mode| RecursiveCandidateRequest {
+        payload_mode,
+        ..level_request(&policy, 2, 494_848, None)
+    };
+    let search = prepare_recursive_level_search(
+        &request(CommitmentPayloadMode::Raw),
+        RecursiveSetupPrefix::None,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(eligibility(&request(CommitmentPayloadMode::Raw), &search).is_ok());
+    assert_eq!(
+        eligibility(&request(CommitmentPayloadMode::Compressed), &search).err(),
+        Some(ProjectedLevelRefusal::CompressedPayload)
+    );
+}
+
+/// A level that packs at `s` draws its challenges at `s`, not at `d_A`
+/// (`ChallengeFilter::check_config`). At `s = 128` on `d_A = 256` its forms
+/// draw the production family at 128, unfiltered and certified, and key A at
+/// the drawn family's `Γ`; at `s = 64`, where the production family has no
+/// certificate row, they draw it unfiltered only. Each form derives its shape
+/// at its predecessor's bound.
+#[test]
+fn packed_forms_draw_at_the_challenge_subring() {
+    let Some(policy) = packed_policy::<OneHot>(ChunkedWitnessCfg::default_non_chunked()) else {
+        return;
+    };
+    let forms_at = |s| {
+        projected(packed_folds(
+            packed_request(&policy, s, 300_000, None, 5),
+            FoldCandidatePolicy::Best,
+        ))
+    };
+    let filters = |forms: &[FoldCandidate], s| {
+        let mut filters = Vec::new();
+        for FoldCandidate { params, .. } in forms {
+            let config = params.own_group().opening.fold_challenge_config;
+            assert!(config.is_production_for_ring_dim(s), "{config:?}");
+            let stored = params.projected_l2.as_ref().unwrap();
+            if !filters.contains(&stored.challenge_filter) {
+                filters.push(stored.challenge_filter);
+            }
+        }
+        filters
+    };
+    let at_128 = forms_at(128);
+    assert_eq!(
+        filters(&at_128, 128),
+        [ChallengeFilter::Unfiltered, ChallengeFilter::Certified]
+    );
+    for FoldCandidate { params, .. } in &at_128 {
+        let a = params.inner().matrix;
+        let gamma = params
+            .own_group()
+            .fold_challenge_family(params.fold_challenge_rule())
+            .unwrap()
+            .collision_operator_bound();
+        let keyed = l2_inner_matrix(
+            &policy,
+            a.ring_dimension(),
+            a.input_width(),
+            gamma,
+            params.projected_response_cap().unwrap().unwrap(),
+            PhysicalL2NormProofShape::Direct {
+                physical_response_len: a.input_width() * a.ring_dimension(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(a, keyed);
+    }
+    derive_shapes(&at_128, policy.claim_ext_degree);
+    assert_eq!(filters(&forms_at(64), 64), [ChallengeFilter::Unfiltered]);
+}
+
+/// A two-chunk packed level's forms open both chunks: each bounds one
+/// response square set per chunk, and keys A at its `cap_Z2`, which bounds
+/// the chunks' responses together.
+#[test]
+fn a_two_chunk_packed_level_bounds_each_chunks_response() {
+    let Some(policy) = packed_policy::<OneHotMultiChunkW2R3>(MultiChunkProfileId::W2R3.cfg())
+    else {
+        return;
+    };
+    let forms = projected(packed_folds(
+        two_chunk_request(&policy),
+        FoldCandidatePolicy::Best,
+    ));
+    assert!(!forms.is_empty());
+    let shapes = derive_shapes(&forms, policy.claim_ext_degree);
+    for (FoldCandidate { params, .. }, shape) in forms.iter().zip(&shapes) {
+        assert_eq!(params.witness_chunk.num_chunks, 2);
+        let responses: Vec<_> = shape
+            .projected_l2()
+            .unwrap()
+            .square_sets()
+            .iter()
+            .filter(|set| set.cells() == ProjectedCells::Response)
+            .map(|set| set.span())
+            .collect();
+        let [first, second] = responses.as_slice() else {
+            panic!("{responses:?}");
+        };
+        assert!(first.end <= second.start);
+        // `⌈(√(2·Z_acc) + 2)²⌉ = 2·Z_acc + 4 + ⌈√(32·Z_acc)⌉` on two chunks of
+        // direct responses.
+        let z_acc = params
+            .projected_l2
+            .as_ref()
+            .unwrap()
+            .response_acceptance_cap;
+        let cross = (32 * z_acc).isqrt();
+        let cross = if cross * cross == 32 * z_acc {
+            cross
+        } else {
+            cross + 1
+        };
+        let cap_z2 = params.projected_response_cap().unwrap().unwrap();
+        assert_eq!(cap_z2, 2 * z_acc + 4 + cross);
+        let a = params.inner().matrix;
+        assert_eq!(
+            Some(a),
+            l2_inner_matrix(
+                &policy,
+                a.ring_dimension(),
+                a.input_width(),
+                params
+                    .own_group()
+                    .fold_challenge_family(params.fold_challenge_rule())
+                    .unwrap()
+                    .collision_operator_bound(),
+                cap_z2,
+                PhysicalL2NormProofShape::Direct {
+                    physical_response_len: a.input_width() * a.ring_dimension(),
+                },
+            )
+            .unwrap()
+        );
+    }
+}
+
+/// Both fold policies plan the same projected-L2 forms at a packed level.
+#[test]
+fn both_fold_policies_plan_the_same_packed_forms() {
+    let Some(policy) = packed_policy::<OneHotMultiChunkW2R3>(MultiChunkProfileId::W2R3.cfg())
+    else {
+        return;
+    };
+    let fold_path = |fold_policy| projected(packed_folds(two_chunk_request(&policy), fold_policy));
+    let best = fold_path(FoldCandidatePolicy::Best);
+    assert!(!best.is_empty());
+    assert_eq!(
+        fold_path(FoldCandidatePolicy::Frontier(SplitBoundPolicy::Enabled)),
+        best
+    );
+}
+
+/// A compressed level compresses B's image at the rank B's Euclidean key
+/// takes. Here the L∞ candidates slice B up to eight ways at rank one, and the
+/// projected-L2 forms re-key B at rank two; eight slices of two rows at
+/// `d_B = 64` exceed the compression ladder's input, so the form at eight
+/// slices is refused and the rest are planned.
+#[test]
+fn a_compressed_level_refuses_a_form_whose_b_image_outgrows_the_ladder() {
+    let Some(policy) = packed_policy::<OneHot>(ChunkedWitnessCfg::default_non_chunked()) else {
+        return;
+    };
+    let folds = packed_folds(
+        packed_request(&policy, 128, 300_000, None, 5),
+        FoldCandidatePolicy::Frontier(SplitBoundPolicy::Enabled),
+    );
+    let slicing = |projected: bool| {
+        let mut slicing: Vec<_> = folds
+            .iter()
+            .filter(|fold| fold.params.projected_l2.is_some() == projected)
+            .map(|FoldCandidate { params, .. }| {
+                (
+                    params.outer_slice_count(),
+                    params.outer().matrix.output_rank(),
+                )
+            })
+            .collect();
+        slicing.sort_by_key(|&(slices, rank)| (slices.get(), rank));
+        slicing.dedup();
+        slicing
+    };
+    let (one, two, four, eight) = (
+        CommitmentSliceCount::ONE,
+        CommitmentSliceCount::TWO,
+        CommitmentSliceCount::FOUR,
+        CommitmentSliceCount::EIGHT,
+    );
+    assert_eq!(slicing(false), [(one, 1), (two, 1), (four, 1), (eight, 1)]);
+    assert_eq!(slicing(true), [(one, 2), (two, 2), (four, 2)]);
+    let ladder = |slices: CommitmentSliceCount, rank| {
+        CompressionChainPlan::try_for_image(
+            policy.sis_modulus_profile,
+            slices.logical_output_rows(rank).unwrap(),
             64,
         )
         .unwrap()
-        .unwrap(),
-        dimensions,
-        ..request
     };
-    let search = prepare_recursive_level_search(&packed, RecursiveSetupPrefix::None)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        eligibility(&packed, &search).err(),
-        Some(ProjectedLevelRefusal::CoefficientPacking)
-    );
+    assert!(ladder(eight, 1).is_some());
+    assert!(ladder(four, 2).is_some());
+    assert!(ladder(eight, 2).is_none());
 }
