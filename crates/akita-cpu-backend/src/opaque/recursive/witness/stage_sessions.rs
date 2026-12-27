@@ -22,13 +22,6 @@ pub struct CpuStage2SessionHandle<E: Field + 'static> {
 
 /// The prover of a Stage 2 session: a digit-range level's fused range-image
 /// prover, or a projected-L2 level's.
-#[cfg_attr(
-    feature = "projected-l2",
-    expect(
-        clippy::large_enum_variant,
-        reason = "a session holds one prover for its life and never moves it in a round"
-    )
-)]
 enum Stage2Prover<E: Field + 'static> {
     RangeImage(RelationRangeImageProver<E>),
     #[cfg(feature = "projected-l2")]

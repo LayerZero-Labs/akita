@@ -38,6 +38,48 @@ impl<E: Field> DirectScan<E> {
         if self.has_small_modulus_group() {
             return self.evaluate_direct_with_small_modulus::<F>(setup);
         }
+        self.evaluate_partitions::<F>(setup, &self.partitions)
+    }
+
+    /// The `A` role's share of [`Self::evaluate_direct`]: the scan with every
+    /// segment's `D` and `B` terms dropped. Of the witness, the `A` rows'
+    /// setup terms read only the response cells.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::UnsupportedSchedule`] for a plan with a
+    /// small-modulus group, whose `A` matrix this scan does not read, and the
+    /// errors of [`Self::evaluate_direct`].
+    pub(crate) fn evaluate_direct_a_role<F>(
+        &self,
+        setup: &AkitaExpandedSetup<F>,
+    ) -> Result<E, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: ExtField<F> + MulBaseUnreduced<F>,
+    {
+        if self.has_small_modulus_group() {
+            return Err(AkitaError::UnsupportedSchedule(
+                "the A role's setup share of a small-modulus group".into(),
+            ));
+        }
+        let partitions = self
+            .partitions
+            .iter()
+            .map(GroupScanPartition::a_role)
+            .collect::<Vec<_>>();
+        self.evaluate_partitions::<F>(setup, &partitions)
+    }
+
+    fn evaluate_partitions<F>(
+        &self,
+        setup: &AkitaExpandedSetup<F>,
+        partitions: &[GroupScanPartition<E>],
+    ) -> Result<E, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: ExtField<F> + MulBaseUnreduced<F>,
+    {
         let plan = &self.plan;
         match &self.mode {
             DirectScanMode::Lifted { alpha, groups } => {
@@ -52,11 +94,11 @@ impl<E: Field> DirectScan<E> {
                     &alpha_pows_b,
                     &alpha_pows_d,
                     groups,
-                    &self.partitions,
+                    partitions,
                 )
             }
             DirectScanMode::Reduced { groups, .. } => {
-                evaluate_reduced_direct(plan, setup, groups, &self.partitions)
+                evaluate_reduced_direct(plan, setup, groups, partitions)
             }
         }
     }

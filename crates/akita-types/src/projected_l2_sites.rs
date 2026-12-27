@@ -1,17 +1,26 @@
-//! Proof-stream grammar of the projected L2 norm check's message (#538).
+//! Proof-stream grammar of the projected L2 norm check's messages (#538).
 //!
 //! A projected-L2 level absorbs one message after its seeds: every part's
-//! packed image, then every square sum at its fixed width, in shape order.
+//! packed image, then every square sum at its fixed width, in shape order,
+//! then on a shifted level every plane's linear sum at its fixed width. A
+//! shifted level first absorbs its shift message, after the successor
+//! witness's binding and before the seeds: the response shift `T` at its
+//! fixed width (`specs/projected-l2-norm-check.md`, Protocol: shifts and
+//! flip bits). Signed values are two's complement, little-endian.
 
 use crate::GrindingReplay;
 use akita_error::AkitaError;
-use akita_params::ProjectedL2Shape;
+use akita_params::{signed_value_bytes, ProjectedL2Shape, ShiftedResponseSums};
 use akita_projection::ProjectionImage;
 use akita_transcript::{
     PrivateProofChannel, ProofChannel, ProtocolContextRecord, ProtocolMessageKind, ProtocolSiteId,
     SITE_FAMILY_PROJECTED_L2,
 };
 use jolt_field::{CanonicalEncoding, Field};
+
+/// The stage of a level's shift message within its projected-L2 sites; the
+/// level's later message keeps stage 0.
+const SHIFT_MESSAGE_STAGE: u32 = 1;
 
 /// The values of one projected-L2 message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,20 +29,79 @@ pub struct ProjectedL2Message {
     pub images: Vec<ProjectionImage>,
     /// One exact square sum per square set.
     pub square_sums: Vec<u128>,
+    /// On a shifted level, one linear sum `L_k` per response plane: the sum
+    /// of the plane's digits. Empty on a level that shifts nothing.
+    pub linear_sums: Vec<i128>,
+}
+
+/// Append `value` in two's complement, little-endian, in `width` bytes.
+fn push_signed(bytes: &mut Vec<u8>, value: i128, width: usize) -> Result<(), AkitaError> {
+    let fits = width >= 16 || {
+        let bits = 8 * width as u32;
+        bits > 0 && value >= -(1i128 << (bits - 1)) && value < (1i128 << (bits - 1))
+    };
+    let le = value.to_le_bytes();
+    match le.get(..width) {
+        Some(head) if fits => {
+            bytes.extend_from_slice(head);
+            Ok(())
+        }
+        _ => Err(AkitaError::InvalidInput(
+            "a projected L2 signed value exceeds its width".into(),
+        )),
+    }
+}
+
+/// Read a two's complement, little-endian value of `bytes.len() ≤ 16` bytes.
+fn read_signed(bytes: &[u8]) -> Result<i128, AkitaError> {
+    let negative = bytes.last().is_some_and(|&top| top & 0x80 != 0);
+    let mut word = [if negative { 0xff } else { 0 }; 16];
+    word.get_mut(..bytes.len())
+        .ok_or(AkitaError::InvalidProof)?
+        .copy_from_slice(bytes);
+    Ok(i128::from_le_bytes(word))
 }
 
 impl ProjectedL2Message {
-    /// Encode the message in the level's fixed layout.
+    /// The linear sums with the level's shift, as the shifted response-norm
+    /// check reads them; `None` on a level that shifts nothing.
+    fn shifted_sums(
+        &self,
+        shape: &ProjectedL2Shape,
+        shift: Option<i128>,
+    ) -> Result<Option<ShiftedResponseSums<'_>>, AkitaError> {
+        match (shape.response_shift(), shift) {
+            (None, None) if self.linear_sums.is_empty() => Ok(None),
+            (Some(response), Some(shift))
+                if self.linear_sums.len() == response.linear_sum_bounds().len() =>
+            {
+                Ok(Some(ShiftedResponseSums {
+                    shift,
+                    linear_sums: &self.linear_sums,
+                }))
+            }
+            _ => Err(AkitaError::InvalidInput(
+                "projected L2 linear sums or shift do not match the level's shift".into(),
+            )),
+        }
+    }
+
+    /// Encode the message in the level's fixed layout; `shift` is the
+    /// level's response shift `T`, `None` on a level that shifts nothing.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidInput`] when the message does not match
-    /// the shape's part and square-set counts, an image fails its plan, a
-    /// square sum exceeds its cap, or the square sums bound a response norm
-    /// above `cap_Z2` ([`ProjectedL2Shape::check_response_norm`]): every check
-    /// the receiver applies, so a prover message fails here, before the
-    /// transcript absorbs it.
-    pub fn encode(&self, shape: &ProjectedL2Shape) -> Result<Vec<u8>, AkitaError> {
+    /// the shape's part, square-set and plane counts or its shift, an image
+    /// fails its plan, a square sum exceeds its cap, or the sums fail the
+    /// response-norm check ([`ProjectedL2Shape::check_response_norm`]):
+    /// every check the receiver applies, so a prover message fails here,
+    /// before the transcript absorbs it.
+    pub fn encode(
+        &self,
+        shape: &ProjectedL2Shape,
+        shift: Option<i128>,
+    ) -> Result<Vec<u8>, AkitaError> {
         if self.images.len() != shape.parts().len()
             || self.square_sums.len() != shape.square_sets().len()
         {
@@ -41,6 +109,7 @@ impl ProjectedL2Message {
                 "projected L2 message does not match its shape".into(),
             ));
         }
+        let shifted = self.shifted_sums(shape, shift)?;
         let mut bytes = Vec::with_capacity(shape.message_bytes());
         for (part, image) in self.images.iter().enumerate() {
             bytes.extend(image.encode_packed(&shape.projection_plan(part)?)?);
@@ -53,11 +122,16 @@ impl ProjectedL2Message {
             }
             bytes.extend_from_slice(&sum.to_le_bytes()[..set.square_sum_bytes()]);
         }
+        if let Some(response) = shape.response_shift() {
+            for (&sum, &bound) in self.linear_sums.iter().zip(response.linear_sum_bounds()) {
+                push_signed(&mut bytes, sum, signed_value_bytes(bound))?;
+            }
+        }
         shape
-            .check_response_norm(&self.square_sums)
+            .check_response_norm(&self.square_sums, shifted)
             .map_err(|error| match error {
                 AkitaError::InvalidProof => AkitaError::InvalidInput(
-                    "projected L2 square sums bound a response norm above cap_Z2".into(),
+                    "projected L2 sums fail the response-norm check".into(),
                 ),
                 other => other,
             })?;
@@ -65,10 +139,13 @@ impl ProjectedL2Message {
     }
 
     /// Decode a received message, checking every image against its plan,
-    /// every square sum against its cap, and the response norm the square
-    /// sums bound against `cap_Z2`
-    /// ([`ProjectedL2Shape::check_response_norm`]).
-    fn decode(shape: &ProjectedL2Shape, bytes: &[u8]) -> Result<Self, AkitaError> {
+    /// every square sum against its cap, and the response-norm check
+    /// ([`ProjectedL2Shape::check_response_norm`]) with the level's shift.
+    fn decode(
+        shape: &ProjectedL2Shape,
+        bytes: &[u8],
+        shift: Option<i128>,
+    ) -> Result<Self, AkitaError> {
         if bytes.len() != shape.message_bytes() {
             return Err(AkitaError::InvalidProof);
         }
@@ -105,18 +182,104 @@ impl ProjectedL2Message {
                 Ok(sum)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        shape.check_response_norm(&square_sums)?;
-        Ok(Self {
+        let linear_sums = shape
+            .response_shift()
+            .map(|response| {
+                response
+                    .linear_sum_bounds()
+                    .iter()
+                    .map(|&bound| read_signed(take(signed_value_bytes(bound))?))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let message = Self {
             images,
             square_sums,
-        })
+            linear_sums,
+        };
+        shape.check_response_norm(&message.square_sums, message.shifted_sums(shape, shift)?)?;
+        Ok(message)
     }
+}
+
+/// Exchange a shifted projected-L2 level's shift message and decode it; a
+/// level that shifts nothing exchanges nothing and returns `None`.
+///
+/// The prover passes its shift `T`, which is encoded here; the verifier
+/// passes `None` and receives it from the channel.
+///
+/// # Errors
+///
+/// Returns [`AkitaError::InvalidInput`] on a masked channel, for a prover
+/// shift on a level that shifts nothing, or above `T_max`, before any
+/// transcript activity; and [`AkitaError::InvalidProof`] when the received
+/// shift fails the shift check `|T| ≤ T_max`, after which the transcript is
+/// poisoned.
+pub fn projected_l2_shift<F, G>(
+    grinding: &mut G,
+    level: u32,
+    shape: &ProjectedL2Shape,
+    shift: Option<i128>,
+) -> Result<Option<i128>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    G: GrindingReplay<State: PrivateProofChannel<F>>,
+{
+    let Some(response) = shape.response_shift() else {
+        return match shift {
+            None => Ok(None),
+            Some(_) => Err(AkitaError::InvalidInput(
+                "a projected L2 level that shifts nothing has no shift message".into(),
+            )),
+        };
+    };
+    let state = grinding.state_mut();
+    if state.is_masked() {
+        return Err(AkitaError::InvalidInput(
+            "projected L2 norm check requires a clear channel".into(),
+        ));
+    }
+    let width = response.shift_bytes();
+    let mut bytes = Vec::with_capacity(width);
+    match shift {
+        Some(shift) => {
+            response
+                .check_shift(shift)
+                .map_err(|_| AkitaError::InvalidInput("projected L2 shift above T_max".into()))?;
+            push_signed(&mut bytes, shift, width)?;
+        }
+        None => bytes.resize(width, 0),
+    }
+    let len = u64::try_from(width)
+        .map_err(|_| AkitaError::InvalidInput("projected L2 shift length overflow".into()))?;
+    state.context(ProtocolContextRecord::new(
+        ProtocolSiteId {
+            family: SITE_FAMILY_PROJECTED_L2,
+            level,
+            stage: SHIFT_MESSAGE_STAGE,
+            ..ProtocolSiteId::default()
+        }
+        .to_bytes(),
+        ProtocolMessageKind::ProofAtoms as u32,
+        len,
+        len,
+        0,
+    ));
+    state.exchange(&mut bytes)?;
+    let decoded = read_signed(&bytes).and_then(|shift| {
+        response.check_shift(shift)?;
+        Ok(Some(shift))
+    });
+    state.guard(decoded)
 }
 
 /// Exchange a projected-L2 level's message and decode it.
 ///
 /// The prover passes its message, which is encoded here; the verifier passes
-/// `None` and receives the message from the channel.
+/// `None` and receives the message from the channel. `shift` is the level's
+/// response shift ([`projected_l2_shift`]), `None` on a level that shifts
+/// nothing.
 ///
 /// # Errors
 ///
@@ -124,12 +287,13 @@ impl ProjectedL2Message {
 /// exchange would publish the integers, or for a prover message that does not
 /// encode in the shape's layout, before any transcript activity; and
 /// [`AkitaError::InvalidProof`] when the received message has an image outside
-/// its plan, a square sum above its cap or a response norm above `cap_Z2`,
-/// after which the transcript is poisoned.
+/// its plan, a square sum above its cap or sums that fail the response-norm
+/// check, after which the transcript is poisoned.
 pub fn projected_l2_message<F, G>(
     grinding: &mut G,
     level: u32,
     shape: &ProjectedL2Shape,
+    shift: Option<i128>,
     message: Option<&ProjectedL2Message>,
 ) -> Result<ProjectedL2Message, AkitaError>
 where
@@ -143,7 +307,7 @@ where
         ));
     }
     let mut bytes = match message {
-        Some(message) => message.encode(shape)?,
+        Some(message) => message.encode(shape, shift)?,
         None => vec![0; shape.message_bytes()],
     };
     if bytes.len() != shape.message_bytes() {
@@ -166,7 +330,7 @@ where
         0,
     ));
     state.exchange(&mut bytes)?;
-    let decoded = ProjectedL2Message::decode(shape, &bytes);
+    let decoded = ProjectedL2Message::decode(shape, &bytes, shift);
     state.guard(decoded)
 }
 

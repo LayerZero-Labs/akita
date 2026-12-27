@@ -6,7 +6,7 @@ use akita_params::test_fixtures::{projected_l2_relation_geometry, ProjectedL2Fix
 use akita_params::{
     ChallengeFieldOrder, CommitmentPayloadMode, CommittedGroupParams, FlatMatrix, FoldPredecessor,
     FoldProofShape, GrindingPlan, GrindingRun, OpeningClaimsLayout, ProjectedCells, ProjectedPiece,
-    RelationWitnessGeometry, RingOpeningPoint,
+    RelationWitnessGeometry, RingOpeningPoint, SquareSetCells,
 };
 use akita_projection::ProjectionImage;
 use akita_transcript::{new_prover_channel, new_verifier_channel};
@@ -50,7 +50,13 @@ fn split_response_shape() -> ProjectedL2Shape {
     shape
 }
 
-/// A message within every cap: each response half at `cap_Z2 / 2`.
+/// The shift a shifted level's prover sends: with every plane at its cap
+/// and zero linear sums, `|T|·N` stays within the shifted response-norm
+/// check's slack at 512 cells per plane.
+const SHIFT: i128 = -3;
+
+/// A message within every cap: each response half at `cap_Z2 / 2`, or on a
+/// shifted level every plane at its cap with zero linear sums.
 fn message(shape: &ProjectedL2Shape, coordinate: i64) -> ProjectedL2Message {
     ProjectedL2Message {
         images: shape
@@ -63,10 +69,24 @@ fn message(shape: &ProjectedL2Shape, coordinate: i64) -> ProjectedL2Message {
             .iter()
             .map(|set| match set.cells() {
                 ProjectedCells::Response => RESPONSE_CAP / 2,
-                _ => set.cap(),
+                ProjectedCells::ResponsePlane { .. } => set.cap(),
+                ProjectedCells::Opening | ProjectedCells::InnerImage
+                    if shape.response_shift().is_some() =>
+                {
+                    0
+                }
+                ProjectedCells::Opening | ProjectedCells::InnerImage => set.cap(),
             })
             .collect(),
+        linear_sums: shape
+            .response_shift()
+            .map_or_else(Vec::new, |shift| vec![0; shift.linear_sum_bounds().len()]),
     }
+}
+
+/// The shift `shape`'s prover sends: [`SHIFT`] on a shifted level.
+fn shift_of(shape: &ProjectedL2Shape) -> Option<i128> {
+    shape.response_shift().map(|_| SHIFT)
 }
 
 fn plan(shape: &ProjectedL2Shape) -> GrindingPlan {
@@ -104,7 +124,7 @@ fn prove(shape: &ProjectedL2Shape, sent: &ProjectedL2Message) -> Draws {
     let mut state = new_prover_channel(b"projected-l2-front");
     let mut prover = ProverGrinding::new(&mut state, &plan);
     let seeds = prover.projection_seeds(LEVEL, shape.parts().len()).unwrap();
-    projected_l2_message::<F, _>(&mut prover, LEVEL, shape, Some(sent)).unwrap();
+    projected_l2_message::<F, _>(&mut prover, LEVEL, shape, None, Some(sent)).unwrap();
     let lambda = prover
         .grinded_ext_challenges::<F>(
             GrindingSite::ProjectionLambda { level: LEVEL },
@@ -319,10 +339,12 @@ impl RingSwitchLevel {
         )
         .unwrap();
         let sent = message(shape, 1);
+        let shift = shift_of(shape);
         let mut state = new_prover_channel(Self::LABEL);
         let mut prover = ProverGrinding::new(&mut state, &plan);
+        projected_l2_shift::<F, _>(&mut prover, LEVEL, shape, shift).unwrap();
         let seeds = prover.projection_seeds(LEVEL, shape.parts().len()).unwrap();
-        projected_l2_message::<F, _>(&mut prover, LEVEL, shape, Some(&sent)).unwrap();
+        projected_l2_message::<F, _>(&mut prover, LEVEL, shape, shift, Some(&sent)).unwrap();
         let drawn = draws
             .iter()
             .map(|&(site, count)| {
@@ -403,6 +425,7 @@ fn only_a_compressed_level_draws_tau_c_and_rho_c_before_its_stage2_coefficients(
                     level.shape(),
                     &proven.seeds,
                     &proven.sent,
+                    None,
                     &proven
                         .drawn_at(GrindingSite::ProjectionLambda { level: LEVEL })
                         .unwrap(),
@@ -457,5 +480,131 @@ fn a_response_radix_off_the_opening_radix_recomposes_the_response() {
                 .unwrap(),
             Some(vec![F::one(), F::from_u64(1 << WIDE_LOG_BASIS)])
         );
+    });
+}
+
+/// The fixture's two-digit level with a shifted response.
+fn shifted_level() -> RingSwitchLevel {
+    let fixture = ProjectedL2Fixture::with_form(4, 2, ProjectedL2Fixture::stored_shifted_planes);
+    RingSwitchLevel::new(fixture.lp.clone(), &fixture.opening)
+}
+
+/// A shifted level receives its shift before its seeds: the seeds depend on
+/// the shift, and the Stage 2 terms carry it with one linear-sum term per
+/// plane.
+#[test]
+fn a_shifted_level_receives_its_shift_before_its_seeds() {
+    let level = shifted_level();
+    let proven = level.prove();
+    level.verify(&proven, |_, ProjectedL2Replay { terms, .. }| {
+        assert_eq!(terms.linear_sums().len(), 2);
+        assert_eq!(
+            terms,
+            ProjectedL2Terms::new(
+                level.shape(),
+                &proven.seeds,
+                &proven.sent,
+                Some(SHIFT),
+                &proven
+                    .drawn_at(GrindingSite::ProjectionLambda { level: LEVEL })
+                    .unwrap(),
+                &proven
+                    .drawn_at(GrindingSite::Stage2Batch { level: LEVEL })
+                    .unwrap(),
+            )
+            .unwrap()
+        );
+    });
+
+    let plan = &proven.plan;
+    let seeds_after = |shift: i128| {
+        let mut state = new_prover_channel(RingSwitchLevel::LABEL);
+        let mut prover = ProverGrinding::new(&mut state, plan);
+        projected_l2_shift::<F, _>(&mut prover, LEVEL, level.shape(), Some(shift)).unwrap();
+        prover
+            .projection_seeds(LEVEL, level.shape().parts().len())
+            .unwrap()
+    };
+    assert_eq!(seeds_after(SHIFT), proven.seeds);
+    assert_ne!(seeds_after(SHIFT + 1), proven.seeds);
+}
+
+/// One mutation of a shifted level's proof: its shift raised past `T_max`,
+/// a linear sum outside its plane's square sum, or the shift moved so that
+/// `U² + Δ²` passes `N·cap_Z2`. The front rejects each.
+#[test]
+fn a_shifted_level_rejects_each_mutation_of_its_shift_messages() {
+    let level = shifted_level();
+    let shape = level.shape();
+    let proven = level.prove();
+    let bound = shape.response_shift().unwrap().bound() as i128;
+    let encoded = proven.sent.encode(shape, Some(SHIFT)).unwrap();
+    let message_end = encoded.len()
+        + proven
+            .proof
+            .windows(encoded.len())
+            .position(|window| window == encoded)
+            .unwrap();
+    let reject = |tamper: &dyn Fn(&mut Vec<u8>)| {
+        let mut proof = proven.proof.clone();
+        tamper(&mut proof);
+        let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
+        let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
+        ProjectedL2Front::<F>::receive::<F, _>(&mut verifier, LEVEL, shape).err()
+    };
+    assert!(reject(&|_| {}).is_none());
+    for tamper in [
+        &(|proof: &mut Vec<u8>| proof[..2].copy_from_slice(&(bound + 1).to_le_bytes()[..2]))
+            as &dyn Fn(&mut Vec<u8>),
+        &|proof| proof[message_end - 5..message_end - 3].copy_from_slice(&1_201i16.to_le_bytes()),
+        &|proof| proof[..2].copy_from_slice(&(-bound).to_le_bytes()[..2]),
+    ] {
+        assert!(matches!(reject(tamper), Some(AkitaError::InvalidProof)));
+    }
+}
+
+/// At each vertex `x` the relation weight's share on the response cells is
+/// the relation weight at `x` when `x` is a response cell and zero
+/// elsewhere.
+#[test]
+fn the_response_share_is_the_relation_weight_on_the_response_cells() {
+    let level = shifted_level();
+    let proven = level.prove();
+    level.verify(&proven, |rs, _| {
+        let shape = level.shape();
+        let response = shape
+            .square_set_cells()
+            .find_map(|cells| match cells {
+                SquareSetCells::Plane { span, .. } => Some(span),
+                SquareSetCells::Interval(_) => None,
+            })
+            .unwrap();
+        let vars = shape.domain_vars();
+        let vertices = [0, 1, response.start, response.end - 1, response.end]
+            .into_iter()
+            .chain((0..12).map(|step| step * (1 << vars) / 12 + step));
+        let mut inside = 0;
+        for vertex in vertices.filter(|&vertex| vertex < 1 << vars) {
+            let point = (0..vars)
+                .map(|bit| F::from_u64(((vertex >> bit) & 1) as u64))
+                .collect::<Vec<_>>();
+            let (weight, share) = rs
+                .relation_matrix_evaluator
+                .eval_flat_at_point_with_response::<F>(&point, &level.setup, rs.alpha)
+                .unwrap();
+            assert_eq!(
+                weight,
+                rs.relation_matrix_evaluator
+                    .eval_flat_at_point::<F>(&point, &level.setup, rs.alpha)
+                    .unwrap()
+            );
+            if response.contains(&vertex) {
+                inside += usize::from(weight != F::zero());
+                assert_eq!(share, weight, "response cell {vertex}");
+            } else {
+                assert_eq!(share, F::zero(), "cell {vertex}");
+            }
+        }
+        assert!(inside > 0);
     });
 }

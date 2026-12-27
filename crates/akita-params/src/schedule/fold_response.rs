@@ -6,7 +6,9 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 
 use super::{CommittedSourceEncoding, FoldPredecessor, FoldSchedule, FoldSuccessor};
-use crate::layout::projected_l2::{projected_digit_abs, response_top_plane, top_plane_scale};
+use crate::layout::projected_l2::{
+    projected_digit_abs, response_top_plane, top_plane_scale, TopPlaneScale,
+};
 use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{
     balanced_digit_representable_bounds, fold_witness_beta_inf, FoldChallengeNorms,
@@ -414,7 +416,11 @@ fn exact_commit_abs(inner: &InnerRoleParams, cells: Option<WitnessCoeffBound>) -
 /// `response`, under the response digits `digits`: `⌊(response + H_low)/M⌋`
 /// ([`top_plane_scale`]), which is `response` itself at `δ = 1`.
 fn top_fold_digit_abs(digits: GadgetDigits, response: u128) -> Result<u128, AkitaError> {
-    let (top_scale, low_reach) = top_plane_scale(digits).ok_or_else(overflow)?;
+    let TopPlaneScale {
+        top_scale,
+        low_reach,
+        ..
+    } = top_plane_scale(digits).ok_or_else(overflow)?;
     Ok(response.checked_add(low_reach).ok_or_else(overflow)? / top_scale)
 }
 
@@ -535,7 +541,9 @@ impl CommittedGroupParams {
     /// `B` ([`Self::projected_response_digits`]), and in the opening and
     /// inner-image digits a balanced digit of their bases. The top fold digit
     /// of `z = M·top + low`, with `M = B^{δ−1}` and
-    /// `|low| ≤ H_low = (B/2)·(M − 1)/(B − 1)`, is at most `⌊(r + H_low)/M⌋`.
+    /// `|low| ≤ H_low = (B/2)·(M − 1)/(B − 1)`, is at most `⌊(r + H_low)/M⌋`;
+    /// a shifted response decomposes `z + T·1`, whose top digit is at most
+    /// `⌊(r + T_max + H_low)/M⌋` ([`Self::projected_response_shift_bound`]).
     /// A part's `X_j` is the largest bound of its pieces.
     ///
     /// Bounds only, with no storage rule: the level's lift-budget and
@@ -565,7 +573,8 @@ impl CommittedGroupParams {
         let planes = digits.num_digits;
         let top_plane = response_top_plane(digits)?;
         let low = projected_digit_abs(digits.log_basis)?;
-        let top = top_fold_digit_abs(digits, response)?;
+        let shift = self.projected_response_shift_bound()?.unwrap_or(0);
+        let top = top_fold_digit_abs(digits, response.checked_add(shift).ok_or_else(overflow)?)?;
         let response_digit = if top_plane == 0 { top } else { top.max(low) };
         let plane_abs = |plane: u32| match (plane as usize).cmp(&top_plane) {
             std::cmp::Ordering::Less => Ok(low),
