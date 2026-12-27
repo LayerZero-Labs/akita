@@ -34,7 +34,12 @@ default = ["transcript-keccak"]
 test-support = ["akita-params/test-support"]
 # The projected L2 norm check's proof-stream message and Stage 2 terms (#538),
 # and the committed-group profile form of a matrix priced on the Euclidean table.
-projected-l2 = ["akita-params/projected-l2", "dep:akita-projection", "dep:postcard", "dep:serde"]
+projected-l2 = [
+  "akita-params/projected-l2",
+  "dep:akita-projection",
+  "dep:postcard",
+  "dep:serde",
+]
 # Prover-side grinding replay, which searches on a copy of the sponge state.
 prover = ["akita-transcript/prover", "akita-challenges/prover"]
 transcript-blake2b = [

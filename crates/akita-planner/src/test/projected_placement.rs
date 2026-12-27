@@ -242,8 +242,8 @@ fn a_wide_witness_needs_a_wide_coefficient_packing_kernel() {
 
 /// The one-hot schedule with a `Direct` projected-L2 root required plans
 /// that root on a compressed payload as its one projected-L2 level, with B
-/// and D searched down to ring dimension 32, and passes the schedule audit,
-/// whose prover admission reads the root's witness.
+/// and D searched down to ring dimension 32, passes the schedule audit, and
+/// passes the prover admission the planner runs on the root's witness.
 #[test]
 fn a_required_projected_root_is_admitted_and_fits_the_prover() {
     if !crate::projected_l2_build() {
