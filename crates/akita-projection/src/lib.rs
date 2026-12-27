@@ -3,7 +3,7 @@
 //! This crate provides projections over Akita's Q64 and Q128 production primes.
 //!
 //! - [`ProjectionPlan`]: O(1) pre-certified exact-rational topology planner
-//!   supporting power-of-two domains with `nu_z ∈ 10..=26`, with 136-bit
+//!   supporting power-of-two domains with `nu_z ∈ 10..=30`, with 136-bit
 //!   integer-lift soundness and deterministic layer-by-layer `i64` bounds.
 //! - [`project_and_l2_sq_i32`]: forward pass directly on raw `&[i32]` inputs
 //!   fused with exact `B_z = sum z_a^2`.

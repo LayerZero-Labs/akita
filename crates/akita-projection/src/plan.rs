@@ -1,7 +1,7 @@
 //! Exact-rational pre-certified projection plans over Akita's Q64 and Q128 primes.
 //!
 //! [`ProjectionPlan::select_for_modulus`] chooses a pre-certified structured ternary
-//! projection topology for any power-of-two domain `2^nu_z` (`nu_z ∈ 10..=26`)
+//! projection topology for any power-of-two domain `2^nu_z` (`nu_z ∈ 10..=30`)
 //! and bounds `(h_z_bound, z_abs_cap, honest_abort_bits)`,
 //! verifying every exact-rational soundness and deterministic `i64`
 //! non-overflow invariant before admitting the plan:
@@ -54,11 +54,25 @@ pub const HALF_Q64: u128 = (Q64_MODULUS - 1) / 2;
 /// Minimum supported log2 domain size (`2^10 = 1,024`).
 pub const MIN_NU_Z: u32 = 10;
 
-/// Maximum supported log2 domain size (`2^26 = 67,108,864`).
-pub const MAX_NU_Z: u32 = 26;
+/// Maximum supported log2 domain size (`2^30 = 1,073,741,824`).
+pub const MAX_NU_Z: u32 = 30;
 
 /// Minimum `nu_z` that uses the primary 3-layer topology `FB 4g × (43, 43, 40)`.
 pub const THREE_LAYER_MIN_NU_Z: u32 = 14;
+
+/// Largest `nu_z` at which a Q128 plan keeps its fixed radices
+/// ([`ProjectionPlan::radices_for`]). The radices feed
+/// [`TernaryCore::layer_key`](crate::core::TernaryCore::layer_key), so
+/// changing them up to this changes proof bytes.
+const Q128_FIXED_RADICES_MAX_NU_Z: u32 = 26;
+
+/// Largest `nu_z` at which a Q64 plan falls back from the primary topology.
+/// Past it only the primary three-layer topology plans: a two-layer
+/// fallback's upper radix reaches `2^(nu_z - 15)`, and `4 x (56, 56, 56)`
+/// reaches `[32768, 256, 128]` at `nu_z = 30`, outgrowing the storage bounds
+/// of [`crate::transpose`] and [`crate::forward`]; one cap keeps the rule
+/// simple.
+const FALLBACK_MAX_NU_Z: u32 = 26;
 
 /// Maximum number of layers in any certified topology.
 pub const MAX_LAYERS: usize = 3;
@@ -178,7 +192,7 @@ const TWO_LAYER_TIERS: &[HonestCapTier] = &[
     },
 ];
 
-/// Primary 3-layer topology `FB 4g × (43, 43, 40)` for `nu_z ∈ 14..=26`.
+/// Primary 3-layer topology `FB 4g × (43, 43, 40)` for `nu_z ∈ 14..=30`.
 ///
 /// Pinned by `fastbool-params certify --groups 4 --widths 43,43,40`:
 /// - `rho_exact = (1/1024)^3 * (33/32)^767 ≈ 16.56756354678`
@@ -554,7 +568,7 @@ impl TryFrom<ProjectionPlanWire> for ProjectionPlan {
 }
 
 impl ProjectionPlan {
-    /// Select the Q128 plan with the original topology and radix schedule.
+    /// Select the [`Q128_MODULUS`] plan ([`Self::select_for_modulus`]).
     ///
     /// # Errors
     ///
@@ -608,10 +622,9 @@ impl ProjectionPlan {
 
     /// Select and certify a plan for [`Q64_MODULUS`] or [`Q128_MODULUS`].
     ///
-    /// Q128 keeps the original radices and uses either `(43, 40)` or
-    /// `(43, 43, 40)` according to the domain size. Q64 tries the eligible
-    /// topologies in verifier-work order and searches for radices that
-    /// minimize sampled coefficients plus retained prefix entries.
+    /// Q128 uses either `(43, 40)` or `(43, 43, 40)` according to the domain
+    /// size. Up to `nu_z = 26`, Q64 tries the eligible topologies in
+    /// verifier-work order; past it, only `(43, 43, 40)`.
     ///
     /// # Errors
     ///
@@ -651,7 +664,7 @@ impl ProjectionPlan {
             )
         };
         let mut plan = certify(primary);
-        if modulus == Q64_MODULUS {
+        if modulus == Q64_MODULUS && nu_z <= FALLBACK_MAX_NU_Z {
             for &topology in fallbacks {
                 if plan.is_ok() {
                     break;
@@ -738,19 +751,10 @@ impl ProjectionPlan {
             c_in = width as u128;
         }
 
-        let radices = if modulus == Q64_MODULUS {
-            balanced_radices(topology, nu_z, radix_limits)
-        } else {
-            let radices = if l == 3 {
-                [1usize << (nu_z - 12), 64, 64]
-            } else {
-                [1usize << (nu_z - 6), 64, 0]
-            };
-            radices_fit(radices, radix_limits).then_some(radices)
-        }
-        .ok_or_else(|| {
-            AkitaError::InvalidSetup("projection Lemma B admits no radix split".into())
-        })?;
+        let radices =
+            Self::radices_for(topology, modulus, nu_z, radix_limits).ok_or_else(|| {
+                AkitaError::InvalidSetup("projection Lemma B admits no radix split".into())
+            })?;
 
         let mut c_in = 1;
         let mut det = u128::from(z_abs_cap);
@@ -817,6 +821,31 @@ impl ProjectionPlan {
             sum_sq_z_bits,
             layer_det_abs_bounds,
         })
+    }
+
+    /// The radices of a plan of `topology` at `modulus` over `2^nu_z` whose
+    /// Lemma B radix limits are `limits`: up to
+    /// [`Q128_FIXED_RADICES_MAX_NU_Z`], Q128 keeps the fixed radices
+    /// `[2^(nu_z - 12), 64, 64]`, or `[2^(nu_z - 6), 64]` on two layers;
+    /// otherwise [`balanced_radices`] searches for the radices that minimize
+    /// sampled coefficients plus retained prefix entries, so that the
+    /// verifier's transpose evaluation does not grow with a first radix of
+    /// `2^(nu_z - 12)`. `None` when no split fits `limits`.
+    fn radices_for(
+        topology: &CertifiedTopology,
+        modulus: u128,
+        nu_z: u32,
+        limits: [u128; MAX_LAYERS],
+    ) -> Option<[usize; MAX_LAYERS]> {
+        if modulus == Q64_MODULUS || nu_z > Q128_FIXED_RADICES_MAX_NU_Z {
+            return balanced_radices(topology, nu_z, limits);
+        }
+        let radices = if topology.num_layers == 3 {
+            [1usize << (nu_z - 12), 64, 64]
+        } else {
+            [1usize << (nu_z - 6), 64, 0]
+        };
+        radices_fit(radices, limits).then_some(radices)
     }
 
     /// Prime modulus used to certify the integer lifts.
