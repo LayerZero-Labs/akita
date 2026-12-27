@@ -126,7 +126,7 @@ fn euclidean_keys_and_projected_l2_forms_have_frozen_text_and_binary_forms() {
     };
     use akita_params::{
         ChallengeFilter, CommittedGroupParams, ProjectedCells, ProjectedL2Params, ProjectedPart,
-        ProjectedPiece,
+        ProjectedPiece, ProjectedShifts,
     };
     let hex = |bytes: &[u8]| {
         bytes
@@ -245,6 +245,7 @@ fn euclidean_keys_and_projected_l2_forms_have_frozen_text_and_binary_forms() {
             piece(ProjectedCells::InnerImage, 8, 16, 7),
         ],
         challenge_filter: ChallengeFilter::Certified,
+        shifts: ProjectedShifts::default(),
     };
     assert_eq!(
         serde_json::to_string(&form).unwrap(),
@@ -342,7 +343,8 @@ fn one_recursive_fold_schedule() -> FoldSchedule {
 #[test]
 fn a_view_takes_version_3_for_either_third_slot_state() {
     use akita_params::{
-        ChallengeFilter, ProjectedL2Params, TailSegmentGroupLayout, TerminalCoeffWidth,
+        ChallengeFilter, ProjectedL2Params, ProjectedShifts, TailSegmentGroupLayout,
+        TerminalCoeffWidth,
     };
     let mut schedule = one_recursive_fold_schedule();
     let mut group = TailSegmentGroupLayout {
@@ -367,6 +369,7 @@ fn a_view_takes_version_3_for_either_third_slot_state() {
         parts: Vec::new(),
         pieces: Vec::new(),
         challenge_filter: ChallengeFilter::Unfiltered,
+        shifts: ProjectedShifts::default(),
     });
     assert!(verifier_view::needs_version_3(&schedule));
 }
@@ -387,6 +390,7 @@ fn the_terminal_draws_by_the_witness_it_reads() {
     };
     use akita_params::{
         ChallengeFilter, InnerCommitMatrixParams, PhysicalL2NormProofShape, ProjectedL2Params,
+        ProjectedShifts,
     };
     let hook = |d: usize| {
         FoldChallengeDistribution::production_for_ring_dim(d)
@@ -403,6 +407,7 @@ fn the_terminal_draws_by_the_witness_it_reads() {
                 parts: Vec::new(),
                 pieces: Vec::new(),
                 challenge_filter: ChallengeFilter::Unfiltered,
+                shifts: ProjectedShifts::default(),
             });
         }
         let terminal = &mut schedule.terminal;
@@ -463,6 +468,7 @@ fn a_projected_level_draws_the_shell_its_filter_selects() {
     };
     use akita_params::{
         ChallengeFilter, InnerCommitMatrixParams, PhysicalL2NormProofShape, ProjectedL2Params,
+        ProjectedShifts,
     };
     let mut schedule = one_recursive_fold_schedule();
     let hook = |d: usize| {
@@ -502,6 +508,7 @@ fn a_projected_level_draws_the_shell_its_filter_selects() {
             parts: Vec::new(),
             pieces: Vec::new(),
             challenge_filter,
+            shifts: ProjectedShifts::default(),
         });
     };
     set_filter(&mut schedule, ChallengeFilter::Unfiltered);

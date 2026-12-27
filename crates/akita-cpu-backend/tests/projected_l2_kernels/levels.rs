@@ -71,7 +71,7 @@ pub(crate) fn odd_parts_level(positions: usize) -> Level {
 }
 
 /// The derived level of `fixture`.
-fn derive(fixture: ProjectedL2Fixture) -> Level {
+pub(crate) fn derive(fixture: ProjectedL2Fixture) -> Level {
     let geometry = projected_l2_relation_geometry(&fixture.lp, &fixture.opening);
     let shape = FoldProofShape::derive(
         &fixture.lp,

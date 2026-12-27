@@ -57,7 +57,7 @@ fn a_required_projected_level_is_admitted_and_fits_the_prover() {
         },
     );
     if !plans_projected_levels() {
-        assert!(matches!(planned, Err(AkitaError::InvalidSetup(_))));
+        assert!(matches!(planned, Err(AkitaError::UnsupportedSchedule(_))));
         return;
     }
     let schedule = planned.unwrap().schedule;

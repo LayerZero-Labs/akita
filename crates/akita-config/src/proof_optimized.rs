@@ -98,7 +98,7 @@ where
 /// Whether `setup` holds what a verifier reads to check proofs of a concrete
 /// schedule.
 ///
-/// Three conditions, all required:
+/// Four conditions, all required:
 ///
 /// - The schedule's direct verifier matrix uses fit the logical capacity of
 ///   the shared matrix ([`AkitaExpandedSetup::shared_matrix_capacity`]).
@@ -114,6 +114,9 @@ where
 /// - The setup holds the matrix of every small-modulus group of the root.
 ///   Those matrices are keyed apart from the shared matrix and are not part
 ///   of its capacity.
+/// - Under [`akita_params::SetupMode::Defer`] the schedule shifts no
+///   projected-L2 response: a shifted level's verifier evaluates the `A`
+///   role's setup share itself ([`FoldSchedule::shifts_a_projected_response`]).
 ///
 /// # Errors
 ///
@@ -125,6 +128,9 @@ pub fn verifier_schedule_fits_setup(
     layout: &OpeningClaimsLayout,
     mode: akita_params::SetupMode,
 ) -> Result<bool, AkitaError> {
+    if mode == akita_params::SetupMode::Defer && schedule.shifts_a_projected_response() {
+        return Ok(false);
+    }
     let required = verifier_setup_matrix_capacity_for_schedule(schedule, layout, mode)?;
     if required.num_field_elements > setup.shared_matrix_capacity() {
         return Ok(false);

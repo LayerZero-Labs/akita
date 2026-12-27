@@ -2,7 +2,7 @@
 
 use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab, WitnessCoeffs};
 use akita_error::AkitaError;
-use akita_params::{ProjectedL2Shape, ProjectedSquareSet, SquareSetCells};
+use akita_params::{ProjectedL2Shape, ProjectedSquareSet, ShiftedResponseSums, SquareSetCells};
 use akita_projection::{Projection, ProjectionImage, ProjectionInput};
 use akita_types::ProjectedL2Message;
 use std::ops::{AddAssign, Range};
@@ -11,7 +11,9 @@ use std::ops::{AddAssign, Range};
 const DECODE_CHUNK: usize = 256;
 
 /// Compute a projected-L2 level's message: every part's image
-/// `y_j = Π_j·w_j` and every square set's exact square sum, in shape order.
+/// `y_j = Π_j·w_j` and every square set's exact square sum, in shape order,
+/// and on a level that shifts its response by `shift` every plane's linear
+/// sum.
 ///
 /// `coeffs` is the next witness's store, read through its `CoeffSlab`, and
 /// `projections[j]` is part `j`'s projection, sampled from its seed with the
@@ -29,28 +31,70 @@ const DECODE_CHUNK: usize = 256;
 ///
 /// Returns [`AkitaError::InvalidInput`] when the projections do not match the
 /// shape's parts, a cell exceeds its part's bound, a square sum exceeds its
-/// cap, or the response norm the sums bound exceeds `cap_Z2`
-/// ([`ProjectedL2Shape::check_response_norm`]), which the fold's response
-/// acceptance rules out, and [`AkitaError::InvalidSize`] when a square set
-/// ends past the witness.
+/// cap, `shift` does not match the shape's, or the sums fail the
+/// response-norm check ([`ProjectedL2Shape::check_response_norm`]), which the
+/// fold's response acceptance rules out, and [`AkitaError::InvalidSize`] when
+/// a square set ends past the witness.
 pub fn project_segments(
     coeffs: &WitnessCoeffs,
     shape: &ProjectedL2Shape,
     projections: &[Projection],
+    shift: Option<i128>,
 ) -> Result<Option<ProjectedL2Message>, AkitaError> {
-    coeffs.dispatch(ProjectSegments { shape, projections })
+    coeffs.dispatch(ProjectSegments {
+        shape,
+        projections,
+        shift,
+    })
 }
 
 struct ProjectSegments<'a> {
     shape: &'a ProjectedL2Shape,
     projections: &'a [Projection],
+    shift: Option<i128>,
+}
+
+/// The digit sum of each response plane of a shifted level, in plane order;
+/// empty on a level that shifts nothing.
+fn plane_linear_sums<S: CoeffSlab>(
+    slab: S,
+    shape: &ProjectedL2Shape,
+) -> Result<Vec<i128>, AkitaError> {
+    let Some(response) = shape.response_shift() else {
+        return Ok(Vec::new());
+    };
+    let mut sums = vec![0i128; response.linear_sum_bounds().len()];
+    let mut decoded = [S::Cell::default(); DECODE_CHUNK];
+    for cells in shape.square_set_cells() {
+        let SquareSetCells::Plane { span, plane, .. } = &cells else {
+            continue;
+        };
+        let sum = sums.get_mut(*plane).ok_or_else(|| {
+            AkitaError::InvalidInput("a response plane outside the shift's planes".into())
+        })?;
+        for run in cells.runs(span.clone()) {
+            for offset in run.clone().step_by(DECODE_CHUNK) {
+                let decoded = &mut decoded[..DECODE_CHUNK.min(run.end - offset)];
+                slab.read_range(offset, decoded)?;
+                *sum += decoded
+                    .iter()
+                    .map(|&cell| i128::from(Into::<i32>::into(cell)))
+                    .sum::<i128>();
+            }
+        }
+    }
+    Ok(sums)
 }
 
 impl CoeffKernel for ProjectSegments<'_> {
     type Output = Result<Option<ProjectedL2Message>, AkitaError>;
 
     fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
-        let Self { shape, projections } = self;
+        let Self {
+            shape,
+            projections,
+            shift,
+        } = self;
         if projections.len() != shape.parts().len() {
             return Err(AkitaError::InvalidInput(format!(
                 "{} projections for {} projected parts",
@@ -84,17 +128,31 @@ impl CoeffKernel for ProjectSegments<'_> {
             }
             images.push(image);
         }
+        let linear_sums = plane_linear_sums(slab, shape)?;
+        let shifted = match (shift, linear_sums.is_empty()) {
+            (Some(shift), false) => Some(ShiftedResponseSums {
+                shift,
+                linear_sums: &linear_sums,
+            }),
+            (None, true) => None,
+            (Some(_), true) | (None, false) => {
+                return Err(AkitaError::InvalidInput(
+                    "the witness's response shift differs from the level's".into(),
+                ))
+            }
+        };
         shape
-            .check_response_norm(&square_sums)
+            .check_response_norm(&square_sums, shifted)
             .map_err(|error| match error {
                 AkitaError::InvalidProof => AkitaError::InvalidInput(
-                    "the response norm the square sums bound exceeds cap_Z2".into(),
+                    "the projected L2 sums fail the response-norm check".into(),
                 ),
                 other => other,
             })?;
         Ok(Some(ProjectedL2Message {
             images,
             square_sums,
+            linear_sums,
         }))
     }
 }

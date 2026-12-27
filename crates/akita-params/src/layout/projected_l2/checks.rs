@@ -5,8 +5,7 @@
 //! [`check_level`] runs those that do not read the level's Stage-2 round count
 //! `ν`, and [`CheckedLevel::resolve`] those that do, which [`has_plan`] reads
 //! as a verdict at one `ν`. Prover storage limits belong to prover admission,
-//! and the filtered-draw run-out limit needs the schedule's level count. The
-//! stored form carries no `ẑ` shift, so no shifted term is checked.
+//! and the filtered-draw run-out limit needs the schedule's level count.
 //!
 //! The lift budget and the cell-bound limit read each part's cell bound `X_j`
 //! from [`CommittedGroupParams::projected_cell_bounds`], which needs the
@@ -14,13 +13,15 @@
 
 use super::{
     digit_norm_bound, ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPartShape,
-    ProjectedPiece, ProjectedSquareSet, ResponsePlanes,
+    ProjectedPiece, ProjectedSquareSet, ResponsePlanes, ResponseShift,
 };
+use crate::layout::digit_math::isqrt_ceil;
+use crate::sis::decomposition_digits::checked_digit_series;
 use crate::sis::SisKey;
 use crate::{
-    CommittedGroupParams, InnerCommitSecurityRoute, OpeningClaimsLayout, PhysicalL2NormProofShape,
-    RelationQuotientPlan, RelationWitnessGeometry, SisModulusProfileId, WitnessLayout,
-    MAX_PROJECTION_PARTS,
+    CommittedGroupParams, InnerCommitSecurityRoute, OpeningClaimsLayout, OpeningMethod,
+    PhysicalL2NormProofShape, RelationQuotientPlan, RelationWitnessGeometry, SisModulusProfileId,
+    WitnessLayout, MAX_PROJECTION_PARTS,
 };
 use akita_error::AkitaError;
 use akita_projection::{
@@ -115,6 +116,7 @@ pub(crate) struct CheckedLevel {
     square_sets: Vec<ProjectedSquareSet>,
     planes: ResponsePlanes,
     cap_z2: u128,
+    response_shift: Option<ResponseShift>,
 }
 
 /// The inputs of one part's projection plan other than the round count `ν`.
@@ -266,6 +268,7 @@ pub(crate) fn check_level(
         })
         .collect::<Result<Vec<_>, AkitaError>>()?;
     check_outer_open_radii(stored)?;
+    let response_shift = derive_response_shift(lp, stored, planes, modulus, response_len)?;
     let square_sets = stored
         .pieces
         .iter()
@@ -310,7 +313,98 @@ pub(crate) fn check_level(
         square_sets,
         planes,
         cap_z2,
+        response_shift,
     })
+}
+
+/// The response shift of a shifted level, after its shift rules: the
+/// digit-norm route (the direct route's response-norm check would bound
+/// `‖z + T·1‖²`), square sets that are whole planes (both checked by
+/// [`CommittedGroupParams::projected_response_shift_bound`]), plane weights
+/// whose sum `Σ_k B^k` is invertible modulo `q`, and the shifted
+/// response-norm check's integers below 2^127: `U ≤ Σ_k B^k·⌈√(N·cap_k)⌉`
+/// and `|Δ| ≤ Σ_k B^k·⌊√(N·cap_k)⌋ + T_max·N`, once the square sums are
+/// within their caps and the linear sums pass the linear-sum check.
+///
+/// The Stage 2 correction reads `ω_Z^rec(r)`, the relation's weight on the
+/// response cells, apart from the rest of `ω₁(r)`. The verifier separates it
+/// on a quotient-lift relation with evaluation-trace openings, whose
+/// response cells only the `A` rows and the consistency rows read; the level
+/// refuses a shift under reduced evaluation or coefficient packing.
+fn derive_response_shift(
+    lp: &CommittedGroupParams,
+    stored: &ProjectedL2Params,
+    planes: ResponsePlanes,
+    modulus: u128,
+    plane_cells: usize,
+) -> Result<Option<ResponseShift>, AkitaError> {
+    let Some(bound) = lp.projected_response_shift_bound()? else {
+        return Ok(None);
+    };
+    if lp.ring_relation_mode.is_reduced_evaluation() {
+        return Err(AkitaError::UnsupportedSchedule(
+            "a shifted projected L2 response under reduced evaluation".into(),
+        ));
+    }
+    if !matches!(lp.opening_method(), OpeningMethod::EvaluationTrace) {
+        return Err(AkitaError::UnsupportedSchedule(
+            "a shifted projected L2 response without evaluation-trace openings".into(),
+        ));
+    }
+    let digits = lp
+        .projected_response_digits()
+        .ok_or_else(|| AkitaError::Internal("a shifted level without response digits".into()))?;
+    let overflow = || reject("the shifted response-norm check reaches 2^127");
+    let weight_sum =
+        checked_digit_series(digits.log_basis, digits.num_digits).ok_or_else(overflow)?;
+    if weight_sum % modulus == 0 {
+        return Err(reject("the response planes' weights sum to zero modulo q"));
+    }
+    let cells = u128::try_from(plane_cells).map_err(|_| overflow())?;
+    let mut linear_sum_bounds = Vec::with_capacity(planes.count());
+    let (mut weight, mut root_sum, mut offset) = (1u128, 0u128, 0u128);
+    for plane in 0..planes.count() {
+        let cap = stored
+            .pieces
+            .iter()
+            .find(|piece| {
+                matches!(piece.cells, ProjectedCells::ResponsePlane { plane: named }
+                    if named as usize == plane)
+            })
+            .map(|piece| piece.cap)
+            .ok_or_else(|| reject(format!("plane {plane} of a shifted response has no set")))?;
+        if plane > 0 {
+            weight = weight.checked_mul(planes.radix()).ok_or_else(overflow)?;
+        }
+        let scaled = cells.checked_mul(cap).ok_or_else(overflow)?;
+        let linear_sum_bound = scaled.isqrt();
+        root_sum = weight
+            .checked_mul(isqrt_ceil(scaled))
+            .and_then(|term| root_sum.checked_add(term))
+            .ok_or_else(overflow)?;
+        offset = weight
+            .checked_mul(linear_sum_bound)
+            .and_then(|term| offset.checked_add(term))
+            .ok_or_else(overflow)?;
+        linear_sum_bounds.push(linear_sum_bound);
+    }
+    let offset = bound
+        .checked_mul(cells)
+        .and_then(|term| offset.checked_add(term))
+        .ok_or_else(overflow)?;
+    let largest = root_sum
+        .checked_mul(root_sum)
+        .zip(offset.checked_mul(offset))
+        .and_then(|(root, offset)| root.checked_add(offset));
+    if !largest.is_some_and(|largest| largest < INTERMEDIATE_LIMIT) {
+        return Err(overflow());
+    }
+    Ok(Some(ResponseShift {
+        bound,
+        plane_cells: cells,
+        weight_sum,
+        linear_sum_bounds,
+    }))
 }
 
 /// Whether the projection plans the level at the Stage-2 round count
@@ -389,6 +483,7 @@ impl CheckedLevel {
             square_sets: self.square_sets,
             response_planes: self.planes,
             cap_z2: self.cap_z2,
+            response_shift: self.response_shift,
         })
     }
 }

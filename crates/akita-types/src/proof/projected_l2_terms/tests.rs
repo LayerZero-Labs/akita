@@ -46,6 +46,27 @@ fn member(cells: &SquareSetCells, index: usize) -> bool {
     }
 }
 
+/// The response shift of a shifted instance.
+const SHIFT: i128 = -37;
+
+/// The digit-norm route at two fold digits with a shifted response.
+fn shifted_shape() -> ProjectedL2Shape {
+    let fixture = ProjectedL2Fixture::with_form(4, 2, ProjectedL2Fixture::stored_shifted_planes);
+    let geometry = projected_l2_relation_geometry(&fixture.lp, &fixture.opening);
+    FoldProofShape::derive(
+        &fixture.lp,
+        &fixture.opening,
+        1,
+        geometry,
+        FoldPredecessor::Root,
+        None,
+    )
+    .unwrap()
+    .projected_l2()
+    .unwrap()
+    .clone()
+}
+
 /// A sparse witness over the full domain, its honest images and square sums,
 /// and the transcript values of one level.
 struct Instance {
@@ -63,7 +84,10 @@ impl Instance {
     const DIGITS_PER_SET: usize = 32;
 
     fn new(rng: &mut StdRng) -> Self {
-        let shape = two_part_shape();
+        Self::of(two_part_shape(), rng)
+    }
+
+    fn of(shape: ProjectedL2Shape, rng: &mut StdRng) -> Self {
         let domain = 1usize << shape.domain_vars();
         let cells = shape.square_set_cells().collect::<Vec<_>>();
         let mut witness = vec![0i32; domain];
@@ -118,6 +142,19 @@ impl Instance {
                     .sum()
             })
             .collect();
+        let linear_sums = match shape.response_shift() {
+            None => Vec::new(),
+            Some(_) => cells
+                .iter()
+                .filter(|cells| matches!(cells, SquareSetCells::Plane { .. }))
+                .map(|cells| {
+                    (0..domain)
+                        .filter(|&index| member(cells, index))
+                        .map(|index| i128::from(witness[index]))
+                        .sum()
+                })
+                .collect(),
+        };
         let random = |count: usize, rng: &mut StdRng| {
             (0..count)
                 .map(|_| E::from_u64(rng.gen()))
@@ -132,6 +169,7 @@ impl Instance {
             message: ProjectedL2Message {
                 images,
                 square_sums,
+                linear_sums,
             },
             lambda,
             batching,
@@ -143,6 +181,7 @@ impl Instance {
             &self.shape,
             &self.seeds,
             &self.message,
+            self.shape.response_shift().map(|_| SHIFT),
             &self.lambda,
             &self.batching,
         )
@@ -227,5 +266,25 @@ fn an_honest_witness_meets_the_claim_and_an_altered_message_does_not() {
     assert_ne!(instance.terms().norm_check::<E>().claim(), sum);
     instance.message.square_sums[1] -= 1;
     instance.message.images[0].y[0] += 1;
+    assert_ne!(instance.terms().norm_check::<E>().claim(), sum);
+}
+
+/// On a shifted level the linear sums enter the claim through their own
+/// weights, which stay public-free; `−T·μ_Z` inverts the planes' weight sum
+/// `1 + 8`.
+#[test]
+fn a_shifted_witness_meets_the_claim_through_its_linear_sums() {
+    let mut rng = StdRng::seed_from_u64(17);
+    let mut instance = Instance::of(shifted_shape(), &mut rng);
+    assert_eq!(instance.message.linear_sums.len(), 2);
+    let sum = instance.hypercube_sum();
+    let terms = instance.terms();
+    assert_eq!(terms.norm_check::<E>().claim(), sum);
+    assert_eq!(
+        *terms.response_shift_scale().unwrap() * E::from_u64(9),
+        -E::from_i128(SHIFT)
+    );
+
+    instance.message.linear_sums[1] += 1;
     assert_ne!(instance.terms().norm_check::<E>().claim(), sum);
 }

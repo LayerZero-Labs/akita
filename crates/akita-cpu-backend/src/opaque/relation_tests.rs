@@ -427,7 +427,7 @@ fn response_planes_balance_below_the_top_and_recompose() {
         let ring =
             CyclotomicRing::<F, D>::from_coefficients(from_fn(|i| F::from_i64(centered[i] as i64)));
         let mut got = vec![[0i8; D]; num_digits];
-        assert!(decompose_response_planes(&centered, &mut got, log_basis));
+        assert!(decompose_response_planes(&centered, &mut got, log_basis, 0));
         let mut expected = vec![[0i8; D]; num_digits];
         ring.balanced_decompose_pow2_i8_into_with_params(
             &mut expected,
@@ -448,7 +448,12 @@ fn response_planes_balance_below_the_top_and_recompose() {
     for (num_digits, log_basis) in [(2usize, 8u32), (3, 4), (1, 8)] {
         let centered = top_carry.map(|c| if num_digits == 1 { c / 128 } else { c });
         let mut planes = vec![[0i8; D]; num_digits];
-        assert!(decompose_response_planes(&centered, &mut planes, log_basis));
+        assert!(decompose_response_planes(
+            &centered,
+            &mut planes,
+            log_basis,
+            0
+        ));
         for (i, &c) in centered.iter().enumerate() {
             let recomposed = planes
                 .iter()
@@ -462,12 +467,18 @@ fn response_planes_balance_below_the_top_and_recompose() {
         }
     }
     let mut planes = vec![[0i8; D]; 2];
-    assert!(!decompose_response_planes(&[200 * 256; D], &mut planes, 8));
+    assert!(!decompose_response_planes(
+        &[200 * 256; D],
+        &mut planes,
+        8,
+        0
+    ));
     let mut wide = vec![[0i16; D]; 2];
     assert!(decompose_response_planes(
         &[-300 * 256 + 5; D],
         &mut wide,
-        8
+        8,
+        0
     ));
     assert_eq!(wide, [[5; D], [-300; D]]);
 
@@ -489,7 +500,12 @@ fn response_planes_balance_below_the_top_and_recompose() {
             i32::try_from(value).unwrap()
         });
         let mut planes = vec![[0i16; D]; num_digits];
-        assert!(decompose_response_planes(&centered, &mut planes, log_basis));
+        assert!(decompose_response_planes(
+            &centered,
+            &mut planes,
+            log_basis,
+            0
+        ));
         for (i, &c) in centered.iter().enumerate() {
             let recomposed = planes
                 .iter()
@@ -502,7 +518,7 @@ fn response_planes_balance_below_the_top_and_recompose() {
         }
     }
     let mut narrow = vec![[0i8; D]; 2];
-    assert!(!decompose_response_planes(&[200; D], &mut narrow, 9));
+    assert!(!decompose_response_planes(&[200; D], &mut narrow, 9, 0));
 }
 
 fn with_reduced_setup<R>(

@@ -210,6 +210,9 @@ pub struct CpuWitnessHandle {
     pub(in crate::opaque) binding: crate::opaque::OperationBinding,
     pub(in crate::opaque) logical: RecursiveWitnessFlat,
     pub(in crate::opaque) committed: Option<RecursiveWitnessFlat>,
+    /// The shift `T` whose `z + T·1` the response digits decompose, on a
+    /// projected-L2 level that shifts its response.
+    pub(in crate::opaque) response_shift: Option<i128>,
 }
 
 pub(crate) type OpaqueRecursiveWitness = CpuWitnessHandle;
@@ -223,6 +226,7 @@ impl CpuWitnessHandle {
             binding: self.binding.clone(),
             logical: self.logical.clone(),
             committed: self.committed.clone(),
+            response_shift: self.response_shift,
         }
     }
 

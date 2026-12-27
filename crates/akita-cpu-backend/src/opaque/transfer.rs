@@ -402,6 +402,7 @@ impl CpuWitnessHandle {
             binding,
             logical,
             committed,
+            response_shift: None,
         })
     }
 }

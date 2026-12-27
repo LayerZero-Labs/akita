@@ -63,7 +63,7 @@ fn projected_l2(c: &mut Criterion) {
         group.bench_function(BenchmarkId::new("project_segments", name), |b| {
             b.iter(|| {
                 black_box(
-                    project_segments(&coeffs, shape, &projections)
+                    project_segments(&coeffs, shape, &projections, None)
                         .unwrap()
                         .unwrap(),
                 )
