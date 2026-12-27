@@ -1148,6 +1148,27 @@ mod tests {
         }
     }
 
+    /// Twelve `±3` terms at digit bound 1024 outweigh one narrow chunk (mass
+    /// 36 against 31) and fall outside the wide shifted plan, so they chunk
+    /// at mass 30 and 6 whether or not the shifted kernels run.
+    #[test]
+    fn wide_shifted_plan_leaves_triple_terms_chunked_narrow() {
+        let triple = SparseChallenge {
+            positions: (0..12).map(|index| (index * 5) as u32).collect(),
+            coeffs: (0..12)
+                .map(|index| if index % 3 == 0 { -3 } else { 3 })
+                .collect(),
+        };
+        for shifts in [false, true] {
+            let ChallengePlan::NarrowChunked(ranges) =
+                prepare_challenge::<64>(1024, None, shifts, &triple)
+            else {
+                panic!("shifts {shifts}: expected the chunked narrow plan");
+            };
+            assert_eq!(ranges, [0..10, 10..12], "shifts {shifts}");
+        }
+    }
+
     /// The wide shifted plan against the scalar rotate-and-add fold, at
     /// degrees 56, 64 and 128 (strips of 32 + 16 + 8, 64 and 2 × 64), for
     /// `i16` digits up to `i16::MIN` (the complement plane off x86-64), up to
