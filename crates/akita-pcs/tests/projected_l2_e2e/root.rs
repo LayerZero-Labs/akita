@@ -16,8 +16,7 @@ use akita_params::sis::SisKey;
 use akita_params::{
     BasisMode, CommitmentPayloadMode, OuterCommitMatrixParams, PolynomialGroupLayout,
     ProjectedL2Levels, ProjectedL2Placement, ProjectedResponseDigits, ScheduleLookupKey,
-    SisL2TableKey,
-    SisModulusProfileId, TerminalResponsePolicyId,
+    SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId,
 };
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
 use akita_types::CommittedGroup;
@@ -29,7 +28,7 @@ const GOLDEN_ROOT: &str = "fp128_dense_projected_root final=16:1 commitments=b46
 
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the planned schedule whose root is projected.
-const GOLDEN_ONE_HOT_ROOT: &str = "fp128_onehot_projected_root final=16:1 commitments=257bf2dc101e8af491d0786afcdaf5567c800260152869c771681119537a357c proof_len=64924 proof=c6fde5474e35cb7aab78a1afac43113e0315c243e1233e1ec5ad7bb6152b36ed";
+const GOLDEN_ONE_HOT_ROOT: &str = "fp128_onehot_projected_root final=16:1 commitments=7e76605468fd5d61c8181d425a2c7e26637a1a0cfa82c9a12373527b741177a8 proof_len=64977 proof=dd748fb7d1c11f35ca92ea1ab61f50d228a2714f0d282a606f555d51fab9c031";
 
 /// A config with every parameter of the fp128 preset `$preset` but its ring
 /// dimension schedule `$rings` and the projected-L2 placement `$placement`.
@@ -181,7 +180,8 @@ fn a_planned_projected_root_proves_verifies_and_keeps_its_bytes() {
             },
             |_| Vec::new(),
         );
-        let actual = golden_line("fp128_dense_projected_root", &commitment, &proof);
+        let layout = PolynomialGroupLayout::singleton(NV);
+        let actual = golden_line("fp128_dense_projected_root", layout, &commitment, &proof);
         assert_golden(&actual, GOLDEN_ROOT);
     });
 }

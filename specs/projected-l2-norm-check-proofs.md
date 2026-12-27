@@ -176,6 +176,18 @@ route, it is the chunked cap the check derives from `Z_acc`:
 tests (L) first all the same, because its square-sum argument needs every (L)
 to hold.
 
+In (ii) the mode is the level's ring relation mode, quotient lift or reduced
+evaluation, under its opening method. A shifted segment's consumers are the
+rows that read it recomposed: under coefficient packing, the packing
+consistency term on `ẑ` and the packed E events and scalar opening on `ê`;
+under reduced evaluation, the reduced forms of the quotient-lift rows. A
+flipped digit's consumers are the compression rows. Each reads the same
+affine function of committed cells under every mode, so the shifts and the
+flip bit change no step below. A carry-plane segment's gadget `G_g` has
+`δ' + 1` planes, the last of weight `b^{δ'} mod q`; (ii) and (iii′) read the
+stored depth, and B and D are keyed on the stored widths, so the carry plane
+changes no step either.
+
 Condition (i′) is the only alphabet: a projected-L2 level range-checks no
 segment and carries no integer-quotient row. The ring-switch quotient digits on
 `I_R` lie in no part and need no alphabet: Akita's Lemma 7.1(2) bounds the ring

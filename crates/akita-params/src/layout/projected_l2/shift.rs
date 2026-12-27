@@ -57,61 +57,137 @@ pub(crate) fn field_segment_weight_residue(digits: GadgetDigits, modulus: u128) 
     Some(sum)
 }
 
-/// Whether every digit of a field segment, `ê` or `t̂`, of `digits` stays in
-/// the balanced range `[−b/2, b/2)` under every top-carry shift of every
-/// input (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
-///
-/// A field element decomposes from its centered value `x ∈ [θ + 1 − q, θ]`,
-/// `θ` the decomposition's centering threshold
-/// ([`decompose_centering_threshold`]). The shifted digits recompose `x + T`
-/// with balanced lower digits, and `T = Σ_{k < δ' − 1} t_k·b^k` with
-/// `t_k ∈ [−b/2, b/2)` spans exactly the lower planes' reach. So the top
-/// digit stays balanced for every `x` and `T` exactly when
-/// `−(b/2)·M ≤ x ≤ (b/2 − 1)·M`, `M = b^{δ' − 1}`, the top digit's own reach.
-/// False with no digit or at a radix without a signed-digit storage kernel.
-pub fn field_segment_shift_stays_balanced(digits: GadgetDigits, modulus: u128) -> bool {
-    let (Some(half), Some(top_plane)) = (
-        balanced_signed_digit_abs_bound(digits.log_basis).map(u128::from),
-        digits.num_digits.checked_sub(1),
-    ) else {
-        return false;
-    };
+/// A field element's centered values `x ∈ [θ + 1 − q, θ]` under the
+/// decomposition into `digits`, `θ` its centering threshold
+/// ([`decompose_centering_threshold`]): `(q − 1 − θ, θ)`, the reach below and
+/// above zero. `None` below modulus 2 or outside radix `2..2^128`.
+fn centered_reach(digits: GadgetDigits, modulus: u128) -> Option<(u128, u128)> {
+    if !(1..128).contains(&digits.log_basis) {
+        return None;
+    }
     let threshold = decompose_centering_threshold(digits.num_digits, digits.log_basis, modulus);
-    let Some(negative) = modulus
-        .checked_sub(1)
-        .and_then(|largest| largest.checked_sub(threshold))
-    else {
-        return false;
-    };
-    // `None` when `M` is past `u128`.
-    let top_weight = u32::try_from(top_plane)
-        .ok()
-        .and_then(|plane| plane.checked_mul(digits.log_basis))
+    let negative = modulus.checked_sub(1)?.checked_sub(threshold)?;
+    Some((negative, threshold))
+}
+
+/// Whether `x ≤ factor·M` for `M = b^{δ' − 1}`, the top digit's weight among
+/// the `δ'` digits of `digits`; a reach past `u128` holds every `x`. `None`
+/// with no digit.
+fn within_top_reach(digits: GadgetDigits, x: u128, factor: u128) -> Option<bool> {
+    let top_plane = u32::try_from(digits.num_digits.checked_sub(1)?).ok()?;
+    let top_weight = top_plane
+        .checked_mul(digits.log_basis)
         .and_then(|bits| 1u128.checked_shl(bits));
-    // `x ≤ factor·M`, a reach past `u128` holding every `x`.
-    let within = |x: u128, factor: u128| match top_weight.map(|weight| weight.checked_mul(factor)) {
+    Some(match top_weight.map(|weight| weight.checked_mul(factor)) {
         Some(Some(reach)) => x <= reach,
         Some(None) => true,
         None => factor > 0 || x == 0,
-    };
-    within(negative, half) && within(threshold, half - 1)
+    })
 }
 
-/// The top-carry envelope of a shifted field segment, `ê` or `t̂`, of `scalars`
-/// field scalars over `digits` (`δ' ≥ 1` planes of radix `b`):
-/// `⌈n·((δ' − 1)·(b² + 2)/12 + (b/2 + 1)²)⌉`. Greedy with carries leaves each
-/// lower plane at most `n·u_b`, and the top digit, within `[−b/2, b/2]`
-/// unshifted ([`super::projected_digit_abs`]), moves by at most one. `None`
-/// on overflow or below radix 2.
-pub(crate) fn shifted_field_segment_cap(digits: GadgetDigits, scalars: u128) -> Option<u128> {
-    let lower_planes = u128::try_from(digits.num_digits.checked_sub(1)?).ok()?;
-    let half = super::projected_digit_abs(digits.log_basis).ok()?;
-    let radix = half.checked_mul(2)?;
-    let top = half.checked_add(1)?;
-    let twelfths = lower_planes
-        .checked_mul(radix.checked_mul(radix)?.checked_add(2)?)?
-        .checked_add(top.checked_mul(top)?.checked_mul(12)?)?;
-    Some(scalars.checked_mul(twelfths)?.div_ceil(12))
+/// Whether every digit of a field segment, `ê` or `t̂`, of `digits` stays in
+/// the balanced range `[−b/2, b/2)` under every shift of every input
+/// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
+///
+/// The shifted digits recompose `x + T` with balanced lower digits, and
+/// `T = Σ_{k < δ' − 1} t_k·b^k` with `t_k ∈ [−b/2, b/2)` spans exactly the
+/// lower planes' reach. So the top digit stays balanced for every centered
+/// value `x` ([`centered_reach`]) and `T` exactly when
+/// `−(b/2)·M ≤ x ≤ (b/2 − 1)·M`, `M = b^{δ' − 1}`, the top digit's own reach.
+/// False with no digit or at a radix without a signed-digit storage kernel.
+pub(crate) fn field_segment_shift_stays_balanced(digits: GadgetDigits, modulus: u128) -> bool {
+    let Some(half) = balanced_signed_digit_abs_bound(digits.log_basis).map(u128::from) else {
+        return false;
+    };
+    let Some((negative, positive)) = centered_reach(digits, modulus) else {
+        return false;
+    };
+    within_top_reach(digits, negative, half) == Some(true)
+        && within_top_reach(digits, positive, half - 1) == Some(true)
+}
+
+/// The digits a shifted field segment, `ê` or `t̂`, stores over the canonical
+/// `canonical` (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip
+/// bits): `canonical` where every shifted digit stays balanced, and
+/// otherwise `canonical` with a carry plane, one more digit, where every
+/// centered value lies within the carry plane's weight `b^{δ'}`, so that it
+/// holds `{−1, 0, 1}` and every lower digit stays balanced. At a radix
+/// `b ≥ 4` the carry plane appears exactly where `log₂ b` divides
+/// `⌈log₂ q⌉`. `None` where neither applies.
+pub fn shifted_field_segment_digits(
+    canonical: GadgetDigits,
+    modulus: u128,
+) -> Option<GadgetDigits> {
+    if field_segment_shift_stays_balanced(canonical, modulus) {
+        return Some(canonical);
+    }
+    let carry = GadgetDigits::new(canonical.log_basis, canonical.num_digits.checked_add(1)?);
+    (field_segment_shift_stays_balanced(carry, modulus)
+        && FieldSegmentShiftForm::of(carry, modulus) == FieldSegmentShiftForm::CarryPlane)
+        .then_some(carry)
+}
+
+/// How the top digit plane of a shifted field segment, `ê` or `t̂`, absorbs
+/// the shift (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip
+/// bits). Greedy with carries leaves each lower plane at most `n·u_b` either
+/// way; the form bounds the top plane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldSegmentShiftForm {
+    /// The top digit, within `[−b/2, b/2]` unshifted
+    /// ([`super::projected_digit_abs`]), moves by at most one.
+    TopCarry,
+    /// Every centered value lies within the top digit's weight `M`, so the top
+    /// digit is a carry in `{−1, 0, 1}`: `x + T` lies within
+    /// `[−M − H, M + H']` for `[−H, H']` the lower planes' reach.
+    CarryPlane,
+}
+
+impl FieldSegmentShiftForm {
+    /// The form of a shifted segment over `digits` of a field of modulus
+    /// `modulus`: [`Self::CarryPlane`] where every centered value
+    /// ([`centered_reach`]) lies within `M = b^{δ' − 1}`, [`Self::TopCarry`],
+    /// which bounds every depth, otherwise.
+    pub(crate) fn of(digits: GadgetDigits, modulus: u128) -> Self {
+        let carries = centered_reach(digits, modulus).is_some_and(|(negative, positive)| {
+            within_top_reach(digits, negative, 1) == Some(true)
+                && within_top_reach(digits, positive, 1) == Some(true)
+        });
+        if carries {
+            Self::CarryPlane
+        } else {
+            Self::TopCarry
+        }
+    }
+
+    /// Bound on a cell of a segment of radix `2^log_basis` in this form: a
+    /// balanced digit, one more under [`Self::TopCarry`]; a carry is at most
+    /// one, within a balanced digit.
+    pub(crate) fn digit_abs(self, log_basis: u32) -> Result<u128, AkitaError> {
+        let half = super::projected_digit_abs(log_basis)?;
+        Ok(match self {
+            Self::TopCarry => half + 1,
+            Self::CarryPlane => half,
+        })
+    }
+
+    /// The envelope of a segment of `scalars` field scalars over `digits`
+    /// (`δ' ≥ 1` planes of radix `b`) in this form:
+    /// `⌈n·((δ' − 1)·(b² + 2)/12 + h²)⌉`, with `h = b/2 + 1` under
+    /// [`Self::TopCarry`] and `h = 1`, the carry, under [`Self::CarryPlane`].
+    /// `None` on overflow or below radix 2.
+    pub(crate) fn segment_cap(self, digits: GadgetDigits, scalars: u128) -> Option<u128> {
+        let lower_planes = u128::try_from(digits.num_digits.checked_sub(1)?).ok()?;
+        let half = super::projected_digit_abs(digits.log_basis).ok()?;
+        let radix = half.checked_mul(2)?;
+        let top = match self {
+            Self::TopCarry => half.checked_add(1)?,
+            Self::CarryPlane => 1,
+        };
+        let twelfths = lower_planes
+            .checked_mul(radix.checked_mul(radix)?.checked_add(2)?)?
+            .checked_add(top.checked_mul(top)?.checked_mul(12)?)?;
+        Some(scalars.checked_mul(twelfths)?.div_ceil(12))
+    }
 }
 
 /// `⌈N·u_B⌉`, the cap of a lower plane of `cells` cells.

@@ -7,7 +7,7 @@ use akita_params::sis::{
     collision_bound, sis_l2_table_key_for_collision_sq, CommittedSourceContract, SisL2TableKey,
 };
 use akita_params::{
-    field_segment_shift_stays_balanced, projected_acceptance_cap, AttemptMargin, ChallengeFilter,
+    projected_acceptance_cap, shifted_field_segment_digits, AttemptMargin, ChallengeFilter,
     CheckedFoldLevel, FoldPredecessor, HonestSource, OpeningMethod, OuterCommitMatrixParams,
     PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params, ProjectedResponseDigits,
     ScheduleSisBound, WitnessCoeffBound,
@@ -171,7 +171,7 @@ impl ProjectedLevel<'_> {
     /// planes; the opening digits `ê` after the root; and the inner-image
     /// digits `t̂` after a projected-L2 level, which sends their shift. A
     /// top-carry shift of `ê` or `t̂` also keeps every shifted digit in the
-    /// prover's balanced range ([`field_segment_shift_stays_balanced`]). The
+    /// prover's balanced range ([`shifted_field_segment_digits`]). The
     /// flip bit needs a compressed payload under quotient lift. Returns
     /// whether the level shifts anything.
     fn shift(&self, params: &mut CommittedGroupParams) -> Result<bool, AkitaError> {
@@ -214,9 +214,9 @@ impl ProjectedLevel<'_> {
                 }
             }
             for (cells, digits, admitted) in field_segments {
-                if admitted && field_segment_shift_stays_balanced(digits, modulus) {
+                if admitted && shifted_field_segment_digits(digits, modulus) == Some(digits) {
                     let mut shifted = stored.clone();
-                    if skip_refused(shifted.shift_field_segment(cells, digits))? {
+                    if skip_refused(shifted.shift_field_segment(cells, digits, modulus))? {
                         *stored = shifted;
                     }
                 }

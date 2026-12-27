@@ -234,11 +234,11 @@ fn assert_compact_factors_match_dense<Base, Extension>(
         let point = &oracles.point;
         let factors = compact.compact_factors();
         assert_eq!(
-            factors.evaluate_relation_at_point(point).unwrap(),
+            factors.evaluate_relation_at_point(point).unwrap().total(),
             multilinear_eval(&oracles.relation, point).unwrap()
         );
         assert_eq!(
-            factors.evaluate_stage2_at_point(point).unwrap(),
+            factors.evaluate_stage2_at_point(point).unwrap().total(),
             multilinear_eval(&oracles.stage2, point).unwrap()
         );
         assert!(factors
@@ -522,12 +522,14 @@ fn multi_group_compact_factors_follow_relation_group_order() {
         relation_sum += compact
             .compact_factors()
             .evaluate_relation_at_point(&point)
-            .unwrap();
+            .unwrap()
+            .total();
         assert_eq!(
             compact
                 .compact_factors()
                 .evaluate_stage2_at_point(&point)
-                .unwrap(),
+                .unwrap()
+                .total(),
             multilinear_eval(&materialize_stage2(semantics, padded_len), &point).unwrap()
         );
     }
@@ -616,7 +618,7 @@ fn compact_affine_e_relation_handles_the_production_fp128_root_stride() {
                 )
             });
     assert_eq!(
-        compact.evaluate_relation_at_point(&point).unwrap(),
+        compact.evaluate_relation_at_point(&point).unwrap().total(),
         family_scalar * coefficient_evaluation * outer_evaluation
     );
     assert!(compact

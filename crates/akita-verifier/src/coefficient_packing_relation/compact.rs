@@ -40,6 +40,36 @@ pub(crate) struct CoefficientPackingCompactFactors<E: Field> {
     pub(super) packing_z_families: Vec<EqPairTensorFamily<E>>,
 }
 
+/// One packing group's Stage 2 weight at a point, by what it weighs:
+/// `opening` and `response` are its shares on the cells of `ê` and `ẑ`, which
+/// it reads recomposed (the packed E events and the scalar opening on `ê`, the
+/// packing consistency term on `ẑ`), and `quotient` its share on the packing
+/// quotient digits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CoefficientPackingWeights<E> {
+    pub(crate) opening: E,
+    pub(crate) response: E,
+    pub(crate) quotient: E,
+}
+
+impl<E: Field> CoefficientPackingWeights<E> {
+    pub(crate) fn total(self) -> E {
+        self.opening + self.response + self.quotient
+    }
+}
+
+impl<E: Field> std::ops::Add for CoefficientPackingWeights<E> {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            opening: self.opening + other.opening,
+            response: self.response + other.response,
+            quotient: self.quotient + other.quotient,
+        }
+    }
+}
+
 /// Exactly one direct-opening representation, selected from the fixed geometry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum DirectOpening<E: Field> {
@@ -150,7 +180,10 @@ impl<E: Field> CoefficientPackingCompactFactors<E> {
 
     /// Evaluate packed E and Q relation weights without expanding their
     /// claim/block/digit/plane support.
-    pub(crate) fn evaluate_relation_at_point(&self, point: &[E]) -> Result<E, AkitaError> {
+    pub(crate) fn evaluate_relation_at_point(
+        &self,
+        point: &[E],
+    ) -> Result<CoefficientPackingWeights<E>, AkitaError> {
         self.validate_point(point)?;
         let evaluate_affine = || -> Result<E, AkitaError> {
             let mut coefficient_evaluations = [None; usize::BITS as usize];
@@ -245,12 +278,19 @@ impl<E: Field> CoefficientPackingCompactFactors<E> {
             )
         };
         let (affine, quotient) = cfg_join!(evaluate_affine, evaluate_quotient);
-        Ok(affine? + quotient?)
+        Ok(CoefficientPackingWeights {
+            opening: affine?,
+            response: E::zero(),
+            quotient: quotient?,
+        })
     }
 
     /// Evaluate the direct-opening and packing-Z structured terms from their
     /// retained tensor factors.
-    pub(crate) fn evaluate_stage2_at_point(&self, point: &[E]) -> Result<E, AkitaError> {
+    pub(crate) fn evaluate_stage2_at_point(
+        &self,
+        point: &[E],
+    ) -> Result<CoefficientPackingWeights<E>, AkitaError> {
         self.validate_point(point)?;
         let evaluate = |left: &[E], families: &[EqPairTensorFamily<E>]| match self.basis {
             BasisMode::Lagrange => {
@@ -268,7 +308,11 @@ impl<E: Field> CoefficientPackingCompactFactors<E> {
             DirectOpening::Families(families) => evaluate(&self.direct_opening_point, families)?,
         };
         let z = evaluate(&self.packing_z_point, &self.packing_z_families)?;
-        Ok(direct + z)
+        Ok(CoefficientPackingWeights {
+            opening: direct,
+            response: z,
+            quotient: E::zero(),
+        })
     }
 }
 

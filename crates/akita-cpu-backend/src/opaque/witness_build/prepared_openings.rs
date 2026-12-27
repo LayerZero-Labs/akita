@@ -175,21 +175,16 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
         &self.e_hat
     }
 
-    /// Shift the evaluation-trace opening digits `ê` to decompose
-    /// `x̄ + T_E·1` ([`crate::projected_l2::shift_field_planes`]) and return
-    /// `T_E`. The folded rows stay unshifted: the consistency rows' quotient
-    /// reads `x̄`, and Stage 2's `ω₀` cancels the excess `T_E`.
+    /// Shift the opening digits `ê` to decompose `x̄ + T_E·1`
+    /// ([`crate::projected_l2::shift_field_planes`]) and return `T_E`. The
+    /// folded rows and the packing partials stay unshifted: the consistency
+    /// rows' quotient reads `x̄`, and Stage 2's `ω₀` cancels the excess `T_E`.
     #[cfg(feature = "projected-l2")]
     pub(crate) fn shift_opening_digits<const D: usize>(
         &mut self,
         depth_open: usize,
         log_basis: u32,
     ) -> Result<F, AkitaError> {
-        if !matches!(self.kind, ConsumerOpeningKind::EvaluationTrace { .. }) {
-            return Err(AkitaError::UnsupportedSchedule(
-                "a shifted opening segment of a coefficient-packing opening".into(),
-            ));
-        }
         let OpeningDigits::I8(e_hat) = Arc::get_mut(&mut self.e_hat).ok_or_else(|| {
             AkitaError::Internal("opening digits are shared before their shift".into())
         })?

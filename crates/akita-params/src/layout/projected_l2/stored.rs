@@ -3,7 +3,7 @@
 
 use super::response_cap::digit_range_cap;
 use super::response_cap::{shifted_envelope_overflow, shifted_plane_cap, shifted_plane_cells};
-use super::shift::shifted_field_segment_cap;
+use super::shift::FieldSegmentShiftForm;
 use super::{response_plane_envelope, ChallengeFilter};
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
 use crate::{CommittedGroupParams, GadgetDigits, SegmentBound};
@@ -506,8 +506,12 @@ impl ProjectedL2Params {
     }
 
     /// Shift the field segment `cells`, the opening or inner-image digits
-    /// over `digits`, whose one square set is the whole segment: set its
-    /// flag and hold the set at the top-carry envelope of the segment's scalars.
+    /// over `digits` of a field of modulus `modulus`, whose one square set
+    /// is the whole segment: set its flag and hold the set at the envelope of
+    /// the segment's scalars, whose top plane holds a carry in `{−1, 0, 1}`
+    /// where every centered value lies within the top digit's weight and
+    /// otherwise moves by at most one. The depth to store is
+    /// [`crate::shifted_field_segment_digits`] of the canonical one.
     ///
     /// # Errors
     ///
@@ -517,13 +521,14 @@ impl ProjectedL2Params {
         &mut self,
         cells: ProjectedCells,
         digits: GadgetDigits,
+        modulus: u128,
     ) -> Result<(), AkitaError> {
         let shifted = match cells {
             ProjectedCells::Opening => &mut self.shifts.opening,
             ProjectedCells::InnerImage => &mut self.shifts.inner_image,
             _ => {
                 return Err(AkitaError::InvalidSetup(
-                    "only the opening and inner-image digits take a top-carry shift".into(),
+                    "only the opening and inner-image digits take a field-segment shift".into(),
                 ))
             }
         };
@@ -537,8 +542,9 @@ impl ProjectedL2Params {
         let scalars = (piece.end - piece.start)
             .checked_div(digits.num_digits)
             .and_then(|scalars| u128::try_from(scalars).ok());
+        let form = FieldSegmentShiftForm::of(digits, modulus);
         piece.cap = scalars
-            .and_then(|scalars| shifted_field_segment_cap(digits, scalars))
+            .and_then(|scalars| form.segment_cap(digits, scalars))
             .ok_or_else(shifted_envelope_overflow)?;
         Ok(())
     }

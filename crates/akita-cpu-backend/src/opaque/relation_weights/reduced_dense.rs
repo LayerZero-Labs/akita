@@ -154,13 +154,20 @@ fn add_scaled_kernel<E: Field>(
     Ok(())
 }
 
+/// The D and B setup kernels of a reduced group, `None` for the table of the
+/// weights that read `ê` and `t̂` recomposed.
+#[derive(Clone, Copy)]
+struct ReducedEtSetup<'a, E> {
+    d: &'a SetupColumnValues<E>,
+    b: &'a SetupColumnValues<E>,
+}
+
 struct ReducedEtSink<'w, 'a, E> {
     e_weights: LaneWindow<'w, E>,
     t_weights: LaneWindow<'w, E>,
     plan: &'a compiler::RelationWeightGroupPlan<E>,
     challenge_kernels: &'a [Vec<E>],
-    d_setup_kernels: &'a SetupColumnValues<E>,
-    b_setup_kernels: &'a SetupColumnValues<E>,
+    setup: Option<ReducedEtSetup<'a, E>>,
 }
 
 impl<E: Field> EtWeightSink<E> for ReducedEtSink<'_, '_, E> {
@@ -188,12 +195,15 @@ impl<E: Field> EtWeightSink<E> for ReducedEtSink<'_, '_, E> {
                 })?,
             constraint_scale,
         )?;
-        add_scaled_kernel(
-            &mut self.e_weights,
-            physical_start,
-            self.d_setup_kernels.get(0, setup_column)?,
-            E::one(),
-        )
+        match self.setup {
+            Some(setup) => add_scaled_kernel(
+                &mut self.e_weights,
+                physical_start,
+                setup.d.get(0, setup_column)?,
+                E::one(),
+            ),
+            None => Ok(()),
+        }
     }
 
     fn add_t(
@@ -221,12 +231,15 @@ impl<E: Field> EtWeightSink<E> for ReducedEtSink<'_, '_, E> {
                 })?,
             constraint_scale,
         )?;
-        add_scaled_kernel(
-            &mut self.t_weights,
-            physical_start,
-            self.b_setup_kernels.get(slice_index, setup_column)?,
-            E::one(),
-        )
+        match self.setup {
+            Some(setup) => add_scaled_kernel(
+                &mut self.t_weights,
+                physical_start,
+                setup.b.get(slice_index, setup_column)?,
+                E::one(),
+            ),
+            None => Ok(()),
+        }
     }
 }
 
@@ -265,7 +278,13 @@ where
 }
 
 /// Compile the complete padded ordinary and compression relation-weight MLE
-/// for one reduced-evaluation fold.
+/// for one reduced-evaluation fold and, on a projected-L2 level that shifts
+/// `ê` or `t̂`, the table of the consistency rows' weights on `ê` and the
+/// inner rows' weights on `t̂`, which read those segments recomposed.
+///
+/// A compression flip bit `f = 1` stores the compression rows' weights `ω_C`,
+/// which lie on the compression digits alone, as `−ω_C` in the relation table
+/// and returns `−ω_C` as the public weight `ω₀`.
 #[allow(clippy::too_many_arguments)]
 #[tracing::instrument(skip_all, name = "build_reduced_dense_relation_weights")]
 pub(crate) fn build_reduced_dense_relation_weights<F, E>(
@@ -277,7 +296,8 @@ pub(crate) fn build_reduced_dense_relation_weights<F, E>(
     opening_source_len: usize,
     opening_ring_dim: usize,
     relation_plan: &RelationRangeImagePlan,
-) -> Result<crate::opaque::RelationWeightDescription<E>, AkitaError>
+    compression_flipped: bool,
+) -> Result<ReducedDenseRelationWeights<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: FpExtEncoding<F> + ExtField<F> + MulBaseUnreduced<F>,
@@ -299,6 +319,11 @@ where
         AkitaError::Internal("reduced relation requires direct setup rows".into())
     })?;
     let mut dense = vec![E::zero(); compilation.physical_field_len];
+    let mut recomposed_et = lp
+        .projected_l2
+        .as_ref()
+        .is_some_and(|form| form.shifts.opening || form.shifts.inner_image)
+        .then(|| vec![E::zero(); compilation.physical_field_len]);
 
     for group_plan in &compilation.plan.groups {
         let group_index = group_plan.group_index;
@@ -342,9 +367,15 @@ where
             )?
         };
 
-        {
+        let et_setup = ReducedEtSetup {
+            d: &d_setup_kernels,
+            b: &b_setup_kernels,
+        };
+        let tables = std::iter::once((&mut dense, Some(et_setup)))
+            .chain(recomposed_et.as_mut().map(|recomposed| (recomposed, None)));
+        for (table, setup) in tables {
             let _span = tracing::info_span!("reduced_et_scatter").entered();
-            let tasks = group_plan.et_scatter_tasks(&compilation.witness_layout, &mut dense, 1)?;
+            let tasks = group_plan.et_scatter_tasks(&compilation.witness_layout, table, 1)?;
             cfg_into_iter!(tasks).try_for_each(
                 |schedule::EtScatterTask {
                      range,
@@ -356,8 +387,7 @@ where
                         t_weights,
                         plan: group_plan,
                         challenge_kernels: &challenge_kernels,
-                        d_setup_kernels: &d_setup_kernels,
-                        b_setup_kernels: &b_setup_kernels,
+                        setup,
                     };
                     compile_et_block_range(group_plan, &range, &mut sink)
                 },
@@ -435,6 +465,7 @@ where
         )?;
     }
 
+    let mut public = Vec::new();
     if lp.payload_mode.is_compressed() {
         let _span = tracing::info_span!("reduced_compression_weights").entered();
         let compression = akita_types::build_reduced_compression_relation_weights::<F, E>(
@@ -447,14 +478,43 @@ where
             opening_ring_dim,
             compilation.physical_field_len,
         )?;
-        compression.accumulate_dense(setup, &mut dense)?;
+        if compression_flipped {
+            let mut flipped = vec![E::zero(); compilation.physical_field_len];
+            compression.accumulate_dense(setup, &mut flipped)?;
+            for (cell, (slot, weight)) in dense.iter_mut().zip(flipped).enumerate() {
+                if !weight.is_zero() {
+                    *slot -= weight;
+                    public.push((cell, -weight));
+                }
+            }
+        } else {
+            compression.accumulate_dense(setup, &mut dense)?;
+        }
+    } else if compression_flipped {
+        return Err(AkitaError::Internal(
+            "a flip bit on a level without compression digits".into(),
+        ));
     }
-    Ok(
-        crate::opaque::RelationWeightDescription::ReducedEvaluations {
+    Ok(ReducedDenseRelationWeights {
+        ordinary: crate::opaque::RelationWeightDescription::ReducedEvaluations {
             evaluations: dense,
             live_len: compilation.witness_layout.live_coeff_len(),
         },
-    )
+        public,
+        recomposed_et,
+    })
+}
+
+/// A reduced-evaluation fold's relation weights
+/// ([`build_reduced_dense_relation_weights`]).
+pub(crate) struct ReducedDenseRelationWeights<E: Field> {
+    pub(crate) ordinary: crate::opaque::RelationWeightDescription<E>,
+    /// Sparse `ω₀` weights by increasing cell: `−ω_C` under a flip bit
+    /// `f = 1`, empty otherwise.
+    pub(crate) public: Vec<(usize, E)>,
+    /// The weights that read `ê` and `t̂` recomposed, one per cell, on a level
+    /// that shifts either.
+    pub(crate) recomposed_et: Option<Vec<E>>,
 }
 
 /// Add the setup kernel of every hiding-randomness ring in one witness span:

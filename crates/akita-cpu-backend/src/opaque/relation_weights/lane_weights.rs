@@ -146,10 +146,10 @@ impl<E: Field> RelationLaneWeights<E> {
     }
 
     /// The lanes, under the relation's common alpha factor, of the
-    /// consistency rows' weights on `ê` and the inner rows' weights on `t̂`,
-    /// which read those segments recomposed, without the `D` and `B` rows'
-    /// setup weights on their digits; tracked on a level that shifts `ê` or
-    /// `t̂`.
+    /// consistency rows' weights on `ê` (the packed E events under coefficient
+    /// packing) and the inner rows' weights on `t̂`, which read those segments
+    /// recomposed, without the `D` and `B` rows' setup weights on their
+    /// digits; tracked on a level that shifts `ê` or `t̂`.
     pub(crate) fn take_recomposed_et(&mut self) -> Option<Vec<E>> {
         self.recomposed_et.take()
     }
@@ -203,8 +203,40 @@ impl<E: Field> RelationLaneWeights<E> {
         scalar: E,
         contribution: RelationWeightContribution,
     ) -> Result<(), AkitaError> {
-        if scalar.is_zero() {
+        let Some(EventLanes {
+            lanes,
+            alpha_exponents,
+        }) = self.event_lanes(
+            physical_start,
+            coefficient_count,
+            alpha_exponent_start,
+            scalar,
+            contribution,
+        )?
+        else {
             return Ok(());
+        };
+        let alpha_powers = self.alpha_powers[alpha_exponents]
+            .iter()
+            .step_by(self.relation_coefficient_block_len);
+        for (lane, &alpha_power) in self.lanes[lanes].iter_mut().zip(alpha_powers) {
+            *lane += scalar * alpha_power;
+        }
+        Ok(())
+    }
+
+    /// The lanes and alpha exponents a contribution adds to, `None` for a
+    /// zero scalar.
+    fn event_lanes(
+        &self,
+        physical_start: usize,
+        coefficient_count: usize,
+        alpha_exponent_start: usize,
+        scalar: E,
+        contribution: RelationWeightContribution,
+    ) -> Result<Option<EventLanes>, AkitaError> {
+        if scalar.is_zero() {
+            return Ok(None);
         }
         let alpha_exponent_end = alpha_exponent_start
             .checked_add(coefficient_count)
@@ -216,14 +248,10 @@ impl<E: Field> RelationLaneWeights<E> {
         {
             return Err(unaligned_event());
         }
-        let range = self.lane_range(physical_start, coefficient_count)?;
-        let alpha_powers = self.alpha_powers[alpha_exponent_start..alpha_exponent_end]
-            .iter()
-            .step_by(self.relation_coefficient_block_len);
-        for (lane, &alpha_power) in self.lanes[range].iter_mut().zip(alpha_powers) {
-            *lane += scalar * alpha_power;
-        }
-        Ok(())
+        Ok(Some(EventLanes {
+            lanes: self.lane_range(physical_start, coefficient_count)?,
+            alpha_exponents: alpha_exponent_start..alpha_exponent_end,
+        }))
     }
 
     pub(super) fn extend_events(
@@ -238,6 +266,46 @@ impl<E: Field> RelationLaneWeights<E> {
                 event.scalar(),
                 event.contribution(),
             )?;
+        }
+        Ok(())
+    }
+
+    /// Add `events`, which read `ê` recomposed, to the recomposed lanes, on
+    /// weights that track them ([`Self::track_recomposed_et`]).
+    pub(super) fn extend_recomposed_events<'e>(
+        &mut self,
+        events: impl IntoIterator<Item = &'e RelationWeightEvent<E>>,
+    ) -> Result<(), AkitaError>
+    where
+        E: 'e,
+    {
+        if self.recomposed_et.is_none() {
+            return Ok(());
+        }
+        for event in events {
+            let Some(EventLanes {
+                lanes,
+                alpha_exponents,
+            }) = self.event_lanes(
+                event.physical_coefficients().start,
+                event.physical_coefficients().len(),
+                event.alpha_exponent_start(),
+                event.scalar(),
+                event.contribution(),
+            )?
+            else {
+                continue;
+            };
+            let alpha_powers = self.alpha_powers[alpha_exponents]
+                .iter()
+                .step_by(self.relation_coefficient_block_len);
+            let recomposed = self
+                .recomposed_et
+                .as_mut()
+                .ok_or_else(|| AkitaError::Internal("recomposed lanes are untracked".into()))?;
+            for (lane, &alpha_power) in recomposed[lanes].iter_mut().zip(alpha_powers) {
+                *lane += event.scalar() * alpha_power;
+            }
         }
         Ok(())
     }
@@ -334,4 +402,11 @@ fn aligned_lane_range(
 
 fn unaligned_event() -> AkitaError {
     AkitaError::Internal("relation event is unaligned or outside its checked domain".into())
+}
+
+/// The lanes a relation weight event adds to and its coefficients' alpha
+/// exponents.
+struct EventLanes {
+    lanes: Range<usize>,
+    alpha_exponents: Range<usize>,
 }
