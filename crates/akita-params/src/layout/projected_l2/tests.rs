@@ -1,4 +1,4 @@
-use super::checks::{cell_abs_bound, check_domain, check_plane_layout, check_topology};
+use super::checks::{cell_abs_bound, check_domain, check_topology};
 use super::*;
 use crate::sis::{
     InnerCommitMatrixParams, OpenCommitMatrixParams, OuterCommitMatrixParams, SisKey,
@@ -9,8 +9,8 @@ use crate::test_fixtures::{
     ProjectedL2Fixture,
 };
 use crate::{
-    CommittedGroupParams, FoldPredecessor, FoldProofShape, GadgetDigits, InnerCommitSecurityRoute,
-    OpeningClaimsLayout, PhysicalL2NormProofShape,
+    ChunkedWitnessCfg, CommittedGroupParams, FoldPredecessor, FoldProofShape,
+    InnerCommitSecurityRoute, OpeningClaimsLayout, PhysicalL2NormProofShape,
 };
 use akita_challenges::{FoldChallengeDistribution, D64_SELECTIVE_L2_CHALLENGE_CONFIG};
 use akita_error::AkitaError;
@@ -211,7 +211,7 @@ fn direct_route_response_pieces_lie_in_distinct_parts() {
     });
     assert_rejects(
         fixture.derive(stored.clone()),
-        "part 0 holds two pieces of the response",
+        "part 0 holds two pieces of one chunk's response",
     );
 
     stored.parts.push(PART);
@@ -430,18 +430,6 @@ fn rejects_a_fold_digit_count_off_a_power_of_two() {
 }
 
 #[test]
-fn refuses_a_level_of_several_witness_chunks() {
-    let fixture = Fixture::new(1);
-    let mut lp = fixture.lp.clone();
-    lp.witness_chunk.num_chunks = 2;
-    lp.projected_l2 = Some(fixture.stored());
-    assert!(matches!(
-        fixture.derive_level(&lp),
-        Err(AkitaError::UnsupportedSchedule(message)) if message.contains("several witness chunks")
-    ));
-}
-
-#[test]
 fn rejects_a_blinded_inner_image() {
     let fixture = Fixture::new(1);
     let mut lp = fixture.lp.clone();
@@ -491,19 +479,6 @@ fn rejects_a_modulus_without_a_projection_plan() {
     .unwrap();
     lp.projected_l2 = Some(fixture.stored());
     assert_rejects(fixture.derive_level(&lp), "no projection plan");
-}
-
-#[test]
-fn rejects_a_plane_piece_off_the_plane_stride_in_witness_addresses() {
-    let fixture = digit_norm_fixture(0);
-    let stored = digit_norms(&fixture);
-    let planes = ResponsePlanes::new(GadgetDigits::new(3, 2), RING).unwrap();
-    check_plane_layout(&stored, planes, 2 * RING).unwrap();
-    let error = check_plane_layout(&stored, planes, RING).unwrap_err();
-    assert!(
-        matches!(&error, AkitaError::InvalidSetup(message) if message.contains("off the plane stride")),
-        "{error:?}"
-    );
 }
 
 /// [`digit_norms`] with its top plane split in two pieces, each at the
@@ -880,4 +855,127 @@ fn a_placement_offers_only_ascending_rings_the_dispatch_and_table_admit() {
             "{rings:?} is accepted"
         );
     }
+}
+
+/// A level over two blocks folded in two witness chunks, at `fold_digits`
+/// fold digits and `open_digits` opening digits, with the stored form of
+/// whole chunk segments at [`RESPONSE_CAP`]
+/// ([`ProjectedL2Params::whole_segments`]) and A at its derived cap.
+fn two_chunk_fixture(fold_digits: usize, open_digits: usize) -> Fixture {
+    let whole = |lp: &CommittedGroupParams, opening: &OpeningClaimsLayout| {
+        ProjectedL2Params::whole_segments(
+            lp,
+            opening,
+            1,
+            RESPONSE_CAP,
+            Fixture::RESPONSE_LOG_BASIS,
+            ChallengeFilter::Unfiltered,
+            PART.honest_abort_bits,
+        )
+        .unwrap()
+    };
+    let mut fixture = Fixture::with_form(2, fold_digits, |fixture| {
+        whole(&fixture.lp, &fixture.opening)
+    });
+    let group = fixture.lp.own_group();
+    fixture.lp = fixture
+        .lp
+        .with_decomp(
+            group.num_positions_per_block(),
+            group.num_live_ring_elements_per_claim(),
+            group.num_digits_inner(),
+            group.num_digits_outer(),
+            open_digits,
+        )
+        .unwrap();
+    fixture.lp.witness_chunk = ChunkedWitnessCfg {
+        num_chunks: 2,
+        num_activated_levels: 1,
+    };
+    fixture.lp.projected_l2 = Some(whole(&fixture.lp, &fixture.opening));
+    let cap = fixture.lp.projected_response_cap().unwrap().unwrap();
+    fixture.with_a_cap(cap)
+}
+
+/// `⌈(√(2·2^30) + 2)²⌉`, of `2,147,669,015.80…`: the direct route's
+/// `cap_Z2` over two chunks.
+const TWO_CHUNK_DIRECT_CAP_Z2: u128 = 2_147_669_016;
+/// `⌈(√(2·2^30) + 2·(√256·8 + 9))²⌉`, of `2,172,953,564.61…`: the
+/// digit-norm route's `cap_Z2` over two chunks of 256 cells per plane, at two
+/// fold digits of radix 8, where `B(M − 1)/(B − 1) = 8` and `Σ_k B^k = 9`.
+const TWO_CHUNK_DIGIT_NORMS_CEIL: u128 = 2_172_953_565;
+
+#[test]
+fn a_two_chunk_level_caps_its_response_at_the_chunked_cap() {
+    let direct = two_chunk_fixture(1, 2);
+    let shape = direct.derive_level(&direct.lp).unwrap();
+    let projected = shape.projected_l2().unwrap();
+    assert_eq!(projected.cap_z2(), TWO_CHUNK_DIRECT_CAP_Z2);
+    let chunks = projected
+        .square_sets()
+        .iter()
+        .map(ProjectedSquareSet::chunk)
+        .collect::<Vec<_>>();
+    assert_eq!(chunks, [0, 0, 0, 1, 1, 1]);
+
+    let planes = two_chunk_fixture(2, 1);
+    let shape = planes.derive_level(&planes.lp).unwrap();
+    let projected = shape.projected_l2().unwrap();
+    assert!(
+        (TWO_CHUNK_DIGIT_NORMS_CEIL..=TWO_CHUNK_DIGIT_NORMS_CEIL + 2).contains(&projected.cap_z2()),
+        "{}",
+        projected.cap_z2()
+    );
+    // Chunk 1's response starts off the plane stride `2·64`, and its top
+    // plane caps at `⌈((√2^30 + √256·4)/8)²⌉ = 4104²`, from the whole `Z_acc`.
+    let top = &projected.square_sets()[5];
+    assert_eq!(
+        (top.cells(), top.chunk()),
+        (ProjectedCells::ResponsePlane { plane: 1 }, 1)
+    );
+    assert_ne!(top.span().start % (2 * RING), 0);
+    assert_eq!(top.cap(), 4104 * 4104);
+}
+
+#[test]
+fn a_two_chunk_response_norm_bounds_the_sum_of_chunk_roots() {
+    let fixture = two_chunk_fixture(1, 2);
+    let shape = fixture.derive_level(&fixture.lp).unwrap();
+    let shape = shape.projected_l2().unwrap();
+    let chunk_sums = |sum| {
+        shape
+            .square_sets()
+            .iter()
+            .map(|set| {
+                if set.cells() == ProjectedCells::Response {
+                    sum
+                } else {
+                    0
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    // `(2·⌈√2^29⌉)² = 46,342²`.
+    shape.check_response_norm(&chunk_sums(1 << 29)).unwrap();
+    // Each chunk at its piece cap `Z_acc`: the sum `2·Z_acc` is within
+    // `cap_Z2`, the bound `(2·√Z_acc)² = 4·Z_acc` is not.
+    assert!(2 * RESPONSE_CAP <= shape.cap_z2());
+    assert!(matches!(
+        shape.check_response_norm(&chunk_sums(RESPONSE_CAP)),
+        Err(AkitaError::InvalidProof)
+    ));
+}
+
+#[test]
+fn rejects_a_piece_across_two_chunks() {
+    let fixture = two_chunk_fixture(1, 2);
+    let mut stored = fixture.lp.projected_l2.clone().unwrap();
+    let second = stored.pieces.remove(5);
+    assert_eq!(second.cells, ProjectedCells::Opening);
+    stored.pieces[2].end = second.end;
+    stored.pieces[2].cap += second.cap;
+    assert_rejects(
+        fixture.derive(stored),
+        "does not lie in one chunk's segment",
+    );
 }

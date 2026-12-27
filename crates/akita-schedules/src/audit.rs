@@ -481,13 +481,6 @@ fn audit_projected_l2_a_matrix(
     d_a: usize,
     policy: &PlannerPolicy,
 ) -> Result<(), AkitaError> {
-    // Extension seam: projected L2 norm check (#538).
-    // `projected_response_cap` is one chunk's cap.
-    if params.witness_chunk.num_chunks != 1 {
-        return Err(AkitaError::UnsupportedSchedule(format!(
-            "{label}: a projected L2 level with several witness chunks"
-        )));
-    }
     let cap_z2 = params
         .projected_response_cap()?
         .ok_or_else(|| invalid(label, "projected L2 level without a stored form"))?;

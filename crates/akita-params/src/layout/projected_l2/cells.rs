@@ -35,7 +35,7 @@ impl SquareSetCells {
     /// log₂(δ·a)`: the interval factor reads only the bits at or above
     /// `log₂(δ·a)` and the plane factor only the middle bits, so the product
     /// of the two extensions is the extension of the product. Any other plane
-    /// span evaluates through [`plane_automaton_indicator`].
+    /// span evaluates through `plane_automaton_indicator`.
     ///
     /// # Errors
     ///

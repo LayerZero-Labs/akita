@@ -31,8 +31,8 @@ mod planes;
 pub use cells::SquareSetCells;
 #[cfg(feature = "projected-l2")]
 pub(crate) use checks::{check_level, derive_shape, has_plan};
-use planes::digit_norm_bound;
 pub use planes::ResponsePlanes;
+use planes::{digit_norm_bound, response_norm_bound};
 
 /// Without the `projected-l2` feature a build cannot run the check: a level
 /// that selects it is a capability gap of the build, not a malformed row.
@@ -136,37 +136,55 @@ impl CommittedGroupParams {
     /// enforces ([`ProjectedL2Shape::check_response_norm`]), or `None` on a
     /// fold without the projected L2 norm check. Every response cap derives
     /// from the stored acceptance cap `Z_acc`, and a piece whose cap is not
-    /// its envelope is rejected. It reads only the stored form and the
-    /// response digits ([`Self::projected_response_digits`]); whether the
-    /// level is admissible, one chunk and the plane partition included, is
-    /// the level checks'. The level's checks and trusted catalog admission
-    /// both read it.
+    /// its envelope is rejected. It reads only the stored form, the response
+    /// digits ([`Self::projected_response_digits`]) and the chunk count `C`;
+    /// whether the level is admissible, the plane partition included, is the
+    /// level checks'. The level's checks and trusted catalog admission both
+    /// read it.
     ///
-    /// Under the direct route every response piece's cap is `Z_acc`, and
-    /// `cap_Z2 = Z_acc`. Under the digit-norm route, with `B` the response
-    /// radix, `N` the cells of one plane, `M = B^{δ−1}` and
-    /// `H_low = (B/2)(M − 1)/(B − 1)`, a plane below the top caps at
-    /// `N·(B/2)²`, a bound on every cell that splits by cell count, so a
-    /// piece of `n` of its cells caps at `n·(B/2)²`. The top
-    /// plane caps at `⌈((√Z_acc + √N·H_low)/M)²⌉`, a bound on the whole
-    /// plane only, so every piece of it caps at the whole top-plane cap. Then
-    /// `cap_Z2 = (Σ_k B^k·⌈√cap_k⌉)²` over the plane caps `cap_k`. The top
-    /// plane's `N` is the cells of its pieces, which partition it.
+    /// Under the direct route every response piece's cap is `Z_acc`. Under
+    /// the digit-norm route, with `B` the response radix, `N` the cells of
+    /// one chunk's plane, `M = B^{δ−1}` and `H_low = (B/2)(M − 1)/(B − 1)`, a
+    /// plane below the top caps at `N·(B/2)²`, a bound on every cell that
+    /// splits by cell count, so a piece of `n` of its cells caps at
+    /// `n·(B/2)²`. Each chunk's top plane caps at
+    /// `⌈((√Z_acc + √N·H_low)/M)²⌉`, sized from the whole `Z_acc` and a
+    /// bound on the whole plane only, so every piece of it caps at the whole
+    /// top-plane cap. Every chunk's response has the same cells
+    /// (`witness_unit_lengths`), so `N` is the cells of the top plane's
+    /// pieces, which partition the chunks' top planes, over `C`.
+    ///
+    /// On one chunk, `cap_Z2` is `Z_acc` under the direct route and
+    /// `(Σ_k B^k·⌈√cap_k⌉)²` over the plane caps `cap_k` under the
+    /// digit-norm route. On `C ≥ 2` chunks it is the response-norm check's
+    /// honest cap `⌈(√(C·Z_acc) + C·ε)²⌉`, with `ε = 1` under the direct
+    /// route and `ε = √N·B(M − 1)/(B − 1) + Σ_{k<δ} B^k` under the
+    /// digit-norm route; the digit-norm value rounds its three cross terms up
+    /// apart, at most 2 above the ceiling (`chunked_response_cap`).
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when the level has no fold digit,
-    /// its response radix is below 2 under the digit-norm route, a response
-    /// piece's cap is not its envelope, a piece names a plane
-    /// outside the fold, or an envelope overflows `u128`, the top-plane cap's
-    /// exact cross term `4·H_low²·Z_acc·N` first. Such a level fails closed:
-    /// it has no shape and no admitted schedule carries it.
+    /// Returns [`AkitaError::InvalidSetup`] when the level has no fold digit
+    /// or no witness chunk, its response radix is below 2 under the
+    /// digit-norm route, a response piece's cap is not its envelope, a piece
+    /// names a plane outside the fold, the top plane's cells do not split
+    /// evenly over the chunks, or an envelope overflows `u128`, the top-plane
+    /// cap's exact cross term `4·H_low²·Z_acc·N` first. Such a level fails
+    /// closed: it has no shape and no admitted schedule carries it.
     pub fn projected_response_cap(&self) -> Result<Option<u128>, AkitaError> {
         let (Some(stored), Some(digits)) = (&self.projected_l2, self.projected_response_digits())
         else {
             return Ok(None);
         };
         let acceptance_cap = stored.response_acceptance_cap;
+        let overflow =
+            || AkitaError::InvalidSetup("projected L2 level: a response envelope overflows".into());
+        let chunks = u128::try_from(self.witness_chunk.num_chunks)
+            .ok()
+            .filter(|&chunks| chunks > 0)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("projected L2 level: no witness chunk".into())
+            })?;
         let check = |piece: &ProjectedPiece, expected: u128| {
             if piece.cap == expected {
                 Ok(())
@@ -188,11 +206,14 @@ impl CommittedGroupParams {
             {
                 check(piece, acceptance_cap)?;
             }
-            return Ok(Some(acceptance_cap));
+            if chunks == 1 {
+                return Ok(Some(acceptance_cap));
+            }
+            return chunked_response_cap(acceptance_cap, chunks, 0, 0, 1)
+                .map(Some)
+                .ok_or_else(overflow);
         }
         projected_digit_abs(digits.log_basis)?;
-        let overflow =
-            || AkitaError::InvalidSetup("projected L2 level: a response envelope overflows".into());
         let radix = 1u128.checked_shl(digits.log_basis).ok_or_else(overflow)?;
         let plane_pieces = || {
             stored.pieces.iter().filter_map(|piece| match piece.cells {
@@ -214,7 +235,14 @@ impl CommittedGroupParams {
             .try_fold(0u128, |sum, (piece, _)| {
                 sum.checked_add(cells(piece)?).ok_or_else(overflow)
             })?;
-        let top_cap = response_plane_envelope(acceptance_cap, digits, top_plane, top_cells)
+        if !top_cells.is_multiple_of(chunks) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projected L2 level: {top_cells} top-plane cells do not split evenly over \
+                 {chunks} witness chunks"
+            )));
+        }
+        let chunk_cells = top_cells / chunks;
+        let top_cap = response_plane_envelope(acceptance_cap, digits, top_plane, chunk_cells)
             .ok_or_else(overflow)?;
         let mut plane_caps = vec![0u128; planes];
         if let Some(cap) = plane_caps.get_mut(top_plane) {
@@ -239,10 +267,49 @@ impl CommittedGroupParams {
             };
             check(piece, expected)?;
         }
-        digit_norm_bound(radix, &plane_caps)
+        if chunks == 1 {
+            return digit_norm_bound(radix, &plane_caps)
+                .map(Some)
+                .ok_or_else(overflow);
+        }
+        // `w = B(M − 1)/(B − 1) = 2·H_low` and `p = Σ_{k<δ} B^k = w/B + M`.
+        let (top_scale, low_reach) = top_plane_scale(digits).ok_or_else(overflow)?;
+        let w = low_reach.checked_mul(2).ok_or_else(overflow)?;
+        let p = (w / radix).checked_add(top_scale).ok_or_else(overflow)?;
+        chunked_response_cap(acceptance_cap, chunks, w, chunk_cells, p)
             .map(Some)
             .ok_or_else(overflow)
     }
+}
+
+/// `cap_Z2` of a level of `c ≥ 2` chunks, the response-norm check's honest
+/// cap `⌈(√(c·z) + c·ε)²⌉` with `ε = w·√n + p`: `w = 0`, `p = 1` under the
+/// direct route, and `w = B(M − 1)/(B − 1)`, `p = Σ_{k<δ} B^k` under the
+/// digit-norm route. Expanded, the square is
+/// `c·z + c²w²n + c²p² + √(4c³w²zn) + √(4c³p²z) + √(4c⁴w²p²n)`, and each
+/// cross term rounds up apart: the value is at least the ceiling and at most
+/// 2 above it, and is the ceiling when at most one cross term is nonzero.
+/// `None` when a term overflows `u128`.
+fn chunked_response_cap(z: u128, c: u128, w: u128, n: u128, p: u128) -> Option<u128> {
+    let c_sq = c.checked_mul(c)?;
+    let four_c_cubed = c_sq.checked_mul(c)?.checked_mul(4)?;
+    let w_sq_n = w.checked_mul(w)?.checked_mul(n)?;
+    let p_sq = p.checked_mul(p)?;
+    [
+        c.checked_mul(z)?,
+        c_sq.checked_mul(w_sq_n)?,
+        c_sq.checked_mul(p_sq)?,
+        isqrt_ceil(four_c_cubed.checked_mul(w_sq_n)?.checked_mul(z)?),
+        isqrt_ceil(four_c_cubed.checked_mul(p_sq)?.checked_mul(z)?),
+        isqrt_ceil(
+            four_c_cubed
+                .checked_mul(c)?
+                .checked_mul(w_sq_n)?
+                .checked_mul(p_sq)?,
+        ),
+    ]
+    .into_iter()
+    .try_fold(0u128, u128::checked_add)
 }
 
 /// The honest prover's fold acceptance check on one group's response, which
@@ -263,11 +330,12 @@ impl CommittedGroupParams {
     /// level opens.
     ///
     /// On a projected-L2 level the level's one group accepts iff
-    /// `‖z‖² ≤ Z_acc`, the stored [`ProjectedL2Params::response_acceptance_cap`],
-    /// with no digit range: every response cap of the level derives from
-    /// `Z_acc` ([`Self::projected_response_cap`]), so an accepted response
-    /// passes the verifier's response-norm check and every square-set cap of
-    /// its response. Any other group keeps its fold digits in their balanced
+    /// `Σ_i ‖z^{(i)}‖² ≤ Z_acc` over its chunk responses `z^{(i)}`, with
+    /// `Z_acc` the stored [`ProjectedL2Params::response_acceptance_cap`] and
+    /// no digit range: every response cap of the level derives from `Z_acc`
+    /// ([`Self::projected_response_cap`]), so an accepted response passes the
+    /// verifier's response-norm check and every square-set cap of its
+    /// response. Any other group keeps its fold digits in their balanced
     /// range and, under an L2 A route, `‖z‖²` within that route's cap.
     #[must_use]
     pub fn fold_acceptance(&self, group: &GroupOpenPhaseParams) -> FoldAcceptance {
@@ -387,7 +455,9 @@ impl ProjectedCells {
 /// One stored piece: the cells of `cells` whose offset from the start of their
 /// segment lies in `[start, end)`, in projected part `part`, with squared-norm
 /// cap `cap`. A [`ProjectedCells::ResponsePlane`] piece covers only its
-/// plane's cells inside that span.
+/// plane's cells inside that span. On a level of several witness chunks a
+/// segment is its chunks' segments in chunk order, and the level checks
+/// require every piece to lie in one chunk's.
 ///
 /// Every piece is a square set, whose exact squared norm the level proves and
 /// the verifier holds to `cap`.
@@ -716,22 +786,22 @@ impl serde::Serialize for ProjectedL2Params {
 
 impl ProjectedL2Params {
     /// The stored form of `lp` as a projected-L2 level of one part, whose
-    /// pieces each cover a whole response plane, the opening digits `ê` or
-    /// the inner-image digits `t̂`, each at its envelope: a response plane's
-    /// from `response_acceptance_cap`
+    /// pieces each cover one chunk's whole response plane, opening digits
+    /// `ê` or inner-image digits `t̂`, chunk by chunk, each at its envelope: a
+    /// response plane's from `response_acceptance_cap`
     /// ([`CommittedGroupParams::projected_response_cap`]), and `n·(b/2)²`
     /// for the `n` balanced digits of radix `b` of `ê` and of `t̂`.
     ///
-    /// `lp` is a level of one group and one chunk whose fold-digit count is
-    /// the response's `δ`. The level checks run on the level this form
+    /// `lp` is a level of one group whose fold-digit count is the
+    /// response's `δ`. The level checks run on the level this form
     /// completes, not here.
     ///
     /// # Errors
     ///
     /// Returns the errors of [`crate::WitnessLayout::new`], and
-    /// [`AkitaError::InvalidSetup`] when `lp` has several witness units, its
-    /// response cells do not split into its planes, a radix has no balanced
-    /// digit bound, or an envelope overflows `u128`.
+    /// [`AkitaError::InvalidSetup`] when `lp` has a witness unit other than
+    /// one per chunk, a chunk's response cells do not split into its planes,
+    /// a radix has no balanced digit bound, or an envelope overflows `u128`.
     pub fn whole_segments(
         lp: &CommittedGroupParams,
         opening_batch: &crate::OpeningClaimsLayout,
@@ -744,75 +814,86 @@ impl ProjectedL2Params {
         let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
         let relation =
             crate::RelationWitnessGeometry::for_level(lp, opening_batch, extension_degree)?;
+        let num_chunks = lp.witness_chunk.num_chunks;
         let layout = crate::WitnessLayout::new(
             lp,
             opening_batch,
             &relation,
-            1,
+            num_chunks,
             crate::RelationQuotientPlan::for_field_bits(lp, field_bits)?,
         )?;
-        let [unit] = layout.units() else {
+        if layout.units().len() != num_chunks {
             return Err(AkitaError::InvalidSetup(
-                "a projected-L2 level has one witness unit".into(),
+                "a projected-L2 level has one witness unit per chunk".into(),
             ));
-        };
+        }
         let overflow = || AkitaError::InvalidSetup("projected L2 envelope overflows u128".into());
         let digits = GadgetDigits::new(response_log_basis, lp.num_digits_fold());
-        let response = unit.z_range().len();
-        let plane_cells = response
-            .checked_div(digits.num_digits)
-            .filter(|cells| cells * digits.num_digits == response)
-            .ok_or_else(|| {
-                AkitaError::InvalidSetup("response cells do not split into its planes".into())
-            })?;
-        let mut pieces = Vec::with_capacity(digits.num_digits + 2);
-        for plane in 0..digits.num_digits {
-            let cells = if digits.num_digits == 1 {
-                ProjectedCells::Response
-            } else {
-                ProjectedCells::ResponsePlane {
-                    plane: u32::try_from(plane).map_err(|_| overflow())?,
-                }
-            };
-            pieces.push(ProjectedPiece {
-                cells,
-                start: 0,
-                end: response,
-                part: 0,
-                cap: response_plane_envelope(
-                    response_acceptance_cap,
-                    digits,
-                    plane,
-                    plane_cells as u128,
-                )
-                .ok_or_else(overflow)?,
-            });
-        }
         let own = lp.own_group();
-        for (cells, len, log_basis) in [
-            (
-                ProjectedCells::InnerImage,
-                unit.t_range().len(),
-                own.log_basis_outer(),
-            ),
-            (
-                ProjectedCells::Opening,
-                unit.e_range().len(),
-                own.log_basis_open(),
-            ),
-        ] {
-            let half = balanced_digit_abs(log_basis).ok_or_else(overflow)?;
-            let cap = half
-                .checked_mul(half)
-                .and_then(|square| square.checked_mul(len as u128))
-                .ok_or_else(overflow)?;
-            pieces.push(ProjectedPiece {
-                cells,
-                start: 0,
-                end: len,
-                part: 0,
-                cap,
-            });
+        let mut pieces = Vec::new();
+        let mut offsets = [0usize; 3];
+        for unit in layout.units() {
+            let [response_offset, inner_image_offset, opening_offset] = &mut offsets;
+            let response = unit.z_range().len();
+            let plane_cells = response
+                .checked_div(digits.num_digits)
+                .filter(|cells| cells * digits.num_digits == response)
+                .ok_or_else(|| {
+                    AkitaError::InvalidSetup("response cells do not split into its planes".into())
+                })?;
+            let response_end = response_offset.checked_add(response).ok_or_else(overflow)?;
+            for plane in 0..digits.num_digits {
+                let cells = if digits.num_digits == 1 {
+                    ProjectedCells::Response
+                } else {
+                    ProjectedCells::ResponsePlane {
+                        plane: u32::try_from(plane).map_err(|_| overflow())?,
+                    }
+                };
+                pieces.push(ProjectedPiece {
+                    cells,
+                    start: *response_offset,
+                    end: response_end,
+                    part: 0,
+                    cap: response_plane_envelope(
+                        response_acceptance_cap,
+                        digits,
+                        plane,
+                        plane_cells as u128,
+                    )
+                    .ok_or_else(overflow)?,
+                });
+            }
+            *response_offset = response_end;
+            for (cells, offset, len, log_basis) in [
+                (
+                    ProjectedCells::InnerImage,
+                    inner_image_offset,
+                    unit.t_range().len(),
+                    own.log_basis_outer(),
+                ),
+                (
+                    ProjectedCells::Opening,
+                    opening_offset,
+                    unit.e_range().len(),
+                    own.log_basis_open(),
+                ),
+            ] {
+                let half = balanced_digit_abs(log_basis).ok_or_else(overflow)?;
+                let cap = half
+                    .checked_mul(half)
+                    .and_then(|square| square.checked_mul(len as u128))
+                    .ok_or_else(overflow)?;
+                let end = offset.checked_add(len).ok_or_else(overflow)?;
+                pieces.push(ProjectedPiece {
+                    cells,
+                    start: *offset,
+                    end,
+                    part: 0,
+                    cap,
+                });
+                *offset = end;
+            }
         }
         Ok(Self {
             response_acceptance_cap,
@@ -913,6 +994,7 @@ impl ProjectedPartShape {
 pub struct ProjectedSquareSet {
     cells: ProjectedCells,
     span: Range<usize>,
+    chunk: usize,
     part: usize,
     cap: u128,
 }
@@ -929,6 +1011,12 @@ impl ProjectedSquareSet {
     #[must_use]
     pub fn span(&self) -> Range<usize> {
         self.span.clone()
+    }
+
+    /// Index of the witness chunk the set lies in.
+    #[must_use]
+    pub const fn chunk(&self) -> usize {
+        self.chunk
     }
 
     /// Index of the part the set lies in.
@@ -961,6 +1049,7 @@ pub struct ProjectedL2Shape {
     parts: Vec<ProjectedPartShape>,
     square_sets: Vec<ProjectedSquareSet>,
     response_planes: ResponsePlanes,
+    num_chunks: usize,
     cap_z2: u128,
 }
 
@@ -1012,49 +1101,33 @@ impl ProjectedL2Shape {
         })
     }
 
-    /// Check that the response norm the square sums bound is at most
-    /// `cap_Z2`. With one plane the bound is the sum of the square sums of
-    /// `I_Z`'s sets; with `δ ≥ 2` planes of radix `B` it is
-    /// `(Σ_k B^k·⌈√S_k⌉)²`, where `S_k` sums the square sums of plane `k`'s
-    /// sets. Arithmetic is exact. The per-set caps alone do not imply it: the
-    /// direct route caps every response piece at `cap_Z2`, and every piece of
-    /// the top plane caps at the whole plane's cap.
+    /// Check that the response norm the square sums bound,
+    /// `response_norm_bound` over the level's chunks, is at most `cap_Z2`.
+    /// Arithmetic is exact. The per-set caps alone do not imply it: the
+    /// direct route caps every response piece at `Z_acc`, and every piece of
+    /// a top plane caps at the whole plane's cap.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidInput`] when `square_sums` does not hold
     /// one sum per square set, [`AkitaError::Internal`] when a response set
-    /// does not match the plane count, which the level's checks rule out, and
-    /// [`AkitaError::InvalidProof`] when the bound exceeds `cap_Z2` or
-    /// overflows `u128`.
+    /// does not match the plane or chunk count, which the level's checks rule
+    /// out, and [`AkitaError::InvalidProof`] when the bound exceeds `cap_Z2`
+    /// or overflows `u128`.
     pub fn check_response_norm(&self, square_sums: &[u128]) -> Result<(), AkitaError> {
         if square_sums.len() != self.square_sets.len() {
             return Err(AkitaError::InvalidInput(
                 "projected L2 square sums do not match the square sets".into(),
             ));
         }
-        let single = self.response_planes.is_single();
-        let mut plane_sums = vec![0u128; self.response_planes.count()];
-        for (set, &sum) in self.square_sets.iter().zip(square_sums) {
-            let plane = match set.cells {
-                ProjectedCells::Response if single => 0,
-                ProjectedCells::ResponsePlane { plane } if !single => plane as usize,
-                ProjectedCells::Opening | ProjectedCells::InnerImage => continue,
-                ProjectedCells::Response | ProjectedCells::ResponsePlane { .. } => {
-                    return Err(AkitaError::Internal(
-                        "a projected L2 response set does not match the plane count".into(),
-                    ))
-                }
-            };
-            let plane_sum = plane_sums.get_mut(plane).ok_or_else(|| {
-                AkitaError::Internal("a projected L2 response set names no plane".into())
-            })?;
-            *plane_sum = plane_sum.checked_add(sum).ok_or(AkitaError::InvalidProof)?;
-        }
-        let bound = match plane_sums.as_slice() {
-            [response] if single => Some(*response),
-            _ => digit_norm_bound(self.response_planes.radix(), &plane_sums),
-        }
+        let bound = response_norm_bound(
+            self.response_planes,
+            self.num_chunks,
+            self.square_sets
+                .iter()
+                .zip(square_sums)
+                .map(|(set, &sum)| (set.cells, set.chunk, sum)),
+        )?
         .ok_or(AkitaError::InvalidProof)?;
         if bound > self.cap_z2 {
             return Err(AkitaError::InvalidProof);
