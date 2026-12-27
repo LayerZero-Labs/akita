@@ -129,7 +129,7 @@ pub struct ProjectedL2Shape {
     pub(super) successor_inner_image_shift: bool,
 }
 
-/// The F-A shift of a field segment of a derived shape, `ê` or `t̂`: its
+/// The top-carry shift of a field segment of a derived shape, `ê` or `t̂`: its
 /// committed digits `d` satisfy `G·d = x̄ + T·1` for a public `T ∈ F_q`, and
 /// the relation's consumers of the recomposed values read `G·d − T·1`
 /// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
@@ -273,13 +273,13 @@ impl ProjectedL2Shape {
         self.compression_flip
     }
 
-    /// The F-A shift of the opening digits `ê`, on a level that shifts them.
+    /// The top-carry shift of the opening digits `ê`, on a level that shifts them.
     #[must_use]
     pub const fn opening_shift(&self) -> Option<&FieldSegmentShift> {
         self.opening_shift.as_ref()
     }
 
-    /// The F-A shift of the inner-image digits `t̂`, on a level that shifts
+    /// The top-carry shift of the inner-image digits `t̂`, on a level that shifts
     /// them; the predecessor's shift message carries its `T_T`.
     #[must_use]
     pub const fn inner_image_shift(&self) -> Option<&FieldSegmentShift> {

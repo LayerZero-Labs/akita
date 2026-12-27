@@ -504,9 +504,9 @@ impl CommittedGroupParams {
     /// only a response with `‖z‖² ≤ Z_acc`, the stored acceptance cap. Below
     /// the top fold digit a cell is a balanced digit of the response radix
     /// `B` ([`Self::projected_response_digits`]), and in the opening and
-    /// inner-image digits a balanced digit of their bases, one more under an
-    /// F-A shift, which moves their top digit by at most one. The top fold digit
-    /// of `z = M·top + low`, with `M = B^{δ−1}` and
+    /// inner-image digits a balanced digit of their bases, one more under a
+    /// top-carry shift, which moves their top digit by at most one. The top
+    /// fold digit of `z = M·top + low`, with `M = B^{δ−1}` and
     /// `|low| ≤ H_low = (B/2)·(M − 1)/(B − 1)`, is at most `⌊(r + H_low)/M⌋`;
     /// a shifted response decomposes `z + T·1`, whose top digit is at most
     /// `⌊(r + T_max + H_low)/M⌋` ([`Self::projected_response_shift_bound`]).

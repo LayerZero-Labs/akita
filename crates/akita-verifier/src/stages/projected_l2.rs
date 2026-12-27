@@ -42,7 +42,7 @@ pub(crate) struct ProjectedL2Replay<'a, E: Field> {
     pub(crate) compression: Option<CompressionTerms<'a, E>>,
 }
 
-/// The F-A shifts of a level's own segments, received before its shift
+/// The top-carry shifts of a level's own segments, received before its shift
 /// message: `T_E` after its opening payload, `T_T` in its predecessor's
 /// shift message.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

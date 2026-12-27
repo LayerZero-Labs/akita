@@ -14,7 +14,7 @@
 //! - [`ProjectionBoundary`]: the round-by-round corrections that turn the
 //!   merged table `χ_{P_j}·v_j` into the product `χ̃_{P_j}·ṽ_j` the verifier
 //!   evaluates, on the pairs that straddle a boundary of `P_j`;
-//! - [`shift_field_planes`]: the F-A shift of a field segment's digits.
+//! - [`shift_field_planes`]: the top-carry shift of a field segment's digits.
 //!
 //! The kernels trust the partition and plane alignment that
 //! `FoldProofShape::derive` checks on the shape.

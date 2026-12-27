@@ -106,12 +106,12 @@ pub struct ProjectedShifts {
     pub compression_flip: bool,
     /// Whether the opening digits `ê` decompose `x̄ + T_E·1` for a public
     /// shift `T_E ∈ F_q` the prover sends with the level's opening payload
-    /// (F-A); a level after the root alone admits it.
+    /// (top-carry shift); a level after the root alone admits it.
     pub opening: bool,
     /// Whether the inner-image digits `t̂` decompose `x̄ + T_T·1` for a public
     /// shift `T_T ∈ F_q` the predecessor's prover sends in its shift message,
-    /// after the binding that fixes `t̂` (F-A); a projected-L2 predecessor
-    /// alone admits it.
+    /// after the binding that fixes `t̂` (top-carry shift); a projected-L2
+    /// predecessor alone admits it.
     pub inner_image: bool,
 }
 
@@ -496,7 +496,7 @@ impl ProjectedL2Params {
 
     /// Shift the field segment `cells`, the opening or inner-image digits
     /// over `digits`, whose one square set is the whole segment: set its
-    /// flag and hold the set at the F-A envelope of the segment's scalars.
+    /// flag and hold the set at the top-carry envelope of the segment's scalars.
     ///
     /// # Errors
     ///
@@ -513,7 +513,7 @@ impl ProjectedL2Params {
             ProjectedCells::InnerImage => &mut self.shifts.inner_image,
             _ => {
                 return Err(AkitaError::InvalidSetup(
-                    "only the opening and inner-image digits take an F-A shift".into(),
+                    "only the opening and inner-image digits take a top-carry shift".into(),
                 ))
             }
         };

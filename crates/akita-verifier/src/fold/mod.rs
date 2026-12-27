@@ -67,7 +67,7 @@ pub(crate) struct PreparedFoldReplay<'a, F: Field, E: Field, V = E> {
     pub(crate) next_opening_source_len: usize,
     pub(crate) stage3: Option<&'a CommittedGroupParams>,
     pub(crate) evaluation_trace_basis: BasisMode,
-    /// The F-A shifts of the level's `ê` and `t̂`.
+    /// The top-carry shifts of the level's `ê` and `t̂`.
     #[cfg(feature = "projected-l2")]
     pub(crate) segment_shifts: SegmentShifts<F>,
 }

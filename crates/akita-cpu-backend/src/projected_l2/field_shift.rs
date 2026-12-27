@@ -1,7 +1,7 @@
 use akita_error::AkitaError;
 use jolt_field::Field;
 
-/// The F-A shift of one field segment's digits
+/// The top-carry shift of one field segment's digits
 /// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
 ///
 /// `planes` holds groups of `depth` consecutive `[i8; D]` planes; plane `k`

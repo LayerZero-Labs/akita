@@ -82,7 +82,7 @@ pub(crate) fn field_segment_weight_residue(digits: GadgetDigits, modulus: u128) 
     Some(sum)
 }
 
-/// The F-A envelope of a shifted field segment, `ê` or `t̂`, of `scalars`
+/// The top-carry envelope of a shifted field segment, `ê` or `t̂`, of `scalars`
 /// field scalars over `digits` (`δ' ≥ 1` planes of radix `b`):
 /// `⌈n·((δ' − 1)·(b² + 2)/12 + (b/2 + 1)²)⌉`. Greedy with carries leaves each
 /// lower plane at most `n·u_b`, and the top digit, within `[−b/2, b/2]`

@@ -44,7 +44,7 @@ where
     pub(super) front: ProjectedL2Front<F>,
 }
 
-/// The F-A shifts of a level's own segments, sent before its shift message:
+/// The top-carry shifts of a level's own segments, sent before its shift message:
 /// `T_E` after its opening payload, `T_T` in its predecessor's shift
 /// message.
 #[derive(Clone, Copy)]

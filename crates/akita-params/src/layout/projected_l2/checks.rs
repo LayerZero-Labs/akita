@@ -342,7 +342,7 @@ struct FieldSegment {
     digits: GadgetDigits,
 }
 
-/// The F-A shift of a field segment, after its shift rules: a segment after
+/// The top-carry shift of a field segment, after its shift rules: a segment after
 /// the root (level 0's `ê` and the root's `t̂` are fixed before any message
 /// could carry a shift), one square set that is the whole segment (its
 /// digits interleave by ring element, so no proper interval is a union of

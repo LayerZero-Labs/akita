@@ -408,7 +408,7 @@ pub(crate) fn projected_digit_abs(log_basis: u32) -> Result<u128, AkitaError> {
 }
 
 /// Bound on a cell of a field segment, `ê` or `t̂`, of radix `2^log_basis`:
-/// a balanced digit, one more when `shifted`, since an F-A shift moves the
+/// a balanced digit, one more when `shifted`, since a top-carry shift moves the
 /// top digit by at most one.
 pub(crate) fn field_segment_digit_abs(log_basis: u32, shifted: bool) -> Result<u128, AkitaError> {
     Ok(projected_digit_abs(log_basis)? + u128::from(shifted))
