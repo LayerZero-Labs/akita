@@ -30,8 +30,10 @@ default = ["simd"]
 simd = []
 parallel = ["simd", "dep:rayon", "jolt-field/parallel"]
 # Splits the verifier's point evaluator (`eval_transpose_at_point`) across
-# Rayon by tile and run of rows. `akita-types`' `parallel`, the verifier's own, turns it on;
-# `simd` and `parallel` leave that evaluator as it is.
+# Rayon by tile and run of rows, changing neither its kernels nor its value.
+# `akita-types`' `parallel` turns it on, and the verifier's, the prover's and
+# the CPU backend's `parallel` turn that on. `simd` and `parallel` leave the
+# evaluator as it is.
 verifier-parallel = ["dep:rayon"]
 
 [lints]

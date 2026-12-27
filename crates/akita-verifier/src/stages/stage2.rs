@@ -483,10 +483,13 @@ where
                 "a shifted projected L2 segment with a reduced setup contribution".into(),
             )),
         };
+        // `cfg_join!` may run either closure below on a Rayon worker, which
+        // does not inherit the caller's span.
+        let parent = tracing::Span::current();
         let evaluate_relation_and_opening = || match &self.opening.0 {
             OpeningFamily::EvaluationTrace(trace) => {
                 let (relation, shifts) = evaluate_relation_weight()?;
-                let _span = tracing::info_span!("stage2_trace_oracle").entered();
+                let _span = tracing::info_span!(parent: &parent, "stage2_trace_oracle").entered();
                 let opening = trace.row_weight * trace.trace.evaluate_at_point(point)?;
                 // The evaluation-trace opening reads `ê` recomposed.
                 let opening_shift = scales.opening.map_or(E::zero(), |scale| scale * opening);
@@ -506,7 +509,6 @@ where
         // A projected-L2 level's norm-check weights evaluate its parts'
         // transposes, which read only `point`, so a pool task evaluates them
         // beside the relation weight. Errors keep their order.
-        let parent = tracing::Span::current();
         let evaluate_norm_check = || {
             let _span = tracing::info_span!(parent: &parent, "stage2_virtual_oracle").entered();
             self.norm_check.weights_at(point)

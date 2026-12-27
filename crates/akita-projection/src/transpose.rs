@@ -44,19 +44,21 @@
 //! As the cap increases, a split can only drop out of the feasible set.
 //!
 //! **Point evaluation from a seed.** A layer splits into units of one
-//! 256-column tile and the four-output rows of one group, or of one 16-row
-//! batch where the layer has fewer tiles than batches. A unit streams its
-//! selectors 16 rows at a time into 4,096 selector bytes, 64 bytes of ChaCha
-//! scratch, an 8 KiB limb tile and up to 256 decoded elements, and adds its
-//! channels' partial sums into a boundary of at most 512 elements; under
-//! `verifier-parallel` each Rayon fold job in flight holds one unit's buffers
-//! and one such boundary. The lookup tables of a layer's groups use at most
+//! 256-column tile and a run of four-output rows: the rows of one group at
+//! an upper layer and of every group at layer zero, or one 16-row batch where
+//! the layer has fewer tiles than batches. A unit streams its selectors 16
+//! rows at a time into 4,096 selector bytes, 64 bytes of ChaCha scratch, an
+//! 8 KiB limb tile and up to 256 decoded elements, and adds its partial sums
+//! into an accumulator: a next boundary of at most 512 elements at an upper
+//! layer, one element at layer zero. A worker runs one unit at a time; under
+//! `verifier-parallel` it also holds one accumulator per Rayon split pending
+//! on its stack. The lookup tables of a layer's groups use at most
 //! `128 * 256 * 16 = 512 KiB`, two boundaries use at most 16 KiB together,
 //! and the largest equality table uses 32 KiB. The two layer-zero equality
 //! tables together have at most 256 + 128 entries. Thus the payload stays
-//! below 1 MiB, plus the unit buffers and boundary of each job in flight. A
-//! sampled point evaluation borrows the cores and contracts one group at a
-//! time through an 8 KiB limb tile.
+//! below 1 MiB, plus each worker's unit buffers and accumulators. A sampled
+//! point evaluation borrows the cores and contracts one group at a time
+//! through an 8 KiB limb tile.
 //!
 //! **Slab evaluation.** [`PreparedTranspose`] shares the sampled cores,
 //! one top contraction (at most `512 * 2048` elements, 16 MiB), its encoding

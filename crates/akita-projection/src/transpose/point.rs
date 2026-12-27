@@ -49,10 +49,11 @@ pub fn dot_product<F: Field + 'static>(a: &[F], b: &[F]) -> F {
 /// This is the verifier's evaluator. It streams the selectors through the
 /// portable kernels in every build, so the `simd` and `parallel` features,
 /// which a prover dependency may turn on, leave the verifier's code path
-/// unchanged. With `verifier-parallel`, which `akita-types`' `parallel` (the
-/// verifier's own) turns on, Rayon workers take whole units of one tile and
-/// a run of rows. See the [module documentation](crate::transpose) for the
-/// buffer bounds.
+/// unchanged. With `verifier-parallel`, which `akita-types`' `parallel` turns
+/// on (the verifier's, the prover's and the CPU backend's `parallel` all turn
+/// that on), Rayon workers take whole units of one tile and a run of rows;
+/// the split changes neither the kernels nor the value. See the
+/// [module documentation](crate::transpose) for the buffer bounds.
 ///
 /// # Errors
 ///

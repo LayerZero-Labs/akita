@@ -34,8 +34,7 @@
 //! parallelism for core sampling, selector expansion, and the prover's forward
 //! and transpose passes. [`eval_transpose_at_point`], the verifier's
 //! evaluator, runs the portable kernels in every build, across Rayon workers
-//! only with `verifier-parallel`, which the verifier's own `parallel` feature
-//! turns on.
+//! only with `verifier-parallel`, which `akita-types`' `parallel` turns on.
 //!
 //! [FastBool: Efficient Booleanity Checking via Structured Modular Projections]: https://github.com/quangvdao/fast-bool
 //! [Projection Certificates]: https://github.com/quangvdao/projection-certificates
