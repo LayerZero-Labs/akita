@@ -92,7 +92,7 @@ mod tests {
         SeededDraw(seed)
             .draw_fold_challenges(family, 16, 4)
             .unwrap()
-            .expect("a pool sized at 2^-161 does not run out on these seeds")
+            .expect("a pool sized at 2^-161 is not exhausted on these seeds")
     }
 
     /// Largest `|c(ζ)|` over the roots `ζ` of `X^d + 1`, in floating point.

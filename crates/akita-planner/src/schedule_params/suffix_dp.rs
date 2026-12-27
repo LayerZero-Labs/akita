@@ -867,9 +867,9 @@ fn price_terminal_candidate(
     else {
         return Ok(());
     };
-    // Extension seam: projected L2 norm check (#538). The run-out limit of a
-    // schedule with a projected-L2 level, at its fold-level count with this
-    // terminal as fold `state.level`
+    // Extension seam: projected L2 norm check (#538). The pool-exhaustion limit
+    // of a schedule with a projected-L2 level, at its fold-level count with
+    // this terminal as fold `state.level`
     // (`akita_params::FoldSchedule::validate_structure`).
     if let Some(ancestor) = state.projected {
         let terminal_loss = match direct_step

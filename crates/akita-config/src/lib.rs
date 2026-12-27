@@ -220,7 +220,10 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the config policy is invalid
-    /// or the view is rejected by [`ValidatedScheduleCatalog::from_verifier_view`].
+    /// or the view is rejected by [`ValidatedScheduleCatalog::from_verifier_view`],
+    /// and [`AkitaError::UnsupportedSchedule`] when the policy names a terminal
+    /// response policy this build does not admit
+    /// ([`TerminalResponsePolicyId::validate`](akita_params::TerminalResponsePolicyId::validate)).
     pub fn from_verifier_view(
         bytes: &[u8],
         chunking: ChunkedWitnessCfg,
@@ -351,7 +354,10 @@ impl<Cfg: CommitmentConfig> Deref for TrustedScheduleCatalog<Cfg> {
 /// # Errors
 ///
 /// Returns [`AkitaError::InvalidSetup`] when the policy domains, declared
-/// extension degree, or concrete field tower disagree.
+/// extension degree, or concrete field tower disagree, and
+/// [`AkitaError::UnsupportedSchedule`] when the policy names a terminal
+/// response policy this build does not admit
+/// ([`TerminalResponsePolicyId::validate`](akita_params::TerminalResponsePolicyId::validate)).
 pub fn validate_config_policy<Cfg: CommitmentConfig>(
     chunking: ChunkedWitnessCfg,
 ) -> Result<(), AkitaError> {
