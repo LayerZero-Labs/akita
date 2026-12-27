@@ -16,9 +16,9 @@ use crate::{
 use super::{
     derive_fold_candidates, derive_recursive_candidate_views, derive_terminal_candidates,
     dimension_candidates, precommit_openings::packing_precommit_opening_products,
-    suffix_opening_layout, CandidateInnerRoute, CandidateLayoutGuide, FoldCandidatePolicy,
-    RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
-    SplitBoundPolicy, SuffixCtx, SuffixState,
+    projected_root_candidates, suffix_opening_layout, CandidateInnerRoute, CandidateLayoutGuide,
+    FoldCandidatePolicy, RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide,
+    SetupPrefixSearchCache, SplitBoundPolicy, SuffixCtx, SuffixState,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -814,6 +814,14 @@ impl<'a> CandidateDomain<'a> {
                         root_candidate_matches_constraint(params, constraint)
                     });
                 }
+                let projected = projected_root_candidates(
+                    ctx.policy,
+                    root_key,
+                    work.opening,
+                    self.root_main_constraint.is_some() || self.adaptation_guided,
+                    &dimension_candidates,
+                )?;
+                dimension_candidates.extend(projected);
                 let mut terminal = Vec::new();
                 let mut folds = Vec::new();
                 for (params, next_witness_len) in dimension_candidates {

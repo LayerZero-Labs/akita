@@ -11,15 +11,16 @@ use akita_error::AkitaError;
 /// rings B and D may take in its schedule. A policy without one places none.
 ///
 /// The planner offers projected-L2 folds beside the digit-range ones at
-/// `fold_level`, after a digit-range fold, and ends no schedule at the level
-/// that reads a projected-L2 witness; a planned schedule has at most one
-/// projected-L2 level. The placement only adds candidates, so the planned
+/// `fold_level`: the root at 0, whose cells the committed source bounds, and
+/// otherwise a level after a digit-range fold. It ends no schedule at the
+/// level that reads a projected-L2 witness; a planned schedule has at most
+/// one projected-L2 level. The placement only adds candidates, so the planned
 /// schedule is never worse under the policy's selection objective (setup,
 /// then exact work score, then proof bytes) than the one planned without it;
 /// its proof bytes do not grow while its setup and score tie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectedL2Placement {
-    /// The fold level of the projected-L2 level; the root has none.
+    /// The fold level of the projected-L2 level, the root at 0.
     pub fold_level: usize,
     /// The response digits `ẑ` of the projected-L2 level.
     pub response_digits: ProjectedResponseDigits,
@@ -38,12 +39,12 @@ impl ProjectedL2Placement {
     /// # Errors
     ///
     /// Returns [`AkitaError::UnsupportedSchedule`] without the
-    /// `projected-l2` feature, and [`AkitaError::InvalidSetup`] at the root,
-    /// for split response digits whose count is not a
-    /// power of two above one or whose radix has no balanced digit bound
-    /// below `2^31`, or for a ring list that is empty, not ascending, names a
-    /// ring the profile's B or D dispatch does not admit, or names a narrow
-    /// ring the L∞ table has no key for.
+    /// `projected-l2` feature, and [`AkitaError::InvalidSetup`] for split
+    /// response digits whose count is not a power of two above one or whose
+    /// radix has no balanced digit bound below `2^31`, or for a ring list
+    /// that is empty, not ascending, names a ring the profile's B or D
+    /// dispatch does not admit, or names a narrow ring the L∞ table has no
+    /// key for.
     pub fn validate(
         self,
         sis_modulus_profile: SisModulusProfileId,
@@ -52,11 +53,6 @@ impl ProjectedL2Placement {
         if !cfg!(feature = "projected-l2") {
             return Err(AkitaError::UnsupportedSchedule(
                 "a projected-L2 placement requires the projected-l2 feature".into(),
-            ));
-        }
-        if self.fold_level == 0 {
-            return Err(AkitaError::InvalidSetup(
-                "a projected-L2 placement at the root".into(),
             ));
         }
         if let ProjectedResponseDigits::DigitNorm {

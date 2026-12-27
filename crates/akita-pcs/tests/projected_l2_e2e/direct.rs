@@ -26,8 +26,10 @@ const GOLDEN_DIRECT: &str = "fp128_dense_direct_projected final=16:1 commitments
 #[test]
 fn a_fold_reading_a_direct_projected_witness_proves_verifies_and_keeps_its_bytes() {
     common::run_on_large_stack(|| {
-        let fixture =
-            Fixture::<Fp128DenseDirect>::new(ProjectedL2Suffix::Searched, LevelEdit::Nothing);
+        let fixture = Fixture::<Fp128DenseDirect>::new(planned_catalog(
+            ProjectedL2Suffix::Searched,
+            LevelEdit::Nothing,
+        ));
         let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(NV));
         let row = fixture.scheme.schedules().resolve_key(&key).unwrap();
         let successor = &row.schedule().recursive_folds[2].params;

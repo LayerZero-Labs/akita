@@ -15,9 +15,9 @@ use crate::PlannerPolicy;
 
 use super::{
     derive_fold_candidates, derive_recursive_candidate_views, derive_terminal_candidates,
-    dimension_candidates, level_setup_field_elements, projected_draws, suffix_opening_layout,
-    terminal_setup_field_elements, CandidateFoldStep, CandidateInnerRoute, CandidateLayoutGuide,
-    CandidateTerminalResponse, CompleteObjectiveBound, FoldCandidatePolicy,
+    dimension_candidates, level_setup_field_elements, projected_draws, projected_root_candidates,
+    suffix_opening_layout, terminal_setup_field_elements, CandidateFoldStep, CandidateInnerRoute,
+    CandidateLayoutGuide, CandidateTerminalResponse, CompleteObjectiveBound, FoldCandidatePolicy,
     PlannerOpeningCandidate, ProofCost, RecursiveCandidateRequest, RecursiveFoldWork,
     RelationCandidateTopology, RelationModeFilter, RelationSearchDomain, RelationTraversalOrder,
     RingRelationPhase, ScheduleCandidate, SetupPrefixCapacity, SetupPrefixLayoutGuide,
@@ -701,18 +701,36 @@ fn direct_edge_lower_bound(
         1,
         output_witness_len,
     )?;
-    let proof_bytes = akita_params::FoldProofShape::derive(
+    let proof_bytes = match akita_params::FoldProofShape::derive(
         params,
         opening_layout,
         policy.claim_ext_degree,
         relation_geometry,
         predecessor,
         None,
-    )?
-    .encoded_len(
-        policy.decomposition.field_bits(),
-        policy.challenge_field_bits()?,
-    )?;
+    ) {
+        Ok(shape) => shape.encoded_len(
+            policy.decomposition.field_bits(),
+            policy.challenge_field_bits()?,
+        )?,
+        // A projected-L2 level the projection has no plan for at this round
+        // count is priced at no bytes, which keeps the bound below every
+        // successor's; each edge then drops a successor that gives it no plan
+        // either (`edge_payload_bytes`).
+        Err(AkitaError::UnsupportedSchedule(_))
+            if params.projected_l2.is_some()
+                && !akita_params::FoldProofShape::projected_l2_plans_at(
+                    params,
+                    opening_layout,
+                    policy.claim_ext_degree,
+                    predecessor,
+                    relation_geometry,
+                )? =>
+        {
+            0
+        }
+        Err(error) => return Err(error),
+    };
     let lower_bound_cost = ProofCost::new(proof_bytes, 0, 0, output_witness_len as u128)?;
     Ok(CompleteObjectiveBound::for_direct_edge(
         policy,
