@@ -13,7 +13,10 @@
 //! own golden line; the one ending at the level with its response shifted is
 //! planned over quotient-lift relations. Checked-in one-hot schedules whose
 //! fold 1 packs, on one chunk and on two, prove and verify with that fold made
-//! a projected-L2 level.
+//! a projected-L2 level. The planner's own W2R3 schedule with a `Direct` level
+//! at its compressed, two-chunk packed fold 1, drawing certified challenges
+//! at the packing subring, proves and verifies with a packed fold 2 reading
+//! the level's wide witness.
 
 #![allow(missing_docs)]
 
@@ -230,9 +233,11 @@ const GOLDEN_PACKED: &str = "fp128_onehot_packed_projected final=15:4 commitment
 /// the two-chunk schedule whose packed fold 1 is projected.
 const GOLDEN_PACKED_TWO_CHUNK: &str = "fp128_onehot_w2r3_packed_projected final=16:1 commitments=a5ad8d85c307bb34b43589b417fa33d48ad48d220f8befff3471889f46647b9e proof_len=77286 proof=9d6c8463fbef2b28411c08e0e1bff4638968f9b47fc850098557a76c136f46c1";
 
-/// What the schedule's projected level shifts.
+/// Commitment digest, proof length and proof digest of the one-hot opening on
+/// the planned two-chunk schedule whose packed fold 1 is projected.
 const GOLDEN_PLANNED_PACKED: &str = "fp128_onehot_w2r3_planned_projected final=16:1 commitments=69cbde024c833c9514d4aafdc370cece5e22db544f5acf6ca8305dacec768ff2 proof_len=73396 proof=87cb52c7fb7e092cbb3790a6ef558e43793ba91a77612e1f34b249b8ee7ac2e3";
 
+/// What the schedule's projected level shifts.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shift {
     Nothing,
@@ -1066,8 +1071,10 @@ fn a_packed_two_chunk_projected_fold_proves_and_verifies() {
 }
 
 /// The planner's schedule for [`Fp128OneHotW2R3Projected`]: its compressed,
-/// two-chunk packed fold 1 is a `Direct` projected-L2 level, whose witness
-/// outgrows the packed cells, and its packed fold 2 reads that witness.
+/// two-chunk packed fold 1 is a `Direct` projected-L2 level drawing the
+/// certified production family at `s = 128`, so its challenges are
+/// symmetrized; its witness outgrows the packed cells, and its packed fold 2
+/// reads that witness.
 #[test]
 fn a_planned_packed_projected_level_proves_and_verifies() {
     common::run_on_large_stack(|| {
@@ -1087,7 +1094,17 @@ fn a_planned_packed_projected_level_proves_and_verifies() {
         )
         .unwrap()
         .schedule;
-        assert!(schedule.recursive_folds[0].params.projected_l2.is_some());
+        let level = &schedule.recursive_folds[0].params;
+        assert_eq!(
+            level.opening_method(),
+            OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension: 128
+            }
+        );
+        assert_eq!(
+            level.projected_l2.as_ref().unwrap().challenge_filter,
+            ChallengeFilter::Certified
+        );
         assert!(!schedule.witness_coeff_abs(1).unwrap().fits_packed());
         let profiles = CommittedGroupBatchProfile {
             final_group: GroupCommitPhaseParams::try_from_params(

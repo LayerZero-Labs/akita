@@ -187,27 +187,33 @@ fn projected_forms(
 }
 
 /// Derive each form's shape at its predecessor's balanced-digit bound.
-fn derive_shapes(forms: &[(CommittedGroupParams, usize)], extension_degree: usize) {
+fn derive_shapes(
+    forms: &[(CommittedGroupParams, usize)],
+    extension_degree: usize,
+) -> Vec<FoldProofShape> {
     let predecessor = FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
         akita_params::balanced_signed_digit_abs_bound(PREDECESSOR_LOG_BASIS).unwrap(),
     ));
-    for (params, next_witness_len) in forms {
-        let opening_layout = params
-            .opening_layout_for_final_group(params.group())
-            .unwrap();
-        let relation_geometry = params
-            .relation_address_geometry(&opening_layout, extension_degree, 1, *next_witness_len)
-            .unwrap();
-        FoldProofShape::derive(
-            params,
-            &opening_layout,
-            extension_degree,
-            relation_geometry,
-            predecessor,
-            None,
-        )
-        .unwrap();
-    }
+    forms
+        .iter()
+        .map(|(params, next_witness_len)| {
+            let opening_layout = params
+                .opening_layout_for_final_group(params.group())
+                .unwrap();
+            let relation_geometry = params
+                .relation_address_geometry(&opening_layout, extension_degree, 1, *next_witness_len)
+                .unwrap();
+            FoldProofShape::derive(
+                params,
+                &opening_layout,
+                extension_degree,
+                relation_geometry,
+                predecessor,
+                None,
+            )
+            .unwrap()
+        })
+        .collect()
 }
 
 /// A response digit of radix `2^15` fits the prover's `i16` cells and one of
@@ -391,7 +397,7 @@ fn a_placed_level_refuses_a_setup_prefix() {
 /// well as a compressed one, offers its projected-L2 forms on the raw
 /// payload only.
 #[test]
-fn a_placed_level_with_a_raw_payload_offers_no_compressed_forms() {
+fn a_placed_level_with_a_raw_payload_refuses_its_compressed_one() {
     let Some(policy) = placed_policy(ProjectedResponseDigits::Direct, 2) else {
         return;
     };
@@ -399,8 +405,17 @@ fn a_placed_level_with_a_raw_payload_offers_no_compressed_forms() {
         payload_mode,
         ..level_request(&policy, 2, 494_848, None)
     };
-    assert!(!projected(planned_folds(request(CommitmentPayloadMode::Raw))).is_empty());
-    assert!(projected(planned_folds(request(CommitmentPayloadMode::Compressed))).is_empty());
+    let search = prepare_recursive_level_search(
+        &request(CommitmentPayloadMode::Raw),
+        RecursiveSetupPrefix::None,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(eligibility(&request(CommitmentPayloadMode::Raw), &search).is_ok());
+    assert_eq!(
+        eligibility(&request(CommitmentPayloadMode::Compressed), &search).err(),
+        Some(ProjectedLevelRefusal::CompressedPayload)
+    );
 }
 
 /// A level that packs at `s` draws its challenges at `s`, not at `d_A`
@@ -476,31 +491,12 @@ fn a_two_chunk_packed_level_bounds_each_chunks_response() {
         FoldCandidatePolicy::Best,
     ));
     assert!(!forms.is_empty());
-    for (params, next_witness_len) in &forms {
+    let shapes = derive_shapes(&forms, policy.claim_ext_degree);
+    for ((params, _), shape) in forms.iter().zip(&shapes) {
         assert_eq!(params.witness_chunk.num_chunks, 2);
-        let opening_layout = params
-            .opening_layout_for_final_group(params.group())
-            .unwrap();
-        let shape = FoldProofShape::derive(
-            params,
-            &opening_layout,
-            policy.claim_ext_degree,
-            params
-                .relation_address_geometry(
-                    &opening_layout,
-                    policy.claim_ext_degree,
-                    1,
-                    *next_witness_len,
-                )
-                .unwrap(),
-            FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
-                akita_params::balanced_signed_digit_abs_bound(PREDECESSOR_LOG_BASIS).unwrap(),
-            )),
-            None,
-        )
-        .unwrap();
-        let shape = shape.projected_l2().unwrap();
         let responses: Vec<_> = shape
+            .projected_l2()
+            .unwrap()
             .square_sets()
             .iter()
             .filter(|set| set.cells() == ProjectedCells::Response)
@@ -510,8 +506,21 @@ fn a_two_chunk_packed_level_bounds_each_chunks_response() {
             panic!("{responses:?}");
         };
         assert!(first.end <= second.start);
+        // `⌈(√(2·Z_acc) + 2)²⌉ = 2·Z_acc + 4 + ⌈√(32·Z_acc)⌉` on two chunks of
+        // direct responses.
+        let z_acc = params
+            .projected_l2
+            .as_ref()
+            .unwrap()
+            .response_acceptance_cap;
+        let cross = (32 * z_acc).isqrt();
+        let cross = if cross * cross == 32 * z_acc {
+            cross
+        } else {
+            cross + 1
+        };
         let cap_z2 = params.projected_response_cap().unwrap().unwrap();
-        assert_eq!(shape.cap_z2(), cap_z2);
+        assert_eq!(cap_z2, 2 * z_acc + 4 + cross);
         let a = params.inner().matrix;
         assert_eq!(
             Some(a),

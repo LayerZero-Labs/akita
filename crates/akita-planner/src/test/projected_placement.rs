@@ -2,8 +2,8 @@ use super::*;
 use akita_config::proof_optimized::fp128::{Dense, OneHotMultiChunkW2R3};
 use akita_config::{policy_of, CommitmentConfig};
 use akita_params::{
-    ChunkedWitnessCfg, CommitmentPayloadMode, CommittedGroupBatchProfile, FoldSchedule,
-    GadgetDigits, MultiChunkProfileId, OpeningMethod, ProjectedL2Placement,
+    ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode, CommittedGroupBatchProfile,
+    FoldSchedule, GadgetDigits, MultiChunkProfileId, OpeningMethod, ProjectedL2Placement,
     ProjectedResponseDigits, ProverCapacity, WitnessConsumer, PROVER_CAPACITY,
 };
 use akita_schedules::ResolvedScheduleRow;
@@ -163,19 +163,26 @@ fn planned_w2r3() -> Option<&'static FoldSchedule> {
         .as_ref()
 }
 
-/// A `Direct` level at a two-chunk packed fold 1 plans: it carries one
-/// opening-radix response digit, so its witness outgrows the packed cells,
-/// and the packed fold 2 reads it. The row passes the schedule audit.
+/// A `Direct` level at a two-chunk packed fold 1 plans: it draws the
+/// certified production family at the packing subring `s = 128` and carries
+/// one opening-radix response digit, so its witness outgrows the packed
+/// cells, and the packed fold 2 reads it. The row passes the schedule audit.
 #[test]
 fn a_packed_projected_level_hands_a_wide_witness_to_a_packed_fold() {
     let Some(schedule) = planned_w2r3() else {
         return;
     };
     let level = &schedule.recursive_folds[0].params;
-    assert!(matches!(
+    assert_eq!(
         level.opening_method(),
-        OpeningMethod::SubringCoefficientPacking { .. }
-    ));
+        OpeningMethod::SubringCoefficientPacking {
+            challenge_subring_dimension: 128
+        }
+    );
+    assert_eq!(
+        level.projected_l2.as_ref().unwrap().challenge_filter,
+        ChallengeFilter::Certified
+    );
     assert_eq!(level.witness_chunk.num_chunks, 2);
     assert_eq!(level.payload_mode, CommitmentPayloadMode::Compressed);
     assert_eq!(

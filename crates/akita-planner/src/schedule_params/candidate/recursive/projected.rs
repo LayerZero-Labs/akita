@@ -341,12 +341,15 @@ fn eligibility(
     if request.guide.is_some() {
         return Err(ProjectedLevelRefusal::Guided);
     }
-    if search.setup_prefixes.iter().any(Option::is_some) {
+    let consumes_setup_prefix = search.setup_prefixes.iter().any(Option::is_some);
+    if consumes_setup_prefix {
         return Err(ProjectedLevelRefusal::SetupPrefix);
     }
+    // The raw suffix issues a compressed request only where both phases admit
+    // compression alone, so the compressed prefix's modes are the request's.
     if request.payload_mode.is_compressed()
-        && CommitmentPayloadPhase::default()
-            .candidate_modes(request.fold_level, false)
+        && CommitmentPayloadPhase::CompressedPrefix
+            .candidate_modes(request.fold_level, consumes_setup_prefix)
             .contains(&CommitmentPayloadMode::Raw)
     {
         return Err(ProjectedLevelRefusal::CompressedPayload);
