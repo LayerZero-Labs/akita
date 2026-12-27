@@ -26,7 +26,7 @@ use akita_types::{
 use jolt_field::{CanonicalEncoding, ExtField, Field};
 
 /// What a projected-L2 level receives before its ring switch.
-pub(crate) struct ProjectedL2Front<'s, F, E> {
+pub(crate) struct ProjectedL2Received<'s, F, E> {
     shape: &'s ProjectedL2Shape,
     shifts: ProjectedL2Shifts<F>,
     segment_shifts: SegmentShifts<F>,
@@ -51,7 +51,7 @@ pub(crate) struct SegmentShifts<F> {
     pub(crate) inner_image: Option<F>,
 }
 
-impl<'s, F, E> ProjectedL2Front<'s, F, E>
+impl<'s, F, E> ProjectedL2Received<'s, F, E>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + ChallengeCodec,

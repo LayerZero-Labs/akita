@@ -484,20 +484,20 @@ impl<const D: usize> I16Rows<D> for PackedDigits<'_> {
     }
 }
 
-/// Rings of small signed cells, decoded by range for [`DecomposedDigits`].
-pub(crate) trait SignedRingCells<const D: usize>: Sync {
-    type Cell: SmallSignedValue + Default + Send;
+/// Rings of small signed coefficients, decoded by range for [`DecomposedDigits`].
+pub(crate) trait SignedRingCoeffs<const D: usize>: Sync {
+    type Coeff: SmallSignedValue + Default + Send;
 
     /// Copies rings `rings` into the front of `out`.
     fn decode_rings(
         &self,
         rings: Range<usize>,
-        out: &mut [[Self::Cell; D]],
+        out: &mut [[Self::Coeff; D]],
     ) -> Result<(), AkitaError>;
 }
 
-impl<const D: usize> SignedRingCells<D> for PackedDigits<'_> {
-    type Cell = i8;
+impl<const D: usize> SignedRingCoeffs<D> for PackedDigits<'_> {
+    type Coeff = i8;
 
     fn decode_rings(&self, rings: Range<usize>, out: &mut [[i8; D]]) -> Result<(), AkitaError> {
         let out = out.get_mut(..rings.len()).ok_or_else(|| {
@@ -517,13 +517,13 @@ pub(crate) struct DecomposedDigits<S, F: Field + CanonicalEncoding> {
 
 impl<S, F, const D: usize> I8Rows<D> for DecomposedDigits<S, F>
 where
-    S: SignedRingCells<D>,
+    S: SignedRingCoeffs<D>,
     F: Field + CanonicalEncoding,
 {
-    type I8Scratch = (Vec<[S::Cell; D]>, Vec<[i8; D]>);
+    type I8Scratch = (Vec<[S::Coeff; D]>, Vec<[i8; D]>);
     fn i8_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I8Scratch {
         (
-            vec![[S::Cell::default(); D]; max_rings],
+            vec![[S::Coeff::default(); D]; max_rings],
             vec![[0; D]; shape.num_digits * max_rings],
         )
     }
@@ -554,13 +554,13 @@ where
 
 impl<S, F, const D: usize> I16Rows<D> for DecomposedDigits<S, F>
 where
-    S: SignedRingCells<D>,
+    S: SignedRingCoeffs<D>,
     F: Field + CanonicalEncoding,
 {
-    type I16Scratch = (Vec<[S::Cell; D]>, Vec<[i16; D]>);
+    type I16Scratch = (Vec<[S::Coeff; D]>, Vec<[i16; D]>);
     fn i16_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I16Scratch {
         (
-            vec![[S::Cell::default(); D]; max_rings],
+            vec![[S::Coeff::default(); D]; max_rings],
             vec![[0; D]; shape.num_digits * max_rings],
         )
     }
@@ -582,14 +582,14 @@ where
 
 /// The first `num_rings` rings of `D` consecutive 16-bit cells, zero past
 /// the stored cells.
-pub(crate) struct I16Rings<'a> {
+pub(crate) struct I16CoeffRings<'a> {
     pub(crate) cells: &'a [i16],
     pub(crate) num_rings: usize,
     /// The largest magnitude of a cell.
     pub(crate) abs_max: u64,
 }
 
-impl<'a> I16Rings<'a> {
+impl<'a> I16CoeffRings<'a> {
     /// Ring `ring`, borrowed when all its cells are stored and zero-padded
     /// otherwise.
     #[inline]
@@ -643,7 +643,7 @@ impl<F: Field, const D: usize> RingValues<F, D> for I16RingValues<'_, D> {
     }
 }
 
-impl<F: Field, const D: usize> RingValueSource<F, D> for I16Rings<'_> {
+impl<F: Field, const D: usize> RingValueSource<F, D> for I16CoeffRings<'_> {
     type Values<'a>
         = I16RingValues<'a, D>
     where
@@ -656,7 +656,7 @@ impl<F: Field, const D: usize> RingValueSource<F, D> for I16Rings<'_> {
     }
 }
 
-impl<const D: usize> BlockDigits<D> for I16Rings<'_> {
+impl<const D: usize> BlockDigits<D> for I16CoeffRings<'_> {
     type Scratch = [[i16; D]; 1];
     type Planes<'a>
         = DigitPlanes<'a, D>
@@ -693,7 +693,7 @@ impl<const D: usize> BlockDigits<D> for I16Rings<'_> {
     }
 }
 
-impl<const D: usize> I8Rows<D> for I16Rings<'_> {
+impl<const D: usize> I8Rows<D> for I16CoeffRings<'_> {
     type I8Scratch = ();
     fn i8_scratch(&self, _shape: DigitShape, _max_rings: usize) {}
     fn digit_abs_bound(&self, _shape: DigitShape) -> u64 {
@@ -713,7 +713,7 @@ impl<const D: usize> I8Rows<D> for I16Rings<'_> {
     }
 }
 
-impl<const D: usize> I16Rows<D> for I16Rings<'_> {
+impl<const D: usize> I16Rows<D> for I16CoeffRings<'_> {
     type I16Scratch = Vec<[i16; D]>;
     fn i16_scratch(&self, _shape: DigitShape, max_rings: usize) -> Self::I16Scratch {
         vec![[0; D]; max_rings]
@@ -753,8 +753,8 @@ impl<const D: usize> I16Rows<D> for I16Rings<'_> {
     }
 }
 
-impl<const D: usize> SignedRingCells<D> for I16Rings<'_> {
-    type Cell = i16;
+impl<const D: usize> SignedRingCoeffs<D> for I16CoeffRings<'_> {
+    type Coeff = i16;
 
     /// Zero-fills the rest of `out`.
     fn decode_rings(&self, rings: Range<usize>, out: &mut [[i16; D]]) -> Result<(), AkitaError> {

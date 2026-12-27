@@ -11,7 +11,7 @@ use crate::opaque::{commit_onehot_sources, OneHotSource};
 use crate::sources::block_digits::{DigitShape, I16Rows, I8Rows, LiveRings};
 use crate::sources::poly_helpers::SignedDigitBasis;
 use crate::sources::signed_blocks::{Decoded, I16Slice, I32Slice, I8Slice, SignedBlockDigits};
-use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab};
+use crate::sources::witness_coeffs::{CoeffKernel, CoeffView};
 use crate::validation::signed_digit_kernel_for_setup;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_algebra::CyclotomicRing;
@@ -562,7 +562,7 @@ impl<F: Field, E> CpuBackend<F, E> {
     pub(crate) fn recursive_witness_commit_rows<const D: usize>(
         &self,
         prepared: &CpuPreparedSetup<F>,
-        coeffs: impl CoeffSlab,
+        coeffs: impl CoeffView,
         physical_len: usize,
         n_rows: usize,
         num_positions_per_block: usize,
@@ -672,10 +672,10 @@ impl<F: Field + CanonicalEncoding, E, const D: usize> CoeffKernel
 {
     type Output = Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+    fn run<S: CoeffView>(self, view: S) -> Self::Output {
         self.backend.recursive_witness_commit_rows::<D>(
             self.prepared,
-            slab,
+            view,
             self.physical_len,
             self.plan.n_a,
             self.plan.num_positions_per_block,

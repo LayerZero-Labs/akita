@@ -2,7 +2,7 @@
 //! packed and 16-bit, at ring dimension 64 over the 128-bit field.
 
 use akita_cpu_backend::standalone::{
-    recursive_witness_from_i16_cells, recursive_witness_from_i8_digits,
+    recursive_witness_from_i16_coeffs, recursive_witness_from_i8_digits,
     RecursiveWitnessCommitBenchmark,
 };
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
@@ -31,7 +31,7 @@ fn commit(c: &mut Criterion) {
                 .expect("packed commit")
         });
     });
-    let wide = recursive_witness_from_i16_cells(
+    let wide = recursive_witness_from_i16_coeffs(
         (0..CELLS)
             .map(|_| rng.gen_range(i16::MIN..=i16::MAX))
             .collect(),

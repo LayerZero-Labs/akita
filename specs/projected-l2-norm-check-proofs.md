@@ -263,7 +263,7 @@ Every bad set accounts for one false claim, so the stage's error is
 `max_j ε_{Π,j}`, whatever `n_P`.
 
 *`λ` stage.* For the first false `Y_j`, `r := Π_{s_j} w_j − y_j ≠ 0` in
-`F_q^m`. The projection term claims
+`F_q^m`. The part-image term claims
 `Σ_x χ_{P_j}(x)·v_j(x)·W(x) = ⟨λ_j, y_j⟩` with `v_j = Π_jᵀλ_j`, whose left
 side is `⟨λ_j, Π_{s_j} w_j⟩`; it is false unless `⟨λ_j, r⟩ = 0`, which has
 probability `1/|E|` for `λ_j` uniform in `E^m`. This claim joins Stage 2's
@@ -272,7 +272,7 @@ batch.
 *Other stages.* As in Lemma 10.42's proof (Remark 10.43's table), with three
 differences. At `τ_C`, `Σ_{x∈I_C} ẽq_{I_C}(τ_C, x)·w(x)(w(x) + 1)` is
 multilinear in `τ_C` and nonzero exactly when (i′) fails, so it vanishes with
-probability at most `ν/|E|`. The square, projection and linear-sum identities
+probability at most `ν/|E|`. The square-set, part-image and linear-sum identities
 enter Stage 2 batched with independent coefficients (`1/|E|`). Akita has no
 `SetupBatch` stage: on the level `setup_batch_level` names, the verifier draws
 one independent coefficient per claim of a setup-claim statement bound before

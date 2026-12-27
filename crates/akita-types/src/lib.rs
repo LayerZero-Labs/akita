@@ -102,7 +102,7 @@ pub(crate) use proof::{
 };
 #[cfg(feature = "projected-l2")]
 pub use proof::{
-    LinearSumTerm, ProjectedL2LevelShifts, ProjectedL2Terms, ProjectedSquareTerm, ProjectionTerm,
+    LinearSumTerm, PartImageTerm, ProjectedL2LevelShifts, ProjectedL2Terms, SquareSetTerm,
 };
 #[cfg(feature = "binary")]
 pub use relation_bridge::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};

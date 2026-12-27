@@ -40,7 +40,7 @@ carried by the proof. The verifier checks
 
 The terms have separate owners:
 
-- `EqPolynomial` evaluates the range image equality factor.
+- `EqPolynomial` evaluates the digit-range equality factor.
 - `RelationMatrixEvaluator` evaluates the ordinary relation matrix.
 - `CompressionRelationWeights` and `NegativeBinarySupport` evaluate the F and
   H compression relations and their digit constraints.
@@ -51,7 +51,7 @@ The terms have separate owners:
 If `eta` is zero, the verifier skips the range equality evaluation. This is an
 arithmetic shortcut only. The transcript and proof shape do not change.
 
-## Range image term
+## Digit-range term
 
 Stage 1 checks the range product over the same digit witness and returns a claim
 at `tau0`. Stage 2 uses the equality polynomial `eq(tau0,r)` to connect that
