@@ -1,5 +1,6 @@
 use akita_error::AkitaError;
 use core::any::Any;
+use core::ops::Range;
 use jolt_field::{Ext2, Field, Prime64Offset59, Unreduced, Zero};
 
 use super::check_eval_inputs;
@@ -11,6 +12,8 @@ use crate::kernels::chacha::{fill_at, ChaChaScratch};
 use crate::kernels::{accum_selector_limb_rows, Backend};
 use crate::plan::ProjectionPlan;
 use akita_algebra::EqPolynomial;
+#[cfg(feature = "verifier-parallel")]
+use rayon::prelude::*;
 
 const BATCH_ROWS: usize = 16;
 
@@ -44,10 +47,12 @@ pub fn dot_product<F: Field + 'static>(a: &[F], b: &[F]) -> F {
 /// significant bit).
 ///
 /// This is the verifier's evaluator. It streams the selectors through the
-/// portable kernels on the calling thread in every build, so the `simd` and
-/// `parallel` features, which a prover dependency may turn on, leave the
-/// verifier's code path unchanged. See the
-/// [module documentation](crate::transpose) for the buffer bounds.
+/// portable kernels in every build, so the `simd` and `parallel` features,
+/// which a prover dependency may turn on, leave the verifier's code path
+/// unchanged. With `verifier-parallel`, which `akita-types`' `parallel` (the
+/// verifier's own) turns on, Rayon workers take whole units of one tile and
+/// a run of rows. See the [module documentation](crate::transpose) for the
+/// buffer bounds.
 ///
 /// # Errors
 ///
@@ -134,209 +139,258 @@ fn eval_point<F: Field + 'static>(
     // The validated plan fixes every core dimension and partitions the point
     // into contiguous digits, starting with the least significant layer.
     let mut luts = SelectorLuts::new();
-    let mut field_acc = Vec::new();
-    let mut limb_acc = Vec::new();
     let mut boundary = lambda.to_vec();
-    let mut next_boundary = Vec::new();
     let mut remaining = r;
     for layer in (1..plan.num_layers()).rev() {
         let radix = plan.radices()[layer];
         let c_out = plan.widths()[layer];
         let c_in = plan.widths()[layer - 1];
-        let width = c_in * radix;
-        let group_bytes = c_out.div_ceil(4) * width;
         let (rest, digit) = remaining.split_at(remaining.len() - radix.trailing_zeros() as usize);
         remaining = rest;
         let eq = EqPolynomial::evals(digit)?;
-
-        let selectors = source.layer(plan, layer);
-        next_boundary.clear();
-        let mut tile = [F::zero(); TILE];
-        for (group, weights) in boundary.chunks_exact(c_out).enumerate() {
-            luts.rebuild(c_out, weights, SelectorIndex::Byte);
-            let mut fold = |fill: &mut dyn FnMut(usize, &mut [F])| {
-                next_boundary.extend((0..c_in).map(|channel| {
-                    let mut sum = F::zero();
-                    for (part, eq) in eq.chunks(TILE).enumerate() {
-                        let tile = &mut tile[..eq.len()];
-                        fill(channel * radix + part * TILE, tile);
-                        sum += dot_product(tile, eq);
-                    }
-                    sum
-                }));
-            };
-            match &selectors {
-                LayerSelectors::Sampled(core) => {
-                    let group_selectors = &core[group * group_bytes..][..group_bytes];
-                    fold(&mut |start, dst| luts.contract(group_selectors, width, start, dst));
-                }
-                LayerSelectors::Stream(key) => match &luts {
-                    SelectorLuts::Limbs(luts) => {
-                        limb_acc.resize(width, [0; 4]);
-                        let kernel = Backend::Portable;
-                        stream_batches(
-                            key,
-                            group * group_bytes,
-                            &mut limb_acc,
-                            luts,
-                            |dst, bytes, stride, start, luts, first| {
-                                accum_selector_limb_rows(
-                                    kernel, dst, bytes, stride, start, luts, first,
-                                );
-                            },
-                        );
-                        fold(&mut |start, dst| {
-                            reduce_limbs(&limb_acc[start..][..dst.len()], dst);
-                        });
-                    }
-                    SelectorLuts::Field(luts) => {
-                        field_acc.resize(width, F::zero());
-                        stream_batches(
-                            key,
-                            group * group_bytes,
-                            &mut field_acc,
-                            luts,
-                            accum_selector_field_rows,
-                        );
-                        fold(&mut |start, dst| {
-                            dst.copy_from_slice(&field_acc[start..][..dst.len()])
-                        });
-                    }
-                },
+        let contraction = UpperLayer {
+            groups: boundary.len() / c_out,
+            rows: c_out.div_ceil(4),
+            c_in,
+            radix,
+            eq: &eq,
+        };
+        boundary = match source.layer(plan, layer) {
+            LayerSelectors::Sampled(core) => {
+                contraction.contract_sampled(core, &boundary, c_out, &mut luts)
             }
-        }
-        core::mem::swap(&mut boundary, &mut next_boundary);
+            LayerSelectors::Stream(key) => {
+                luts.rebuild(c_out, &boundary, SelectorIndex::Byte);
+                contraction.stream(&key, &luts)
+            }
+        };
     }
 
-    // Release the upper-layer accumulator before allocating layer zero.
-    drop(limb_acc);
-    drop(field_acc);
     let (lo, hi) = remaining.split_at(remaining.len().min(TILE.trailing_zeros() as usize));
     let eq_lo = EqPolynomial::evals(lo)?;
     let eq_hi = EqPolynomial::evals(hi)?;
     let radix = plan.radices()[0];
-    luts.rebuild(plan.widths()[0], &boundary, SelectorIndex::Byte);
+    let c_out = plan.widths()[0];
+    luts.rebuild(c_out, &boundary, SelectorIndex::Byte);
     let value = match source.layer(plan, 0) {
         LayerSelectors::Sampled(core) => dot_tiles(&eq_lo, &eq_hi, |start, out| {
             luts.contract(core, radix, start, out)
         }),
-        LayerSelectors::Stream(key) => match luts {
-            SelectorLuts::Limbs(luts) => {
-                let mut acc = vec![[0; 4]; radix];
-                let backend = Backend::Portable;
-                stream_dot(
-                    &key,
-                    &mut acc,
-                    &luts,
-                    |columns, rows, stride, start, luts, first| {
-                        accum_selector_limb_rows(
-                            backend, columns, rows, stride, start, luts, first,
-                        );
-                    },
-                    (&eq_lo, &eq_hi),
-                    reduce_limbs,
-                )
-            }
-            SelectorLuts::Field(luts) => {
-                let mut acc = vec![F::zero(); radix];
-                stream_dot(
-                    &key,
-                    &mut acc,
-                    &luts,
-                    accum_selector_field_rows,
-                    (&eq_lo, &eq_hi),
-                    |columns, dst: &mut [F]| dst.copy_from_slice(columns),
-                )
-            }
-        },
+        LayerSelectors::Stream(key) => {
+            let rows = boundary.len() / c_out * c_out.div_ceil(4);
+            stream_layer_zero(&key, &luts, rows, radix, (&eq_lo, &eq_hi))
+        }
     };
     Ok(value)
 }
 
-/// Accumulate selector rows for the group beginning at `base`.
-fn stream_batches<A, L>(
-    key: &[u8; 32],
-    base: usize,
-    acc: &mut [A],
-    luts: &[L],
-    add_rows: impl Fn(&mut [A], &[u8], usize, usize, &[L], bool),
-) {
-    stream_with_tail(
-        key,
-        base,
-        acc,
-        luts,
-        add_rows,
-        |_, _| (),
-        || (),
-        |(), ()| (),
-    )
+/// The contraction of one upper layer of every group: output `g·c_in + c` is
+/// `Σ_d eq[d]·(Π_gᵀ b_g)[c·radix + d]` for group `g`'s boundary `b_g`, whose
+/// `rows` four-output blocks each select over `c_in·radix` columns.
+struct UpperLayer<'a, F> {
+    groups: usize,
+    rows: usize,
+    c_in: usize,
+    radix: usize,
+    eq: &'a [F],
 }
 
-#[allow(clippy::too_many_arguments)]
-fn stream_dot<A, L, F: Field + 'static>(
+impl<F: Field + 'static> UpperLayer<'_, F> {
+    fn width(&self) -> usize {
+        self.c_in * self.radix
+    }
+
+    /// The contraction from the sampled `core`, one group at a time.
+    fn contract_sampled(
+        &self,
+        core: &[u8],
+        boundary: &[F],
+        c_out: usize,
+        luts: &mut SelectorLuts<F>,
+    ) -> Vec<F> {
+        let width = self.width();
+        let group_bytes = self.rows * width;
+        let mut next = Vec::with_capacity(self.groups * self.c_in);
+        let mut tile = [F::zero(); TILE];
+        for (group, weights) in boundary.chunks_exact(c_out).enumerate() {
+            luts.rebuild(c_out, weights, SelectorIndex::Byte);
+            let group_selectors = &core[group * group_bytes..][..group_bytes];
+            next.extend((0..self.c_in).map(|channel| {
+                let mut sum = F::zero();
+                for (part, eq) in self.eq.chunks(TILE).enumerate() {
+                    let tile = &mut tile[..eq.len()];
+                    let start = channel * self.radix + part * TILE;
+                    luts.contract(group_selectors, width, start, tile);
+                    sum += dot_product(tile, eq);
+                }
+                sum
+            }));
+        }
+        next
+    }
+
+    /// The contraction from the selectors streamed from `key`, with `luts`
+    /// built over every group's boundary. A unit streams rows of one group
+    /// ([`unit_rows`]) into one tile and adds its channels' partial sums.
+    fn stream(&self, key: &[u8; 32], luts: &SelectorLuts<F>) -> Vec<F> {
+        let width = self.width();
+        let tiles = width.div_ceil(TILE);
+        let unit_rows = unit_rows(self.rows, tiles);
+        let splits = self.rows.div_ceil(unit_rows);
+        let outputs = self.groups * self.c_in;
+        fold_units(
+            self.groups * splits * tiles,
+            || vec![F::zero(); outputs],
+            |mut next, unit| {
+                let (tile, split, group) =
+                    (unit % tiles, unit / tiles % splits, unit / tiles / splits);
+                let first_row = group * self.rows + split * unit_rows;
+                let rows = first_row..first_row + unit_rows.min(self.rows - split * unit_rows);
+                let start = tile * TILE;
+                let mut values = [F::zero(); TILE];
+                let values = &mut values[..TILE.min(width - start)];
+                stream_tile(key, luts, rows, width, start, values);
+                let end = start + values.len();
+                for channel in start / self.radix..end.div_ceil(self.radix) {
+                    let lo = start.max(channel * self.radix);
+                    let hi = end.min((channel + 1) * self.radix);
+                    let digit = lo - channel * self.radix;
+                    next[group * self.c_in + channel] += dot_product(
+                        &values[lo - start..hi - start],
+                        &self.eq[digit..digit + hi - lo],
+                    );
+                }
+                next
+            },
+            |mut next, other| {
+                for (sum, partial) in next.iter_mut().zip(other) {
+                    *sum += partial;
+                }
+                next
+            },
+        )
+    }
+}
+
+/// Layer zero's value from the selectors streamed from `key`, whose `rows`
+/// four-output blocks of every group each select over `radix` columns: the
+/// sum over tiles `t` of `eq_hi[t]·⟨eq_lo, (Π₀ᵀb)[t]⟩`, one unit per tile and
+/// run of [`unit_rows`] rows.
+fn stream_layer_zero<F: Field + 'static>(
     key: &[u8; 32],
-    acc: &mut [A],
-    luts: &[L],
-    add_rows: impl Fn(&mut [A], &[u8], usize, usize, &[L], bool),
+    luts: &SelectorLuts<F>,
+    rows: usize,
+    radix: usize,
     (eq_lo, eq_hi): (&[F], &[F]),
-    decode: impl Fn(&[A], &mut [F]),
 ) -> F {
-    stream_with_tail(
-        key,
-        0,
-        acc,
-        luts,
-        add_rows,
-        |tile, acc| {
-            let mut scratch = [F::zero(); TILE];
-            let weights = &mut scratch[..eq_lo.len()];
-            decode(acc, weights);
-            dot_product(weights, eq_lo) * eq_hi[tile]
-        },
+    let tiles = radix.div_ceil(TILE);
+    let unit_rows = unit_rows(rows, tiles);
+    fold_units(
+        tiles * rows.div_ceil(unit_rows),
         F::zero,
+        |sum, unit| {
+            let (tile, split) = (unit % tiles, unit / tiles);
+            let first_row = split * unit_rows;
+            let start = tile * TILE;
+            let mut values = [F::zero(); TILE];
+            let values = &mut values[..eq_lo.len()];
+            stream_tile(
+                key,
+                luts,
+                first_row..rows.min(first_row + unit_rows),
+                radix,
+                start,
+                values,
+            );
+            sum + dot_product(values, eq_lo) * eq_hi[tile]
+        },
         |a, b| a + b,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn stream_with_tail<A, L, R>(
+/// Rows a unit streams into its tile: every row, unless a layer has fewer
+/// tiles than row batches, where each batch is a unit of its own. A split
+/// tile decodes and contracts once per batch.
+fn unit_rows(rows: usize, tiles: usize) -> usize {
+    if tiles < rows.div_ceil(BATCH_ROWS) {
+        BATCH_ROWS
+    } else {
+        rows
+    }
+}
+
+/// Decode into `values` the sum over `rows` of a row-major selector matrix of
+/// `width` columns, streamed from `key`, of each row's selectors through its
+/// table in `luts`, for the columns from `start`.
+fn stream_tile<F: Field + 'static>(
     key: &[u8; 32],
-    base: usize,
-    acc: &mut [A],
-    luts: &[L],
-    add_rows: impl Fn(&mut [A], &[u8], usize, usize, &[L], bool),
-    finish: impl Fn(usize, &[A]) -> R,
-    zero: impl Fn() -> R,
-    merge: impl Fn(R, R) -> R,
-) -> R {
-    let width = acc.len();
-    let backend = Backend::Portable;
-    let update = |(tile, columns): (usize, &mut [A])| {
-        let mut bytes = [0; BATCH_ROWS * TILE];
-        let mut scratch = ChaChaScratch::default();
-        // Rows are four-output blocks. At layer zero the rows of successive
-        // groups are adjacent, so the batch index also accounts for the group.
-        for (batch, luts) in luts.chunks(BATCH_ROWS).enumerate() {
-            for (r, dst) in bytes.chunks_mut(TILE).take(luts.len()).enumerate() {
-                let row = batch * BATCH_ROWS + r;
-                let offset = base + row * width + tile * TILE;
-                fill_at::<PROJECTION_CHACHA_ROUNDS>(
-                    backend,
-                    key,
-                    offset as u64,
-                    &mut dst[..columns.len()],
-                    &mut scratch,
+    luts: &SelectorLuts<F>,
+    rows: Range<usize>,
+    width: usize,
+    start: usize,
+    values: &mut [F],
+) {
+    let columns = values.len();
+    let mut bytes = [0; BATCH_ROWS * TILE];
+    let mut scratch = ChaChaScratch::default();
+    let mut sums = [[0; 4]; TILE];
+    let sums = &mut sums[..columns];
+    for (index, first) in rows.clone().step_by(BATCH_ROWS).enumerate() {
+        let batch = first..rows.end.min(first + BATCH_ROWS);
+        for (row, dst) in batch.clone().zip(bytes.chunks_mut(TILE)) {
+            fill_at::<PROJECTION_CHACHA_ROUNDS>(
+                Backend::Portable,
+                key,
+                (row * width + start) as u64,
+                &mut dst[..columns],
+                &mut scratch,
+            );
+        }
+        match luts {
+            SelectorLuts::Limbs(luts) => {
+                let luts = &luts[batch];
+                accum_selector_limb_rows(
+                    Backend::Portable,
+                    sums,
+                    &bytes,
+                    TILE,
+                    0,
+                    luts,
+                    index == 0,
                 );
             }
-            add_rows(columns, &bytes, TILE, 0, luts, batch == 0);
+            SelectorLuts::Field(luts) => {
+                accum_selector_field_rows(values, &bytes, TILE, 0, &luts[batch], index == 0);
+            }
         }
-        finish(tile, columns)
-    };
-    acc.chunks_mut(TILE)
-        .enumerate()
-        .map(update)
-        .fold(zero(), merge)
+    }
+    if let SelectorLuts::Limbs(_) = luts {
+        reduce_limbs(sums, values);
+    }
+}
+
+/// Fold `step` over `0..count` from `zero` and merge the partial folds:
+/// across Rayon workers with `verifier-parallel`, on the calling thread
+/// otherwise. Every fold of this evaluator adds field elements, so the
+/// split leaves the value unchanged.
+fn fold_units<R: Send>(
+    count: usize,
+    zero: impl Fn() -> R + Sync + Send,
+    step: impl Fn(R, usize) -> R + Sync + Send,
+    #[cfg_attr(
+        not(feature = "verifier-parallel"),
+        expect(unused_variables, reason = "only parallel folds merge")
+    )]
+    merge: impl Fn(R, R) -> R + Sync + Send,
+) -> R {
+    #[cfg(feature = "verifier-parallel")]
+    let folded = (0..count)
+        .into_par_iter()
+        .fold(&zero, &step)
+        .reduce(&zero, merge);
+    #[cfg(not(feature = "verifier-parallel"))]
+    let folded = (0..count).fold(zero(), step);
+    folded
 }
 
 fn dot_tiles<F: Field + 'static>(

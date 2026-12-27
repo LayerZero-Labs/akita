@@ -19,10 +19,11 @@ internal-consistency failures use their own error variants.
 - `akita-projection`, verifier-reachable with the `projected-l2` feature: plan
   selection for a projected-L2 level, the image decoder, and the evaluation of
   a plan's transpose at the Stage 2 point. That evaluation
-  (`eval_transpose_at_point`) runs the portable kernels on one thread in every
-  build: the `simd` and `parallel` features, which the CPU backend's
-  `projected-l2` feature turns on through feature unification, select only
-  prover-side code paths
+  (`eval_transpose_at_point`) runs the portable kernels in every build, on
+  Rayon workers only under `verifier-parallel`, which the verifier's own
+  `parallel` feature turns on through `akita-types`: the `simd` and
+  `parallel` features, which the CPU backend's `projected-l2` feature turns
+  on through feature unification, select only prover-side code paths
 
 The verifier never invokes planner search. It accepts only an explicit
 `OpeningScheduleSelection` that resolves in a caller supplied trusted catalog.
