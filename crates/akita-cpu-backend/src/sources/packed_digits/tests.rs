@@ -546,7 +546,7 @@ fn generated_planes_match_staged_writes_including_pending_gaps() {
         direct.write_at(2, &[-1, 1]).unwrap();
         staged.write_at(2, &[-1, 1]).unwrap();
         let generate = |row: &[i32; D], planes: &mut [[i8; D]]| {
-            assert!(decompose_response_planes(row, planes, u32::from(width)));
+            assert!(decompose_response_planes(row, planes, u32::from(width), 0));
         };
         assert!(!direct
             .try_write_generated_planes(5, &rows, depth, generate)

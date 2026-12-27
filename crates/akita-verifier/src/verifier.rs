@@ -373,6 +373,40 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "projected-l2")]
+    #[test]
+    fn deferred_admission_refuses_a_shifted_projected_response() {
+        use akita_config::verifier_schedule_fits_setup;
+        use akita_params::test_fixtures::ProjectedL2Fixture;
+        on_large_stack(|| {
+            let (catalog, selection, schedule, _) = catalog_row();
+            let row = catalog.resolve_selection(selection).expect("selected row");
+            let layout = row.profiles().opening_layout().expect("layout");
+            let fields = verifier_setup_matrix_capacity_for_schedule(
+                &schedule,
+                &layout,
+                crate::SetupMode::Defer,
+            )
+            .expect("compression capacity")
+            .num_field_elements;
+            let compact = setup(15, fields);
+            let admits = |schedule: &FoldSchedule| {
+                verifier_schedule_fits_setup(
+                    compact.expanded(),
+                    schedule,
+                    &layout,
+                    crate::SetupMode::Defer,
+                )
+                .expect("Defer admission")
+            };
+            assert!(admits(&schedule));
+            let mut shifted = schedule.clone();
+            shifted.root.params.projected_l2 =
+                Some(ProjectedL2Fixture::new(2).stored_shifted_planes());
+            assert!(!admits(&shifted));
+        });
+    }
+
     #[test]
     fn unsupported_row_is_not_admitted_and_rejects_a_trusted_cache() {
         on_large_stack(|| {

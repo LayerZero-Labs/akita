@@ -4,6 +4,7 @@ use akita_error::AkitaError;
 use jolt_field::{ExtField, MulBaseUnreduced};
 use jolt_field::{Field, Unreduced, Zero};
 
+#[derive(Clone)]
 pub(crate) struct GroupSetupSegment<E> {
     pub(super) lo: usize,
     pub(super) hi: usize,
