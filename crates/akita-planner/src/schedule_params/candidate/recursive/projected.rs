@@ -8,7 +8,7 @@ use akita_params::sis::{
 };
 use akita_params::{
     projected_acceptance_cap, shifted_field_segment_digits, AttemptMargin, ChallengeFilter,
-    CheckedFoldLevel, FoldPredecessor, HonestSource, OpeningMethod, OuterCommitMatrixParams,
+    CheckedFoldLevel, FoldPredecessor, GadgetDigits, HonestSource, OuterCommitMatrixParams,
     PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params, ProjectedResponseDigits,
     ScheduleSisBound, WitnessCoeffBound,
 };
@@ -78,12 +78,22 @@ fn direct_response_shape(d_a: usize, width: usize) -> Result<PhysicalL2NormProof
 }
 
 /// Whether a projected-L2 form takes the shifts and flip bit its level
-/// admits ([`ProjectedLevel::shift`]). The planner offers each form both
-/// ways: a shift lowers its segment's envelope, and its message costs bytes.
+/// admits ([`ProjectedLevel::shift`]), each shifted field segment at the
+/// depth it stores ([`ProjectedLevel::field_depths`]). The planner offers
+/// each form both ways: a shift lowers its segment's envelope, and its
+/// message, and a carry plane's digits, cost bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FormShifts {
     Unshifted,
     Admitted,
+}
+
+/// The digit counts a level's opening digits `ê` and inner-image digits
+/// `t̂` store, both at the opening radix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FieldDepths {
+    opening: usize,
+    inner_image: usize,
 }
 
 /// One draw and A matrix of a level's projected-L2 forms
@@ -91,7 +101,6 @@ enum FormShifts {
 struct InnerRoute {
     config: FoldChallengeDistribution,
     filter: ChallengeFilter,
-    shifts: FormShifts,
     inner: InnerCommitMatrixParams,
 }
 
@@ -162,36 +171,77 @@ impl ProjectedLevel<'_> {
         Ok(Some(()))
     }
 
+    /// Whether the level may shift its field segment `cells`: over one
+    /// witness chunk, the opening digits `ê` after the root, and the
+    /// inner-image digits `t̂` after a projected-L2 level, which sends their
+    /// shift (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip
+    /// bits).
+    fn admits_field_shift(&self, cells: ProjectedCells) -> bool {
+        let shifts_after_root = self.fold_level > 0 && self.one_chunk();
+        match cells {
+            ProjectedCells::Opening => shifts_after_root,
+            ProjectedCells::InnerImage => {
+                shifts_after_root && matches!(self.source, HonestSource::ProjectedL2 { .. })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the level's witness is one chunk, as every shifted segment
+    /// needs.
+    fn one_chunk(&self) -> bool {
+        self.policy
+            .witness_chunk_at_level(self.fold_level)
+            .num_chunks
+            == 1
+    }
+
+    /// The digits `ê` and `t̂` store under `shifts`, over `canonical`
+    /// digits of the opening radix: a segment the level may shift stores
+    /// [`shifted_field_segment_digits`] in a shifted form, a carry plane past
+    /// the canonical depth where a top-carry shift leaves the balanced range;
+    /// every other segment, and every segment of an unshifted form, the
+    /// canonical depth.
+    fn field_depths(&self, shifts: FormShifts, canonical: GadgetDigits) -> FieldDepths {
+        let modulus = self.policy.sis_modulus_profile.modulus();
+        let depth = |cells| match shifts {
+            FormShifts::Admitted if self.admits_field_shift(cells) => {
+                shifted_field_segment_digits(canonical, modulus)
+                    .map_or(canonical.num_digits, |digits| digits.num_digits)
+            }
+            _ => canonical.num_digits,
+        };
+        FieldDepths {
+            opening: depth(ProjectedCells::Opening),
+            inner_image: depth(ProjectedCells::InnerImage),
+        }
+    }
+
     /// Give the stored form of `params` every shift, and the flip bit, that
     /// the level checks ([`CheckedFoldLevel::new`]) and the prover's
     /// admission accept (`specs/projected-l2-norm-check.md`, Protocol: shifts
-    /// and flip bits). A shifted segment needs a quotient-lift level of one
-    /// witness chunk with evaluation-trace openings: the response on the
-    /// digit-norm route, at the root too, when its square sets are whole
-    /// planes; the opening digits `ê` after the root; and the inner-image
-    /// digits `t̂` after a projected-L2 level, which sends their shift. A
-    /// top-carry shift of `ê` or `t̂` also keeps every shifted digit in the
-    /// prover's balanced range ([`shifted_field_segment_digits`]). The
-    /// flip bit needs a compressed payload under quotient lift. Returns
-    /// whether the level shifts anything.
+    /// and flip bits). A shifted segment needs one witness chunk: the
+    /// response on the digit-norm route, at the root too, when its square
+    /// sets are whole planes; and each field segment the level may shift
+    /// ([`Self::admits_field_shift`]) at its shifted depth
+    /// ([`Self::field_depths`]). The flip bit needs a compressed payload.
+    /// Returns whether `params` is a shifted form: it shifts something, and
+    /// every segment stored past its canonical depth takes its shift.
     fn shift(&self, params: &mut CommittedGroupParams) -> Result<bool, AkitaError> {
-        let quotient_lift = !params.ring_relation_mode.is_reduced_evaluation();
-        let shifts_segments = quotient_lift
-            && matches!(params.opening_method(), OpeningMethod::EvaluationTrace)
-            && params.witness_chunk.num_chunks == 1;
         let response_digits = params.projected_response_digits();
         let modulus = params.inner().matrix.sis_modulus_profile().modulus();
+        let canonical = |digits: GadgetDigits| {
+            GadgetDigits::new(
+                digits.log_basis,
+                num_digits_open(DecompositionParams {
+                    log_basis: digits.log_basis,
+                    ..self.policy.decomposition
+                }),
+            )
+        };
         let field_segments = [
-            (
-                ProjectedCells::Opening,
-                params.open().digits,
-                self.fold_level > 0,
-            ),
-            (
-                ProjectedCells::InnerImage,
-                params.outer().digits,
-                self.fold_level > 0 && matches!(self.source, HonestSource::ProjectedL2 { .. }),
-            ),
+            (ProjectedCells::Opening, params.open().digits),
+            (ProjectedCells::InnerImage, params.outer().digits),
         ];
         let compressed = params.payload_mode.is_compressed();
         let Some(stored) = params.projected_l2.as_mut() else {
@@ -199,30 +249,41 @@ impl ProjectedLevel<'_> {
                 "a projected-L2 candidate without its stored form".into(),
             ));
         };
-        let skip_refused = |result: Result<(), AkitaError>| match result {
-            Ok(()) => Ok(true),
-            Err(AkitaError::InvalidSetup(_)) => Ok(false),
-            Err(error) => Err(error),
-        };
-        if shifts_segments {
+        if self.one_chunk() {
             if let (ProjectedResponseDigits::DigitNorm { .. }, Some(digits)) =
                 (self.response_digits, response_digits)
             {
                 let mut shifted = stored.clone();
-                if skip_refused(shifted.shift_response(digits))? {
-                    *stored = shifted;
-                }
-            }
-            for (cells, digits, admitted) in field_segments {
-                if admitted && shifted_field_segment_digits(digits, modulus) == Some(digits) {
-                    let mut shifted = stored.clone();
-                    if skip_refused(shifted.shift_field_segment(cells, digits, modulus))? {
-                        *stored = shifted;
-                    }
+                match shifted.shift_response(digits) {
+                    Ok(()) => *stored = shifted,
+                    Err(AkitaError::InvalidSetup(_)) => {}
+                    Err(error) => return Err(error),
                 }
             }
         }
-        stored.shifts.compression_flip = quotient_lift && compressed;
+        for (cells, digits) in field_segments {
+            if !self.admits_field_shift(cells) {
+                continue;
+            }
+            let canonical = canonical(digits);
+            let carries_a_plane = digits != canonical;
+            if shifted_field_segment_digits(canonical, modulus) != Some(digits) {
+                if carries_a_plane {
+                    return Err(AkitaError::Internal(
+                        "a projected-L2 form stores a field segment past its depth".into(),
+                    ));
+                }
+                continue;
+            }
+            let mut shifted = stored.clone();
+            match shifted.shift_field_segment(cells, digits, modulus) {
+                Ok(()) => *stored = shifted,
+                Err(AkitaError::InvalidSetup(_)) if !carries_a_plane => {}
+                Err(AkitaError::InvalidSetup(_)) => return Ok(false),
+                Err(error) => return Err(error),
+            }
+        }
+        stored.shifts.compression_flip = compressed;
         Ok(!stored.shifts.is_none())
     }
 
@@ -246,14 +307,15 @@ impl ProjectedLevel<'_> {
     }
 
     /// The draws and A matrices of the projected-L2 forms of `probe`, which
-    /// opens by `opening` and carries the level's response digits: under
-    /// every draw [`projected_draws`] offers, unshifted and with the shifts
-    /// the level admits, A on the Euclidean key of `cap_Z2` at the drawn
+    /// opens by `opening`, carries the level's response digits and stores
+    /// the field depths of `shifts`: under every draw [`projected_draws`]
+    /// offers, with `shifts`, A on the Euclidean key of `cap_Z2` at the drawn
     /// family's `Γ`. The probe's own A gives only its input width.
     fn inner_routes(
         &self,
         probe: &CommittedGroupParams,
         opening: PlannerOpeningCandidate,
+        shifts: FormShifts,
     ) -> Result<Vec<InnerRoute>, AkitaError> {
         let d_a = probe.d_a();
         let inner_width = probe.inner().matrix.input_width();
@@ -265,34 +327,31 @@ impl ProjectedLevel<'_> {
         };
         let mut routes = Vec::new();
         for (config, filter) in projected_draws(opening, d_a) {
-            for shifts in [FormShifts::Unshifted, FormShifts::Admitted] {
-                // `cap_Z2` and `Γ` read only the response and the draw,
-                // which no slice count or relation transition changes.
-                let mut probe = probe.clone();
-                probe.own_group_mut().profile.inner.matrix = probe_inner;
-                if self
-                    .attach_stored_form(&mut probe, config, filter, shifts)?
-                    .is_none()
-                {
-                    continue;
-                }
-                let Some(cap_z2) = probe.projected_response_cap()? else {
-                    continue;
-                };
-                let gamma = probe
-                    .own_group()
-                    .fold_challenge_family(probe.fold_challenge_rule())?
-                    .collision_operator_bound();
-                if let Some(inner) =
-                    l2_inner_matrix(self.policy, d_a, inner_width, gamma, cap_z2, response_shape)?
-                {
-                    routes.push(InnerRoute {
-                        config,
-                        filter,
-                        shifts,
-                        inner,
-                    });
-                }
+            // `cap_Z2` and `Γ` read only the response and the draw,
+            // which no slice count or relation transition changes.
+            let mut probe = probe.clone();
+            probe.own_group_mut().profile.inner.matrix = probe_inner;
+            if self
+                .attach_stored_form(&mut probe, config, filter, shifts)?
+                .is_none()
+            {
+                continue;
+            }
+            let Some(cap_z2) = probe.projected_response_cap()? else {
+                continue;
+            };
+            let gamma = probe
+                .own_group()
+                .fold_challenge_family(probe.fold_challenge_rule())?
+                .collision_operator_bound();
+            if let Some(inner) =
+                l2_inner_matrix(self.policy, d_a, inner_width, gamma, cap_z2, response_shape)?
+            {
+                routes.push(InnerRoute {
+                    config,
+                    filter,
+                    inner,
+                });
             }
         }
         Ok(routes)
@@ -410,30 +469,55 @@ impl RecursiveCandidateContext<'_, '_> {
         else {
             return Ok(Vec::new());
         };
-        let probe_core = geometry.clone().into_core(fold_digits, probe_inner);
-        let Some(probe) = self
-            .candidates_from_core(&probe_core, relation_domain)?
-            .into_iter()
-            .next()
-        else {
-            return Ok(Vec::new());
-        };
+        let canonical = GadgetDigits::new(self.request.log_basis_open, geometry.num_digits_open);
         let mut projected = Vec::new();
-        for route in level.inner_routes(&probe, self.request.opening)? {
-            let core = geometry.clone().into_core(fold_digits, route.inner);
-            for mut params in self.candidates_from_core(&core, relation_domain)? {
-                if level
-                    .attach_stored_form(&mut params, route.config, route.filter, route.shifts)?
-                    .is_none()
-                {
-                    continue;
-                }
-                if let Some(checked) = level.finish(params)? {
-                    projected.push(checked);
+        for shifts in [FormShifts::Unshifted, FormShifts::Admitted] {
+            let Some(geometry) =
+                self.geometry_at_field_depths(geometry, level.field_depths(shifts, canonical))
+            else {
+                continue;
+            };
+            let probe_core = geometry.clone().into_core(fold_digits, probe_inner);
+            let Some(probe) = self
+                .candidates_from_core(&probe_core, relation_domain)?
+                .into_iter()
+                .next()
+            else {
+                continue;
+            };
+            for route in level.inner_routes(&probe, self.request.opening, shifts)? {
+                let core = geometry.clone().into_core(fold_digits, route.inner);
+                for mut params in self.candidates_from_core(&core, relation_domain)? {
+                    if level
+                        .attach_stored_form(&mut params, route.config, route.filter, shifts)?
+                        .is_none()
+                    {
+                        continue;
+                    }
+                    if let Some(checked) = level.finish(params)? {
+                        projected.push(checked);
+                    }
                 }
             }
         }
         Ok(projected)
+    }
+
+    /// `geometry` with its field segments at `depths`, D over the opening
+    /// digits it then stores; `None` where no D fits them.
+    fn geometry_at_field_depths(
+        &self,
+        geometry: &RecursiveSplitGeometry,
+        depths: FieldDepths,
+    ) -> Option<RecursiveSplitGeometry> {
+        let mut geometry = geometry.clone();
+        if depths.opening != geometry.num_digits_open {
+            geometry.open_commit_matrix =
+                self.open_commit_matrix(geometry.num_live_blocks, depths.opening)?;
+        }
+        geometry.num_digits_open = depths.opening;
+        geometry.num_digits_outer = depths.inner_image;
+        Some(geometry)
     }
 }
 
@@ -477,33 +561,38 @@ pub(crate) fn projected_root_forms(
         };
         let mut probe = seed.clone();
         probe.own_group_mut().opening.num_digits_fold = response_digits.fold_digits();
-        for route in level.inner_routes(&probe, opening)? {
-            let mut params = probe.clone();
-            let own = params.own_group().profile;
-            let Some(outer) = derive_outer_commitment_candidate(OuterCommitmentCandidateRequest {
-                policy,
-                dimensions: params.role_dims(),
-                payload_mode: params.payload_mode,
-                num_claims: own.group.num_polynomials(),
-                num_live_blocks: own.blocks.live_blocks,
-                outer_slice_count: own.outer_slice_count,
-                log_basis_open: own.outer.digits.log_basis,
-                num_digits_outer: own.outer.digits.num_digits,
-                inner_output_rank: route.inner.output_rank(),
-            })?
-            else {
-                continue;
-            };
-            params.own_group_mut().profile.inner.matrix = route.inner;
-            params.own_group_mut().profile.outer.matrix = outer;
-            if level
-                .attach_stored_form(&mut params, route.config, route.filter, route.shifts)?
-                .is_none()
-            {
-                continue;
-            }
-            if let Some(checked) = level.finish(params)? {
-                forms.push(checked);
+        // The root shifts neither field segment, so both choices store the
+        // canonical depths.
+        for shifts in [FormShifts::Unshifted, FormShifts::Admitted] {
+            for route in level.inner_routes(&probe, opening, shifts)? {
+                let mut params = probe.clone();
+                let own = params.own_group().profile;
+                let Some(outer) =
+                    derive_outer_commitment_candidate(OuterCommitmentCandidateRequest {
+                        policy,
+                        dimensions: params.role_dims(),
+                        payload_mode: params.payload_mode,
+                        num_claims: own.group.num_polynomials(),
+                        num_live_blocks: own.blocks.live_blocks,
+                        outer_slice_count: own.outer_slice_count,
+                        log_basis_open: own.outer.digits.log_basis,
+                        num_digits_outer: own.outer.digits.num_digits,
+                        inner_output_rank: route.inner.output_rank(),
+                    })?
+                else {
+                    continue;
+                };
+                params.own_group_mut().profile.inner.matrix = route.inner;
+                params.own_group_mut().profile.outer.matrix = outer;
+                if level
+                    .attach_stored_form(&mut params, route.config, route.filter, shifts)?
+                    .is_none()
+                {
+                    continue;
+                }
+                if let Some(checked) = level.finish(params)? {
+                    forms.push(checked);
+                }
             }
         }
     }

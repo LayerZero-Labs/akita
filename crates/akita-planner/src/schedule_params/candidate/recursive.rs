@@ -190,6 +190,9 @@ struct RecursiveCandidateCore {
     witness_chunk_ends: Vec<usize>,
     num_digits_inner: usize,
     num_digits_open: usize,
+    /// The inner-image digits `t̂`, at the opening radix: `num_digits_open`
+    /// but under a carry-plane shift of one segment.
+    num_digits_outer: usize,
     num_digits_fold: usize,
     inner_commit_matrix: InnerCommitMatrixParams,
     open_commit_matrix: OpenCommitMatrixParams,
@@ -197,7 +200,7 @@ struct RecursiveCandidateCore {
 
 /// One split of the level a context plans, before its A: its blocks, its
 /// witness chunks, its digit counts, A's input width and D, which reads only
-/// the opening radix. The L∞ cores and the projected-L2 forms both build on
+/// the opening digits. The L∞ cores and the projected-L2 forms both build on
 /// it, each with its own A and fold digits.
 #[derive(Clone)]
 struct RecursiveSplitGeometry {
@@ -207,6 +210,8 @@ struct RecursiveSplitGeometry {
     witness_chunk_ends: Vec<usize>,
     num_digits_inner: usize,
     num_digits_open: usize,
+    /// The inner-image digits `t̂`, at the opening radix.
+    num_digits_outer: usize,
     /// A's input width: the ring elements of one decomposed source block.
     width_s: usize,
     open_commit_matrix: OpenCommitMatrixParams,
@@ -225,6 +230,7 @@ impl RecursiveSplitGeometry {
             witness_chunk_ends: self.witness_chunk_ends,
             num_digits_inner: self.num_digits_inner,
             num_digits_open: self.num_digits_open,
+            num_digits_outer: self.num_digits_outer,
             num_digits_fold,
             inner_commit_matrix,
             open_commit_matrix: self.open_commit_matrix,
@@ -299,7 +305,6 @@ impl RecursiveCandidateContext<'_, '_> {
         delta_open: usize,
     ) -> Result<Option<RecursiveSplitGeometry>, AkitaError> {
         let request = self.request;
-        let policy = request.policy;
         let dimensions = request.dimensions;
         let reduced_vars = self.search.reduced_vars;
         if reduced_vars <= 2
@@ -326,30 +331,7 @@ impl RecursiveCandidateContext<'_, '_> {
         else {
             return Ok(None);
         };
-        let Ok(width_w) = akita_params::opening_d_segment_width(
-            request.opening.method(),
-            policy.claim_ext_degree,
-            dimensions.d_a(),
-            dimensions.d_d(),
-            delta_open,
-            num_live_blocks,
-            1,
-        ) else {
-            return Ok(None);
-        };
-        let Some((open_key, width_w)) = projected_collision_role_price(
-            policy,
-            akita_params::SisMatrixRole::Open,
-            dimensions.d_d(),
-            dimensions.d_d(),
-            width_w,
-            request.log_basis_open,
-        ) else {
-            return Ok(None);
-        };
-        let Ok(open_commit_matrix) =
-            OpenCommitMatrixParams::try_new_with_min_rank(open_key, width_w)
-        else {
+        let Some(open_commit_matrix) = self.open_commit_matrix(num_live_blocks, delta_open) else {
             return Ok(None);
         };
         Ok(Some(RecursiveSplitGeometry {
@@ -359,9 +341,40 @@ impl RecursiveCandidateContext<'_, '_> {
             witness_chunk_ends,
             num_digits_inner: delta_commit,
             num_digits_open: delta_open,
+            num_digits_outer: delta_open,
             width_s,
             open_commit_matrix,
         }))
+    }
+
+    /// D over `num_live_blocks` blocks of `delta_open` opening digits, at
+    /// its least secure rank; `None` where no key or rank fits.
+    fn open_commit_matrix(
+        &self,
+        num_live_blocks: usize,
+        delta_open: usize,
+    ) -> Option<OpenCommitMatrixParams> {
+        let request = self.request;
+        let dimensions = request.dimensions;
+        let width_w = akita_params::opening_d_segment_width(
+            request.opening.method(),
+            request.policy.claim_ext_degree,
+            dimensions.d_a(),
+            dimensions.d_d(),
+            delta_open,
+            num_live_blocks,
+            1,
+        )
+        .ok()?;
+        let (open_key, width_w) = projected_collision_role_price(
+            request.policy,
+            akita_params::SisMatrixRole::Open,
+            dimensions.d_d(),
+            dimensions.d_d(),
+            width_w,
+            request.log_basis_open,
+        )?;
+        OpenCommitMatrixParams::try_new_with_min_rank(open_key, width_w).ok()
     }
 
     /// Build one candidate whose fold digit count is the universal count,
@@ -489,7 +502,7 @@ impl RecursiveCandidateContext<'_, '_> {
                     outer_slice_count,
 
                     log_basis_open: request.log_basis_open,
-                    num_digits_outer: core.num_digits_open,
+                    num_digits_outer: core.num_digits_outer,
                     inner_output_rank: core.inner_commit_matrix.output_rank(),
                 })?
             else {
@@ -533,7 +546,7 @@ impl RecursiveCandidateContext<'_, '_> {
                             outer: akita_params::RoleParams::new(
                                 akita_params::GadgetDigits::new(
                                     request.log_basis_open,
-                                    core.num_digits_open,
+                                    core.num_digits_outer,
                                 ),
                                 outer_commit_matrix,
                             ),

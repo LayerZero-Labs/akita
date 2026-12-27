@@ -376,6 +376,35 @@ fn a_placed_level_offers_its_forms_unshifted_and_shifted() {
     }
 }
 
+/// Where a top-carry shift would leave the balanced range, a shifted form
+/// stores a carry plane: at opening radix `2^4`, whose 32 digits span the
+/// 128-bit fp128 field, a form that shifts its opening digits stores 33 of
+/// them, and every other form 32.
+#[test]
+fn a_shifted_form_stores_a_carry_plane_where_a_top_carry_shift_is_unbalanced() {
+    let Some(policy) = placed_policy(
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
+        2,
+    ) else {
+        return;
+    };
+    let forms = projected(planned_folds(RecursiveCandidateRequest {
+        log_basis_open: 4,
+        ..level_request(&policy, 2, 494_848, None)
+    }));
+    let shifts_opening =
+        |fold: &FoldCandidate| fold.params.projected_l2.as_ref().unwrap().shifts.opening;
+    assert!(forms.iter().any(shifts_opening));
+    for fold in &forms {
+        let expected = if shifts_opening(fold) { 33 } else { 32 };
+        assert_eq!(fold.params.open().digits.num_digits, expected);
+        assert_eq!(fold.params.outer().digits.num_digits, 32);
+    }
+}
+
 /// Both fold paths and the combined view plan the same projected-L2 forms at
 /// a placed level, whichever split retention the search asks for.
 #[test]
