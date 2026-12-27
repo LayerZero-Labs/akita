@@ -90,6 +90,12 @@ impl WitnessCoeffs {
     /// byte, otherwise `I16`.
     pub fn from_i16_cells(cells: Vec<i16>) -> Self {
         let extrema = cell_extrema(&cells);
+        Self::from_i16_cells_with_extrema(cells, extrema)
+    }
+
+    /// Canonical store of `cells` when `extrema` are already exact for `cells`.
+    pub(crate) fn from_i16_cells_with_extrema(cells: Vec<i16>, extrema: CoeffExtrema) -> Self {
+        debug_assert_eq!(extrema, cell_extrema(&cells));
         if extrema.fits_packed() {
             return Self::Packed(PackedSignedDigits::from_i8_digits_auto(
                 cells.into_iter().map(|cell| cell as i8).collect(),
@@ -106,10 +112,7 @@ fn cell_extrema(cells: &[i16]) -> CoeffExtrema {
     let (min, max) = cells.iter().fold((0i16, 0i16), |(min, max), &cell| {
         (min.min(cell), max.max(cell))
     });
-    CoeffExtrema {
-        negative_abs_max: min.unsigned_abs(),
-        positive_max: max.unsigned_abs(),
-    }
+    CoeffExtrema::from_min_max(min, max)
 }
 
 /// A borrowed [`I16Coeffs`].
@@ -120,6 +123,14 @@ pub(crate) struct I16CellView<'a> {
 }
 
 impl<'a> I16CellView<'a> {
+    #[cfg(test)]
+    pub(crate) fn from_slice(cells: &'a [i16]) -> Self {
+        Self {
+            cells,
+            extrema: cell_extrema(cells),
+        }
+    }
+
     /// The first `num_rings` rings of `D` consecutive cells, zero-padded.
     fn ring_cells<const D: usize>(self, num_rings: usize) -> Result<I16Rings<'a>, AkitaError> {
         checked::product([num_rings, D])

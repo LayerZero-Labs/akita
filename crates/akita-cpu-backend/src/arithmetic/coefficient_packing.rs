@@ -1,11 +1,14 @@
 //! Shared checked construction for coefficient-packing backend kernels.
 
+#[path = "coefficient_packing_i16.rs"]
+mod i16_kernel;
 #[cfg(target_arch = "aarch64")]
 #[path = "coefficient_packing_pairs.rs"]
 mod paired;
 #[path = "coefficient_packing_stride8.rs"]
 mod stride8;
 
+pub(crate) use i16_kernel::try_i16_coefficient_packing_partials;
 pub(crate) use stride8::bit_coefficient_packing_partials_stride8;
 #[cfg(test)]
 pub(crate) use stride8::tests::take_last_fill as take_last_stride8_fill;
