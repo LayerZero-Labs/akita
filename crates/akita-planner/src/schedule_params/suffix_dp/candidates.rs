@@ -606,10 +606,11 @@ impl<'a> CandidateDomain<'a> {
             crate::schedule_params::root_inner_basis_source(ctx.root_source_contract.ok_or_else(
                 || AkitaError::InvalidSetup("root batch is missing its source contract".into()),
             )?)
-        } else if let Some(coeff_abs) = state.projected_source_abs() {
+        } else if let Some(source) = state.projected_source() {
             crate::InnerBasisSource::ProjectedCells {
                 log_basis: state.current_lb,
-                coeff_abs,
+                coeff_abs: source.abs,
+                honest_energy: source.honest_energy,
             }
         } else {
             crate::InnerBasisSource::BalancedDigits {
@@ -949,6 +950,7 @@ impl<'a> CandidateDomain<'a> {
                             offer,
                             work.opening,
                             seed,
+                            final_source_contract,
                         )? {
                             let Some(next_witness_len) = crate::planner::root_batch_next_w_len(
                                 ctx.policy.decomposition.field_bits(),

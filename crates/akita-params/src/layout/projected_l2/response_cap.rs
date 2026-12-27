@@ -441,6 +441,24 @@ pub fn projected_acceptance_cap(challenge_l2_sq: u128, source_energy: u128) -> O
         .map(|numerator| numerator.div_ceil(crate::RESPONSE_MEAN_MULTIPLIER_DENOMINATOR))
 }
 
+/// `⌈κ₂²·E_s/n⌉`, the mean squared coefficient of a response of `n`
+/// coefficients folded by challenges of squared norm `κ₂²` over sources of
+/// energy `E_s`: the response mean of [`projected_acceptance_cap`] spread
+/// over the response's coefficients. `None` on overflow or when `n` is zero.
+#[must_use]
+pub(crate) fn response_mean_coeff_sq(
+    challenge_l2_sq: u128,
+    source_energy: u128,
+    coefficients: u128,
+) -> Option<u128> {
+    if coefficients == 0 {
+        return None;
+    }
+    challenge_l2_sq
+        .checked_mul(source_energy)
+        .map(|mean| mean.div_ceil(coefficients))
+}
+
 impl CommittedGroupParams {
     /// The fold acceptance check on the response of `group`, a group this
     /// level opens.

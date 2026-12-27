@@ -498,9 +498,11 @@ mod tests {
         };
         let current_witness_len = 8_192;
         let abs = 8;
+        let energy = current_witness_len as u128 * u128::from(abs).pow(2);
         let source = ProjectedSource {
             abs,
-            energy: current_witness_len as u128 * u128::from(abs).pow(2),
+            energy,
+            honest_energy: energy,
         };
         let request = RecursiveCandidateRequest {
             input_chunks: None,

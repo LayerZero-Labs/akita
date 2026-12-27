@@ -108,6 +108,37 @@ fn a_two_chunk_level_bounds_its_witness_energy_over_every_chunk() {
     );
 }
 
+/// `E_h` of the level of [`TWO_CHUNK_WITNESS_ENERGY`]: the same caps, then
+/// `4² = 16`, the balanced bound of the level's radix-8 witness digits, for
+/// each of its 15,136 relation-quotient digits, one for each of its 24,576
+/// compression digits and nothing for its 1,056 alignment cells, the 40,768
+/// cells outside its square sets:
+/// `2·2^30 + 4·2,048 + 16·15,136 + 24,576`.
+const TWO_CHUNK_HONEST_WITNESS_ENERGY: u128 = 2_147_758_592;
+
+#[test]
+fn a_two_chunk_level_bounds_its_honest_witness_energy_at_its_digit_radix() {
+    let mut fixture = two_chunk_fixture(1, 2);
+    fixture.lp.successor_block_len = Some(1024);
+    assert_eq!(
+        CheckedFoldLevel::new(&fixture.lp, &fixture.opening, 1, FoldPredecessor::Root)
+            .unwrap()
+            .projected_honest_witness_energy(),
+        Some(TWO_CHUNK_HONEST_WITNESS_ENERGY)
+    );
+}
+
+/// A projected-L2 fold has no digit range, so it carries a source energy
+/// that the same fold's digit range cannot.
+#[test]
+fn only_a_digit_range_fold_has_a_response_floor() {
+    let mut lp = two_chunk_fixture(1, 2).lp;
+    let energy = 1 << 100;
+    assert!(lp.carries_projected_source_response(energy).unwrap());
+    lp.projected_l2 = None;
+    assert!(!lp.carries_projected_source_response(energy).unwrap());
+}
+
 /// Acceptance at `Σ_i ‖z^{(i)}‖² ≤ Z_acc` implies the verifier's response
 /// checks on two chunks of 256 coefficients, under both routes: responses
 /// whose chunk energies sum to `Z_acc` exactly, split evenly where the

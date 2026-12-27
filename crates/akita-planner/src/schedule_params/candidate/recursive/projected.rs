@@ -3,11 +3,13 @@
 
 use super::*;
 use akita_challenges::FoldChallengeDistribution;
-use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq, SisL2TableKey};
+use akita_params::sis::{
+    collision_bound, sis_l2_table_key_for_collision_sq, CommittedSourceContract, SisL2TableKey,
+};
 use akita_params::{
     projected_acceptance_cap, AttemptMargin, ChallengeFilter, CheckedFoldLevel, FoldPredecessor,
-    OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params,
-    ProjectedResponseDigits, ScheduleSisBound, WitnessCoeffBound,
+    HonestSource, OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells,
+    ProjectedL2Params, ProjectedResponseDigits, ScheduleSisBound, WitnessCoeffBound,
 };
 use akita_schedules::planner_support::l2_inner_matrix;
 
@@ -76,6 +78,8 @@ struct ProjectedLevel<'a> {
     /// The witness the level reads: the root's source, balanced digits of
     /// its source basis, or a projected-L2 witness at its closed bound.
     predecessor: FoldPredecessor,
+    /// That witness's honest energy, which sizes the level's acceptance cap.
+    source: HonestSource,
 }
 
 impl ProjectedLevel<'_> {
@@ -93,16 +97,7 @@ impl ProjectedLevel<'_> {
         if filter.check_config(params.own_group()).is_err() {
             return Ok(None);
         }
-        let predecessor_abs = match self.predecessor {
-            FoldPredecessor::Level(bound) => Some(bound.abs()),
-            FoldPredecessor::Root => None,
-            FoldPredecessor::Unplanned => {
-                return Err(AkitaError::Internal(
-                    "a projected-L2 level without a planned predecessor".into(),
-                ))
-            }
-        };
-        let energy = match params.honest_source_energy(predecessor_abs) {
+        let energy = match params.honest_source_energy(self.source) {
             Ok(energy) => energy,
             Err(AkitaError::InvalidSetup(_)) => return Ok(None),
             Err(error) => return Err(error),
@@ -332,14 +327,16 @@ impl RecursiveCandidateContext<'_, '_> {
 }
 
 /// Extension seam: projected L2 norm check (#538). The projected-L2 forms of
-/// the root `seed`, an L∞ root of one group opened by `opening`, in each
-/// response digits `offer` names at the root, under every draw and A matrix
+/// the root `seed`, an L∞ root of one group opened by `opening` over a
+/// source of `source_contract`, in each response digits `offer` names at the
+/// root, under every draw and A matrix
 /// [`ProjectedLevel::inner_routes`] offers, and B over A's rank.
 pub(crate) fn projected_root_forms(
     policy: &PlannerPolicy,
     offer: ProjectedL2Offer<'_>,
     opening: PlannerOpeningCandidate,
     seed: &CommittedGroupParams,
+    source_contract: CommittedSourceContract,
 ) -> Result<Vec<(CommittedGroupParams, CheckedFoldLevel)>, AkitaError> {
     let log_basis_open = seed.open().digits.log_basis;
     let in_opening_range = policy.projected_l2.is_some_and(|placement| {
@@ -365,6 +362,7 @@ pub(crate) fn projected_root_forms(
             fold_level: 0,
             response_digits,
             predecessor: FoldPredecessor::Root,
+            source: HonestSource::Root(source_contract),
         };
         let mut probe = seed.clone();
         probe.own_group_mut().opening.num_digits_fold = response_digits.fold_digits();
@@ -430,6 +428,8 @@ struct EligibleLevel {
     forms: Vec<(ProjectedResponseDigits, ProjectedSplits)>,
     /// The bound of the witness the level reads.
     predecessor: WitnessCoeffBound,
+    /// That witness's honest energy.
+    source: HonestSource,
 }
 
 /// The level `request` plans, when it may carry projected-L2 forms: a level
@@ -478,14 +478,25 @@ fn eligibility(
     {
         return Err(ProjectedLevelRefusal::FollowsProjectedLevel);
     }
-    let predecessor = match request.source {
-        crate::InnerBasisSource::BalancedDigits { log_basis } => WitnessCoeffBound::HalfOpen(
-            akita_params::balanced_signed_digit_abs_bound(log_basis)
-                .ok_or(ProjectedLevelRefusal::UnbalancedSource)?,
-        ),
-        crate::InnerBasisSource::ProjectedCells { coeff_abs, .. } => {
-            WitnessCoeffBound::Closed(coeff_abs)
+    let (predecessor, source) = match request.source {
+        crate::InnerBasisSource::BalancedDigits { log_basis } => {
+            let abs = akita_params::balanced_signed_digit_abs_bound(log_basis)
+                .ok_or(ProjectedLevelRefusal::UnbalancedSource)?;
+            (
+                WitnessCoeffBound::HalfOpen(abs),
+                HonestSource::Coefficients(abs),
+            )
         }
+        crate::InnerBasisSource::ProjectedCells {
+            coeff_abs,
+            honest_energy,
+            ..
+        } => (
+            WitnessCoeffBound::Closed(coeff_abs),
+            HonestSource::ProjectedL2 {
+                honest_witness_energy: honest_energy,
+            },
+        ),
         crate::InnerBasisSource::RawCoefficients { .. } | crate::InnerBasisSource::UnitOneHot => {
             return Err(ProjectedLevelRefusal::UnbalancedSource)
         }
@@ -496,7 +507,11 @@ fn eligibility(
     if search.setup_prefixes.iter().any(Option::is_some) {
         return Err(ProjectedLevelRefusal::SetupPrefix);
     }
-    Ok(EligibleLevel { forms, predecessor })
+    Ok(EligibleLevel {
+        forms,
+        predecessor,
+        source,
+    })
 }
 
 /// The projected-L2 fold candidates of the level `request` plans when it is
@@ -541,11 +556,11 @@ pub(super) fn projected_level_candidates(
                 &walked
             }
         };
-        context.append_projected_forms(&mut candidates, seeds, &best_forms, level.predecessor)?;
+        context.append_projected_forms(&mut candidates, seeds, &best_forms, &level)?;
     }
     if !every_forms.is_empty() {
         let seeds = all_linf_candidates_for(&context, relation_domain)?;
-        context.append_projected_forms(&mut candidates, &seeds, &every_forms, level.predecessor)?;
+        context.append_projected_forms(&mut candidates, &seeds, &every_forms, &level)?;
     }
     Ok(candidates)
 }
@@ -558,7 +573,7 @@ impl RecursiveCandidateContext<'_, '_> {
         candidates: &mut Vec<FoldCandidate>,
         seeds: &[BestLinfCandidate],
         forms: &[&(ProjectedResponseDigits, ProjectedSplits)],
-        predecessor: WitnessCoeffBound,
+        level: &EligibleLevel,
     ) -> Result<(), AkitaError> {
         let request = self.request;
         let policy = request.policy;
@@ -604,7 +619,8 @@ impl RecursiveCandidateContext<'_, '_> {
                     policy,
                     fold_level: request.fold_level,
                     response_digits,
-                    predecessor: FoldPredecessor::Level(predecessor),
+                    predecessor: FoldPredecessor::Level(level.predecessor),
+                    source: level.source,
                 };
                 for (params, checked_level) in
                     self.projected_l2_candidates(&projected, core.clone(), seed_domain)?

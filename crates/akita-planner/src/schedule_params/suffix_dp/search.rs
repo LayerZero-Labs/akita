@@ -329,7 +329,7 @@ pub(super) fn process_candidate_batch(
     let required_level = ctx.projected_l2_route.required_level(ctx.policy);
     let terminal_follows_placement = required_level.is_some_and(|level| state.level > level)
         && ctx.projected_l2_route.requires_terminal_after_placement();
-    let projected_source_abs = state.projected_source_abs();
+    let projected_source = state.projected_source();
     let mut terminal = if required_level.is_some_and(|level| state.level <= level) {
         Vec::new()
     } else {
@@ -354,7 +354,7 @@ pub(super) fn process_candidate_batch(
         {
             continue;
         }
-        if let Some(source_abs) = projected_source_abs {
+        if let Some(source) = projected_source {
             // Under an offer that chains projected-L2 levels, a level reading
             // a projected-L2 witness takes a projected-L2 form or the
             // terminal: the response model sizes a digit-range level's fold
@@ -370,10 +370,13 @@ pub(super) fn process_candidate_batch(
                 state.level,
                 &candidate.params,
                 akita_params::FoldPredecessor::Level(akita_params::WitnessCoeffBound::Closed(
-                    source_abs,
+                    source.abs,
                 )),
                 ctx.policy.claim_ext_degree,
-            )? {
+            )? || !candidate
+                .params
+                .carries_projected_source_response(source.honest_energy)?
+            {
                 continue;
             }
         }

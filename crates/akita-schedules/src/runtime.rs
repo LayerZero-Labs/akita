@@ -705,9 +705,14 @@ pub(crate) struct NonterminalWalk {
     pub(crate) last_rounds: usize,
     /// Extension seam: projected L2 norm check (#538). `E_w` of the last
     /// nonterminal fold at the opening layout of this walk
-    /// ([`CommittedGroupParams::projected_witness_energy`]), when it is a
+    /// ([`CheckedFoldLevel::projected_witness_energy`]), when it is a
     /// projected-L2 level.
     pub(crate) last_witness_energy: Option<u128>,
+    /// Extension seam: projected L2 norm check (#538). `E_h` of each
+    /// nonterminal fold, the root first, at the opening layout of this walk
+    /// ([`CheckedFoldLevel::projected_honest_witness_energy`]), for each
+    /// projected-L2 level.
+    pub(crate) honest_witness_energies: Vec<Option<u128>>,
 }
 
 /// Derive and price every nonterminal fold of `schedule` in order, from the
@@ -723,6 +728,7 @@ pub(crate) fn walk_nonterminal_levels(
     let mut opening_layout = root_layout;
     let mut last_rounds = None;
     let mut last_witness_energy = None;
+    let mut honest_witness_energies = Vec::with_capacity(schedule.recursive_folds.len() + 1);
     for level in 0..=schedule.recursive_folds.len() {
         let (params, output_witness_len) = match level.checked_sub(1) {
             None => (&schedule.root.params, schedule.root.output_witness_len),
@@ -758,6 +764,7 @@ pub(crate) fn walk_nonterminal_levels(
         if level == schedule.recursive_folds.len() {
             last_witness_energy = checked_level.projected_witness_energy();
         }
+        honest_witness_energies.push(checked_level.projected_honest_witness_energy());
         last_rounds = Some(payload.relation_geometry.relation_point_variable_count());
         payload_bytes = payload_bytes
             .checked_add(payload.direct)
@@ -772,6 +779,7 @@ pub(crate) fn walk_nonterminal_levels(
             )
         })?,
         last_witness_energy,
+        honest_witness_energies,
     })
 }
 

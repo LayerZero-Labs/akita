@@ -207,7 +207,9 @@ fn gaussian_z_model_matches_measured_cross_field_states() {
         (2_853_063_371, 16_384, 6, 2, 6_333_831),
     ];
     for (response, count, log_basis, digits, observed) in rows {
-        let predicted = gaussian_response_digit_energy(response, count, log_basis, digits).unwrap();
+        let predicted =
+            gaussian_response_digit_energy(response, count, log_basis, digits, DigitPlane::Residue)
+                .unwrap();
         let relative_error = (predicted as f64 / observed as f64 - 1.0).abs();
         assert!(
             relative_error <= 0.02,
@@ -218,14 +220,17 @@ fn gaussian_z_model_matches_measured_cross_field_states() {
 
 #[test]
 fn rounded_normal_digit_moment_matches_two_sided_reference() {
-    fn reference(sigma: f64, basis: i64) -> f64 {
+    fn reference(sigma: f64, basis: i64, plane: DigitPlane) -> f64 {
         let radius = (8.0 * sigma + 0.5).ceil() as i64;
         let mut moment = 0.0;
         let mut lower_cdf = normal_cdf((-radius as f64 - 0.5) / sigma);
         for value in -radius..=radius {
             let upper_cdf = normal_cdf((value as f64 + 0.5) / sigma);
             let probability = upper_cdf - lower_cdf;
-            let digit = centered_residue(value, basis) as f64;
+            let digit = match plane {
+                DigitPlane::Residue => centered_residue(value, basis),
+                DigitPlane::Quotient => value,
+            } as f64;
             moment += probability * digit * digit;
             lower_cdf = upper_cdf;
         }
@@ -234,15 +239,43 @@ fn rounded_normal_digit_moment_matches_two_sided_reference() {
 
     for basis in [2, 4, 8, 16, 64] {
         for sigma in [0.1, 0.75, 1.5, basis as f64 * 0.9] {
-            let expected = reference(sigma, basis);
-            let actual = rounded_normal_digit_second_moment(sigma, basis);
-            let tolerance = expected.abs().max(1.0) * 1e-12;
-            assert!(
-                (actual - expected).abs() <= tolerance,
-                "sigma={sigma} basis={basis}: actual={actual}, expected={expected}"
-            );
+            for plane in [DigitPlane::Residue, DigitPlane::Quotient] {
+                let expected = reference(sigma, basis, plane);
+                let actual = rounded_normal_digit_second_moment(sigma, basis, plane);
+                // The reference sums tail differences of normal CDFs, which
+                // lose more precision on a quotient plane's unbounded digits.
+                let relative = match plane {
+                    DigitPlane::Residue => 1e-12,
+                    DigitPlane::Quotient => 1e-10,
+                };
+                let tolerance = expected.abs().max(1.0) * relative;
+                assert!(
+                    (actual - expected).abs() <= tolerance,
+                    "sigma={sigma} basis={basis} plane={plane:?}: actual={actual}, expected={expected}"
+                );
+            }
         }
     }
+}
+
+/// A projected-L2 level's measured `Direct` response at radix `2^6`
+/// (`‖z‖² = 3,997,380,154` over 32,768 coefficients, deviation about 349):
+/// its one plane carries the whole response, not a radix-64 residue.
+#[test]
+fn a_quotient_top_plane_carries_the_whole_response() {
+    let (response, count) = (3_997_380_154u128, 32_768usize);
+    let direct =
+        gaussian_response_digit_energy(response, count, 6, 1, DigitPlane::Quotient).unwrap();
+    assert!(direct.abs_diff(response) * 1_000 < response);
+    let wrapped =
+        gaussian_response_digit_energy(response, count, 6, 1, DigitPlane::Residue).unwrap();
+    assert!(wrapped * 300 < direct);
+    // Under radix-256 planes the top plane's deviation, about 1.4, is far
+    // below the radix, so the plane holds the same digits either way.
+    let top_sigma = (response as f64 / count as f64).sqrt() / 256.0;
+    let carried = rounded_normal_digit_second_moment(top_sigma, 256, DigitPlane::Quotient);
+    let balanced = rounded_normal_digit_second_moment(top_sigma, 256, DigitPlane::Residue);
+    assert!((carried - balanced).abs() < 1e-3 * balanced);
 }
 
 #[test]

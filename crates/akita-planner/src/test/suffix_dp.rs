@@ -834,6 +834,7 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
                 source: Some(super::ProjectedSource {
                     abs,
                     energy: projected.output_witness_len as u128 * u128::from(abs).pow(2),
+                    honest_energy: projected.output_witness_len as u128 * u128::from(abs).pow(2),
                 }),
                 horizon: akita_params::AttemptMargin::horizon(0),
             }),
@@ -1052,6 +1053,7 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
                 source: Some(super::ProjectedSource {
                     abs: source_abs,
                     energy: current_witness_len as u128 * u128::from(source_abs).pow(2),
+                    honest_energy: current_witness_len as u128 * u128::from(source_abs).pow(2),
                 }),
                 horizon: akita_params::AttemptMargin::horizon(0),
             }),
