@@ -18,6 +18,7 @@ use level_search::{
 pub(crate) use oracle::{
     derive_unpruned_fold_candidates_for_oracle, derive_unpruned_terminal_candidates_for_oracle,
 };
+use projected::UniversalSeeds;
 pub(crate) use split::recursive_split_search_domain;
 use split::recursive_witness_body_lower_bound;
 use split::{fold_nonce_bytes, SplitFrontier};
@@ -828,8 +829,7 @@ fn derive_best_fold_candidates(
     let projected_forms = projected::projected_level_candidates(
         &request,
         &search,
-        relation_domain,
-        Some(modeled_universal.as_deref().unwrap_or(&best_modeled)),
+        UniversalSeeds::Walked(modeled_universal.as_deref().unwrap_or(&best_modeled)),
     )?;
     let mut candidates: Vec<_> = best_modeled
         .iter()

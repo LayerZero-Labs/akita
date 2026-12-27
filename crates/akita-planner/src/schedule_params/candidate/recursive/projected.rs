@@ -255,7 +255,7 @@ impl RecursiveCandidateContext<'_, '_> {
 /// Why the level a request plans offers no projected-L2 forms
 /// ([`eligibility`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ProjectedLevelRefusal {
+enum ProjectedLevelRefusal {
     /// The policy places no projected-L2 level here.
     NotPlaced,
     /// The level's witness is not balanced digits, so its predecessor bound
@@ -269,12 +269,15 @@ pub(super) enum ProjectedLevelRefusal {
     CompressedPayload,
     /// The level follows a layout guide.
     Guided,
-    /// The level carries a setup prefix.
+    /// The level carries a setup prefix. [`projected_level_candidates`]
+    /// builds its forms without one, so admitting this level means attaching
+    /// the prefix to each form (`attach_recursive_setup_prefix`, as
+    /// `walk_splits` does).
     SetupPrefix,
 }
 
 /// A level that may carry projected-L2 forms ([`eligibility`]).
-pub(super) struct EligibleLevel {
+struct EligibleLevel {
     placement: ProjectedL2Placement,
     /// The log basis of the balanced digits the level reads.
     source_log_basis: u32,
@@ -288,7 +291,7 @@ pub(super) struct EligibleLevel {
 /// # Errors
 ///
 /// The [`ProjectedLevelRefusal`] of the first condition the level fails.
-pub(super) fn eligibility(
+fn eligibility(
     request: &RecursiveCandidateRequest<'_>,
     search: &RecursiveLevelSearch,
 ) -> Result<EligibleLevel, ProjectedLevelRefusal> {
@@ -323,13 +326,21 @@ pub(super) fn eligibility(
     })
 }
 
+/// The best L∞ forms without a source moment that seed a level's
+/// projected-L2 forms ([`projected_level_candidates`]).
+pub(super) enum UniversalSeeds<'a> {
+    /// The forms, as the caller walked them.
+    Walked(&'a [BestLinfCandidate]),
+    /// The domain to walk them in, once the level is eligible.
+    Walk(RelationSearchDomain),
+}
+
 /// The projected-L2 fold candidates of the level `request` plans when it is
 /// eligible ([`eligibility`]), offered beside its digit-range candidates at
 /// the request's ring dimensions, the same in every fold path. Each of the
-/// level's best L∞ forms in `relation_domain` without a source moment, which
-/// a level's projected-L2 forms do not read, contributes its split and
-/// relation mode, as for the selective-L2 candidates. `universal_best` passes
-/// those forms when the caller has walked them.
+/// level's `seeds`, its best L∞ forms without a source moment, which a
+/// level's projected-L2 forms do not read, contributes its split and relation
+/// mode, as for the selective-L2 candidates.
 ///
 /// # Errors
 ///
@@ -339,8 +350,7 @@ pub(super) fn eligibility(
 pub(super) fn projected_level_candidates(
     request: &RecursiveCandidateRequest<'_>,
     search: &RecursiveLevelSearch,
-    relation_domain: RelationSearchDomain,
-    universal_best: Option<&[BestLinfCandidate]>,
+    seeds: UniversalSeeds<'_>,
 ) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
     let Ok(eligible) = eligibility(request, search) else {
         return Ok(Vec::new());
@@ -356,9 +366,9 @@ pub(super) fn projected_level_candidates(
         successor_policy: SuccessorPolicy::RequireContraction,
     };
     let walked;
-    let seeds = match universal_best {
-        Some(best) => best,
-        None => {
+    let seeds = match seeds {
+        UniversalSeeds::Walked(best) => best,
+        UniversalSeeds::Walk(relation_domain) => {
             walked = best_linf_candidates_for(&context, relation_domain)?;
             &walked
         }
