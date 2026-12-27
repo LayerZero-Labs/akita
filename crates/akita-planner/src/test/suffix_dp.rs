@@ -871,11 +871,11 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
     assert!(moment.mean_l2_sq() >= response_energy * 3 / 4);
 }
 
-/// A projected-L2 ancestor's attempt loss counts against the run-out margin
-/// of every terminal after it: an ancestor that loses every attempt leaves
-/// no suffix, and a lossless one leaves the terminals.
+/// A projected-L2 ancestor's attempt loss counts against the pool-exhaustion
+/// margin of every terminal after it: an ancestor that loses every attempt
+/// leaves no suffix, and a lossless one leaves the terminals.
 #[test]
-fn a_terminal_after_a_projected_level_fits_the_run_out_margin() {
+fn a_terminal_after_a_projected_level_fits_the_pool_exhaustion_margin() {
     use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
     let policy = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
     let probe = akita_params::ProjectedL2Placement {

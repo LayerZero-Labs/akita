@@ -293,7 +293,8 @@ impl CompositePrefixLayout {
         &self.slot
     }
 
-    /// New-version composite binding; each local identity remains unchanged inside it.
+    /// The composite binding under its own domain; each block's local identity
+    /// appears in it unchanged.
     pub fn identity(&self) -> &[u8] {
         &self.identity
     }

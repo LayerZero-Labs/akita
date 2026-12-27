@@ -140,10 +140,10 @@ fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
 }
 
 /// The terminal follows a projected-L2 level at fold `L` at the earliest, so
-/// its schedule has at least `L + 2` fold levels; where the run-out limit has
-/// no margin at that count, the level has no forms.
+/// its schedule has at least `L + 2` fold levels; where the pool-exhaustion
+/// limit has no margin at that count, the level has no forms.
 #[test]
-fn a_projected_level_needs_a_run_out_margin_at_two_more_levels() {
+fn a_projected_level_needs_a_pool_exhaustion_margin_at_two_more_levels() {
     let direct = ProjectedResponseDigits::Direct;
     let Some(at_fold_2) = projected_forms(direct, 2) else {
         return;

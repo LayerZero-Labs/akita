@@ -624,8 +624,8 @@ fn run_two_group_live_prefix_suite(
         "unexpected error for live-prefix source under full-cube profile: {err:?}"
     );
 
-    //     (iii) Control that FAILS without the new live_ring_elements_per_claim check:
-    //     same live_blocks as g_profile (so the old block-count check would pass),
+    //     (iii) Control that only the live_ring_elements_per_claim check refuses:
+    //     same live_blocks as g_profile (so a block-count check alone would pass),
     //     but live_ring_elements_per_claim differs by 1 ring.
     let wrong_live_rings_profile = reblock_profile(
         g_seed.schedule.root.params,
@@ -650,7 +650,7 @@ fn run_two_group_live_prefix_suite(
         "unexpected error for equal-live-blocks ring-count mismatch: {err:?}"
     );
 
-    //     (iv) Control that FAILS without the new whole-block check for partial dense sources:
+    //     (iv) Control that only the whole-block check for partial dense sources refuses:
     //     ragged last block whose live_rings AND live_blocks both match wrong_live_rings_profile.
     let ragged_live_len = (g_live_rings - 1) * RING_DIM;
     let ragged_src = backend

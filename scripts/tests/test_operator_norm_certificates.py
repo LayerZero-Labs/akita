@@ -177,16 +177,17 @@ class OperatorNormCertificateTests(unittest.TestCase):
 
 
 def rust_table(path: Path, name: str) -> list:
-    """The `(pool, bound)` rows of one generated Rust run-out table."""
+    """The `(pool, bound)` rows of one generated Rust pool-exhaustion table."""
     text = path.read_text(encoding="utf-8")
-    block = text.split(f"const {name}: RunOutTable = RunOutTable(&[", 1)[1].split("]);", 1)[0]
+    header = f"const {name}: PoolExhaustionTable = PoolExhaustionTable(&["
+    block = text.split(header, 1)[1].split("]);", 1)[0]
     return [(int(pool), int(bound)) for pool, bound in re.findall(r"\((\d+), (\d+)\)", block)]
 
 
-class RunOutTableTests(unittest.TestCase):
+class PoolExhaustionTableTests(unittest.TestCase):
     def test_generated_tables_are_current(self) -> None:
         result = subprocess.run(
-            [sys.executable, str(CERTIFICATE_ROOT / "run_out_tables.py"), "--check"],
+            [sys.executable, str(CERTIFICATE_ROOT / "pool_exhaustion_tables.py"), "--check"],
             check=False,
             capture_output=True,
             text=True,
@@ -194,9 +195,9 @@ class RunOutTableTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
 
-    def test_run_out_bounds_cover_the_exact_tail(self) -> None:
+    def test_exhaustion_bounds_cover_the_exact_tail(self) -> None:
         """Entries against the exact rational tail at the certified rate."""
-        table = REPO_ROOT / "crates/akita-challenges/src/operator_norm/run_out_table.rs"
+        table = REPO_ROOT / "crates/akita-challenges/src/operator_norm/pool_exhaustion_table.rs"
         for name, certificate, counts in [
             ("D128", "d128/cert_d128_w31_gamma13.json", [8, 191]),
             ("D64", "d64/cert_d64_a31_b11_gamma18.json", [64, 130]),
@@ -218,7 +219,7 @@ class RunOutTableTests(unittest.TestCase):
 
     def test_margins_bound_the_exact_margin(self) -> None:
         """`m(n) = q - 39/40` with `q^4096 = 2^-128/n`, to within two units."""
-        table = REPO_ROOT / "crates/akita-params/src/schedule/run_out/attempt_margin_table.rs"
+        table = REPO_ROOT / "crates/akita-params/src/schedule/pool_exhaustion/attempt_margin_table.rs"
         margins = [int(value) for value in re.findall(r"^    (\d+),$", table.read_text(), re.M)]
         self.assertEqual(len(margins), 16)
         for levels in [1, 7, 16]:

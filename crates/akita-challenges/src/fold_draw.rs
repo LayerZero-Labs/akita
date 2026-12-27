@@ -160,18 +160,18 @@ impl FoldChallengeFamily {
     }
 
     /// Upper bound, in units of `2^-64`, on the probability that one honest
-    /// draw of `count` challenges runs out at the certified rate; zero for a
-    /// family without an operator-norm filter.
+    /// draw of `count` challenges exhausts its pool at the certified rate; zero
+    /// for a family without an operator-norm filter.
     ///
     /// # Errors
     ///
-    /// [`AkitaError::UnsupportedSchedule`] when a filtered `count` is past
-    /// its certificate row's run-out table, and [`AkitaError::InvalidSetup`]
-    /// when `count` is zero.
+    /// [`AkitaError::UnsupportedSchedule`] when a filtered `count` is past its
+    /// certificate row's pool-exhaustion table, and
+    /// [`AkitaError::InvalidSetup`] when `count` is zero.
     #[cfg(feature = "projected-l2")]
-    pub fn run_out_bound(&self, count: usize) -> Result<u64, AkitaError> {
+    pub fn exhaustion_bound(&self, count: usize) -> Result<u64, AkitaError> {
         match self.shell {
-            FamilyShell::SignedSparse(shell) => shell.stream(count)?.run_out_bound(),
+            FamilyShell::SignedSparse(shell) => shell.stream(count)?.exhaustion_bound(),
             #[cfg(feature = "binary")]
             FamilyShell::BinaryRoot { .. } => Ok(0),
         }

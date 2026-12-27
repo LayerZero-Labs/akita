@@ -17,7 +17,7 @@ fn opted_in_plan_carries_the_terminal_width_its_audit_requires() {
         Dense::ring_challenge_config,
     );
     if policy.terminal_response_policy.validate().is_err() {
-        assert!(matches!(planned, Err(AkitaError::InvalidSetup(_))));
+        assert!(matches!(planned, Err(AkitaError::UnsupportedSchedule(_))));
         return;
     }
     let schedule = planned.unwrap().schedule;

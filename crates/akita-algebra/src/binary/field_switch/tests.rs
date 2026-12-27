@@ -123,7 +123,7 @@ where
         .enumerate()
         .fold(F::ZERO, |sum, (j, &value)| sum + value * binary_eq(&z, j));
     assert_eq!(transparent_weight(point, &z, &batch).unwrap(), dense_weight);
-    // Exercise the complete new arithmetic path through #54's packed kernels.
+    // The packed sumcheck over the same inputs reaches the same weight and claim.
     let mut left = PackedBinary162::from_scalars(&source_f);
     let mut right = PackedBinary162::from_scalars(&coefficients);
     for &r in &z {

@@ -429,7 +429,7 @@ pub(crate) struct ProjectedAncestor {
     /// projected-L2 level; `None` further on, where the witness is balanced
     /// digits of `current_lb`.
     pub(crate) source: Option<ProjectedSource>,
-    /// The largest fold-level count whose run-out margin admits the
+    /// The largest fold-level count whose pool-exhaustion margin admits the
     /// projected-L2 level's per-attempt loss
     /// ([`akita_params::AttemptMargin::horizon`] of
     /// [`CommittedGroupParams::projected_attempt_loss`]). The levels after it
