@@ -515,7 +515,6 @@ impl ProjectedL2Params {
     ///
     /// Returns [`AkitaError::InvalidSetup`] for any other cells, a segment
     /// of several square sets, or an envelope that overflows.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn shift_field_segment(
         &mut self,
         cells: ProjectedCells,
@@ -554,7 +553,6 @@ impl ProjectedL2Params {
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the square sets are not
     /// whole planes, the response has one digit, or an envelope overflows.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn shift_response(&mut self, digits: GadgetDigits) -> Result<(), AkitaError> {
         let cells = shifted_plane_cells(self, digits)?;
         let acceptance_cap = self.response_acceptance_cap;

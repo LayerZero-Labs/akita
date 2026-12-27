@@ -66,15 +66,12 @@ impl ProjectedSplit {
     }
 }
 
-/// The splits a level's projected-L2 forms take, each from an L∞ form of the
-/// level that contributes its split and relation mode.
+/// The splits a level's projected-L2 forms take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectedSplits {
-    /// The level's best L∞ forms without a source moment.
-    BestLinf,
-    /// Every L∞ form of the level.
+    /// Every split the level searches, in each relation mode.
     Every,
-    /// The L∞ forms of the level at one split.
+    /// One split, in its relation mode.
     Only(ProjectedSplit),
 }
 
@@ -90,23 +87,22 @@ pub(crate) struct GuidedForm {
 /// The projected-L2 forms one schedule search offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectedL2Offer<'a> {
-    /// [`ProjectedL2Levels::At`]: one level, in one response digits, from
-    /// the level's best L∞ forms.
+    /// [`ProjectedL2Levels::At`]: one level, in one response digits, at
+    /// every split of the level.
     At {
         fold_level: usize,
         response_digits: ProjectedResponseDigits,
     },
     /// [`ProjectedL2Levels::Full`]: every fold level but the root, in every
-    /// response digits of [`ProjectedResponseDigits::full_search`], from
-    /// every L∞ form.
+    /// response digits of [`ProjectedResponseDigits::full_search`], at
+    /// every split of each level.
     Full,
     /// [`ProjectedL2Levels::Guided`]: the forms the planner's priors give
     /// the shape.
     Guided(&'a [GuidedForm]),
     /// [`ProjectedL2Levels::Every`]: the response digits of
-    /// [`EVERY_LEVEL_RESPONSE_DIGITS`] from the splits of each level's best
-    /// L∞ forms, at every fold level, the root included, at any number of
-    /// levels of a schedule.
+    /// [`EVERY_LEVEL_RESPONSE_DIGITS`] at every split of each level, at every
+    /// fold level, the root included, at any number of levels of a schedule.
     Every,
 }
 
@@ -167,7 +163,7 @@ impl ProjectedL2Offer<'_> {
             Self::At {
                 fold_level: placed,
                 response_digits,
-            } if placed == fold_level => vec![(response_digits, ProjectedSplits::BestLinf)],
+            } if placed == fold_level => vec![(response_digits, ProjectedSplits::Every)],
             Self::At { .. } => Vec::new(),
             Self::Full if fold_level == 0 => Vec::new(),
             Self::Full => ProjectedResponseDigits::full_search()
@@ -175,7 +171,7 @@ impl ProjectedL2Offer<'_> {
                 .collect(),
             Self::Every => EVERY_LEVEL_RESPONSE_DIGITS
                 .iter()
-                .map(|&response_digits| (response_digits, ProjectedSplits::BestLinf))
+                .map(|&response_digits| (response_digits, ProjectedSplits::Every))
                 .collect(),
             Self::Guided(forms) => forms
                 .iter()

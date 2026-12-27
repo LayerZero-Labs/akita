@@ -195,6 +195,43 @@ struct RecursiveCandidateCore {
     open_commit_matrix: OpenCommitMatrixParams,
 }
 
+/// One split of the level a context plans, before its A: its blocks, its
+/// witness chunks, its digit counts, A's input width and D, which reads only
+/// the opening radix. The L∞ cores and the projected-L2 forms both build on
+/// it, each with its own A and fold digits.
+#[derive(Clone)]
+struct RecursiveSplitGeometry {
+    num_ring_elems: usize,
+    num_positions_per_block: usize,
+    num_live_blocks: usize,
+    witness_chunk_ends: Vec<usize>,
+    num_digits_inner: usize,
+    num_digits_open: usize,
+    /// A's input width: the ring elements of one decomposed source block.
+    width_s: usize,
+    open_commit_matrix: OpenCommitMatrixParams,
+}
+
+impl RecursiveSplitGeometry {
+    fn into_core(
+        self,
+        num_digits_fold: usize,
+        inner_commit_matrix: InnerCommitMatrixParams,
+    ) -> RecursiveCandidateCore {
+        RecursiveCandidateCore {
+            num_ring_elems: self.num_ring_elems,
+            num_positions_per_block: self.num_positions_per_block,
+            num_live_blocks: self.num_live_blocks,
+            witness_chunk_ends: self.witness_chunk_ends,
+            num_digits_inner: self.num_digits_inner,
+            num_digits_open: self.num_digits_open,
+            num_digits_fold,
+            inner_commit_matrix,
+            open_commit_matrix: self.open_commit_matrix,
+        }
+    }
+}
+
 impl RecursiveCandidateContext<'_, '_> {
     /// Build one recursive-fold candidate for an explicit ring-element bucket
     /// and split. Setup certification uses the maximum current length in each
@@ -251,24 +288,20 @@ impl RecursiveCandidateContext<'_, '_> {
         )
     }
 
-    /// Build one candidate whose fold digit count is the universal count,
-    /// lowered by the response cap of `fold_digit_moment` when one is given.
-    fn candidate_core_with_fold_digit_moment(
+    /// The geometry of the split at `block_index_bits` over `num_chunks`
+    /// chunks, with `delta_commit` source and `delta_open` opening digits.
+    /// `None` when the split leaves no block or its D has no key.
+    fn split_geometry(
         &self,
         block_index_bits: usize,
         num_chunks: usize,
         delta_commit: usize,
         delta_open: usize,
-        fold_digit_moment: Option<crate::response_model::SourceMomentEstimate>,
-    ) -> Result<Option<RecursiveCandidateCore>, AkitaError> {
+    ) -> Result<Option<RecursiveSplitGeometry>, AkitaError> {
         let request = self.request;
         let policy = request.policy;
-        let ring_challenge_cfg = request.opening.challenge_config();
         let dimensions = request.dimensions;
-        let search = self.search;
-        let log_basis_inner = request.log_basis_inner;
-        let log_basis_open = request.log_basis_open;
-        let reduced_vars = search.reduced_vars;
+        let reduced_vars = self.search.reduced_vars;
         if reduced_vars <= 2
             || reduced_vars >= 53
             || block_index_bits == 0
@@ -293,18 +326,76 @@ impl RecursiveCandidateContext<'_, '_> {
         else {
             return Ok(None);
         };
-        let d_a = dimensions.d_a();
+        let Ok(width_w) = akita_params::opening_d_segment_width(
+            request.opening.method(),
+            policy.claim_ext_degree,
+            dimensions.d_a(),
+            dimensions.d_d(),
+            delta_open,
+            num_live_blocks,
+            1,
+        ) else {
+            return Ok(None);
+        };
+        let Some((open_key, width_w)) = projected_collision_role_price(
+            policy,
+            akita_params::SisMatrixRole::Open,
+            dimensions.d_d(),
+            dimensions.d_d(),
+            width_w,
+            request.log_basis_open,
+        ) else {
+            return Ok(None);
+        };
+        let Ok(open_commit_matrix) =
+            OpenCommitMatrixParams::try_new_with_min_rank(open_key, width_w)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(RecursiveSplitGeometry {
+            num_ring_elems,
+            num_positions_per_block,
+            num_live_blocks,
+            witness_chunk_ends,
+            num_digits_inner: delta_commit,
+            num_digits_open: delta_open,
+            width_s,
+            open_commit_matrix,
+        }))
+    }
+
+    /// Build one candidate whose fold digit count is the universal count,
+    /// lowered by the response cap of `fold_digit_moment` when one is given.
+    fn candidate_core_with_fold_digit_moment(
+        &self,
+        block_index_bits: usize,
+        num_chunks: usize,
+        delta_commit: usize,
+        delta_open: usize,
+        fold_digit_moment: Option<crate::response_model::SourceMomentEstimate>,
+    ) -> Result<Option<RecursiveCandidateCore>, AkitaError> {
+        let Some(geometry) =
+            self.split_geometry(block_index_bits, num_chunks, delta_commit, delta_open)?
+        else {
+            return Ok(None);
+        };
+        let request = self.request;
+        let policy = request.policy;
+        let ring_challenge_cfg = request.opening.challenge_config();
+        let d_a = request.dimensions.d_a();
         let fold_policy =
             BalancedSignedDigitFoldPolicy::universal(policy.decomposition.field_bits());
-        let num_fold_coeffs = width_s
+        let num_fold_coeffs = geometry
+            .width_s
             .checked_mul(d_a)
             .and_then(|count| count.checked_mul(num_chunks))
             .ok_or_else(|| AkitaError::InvalidSetup("fold response width overflow".into()))?;
-        let cap_blocks = if witness_chunk_ends.is_empty() {
-            num_live_blocks
+        let cap_blocks = if geometry.witness_chunk_ends.is_empty() {
+            geometry.num_live_blocks
         } else {
             let mut start = 0;
-            let max = witness_chunk_ends
+            let max = geometry
+                .witness_chunk_ends
                 .iter()
                 .map(|&end| {
                     let len = end - start;
@@ -330,58 +421,27 @@ impl RecursiveCandidateContext<'_, '_> {
                 fold_policy: &fold_policy,
                 ring_challenge_cfg: &ring_challenge_cfg,
                 challenge_dimension: request.opening.challenge_dimension(d_a),
-                dimensions,
+                dimensions: request.dimensions,
                 num_claims: 1,
-                num_live_ring_elements_per_claim: num_ring_elems,
-                num_live_blocks,
-                num_positions_per_block,
+                num_live_ring_elements_per_claim: geometry.num_ring_elems,
+                num_live_blocks: geometry.num_live_blocks,
+                num_positions_per_block: geometry.num_positions_per_block,
                 num_chunks,
                 num_inner_digit_planes: delta_commit,
-                witness_norms: request.source.fold_witness_norms(log_basis_inner, d_a)?,
-                log_basis_open,
-                width_s,
+                witness_norms: request
+                    .source
+                    .fold_witness_norms(request.log_basis_inner, d_a)?,
+                log_basis_open: request.log_basis_open,
+                width_s: geometry.width_s,
                 modeled_linf_cap,
             })?
         else {
             return Ok(None);
         };
-        let Ok(width_w) = akita_params::opening_d_segment_width(
-            request.opening.method(),
-            policy.claim_ext_degree,
-            d_a,
-            dimensions.d_d(),
-            delta_open,
-            num_live_blocks,
-            1,
-        ) else {
-            return Ok(None);
-        };
-        let Some((open_key, width_w)) = projected_collision_role_price(
-            policy,
-            akita_params::SisMatrixRole::Open,
-            dimensions.d_d(),
-            dimensions.d_d(),
-            width_w,
-            log_basis_open,
-        ) else {
-            return Ok(None);
-        };
-        let Ok(open_commit_matrix) =
-            OpenCommitMatrixParams::try_new_with_min_rank(open_key, width_w)
-        else {
-            return Ok(None);
-        };
-        Ok(Some(RecursiveCandidateCore {
-            num_ring_elems,
-            num_positions_per_block,
-            num_live_blocks,
-            witness_chunk_ends,
-            num_digits_inner: delta_commit,
-            num_digits_open: delta_open,
-            num_digits_fold: inner_candidate.num_digits_fold,
-            inner_commit_matrix: inner_candidate.inner_commit_matrix,
-            open_commit_matrix,
-        }))
+        Ok(Some(geometry.into_core(
+            inner_candidate.num_digits_fold,
+            inner_candidate.inner_commit_matrix,
+        )))
     }
 
     fn candidates_from_core(
@@ -511,6 +571,44 @@ struct RecursiveSplitBounds {
 }
 
 impl RecursiveCandidateContext<'_, '_> {
+    /// The digit counts of every split of the level: the source digits of
+    /// its inner radix and the opening digits of its opening radix.
+    fn split_digits(&self) -> Result<(usize, usize), AkitaError> {
+        let request = self.request;
+        let policy = request.policy;
+        let delta_commit = request
+            .source
+            .num_digits_inner(policy.decomposition, request.log_basis_inner)?;
+        let delta_open = num_digits_open(DecompositionParams {
+            log_basis: request.log_basis_open,
+            ..policy.decomposition
+        });
+        Ok((delta_commit, delta_open))
+    }
+
+    /// The splits the level searches, by their block-index bits: the
+    /// guide's one split, or the policy's split search domain over
+    /// `delta_commit` source and `delta_open` opening digits.
+    fn split_domain(&self, delta_commit: usize, delta_open: usize) -> Vec<usize> {
+        let search = self.search;
+        if let Some(guide) = self.request.guide {
+            return search
+                .reduced_vars
+                .checked_sub(guide.position_index_bits)
+                .filter(|&split| split > 0 && split < search.reduced_vars)
+                .into_iter()
+                .collect();
+        }
+        recursive_split_search_domain(
+            self.request.policy.recursive_split_search_policy,
+            search.num_ring_elems,
+            search.reduced_vars,
+            delta_commit,
+            delta_open,
+            search.num_chunks,
+        )
+    }
+
     fn walk_splits(
         &self,
         relation_domain: RelationSearchDomain,
@@ -522,42 +620,15 @@ impl RecursiveCandidateContext<'_, '_> {
             usize,
         ) -> Result<(), AkitaError>,
     ) -> Result<(), AkitaError> {
-        #[cfg(test)]
-        if self.source_moment.is_none() {
-            UNIVERSAL_SPLIT_WALKS.with(|walks| walks.set(walks.get() + 1));
-        }
         let request = self.request;
         let policy = request.policy;
         let search = self.search;
-        let delta_commit = request
-            .source
-            .num_digits_inner(policy.decomposition, request.log_basis_inner)?;
-        let delta_open = num_digits_open(DecompositionParams {
-            log_basis: request.log_basis_open,
-            ..policy.decomposition
-        });
+        let (delta_commit, delta_open) = self.split_digits()?;
         let opening_width = request
             .opening
             .method()
             .physical_coefficient_width(policy.claim_ext_degree, request.dimensions.d_a())?;
-        let splits = if let Some(guide) = request.guide {
-            search
-                .reduced_vars
-                .checked_sub(guide.position_index_bits)
-                .filter(|&split| split > 0 && split < search.reduced_vars)
-                .into_iter()
-                .collect()
-        } else {
-            recursive_split_search_domain(
-                policy.recursive_split_search_policy,
-                search.num_ring_elems,
-                search.reduced_vars,
-                delta_commit,
-                delta_open,
-                search.num_chunks,
-            )
-        };
-        for r in splits {
+        for r in self.split_domain(delta_commit, delta_open) {
             let lower_bound_input = RecursiveSplitLowerBoundInput {
                 num_ring_elems: search.num_ring_elems,
                 ring_dimension: request.dimensions.d_a(),
@@ -624,14 +695,6 @@ impl RecursiveCandidateContext<'_, '_> {
 }
 
 type BestLinfCandidate = (usize, CommittedGroupParams, usize);
-
-#[cfg(test)]
-thread_local! {
-    /// Split walks without a source moment on this thread: the walks a
-    /// level's universal fold frontier, the seeds of its projected-L2 forms,
-    /// comes from.
-    static UNIVERSAL_SPLIT_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
 
 fn best_linf_candidates_for(
     context: &RecursiveCandidateContext<'_, '_>,
@@ -857,12 +920,8 @@ fn derive_best_fold_candidates(
         )?),
         None => None,
     };
-    let projected_forms = projected::projected_level_candidates(
-        &request,
-        &search,
-        relation_domain,
-        Some(modeled_universal.as_deref().unwrap_or(&best_modeled)),
-    )?;
+    let projected_forms =
+        projected::projected_level_candidates(&request, &search, relation_domain)?;
     let mut candidates: Vec<_> = best_modeled
         .iter()
         .map(|(_, candidate, next)| (candidate.clone(), *next))

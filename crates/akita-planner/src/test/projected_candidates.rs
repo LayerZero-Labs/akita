@@ -6,8 +6,8 @@ use akita_params::sis::InnerCommitSecurityRoute;
 use akita_params::{
     ChunkedWitnessCfg, CommitmentPayloadMode, CommitmentSliceCount, CompressionChainPlan,
     FoldPredecessor, FoldProofShape, MultiChunkProfileId, ProjectedL2Levels, ProjectedL2Placement,
-    ProjectedResponseDigits, WitnessChunkShape, WitnessCoeffBound, WitnessTailShape,
-    MAX_WITNESS_CHUNKS,
+    ProjectedResponseDigits, ProjectedShifts, WitnessChunkShape, WitnessCoeffBound,
+    WitnessTailShape, MAX_WITNESS_CHUNKS,
 };
 
 const PREDECESSOR_LOG_BASIS: u32 = 3;
@@ -295,10 +295,7 @@ fn a_projected_level_needs_a_pool_exhaustion_margin_at_two_more_levels() {
 
 /// A projected-L2 level reads no source moment, so both fold searches plan the
 /// same projected-L2 forms whether or not the request carries one, though the
-/// moment changes the level's best L∞ forms, which seed the projected-L2
-/// forms when no moment is read. Each search walks the level's splits once
-/// without a moment ([`super::super::UNIVERSAL_SPLIT_WALKS`]), so its seeds
-/// are the frontier of that walk.
+/// moment changes the level's L∞ forms.
 #[test]
 fn projected_forms_do_not_read_the_source_moment() {
     let Some(policy) = placed_policy(
@@ -312,30 +309,19 @@ fn projected_forms_do_not_read_the_source_moment() {
     };
     let moment = SourceMomentEstimate::new(256);
     let request = |source_moment| level_request(&policy, 2, 300_000, source_moment);
-    let universal_walks = |plan: &dyn Fn() -> Vec<FoldCandidate>| {
-        super::super::UNIVERSAL_SPLIT_WALKS.with(|walks| walks.set(0));
-        let folds = plan();
-        let walks = super::super::UNIVERSAL_SPLIT_WALKS.with(std::cell::Cell::get);
-        (folds, walks)
-    };
-    let views = |source_moment| universal_walks(&|| planned_folds(request(source_moment)));
+    let views = |source_moment| planned_folds(request(source_moment));
     let best = |source_moment| {
-        universal_walks(&|| {
-            derive_fold_candidates(
-                request(source_moment),
-                RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced),
-                FoldCandidatePolicy::Best,
-            )
-            .unwrap()
-        })
+        derive_fold_candidates(
+            request(source_moment),
+            RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced),
+            FoldCandidatePolicy::Best,
+        )
+        .unwrap()
     };
-    let (forms, walks) = views(None);
-    let forms = projected(forms);
+    let forms = projected(views(None));
     assert!(!forms.is_empty());
-    assert_eq!(walks, 1);
-    for (folds, walks) in [views(moment), best(None), best(moment)] {
+    for folds in [views(moment), best(None), best(moment)] {
         assert_eq!(projected(folds), forms);
-        assert_eq!(walks, 1);
     }
     let linf = |folds: Vec<FoldCandidate>| {
         folds
@@ -349,9 +335,45 @@ fn projected_forms_do_not_read_the_source_moment() {
             })
             .collect::<Vec<_>>()
     };
-    let modeled = linf(best(moment).0);
+    let modeled = linf(best(moment));
     assert!(!modeled.is_empty());
-    assert_ne!(modeled, linf(best(None).0));
+    assert_ne!(modeled, linf(best(None)));
+}
+
+/// A placed level offers each projected-L2 form unshifted and with the
+/// shifts its level admits. At an evaluation-trace fold after the root that
+/// reads balanced digits on a raw payload, a shifted form shifts the
+/// response, on the digit-norm route, and the opening digits, whose 43
+/// digits of radix `2^3` keep a top-carry shift balanced at the fp128
+/// modulus; not the inner-image digits, which only a projected-L2
+/// predecessor shifts, and no flip bit, which needs a compressed payload.
+#[test]
+fn a_placed_level_offers_its_forms_unshifted_and_shifted() {
+    let Some(forms) = projected_forms(
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
+        2,
+    ) else {
+        return;
+    };
+    let shifts = |fold: &FoldCandidate| fold.params.projected_l2.as_ref().unwrap().shifts;
+    let (unshifted, shifted): (Vec<_>, Vec<_>) =
+        forms.iter().partition(|fold| shifts(fold).is_none());
+    assert!(!unshifted.is_empty() && !shifted.is_empty());
+    for fold in shifted {
+        assert_eq!(fold.params.open().digits.num_digits, 43);
+        assert_eq!(
+            shifts(fold),
+            ProjectedShifts {
+                response: true,
+                compression_flip: false,
+                opening: true,
+                inner_image: false,
+            }
+        );
+    }
 }
 
 /// Both fold paths and the combined view plan the same projected-L2 forms at

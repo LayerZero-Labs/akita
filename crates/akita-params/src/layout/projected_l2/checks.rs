@@ -174,8 +174,13 @@ pub(crate) struct CheckedLevel {
 struct OtherCells {
     /// Relation-quotient digits, balanced digits of an opening radix.
     quotient_digits: u128,
-    /// Compression digits, in `{−1, 0}`.
+    /// Compression digits, in `{−1, 0}`: the cells `I_C` of the
+    /// compression spans.
     compression_digits: u128,
+    /// Whether the level sends a flip bit, under which an honest prover
+    /// commits at most `⌊|I_C|/2⌋` cells of `−1` (Protocol: shifts and flip
+    /// bits, compression digits).
+    compression_flip: bool,
     /// Every other live cell but the compression alignment, which the
     /// prover writes as zero.
     rest: u128,
@@ -183,13 +188,18 @@ struct OtherCells {
 
 impl OtherCells {
     /// `quotient_digit_abs²` for each quotient digit, one for each
-    /// compression digit and `witness_abs²` for each of the rest. `None` on
-    /// overflow.
+    /// compression digit, or for half of them under a flip bit, and
+    /// `witness_abs²` for each of the rest. `None` on overflow.
     fn honest_energy(self, quotient_digit_abs: u128, witness_abs: u128) -> Option<u128> {
+        let compression = if self.compression_flip {
+            self.compression_digits / 2
+        } else {
+            self.compression_digits
+        };
         quotient_digit_abs
             .checked_mul(quotient_digit_abs)?
             .checked_mul(self.quotient_digits)?
-            .checked_add(self.compression_digits)?
+            .checked_add(compression)?
             .checked_add(
                 witness_abs
                     .checked_mul(witness_abs)?
@@ -452,6 +462,7 @@ pub(crate) fn check_level(
             Some(OtherCells {
                 quotient_digits,
                 compression_digits,
+                compression_flip: stored.shifts.compression_flip,
                 rest,
             })
         })
@@ -677,11 +688,18 @@ impl CheckedLevel {
 
     /// `E_h`: the caps of the level's square sets, the squared balanced
     /// digit bound of the witness basis for each relation-quotient digit, one
-    /// for each compression digit, nothing for alignment and the squared
-    /// witness bound for each other live cell
-    /// ([`crate::CheckedFoldLevel::projected_honest_witness_energy`]).
+    /// for each compression digit, or for half of them under a flip bit,
+    /// nothing for alignment and the squared witness bound for each other
+    /// live cell ([`crate::CheckedFoldLevel::projected_honest_witness_energy`]).
     pub(crate) fn honest_witness_energy(&self) -> u128 {
         self.honest_witness_energy
+    }
+
+    /// Whether the level shifts `ẑ`, `ê` or `t̂`.
+    pub(crate) const fn shifts_a_segment(&self) -> bool {
+        self.response_shift.is_some()
+            || self.opening_shift.is_some()
+            || self.inner_image_shift.is_some()
     }
 
     /// The level's shape at the Stage-2 round count `domain_vars`: the

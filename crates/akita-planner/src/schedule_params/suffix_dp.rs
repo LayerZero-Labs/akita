@@ -15,14 +15,13 @@ use crate::PlannerPolicy;
 
 use super::{
     derive_fold_candidates, derive_recursive_candidate_views, derive_terminal_candidates,
-    dimension_candidates, level_setup_field_elements, placed_dimension_candidates,
-    projected_draws, suffix_opening_layout, terminal_setup_field_elements, CandidateFoldStep,
-    CandidateInnerRoute, CandidateLayoutGuide, CandidateTerminalResponse, CompleteObjectiveBound,
-    FoldCandidate, FoldCandidatePolicy, PlannerOpeningCandidate, ProofCost,
-    RecursiveCandidateRequest, RecursiveFoldWork,
-    RelationCandidateTopology, RelationModeFilter, RelationSearchDomain, RelationTraversalOrder,
-    RingRelationPhase, ScheduleCandidate, SetupPrefixCapacity, SetupPrefixLayoutGuide,
-    SetupPrefixSearchCache, SplitBoundPolicy,
+    dimension_candidates, level_setup_field_elements, placed_dimension_candidates, projected_draws,
+    suffix_opening_layout, terminal_setup_field_elements, CandidateFoldStep, CandidateInnerRoute,
+    CandidateLayoutGuide, CandidateTerminalResponse, CompleteObjectiveBound, FoldCandidate,
+    FoldCandidatePolicy, PlannerOpeningCandidate, ProofCost, RecursiveCandidateRequest,
+    RecursiveFoldWork, RelationCandidateTopology, RelationModeFilter, RelationSearchDomain,
+    RelationTraversalOrder, RingRelationPhase, ScheduleCandidate, SetupPrefixCapacity,
+    SetupPrefixLayoutGuide, SetupPrefixSearchCache, SplitBoundPolicy,
 };
 use akita_schedules::planner_support::{
     nonterminal_level_payload_bytes, nonterminal_level_relation_geometry,
@@ -507,7 +506,8 @@ impl PendingScheduleCandidate {
 
 /// The payload of the fold `params` into `successor`, or `None` when `params`
 /// is a projected-L2 level the projection has no plan for at the Stage-2
-/// round count `ν` this successor gives it.
+/// round count `ν` this successor gives it, or a level that may not precede
+/// `successor` ([`CheckedFoldLevel::precedes`]).
 ///
 /// Extension seam: projected L2 norm check (#538). `ν` is the round count of
 /// the digit-witness domain, which a successor ring wider than the padded
@@ -524,6 +524,9 @@ fn edge_payload_bytes(
     successor: akita_params::FoldSuccessor<'_>,
     output_witness_len: usize,
 ) -> Result<Option<NonterminalLevelPayloadBytes>, AkitaError> {
+    if !checked_level.precedes(successor) {
+        return Ok(None);
+    }
     match nonterminal_level_payload_bytes(
         policy,
         params,
@@ -550,8 +553,9 @@ fn edge_payload_bytes(
     }
 }
 
-/// The price of `edge` into `suffix`, or `None` when the edge's projected-L2
-/// level has no projection plan before that successor ([`edge_payload_bytes`]).
+/// The price of `edge` into `suffix`, or `None` when the edge's level may not
+/// precede that successor or, projected-L2, has no projection plan before it
+/// ([`edge_payload_bytes`]).
 fn child_edge_price(
     edge: &ChildEdge<'_>,
     suffix: &ScheduleCandidate,
@@ -574,7 +578,10 @@ fn child_edge_price(
             }),
     )?
     else {
-        if let Some(diagnostics) = edge.diagnostics {
+        if let Some(diagnostics) = edge
+            .diagnostics
+            .filter(|_| edge.checked_level.precedes(successor))
+        {
             diagnostics.record_projected_l2_edge_without_plan();
         }
         return Ok(None);

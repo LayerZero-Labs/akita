@@ -25,7 +25,8 @@ use crate::layout::field_bytes;
 use crate::layout::projected_l2::{self, ProjectedL2Shape};
 use crate::{
     CommitmentPayloadGeometry, CommitmentPayloadMode, CommittedGroupParams, DigitRangePlan,
-    FoldPredecessor, InnerCommitSecurityRoute, OpeningClaimsLayout, RelationAddressGeometry,
+    FoldPredecessor, FoldSuccessor, InnerCommitSecurityRoute, OpeningClaimsLayout,
+    RelationAddressGeometry,
 };
 use akita_error::AkitaError;
 use akita_sumcheck::SumcheckShape;
@@ -236,6 +237,27 @@ impl CheckedFoldLevel {
         }
     }
 
+    /// Whether the level may precede `successor`. A successor that consumes
+    /// a setup prefix gives this level a Stage 3 setup claim, which speaks of
+    /// the whole setup term, while a level that shifts `ẑ`, `ê` or `t̂`
+    /// evaluates its segments' shares of the relation weight from its own
+    /// setup scan (`specs/projected-l2-norm-check.md`, shift rules), so such
+    /// a level precedes no successor with a setup prefix.
+    /// [`Self::proof_shape`] refuses any other successor.
+    #[must_use]
+    pub fn precedes(&self, successor: FoldSuccessor<'_>) -> bool {
+        let shifts_a_segment = match &self.norm_check {
+            CheckedNormCheck::DigitRange { .. } => false,
+            CheckedNormCheck::ProjectedL2(level) => level.shifts_a_segment(),
+        };
+        match successor {
+            FoldSuccessor::Recursive(next_lp) => {
+                !shifts_a_segment || next_lp.setup_prefix().is_none()
+            }
+            FoldSuccessor::Terminal(_) => true,
+        }
+    }
+
     /// The level's proof shape before the successor `relation_geometry` and
     /// `next_outer_payload` describe, as [`FoldProofShape::derive`] gives it.
     ///
@@ -273,11 +295,8 @@ impl CheckedFoldLevel {
                 NormCheck::ProjectedL2(level.resolve(rounds, successor_inner_image_shift)?)
             }
         };
-        // A successor that consumes a setup prefix gives this level a Stage 3
-        // setup claim, which speaks of the whole setup term; a shifted level's
-        // verifier evaluates its segments' shares from its own setup scan.
-        if let (NormCheck::ProjectedL2(shape), Some(next_lp)) = (&norm_check, next_outer_payload) {
-            if shape.shifts_a_segment() && next_lp.setup_prefix().is_some() {
+        if let Some(next_lp) = next_outer_payload {
+            if !self.precedes(FoldSuccessor::Recursive(next_lp)) {
                 return Err(AkitaError::UnsupportedSchedule(
                     "a shifted projected L2 segment before a recursive setup contribution".into(),
                 ));

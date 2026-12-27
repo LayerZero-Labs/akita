@@ -130,9 +130,9 @@ pub enum ProjectedL2Levels {
     /// levels in a schedule: each level takes its cheapest form among its
     /// projected-L2 and L∞ forms, and a projected-L2 level may read a
     /// projected-L2 witness at its closed bound. The planner offers the
-    /// response digits its every-level table names, from each level's best
-    /// L∞ splits, and searches within the setup field elements of the
-    /// schedule it plans without a placement.
+    /// response digits its every-level table names, at every split of each
+    /// level, and searches within the setup field elements of the schedule
+    /// it plans without a placement.
     Every,
 }
 

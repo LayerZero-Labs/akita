@@ -69,7 +69,7 @@ pub(crate) fn field_segment_weight_residue(digits: GadgetDigits, modulus: u128) 
 /// digit stays balanced for every `x` and `T` exactly when
 /// `−(b/2)·M ≤ x ≤ (b/2 − 1)·M`, `M = b^{δ' − 1}`, the top digit's own reach.
 /// False with no digit or at a radix without a signed-digit storage kernel.
-pub(crate) fn field_segment_shift_stays_balanced(digits: GadgetDigits, modulus: u128) -> bool {
+pub fn field_segment_shift_stays_balanced(digits: GadgetDigits, modulus: u128) -> bool {
     let (Some(half), Some(top_plane)) = (
         balanced_signed_digit_abs_bound(digits.log_basis).map(u128::from),
         digits.num_digits.checked_sub(1),

@@ -53,7 +53,6 @@ pub(crate) fn derive_recursive_candidate_views(
     let mut folds = Vec::new();
     let mut terminal_best_modeled = Vec::new();
     let mut fold_best_modeled = Vec::new();
-    let mut fold_best_universal = Vec::new();
     let search_domain = relation_domain.including_terminal_quotient();
 
     for (source_index, candidate_source_moment) in
@@ -153,8 +152,6 @@ pub(crate) fn derive_recursive_candidate_views(
         {
             if source_index == 0 {
                 fold_best_modeled.push((split, candidate.clone(), next));
-            } else {
-                fold_best_universal.push((split, candidate.clone(), next));
             }
             if !retain_split_frontier
                 && !folds.iter().any(|(existing, existing_next)| {
@@ -184,17 +181,10 @@ pub(crate) fn derive_recursive_candidate_views(
         .into_iter()
         .map(|(params, next_witness_len)| FoldCandidate::unchecked(params, next_witness_len))
         .collect();
-    // The pass without a source moment keeps the universal fold frontier,
-    // the frontier `best_linf_candidates_for` returns at the contracting
-    // successor policy: the first pass when the request carries no moment.
     folds.extend(super::projected::projected_level_candidates(
         &request,
         &search,
         relation_domain,
-        Some(match request.source_moment {
-            Some(_) => &fold_best_universal,
-            None => &fold_best_modeled,
-        }),
     )?);
     Ok(RecursiveCandidateViews {
         terminal: terminal_pairs
