@@ -71,8 +71,9 @@ transforms were slower than AVX2 up to `D256` and at most 2% faster at `D1024`,
 and single-threaded proving did not get faster, so they are not the default.
 
 The decompose-fold kernels of the opening (the sparse products into `i32`,
-the windowed accumulation and the shifted accumulation with its fused decode)
-are selected separately. A build that enables AVX2 at compile time keeps the
+the windowed accumulation, the shifted accumulation with its fused decode, and
+the wide shifted accumulation of 16-bit digits into `i32`) are selected
+separately. A build that enables AVX2 at compile time keeps the
 kernels its flags select: 16 `i16` lanes per gather, or 32 when the build also
 enables `avx512bw`. Every other x86-64 build selects them once per process, at
 the first fold, with `AKITA_DECOMPOSE_FOLD`:
