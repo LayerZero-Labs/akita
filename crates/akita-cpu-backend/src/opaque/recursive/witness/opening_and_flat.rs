@@ -5,7 +5,7 @@ use crate::sources::block_digits::evaluate::{evaluate_and_fold_base, evaluate_an
 use crate::sources::block_digits::DigitShape;
 use crate::sources::packed_digits::PackedSignedDigits;
 use crate::sources::poly_helpers::element_partitioned_decompose_fold;
-use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab, WitnessCoeffs};
+use crate::sources::witness_coeffs::{CoeffKernel, CoeffView, WitnessCoeffs};
 use akita_algebra::CyclotomicRing;
 use akita_challenges::SparseChallenge;
 use akita_error::{checked, AkitaError};
@@ -136,10 +136,10 @@ impl RecursiveWitnessFlat {
     }
 
     #[doc(hidden)]
-    pub(crate) fn from_i16_cells(cells: Vec<i16>) -> Self {
-        let live_coeff_len = cells.len();
+    pub(crate) fn from_i16_coeffs(coeffs: Vec<i16>) -> Self {
+        let live_coeff_len = coeffs.len();
         Self {
-            coeffs: WitnessCoeffs::from_i16_cells(cells),
+            coeffs: WitnessCoeffs::from_i16_coeffs(coeffs),
             live_coeff_len,
             committed_coeff_len: None,
             commitment_ring_dim: None,
@@ -586,9 +586,9 @@ struct BaseEvaluateAndFold<'w, F, const D: usize> {
 impl<F: Field + CanonicalEncoding, const D: usize> CoeffKernel for BaseEvaluateAndFold<'_, F, D> {
     type Output = Result<(CyclotomicRing<F, D>, Vec<CyclotomicRing<F, D>>), AkitaError>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+    fn run<S: CoeffView>(self, view: S) -> Self::Output {
         evaluate_and_fold_base::<F, _, D>(
-            &slab.rings::<F, D>(self.num_rings)?,
+            &view.rings::<F, D>(self.num_rings)?,
             self.live_block_weights,
             self.position_weights,
             self.num_positions_per_block,
@@ -609,9 +609,9 @@ struct RingEvaluateAndFold<'w, F: Field, const D: usize> {
 impl<F: Field + CanonicalEncoding, const D: usize> CoeffKernel for RingEvaluateAndFold<'_, F, D> {
     type Output = Result<(CyclotomicRing<F, D>, Vec<CyclotomicRing<F, D>>), AkitaError>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+    fn run<S: CoeffView>(self, view: S) -> Self::Output {
         evaluate_and_fold_ring::<F, _, D>(
-            &slab.rings::<F, D>(self.num_rings)?,
+            &view.rings::<F, D>(self.num_rings)?,
             self.live_block_weights,
             self.position_weights,
             self.num_positions_per_block,
@@ -632,9 +632,9 @@ struct DecomposeFold<'c, const D: usize> {
 impl<const D: usize> CoeffKernel for DecomposeFold<'_, D> {
     type Output = Result<Vec<FoldResponse>, AkitaError>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+    fn run<S: CoeffView>(self, view: S) -> Self::Output {
         element_partitioned_decompose_fold::<_, D>(
-            &slab.block_digits::<D>(self.num_rings)?,
+            &view.block_digits::<D>(self.num_rings)?,
             self.challenges,
             self.chunk_ranges,
             self.num_positions_per_block,
@@ -719,9 +719,9 @@ struct PrefixL2Sq(usize);
 impl CoeffKernel for PrefixL2Sq {
     type Output = Option<u128>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Option<u128> {
+    fn run<S: CoeffView>(self, view: S) -> Option<u128> {
         (0..self.0).try_fold(0u128, |sum, index| {
-            let coeff: i32 = slab.get(index)?.into();
+            let coeff: i32 = view.get(index)?.into();
             let magnitude = u128::from(coeff.unsigned_abs());
             magnitude
                 .checked_mul(magnitude)

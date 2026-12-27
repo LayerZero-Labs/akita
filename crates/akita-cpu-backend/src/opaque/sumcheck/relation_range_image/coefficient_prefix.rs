@@ -6,7 +6,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         skip_all,
         name = "RelationRangeImageProver::compute_compact_partial_lane_coefficient_round_terms"
     )]
-    pub(super) fn compute_compact_partial_lane_coefficient_round_terms<S: CoeffSlab>(
+    pub(super) fn compute_compact_partial_lane_coefficient_round_terms<S: CoeffView>(
         &self,
         compact_witness: S,
         weights: &RelationWeightFactorization<E>,
@@ -32,7 +32,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         (NormRoundTerms::from_totals(norm, recovery), relation)
     }
 
-    pub(super) fn compute_compact_partial_lane_coefficient_round_norm_terms<S: CoeffSlab>(
+    pub(super) fn compute_compact_partial_lane_coefficient_round_norm_terms<S: CoeffView>(
         &self,
         compact_witness: S,
         weights: &RelationWeightFactorization<E>,
@@ -53,7 +53,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
     }
 
     fn compute_compact_partial_lane_coefficient_round_terms_skip_linear<
-        S: CoeffSlab,
+        S: CoeffView,
         const SKIP_LINEAR: bool,
         const SKIP_RELATION: bool,
     >(

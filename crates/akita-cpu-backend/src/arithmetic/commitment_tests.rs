@@ -166,7 +166,7 @@ fn a_16_bit_witness_commits_and_opens_as_its_field_values() {
         .cycle()
         .take(1 << VARS)
         .collect();
-    let witness = RecursiveWitnessFlat::from_i16_cells(cells.clone());
+    let witness = RecursiveWitnessFlat::from_i16_coeffs(cells.clone());
     assert!(matches!(
         witness.coeffs(),
         crate::sources::witness_coeffs::WitnessCoeffs::I16(_)

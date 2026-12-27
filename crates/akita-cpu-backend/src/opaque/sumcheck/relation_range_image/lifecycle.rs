@@ -362,13 +362,13 @@ struct MaterializedRelationClaim<'a, E: Field> {
 impl<E: Field + Ring + Unreduced> CoeffKernel for MaterializedRelationClaim<'_, E> {
     type Output = E;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> E {
+    fn run<S: CoeffView>(self, view: S) -> E {
         let coeff_count = self.coeff_count;
         let (ordinary_relation_sum, structured_relation_sum) =
-            (0..slab.len()).fold((E::zero(), E::zero()), |(ordinary, structured), index| {
+            (0..view.len()).fold((E::zero(), E::zero()), |(ordinary, structured), index| {
                 let lane = index / coeff_count;
                 let coefficient = index % coeff_count;
-                let w: i32 = slab
+                let w: i32 = view
                     .get(index)
                     .expect("debug relation witness index is in bounds")
                     .into();
@@ -395,7 +395,7 @@ impl<E: Field + Ring + Unreduced> CoeffKernel for MaterializedRelationClaim<'_, 
             });
         let additional_claim = self
             .additional_relation_terms
-            .map_or_else(E::zero, |terms| terms.input_claim(slab));
+            .map_or_else(E::zero, |terms| terms.input_claim(view));
         ordinary_relation_sum + structured_relation_sum + additional_claim
     }
 }
@@ -405,8 +405,8 @@ struct AdditionalCompactRound<'a, E: Field>(&'a AdditionalRelationTerms<E>);
 impl<E: Field + Ring + Unreduced> CoeffKernel for AdditionalCompactRound<'_, E> {
     type Output = RoundMessage<E>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> RoundMessage<E> {
-        self.0.round_message_compact(slab, &[])
+    fn run<S: CoeffView>(self, view: S) -> RoundMessage<E> {
+        self.0.round_message_compact(view, &[])
     }
 }
 
@@ -415,8 +415,8 @@ struct LiftCompactWitness<E>(PhantomData<E>);
 impl<E: Field> CoeffKernel for LiftCompactWitness<E> {
     type Output = Vec<E>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Vec<E> {
-        slab.iter()
+    fn run<S: CoeffView>(self, view: S) -> Vec<E> {
+        view.iter()
             .map(|cell| {
                 let cell: i32 = cell.into();
                 E::from_i64(i64::from(cell))

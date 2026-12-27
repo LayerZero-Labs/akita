@@ -33,7 +33,7 @@ fn profiled_root_stage2_matches_the_dense_table_round_by_round() {
                 }
             })
             .collect::<Vec<_>>();
-        for &(address, _) in &fixture.negative_binary_weights {
+        for &(address, _) in &fixture.compression_binary_weights {
             witness[address] = -((address & 1) as i8);
         }
         let point = (0..num_vars as u64)
@@ -62,7 +62,7 @@ fn profiled_root_stage2_matches_the_dense_table_round_by_round() {
             batching,
         )
         .unwrap()
-        .with_negative_binary_weights(fixture.negative_binary_weights.clone())
+        .with_compression_binary_weights(fixture.compression_binary_weights.clone())
         .unwrap();
         let live_len = fixture.logical_len.next_multiple_of(1 << block_bits);
         let mut actual = CpuStage2SessionHandle::from_structured_relation(
@@ -75,7 +75,7 @@ fn profiled_root_stage2_matches_the_dense_table_round_by_round() {
             batching,
         )
         .unwrap()
-        .with_negative_binary_weights(fixture.negative_binary_weights)
+        .with_compression_binary_weights(fixture.compression_binary_weights)
         .unwrap();
         assert_eq!(actual.input_claim(), expected.input_claim());
         assert_eq!(actual.num_rounds(), num_vars);

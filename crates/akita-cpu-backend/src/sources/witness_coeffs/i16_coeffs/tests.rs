@@ -20,7 +20,7 @@ const N_A: usize = 2;
 #[test]
 fn le_bytes_round_trip_the_i16_extremes() {
     let WitnessCoeffs::I16(cells) =
-        WitnessCoeffs::from_i16_cells(vec![i16::MIN, i16::MAX, -1, 0, 1])
+        WitnessCoeffs::from_i16_coeffs(vec![i16::MIN, i16::MAX, -1, 0, 1])
     else {
         panic!("cells beyond a signed byte store 16-bit");
     };
@@ -58,10 +58,10 @@ fn the_16_bit_decoder_rejects_a_wrong_length_and_signed_byte_cells() {
 
 #[test]
 fn cells_store_packed_until_one_leaves_a_signed_byte() {
-    let packed = WitnessCoeffs::from_i16_cells(vec![127, -128, 0]);
+    let packed = WitnessCoeffs::from_i16_coeffs(vec![127, -128, 0]);
     assert_eq!(packed.packed().unwrap().decode(), [127, -128, 0]);
     for wide in [128, -129, 32_767, -32_767, i16::MIN] {
-        let coeffs = WitnessCoeffs::from_i16_cells(vec![127, wide, -128]);
+        let coeffs = WitnessCoeffs::from_i16_coeffs(vec![127, wide, -128]);
         let WitnessCoeffs::I16(cells) = &coeffs else {
             panic!("{wide} leaves a signed byte");
         };
@@ -74,7 +74,7 @@ fn the_16_bit_first_bind_folds_the_lifted_cells() {
     let mut rng = StdRng::seed_from_u64(0x16b1);
     let mut cells: Vec<i16> = (0..1001).map(|_| rng.gen()).collect();
     cells[..4].copy_from_slice(&[i16::MIN, i16::MAX, i16::MAX, i16::MIN]);
-    let coeffs = WitnessCoeffs::from_i16_cells(cells.clone());
+    let coeffs = WitnessCoeffs::from_i16_coeffs(cells.clone());
     assert!(matches!(coeffs, WitnessCoeffs::I16(_)));
     let r = F::from_u64(0x1234_5678_9abc_def0);
     let lift = |cell: i16| F::from_i64(i64::from(cell));
@@ -97,15 +97,15 @@ type Readings = (
     Vec<Vec<CyclotomicRing<F, D>>>,
 );
 
-/// What each consumer reads from `slab`: the Stage-2 first bind, an opening
+/// What each consumer reads from `view`: the Stage-2 first bind, an opening
 /// evaluation and fold, the witness fold, and the commitment rows at one
 /// 16-bit inner digit and at two 5-bit digits.
-fn consumer_readings<S: CoeffSlab>(
-    slab: S,
+fn consumer_readings<S: CoeffView>(
+    view: S,
     backend: &CpuBackend<F, F>,
     prepared: &CpuPreparedSetup<F>,
 ) -> Readings {
-    let num_rings = slab.len().div_ceil(D);
+    let num_rings = view.len().div_ceil(D);
     let challenges = [
         SparseChallenge {
             positions: vec![0, 7].into(),
@@ -134,13 +134,13 @@ fn consumer_readings<S: CoeffSlab>(
                 inner_modulus: InnerCommitModulus::Field,
             },
         }
-        .run(slab)
+        .run(view)
         .unwrap()
     };
     (
-        slab.first_bind(F::from_u64(11)),
+        view.first_bind(F::from_u64(11)),
         evaluate_and_fold_base::<F, _, D>(
-            &slab.rings::<F, D>(num_rings).unwrap(),
+            &view.rings::<F, D>(num_rings).unwrap(),
             &[F::from_u64(7), F::from_u64(9)],
             &position_weights,
             POSITIONS_PER_BLOCK,
@@ -148,7 +148,7 @@ fn consumer_readings<S: CoeffSlab>(
         )
         .unwrap(),
         element_partitioned_decompose_fold::<_, D>(
-            &slab.block_digits::<D>(num_rings).unwrap(),
+            &view.block_digits::<D>(num_rings).unwrap(),
             &challenges,
             std::slice::from_ref(&(0..BLOCKS)),
             POSITIONS_PER_BLOCK,
@@ -164,7 +164,7 @@ fn consumer_readings<S: CoeffSlab>(
 }
 
 #[test]
-fn a_16_bit_slab_reads_as_the_packed_slab_on_cells_that_fit() {
+fn a_16_bit_view_reads_as_the_packed_view_on_cells_that_fit() {
     let setup = AkitaProverSetup::generate_with_capacity(
         9,
         1,
@@ -180,9 +180,9 @@ fn a_16_bit_slab_reads_as_the_packed_slab_on_cells_that_fit() {
         .collect();
     let narrow =
         PackedSignedDigits::from_i8_digits_auto(cells.iter().map(|&cell| cell as i8).collect());
-    let wide = I16CellView {
+    let wide = I16CoeffView {
         cells: &cells,
-        extrema: cell_extrema(&cells),
+        extrema: coeff_extrema(&cells),
     };
     assert_eq!(
         consumer_readings(wide, &backend, &prepared),

@@ -394,7 +394,7 @@ where
         projections: &[akita_projection::Projection],
     ) -> Result<Option<akita_types::ProjectedL2Message>, AkitaError> {
         self.validate_binding(&witness.operation_binding())?;
-        crate::projected_l2::project_segments(
+        crate::projected_l2::project_parts(
             witness.logical.coeffs(),
             shape,
             projections,
@@ -644,7 +644,7 @@ where
         &self,
         witness: &Self::WitnessHandle,
         weights: akita_types::native_root_relation::NativeRootWeights<E>,
-        negative_binary_weights: Vec<(usize, E)>,
+        compression_binary_weights: Vec<(usize, E)>,
         claim: E,
         norm_check: akita_types::NormCheckTerms<'_, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {
@@ -652,7 +652,7 @@ where
             self,
             witness,
             weights,
-            negative_binary_weights,
+            compression_binary_weights,
             claim,
             norm_check,
         )

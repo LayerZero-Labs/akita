@@ -29,8 +29,8 @@ const WEIGHT_CHUNK: usize = 1 << 13;
 /// Add `Σ_σ coefficients[σ]·χ_σ(x)` to `out[x − start]` for every `x` in
 /// `start..start + out.len()`, with `χ_σ` the indicator of square set `σ`.
 ///
-/// With `coefficients[σ] = ρ_σ` this adds the square terms' quadratic weight,
-/// and with `−ρ_σ` their linear weight.
+/// With `coefficients[σ] = ρ_σ` this adds the square-set terms' quadratic
+/// weight, and with `−ρ_σ` their linear weight.
 ///
 /// # Errors
 ///

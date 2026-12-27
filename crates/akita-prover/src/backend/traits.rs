@@ -298,13 +298,13 @@ where
     /// Tracking issue: <https://github.com/LayerZero-Labs/akita/issues/285>.
     /// The weights keep their structured families; the backend chooses how
     /// to serve them to its rounds.
-    /// Sparse negative-binary weights optionally add per-address `w(w+1)` predicates.
+    /// Sparse compression binary weights optionally add per-address `w(w+1)` predicates.
     #[cfg(feature = "binary")]
     fn begin_root_relation(
         &self,
         _witness: &Self::WitnessHandle,
         _weights: akita_types::native_root_relation::NativeRootWeights<E>,
-        _negative_binary_weights: Vec<(usize, E)>,
+        _compression_binary_weights: Vec<(usize, E)>,
         _claim: E,
         _norm_check: akita_types::NormCheckTerms<'_, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {

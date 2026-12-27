@@ -1,5 +1,5 @@
 //! Witness cells of a projected-L2 square set and their multilinear
-//! indicators, which the Stage 2 square and projection terms weight.
+//! indicators, which the Stage 2 square-set and part-image terms weight.
 
 use super::ResponsePlanes;
 use akita_algebra::EqPolynomial;

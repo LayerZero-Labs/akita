@@ -583,7 +583,7 @@ fn each_packed_only_consumer_refuses_a_16_bit_witness() {
         PROVER_CAPACITY.packed_only_consumers,
         &[WitnessConsumer::DigitRange]
     );
-    let witness = RecursiveWitnessFlat::from_i16_cells(
+    let witness = RecursiveWitnessFlat::from_i16_coeffs(
         (0..2 * RING)
             .map(|index| ((index % 200) as i16 - 100) * 100)
             .collect(),

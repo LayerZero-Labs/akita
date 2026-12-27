@@ -145,8 +145,8 @@ impl<E: Field, V> Stage2OpeningSemantics<'_, E, V> {
 }
 
 /// What a fold's norm-check terms read: Stage 1's final point, range image
-/// and batching coefficient `γ` on a digit-range level, the square and
-/// projection terms on a projected-L2 level.
+/// and batching coefficient `γ` on a digit-range level, the square-set and
+/// part-image terms on a projected-L2 level.
 pub(crate) enum NormCheckReplay<E: Field, V = E> {
     DigitRange {
         point: Vec<E>,
@@ -176,7 +176,7 @@ impl<E: Field, V: Clone> NormCheckReplay<E, V> {
                 point,
                 range_image_evaluation,
                 batching,
-            } => NormCheckTerms::RangeImage {
+            } => NormCheckTerms::DigitRange {
                 point,
                 range_image_evaluation: range_image_evaluation.clone(),
                 batching: *batching,

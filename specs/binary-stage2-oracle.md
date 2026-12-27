@@ -69,7 +69,7 @@ is the sum of three parts.
 2. The relation part `sum_x w(x) q(x)`. It is stored as `RoundMessage
    { at_one: sum w1 q1, quadratic: sum dw dq, cubic }`, and turned into a
    polynomial with `into_polynomial(previous_claim)`.
-3. The sparse negative-binary terms (`AdditionalRelationTerms`), which keep
+3. The sparse compression binary terms (`AdditionalRelationTerms`), which keep
    their own addresses and weights.
 
 Only part 2 reads `q`: through `(q(2j), q(2j+1))` pairs while computing the

@@ -5,7 +5,7 @@ use akita_algebra::CyclotomicRing;
 use akita_challenges::{SparseChallenge, SparseChallengeConfig};
 use akita_cpu_backend::benchmark_support::balanced_ring_decompose_fold_partitioned;
 use akita_cpu_backend::standalone::{
-    decompose_recursive_witness, recursive_witness_from_i16_cells,
+    decompose_recursive_witness, recursive_witness_from_i16_coeffs,
     recursive_witness_from_i8_digits, RecursiveWitnessBenchmark,
 };
 use akita_params::sis::compute_num_digits_field_width;
@@ -114,7 +114,7 @@ fn packed_suffix<const D: usize>() -> RecursiveWitnessBenchmark {
 }
 
 fn i16_suffix() -> RecursiveWitnessBenchmark {
-    recursive_witness_from_i16_cells(
+    recursive_witness_from_i16_coeffs(
         (0..FIELD_COEFFICIENTS)
             .map(|index| (index.wrapping_mul(0x9e37) % 65_536) as u16 as i16)
             .collect(),

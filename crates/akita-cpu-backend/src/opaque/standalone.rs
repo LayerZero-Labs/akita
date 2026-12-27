@@ -22,9 +22,9 @@ pub fn recursive_witness_from_i8_digits(digits: Vec<i8>) -> RecursiveWitnessBenc
 
 /// Construct a recursive witness in its canonical store, 16-bit when a cell
 /// leaves the packed range, for a named standalone benchmark.
-pub fn recursive_witness_from_i16_cells(cells: Vec<i16>) -> RecursiveWitnessBenchmark {
+pub fn recursive_witness_from_i16_coeffs(cells: Vec<i16>) -> RecursiveWitnessBenchmark {
     RecursiveWitnessBenchmark {
-        witness: super::recursive::RecursiveWitnessFlat::from_i16_cells(cells),
+        witness: super::recursive::RecursiveWitnessFlat::from_i16_coeffs(cells),
     }
 }
 

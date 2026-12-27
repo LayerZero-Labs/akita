@@ -119,11 +119,17 @@ where
         inner: &B,
         witness: &B::WitnessHandle,
         weights: NativeRootWeights<E>,
-        negative_binary_weights: Vec<(usize, E)>,
+        compression_binary_weights: Vec<(usize, E)>,
         claim: E,
         norm_check: NormCheckTerms<'_, E>,
     ) -> Result<B::Stage2SessionHandle, AkitaError> {
-        inner.begin_root_relation(witness, weights, negative_binary_weights, claim, norm_check)
+        inner.begin_root_relation(
+            witness,
+            weights,
+            compression_binary_weights,
+            claim,
+            norm_check,
+        )
     }
 }
 
@@ -533,7 +539,7 @@ where
         &self,
         witness: &Self::WitnessHandle,
         weights: NativeRootWeights<E>,
-        negative_binary_weights: Vec<(usize, E)>,
+        compression_binary_weights: Vec<(usize, E)>,
         claim: E,
         norm_check: NormCheckTerms<'_, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {
@@ -541,7 +547,7 @@ where
             &self.inner,
             witness,
             weights,
-            negative_binary_weights,
+            compression_binary_weights,
             claim,
             norm_check,
         )

@@ -246,14 +246,14 @@ impl Hooks<NativeBackend, F, E> for FaultInjection {
         inner: &NativeBackend,
         witness: &W,
         weights: NativeRootWeights<F>,
-        negative_binary_weights: Vec<(usize, F)>,
+        compression_binary_weights: Vec<(usize, F)>,
         claim: F,
         norm_check: akita_types::NormCheckTerms<'_, F>,
     ) -> Result<Stage2, AkitaError> {
         // A malicious prover is allowed to use an incorrect public oracle. Make
         // its own sumcheck consistent so it emits a complete proof; the real
         // verifier must detect the wrong relation at its final oracle check.
-        assert!(negative_binary_weights.is_empty());
+        assert!(compression_binary_weights.is_empty());
         let mut table = weights.materialize()?;
         let state = self.digits.lock().unwrap();
         let digits = state.as_ref().unwrap();
@@ -283,7 +283,13 @@ impl Hooks<NativeBackend, F, E> for FaultInjection {
             .filter(|(_, weight)| !weight.is_zero())
             .collect();
         let weights = NativeRootWeights::new(weights.table_len(), terms, weights.claim())?;
-        inner.begin_root_relation(witness, weights, negative_binary_weights, claim, norm_check)
+        inner.begin_root_relation(
+            witness,
+            weights,
+            compression_binary_weights,
+            claim,
+            norm_check,
+        )
     }
 }
 
