@@ -31,11 +31,14 @@
 //! the named scratch arrays. For other fields of size `S`, replace each
 //! 32-byte accumulator and 16-byte table entry with one `S`-byte element.
 //!
-//! At most 26 address bits are split among two or three layers. Q128 uses
-//! upper radices of 64 and a first radix of at most 16,384. Q64 caps the
-//! first radix at 32,768. Its balanced splits have upper radix at most
-//! 2,048 for two layers, or 128 and 256 respectively for three layers.
-//! These conservative bounds can be reproduced by enumerating the planner's
+//! Every plan caps the first radix at 32,768. Up to 26 address bits, any
+//! topology plans: Q128 keeps upper radices of 64 there, and the balanced
+//! splits have upper radix at most 2,048 for two layers, or 128 and 256
+//! respectively for three layers. Past 26 address bits, up to 30, only the
+//! primary topology `4g × (43, 43, 40)` plans, on radices at most
+//! `[32768, 128, 256]` for both moduli, within the same bounds except the
+//! top contraction of the block folds and the lane pass below. These
+//! conservative bounds can be reproduced by enumerating the planner's
 //! power-of-two splits at each change in the radix limits. For each candidate
 //! fan-in, keep the largest coordinate cap satisfying its layer inequality.
 //! As the cap increases, a split can only drop out of the feasible set.
@@ -43,7 +46,7 @@
 //! **Point evaluation from a seed.** One thread streams the selectors into
 //! one accumulator with `c_in * radix` entries for one group. The upper
 //! layers use at most `512 * 2048 * 32 = 32 MiB`. Layer zero uses at most
-//! 1 MiB after the upper buffer is freed (512 KiB for Q128). The lookup
+//! 1 MiB after the upper buffer is freed. The lookup
 //! tables use at most `128 * 256 * 16 = 512 KiB`, two boundaries use at most
 //! 16 KiB together, and the largest equality table uses 32 KiB. The two
 //! layer-zero equality tables together have at most 256 + 128 entries. Thus
@@ -73,9 +76,11 @@
 //!
 //! **Block folds.** [`TransposeFolds`] owns one worker's scratch and adds,
 //! while layer zero is bound, an equality table and one block's cell values
-//! (at most 16,384 elements each); while a middle layer is bound, its folded
-//! table and the transposed top contraction (at most `4 * 56 * 128` elements
-//! each, 448 KiB); and on the top layer one value per top address. Reading
+//! (at most 16,384 elements each, and 32,768 for the table during the bind
+//! that completes layer zero); while a middle layer is bound, its folded
+//! table (at most `4 * 56 * 128` elements, 448 KiB) and the transposed top
+//! contraction (at most `4 * 43 * 256` elements, 688 KiB, on the primary over
+//! `2^30`); and on the top layer one value per top address. Reading
 //! many blocks at once adds one worker's scratch per thread on layer zero.
 //!
 //! The streaming SIMD selector contraction adapts Quang Dao's [FastBool]
