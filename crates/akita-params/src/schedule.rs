@@ -540,7 +540,7 @@ impl FoldPredecessor {
     /// # Errors
     ///
     /// Returns [`AkitaError::UnsupportedSchedule`] for [`Self::Unplanned`].
-    pub(crate) fn witness_coeff_abs(self) -> Result<Option<u64>, AkitaError> {
+    pub fn witness_coeff_abs(self) -> Result<Option<u64>, AkitaError> {
         match self {
             Self::Root => Ok(None),
             Self::Level(bound) => Ok(Some(bound.abs())),

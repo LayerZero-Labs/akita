@@ -5,6 +5,8 @@
 
 use super::{Commitment, CommittedGroup, CommittedGroupKind};
 use crate::proof::MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS;
+#[cfg(feature = "projected-l2")]
+use akita_params::sis::SisKey;
 use akita_params::sis::{
     InnerCommitMatrixParams, OuterCommitMatrixParams, ScheduleSisBound, SisMatrixRole,
     SisModulusProfileId, SisSecurityPolicyId, SisTableDigest, SisTableKey, SmallCommitPrime,
@@ -27,6 +29,9 @@ type MatrixFields = (
     usize,
 );
 
+/// A matrix, outer log basis and digit count, and B matrix of a profile.
+type ProfileMatrices = (InnerCommitMatrixParams, u32, usize, OuterCommitMatrixParams);
+
 /// First byte of a profile whose inner matrix is taken modulo a small prime.
 ///
 /// A profile whose inner matrix is over the field starts with
@@ -35,12 +40,182 @@ type MatrixFields = (
 /// tag as well.
 const SMALL_PRIME_PROFILE_TAG: u8 = GroupCommitPhaseParams::VERSION | 0x80;
 
+/// First byte of a profile whose A or B matrix is priced on the Euclidean
+/// table. Both matrices follow in the schedule artifact's binary encoding,
+/// each after its length as a `u32`.
+#[cfg(feature = "projected-l2")]
+const EUCLIDEAN_PROFILE_TAG: u8 = GroupCommitPhaseParams::VERSION | 0x40;
+
 const _: () = assert!(
     SMALL_PRIME_PROFILE_TAG != GroupCommitPhaseParams::VERSION && SMALL_PRIME_PROFILE_TAG != 255
 );
 
+#[cfg(feature = "projected-l2")]
+const _: () = assert!(
+    EUCLIDEAN_PROFILE_TAG != GroupCommitPhaseParams::VERSION
+        && EUCLIDEAN_PROFILE_TAG != SMALL_PRIME_PROFILE_TAG
+        && EUCLIDEAN_PROFILE_TAG != 255
+);
+
 /// Encoded bytes of the prime of a small-modulus inner matrix.
 const SMALL_PRIME_SIZE: usize = 4;
+
+/// Encoded bytes of a coefficient-`L∞` matrix: three tags, the table digest,
+/// the ring dimension, the rank, the width and the coefficient bound.
+const LINF_MATRIX_SIZE: usize = 1 + 1 + 1 + 32 + 4 + 8 + 8 + 16;
+
+/// Encoded bytes of a profile outside its matrices and prime: the first byte,
+/// the group layout, the block triple, the slice count and both digit pairs.
+const PROFILE_FIELDS_SIZE: usize = 1 + 2 * 8 + 3 * 8 + 8 + 2 * (4 + 8);
+
+/// Longest encoding of one matrix the Euclidean form reads.
+#[cfg(feature = "projected-l2")]
+const MAX_EUCLIDEAN_MATRIX_BYTES: u32 = 256;
+
+/// How a profile's matrices are written, chosen by their security routes.
+enum ProfileForm {
+    /// Both matrices on coefficient-`L∞` keys, A over the field or modulo
+    /// `small_prime`.
+    Linf {
+        inner: SisTableKey,
+        outer: SisTableKey,
+        small_prime: Option<SmallCommitPrime>,
+    },
+    /// A or B on a Euclidean key: the artifact encodings of both matrices.
+    #[cfg(feature = "projected-l2")]
+    Euclidean { inner: Vec<u8>, outer: Vec<u8> },
+}
+
+impl ProfileForm {
+    fn of(profile: &GroupCommitPhaseParams) -> Result<Self, SerializationError> {
+        let inner = profile.inner.matrix.sis_table_key();
+        #[cfg(feature = "projected-l2")]
+        if inner.is_none() || matches!(profile.outer.matrix.security_key(), SisKey::L2(_)) {
+            if profile
+                .inner
+                .matrix
+                .commit_modulus()
+                .small_prime()
+                .is_some()
+            {
+                return Err(SerializationError::InvalidData(
+                    "a small-modulus A matrix has no Euclidean profile form".into(),
+                ));
+            }
+            return Ok(Self::Euclidean {
+                inner: euclidean::encode(&profile.inner.matrix)?,
+                outer: euclidean::encode(&profile.outer.matrix)?,
+            });
+        }
+        let inner = inner.ok_or_else(|| {
+            SerializationError::InvalidData(
+                "precommitted group cannot use an L2 A security route".into(),
+            )
+        })?;
+        let outer = profile
+            .outer
+            .matrix
+            .sis_table_key()
+            .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
+        Ok(Self::Linf {
+            inner,
+            outer,
+            small_prime: profile.inner.matrix.commit_modulus().small_prime(),
+        })
+    }
+
+    /// The first byte of `profile` in this form. Only the field form carries
+    /// a version other than [`GroupCommitPhaseParams::VERSION`].
+    fn first_byte(&self, profile: &GroupCommitPhaseParams) -> Result<u8, SerializationError> {
+        let tag = match self {
+            Self::Linf {
+                small_prime: None, ..
+            } => return Ok(profile.version),
+            Self::Linf {
+                small_prime: Some(_),
+                ..
+            } => SMALL_PRIME_PROFILE_TAG,
+            #[cfg(feature = "projected-l2")]
+            Self::Euclidean { .. } => EUCLIDEAN_PROFILE_TAG,
+        };
+        if profile.version != GroupCommitPhaseParams::VERSION {
+            return Err(SerializationError::InvalidData(format!(
+                "unknown committed-group profile version {}",
+                profile.version
+            )));
+        }
+        Ok(tag)
+    }
+
+    fn encoded_size(&self) -> usize {
+        match self {
+            Self::Linf { small_prime, .. } => {
+                PROFILE_FIELDS_SIZE
+                    + 2 * LINF_MATRIX_SIZE
+                    + small_prime.map_or(0, |_| SMALL_PRIME_SIZE)
+            }
+            #[cfg(feature = "projected-l2")]
+            Self::Euclidean { inner, outer } => {
+                PROFILE_FIELDS_SIZE + 2 * size_of::<u32>() + inner.len() + outer.len()
+            }
+        }
+    }
+}
+
+/// The Euclidean profile form's matrices, in the schedule artifact's binary
+/// encoding of [`InnerCommitMatrixParams`] and [`OuterCommitMatrixParams`].
+#[cfg(feature = "projected-l2")]
+mod euclidean {
+    use super::MAX_EUCLIDEAN_MATRIX_BYTES;
+    use akita_serialization::{
+        AkitaDeserialize, AkitaSerialize, Compress, SerializationError, Validate,
+    };
+    use std::io::{Read, Write};
+
+    pub(super) fn encode<T: serde::Serialize>(matrix: &T) -> Result<Vec<u8>, SerializationError> {
+        postcard::to_allocvec(matrix)
+            .map_err(|err| SerializationError::InvalidData(err.to_string()))
+    }
+
+    pub(super) fn write<W: Write>(writer: &mut W, bytes: &[u8]) -> Result<(), SerializationError> {
+        u32::try_from(bytes.len())
+            .map_err(|_| {
+                SerializationError::InvalidData("committed-group matrix exceeds u32".into())
+            })?
+            .serialize_with_mode(&mut *writer, Compress::No)?;
+        writer.write_all(bytes)?;
+        Ok(())
+    }
+
+    /// Read one matrix and refuse any encoding other than the one
+    /// [`encode`] writes for the value read. The caller validates the
+    /// matrix.
+    pub(super) fn read<T, R>(reader: &mut R) -> Result<T, SerializationError>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned,
+        R: Read,
+    {
+        let len = u32::deserialize_with_mode(&mut *reader, Compress::No, Validate::Yes, &())?;
+        if len > MAX_EUCLIDEAN_MATRIX_BYTES {
+            return Err(SerializationError::InvalidData(format!(
+                "committed-group matrix of {len} bytes exceeds {MAX_EUCLIDEAN_MATRIX_BYTES}"
+            )));
+        }
+        let len = usize::try_from(len).map_err(|_| {
+            SerializationError::InvalidData("committed-group matrix length exceeds usize".into())
+        })?;
+        let mut bytes = vec![0u8; len];
+        reader.read_exact(&mut bytes)?;
+        let matrix: T = postcard::from_bytes(&bytes)
+            .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
+        if encode(&matrix)? != bytes {
+            return Err(SerializationError::InvalidData(
+                "committed-group matrix encoding is not canonical".into(),
+            ));
+        }
+        Ok(matrix)
+    }
+}
 
 /// Reject a profile whose A or B matrix names a SIS modulus profile other than
 /// the modulus of `F`.
@@ -71,13 +246,18 @@ fn check_exact_field_modulus<F: Field + CanonicalEncoding>(
 /// byte. A profile whose inner matrix is taken modulo a small prime starts
 /// with [`SMALL_PRIME_PROFILE_TAG`] and carries the prime as a `u32` directly
 /// after the inner matrix's coefficient bound; every other field is the same
-/// in both forms.
+/// in both forms. With `projected-l2`, a profile whose A or B matrix is priced
+/// on the Euclidean table starts with `EUCLIDEAN_PROFILE_TAG` and carries both
+/// matrices in the schedule artifact's encoding in place of their fixed
+/// fields.
 ///
 /// # Errors
 ///
-/// Returns [`SerializationError::InvalidData`] when the inner matrix uses an
-/// L2 security route, when an integer exceeds `u64`, or when a small-modulus
-/// profile does not have the version [`GroupCommitPhaseParams::VERSION`].
+/// Returns [`SerializationError::InvalidData`] when a matrix is priced on the
+/// Euclidean table and the build has no Euclidean form, or its A matrix is
+/// taken modulo a small prime; when an integer exceeds `u64`; or when a
+/// profile in a tagged form does not have the version
+/// [`GroupCommitPhaseParams::VERSION`].
 pub(crate) fn serialize_profile<W: Write>(
     profile: &GroupCommitPhaseParams,
     mut writer: W,
@@ -90,20 +270,9 @@ pub(crate) fn serialize_profile<W: Write>(
             .serialize_with_mode(writer, Compress::No)
     }
 
-    let small_prime = profile.inner.matrix.commit_modulus().small_prime();
-    let first_byte = match small_prime {
-        None => profile.version,
-        Some(_) => {
-            if profile.version != GroupCommitPhaseParams::VERSION {
-                return Err(SerializationError::InvalidData(format!(
-                    "unknown committed-group profile version {}",
-                    profile.version
-                )));
-            }
-            SMALL_PRIME_PROFILE_TAG
-        }
-    };
-    first_byte.serialize_with_mode(&mut writer, Compress::No)?;
+    let form = ProfileForm::of(profile)?;
+    form.first_byte(profile)?
+        .serialize_with_mode(&mut writer, Compress::No)?;
     write_usize(&mut writer, profile.group.num_vars())?;
     write_usize(&mut writer, profile.group.num_polynomials())?;
     for value in [
@@ -120,16 +289,24 @@ pub(crate) fn serialize_profile<W: Write>(
         .log_basis
         .serialize_with_mode(&mut writer, Compress::No)?;
     write_usize(&mut writer, profile.inner.digits.num_digits)?;
-    let inner_table_key = profile.inner.matrix.sis_table_key().ok_or_else(|| {
-        SerializationError::InvalidData(
-            "precommitted group cannot use an L2 A security route".into(),
-        )
-    })?;
-    let outer_table_key = profile
-        .outer
-        .matrix
-        .sis_table_key()
-        .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
+    let (inner_table_key, outer_table_key, small_prime) = match form {
+        ProfileForm::Linf {
+            inner,
+            outer,
+            small_prime,
+        } => (inner, outer, small_prime),
+        #[cfg(feature = "projected-l2")]
+        ProfileForm::Euclidean { inner, outer } => {
+            euclidean::write(&mut writer, &inner)?;
+            profile
+                .outer
+                .digits
+                .log_basis
+                .serialize_with_mode(&mut writer, Compress::No)?;
+            write_usize(&mut writer, profile.outer.digits.num_digits)?;
+            return euclidean::write(&mut writer, &outer);
+        }
+    };
     for matrix in [inner_table_key, outer_table_key] {
         matrix
             .modulus_profile
@@ -185,8 +362,9 @@ pub(crate) fn serialize_profile<W: Write>(
 /// The first byte selects the form: [`GroupCommitPhaseParams::VERSION`] for an
 /// inner matrix over the field, [`SMALL_PRIME_PROFILE_TAG`] for an inner
 /// matrix taken modulo a small prime, whose prime follows the inner matrix's
-/// coefficient bound. The profile returned has the version
-/// [`GroupCommitPhaseParams::VERSION`] in both forms.
+/// coefficient bound, and, with `projected-l2`, `EUCLIDEAN_PROFILE_TAG` for an
+/// A or B matrix priced on the Euclidean table. The profile returned has the
+/// version [`GroupCommitPhaseParams::VERSION`] in every form.
 ///
 /// # Errors
 ///
@@ -195,8 +373,10 @@ pub(crate) fn serialize_profile<W: Write>(
 /// unknown tag or a matrix role out of place, for a matrix that its SIS table
 /// does not admit or whose coefficient bound is not its table's bound, for a
 /// small-prime form whose prime, table key, rank or width the small-modulus
-/// route does not admit, for a profile that is not a valid frozen profile,
-/// and for a modulus profile other than the modulus of `F`.
+/// route does not admit, for a Euclidean form whose matrix encoding is not
+/// the canonical one or whose matrices have a coefficient-`L∞` form, for a
+/// profile that is not a valid frozen profile, and for a modulus profile
+/// other than the modulus of `F`.
 fn deserialize_profile<F: Field + CanonicalEncoding, R: Read>(
     mut reader: R,
 ) -> Result<GroupCommitPhaseParams, SerializationError> {
@@ -249,10 +429,140 @@ fn deserialize_profile<F: Field + CanonicalEncoding, R: Read>(
         ))
     }
 
+    /// The A matrix, the outer digits and the B matrix of a coefficient-`L∞`
+    /// form, A over the field or, with `has_small_prime`, modulo the prime
+    /// that follows its coefficient bound.
+    fn read_linf_matrices<R: Read>(
+        reader: &mut R,
+        has_small_prime: bool,
+    ) -> Result<ProfileMatrices, SerializationError> {
+        let (a_policy, a_digest, a_modulus, n_a, a_width, a_coeff_linf_bound, inner_ring_dimension) =
+            read_matrix_fields(reader, SisMatrixRole::Inner)?;
+        let inner_commit_matrix = if has_small_prime {
+            let modulus =
+                u32::deserialize_with_mode(&mut *reader, Compress::No, Validate::Yes, &())?;
+            let prime = SmallCommitPrime::try_new(modulus)
+                .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
+            let ring_dimension = u32::try_from(inner_ring_dimension).map_err(|_| {
+                SerializationError::InvalidData(
+                    "committed-group A ring dimension exceeds u32".into(),
+                )
+            })?;
+            // The constructor refuses a key that is not its table's own row, a
+            // prime, rank or width outside every admitted cell, and a build
+            // without small-modulus groups.
+            InnerCommitMatrixParams::try_new_small_modulus(
+                SisTableKey {
+                    policy: a_policy,
+                    table_digest: a_digest,
+                    modulus_profile: a_modulus,
+                    role: SisMatrixRole::Inner,
+                    ring_dimension,
+                    coeff_linf_bound: a_coeff_linf_bound,
+                },
+                a_width,
+                prime,
+                n_a,
+            )
+            .map_err(|err| SerializationError::InvalidData(err.to_string()))?
+        } else {
+            InnerCommitMatrixParams::try_new(
+                a_policy,
+                a_digest,
+                a_modulus,
+                n_a,
+                a_width,
+                a_coeff_linf_bound,
+                inner_ring_dimension,
+            )
+            .map_err(|err| SerializationError::InvalidData(err.to_string()))?
+        };
+        // `try_new` resolves a bound to its audited table row and stores that
+        // row's bound, so only the row's own bound is a canonical encoding.
+        if inner_commit_matrix.coeff_linf_bound() != Some(a_coeff_linf_bound) {
+            return Err(SerializationError::InvalidData(
+                "committed-group A coefficient bound is not its SIS table's bound".into(),
+            ));
+        }
+        let log_basis_outer =
+            u32::deserialize_with_mode(&mut *reader, Compress::No, Validate::Yes, &())?;
+        let num_digits_outer = read_usize(reader)?;
+        let (b_policy, b_digest, b_modulus, n_b, b_width, b_coeff_linf_bound, outer_ring_dimension) =
+            read_matrix_fields(reader, SisMatrixRole::Outer)?;
+        let outer_commit_matrix = OuterCommitMatrixParams::try_new(
+            b_policy,
+            b_digest,
+            b_modulus,
+            n_b,
+            b_width,
+            b_coeff_linf_bound,
+            outer_ring_dimension,
+        )
+        .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
+        if outer_commit_matrix.security_key().priced_bound()
+            != ScheduleSisBound::Linf(b_coeff_linf_bound)
+        {
+            return Err(SerializationError::InvalidData(
+                "committed-group B coefficient bound is not its SIS table's bound".into(),
+            ));
+        }
+        Ok((
+            inner_commit_matrix,
+            log_basis_outer,
+            num_digits_outer,
+            outer_commit_matrix,
+        ))
+    }
+
+    /// The A matrix, the outer digits and the B matrix of the Euclidean
+    /// form, each matrix re-audited. A profile with both matrices on
+    /// coefficient-`L∞` keys has its own form and is refused here.
+    #[cfg(feature = "projected-l2")]
+    fn read_euclidean_matrices<R: Read>(
+        reader: &mut R,
+    ) -> Result<ProfileMatrices, SerializationError> {
+        let inner: InnerCommitMatrixParams = euclidean::read(reader)?;
+        inner
+            .validate()
+            .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
+        let log_basis_outer =
+            u32::deserialize_with_mode(&mut *reader, Compress::No, Validate::Yes, &())?;
+        let num_digits_outer = read_usize(reader)?;
+        let outer: OuterCommitMatrixParams = euclidean::read(reader)?;
+        outer
+            .validate()
+            .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
+        if inner.commit_modulus().small_prime().is_some() {
+            return Err(SerializationError::InvalidData(
+                "a small-modulus A matrix has no Euclidean profile form".into(),
+            ));
+        }
+        if inner.sis_table_key().is_some() && !matches!(outer.security_key(), SisKey::L2(_)) {
+            return Err(SerializationError::InvalidData(
+                "a profile on coefficient-L-infinity keys has no Euclidean form".into(),
+            ));
+        }
+        Ok((inner, log_basis_outer, num_digits_outer, outer))
+    }
+
+    enum Form {
+        Linf {
+            has_small_prime: bool,
+        },
+        #[cfg(feature = "projected-l2")]
+        Euclidean,
+    }
+
     let first_byte = u8::deserialize_with_mode(&mut reader, Compress::No, Validate::Yes, &())?;
-    let has_small_prime = match first_byte {
-        GroupCommitPhaseParams::VERSION => false,
-        SMALL_PRIME_PROFILE_TAG => true,
+    let form = match first_byte {
+        GroupCommitPhaseParams::VERSION => Form::Linf {
+            has_small_prime: false,
+        },
+        SMALL_PRIME_PROFILE_TAG => Form::Linf {
+            has_small_prime: true,
+        },
+        #[cfg(feature = "projected-l2")]
+        EUCLIDEAN_PROFILE_TAG => Form::Euclidean,
         _ => {
             return Err(SerializationError::InvalidData(format!(
                 "unknown committed-group profile version {first_byte}"
@@ -271,73 +581,11 @@ fn deserialize_profile<F: Field + CanonicalEncoding, R: Read>(
     let log_basis_inner =
         u32::deserialize_with_mode(&mut reader, Compress::No, Validate::Yes, &())?;
     let num_digits_inner = read_usize(&mut reader)?;
-    let (a_policy, a_digest, a_modulus, n_a, a_width, a_coeff_linf_bound, inner_ring_dimension) =
-        read_matrix_fields(&mut reader, SisMatrixRole::Inner)?;
-    let inner_commit_matrix = if has_small_prime {
-        let modulus = u32::deserialize_with_mode(&mut reader, Compress::No, Validate::Yes, &())?;
-        let prime = SmallCommitPrime::try_new(modulus)
-            .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
-        let ring_dimension = u32::try_from(inner_ring_dimension).map_err(|_| {
-            SerializationError::InvalidData("committed-group A ring dimension exceeds u32".into())
-        })?;
-        // The constructor refuses a key that is not its table's own row, a
-        // prime, rank or width outside every admitted cell, and a build
-        // without small-modulus groups.
-        InnerCommitMatrixParams::try_new_small_modulus(
-            SisTableKey {
-                policy: a_policy,
-                table_digest: a_digest,
-                modulus_profile: a_modulus,
-                role: SisMatrixRole::Inner,
-                ring_dimension,
-                coeff_linf_bound: a_coeff_linf_bound,
-            },
-            a_width,
-            prime,
-            n_a,
-        )
-        .map_err(|err| SerializationError::InvalidData(err.to_string()))?
-    } else {
-        InnerCommitMatrixParams::try_new(
-            a_policy,
-            a_digest,
-            a_modulus,
-            n_a,
-            a_width,
-            a_coeff_linf_bound,
-            inner_ring_dimension,
-        )
-        .map_err(|err| SerializationError::InvalidData(err.to_string()))?
+    let (inner_commit_matrix, log_basis_outer, num_digits_outer, outer_commit_matrix) = match form {
+        Form::Linf { has_small_prime } => read_linf_matrices(&mut reader, has_small_prime)?,
+        #[cfg(feature = "projected-l2")]
+        Form::Euclidean => read_euclidean_matrices(&mut reader)?,
     };
-    // `try_new` resolves a bound to its audited table row and stores that
-    // row's bound, so only the row's own bound is a canonical encoding.
-    if inner_commit_matrix.coeff_linf_bound() != Some(a_coeff_linf_bound) {
-        return Err(SerializationError::InvalidData(
-            "committed-group A coefficient bound is not its SIS table's bound".into(),
-        ));
-    }
-    let log_basis_outer =
-        u32::deserialize_with_mode(&mut reader, Compress::No, Validate::Yes, &())?;
-    let num_digits_outer = read_usize(&mut reader)?;
-    let (b_policy, b_digest, b_modulus, n_b, b_width, b_coeff_linf_bound, outer_ring_dimension) =
-        read_matrix_fields(&mut reader, SisMatrixRole::Outer)?;
-    let outer_commit_matrix = OuterCommitMatrixParams::try_new(
-        b_policy,
-        b_digest,
-        b_modulus,
-        n_b,
-        b_width,
-        b_coeff_linf_bound,
-        outer_ring_dimension,
-    )
-    .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
-    if outer_commit_matrix.security_key().priced_bound()
-        != ScheduleSisBound::Linf(b_coeff_linf_bound)
-    {
-        return Err(SerializationError::InvalidData(
-            "committed-group B coefficient bound is not its SIS table's bound".into(),
-        ));
-    }
 
     let message_b_width = akita_params::CommitmentSliceGeometry::try_new(
         outer_slice_count,
@@ -490,22 +738,11 @@ impl<F: Field + CanonicalEncoding + Valid + AkitaSerialize> AkitaSerialize for C
     }
 
     fn serialized_size(&self, compress: Compress) -> usize {
-        const MATRIX_SIZE: usize = 1 + 1 + 1 + 32 + 4 + 8 + 8 + 16;
-        let small_prime_size = match self.profile.inner.matrix.commit_modulus().small_prime() {
-            Some(_) => SMALL_PRIME_SIZE,
-            None => 0,
+        // A checked group has an encodable profile.
+        let Ok(form) = ProfileForm::of(&self.profile) else {
+            return usize::MAX;
         };
-        let ordinary_size = 1
-            + 16
-            + 32
-            + 4
-            + 8
-            + MATRIX_SIZE
-            + small_prime_size
-            + 4
-            + 8
-            + MATRIX_SIZE
-            + self.commitment.serialized_size(compress);
+        let ordinary_size = form.encoded_size() + self.commitment.serialized_size(compress);
         match &self.kind {
             CommittedGroupKind::Ordinary => ordinary_size,
             #[cfg(feature = "binary")]
@@ -641,6 +878,16 @@ mod tests {
     const PRIME_OFFSET: usize = INNER_MATRIX_OFFSET + MATRIX_SIZE;
     const FIELD_PROFILE_SIZE: usize = PRIME_OFFSET + 4 + 8 + MATRIX_SIZE;
 
+    const FIELD_PROFILE_HEX: &str = concat!(
+        "0413000000000000000100000000000000000400000000000000040000000000",
+        "0001000000000000000100000000000000030000000400000000000000020201",
+        "e5a6bf870b9209a9c510a2510ccb756ee5479d811e3aa9eb355acd42e9074779",
+        "000200000400000000000000001000000000000034bf0c000000000000000000",
+        "00000000030000000800000000000000020202e5a6bf870b9209a9c510a2510c",
+        "cb756ee5479d811e3aa9eb355acd42e907477940000000010000000000000000",
+        "0100000000000007000000000000000000000000000000",
+    );
+
     fn inner_key() -> SisTableKey {
         SisTableKey {
             policy: DEFAULT_SIS_SECURITY_POLICY,
@@ -659,6 +906,27 @@ mod tests {
     /// One nv19 group over the 64-bit field around `inner`, with the outer
     /// digit depth of the test prime.
     fn profile_around(inner: InnerCommitMatrixParams) -> GroupCommitPhaseParams {
+        profile_with(inner, |outer_width| {
+            OuterCommitMatrixParams::try_new_with_min_rank(
+                SisTableKey {
+                    policy: DEFAULT_SIS_SECURITY_POLICY,
+                    table_digest: SisTableDigest::CURRENT,
+                    modulus_profile: SisModulusProfileId::Q64Offset59,
+                    role: SisMatrixRole::Outer,
+                    ring_dimension: OUTER_RING_DIMENSION,
+                    coeff_linf_bound: 7,
+                },
+                outer_width,
+            )
+            .expect("audited B profile")
+        })
+    }
+
+    /// [`profile_around`] with B built by `outer` over its input width.
+    fn profile_with(
+        inner: InnerCommitMatrixParams,
+        outer: impl FnOnce(usize) -> OuterCommitMatrixParams,
+    ) -> GroupCommitPhaseParams {
         let outer_digits = akita_params::GadgetDigits::new(
             OUTER_LOG_BASIS,
             akita_params::small_modulus_outer_depth(test_prime(), OUTER_LOG_BASIS),
@@ -674,18 +942,7 @@ mod tests {
         )
         .expect("slice geometry")
         .physical_input_width();
-        let outer = OuterCommitMatrixParams::try_new_with_min_rank(
-            SisTableKey {
-                policy: DEFAULT_SIS_SECURITY_POLICY,
-                table_digest: SisTableDigest::CURRENT,
-                modulus_profile: SisModulusProfileId::Q64Offset59,
-                role: SisMatrixRole::Outer,
-                ring_dimension: OUTER_RING_DIMENSION,
-                coeff_linf_bound: 7,
-            },
-            outer_width,
-        )
-        .expect("audited B profile");
+        let outer = outer(outer_width);
         GroupCommitPhaseParams {
             blinding_cols: 0,
             version: GroupCommitPhaseParams::VERSION,
@@ -776,6 +1033,16 @@ mod tests {
         let decoded = decode(&bytes).expect("decode field profile");
         assert_eq!(decoded, profile);
         assert_eq!(profile_bytes(&decoded), bytes);
+    }
+
+    /// The field profile's bytes, in every build.
+    #[test]
+    fn field_profile_bytes_are_pinned() {
+        let hex = profile_bytes(&field_profile())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert_eq!(hex, FIELD_PROFILE_HEX);
     }
 
     #[test]
@@ -899,5 +1166,141 @@ mod tests {
         .expect("deserialize committed group");
         assert_eq!(decoded, small);
         assert_eq!(decoded.digest(), small.digest());
+    }
+
+    #[cfg(not(feature = "projected-l2"))]
+    #[test]
+    fn a_build_without_projected_l2_refuses_the_euclidean_tag() {
+        let mut bytes = profile_bytes(&field_profile());
+        bytes[0] = GroupCommitPhaseParams::VERSION | 0x40;
+        assert!(refusal(&bytes).contains("unknown committed-group profile version"));
+    }
+
+    #[cfg(feature = "projected-l2")]
+    mod euclidean_form {
+        use super::*;
+        use akita_params::sis::{
+            sis_l2_table_key_for_collision_sq, PhysicalL2NormProofShape, SisL2TableDigest,
+        };
+
+        fn key(ring_dimension: u32, collision_l2_sq: u128) -> akita_params::sis::SisL2TableKey {
+            sis_l2_table_key_for_collision_sq(
+                DEFAULT_SIS_SECURITY_POLICY,
+                SisL2TableDigest::CURRENT,
+                SisModulusProfileId::Q64Offset59,
+                ring_dimension,
+                collision_l2_sq,
+            )
+            .expect("Euclidean table key")
+        }
+
+        /// A on a Euclidean key over the width of [`field_profile`]'s A.
+        fn inner() -> InnerCommitMatrixParams {
+            let width = POSITIONS_PER_BLOCK * INNER_DIGITS;
+            InnerCommitMatrixParams::try_new_l2_with_min_rank(
+                key(INNER_RING_DIMENSION, 1 << 40),
+                width,
+                1 << 30,
+                PhysicalL2NormProofShape::Direct {
+                    physical_response_len: width * INNER_RING_DIMENSION as usize,
+                },
+            )
+            .expect("audited Euclidean A")
+        }
+
+        fn a_only() -> GroupCommitPhaseParams {
+            profile_around(inner())
+        }
+
+        fn a_and_b() -> GroupCommitPhaseParams {
+            profile_with(inner(), |outer_width| {
+                OuterCommitMatrixParams::try_new_l2_with_min_rank(
+                    key(OUTER_RING_DIMENSION, 1 << 30),
+                    outer_width,
+                )
+                .expect("audited Euclidean B")
+            })
+        }
+
+        fn assert_round_trips(profile: &GroupCommitPhaseParams) {
+            let bytes = profile_bytes(profile);
+            assert_eq!(bytes[0], EUCLIDEAN_PROFILE_TAG);
+            let decoded = decode(&bytes).expect("decode Euclidean profile");
+            assert_eq!(&decoded, profile);
+            assert_eq!(profile_bytes(&decoded), bytes);
+        }
+
+        #[test]
+        fn a_profile_with_a_euclidean_a_round_trips() {
+            let profile = a_only();
+            assert!(matches!(
+                profile.outer.matrix.security_key(),
+                akita_params::sis::SisKey::Linf(_)
+            ));
+            assert_round_trips(&profile);
+        }
+
+        #[test]
+        fn a_group_with_euclidean_a_and_b_round_trips_with_its_size_and_digest() {
+            use crate::proof::RingVec;
+            use jolt_field::Ring;
+
+            let profile = a_and_b();
+            assert_round_trips(&profile);
+            let payload_coefficients = profile
+                .outer_compression_plan()
+                .expect("compression plan")
+                .terminal_coefficients();
+            let coefficients = (0..payload_coefficients)
+                .map(|index| F::from_u64(index as u64 * 5 + 3))
+                .collect::<Vec<_>>();
+            let group =
+                CommittedGroup::new(profile, Commitment::new(RingVec::from_coeffs(coefficients)))
+                    .expect("Euclidean group");
+            let mut bytes = Vec::new();
+            group
+                .serialize_with_mode(&mut bytes, Compress::No)
+                .expect("serialize committed group");
+            assert_eq!(bytes.len(), group.serialized_size(Compress::No));
+            assert_eq!(
+                *group.digest(),
+                CommitmentDigest::of_canonical_bytes(&bytes)
+            );
+            let decoded = CommittedGroup::<F>::deserialize_with_mode(
+                bytes.as_slice(),
+                Compress::No,
+                Validate::Yes,
+                &(),
+            )
+            .expect("deserialize committed group");
+            assert_eq!(decoded, group);
+        }
+
+        /// A profile has one encoding: the Euclidean tag before two
+        /// coefficient-`L∞` matrices, and a matrix encoding with bytes
+        /// after its value, are refused.
+        #[test]
+        fn the_euclidean_form_refuses_a_second_encoding() {
+            let field = field_profile();
+            let mut linf = vec![EUCLIDEAN_PROFILE_TAG];
+            linf.extend_from_slice(&profile_bytes(&field)[1..INNER_MATRIX_OFFSET]);
+            let inner = euclidean::encode(&field.inner.matrix).expect("encode A");
+            let outer = euclidean::encode(&field.outer.matrix).expect("encode B");
+            euclidean::write(&mut linf, &inner).expect("write A");
+            linf.extend_from_slice(&OUTER_LOG_BASIS.to_le_bytes());
+            linf.extend_from_slice(&(field.outer.digits.num_digits as u64).to_le_bytes());
+            euclidean::write(&mut linf, &outer).expect("write B");
+            assert!(refusal(&linf).contains("has no Euclidean form"));
+
+            let bytes = profile_bytes(&a_only());
+            let len_at = INNER_MATRIX_OFFSET;
+            let len = u32::from_le_bytes(bytes[len_at..len_at + 4].try_into().unwrap()) as usize;
+            let mut padded = bytes[..len_at].to_vec();
+            padded.extend_from_slice(&(len as u32 + 1).to_le_bytes());
+            padded.extend_from_slice(&bytes[len_at + 4..len_at + 4 + len]);
+            padded.push(0);
+            padded.extend_from_slice(&bytes[len_at + 4 + len..]);
+            assert!(refusal(&padded).contains("not canonical"));
+        }
     }
 }

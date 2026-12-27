@@ -64,10 +64,10 @@ pub(crate) use akita_schedules::planner_support::{
 };
 pub(crate) use candidate::{
     derive_ab_commitment_candidate, derive_fold_candidates, derive_recursive_candidate_views,
-    derive_terminal_candidates, projected_draws, recursive_split_search_domain,
-    AbCommitmentCandidateRequest, CandidateInnerRoute, CandidateLayoutGuide, FoldCandidatePolicy,
-    PlannerOpeningCandidate, RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide,
-    SetupPrefixSearchCache, SplitBoundPolicy,
+    derive_terminal_candidates, projected_draws, projected_root_candidates,
+    recursive_split_search_domain, AbCommitmentCandidateRequest, CandidateInnerRoute,
+    CandidateLayoutGuide, FoldCandidatePolicy, PlannerOpeningCandidate, RecursiveCandidateRequest,
+    RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache, SplitBoundPolicy,
 };
 #[cfg(all(test, feature = "catalog-gen"))]
 pub(crate) use candidate::{
@@ -300,33 +300,37 @@ fn placed_policy_dimensions(
 }
 
 /// Extension seam: projected L2 norm check (#538). Whether the prover admits
-/// `params` as nonterminal fold `level` reading a witness of bound
-/// `predecessor`: the fold itself and its commitment of that witness, as the
-/// assembled schedule's admission checks them
+/// `params` as nonterminal fold `level` reading the witness `predecessor`
+/// names: the fold itself and, after another fold, its commitment of that
+/// fold's witness, as the assembled schedule's admission checks them
 /// ([`akita_params::FoldSchedule::validate_fold_response_capacity`]).
 pub(crate) fn prover_admits_fold_reading(
     level: usize,
     params: &CommittedGroupParams,
-    predecessor: akita_params::WitnessCoeffBound,
+    predecessor: akita_params::FoldPredecessor,
     extension_degree: usize,
 ) -> Result<bool, AkitaError> {
-    let producer = level
-        .checked_sub(1)
-        .ok_or_else(|| AkitaError::Internal("the root reads no fold's witness".into()))?;
+    let read = match predecessor {
+        akita_params::FoldPredecessor::Level(witness) => {
+            let producer = level
+                .checked_sub(1)
+                .ok_or_else(|| AkitaError::Internal("the root reads no fold's witness".into()))?;
+            Some((producer, witness))
+        }
+        akita_params::FoldPredecessor::Root | akita_params::FoldPredecessor::Unplanned => None,
+    };
     let capacity = &akita_params::PROVER_CAPACITY;
     match capacity
-        .admit_fold(
-            level,
-            params,
-            akita_params::FoldPredecessor::Level(predecessor),
-        )
+        .admit_fold(level, params, predecessor)
         .and_then(|_| {
-            capacity.admit_witness_reader(
-                producer,
-                predecessor,
-                akita_params::FoldSuccessor::Recursive(params),
-                extension_degree,
-            )
+            read.map_or(Ok(()), |(producer, witness)| {
+                capacity.admit_witness_reader(
+                    producer,
+                    witness,
+                    akita_params::FoldSuccessor::Recursive(params),
+                    extension_degree,
+                )
+            })
         }) {
         Ok(()) => Ok(true),
         Err(AkitaError::UnsupportedSchedule(_)) => Ok(false),
