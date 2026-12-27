@@ -67,10 +67,11 @@ pub(crate) use akita_schedules::planner_support::{
 };
 pub(crate) use candidate::{
     derive_ab_commitment_candidate, derive_fold_candidates, derive_recursive_candidate_views,
-    derive_terminal_candidates, projected_root_forms, recursive_split_search_domain,
-    AbCommitmentCandidateRequest, CandidateInnerRoute, CandidateLayoutGuide, FoldCandidate,
-    FoldCandidatePolicy, PlannerOpeningCandidate, RecursiveCandidateRequest, RecursiveFoldWork,
-    SetupPrefixLayoutGuide, SetupPrefixSearchCache, SplitBoundPolicy,
+    derive_terminal_candidates, projected_draws, projected_root_forms,
+    recursive_split_search_domain, AbCommitmentCandidateRequest, CandidateInnerRoute,
+    CandidateLayoutGuide, FoldCandidate, FoldCandidatePolicy, PlannerOpeningCandidate,
+    RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
+    SplitBoundPolicy,
 };
 #[cfg(all(test, feature = "catalog-gen"))]
 pub(crate) use candidate::{

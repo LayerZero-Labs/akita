@@ -23,8 +23,9 @@ const HONEST_ABORT_BITS: u32 = 40;
 /// A certified draw needs a certificate row for its family at the draw
 /// dimension (`ChallengeFilter::check_config`), which the production family
 /// has at 128, 256 and 512 and the `(31, 11)` shell at 64. The planner keeps
-/// the cheapest.
-fn projected_draws(
+/// the cheapest, here and at a terminal reading a projected-L2 witness,
+/// which draws as an evaluation-trace level does.
+pub(crate) fn projected_draws(
     opening: PlannerOpeningCandidate,
     d_a: usize,
 ) -> Vec<(FoldChallengeDistribution, ChallengeFilter)> {
