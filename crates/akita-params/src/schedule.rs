@@ -9,7 +9,7 @@ use akita_error::AkitaError;
 mod descriptor;
 mod fold_response;
 pub use fold_response::{
-    ExactProduct, ProverCapacity, WitnessCoeffBound, WitnessConsumer, PROVER_CAPACITY,
+    ExactProduct, HonestSource, ProverCapacity, WitnessCoeffBound, WitnessConsumer, PROVER_CAPACITY,
 };
 mod native_root;
 mod pool_exhaustion;

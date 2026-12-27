@@ -510,23 +510,23 @@ impl CommittedGroupParams {
 
     /// `E_h`, a bound on the squared norm of the witness this projected-L2
     /// level emits on an accepted attempt of its honest prover, for
-    /// completeness only: the
-    /// caps of its square sets, plus for each other live cell the square of
-    /// the balanced digit bound of [`Self::witness_log_basis`]. That bound
-    /// holds every honest cell outside the square sets, relation-quotient
-    /// digits at the opening radix, compression digits in `{−1, 0}` and zero
-    /// alignment ([`Self::witness_coeff_abs`]); the verifier enforces it on
-    /// none of them, so `E_h` binds no cheating prover. It sizes only the
-    /// response floor of the fold reading this witness
-    /// ([`Self::carries_projected_source_response`]); the caps a check
-    /// enforces read [`Self::projected_witness_energy`]. `None` for a level
-    /// without the check.
+    /// completeness only: the caps of its square sets; for each
+    /// relation-quotient digit, the square of the balanced digit bound of
+    /// [`Self::witness_log_basis`], which holds the balanced digits of the
+    /// opening radix the prover writes there; one for each compression
+    /// digit, in `{−1, 0}`; nothing for alignment, which the prover writes as
+    /// zero; and `X²` for each other live cell, `X` the witness bound
+    /// ([`Self::witness_coeff_abs`]). The verifier enforces none of the
+    /// bounds outside the square sets except the compression digits'
+    /// `{−1, 0}`, so `E_h` binds no cheating prover. It bounds the energy of
+    /// the source a fold reading this witness commits
+    /// ([`Self::honest_source_energy`] of [`crate::HonestSource::ProjectedL2`]);
+    /// the terminal's acceptance cap reads [`Self::projected_witness_energy`].
+    /// `None` for a level without the check.
     ///
     /// # Errors
     ///
-    /// The errors of [`Self::projected_witness_energy`], and
-    /// [`AkitaError::InvalidSetup`] when the witness basis has no balanced
-    /// digit bound.
+    /// The errors of [`Self::projected_witness_energy`].
     pub fn projected_honest_witness_energy(
         &self,
         opening_batch: &crate::OpeningClaimsLayout,
@@ -545,14 +545,7 @@ impl CommittedGroupParams {
             extension_degree,
             predecessor_coeff_abs,
         )
-        .and_then(|checked| {
-            balanced_digit_abs(self.witness_log_basis())
-                .and_then(|other_cell_abs| checked.energy_with_other_cells_at(other_cell_abs))
-                .map(Some)
-                .ok_or_else(|| {
-                    AkitaError::InvalidSetup("the honest witness energy overflows".into())
-                })
-        });
+        .map(|checked| Some(checked.honest_witness_energy()));
         #[cfg(not(feature = "projected-l2"))]
         check_level(
             self,

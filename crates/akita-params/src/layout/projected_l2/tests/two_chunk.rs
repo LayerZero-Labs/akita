@@ -109,10 +109,13 @@ fn a_two_chunk_level_bounds_its_witness_energy_over_every_chunk() {
     );
 }
 
-/// `E_h` of the level of [`TWO_CHUNK_WITNESS_ENERGY`], each other live cell
-/// at `4`, the balanced bound of the level's radix-8 digits, instead of `X`:
-/// `2·2^30 + 4·2,048 + 16·40,768`.
-const TWO_CHUNK_HONEST_WITNESS_ENERGY: u128 = 2_148_144_128;
+/// `E_h` of the level of [`TWO_CHUNK_WITNESS_ENERGY`]: the same caps, then
+/// `4² = 16`, the balanced bound of the level's radix-8 witness digits, for
+/// each of its 15,136 relation-quotient digits, one for each of its 24,576
+/// compression digits and nothing for its 1,056 alignment cells, the 40,768
+/// cells outside its square sets:
+/// `2·2^30 + 4·2,048 + 16·15,136 + 24,576`.
+const TWO_CHUNK_HONEST_WITNESS_ENERGY: u128 = 2_147_758_592;
 
 #[test]
 fn a_two_chunk_level_bounds_its_honest_witness_energy_at_its_digit_radix() {
@@ -133,9 +136,9 @@ fn a_two_chunk_level_bounds_its_honest_witness_energy_at_its_digit_radix() {
 fn only_a_digit_range_fold_has_a_response_floor() {
     let mut lp = two_chunk_fixture(1, 2).lp;
     let energy = 1 << 100;
-    assert!(lp.carries_projected_source_response(1, energy).unwrap());
+    assert!(lp.carries_projected_source_response(energy).unwrap());
     lp.projected_l2 = None;
-    assert!(!lp.carries_projected_source_response(1, energy).unwrap());
+    assert!(!lp.carries_projected_source_response(energy).unwrap());
 }
 
 /// Acceptance at `Σ_i ‖z^{(i)}‖² ≤ Z_acc` implies the verifier's response

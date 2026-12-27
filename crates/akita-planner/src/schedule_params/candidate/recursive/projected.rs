@@ -6,8 +6,8 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq, SisL2TableKey};
 use akita_params::{
     projected_acceptance_cap, AttemptMargin, ChallengeFilter, FoldPredecessor, FoldProofShape,
-    OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params,
-    ProjectedL2Placement, ScheduleSisBound, WitnessCoeffBound,
+    HonestSource, OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells,
+    ProjectedL2Params, ProjectedL2Placement, ScheduleSisBound, WitnessCoeffBound,
 };
 use akita_schedules::planner_support::l2_inner_matrix;
 
@@ -88,7 +88,8 @@ impl ProjectedLevel<'_> {
         if filter.check_config(params.own_group()).is_err() {
             return Ok(None);
         }
-        let energy = params.honest_source_energy(Some(self.predecessor_coeff_abs))?;
+        let energy =
+            params.honest_source_energy(HonestSource::Coefficients(self.predecessor_coeff_abs))?;
         let Some(acceptance_cap) = projected_acceptance_cap(config.challenge_l2_sq_max(), energy)
         else {
             return Ok(None);
