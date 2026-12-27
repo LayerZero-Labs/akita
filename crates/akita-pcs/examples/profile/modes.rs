@@ -3,6 +3,8 @@
     allow(dead_code)
 )]
 
+mod planned;
+
 use crate::report::print_layout;
 use crate::workload::{
     onehot_k_for_num_vars, profile_setup_contribution_mode, run_batched_onehot, run_dense_for,
@@ -258,6 +260,26 @@ const PROFILE_SELECTED_MODES: &[ProfileMode] = &[
         name: "onehot_fp64",
         run: run_profile_onehot_fp64,
     },
+    #[cfg(feature = "profile-ci-projected-l2")]
+    ProfileMode {
+        name: "dense_fp128_planned",
+        run: planned::run_profile_dense_fp128_planned,
+    },
+    #[cfg(feature = "profile-ci-projected-l2")]
+    ProfileMode {
+        name: "dense_fp128_projected_l2",
+        run: planned::run_profile_dense_fp128_projected_l2,
+    },
+    #[cfg(feature = "profile-ci-projected-l2")]
+    ProfileMode {
+        name: "onehot_fp128_planned",
+        run: planned::run_profile_onehot_fp128_planned,
+    },
+    #[cfg(feature = "profile-ci-projected-l2")]
+    ProfileMode {
+        name: "onehot_fp128_projected_l2",
+        run: planned::run_profile_onehot_fp128_projected_l2,
+    },
 ];
 
 #[cfg(all(
@@ -317,6 +339,22 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
         name: "onehot_fp64",
         run: run_profile_onehot_fp64,
     },
+    ProfileMode {
+        name: "dense_fp128_planned",
+        run: planned::run_profile_dense_fp128_planned,
+    },
+    ProfileMode {
+        name: "dense_fp128_projected_l2",
+        run: planned::run_profile_dense_fp128_projected_l2,
+    },
+    ProfileMode {
+        name: "onehot_fp128_planned",
+        run: planned::run_profile_onehot_fp128_planned,
+    },
+    ProfileMode {
+        name: "onehot_fp128_projected_l2",
+        run: planned::run_profile_onehot_fp128_projected_l2,
+    },
 ];
 
 #[cfg(not(feature = "profile-onehot-fp128"))]
@@ -348,6 +386,12 @@ const EXCLUDED_FROM_ALL_SWEEP: &[&str] = &[
     "onehot_fp32",
     "dense_fp64",
     "onehot_fp64",
+    // Each run plans its schedule in process, which takes seconds to tens of
+    // seconds. The projected-L2 modes also need the `projected-l2` feature.
+    "dense_fp128_planned",
+    "dense_fp128_projected_l2",
+    "onehot_fp128_planned",
+    "onehot_fp128_projected_l2",
 ];
 
 const SMALL_FIELD_SCHEDULE_SOURCE: &str = "generated schedule catalog";

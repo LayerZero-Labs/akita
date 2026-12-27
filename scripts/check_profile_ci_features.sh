@@ -32,6 +32,8 @@ MODES = {
     "onehot_fp128_multi_group_recursive_multi_chunk_w8r2",
     "onehot_fp128_multi_chunk_w8r2", "onehot_fp128_multi_chunk_w2r2",
     "onehot_fp128_multi_chunk_w4r2",
+    "dense_fp128_planned", "dense_fp128_projected_l2",
+    "onehot_fp128_planned", "onehot_fp128_projected_l2",
 }
 MODE_NUM_POLYS = {
     "onehot_fp32": {1},
@@ -46,6 +48,10 @@ MODE_NUM_POLYS = {
     "onehot_fp128_multi_chunk_w8r2": {1},
     "onehot_fp128_multi_chunk_w2r2": {1},
     "onehot_fp128_multi_chunk_w4r2": {1},
+    "dense_fp128_planned": {1},
+    "dense_fp128_projected_l2": {1},
+    "onehot_fp128_planned": {1},
+    "onehot_fp128_projected_l2": {1},
 }
 MODE_NUM_VARS = {
     "onehot_fp32": {31},
@@ -60,6 +66,10 @@ MODE_NUM_VARS = {
     "onehot_fp128_multi_chunk_w8r2": {29},
     "onehot_fp128_multi_chunk_w2r2": {29},
     "onehot_fp128_multi_chunk_w4r2": {29},
+    "dense_fp128_planned": {28},
+    "dense_fp128_projected_l2": {28},
+    "onehot_fp128_planned": {33},
+    "onehot_fp128_projected_l2": {33},
 }
 MODE_SETUP = {mode: {"direct"} for mode in MODES}
 MODE_SETUP["onehot_fp128"] = {"direct", "recursive"}
