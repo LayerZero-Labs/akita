@@ -116,6 +116,14 @@ const GOLDEN: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4d
 /// the schedule whose projected level shifts its response.
 const GOLDEN_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73955 proof=c5a24f48ce8f1e55d9b830a65b4e90d7e4da36e453c06db6562d5ee68427aebb";
 
+/// Commitment digest, proof length and proof digest of the one-hot opening on
+/// the schedule whose packed fold 1 is projected.
+const GOLDEN_PACKED: &str = "fp128_onehot_packed_projected final=15:4 commitments=3e20ae00a41f71da3d39d4cd9321e4c53859c6859df0f91236749ba8a2b2a6c7 proof_len=64160 proof=c2bd0c401a380f0004a2e1b89a38b3187946b2e72f2e616f2054224fc402669f";
+
+/// Commitment digest, proof length and proof digest of the one-hot opening on
+/// the two-chunk schedule whose packed fold 1 is projected.
+const GOLDEN_PACKED_TWO_CHUNK: &str = "fp128_onehot_w2r3_packed_projected final=16:1 commitments=a5ad8d85c307bb34b43589b417fa33d48ad48d220f8befff3471889f46647b9e proof_len=77286 proof=9d6c8463fbef2b28411c08e0e1bff4638968f9b47fc850098557a76c136f46c1";
+
 /// Plans the single-group schedule and returns the trusted catalog holding
 /// it, after checking that its fold-2 level, and only that one, is projected;
 /// with `shifted`, that level shifts its response
@@ -620,21 +628,19 @@ fn project_fold(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize
     );
 }
 
-/// The checked-in `Cfg` catalog's schedule for one polynomial of `num_vars`
-/// variables, whose fold 1 packs at `s` on `num_chunks` chunks, with that
-/// fold made a projected-L2 level ([`project_fold`]).
+/// The checked-in `Cfg` catalog's schedule for a group of `layout`, whose
+/// fold 1 packs at `s` on `num_chunks` chunks, with that fold made a
+/// projected-L2 level ([`project_fold`]).
 fn packed_projected_catalog<Cfg: CommitmentConfig>(
     chunking: ChunkedWitnessCfg,
-    num_vars: usize,
+    layout: PolynomialGroupLayout,
     (s, num_chunks): (usize, usize),
     log_basis: u32,
 ) -> TrustedScheduleCatalog<Cfg> {
     let policy = policy_of::<Cfg>(chunking);
     let catalog = akita_config::test_support::workspace_schedule_catalog::<Cfg>(chunking).unwrap();
     let row = catalog
-        .resolve_key(&ScheduleLookupKey::single(
-            PolynomialGroupLayout::singleton(num_vars),
-        ))
+        .resolve_key(&ScheduleLookupKey::single(layout))
         .unwrap();
     let (profiles, mut schedule) = (row.profiles().clone(), row.schedule().clone());
     let lp = &schedule.recursive_folds[0].params;
@@ -658,32 +664,43 @@ fn packed_projected_catalog<Cfg: CommitmentConfig>(
     TrustedScheduleCatalog::new(validated, chunking).unwrap()
 }
 
-/// Commits a one-hot polynomial of `num_vars` variables under `catalog`,
-/// proves an opening matching the schedule's byte model, verifies it and
-/// rejects a wrong claim.
-fn prove_and_verify_one_hot<Cfg>(catalog: TrustedScheduleCatalog<Cfg>, num_vars: usize)
+/// Commits a group of `layout` one-hot polynomials under `catalog`, proves
+/// their openings at one point matching the schedule's byte model, verifies
+/// them, rejects a wrong claim, and returns the golden line of the commitment
+/// and proof.
+fn prove_and_verify_one_hot<Cfg>(
+    catalog: TrustedScheduleCatalog<Cfg>,
+    label: &str,
+    layout: PolynomialGroupLayout,
+) -> String
 where
     Cfg: CommitmentConfig<Field = F, ExtField = E>,
 {
+    let (num_vars, num_polys) = (layout.num_vars(), layout.num_polynomials());
     let scheme = AkitaCommitmentScheme::<Cfg>::new(catalog);
-    let setup = scheme.setup_prover(num_vars, 1).unwrap();
+    let setup = scheme.setup_prover(num_vars, num_polys).unwrap();
     let backend = NativeBackend::new(setup.expanded.clone()).unwrap();
-    let poly = common::make_onehot_poly::<Cfg>(num_vars, 0x9a01_0003);
+    let polys: Vec<_> = (0..num_polys as u64)
+        .map(|index| common::make_onehot_poly::<Cfg>(num_vars, 0x9a01_0003 + index))
+        .collect();
     let point = common::random_point(num_vars, 0x9a01_0004);
-    let opening = common::onehot_opening_lagrange(&poly, &point);
+    let openings: Vec<F> = polys
+        .iter()
+        .map(|poly| common::onehot_opening_lagrange(poly, &point))
+        .collect();
     let CommitOutput {
         committed_group: commitment,
         private_handle,
     } = backend
         .commit(
             scheme.schedules(),
-            &backend.import_source(vec![poly]).unwrap(),
+            &backend.import_source(polys).unwrap(),
             GroupContext::scheduler_without_precommitted_groups(),
         )
         .unwrap();
     let data = common::prove_input::<Cfg>(
         &point,
-        &[opening],
+        &openings,
         &commitment,
         private_handle,
         scheme.schedules(),
@@ -694,10 +711,9 @@ where
     let verifier = scheme
         .verifier(scheme.setup_verifier(&setup).unwrap())
         .unwrap();
-    let verify = |claimed: F| {
-        let claims = [claimed];
+    let verify = |claims: &[F]| {
         let statement =
-            common::verify_input::<Cfg>(&point, &claims, &commitment, scheme.schedules());
+            common::verify_input::<Cfg>(&point, claims, &commitment, scheme.schedules());
         verifier.batched_verify(
             &proof,
             SESSION,
@@ -706,18 +722,35 @@ where
             SetupPolicy::Check(None),
         )
     };
-    verify(opening).unwrap();
-    assert!(verify(opening + F::one()).is_err());
+    verify(&openings).unwrap();
+    let mut wrong = openings.clone();
+    wrong[0] += F::one();
+    assert!(verify(&wrong).is_err());
+
+    let mut commitment_bytes = Vec::new();
+    commitment
+        .serialize_compressed(&mut commitment_bytes)
+        .unwrap();
+    format!(
+        "{label} final={num_vars}:{num_polys} commitments={} proof_len={} proof={}",
+        hex(&akita_params::digest_descriptor_bytes(&commitment_bytes)),
+        proof.len(),
+        hex(&akita_params::digest_descriptor_bytes(&proof)),
+    )
 }
 
 /// A one-chunk fold-1 level that packs at `s = 128` on `d_A = 256` proves as
-/// a projected-L2 level.
+/// a projected-L2 level, on a group of four polynomials.
 #[test]
 fn a_packed_projected_fold_one_proves_and_verifies() {
     common::run_on_large_stack(|| {
         let chunking = ChunkedWitnessCfg::default_non_chunked();
-        let catalog = packed_projected_catalog::<fp128::OneHot>(chunking, 15, (128, 1), 4);
-        prove_and_verify_one_hot(catalog, 15);
+        let layout = PolynomialGroupLayout::new(15, 4);
+        let catalog = packed_projected_catalog::<fp128::OneHot>(chunking, layout, (128, 1), 4);
+        let actual = prove_and_verify_one_hot(catalog, "fp128_onehot_packed_projected", layout);
+        if golden_applies() {
+            assert_eq!(actual, GOLDEN_PACKED, "actual:\n{actual}");
+        }
     });
 }
 
@@ -728,8 +761,13 @@ fn a_packed_projected_fold_one_proves_and_verifies() {
 fn a_packed_two_chunk_projected_fold_proves_and_verifies() {
     common::run_on_large_stack(|| {
         let chunking = MultiChunkProfileId::W2R3.cfg();
+        let layout = PolynomialGroupLayout::singleton(16);
         let catalog =
-            packed_projected_catalog::<fp128::OneHotMultiChunkW2R3>(chunking, 16, (64, 2), 5);
-        prove_and_verify_one_hot(catalog, 16);
+            packed_projected_catalog::<fp128::OneHotMultiChunkW2R3>(chunking, layout, (64, 2), 5);
+        let actual =
+            prove_and_verify_one_hot(catalog, "fp128_onehot_w2r3_packed_projected", layout);
+        if golden_applies() {
+            assert_eq!(actual, GOLDEN_PACKED_TWO_CHUNK, "actual:\n{actual}");
+        }
     });
 }
