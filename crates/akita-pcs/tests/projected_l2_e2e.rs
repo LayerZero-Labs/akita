@@ -12,9 +12,10 @@
 //! the first with its opening digits shifted, proves and verifies under its
 //! own golden line; those folding on past the level plan it on a raw payload,
 //! and the one ending at the level with its response shifted is planned over
-//! quotient-lift relations. Checked-in one-hot schedules whose
-//! fold 1 packs, on one chunk and on two, prove and verify with that fold made
-//! a projected-L2 level. The planner's own W2R3 schedule with a `Direct` level
+//! quotient-lift relations. The schedule ending at the level, with the level
+//! opening at radix `2^10`, proves its opening digits in 16-bit planes.
+//! Checked-in one-hot schedules whose fold 1 packs, on one chunk and on two,
+//! prove and verify with that fold made a projected-L2 level. The planner's own W2R3 schedule with a `Direct` level
 //! at its compressed, two-chunk packed fold 1, drawing certified challenges
 //! at the packing subring, proves and verifies with a packed fold 2 reading
 //! the level's wide witness. W2R3's checked-in nv16 schedule with every
@@ -37,18 +38,18 @@ use akita_cpu_backend::{
     AkitaProverSetup, CommitOutput, CommitmentHandle, CpuBackend, DensePoly, GroupContext,
 };
 use akita_error::AkitaError;
-use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq};
+use akita_params::sis::{collision_bound, num_digits_open, sis_l2_table_key_for_collision_sq};
 use akita_params::{
     lagrange_weights, padded_boolean_opening_vars, projected_acceptance_cap, suffix_opening_layout,
     BasisMode, BlockGeometry, ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode,
-    CommittedGroupBatchProfile, CommittedGroupParams, FoldParams, FoldSchedule, FoldSuccessor,
-    GroupCommitPhaseParams, MultiChunkProfileId, OpenCommitMatrixParams, OpeningMethod,
-    OpeningScheduleSelection, OuterCommitMatrixParams, PhysicalL2NormProofShape,
-    PolynomialGroupLayout, ProjectedCells, ProjectedL2Params, ProjectedL2Placement,
-    ProjectedL2Shape, ProjectedResponseDigits, RelationQuotientPlan, RelationWitnessGeometry,
-    ScheduleLookupKey, ScheduleSisBound, SegmentBound, SisL2TableKey, SisModulusProfileId,
-    TerminalResponsePolicyId, TerminalResponseShape, TerminalSource, WitnessCoeffBound,
-    WitnessLayout,
+    CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldParams,
+    FoldSchedule, FoldSuccessor, GroupCommitPhaseParams, MultiChunkProfileId,
+    OpenCommitMatrixParams, OpeningMethod, OpeningScheduleSelection, OuterCommitMatrixParams,
+    PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells, ProjectedL2Params,
+    ProjectedL2Placement, ProjectedL2Shape, ProjectedResponseDigits, RelationQuotientPlan,
+    RelationWitnessGeometry, RingRelationMode, ScheduleLookupKey, ScheduleSisBound, SegmentBound,
+    SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId, TerminalResponseShape,
+    TerminalSource, WitnessCoeffBound, WitnessLayout,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
@@ -250,6 +251,10 @@ const GOLDEN_OPENING_SHIFTED: &str =
 /// witness.
 const GOLDEN_TERMINAL_AFTER_PROJECTED: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=91291 proof=f24af2cd72be0eb95a62dc3aed9056e96e0984c329c6d3b590607372695bbf86";
 
+/// [`GOLDEN_TERMINAL_AFTER_PROJECTED`] for the schedule whose projected level
+/// opens at radix 2^10 ([`LevelEdit::WideOpening`]).
+const GOLDEN_WIDE_OPENING: &str = "fp128_dense_projected_wide_opening final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=96362 proof=8a48d2f1e10fb9754bfa6aadc9422958abde02aab588ed1b5ecef3c9bc0bb9fa";
+
 /// [`GOLDEN_SHIFTED`] for the schedule whose terminal reads the shifted
 /// projected-L2 witness.
 const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=91307 proof=82d87cae1df11c8670adf65c515a9a8acac140396e49bfd09eff693562bd23fb";
@@ -270,33 +275,40 @@ const GOLDEN_PLANNED_PACKED: &str = "fp128_onehot_w2r3_planned_projected final=1
 /// the two-chunk checked-in schedule with every recursive fold projected.
 const GOLDEN_W2R3_EVERY_RECURSIVE_FOLD: &str = "fp128_onehot_w2r3_every_recursive_fold_projected final=16:1 commitments=a5ad8d85c307bb34b43589b417fa33d48ad48d220f8befff3471889f46647b9e proof_len=117389 proof=43669664a8856ad68047d8deedd79ee2a19ba5b45badad91bfe69b22a96d60aa";
 
-/// What the schedule's projected level shifts.
+/// What a test changes on the schedule's planned projected level.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Shift {
+enum LevelEdit {
     Nothing,
-    /// The response ([`akita_params::ProjectedL2Params::shift_response`]).
+    /// Shifts the response ([`akita_params::ProjectedL2Params::shift_response`]).
     Response,
-    /// The opening digits `ê`
+    /// Shifts the opening digits `ê`
     /// ([`akita_params::ProjectedL2Params::shift_field_segment`]).
     Opening,
+    /// Opens at radix [`WIDE_OPENING_LOG_BASIS`] ([`open_projected_level_at`]).
+    WideOpening,
 }
 
-impl Shift {
-    /// The golden-line label of a schedule that shifts `self`.
+impl LevelEdit {
+    /// The golden-line label of a schedule edited as `self` says.
     fn label(self) -> &'static str {
         match self {
             Self::Nothing => "fp128_dense_projected",
             Self::Response => "fp128_dense_projected_shifted",
             Self::Opening => "fp128_dense_projected_opening_shifted",
+            Self::WideOpening => "fp128_dense_projected_wide_opening",
         }
     }
 }
+
+/// An opening radix past the 8-bit digit planes, whose digits `ê` the
+/// prover stores in `i16` cells.
+const WIDE_OPENING_LOG_BASIS: u32 = 10;
 
 /// Plans the single-group schedule of `Cfg` with `suffix` after its
 /// projected-L2 level and returns the trusted catalog holding it, after
 /// checking that its fold-2 level, and only that one, is projected, and
 /// that under [`ProjectedL2Suffix::Terminal`] the terminal reads it, and
-/// shifts that level as `shift` says. A response shift needs a quotient-lift
+/// edits that level as `edit` says. A response shift needs a quotient-lift
 /// relation at the level, which the cheapest schedule ending at the level
 /// does not give it, so that schedule is planned over quotient-lift
 /// relations alone. A shifted level the search continues past is planned
@@ -306,17 +318,17 @@ impl Shift {
 /// the balanced range of the prover's digit kernels.
 fn planned_catalog<Cfg: CommitmentConfig>(
     suffix: ProjectedL2Suffix,
-    shift: Shift,
+    edit: LevelEdit,
 ) -> TrustedScheduleCatalog<Cfg> {
     validate_config_policy::<Cfg>(CHUNKING).unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(NV));
     let policy = policy_of::<Cfg>(CHUNKING);
-    let relation_mode_filter = if shift == Shift::Response && suffix == ProjectedL2Suffix::Terminal
-    {
-        TestRelationModeFilter::QuotientOnly
-    } else {
-        TestRelationModeFilter::All
-    };
+    let relation_mode_filter =
+        if edit == LevelEdit::Response && suffix == ProjectedL2Suffix::Terminal {
+            TestRelationModeFilter::QuotientOnly
+        } else {
+            TestRelationModeFilter::All
+        };
     let mut planned = akita_planner::find_schedule_with_required_projected_l2_level(
         &key,
         Cfg::committed_source_contract().unwrap(),
@@ -349,7 +361,7 @@ fn planned_catalog<Cfg: CommitmentConfig>(
         PLACEMENT.response_digits
     );
     let params = &mut planned.schedule.recursive_folds[PLACEMENT.fold_level - 1].params;
-    if shift == Shift::Opening {
+    if edit == LevelEdit::Opening {
         // D is priced at the opening digits' segment bound, which the shift
         // lowers, so the planned D still covers it.
         let digits = params.open().digits;
@@ -360,7 +372,7 @@ fn planned_catalog<Cfg: CommitmentConfig>(
             .shift_field_segment(ProjectedCells::Opening, digits)
             .unwrap();
     }
-    if shift == Shift::Response {
+    if edit == LevelEdit::Response {
         params
             .projected_l2
             .as_mut()
@@ -392,6 +404,10 @@ fn planned_catalog<Cfg: CommitmentConfig>(
             reprice_terminal(&mut planned.schedule, &policy);
         }
     }
+    if edit == LevelEdit::WideOpening {
+        assert_eq!(suffix, ProjectedL2Suffix::Terminal);
+        open_projected_level_at(&mut planned.schedule, &policy, WIDE_OPENING_LOG_BASIS);
+    }
     let profiles = CommittedGroupBatchProfile {
         final_group: GroupCommitPhaseParams::try_from_params(
             key.final_group,
@@ -414,8 +430,8 @@ fn planned_catalog<Cfg: CommitmentConfig>(
 /// fold, a projected-L2 level, at the acceptance cap of that level's witness
 /// energy: the production family drawn unfiltered
 /// (`TerminalSource::fold_challenge_rule`), A at the cap, and the response
-/// shape, which reads A's rank, at `X_term = min(⌊√cap⌋, β_∞)` in the cells
-/// the policy fixes for it.
+/// shape, over A's rank and the terminal's blocks, at
+/// `X_term = min(⌊√cap⌋, β_∞)` in the cells the policy fixes for it.
 fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
     let producer = schedule.recursive_folds.len();
     let level = &schedule.recursive_folds.last().unwrap().params;
@@ -483,8 +499,8 @@ struct Fixture<Cfg: CommitmentConfig> {
 }
 
 impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
-    fn new(suffix: ProjectedL2Suffix, shift: Shift) -> Self {
-        let scheme = AkitaCommitmentScheme::<Cfg>::new(planned_catalog(suffix, shift));
+    fn new(suffix: ProjectedL2Suffix, edit: LevelEdit) -> Self {
+        let scheme = AkitaCommitmentScheme::<Cfg>::new(planned_catalog(suffix, edit));
         let setup = scheme.setup_prover(NV, 1).unwrap();
         let backend = Arc::new(CpuBackend::new(setup.expanded.clone()).unwrap());
         Self {
@@ -620,9 +636,9 @@ impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
 #[test]
 fn a_deferred_setup_policy_refuses_a_shifted_level_before_reading_the_proof() {
     common::run_on_large_stack(|| {
-        for shift in [Shift::Nothing, Shift::Response, Shift::Opening] {
-            let shifted = shift != Shift::Nothing;
-            let fixture = Fixture::<Fp128DenseProjected>::new(ProjectedL2Suffix::Raw, shift);
+        for edit in [LevelEdit::Nothing, LevelEdit::Response, LevelEdit::Opening] {
+            let shifted = edit != LevelEdit::Nothing;
+            let fixture = Fixture::<Fp128DenseProjected>::new(ProjectedL2Suffix::Raw, edit);
             let (commitment, point, opening, prover_data) = fixture.commit();
             let polynomial = SetupPolynomialId::new::<F, E>(&fixture.setup.expanded, 32).unwrap();
             let mut accumulator = SetupClaimAccumulator::new(polynomial);
@@ -654,16 +670,16 @@ fn golden_applies() -> bool {
 }
 
 /// Proves and verifies the planned opening of `Cfg` with `suffix` after its
-/// projected-L2 level, shifted as `shift` says, rejects every proof `tamper`
+/// projected-L2 level, edited as `edit` says, rejects every proof `tamper`
 /// makes from it, and checks its bytes against `golden`.
 fn assert_keeps_its_bytes<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
     suffix: ProjectedL2Suffix,
-    shift: Shift,
+    edit: LevelEdit,
     golden: &'static str,
     tamper: impl FnOnce(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
 ) {
     common::run_on_large_stack(move || {
-        let fixture = Fixture::<Cfg>::new(suffix, shift);
+        let fixture = Fixture::<Cfg>::new(suffix, edit);
         let (commitment, proof) = fixture.prove_and_verify(
             |data| {
                 fixture.scheme.batched_prove(
@@ -678,7 +694,7 @@ fn assert_keeps_its_bytes<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
         );
         let actual = format!(
             "{} final={NV}:1 commitments={} proof_len={} proof={}",
-            shift.label(),
+            edit.label(),
             hex(&akita_params::digest_descriptor_bytes(&commitment)),
             proof.len(),
             hex(&akita_params::digest_descriptor_bytes(&proof)),
@@ -698,7 +714,7 @@ fn assert_golden(actual: &str, golden: &str) {
 fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
     assert_keeps_its_bytes::<Fp128DenseProjected>(
         ProjectedL2Suffix::Searched,
-        Shift::Nothing,
+        LevelEdit::Nothing,
         GOLDEN,
         |_| Vec::new(),
     );
@@ -711,7 +727,7 @@ fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
 fn a_shifted_projected_level_proves_verifies_and_keeps_its_bytes() {
     assert_keeps_its_bytes::<Fp128DenseProjected>(
         ProjectedL2Suffix::Raw,
-        Shift::Response,
+        LevelEdit::Response,
         GOLDEN_SHIFTED,
         |_| Vec::new(),
     );
@@ -724,7 +740,7 @@ fn a_shifted_projected_level_proves_verifies_and_keeps_its_bytes() {
 fn a_projected_level_with_its_opening_shifted_proves_verifies_and_keeps_its_bytes() {
     assert_keeps_its_bytes::<Fp128DenseProjected>(
         ProjectedL2Suffix::Raw,
-        Shift::Opening,
+        LevelEdit::Opening,
         GOLDEN_OPENING_SHIFTED,
         |proof| {
             // `T_E` is the level's first projected-L2 message: it follows the
@@ -751,8 +767,22 @@ fn a_projected_level_with_its_opening_shifted_proves_verifies_and_keeps_its_byte
 fn a_terminal_reading_a_projected_witness_proves_verifies_and_keeps_its_bytes() {
     assert_keeps_its_bytes::<Fp128DenseProjectedI32Terminal>(
         ProjectedL2Suffix::Terminal,
-        Shift::Nothing,
+        LevelEdit::Nothing,
         GOLDEN_TERMINAL_AFTER_PROJECTED,
+        |_| Vec::new(),
+    );
+}
+
+/// A projected level opening at radix 2^10 decomposes its opening digits
+/// `ê` into 16-bit planes, multiplies them by D exactly, and writes them into
+/// 16-bit witness cells, which the terminal reads; the proof matches the byte
+/// model and verifies, and a wrong claim is rejected.
+#[test]
+fn a_projected_level_opening_at_radix_2_10_proves_verifies_and_keeps_its_bytes() {
+    assert_keeps_its_bytes::<Fp128DenseProjectedI32Terminal>(
+        ProjectedL2Suffix::Terminal,
+        LevelEdit::WideOpening,
+        GOLDEN_WIDE_OPENING,
         |_| Vec::new(),
     );
 }
@@ -763,7 +793,7 @@ fn a_terminal_reading_a_projected_witness_proves_verifies_and_keeps_its_bytes() 
 fn a_terminal_reading_a_shifted_projected_witness_proves_verifies_and_keeps_its_bytes() {
     assert_keeps_its_bytes::<Fp128DenseProjectedI32Terminal>(
         ProjectedL2Suffix::Terminal,
-        Shift::Response,
+        LevelEdit::Response,
         GOLDEN_TERMINAL_AFTER_SHIFTED,
         |_| Vec::new(),
     );
@@ -817,7 +847,7 @@ fn assert_a_failed_image_check_retries<Cfg: CommitmentConfig<Field = F, ExtField
     golden: &'static str,
 ) {
     common::run_on_large_stack(move || {
-        let fixture = Fixture::<Cfg>::new(suffix, Shift::Nothing);
+        let fixture = Fixture::<Cfg>::new(suffix, LevelEdit::Nothing);
         let backend = Forwarding {
             inner: Arc::clone(&fixture.backend),
             hooks: FirstImageCheckFails::default(),
@@ -877,9 +907,9 @@ type Draw = (FoldChallengeDistribution, ChallengeFilter);
 /// `lp` as a projected-L2 level of one part drawing `config` under `filter`
 /// ([`ProjectedL2Params::whole_segments`]): response digits of radix
 /// `2^log_basis`, the acceptance cap `⌈t·κ₂²·E_s⌉` over its sources' honest
-/// energy at `predecessor_abs`, and A on the Euclidean key of the level's
-/// `cap_Z2` at the drawn family's `Γ`. The `Γ` of a packed certified draw
-/// reads A's route, so no row makes one.
+/// energy at `predecessor_abs`, and its keys priced under that form
+/// ([`price_projected_keys`]). The `Γ` of a packed certified draw reads A's
+/// route, so no row makes one.
 fn projected_draw(
     lp: &CommittedGroupParams,
     policy: &PlannerPolicy,
@@ -896,25 +926,11 @@ fn projected_draw(
     let energy = lp.honest_source_energy(Some(predecessor_abs)).unwrap();
     let acceptance_cap = projected_acceptance_cap(config.challenge_l2_sq_max(), energy).unwrap();
     attach_stored_form(&mut lp, policy, acceptance_cap, log_basis, filter);
-    let gamma = lp
-        .own_group()
-        .fold_challenge_family(lp.fold_challenge_rule())
-        .unwrap()
-        .collision_operator_bound();
-    let cap_z2 = lp.projected_response_cap().unwrap().unwrap();
-    let a = lp.inner().matrix;
-    lp.own_group_mut().profile.inner.matrix = akita_schedules::planner_support::l2_inner_matrix(
-        policy,
-        a.ring_dimension(),
-        a.input_width(),
-        gamma,
-        cap_z2,
-        PhysicalL2NormProofShape::Direct {
-            physical_response_len: a.input_width() * a.ring_dimension(),
-        },
-    )
-    .unwrap()
-    .unwrap();
+    price_projected_keys(&mut lp, policy);
+    // A's rank and the level's block count size `t̂` and `ê`, so the stored
+    // form is rebuilt once A, B and D take their ranks and widths.
+    attach_stored_form(&mut lp, policy, acceptance_cap, log_basis, filter);
+    price_projected_keys(&mut lp, policy);
     lp
 }
 
@@ -943,9 +959,30 @@ fn attach_stored_form(
     );
 }
 
-/// Re-keys B and D of `lp`, at their widths in `lp`'s geometry, on the
-/// Euclidean keys of their square-sum caps in `lp`'s stored form.
-fn rekey_outer_and_open(lp: &mut CommittedGroupParams, policy: &PlannerPolicy) {
+/// Prices the keys of the projected-L2 level `lp` under its stored form: A
+/// on the Euclidean key of the level's `cap_Z2` at the drawn family's `Γ`,
+/// and B and D, at their widths in `lp`'s geometry, on the Euclidean keys of
+/// their square-sum caps.
+fn price_projected_keys(lp: &mut CommittedGroupParams, policy: &PlannerPolicy) {
+    let gamma = lp
+        .own_group()
+        .fold_challenge_family(lp.fold_challenge_rule())
+        .unwrap()
+        .collision_operator_bound();
+    let cap_z2 = lp.projected_response_cap().unwrap().unwrap();
+    let a = lp.inner().matrix;
+    lp.own_group_mut().profile.inner.matrix = akita_schedules::planner_support::l2_inner_matrix(
+        policy,
+        a.ring_dimension(),
+        a.input_width(),
+        gamma,
+        cap_z2,
+        PhysicalL2NormProofShape::Direct {
+            physical_response_len: a.input_width() * a.ring_dimension(),
+        },
+    )
+    .unwrap()
+    .unwrap();
     let stored = lp.projected_l2.clone().unwrap();
     let cap = |cells| match stored.segment_bound(cells) {
         Some(SegmentBound::L2Squared { cap }) => cap,
@@ -984,11 +1021,8 @@ fn rekey_outer_and_open(lp: &mut CommittedGroupParams, policy: &PlannerPolicy) {
 }
 
 /// Makes `schedule.recursive_folds[fold]` a projected-L2 level of one part
-/// under `draw` ([`projected_draw`]), with B and D on the Euclidean keys of
-/// their square-sum caps at their widths in the level's geometry, and
-/// carries its output into its successor, a fold or the terminal, whose
-/// block count and group grow with it. A fold successor takes the chunk ends
-/// it inherits from the level's witness ([`inherited_chunks`]).
+/// under `draw` ([`projected_draw`]) and carries its output into its
+/// successor ([`carry_output`]).
 fn project_fold(
     schedule: &mut FoldSchedule,
     policy: &PlannerPolicy,
@@ -999,19 +1033,54 @@ fn project_fold(
     let predecessor_abs = schedule.witness_coeff_abs(fold).unwrap().abs();
     let lp = &mut schedule.recursive_folds[fold].params;
     *lp = projected_draw(lp, policy, predecessor_abs, log_basis, draw);
-    // A's rank and the level's block count size `t̂` and `ê`, so the stored
-    // form is rebuilt once B and D take their widths.
-    rekey_outer_and_open(lp, policy);
-    let stored = lp.projected_l2.clone().unwrap();
+    carry_output(schedule, policy, fold);
+}
+
+/// Makes the projected-L2 level of `schedule`, which its terminal reads,
+/// open at radix `2^log_basis`: the canonical opening depth there and D's
+/// segment width at that depth, the stored form rebuilt over the resized `ê` as one
+/// part ([`attach_stored_form`]) at the planned acceptance cap, response
+/// radix and challenge filter, its keys priced under that form
+/// ([`price_projected_keys`]), and the terminal fitted to the resized witness
+/// ([`carry_output`]) and re-priced ([`reprice_terminal`]). The level keeps
+/// its reduced evaluation relation, the one under which the prover admits
+/// `i16` opening digits.
+fn open_projected_level_at(schedule: &mut FoldSchedule, policy: &PlannerPolicy, log_basis: u32) {
+    let fold = PLACEMENT.fold_level - 1;
+    let lp = &mut schedule.recursive_folds[fold].params;
+    assert_eq!(lp.ring_relation_mode, RingRelationMode::ReducedEvaluation);
+    let planned = lp.projected_l2.clone().unwrap();
+    let d_width = |lp: &CommittedGroupParams| {
+        lp.own_group()
+            .d_segment_width(policy.claim_ext_degree, lp.open_matrix.ring_dimension())
+            .unwrap()
+    };
+    assert_eq!(d_width(lp), lp.open_matrix.input_width());
+    let opening = &mut lp.own_group_mut().opening;
+    opening.log_basis_open = log_basis;
+    opening.num_digits_open = num_digits_open(DecompositionParams {
+        log_basis,
+        ..policy.decomposition
+    });
+    lp.open_matrix = lp.open_matrix.with_input_width(d_width(lp));
     attach_stored_form(
         lp,
         policy,
-        stored.response_acceptance_cap,
-        log_basis,
-        stored.challenge_filter,
+        planned.response_acceptance_cap,
+        planned.response_log_basis,
+        planned.challenge_filter,
     );
-    rekey_outer_and_open(lp, policy);
+    price_projected_keys(lp, policy);
+    carry_output(schedule, policy, fold);
+    reprice_terminal(schedule, policy);
+}
 
+/// Sets the output of `schedule.recursive_folds[fold]` to the length its
+/// geometry produces and carries it into its successor, a fold or the
+/// terminal, whose block count and group grow with it. A fold successor
+/// takes the chunk ends it inherits from the level's witness
+/// ([`inherited_chunks`]).
+fn carry_output(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize) {
     let params = &schedule.recursive_folds[fold].params;
     let output = akita_schedules::planner_support::planned_next_witness_len(
         policy.decomposition.field_bits(),
@@ -1050,7 +1119,8 @@ fn project_fold(
         None => {
             let terminal = &mut schedule.terminal;
             terminal.input_witness_len = output;
-            grow(&mut terminal.blocks, terminal.inner.matrix.ring_dimension());
+            let ring_dimension = terminal.d_a();
+            grow(&mut terminal.blocks, ring_dimension);
         }
     }
 }

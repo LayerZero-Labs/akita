@@ -338,10 +338,13 @@ impl<F: Field> RingVec<F> {
 /// compile-time guarantee that every plane was exactly `[i8; D]` wide. The
 /// constructors and [`Valid::check`] enforce it at runtime; violations return an
 /// [`AkitaError`] / [`SerializationError`] rather than panicking.
+///
+/// Digits are `i8` unless a radix past the 8-bit kernel stores them as `i16`
+/// ([`akita_params::SignedDigitKernel`]); only the `i8` form is serialized.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DigitBlocks {
+pub struct DigitBlocks<T = i8> {
     /// Flat signed-digit stream, plane-major: `total_planes * digit_stride` digits.
-    digits: Vec<i8>,
+    digits: Vec<T>,
     /// Per-block plane counts.
     block_sizes: Vec<usize>,
     /// Number of signed digits per plane (the former ring dimension `D`).
@@ -350,8 +353,8 @@ pub struct DigitBlocks {
 
 /// Iterator over logical blocks inside [`DigitBlocks`], yielding the flat digit
 /// slice for each block (`block_size * digit_stride` digits).
-pub struct DigitBlockIter<'a> {
-    digits: &'a [i8],
+pub struct DigitBlockIter<'a, T = i8> {
+    digits: &'a [T],
     block_sizes: &'a [usize],
     digit_stride: usize,
     offset_planes: usize,
@@ -363,7 +366,7 @@ fn total_planes(block_sizes: &[usize]) -> Result<usize, AkitaError> {
         .ok_or_else(|| AkitaError::InvalidInput("digit block size overflow".to_string()))
 }
 
-impl DigitBlocks {
+impl<T: Copy + Default> DigitBlocks<T> {
     /// Construct an empty digit-block collection with the given per-plane stride.
     pub fn empty(digit_stride: usize) -> Self {
         Self {
@@ -386,7 +389,7 @@ impl DigitBlocks {
             .checked_mul(digit_stride)
             .ok_or_else(|| AkitaError::InvalidInput("digit block length overflow".to_string()))?;
         Ok(Self {
-            digits: vec![0i8; total_digits],
+            digits: vec![T::default(); total_digits],
             block_sizes,
             digit_stride,
         })
@@ -400,7 +403,7 @@ impl DigitBlocks {
     /// Returns an error if `(sum of block_sizes) * digit_stride` does not equal
     /// `digits.len()`.
     pub fn new(
-        digits: Vec<i8>,
+        digits: Vec<T>,
         block_sizes: Vec<usize>,
         digit_stride: usize,
     ) -> Result<Self, AkitaError> {
@@ -452,20 +455,20 @@ impl DigitBlocks {
     }
 
     /// Flat digit stream in plane-major block order.
-    pub fn digits(&self) -> &[i8] {
+    pub fn digits(&self) -> &[T] {
         &self.digits
     }
 
     /// Borrow the digit slice for plane index `plane`
     /// (`digit_stride` digits), or `None` if out of range.
-    pub fn plane(&self, plane: usize) -> Option<&[i8]> {
+    pub fn plane(&self, plane: usize) -> Option<&[T]> {
         let start = plane.checked_mul(self.digit_stride)?;
         let end = start.checked_add(self.digit_stride)?;
         self.digits.get(start..end)
     }
 
     /// Iterate over blocks as flat digit slices into the digit stream.
-    pub fn iter_blocks(&self) -> DigitBlockIter<'_> {
+    pub fn iter_blocks(&self) -> DigitBlockIter<'_, T> {
         DigitBlockIter {
             digits: &self.digits,
             block_sizes: &self.block_sizes,
@@ -475,12 +478,12 @@ impl DigitBlocks {
     }
 
     /// Iterate over logical blocks.
-    pub fn iter(&self) -> DigitBlockIter<'_> {
+    pub fn iter(&self) -> DigitBlockIter<'_, T> {
         self.iter_blocks()
     }
 
     /// Consume into the flat digits, block sizes, and per-plane stride.
-    pub fn into_parts(self) -> (Vec<i8>, Vec<usize>, usize) {
+    pub fn into_parts(self) -> (Vec<T>, Vec<usize>, usize) {
         (self.digits, self.block_sizes, self.digit_stride)
     }
 
@@ -499,13 +502,13 @@ impl DigitBlocks {
         Ok(())
     }
 
-    /// Borrow digit planes as `&[[i8; D]]` after [`Self::ensure_stride`].
+    /// Borrow digit planes as `&[[T; D]]` after [`Self::ensure_stride`].
     ///
     /// # Errors
     ///
     /// Returns an error on stride mismatch or if the flat stream is not an
     /// exact multiple of `D`.
-    pub fn typed_planes<const D: usize>(&self) -> Result<&[[i8; D]], AkitaError> {
+    pub fn typed_planes<const D: usize>(&self) -> Result<&[[T; D]], AkitaError> {
         self.ensure_stride::<D>()?;
         let (planes, remainder) = self.digits.as_chunks::<D>();
         if !remainder.is_empty() {
@@ -517,13 +520,13 @@ impl DigitBlocks {
         Ok(planes)
     }
 
-    /// Mutably borrow digit planes as `&mut [[i8; D]]` after [`Self::ensure_stride`].
+    /// Mutably borrow digit planes as `&mut [[T; D]]` after [`Self::ensure_stride`].
     ///
     /// # Errors
     ///
     /// Returns an error on stride mismatch or if the flat stream is not an
     /// exact multiple of `D`.
-    pub fn typed_planes_mut<const D: usize>(&mut self) -> Result<&mut [[i8; D]], AkitaError> {
+    pub fn typed_planes_mut<const D: usize>(&mut self) -> Result<&mut [[T; D]], AkitaError> {
         self.ensure_stride::<D>()?;
         let digits_len = self.digits.len();
         let (planes, remainder) = self.digits.as_chunks_mut::<D>();
@@ -536,14 +539,14 @@ impl DigitBlocks {
         Ok(planes)
     }
 
-    /// Split mutable digit planes into per-block `&mut [[i8; D]]` slices.
+    /// Split mutable digit planes into per-block `&mut [[T; D]]` slices.
     ///
     /// # Errors
     ///
     /// Returns an error on stride mismatch or malformed block boundaries.
     pub fn split_typed_blocks_mut<const D: usize>(
         &mut self,
-    ) -> Result<Vec<&mut [[i8; D]]>, AkitaError> {
+    ) -> Result<Vec<&mut [[T; D]]>, AkitaError> {
         self.ensure_stride::<D>()?;
         let block_sizes = self.block_sizes.clone();
         let mut blocks = Vec::with_capacity(block_sizes.len());
@@ -657,8 +660,8 @@ impl AkitaDeserialize for DigitBlocks {
     }
 }
 
-impl<'a> Iterator for DigitBlockIter<'a> {
-    type Item = &'a [i8];
+impl<'a, T> Iterator for DigitBlockIter<'a, T> {
+    type Item = &'a [T];
 
     fn next(&mut self) -> Option<Self::Item> {
         let size = *self.block_sizes.first()?;
