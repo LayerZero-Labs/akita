@@ -15,13 +15,13 @@ use crate::PlannerPolicy;
 
 use super::{
     derive_fold_candidates, derive_recursive_candidate_views, derive_terminal_candidates,
-    dimension_candidates, level_setup_field_elements, suffix_opening_layout,
-    terminal_setup_field_elements, CandidateFoldStep, CandidateInnerRoute, CandidateLayoutGuide,
-    CandidateTerminalResponse, CompleteObjectiveBound, FoldCandidate, FoldCandidatePolicy,
-    ProofCost, RecursiveCandidateRequest, RecursiveFoldWork, RelationCandidateTopology,
-    RelationModeFilter, RelationSearchDomain, RelationTraversalOrder, RingRelationPhase,
-    ScheduleCandidate, SetupPrefixCapacity, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
-    SplitBoundPolicy,
+    dimension_candidates, level_setup_field_elements, placed_dimension_candidates,
+    suffix_opening_layout, terminal_setup_field_elements, CandidateFoldStep, CandidateInnerRoute,
+    CandidateLayoutGuide, CandidateTerminalResponse, CompleteObjectiveBound, FoldCandidate,
+    FoldCandidatePolicy, ProofCost, RecursiveCandidateRequest, RecursiveFoldWork,
+    RelationCandidateTopology, RelationModeFilter, RelationSearchDomain, RelationTraversalOrder,
+    RingRelationPhase, ScheduleCandidate, SetupPrefixCapacity, SetupPrefixLayoutGuide,
+    SetupPrefixSearchCache, SplitBoundPolicy,
 };
 use akita_schedules::planner_support::{
     nonterminal_level_payload_bytes, nonterminal_level_relation_geometry,
@@ -361,13 +361,21 @@ struct PendingScheduleCandidate {
 
 struct StateFrontiers {
     projected: ProjectedFrontier,
+    /// [`SuffixResult::largest_setup_field_elements`] of the state so far.
+    largest_setup_field_elements: usize,
 }
 
 impl StateFrontiers {
     fn new() -> Self {
         Self {
             projected: ProjectedFrontier::default(),
+            largest_setup_field_elements: 0,
         }
+    }
+
+    fn note_setup_field_elements(&mut self, setup_field_elements: usize) {
+        self.largest_setup_field_elements =
+            self.largest_setup_field_elements.max(setup_field_elements);
     }
 
     fn candidate_count(&self) -> usize {
@@ -913,6 +921,7 @@ fn price_terminal_candidate(
         folds: super::CandidateFoldChain::default(),
         terminal: Arc::new(direct_step),
     };
+    frontiers.note_setup_field_elements(candidate.setup_field_elements);
     if !query_search.admits_terminal(policy, ctx.challenge_order, &candidate)? {
         return Ok(());
     }

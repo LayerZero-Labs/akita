@@ -88,6 +88,27 @@ impl ProjectedL2Offer<'static> {
 }
 
 impl ProjectedL2Offer<'_> {
+    /// Whether the offer names `fold_level`.
+    pub(crate) fn offers_at(self, fold_level: usize) -> bool {
+        match self {
+            Self::At {
+                fold_level: placed, ..
+            } => placed == fold_level,
+            Self::Full => fold_level != 0,
+            Self::Guided(forms) => forms.iter().any(|form| form.fold_level == fold_level),
+        }
+    }
+
+    /// The deepest fold level the offer names; `None` for an offer at every
+    /// fold level.
+    pub(crate) fn deepest_level(self) -> Option<usize> {
+        match self {
+            Self::At { fold_level, .. } => Some(fold_level),
+            Self::Full => None,
+            Self::Guided(forms) => forms.iter().map(|form| form.fold_level).max(),
+        }
+    }
+
     /// The response digits and splits offered at `fold_level`.
     pub(crate) fn forms_at(
         self,

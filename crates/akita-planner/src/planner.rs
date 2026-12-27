@@ -679,7 +679,7 @@ pub(crate) fn find_schedule_in_relation_order(
         ));
     }
     let ring_challenge_config: RingChallengeConfigFn<'_> = &ring_challenge_config;
-    let search = |policy: &PlannerPolicy, projected_l2_offer| {
+    let search = |policy: &PlannerPolicy, projected_l2_offer, memo| {
         search_schedule(
             key,
             final_source_contract,
@@ -688,18 +688,21 @@ pub(crate) fn find_schedule_in_relation_order(
             ring_challenge_config,
             options,
             projected_l2_offer,
+            memo,
         )
     };
     let Some(placement) = policy.projected_l2 else {
-        return search(policy, None);
+        return Ok(search(policy, None, ScheduleMemo::new())?.0);
     };
     if let Some(offer) = ProjectedL2Offer::placed(placement.levels) {
-        return search(policy, Some(offer));
+        return Ok(search(policy, Some(offer), ScheduleMemo::new())?.0);
     }
     // A guided placement plans the schedule without a placement, then
     // searches the priors' forms within that schedule's setup field
     // elements. The second search's space holds the first schedule, so the
-    // guided schedule is never worse under the policy's objective.
+    // guided schedule is never worse under the policy's objective. It reuses
+    // the states of the first search that it would repeat exactly
+    // ([`ScheduleMemo::reusable_under`]).
     let (rule, forms) = crate::projected_l2_priors::guided_forms(
         policy,
         final_source_contract,
@@ -708,26 +711,37 @@ pub(crate) fn find_schedule_in_relation_order(
     if let Some(diagnostics) = diagnostics {
         diagnostics.record_projected_l2_guidance(rule);
     }
-    let opted_out = search(
+    let (opted_out, memo) = search(
         &PlannerPolicy {
             projected_l2: None,
             ..*policy
         },
         None,
+        ScheduleMemo::new(),
     )?;
-    if forms.is_empty() {
+    let offer = ProjectedL2Offer::Guided(&forms);
+    let Some(deepest_offered_level) = offer.deepest_level() else {
         return Ok(opted_out);
-    }
-    search(
+    };
+    let setup_field_budget = opted_out.estimate.estimated_num_setup_field_elements;
+    Ok(search(
         &PlannerPolicy {
-            setup_field_budget: Some(opted_out.estimate.estimated_num_setup_field_elements),
+            setup_field_budget: Some(setup_field_budget),
             ..*policy
         },
-        Some(ProjectedL2Offer::Guided(&forms)),
-    )
+        Some(offer),
+        memo.reusable_under(setup_field_budget, deepest_offered_level),
+    )?
+    .0)
 }
 
-/// One schedule search of `policy` offering `projected_l2_offer`'s forms.
+/// One schedule search of `policy` offering `projected_l2_offer`'s forms,
+/// whose first setup-budget pass starts from `memo`, and the memo of its
+/// last pass.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the search's inputs, each read once"
+)]
 fn search_schedule(
     key: &ScheduleLookupKey,
     final_source_contract: CommittedSourceContract,
@@ -736,7 +750,8 @@ fn search_schedule(
     ring_challenge_config: RingChallengeConfigFn<'_>,
     options: ScheduleSearchOptions<'_>,
     projected_l2_offer: Option<ProjectedL2Offer<'_>>,
-) -> Result<PlannedFoldSchedule, AkitaError> {
+    mut memo: ScheduleMemo,
+) -> Result<(PlannedFoldSchedule, ScheduleMemo), AkitaError> {
     let diagnostics = crate::diagnostics::active();
     let diagnostics = diagnostics.as_deref();
     let root_input_witness_len = checked::pow2(key.final_group.num_vars()).ok_or_else(|| {
@@ -800,7 +815,6 @@ fn search_schedule(
             projected_l2_route: options.projected_l2_route,
             projected_l2_offer,
         };
-        let mut memo = ScheduleMemo::new();
         let suffix_started = diagnostics.map(|_| Instant::now());
         let pass_start = diagnostics.map(|diagnostics| diagnostics.search_work());
         let suffix = derive_selected_suffix_schedule(
@@ -830,7 +844,10 @@ fn search_schedule(
             _ => None,
         };
         match widened {
-            Some(next) => padded_setup_limit = next,
+            Some(next) => {
+                padded_setup_limit = next;
+                memo = ScheduleMemo::new();
+            }
             None => break best.cloned(),
         }
     };
@@ -920,7 +937,7 @@ fn search_schedule(
     if let (Some(diagnostics), Some(started)) = (diagnostics, materialization_started) {
         diagnostics.add_final_materialization_time(started.elapsed());
     }
-    planned
+    Ok((planned?, memo))
 }
 
 #[cfg(all(test, feature = "catalog-gen"))]

@@ -76,6 +76,16 @@ fn a_required_projected_level_is_admitted_and_fits_the_prover() {
         "{levels:?}"
     );
     assert_eq!(levels.iter().filter(|&&projected| projected).count(), 1);
+    // A placement's rings widen B and D for the placed level's projected-L2
+    // forms alone, so every level keeps the policy's rings.
+    for fold in std::iter::once(&schedule.root).chain(&schedule.recursive_folds) {
+        let dims = fold.params.role_dims();
+        assert!(
+            Dense::B_RING_DIMENSIONS.contains(&dims.d_b())
+                && Dense::D_RING_DIMENSIONS.contains(&dims.d_d()),
+            "{dims:?}"
+        );
+    }
     let profiles = CommittedGroupBatchProfile {
         final_group: schedule.root.params.own_group().profile,
         precommitteds: vec![],
@@ -122,4 +132,59 @@ fn opting_in_to_a_projected_level_never_worsens_the_objective() {
     assert!(projected);
     assert!(opted_in <= opted_out, "{opted_in:?} > {opted_out:?}");
     assert!(opted_in <= required, "{opted_in:?} > {required:?}");
+}
+
+/// The guided search's second search, started from the memo its opted-out
+/// search left, plans the schedule it plans from a fresh memo, and does
+/// reuse some states.
+#[test]
+fn the_guided_search_reuses_only_states_it_would_repeat() {
+    use crate::schedule_params::{GuidedForm, ProjectedL2Offer, ProjectedSplits, ScheduleMemo};
+    use akita_config::proof_optimized::fp64;
+    if !plans_projected_levels() {
+        return;
+    }
+    fn second_searches<Cfg: CommitmentConfig>(num_vars: usize) -> [String; 2] {
+        let mut policy = policy_of::<Cfg>(ChunkedWitnessCfg::default_non_chunked());
+        let key = dense_key(num_vars);
+        let source = Cfg::committed_source_contract().unwrap();
+        let search = |policy: &PlannerPolicy, offer, memo| {
+            search_schedule(
+                &key,
+                source,
+                &[],
+                policy,
+                &Cfg::ring_challenge_config,
+                ScheduleSearchOptions::canonical(),
+                offer,
+                memo,
+            )
+            .unwrap()
+        };
+        let (opted_out, memo) = search(&policy, None, ScheduleMemo::new());
+        let setup_field_budget = opted_out.estimate.estimated_num_setup_field_elements;
+        policy.projected_l2 = Some(ProjectedL2Placement {
+            levels: ProjectedL2Levels::Guided,
+            outer_opening_ring_dims: &[64, 128, 256],
+        });
+        policy.setup_field_budget = Some(setup_field_budget);
+        let forms = [2, 3].map(|fold_level| GuidedForm {
+            fold_level,
+            response_digits: ProjectedResponseDigits::Direct,
+            splits: ProjectedSplits::Every,
+        });
+        let reused_memo = memo.reusable_under(setup_field_budget, 3);
+        assert!(reused_memo.len() > 0);
+        [reused_memo, ScheduleMemo::new()].map(|memo| {
+            let (planned, _) = search(&policy, Some(ProjectedL2Offer::Guided(&forms)), memo);
+            akita_params::digest_descriptor_bytes(&planned.schedule.canonical_descriptor_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        })
+    }
+    let [reused, fresh] = second_searches::<fp64::Dense>(10);
+    assert_eq!(reused, fresh);
+    let [reused, fresh] = second_searches::<Dense>(10);
+    assert_eq!(reused, fresh);
 }

@@ -15,10 +15,11 @@ use crate::{
 
 use super::{
     derive_fold_candidates, derive_recursive_candidate_views, derive_terminal_candidates,
-    dimension_candidates, precommit_openings::packing_precommit_opening_products,
-    suffix_opening_layout, CandidateInnerRoute, CandidateLayoutGuide, FoldCandidate,
-    FoldCandidatePolicy, RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide,
-    SetupPrefixSearchCache, SplitBoundPolicy, SuffixCtx, SuffixState,
+    dimension_candidates, placed_dimension_candidates,
+    precommit_openings::packing_precommit_opening_products, suffix_opening_layout,
+    CandidateInnerRoute, CandidateLayoutGuide, FoldCandidate, FoldCandidatePolicy,
+    RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
+    SplitBoundPolicy, SuffixCtx, SuffixState,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,6 +58,10 @@ struct OpeningWork {
     /// One opening per class; `None` defers a large product to witness ranking.
     precommitted_class_openings: Option<Vec<crate::schedule_params::PlannerOpeningCandidate>>,
     purpose: OpeningPurpose,
+    /// Extension seam: projected L2 norm check (#538). Whether only the
+    /// level's projected-L2 forms may take `dimensions`
+    /// ([`level_dimension_domain`]).
+    projected_only: bool,
 }
 
 pub(super) struct GeneratedCandidates {
@@ -86,6 +91,67 @@ pub(crate) const fn state_allows_terminal_seed(
     !is_root_level && !has_incoming_setup_prefix
 }
 
+/// Extension seam: projected L2 norm check (#538). The dimensions of
+/// `state`'s level, each with whether only the level's projected-L2 forms may
+/// take it. A placement's rings widen B and D only where a projected-L2 level
+/// needs them: at a level the offer names, for that level's projected-L2
+/// forms alone, and after a projected-L2 level that took a B or D ring
+/// outside the policy's domain, which bounds every later level's ring
+/// (`SuffixState::dimension_ceiling`), for the dimensions that keep that
+/// ring. Every other dimension is the policy's ([`dimension_candidates`]), in
+/// the policy's order.
+fn level_dimension_domain(
+    ctx: &SuffixCtx<'_>,
+    state: SuffixState<'_>,
+) -> Result<Vec<(CommitmentRingDims, bool)>, AkitaError> {
+    let policy = ctx.policy;
+    let ceiling = state.dimension_ceiling;
+    let mut ordinary = dimension_candidates(policy, state.level, ceiling)?;
+    let Some(placement) = policy.projected_l2 else {
+        return Ok(ordinary.into_iter().map(|dims| (dims, false)).collect());
+    };
+    let schedule = policy.ring_dimension_schedule;
+    let forced = |ring: usize, policy_domain: &[usize]| {
+        (state.projected.is_some()
+            && placement.outer_opening_ring_dims.contains(&ring)
+            && !policy_domain.contains(&ring))
+        .then_some(ring)
+    };
+    let forced_b = forced(ceiling.d_b(), schedule.potential_b_dimensions);
+    let forced_d = forced(ceiling.d_d(), schedule.potential_d_dimensions);
+    let forced_rings: Vec<usize> = forced_b.into_iter().chain(forced_d).collect();
+    if !forced_rings.is_empty() {
+        for dims in placed_dimension_candidates(policy, &forced_rings, state.level, ceiling) {
+            if (Some(dims.d_b()) == forced_b || Some(dims.d_d()) == forced_d)
+                && !ordinary.contains(&dims)
+            {
+                ordinary.push(dims);
+            }
+        }
+    }
+    let projected_only = if ctx
+        .projected_l2_offer
+        .is_some_and(|offer| offer.offers_at(state.level))
+    {
+        placed_dimension_candidates(
+            policy,
+            placement.outer_opening_ring_dims,
+            state.level,
+            ceiling,
+        )
+        .into_iter()
+        .filter(|dims| !ordinary.contains(dims))
+        .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(ordinary
+        .into_iter()
+        .map(|dims| (dims, false))
+        .chain(projected_only.into_iter().map(|dims| (dims, true)))
+        .collect())
+}
+
 /// Enumerate the method/dimension work for one suffix state.
 ///
 /// EvaluationTrace work remains before coefficient-packing work to preserve
@@ -113,13 +179,13 @@ fn opening_work_domain(
 
     let fold_constraint = root_main_constraint.or(guide_fold);
     let dimension_domain = if let Some(constraint) = fold_constraint {
-        vec![constraint.role_dims()]
+        vec![(constraint.role_dims(), false)]
     } else if let Some(terminal) = guide_terminal {
-        vec![CommitmentRingDims::uniform(terminal.d_a())]
+        vec![(CommitmentRingDims::uniform(terminal.d_a()), false)]
     } else {
-        dimension_candidates(policy, state.level, state.dimension_ceiling)?
+        level_dimension_domain(ctx, state)?
     };
-    for dimensions in dimension_domain {
+    for (dimensions, projected_only) in dimension_domain {
         if root_level_key.is_some_and(|root_key| {
             !crate::schedule_params::precommitted_groups_support_opening_dimension(
                 root_key.precommitteds.iter(),
@@ -210,6 +276,7 @@ fn opening_work_domain(
                             opening: trace_opening,
                             precommitted_class_openings: Some(precommitted_class_openings),
                             purpose,
+                            projected_only,
                         });
                     }
                 }
@@ -225,6 +292,7 @@ fn opening_work_domain(
                             opening,
                             precommitted_class_openings: Some(assignment.clone()),
                             purpose: OpeningPurpose::FoldOnly,
+                            projected_only,
                         });
                     }
                 }
@@ -233,12 +301,14 @@ fn opening_work_domain(
                     opening,
                     precommitted_class_openings: None,
                     purpose: OpeningPurpose::FoldOnly,
+                    projected_only,
                 }),
                 None => packing_work.push(OpeningWork {
                     dimensions,
                     opening,
                     precommitted_class_openings: Some(Vec::new()),
                     purpose: OpeningPurpose::FoldOnly,
+                    projected_only,
                 }),
             }
         }
@@ -672,10 +742,11 @@ impl<'a> CandidateDomain<'a> {
                             relation_domain,
                         )?;
                         terminal.extend(views.terminal.into_iter().filter_map(|params| {
-                            (!self.adaptation_guided
-                                || self.guide_terminal.is_some_and(|guide| {
-                                    terminal_candidate_matches_guide(&params, guide)
-                                }))
+                            (!work.projected_only
+                                && (!self.adaptation_guided
+                                    || self.guide_terminal.is_some_and(|guide| {
+                                        terminal_candidate_matches_guide(&params, guide)
+                                    })))
                             .then_some(params)
                         }));
                         for candidate in views.folds {
@@ -685,10 +756,11 @@ impl<'a> CandidateDomain<'a> {
                                         .into(),
                                 ));
                             }
-                            if self.adaptation_guided
-                                && !self.guide_fold.is_some_and(|guide| {
-                                    recursive_candidate_matches_guide(&candidate.params, guide)
-                                })
+                            if (work.projected_only && candidate.params.projected_l2.is_none())
+                                || (self.adaptation_guided
+                                    && !self.guide_fold.is_some_and(|guide| {
+                                        recursive_candidate_matches_guide(&candidate.params, guide)
+                                    }))
                             {
                                 continue;
                             }
@@ -696,7 +768,7 @@ impl<'a> CandidateDomain<'a> {
                         }
                         continue;
                     }
-                    if work.purpose.allows_terminal() {
+                    if work.purpose.allows_terminal() && !work.projected_only {
                         terminal.extend(
                             derive_terminal_candidates(request)?
                                 .into_iter()
@@ -720,10 +792,11 @@ impl<'a> CandidateDomain<'a> {
                     let level_candidates =
                         derive_fold_candidates(request, fold_work, self.fold_policy)?;
                     for candidate in level_candidates {
-                        if self.adaptation_guided
-                            && !self.guide_fold.is_some_and(|guide| {
-                                recursive_candidate_matches_guide(&candidate.params, guide)
-                            })
+                        if (work.projected_only && candidate.params.projected_l2.is_none())
+                            || (self.adaptation_guided
+                                && !self.guide_fold.is_some_and(|guide| {
+                                    recursive_candidate_matches_guide(&candidate.params, guide)
+                                }))
                         {
                             continue;
                         }

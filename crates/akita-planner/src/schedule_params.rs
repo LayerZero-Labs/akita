@@ -179,9 +179,6 @@ pub(crate) fn dimension_candidates(
         potential_b_dimensions,
         potential_d_dimensions,
     } = policy.ring_dimension_schedule;
-    if let Some(placement) = policy.projected_l2 {
-        return Ok(placed_policy_dimensions(policy, placement, level, ceiling));
-    }
     let candidates = if level >= num_search_levels {
         let Some(suffix_ceiling) = suffix_ceiling(suffix_dimensions, ceiling) else {
             return Ok(Vec::new());
@@ -242,19 +239,18 @@ pub(crate) fn dimension_candidates(
 }
 
 /// Extension seam: projected L2 norm check (#538). The dimensions of a level
-/// under a policy with a projected-L2 placement: each A dimension the
-/// level's domain admits, with B and D at every ring of the placement and of
+/// whose B and D also take the rings `placed_rings`: each A dimension the
+/// level's domain admits, with B and D at every ring of `placed_rings` and of
 /// the role's domain that divides `d_A` and fits the role's ceiling (and
-/// `d_A` itself at a suffix level), a superset of the domain without a
-/// placement. Every ring has a key in the policy's L∞ table, which the
-/// placed level's digit-range forms and every later level, whose ceiling the
-/// placed level sets, key B and D in: the policy's own domains fix its table
-/// (`validate_ring_dimension_schedule`), and
+/// `d_A` itself at a suffix level). Every ring of a placement has a key in
+/// the policy's L∞ table, which the level and every later level, whose
+/// ceiling the level sets, key B and D in: the policy's own domains fix its
+/// table (`validate_ring_dimension_schedule`), and
 /// [`akita_params::ProjectedL2Placement::validate`] refuses a narrow ring the
 /// table has no key for.
-fn placed_policy_dimensions(
+pub(crate) fn placed_dimension_candidates(
     policy: &PlannerPolicy,
-    placement: akita_params::ProjectedL2Placement,
+    placed_rings: &[usize],
     level: usize,
     ceiling: CommitmentRingDims,
 ) -> Vec<CommitmentRingDims> {
@@ -269,8 +265,7 @@ fn placed_policy_dimensions(
         (schedule.potential_a_dimensions, ceiling)
     };
     let rings = |inner: usize, role_domain: &[usize], role_ceiling: usize| {
-        let mut rings: Vec<usize> = placement
-            .outer_opening_ring_dims
+        let mut rings: Vec<usize> = placed_rings
             .iter()
             .chain(role_domain)
             .copied()
@@ -340,14 +335,9 @@ pub(crate) fn initial_dimension_ceiling(
         potential_d_dimensions,
         ..
     } = policy.ring_dimension_schedule;
-    // A placement's rings widen B and D beside the policy's domains.
-    let placed_rings = policy
-        .projected_l2
-        .map_or(&[][..], |placement| placement.outer_opening_ring_dims);
     let widest = |domain: &[usize], role: &str| {
         domain
             .iter()
-            .chain(placed_rings)
             .copied()
             .max()
             .ok_or_else(|| AkitaError::InvalidSetup(format!("adaptive {role} domain is empty")))
