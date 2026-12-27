@@ -288,7 +288,7 @@ mod setup_prefix;
 pub(crate) use opening::PlannerOpeningCandidate;
 pub(crate) use recursive::{
     derive_fold_candidates, derive_recursive_candidate_views, derive_terminal_candidates,
-    projected_root_candidates, recursive_split_search_domain, CandidateInnerRoute,
+    projected_draws, projected_root_candidates, recursive_split_search_domain, CandidateInnerRoute,
     CandidateLayoutGuide, FoldCandidatePolicy, RecursiveCandidateRequest, RecursiveFoldWork,
     SetupPrefixLayoutGuide, SplitBoundPolicy,
 };

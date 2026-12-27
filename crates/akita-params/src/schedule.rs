@@ -285,56 +285,70 @@ impl TerminalFoldParams {
         self.inner.matrix.ring_dimension()
     }
 
+    /// The rule this terminal draws its fold challenges under when it reads
+    /// `source`. A terminal reading digits keeps the selective-L2 rule. A
+    /// terminal reading a projected-L2 witness draws under its stored filter
+    /// choice ([`crate::TailSegmentLayout::challenge_filter`]): its A route is
+    /// L2 at the fold attempt's acceptance cap
+    /// ([`Self::projected_acceptance_cap`]), and the mean identity holds for
+    /// an unfiltered draw and for a certified draw, which is symmetrized
+    /// ([`Self::fold_challenge_family`]).
+    #[must_use]
+    pub fn fold_challenge_rule(&self, source: crate::TerminalSource) -> crate::FoldChallengeRule {
+        match source {
+            crate::TerminalSource::DigitRange => crate::FoldChallengeRule::SelectiveL2,
+            crate::TerminalSource::ProjectedL2 => {
+                crate::FoldChallengeRule::ProjectedL2(self.response_shape.layout.challenge_filter())
+            }
+        }
+    }
+
     /// Fold-challenge family of the terminal response under `rule`, the
     /// schedule's [`FoldSchedule::terminal_fold_challenge_rule`].
     ///
     /// Under the selective-L2 rule a calibrated L2 route draws under its
     /// operator-norm rejection and an L-infinity route draws the unfiltered
     /// family. A terminal reading a projected-L2 witness draws the
-    /// production family of its ring dimension unfiltered.
+    /// production family of its ring dimension unfiltered, or, under a
+    /// certified choice, the family whose certificate row at that dimension
+    /// filters it, symmetrized by signed automorphisms
+    /// (`FoldChallengeSymmetry::SignedAutomorphism`) for the response mean.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] for an L2 route without a
-    /// selective-L2 certificate under the selective-L2 rule, or an
-    /// unfiltered draw of another family, and
-    /// [`AkitaError::UnsupportedSchedule`] for a certified terminal draw.
+    /// selective-L2 certificate under the selective-L2 rule, or for a draw
+    /// that is not the shell its filter choice selects
+    /// ([`crate::ChallengeFilter::check_draw`]), and
+    /// [`AkitaError::UnsupportedSchedule`] for a certified draw without the
+    /// `projected-l2` feature.
     pub fn fold_challenge_family(
         &self,
         rule: crate::FoldChallengeRule,
     ) -> Result<akita_challenges::FoldChallengeFamily, AkitaError> {
-        let rejection = match rule {
-            crate::FoldChallengeRule::SelectiveL2 => match self.response_l2_sq_cap() {
-                Some(_) => Some(
-                    self.fold_challenge_config
-                        .operator_norm_rejection(self.d_a())
-                        .ok_or_else(|| {
-                            AkitaError::InvalidSetup(
-                                "unsupported terminal L2 challenge policy".into(),
-                            )
-                        })?,
-                ),
-                None => None,
-            },
-            crate::FoldChallengeRule::ProjectedL2(crate::ChallengeFilter::Unfiltered) => {
-                crate::ChallengeFilter::Unfiltered
-                    .check_draw(&self.fold_challenge_config, self.d_a())?;
-                None
+        match rule {
+            crate::FoldChallengeRule::SelectiveL2 => akita_challenges::FoldChallengeFamily::new(
+                akita_challenges::FoldChallengeDrawDomain::EvaluationTrace,
+                self.d_a(),
+                self.fold_challenge_config,
+                match self.response_l2_sq_cap() {
+                    Some(_) => Some(
+                        self.fold_challenge_config
+                            .operator_norm_rejection(self.d_a())
+                            .ok_or_else(|| {
+                                AkitaError::InvalidSetup(
+                                    "unsupported terminal L2 challenge policy".into(),
+                                )
+                            })?,
+                    ),
+                    None => None,
+                },
+            ),
+            crate::FoldChallengeRule::ProjectedL2(filter) => {
+                filter.check_draw(&self.fold_challenge_config, self.d_a())?;
+                filter.evaluation_trace_family(self.fold_challenge_config, self.d_a())
             }
-            // Extension seam: projected L2 norm check (#538). A stored
-            // terminal filter choice would draw a certified family here.
-            crate::FoldChallengeRule::ProjectedL2(crate::ChallengeFilter::Certified) => {
-                return Err(AkitaError::UnsupportedSchedule(
-                    "a certified terminal challenge draw".into(),
-                ));
-            }
-        };
-        akita_challenges::FoldChallengeFamily::new(
-            akita_challenges::FoldChallengeDrawDomain::EvaluationTrace,
-            self.d_a(),
-            self.fold_challenge_config,
-            rejection,
-        )
+        }
     }
 
     #[inline]
@@ -662,19 +676,29 @@ impl FoldSchedule {
 
     /// The rule the terminal fold draws its challenges under, the one owner
     /// every reader of the terminal's challenge family calls:
-    /// [`crate::TerminalSource::fold_challenge_rule`] of
+    /// [`TerminalFoldParams::fold_challenge_rule`] of
     /// [`Self::terminal_source`].
     #[must_use]
     pub fn terminal_fold_challenge_rule(&self) -> crate::FoldChallengeRule {
-        self.terminal_source().fold_challenge_rule()
+        self.terminal.fold_challenge_rule(self.terminal_source())
     }
 
     pub fn validate_structure(&self) -> Result<(), AkitaError> {
+        let terminal_layout = &self.terminal.response_shape.layout;
+        terminal_layout.check_challenge_filter()?;
         // A terminal reading a projected-L2 witness bounds its response by an
         // L2 route at the fold attempt's acceptance cap, which the audit
         // derives from the predecessor's envelopes
         // (`TerminalFoldParams::projected_acceptance_cap`); the route and the
-        // draw are checked here.
+        // draw are checked here. A terminal reading digits draws under the
+        // selective-L2 rule, which reads no filter choice.
+        if self.terminal_source() == crate::TerminalSource::DigitRange
+            && !terminal_layout.challenge_filter().is_unfiltered()
+        {
+            return Err(AkitaError::InvalidSetup(
+                "a terminal reading digits with a certified challenge filter".into(),
+            ));
+        }
         if self.terminal_source() == crate::TerminalSource::ProjectedL2 {
             if self.terminal.response_l2_sq_cap().is_none()
                 || self
