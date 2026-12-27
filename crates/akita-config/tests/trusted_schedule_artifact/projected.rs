@@ -317,7 +317,7 @@ fn make_projected(
 /// Turn `lp` into a projected-L2 level of `level` under `filter` at the
 /// acceptance cap of `caps`, with A, B and D on the Euclidean keys its stored
 /// form prices. A certified choice draws `level`'s certified shell. A keeps
-/// its rank.
+/// the rank the row gives it.
 fn project_level(
     lp: &mut CommittedGroupParams,
     policy: &PlannerPolicy,
@@ -386,12 +386,32 @@ fn project_level(
         lp.outer().matrix.output_rank(),
         lp.open_matrix.output_rank(),
     );
+    let a_width = lp.inner().matrix.input_width();
+    let response_shape = PhysicalL2NormProofShape::Direct {
+        physical_response_len: level.response_cells(),
+    };
+    if filter == ChallengeFilter::Certified
+        && matches!(
+            level.opening_method,
+            OpeningMethod::SubringCoefficientPacking { .. }
+        )
+    {
+        // A certified filter on a packed group draws only on an L2 A route.
+        // Any Euclidean key serves here; A is priced below.
+        lp.own_group_mut().profile.inner.matrix =
+            InnerCommitMatrixParams::try_new_l2_with_min_rank(
+                l2_key(policy, ring, caps.cap_z2),
+                a_width,
+                caps.cap_z2,
+                response_shape,
+            )
+            .unwrap();
+    }
     let gamma = lp
         .own_group()
         .fold_challenge_family(lp.fold_challenge_rule())
         .unwrap()
         .collision_operator_bound();
-    let a_width = lp.inner().matrix.input_width();
     lp.own_group_mut().profile.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
         l2_key(
             policy,
@@ -400,9 +420,7 @@ fn project_level(
         ),
         a_width,
         caps.cap_z2,
-        PhysicalL2NormProofShape::Direct {
-            physical_response_len: level.response_cells(),
-        },
+        response_shape,
     )
     .unwrap();
     let outer_width = lp.outer().matrix.input_width();
@@ -754,19 +772,8 @@ fn a_filtered_packed_level_prices_a_at_its_certificate() {
         })
         .expect("a fold-1 level of the pinned geometry");
     let (profiles, mut schedule) = (row.profiles().clone(), row.schedule().clone());
-    let lp = &mut schedule.recursive_folds[0].params;
-    // A certified filter on a packed group draws only on an L2 A route.
-    lp.own_group_mut().profile.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
-        l2_key(&policy, FOLD1_D128.ring, 1 << 49),
-        FOLD1_D128.a_width,
-        FOLD1_D128_CERTIFIED.cap_z2,
-        PhysicalL2NormProofShape::Direct {
-            physical_response_len: FOLD1_D128.response_cells(),
-        },
-    )
-    .unwrap();
     project_level(
-        lp,
+        &mut schedule.recursive_folds[0].params,
         &policy,
         &FOLD1_D128,
         ChallengeFilter::Certified,
