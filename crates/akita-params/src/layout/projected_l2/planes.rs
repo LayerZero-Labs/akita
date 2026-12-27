@@ -1,9 +1,11 @@
 //! The response's fold-digit planes and the bound their square sums give on
 //! the response norm.
 
+use super::ProjectedCells;
 use crate::layout::digit_math::isqrt_ceil;
 #[cfg(feature = "projected-l2")]
 use crate::GadgetDigits;
+use akita_error::AkitaError;
 
 /// The response's fold-digit planes: `count` planes of radix `2^log_radix`,
 /// the level's response digits
@@ -79,6 +81,76 @@ pub(crate) fn digit_norm_bound(radix: u128, plane_sums: &[u128]) -> Option<u128>
         root_sum = root_sum.checked_add(weight.checked_mul(isqrt_ceil(sum))?)?;
     }
     root_sum.checked_mul(root_sum)
+}
+
+/// The values of a level's response square sets, each `(cells, chunk, v_σ)`
+/// bounding its set's squared norm, summed per chunk and plane, in chunk
+/// order; the sets of the opening and the inner image are skipped.
+/// `Ok(None)` on overflow.
+///
+/// # Errors
+///
+/// Returns [`AkitaError::Internal`] when a response set does not match the
+/// plane count or names a plane or chunk outside the level, which the level
+/// checks rule out.
+pub(super) fn response_plane_sums(
+    planes: ResponsePlanes,
+    num_chunks: usize,
+    sets: impl IntoIterator<Item = (ProjectedCells, usize, u128)>,
+) -> Result<Option<Vec<Vec<u128>>>, AkitaError> {
+    let single = planes.is_single();
+    let mut plane_sums = vec![vec![0u128; planes.count()]; num_chunks];
+    for (cells, chunk, value) in sets {
+        let plane = match cells {
+            ProjectedCells::Response if single => 0,
+            ProjectedCells::ResponsePlane { plane } if !single => plane as usize,
+            ProjectedCells::Opening | ProjectedCells::InnerImage => continue,
+            ProjectedCells::Response | ProjectedCells::ResponsePlane { .. } => {
+                return Err(AkitaError::Internal(
+                    "a projected L2 response set does not match the plane count".into(),
+                ))
+            }
+        };
+        let sum = plane_sums
+            .get_mut(chunk)
+            .and_then(|sums| sums.get_mut(plane))
+            .ok_or_else(|| {
+                AkitaError::Internal(
+                    "a projected L2 response set names a plane or chunk outside the level".into(),
+                )
+            })?;
+        let Some(next) = sum.checked_add(value) else {
+            return Ok(None);
+        };
+        *sum = next;
+    }
+    Ok(Some(plane_sums))
+}
+
+/// The bound on `‖z‖²` that the per-chunk plane sums `chunk_sums`
+/// ([`response_plane_sums`]) give: the quantity of the response-norm check.
+/// Each chunk's sums give its route's bound `V_i` on `‖z^{(i)}‖²`: its one
+/// sum with one plane, and [`digit_norm_bound`] over its plane sums with
+/// `δ ≥ 2` planes. One chunk's bound is `V_0`; over `C ≥ 2` chunks it is
+/// `(Σ_i ⌈√V_i⌉)²`, because `z = Σ_i z^{(i)}` and the norm is subadditive.
+/// `None` on overflow.
+pub(super) fn response_norm_bound(
+    planes: ResponsePlanes,
+    chunk_sums: &[Vec<u128>],
+) -> Option<u128> {
+    let chunk_bound = |sums: &[u128]| match sums {
+        [response] if planes.is_single() => Some(*response),
+        _ => digit_norm_bound(planes.radix(), sums),
+    };
+    match chunk_sums {
+        [sums] => chunk_bound(sums),
+        chunks => chunks
+            .iter()
+            .try_fold(0u128, |root_sum, sums| {
+                root_sum.checked_add(isqrt_ceil(chunk_bound(sums)?))
+            })
+            .and_then(|root_sum| root_sum.checked_mul(root_sum)),
+    }
 }
 
 #[cfg(test)]
