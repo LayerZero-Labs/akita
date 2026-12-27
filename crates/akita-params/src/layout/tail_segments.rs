@@ -95,7 +95,7 @@ pub struct TailSegmentGroupLayout {
     /// the terminal fold's draw when it reads a projected-L2 witness
     /// ([`crate::FoldSchedule::terminal_fold_challenge_rule`]). A certified
     /// choice belongs to a layout's only group, which has no Linf cap
-    /// ([`TailSegmentLayout::check_challenge_filter`]); a terminal reading
+    /// (`TailSegmentLayout::check_challenge_filter`); a terminal reading
     /// digits stores `Unfiltered` ([`crate::FoldSchedule::validate_structure`]).
     pub challenge_filter: ChallengeFilter,
 }
@@ -153,7 +153,7 @@ impl TailSegmentLayout {
 
     /// The filter choice its groups store
     /// ([`TailSegmentGroupLayout::challenge_filter`]): a certified choice
-    /// belongs to a layout's only group ([`Self::check_challenge_filter`]),
+    /// belongs to a layout's only group (`check_challenge_filter`),
     /// so any other layout is unfiltered.
     #[must_use]
     pub fn challenge_filter(&self) -> ChallengeFilter {
