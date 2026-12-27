@@ -155,7 +155,7 @@ where
     /// selects.
     ///
     /// On a level that shifts its response the message carries every plane's
-    /// linear sum ([`Self::recursive_witness_response_shift`]).
+    /// linear sum ([`Self::recursive_witness_shifts`]).
     ///
     /// Returns `None` when an image fails its plan's acceptance check, which
     /// aborts the fold attempt. A returned message passes every check of the
@@ -172,17 +172,22 @@ where
         ))
     }
 
-    /// The shift `T` whose `z + T·1` a projected-L2 level's successor
-    /// witness decomposes in its response digits, picked by
-    /// [`akita_params::choose_response_shift`]; `None` on a level that shifts
-    /// nothing.
+    /// A projected-L2 level's shift message from its committed successor
+    /// witness and that commitment's material: the shift `T` whose `z + T·1`
+    /// the response digits decompose, picked by
+    /// [`akita_params::choose_response_shift`], the shift `T_T` whose
+    /// `x̄ + T_T·1` the commitment's inner-image digits decompose, and the
+    /// flip bit `f` whose committed compression digits `y'` stand for
+    /// `y = (1 − 2f)·y' − f`. Each value is present exactly when the
+    /// witness's level, or for `T_T` its successor, has it.
     #[cfg(feature = "projected-l2")]
-    fn recursive_witness_response_shift(
+    fn recursive_witness_shifts(
         &self,
         _witness: &Self::WitnessHandle,
-    ) -> Result<Option<i128>, AkitaError> {
+        _material: &Self::CommitmentMaterialHandle,
+    ) -> Result<akita_types::ProjectedL2Shifts<F>, AkitaError> {
         Err(AkitaError::UnsupportedSchedule(
-            "backend does not shift a projected L2 response".into(),
+            "backend does not shift a projected L2 witness".into(),
         ))
     }
 }

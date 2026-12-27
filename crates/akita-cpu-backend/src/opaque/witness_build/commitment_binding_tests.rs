@@ -24,6 +24,8 @@ fn retained_material_rejects_substituted_public_rows() {
         source_count: 1,
         commitment_id: None,
         public_commitment: None,
+        #[cfg(feature = "projected-l2")]
+        inner_image_shift: None,
     };
     assert!(material.validate_public_commitment(&rows).is_err());
     material.bind_commitment(1, Some(rows.clone()));

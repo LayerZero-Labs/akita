@@ -2,8 +2,8 @@ use super::{CpuBackend, CpuPreparedSetup};
 use crate::commitment::{
     for_each_outer_slice_input, full_outer_slice_views, BackendStateRef, CommitmentStateBinding,
     InnerCommitOperation, InnerCommitOutput, InnerImage, InnerImageExportOperation,
-    InnerImageInput, OuterCommitOperation, OuterCommitPlan, ResolvedCommitSource,
-    StateOwnerCapability,
+    InnerImageInput, OuterCommitOperation, OuterCommitOutput, OuterCommitPlan,
+    ResolvedCommitSource, StateOwnerCapability,
 };
 use crate::kernels::linear::decompose_commit_blocks_into;
 use crate::opaque::{CommitInnerPlan, DigitRowsComputeBackend};
@@ -22,7 +22,7 @@ fn compute_outer_commitment_from_rows<F, B, const D_A: usize, const D_B: usize>(
     inner_rows: &[&RingVec<F>],
     inner_plan: &CommitInnerPlan,
     outer_plan: &OuterCommitPlan,
-) -> Result<RingVec<F>, AkitaError>
+) -> Result<OuterCommitOutput<F>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     B: DigitRowsComputeBackend<F>,
@@ -39,38 +39,21 @@ where
             outer_plan.geometry().num_polynomials()
         )));
     }
-    let expected_rows = inner_plan
-        .num_live_blocks
-        .checked_mul(inner_plan.n_a)
-        .ok_or_else(|| AkitaError::Internal("inner commitment row count overflow".into()))?;
+    // `T_T` is one shift of the whole segment, so it spans one source.
+    #[cfg(feature = "projected-l2")]
+    if outer_plan.shifts_inner_image() && inner_rows.len() != 1 {
+        return Err(AkitaError::Internal(
+            "a shifted inner image spans more than one commitment source".into(),
+        ));
+    }
     let prepared_polynomials = cfg_into_iter!(inner_rows)
-        .map(|rows| -> Result<DigitBlocks, AkitaError> {
-            if rows.ring_dim() != D_A || rows.count() != expected_rows {
-                return Err(AkitaError::Internal(
-                    "resident inner commitment row shape is invalid".into(),
-                ));
-            }
-            let typed = rows.as_ring_slice::<D_A>().map_err(|_| {
-                AkitaError::Internal("resident inner commitment ring storage is invalid".into())
-            })?;
-            let blocks = typed.chunks_exact(inner_plan.n_a).collect::<Vec<_>>();
-            if blocks.len() != inner_plan.num_live_blocks {
-                return Err(AkitaError::Internal(
-                    "resident inner commitment block geometry is invalid".into(),
-                ));
-            }
-            decompose_commit_blocks_into::<F, D_A, D_B>(
-                &blocks,
-                outer_plan.num_digits_outer(),
-                outer_plan.log_basis_outer(),
-            )
-        })
+        .map(|rows| outer_digits::<F, D_A, D_B>(rows, inner_plan, outer_plan))
         .collect::<Result<Vec<_>, _>>()?;
     let typed_u = commit_outer_slices::<F, _, D_B>(
         backend,
         prepared,
         outer_plan.n_b(),
-        prepared_polynomials.iter(),
+        prepared_polynomials.iter().map(|(t_hat, _)| t_hat),
         // Extension seam: outer hiding randomness columns, zero width on main (akita#120). No
         // commitment route samples B randomness, so every frozen profile it
         // commits has a zero randomness width.
@@ -86,7 +69,57 @@ where
             u.coeff_len()
         )));
     }
-    Ok(u)
+    Ok(OuterCommitOutput {
+        u,
+        #[cfg(feature = "projected-l2")]
+        inner_image_shift: prepared_polynomials.first().and_then(|(_, shift)| *shift),
+    })
+}
+
+/// The digits `t̂` the B stage of `outer_plan` commits for one source's inner
+/// rows, with `T_T` when the plan shifts them to decompose `x̄ + T_T·1`
+/// ([`crate::projected_l2::shift_field_planes`]). The consuming level's
+/// witness build shifts the same rows' digits the same way and checks its
+/// shift against the `T_T` sent.
+fn outer_digits<F, const D_A: usize, const D_B: usize>(
+    rows: &RingVec<F>,
+    inner_plan: &CommitInnerPlan,
+    outer_plan: &OuterCommitPlan,
+) -> Result<(DigitBlocks, Option<F>), AkitaError>
+where
+    F: Field + CanonicalEncoding,
+{
+    let expected_rows = inner_plan
+        .num_live_blocks
+        .checked_mul(inner_plan.n_a)
+        .ok_or_else(|| AkitaError::Internal("inner commitment row count overflow".into()))?;
+    if rows.ring_dim() != D_A || rows.count() != expected_rows {
+        return Err(AkitaError::Internal(
+            "resident inner commitment row shape is invalid".into(),
+        ));
+    }
+    let typed = rows.as_ring_slice::<D_A>().map_err(|_| {
+        AkitaError::Internal("resident inner commitment ring storage is invalid".into())
+    })?;
+    let blocks = typed.chunks_exact(inner_plan.n_a).collect::<Vec<_>>();
+    if blocks.len() != inner_plan.num_live_blocks {
+        return Err(AkitaError::Internal(
+            "resident inner commitment block geometry is invalid".into(),
+        ));
+    }
+    let (depth, log_basis) = (outer_plan.num_digits_outer(), outer_plan.log_basis_outer());
+    #[cfg_attr(not(feature = "projected-l2"), expect(unused_mut))]
+    let mut t_hat = decompose_commit_blocks_into::<F, D_A, D_B>(&blocks, depth, log_basis)?;
+    #[cfg(feature = "projected-l2")]
+    if outer_plan.shifts_inner_image() {
+        let shift = crate::projected_l2::shift_field_planes::<F, D_B>(
+            t_hat.typed_planes_mut::<D_B>()?,
+            depth,
+            log_basis,
+        )?;
+        return Ok((t_hat, Some(shift)));
+    }
+    Ok((t_hat, None))
 }
 
 /// Commit every B slice of one group, appending `randomness` (slice-major,
@@ -441,7 +474,7 @@ impl<'a, F: Field, E> CpuOuterCommitOperation<'a, F, E> {
         inner_plan: &CommitInnerPlan,
         outer_plan: &OuterCommitPlan,
         rows: &[&RingVec<F>],
-    ) -> Result<RingVec<F>, AkitaError>
+    ) -> Result<OuterCommitOutput<F>, AkitaError>
     where
         F: CanonicalEncoding,
     {
@@ -473,7 +506,7 @@ where
         &self,
         plan: &crate::commitment::UncompressedCommitPlan,
         inner: InnerImageInput<'_, F>,
-    ) -> Result<RingVec<F>, AkitaError> {
+    ) -> Result<OuterCommitOutput<F>, AkitaError> {
         let inner_plan = *plan.inner();
         let outer_plan = plan.outer();
         match inner {

@@ -70,6 +70,10 @@ where
     pub(in crate::protocol::prove) evaluation_trace_claim_coefficients: Vec<E>,
     pub(in crate::protocol::prove) evaluation_trace_basis: BasisMode,
     pub(in crate::protocol::prove) row_coefficients: Option<Vec<E>>,
+    /// `T_E` from the level's opening payload and `T_T` from its
+    /// predecessor's shift message, on a projected-L2 level that shifts them.
+    pub(in crate::protocol::prove) opening_shift: Option<F>,
+    pub(in crate::protocol::prove) inner_image_shift: Option<F>,
 }
 
 /// Bind scheduled opening messages and construct an opaque recursive witness.
@@ -96,6 +100,7 @@ pub(super) fn prepare_fold<'claims, 'source, F, E, B, C>(
     expected_witness_len: usize,
     commitment_ring_dimension: usize,
     run_eor: bool,
+    inner_image_shift: Option<F>,
 ) -> Result<PreparedFold<F, E, B>, crate::FoldResponseError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
@@ -306,6 +311,7 @@ where
         groups: relation_groups,
         trace_claim,
         row_coefficients,
+        opening_shift,
     } = RingRelationProver::prepare::<F, E, B, C>(
         opening,
         prepared_group_openings,
@@ -348,6 +354,8 @@ where
         evaluation_trace_claim_coefficients,
         evaluation_trace_basis: basis,
         row_coefficients,
+        opening_shift,
+        inner_image_shift,
     })
 }
 
@@ -408,9 +416,9 @@ where
 /// What a projected-L2 level's accepted fold attempt bound after its
 /// successor witness; a prover without the norm check has none.
 #[cfg(feature = "projected-l2")]
-type ProjectedFront = projected::ProjectedL2Front;
+type ProjectedFront<F> = projected::ProjectedL2Front<F>;
 #[cfg(not(feature = "projected-l2"))]
-type ProjectedFront = std::convert::Infallible;
+type ProjectedFront<F> = (std::convert::Infallible, std::marker::PhantomData<F>);
 
 #[cfg(feature = "projected-l2")]
 fn projected_shape(
@@ -687,6 +695,8 @@ where
         evaluation_trace_claim_coefficients,
         evaluation_trace_basis,
         row_coefficients,
+        opening_shift,
+        inner_image_shift,
     } = prepared_fold;
     let next_opening_ring_dim = next_params.inner_ring_dimension();
     let fold_level =
@@ -705,6 +715,12 @@ where
             // A prover built without the projected L2 norm check refuses a
             // projected-L2 level here, before its successor witness.
             fold_shape.digit_range_plan()?;
+            if opening_shift.is_some() || inner_image_shift.is_some() {
+                return Err(AkitaError::Internal(
+                    "a digit-range level carries projected L2 segment shifts".into(),
+                )
+                .into());
+            }
             let committed = commit_next_witness::<F, E, B, C>(
                 backend,
                 grinding,
@@ -714,7 +730,7 @@ where
                 next_witness_binding,
                 witness_handle,
             )?;
-            (instance, committed, Option::<ProjectedFront>::None)
+            (instance, committed, Option::<ProjectedFront<F>>::None)
         }
         #[cfg(feature = "projected-l2")]
         FoldResponse::Pending(pending) => {
@@ -733,6 +749,10 @@ where
                 next_params,
                 expected_output_witness_len,
                 next_witness_binding,
+                projected::SegmentShifts {
+                    opening: opening_shift,
+                    inner_image: inner_image_shift,
+                },
             )?;
             (instance, committed, Some(front))
         }
@@ -752,10 +772,14 @@ where
         &commitment_material_handle,
     )?;
     #[cfg(feature = "projected-l2")]
+    let successor_inner_image_shift = projected
+        .as_ref()
+        .and_then(projected::ProjectedL2Front::successor_inner_image_shift);
+    #[cfg(not(feature = "projected-l2"))]
+    let successor_inner_image_shift = None;
+    #[cfg(feature = "projected-l2")]
     let projected = projected
-        .map(|front| {
-            front.draw_lambda::<F, E, C>(grinding, fold_level, projected_shape(&fold_shape)?)
-        })
+        .map(|front| front.draw_lambda::<E, C>(grinding, fold_level, projected_shape(&fold_shape)?))
         .transpose()?;
     let next_opening_source_len = committed_witness_len / next_opening_ring_dim;
     let relation_range_image_plan = ring_switch_relation_plan::<F, E>(
@@ -829,7 +853,7 @@ where
             let compression_batching =
                 prepare_compression_binary::<F, E, _, C>(grinding, fold_level, &rs)?;
             (
-                NormCheckProof::ProjectedL2(front.terms::<F, C>(
+                NormCheckProof::ProjectedL2(front.terms::<C>(
                     grinding,
                     fold_level,
                     projected_shape(&fold_shape)?,
@@ -933,6 +957,7 @@ where
                 sumcheck_challenges,
                 opening: w_eval,
                 setup_prefix_opening,
+                inner_image_shift: successor_inner_image_shift,
             },
         },
     })

@@ -76,7 +76,7 @@ pub(crate) use levels::{
 };
 #[cfg(feature = "projected-l2")]
 pub use projected_l2_terms::{
-    LinearSumTerm, ProjectedL2Terms, ProjectedSquareTerm, ProjectionTerm,
+    LinearSumTerm, ProjectedL2LevelShifts, ProjectedL2Terms, ProjectedSquareTerm, ProjectionTerm,
 };
 pub use relation::{
     assemble_compressed_relation_rhs, assemble_relation_rhs, generate_relation_rhs,
@@ -88,7 +88,9 @@ pub use relation_range_image::{
     reconstruct_l2_sq_from_gram, PhysicalResponsePlan, RelationRangeImageGroupPlan,
     RelationRangeImagePlan,
 };
-pub use relation_sumcheck::{NormCheckTerms, RelationSumcheckWeights, ResponseNormTerm};
+pub use relation_sumcheck::{
+    NormCheckTerms, RelationSumcheckWeights, ResponseNormTerm, SegmentShiftScales,
+};
 pub use relation_weight_event::{RelationWeightContribution, RelationWeightEvent};
 pub use ring_relation::{
     CoefficientPackingChallenges, RingRelationGroupOpening, RingRelationGroupOpeningView,

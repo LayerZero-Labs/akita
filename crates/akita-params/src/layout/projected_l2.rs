@@ -34,15 +34,16 @@ pub use filter::{ChallengeFilter, FoldChallengeRule, TerminalSource};
 pub use placement::{ProjectedL2Placement, ProjectedResponseDigits};
 use planes::digit_norm_bound;
 pub use planes::ResponsePlanes;
-pub use response_cap::{projected_acceptance_cap, FoldAcceptance};
 pub(crate) use response_cap::{
-    projected_digit_abs, response_plane_envelope, response_top_plane, top_plane_scale,
-    TopPlaneScale,
+    field_segment_digit_abs, projected_digit_abs, response_plane_envelope, response_top_plane,
+    ResponsePlaneWeights,
 };
+pub use response_cap::{projected_acceptance_cap, FoldAcceptance};
 pub use shape::{
-    ProjectedCellBounds, ProjectedL2Shape, ProjectedPartShape, ProjectedSquareSet, ResponseShift,
-    ShiftedResponseSums,
+    FieldSegmentShift, ProjectedCellBounds, ProjectedL2Shape, ProjectedPartShape,
+    ProjectedSquareSet, ResponseShift, ShiftedResponseSums,
 };
+pub(crate) use shift::field_segment_shift_stays_balanced;
 pub use shift::{choose_response_shift, signed_value_bytes};
 use shift::{
     response_shift_bound, shifted_lower_plane_cap, shifted_response_norm_cap, shifted_top_plane_cap,
@@ -61,6 +62,7 @@ pub(crate) fn derive_shape(
     _extension_degree: usize,
     _domain_vars: usize,
     _predecessor_coeff_abs: Option<u64>,
+    _successor_inner_image_shift: bool,
 ) -> Result<ProjectedL2Shape, AkitaError> {
     Err(AkitaError::UnsupportedSchedule(
         "projected L2 norm check requires the projected-l2 feature".into(),

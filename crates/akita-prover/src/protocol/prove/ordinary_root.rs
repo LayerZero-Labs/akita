@@ -159,6 +159,7 @@ where
         schedule.root.output_witness_len,
         next_params.inner_ring_dimension(),
         false,
+        None,
     )?;
     prove_fold::<Cfg::Field, Cfg::ExtField, B, C>(
         expanded,

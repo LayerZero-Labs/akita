@@ -676,6 +676,32 @@ impl ProjectedL2Fixture {
         self
     }
 
+    /// The fixture with `num_digits` inner-image digits, its segments and
+    /// matrices derived again at A's stored response cap.
+    pub fn with_outer_digits(mut self, num_digits: usize) -> Self {
+        let InnerCommitSecurityRoute::L2 {
+            response_l2_sq_cap, ..
+        } = self.lp.inner().matrix.security_route()
+        else {
+            panic!("L2 A")
+        };
+        let group = self.lp.own_group();
+        self.lp = self
+            .lp
+            .with_decomp(
+                group.num_positions_per_block(),
+                group.num_live_ring_elements_per_claim(),
+                group.num_digits_inner(),
+                num_digits,
+                group.num_digits_open(),
+            )
+            .unwrap();
+        self.set_lens(self.segments());
+        self.price(response_l2_sq_cap);
+        assert_eq!(self.segments(), self.lens(), "pricing moves no segment");
+        self
+    }
+
     /// The Euclidean table key of the bucket holding `collision_l2_sq`.
     pub fn l2_key(collision_l2_sq: u128) -> SisL2TableKey {
         sis_l2_table_key_for_collision_sq(

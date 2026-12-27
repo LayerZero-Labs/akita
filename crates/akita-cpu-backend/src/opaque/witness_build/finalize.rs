@@ -1,6 +1,8 @@
 use super::assembly::GroupFoldedOpening;
 use super::builder::CpuRecursiveWitnessBuilder;
-use super::compression_emission::{emit_packed_negative_binary, quotient_digits};
+use super::compression_emission::{
+    emit_packed_negative_binary, negative_digit_count, quotient_digits,
+};
 use super::compression_witness::{CompressionSourceId, CompressionWitnessMaterialization};
 use super::relation_quotient::{compute_multi_group_relation_quotient, RelationQuotientOutput};
 use crate::kernels::linear::decompose_commit_blocks_into;
@@ -13,8 +15,9 @@ use crate::validation::validate_i8_setup_log_basis;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::AkitaError;
 use akita_params::{
-    dispatch_for_field, r_decomp_levels, CommitmentRingDims, CommittedGroupParams, GadgetDigits,
-    RingRole, WitnessCoeffBound, WitnessLayout, WitnessUnitLayout,
+    dispatch_for_field, r_decomp_levels, CommitmentRingDims, CommittedGroupParams,
+    CompressionWitnessSpan, GadgetDigits, PackedNegativeBinary, RingRole, WitnessCoeffBound,
+    WitnessLayout, WitnessUnitLayout,
 };
 use akita_serialization::AkitaSerialize;
 use akita_types::{
@@ -114,6 +117,8 @@ pub(crate) struct RingRelationWitness<F: Field + CanonicalEncoding> {
     compression: Option<Arc<CompressionWitnessMaterialization<F>>>,
     /// D hiding randomness the opening payload was computed with.
     d_randomness: Vec<i8>,
+    #[cfg(feature = "projected-l2")]
+    inner_image_shift: Option<F>,
 }
 
 impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
@@ -127,12 +132,22 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
             d_quotients,
             compression,
             d_randomness: Vec::new(),
+            #[cfg(feature = "projected-l2")]
+            inner_image_shift: None,
         }
     }
 
     /// Attach the D hiding randomness the opening payload was computed with.
     pub(crate) fn with_d_randomness(mut self, d_randomness: Vec<i8>) -> Self {
         self.d_randomness = d_randomness;
+        self
+    }
+
+    /// Attach the sent `T_T` of the consumed commitment's inner-image digits
+    /// ([`crate::opaque::ValidatedRecursiveWitnessPlan::inner_image_shift`]).
+    #[cfg(feature = "projected-l2")]
+    pub(crate) fn with_inner_image_shift(mut self, inner_image_shift: Option<F>) -> Self {
+        self.inner_image_shift = inner_image_shift;
         self
     }
 }
@@ -502,6 +517,8 @@ where
         d_quotients,
         compression,
         d_randomness,
+        #[cfg(feature = "projected-l2")]
+        inner_image_shift,
     } = witness;
     if groups.len() != opening_batch.num_groups() {
         return Err(AkitaError::InvalidInput(
@@ -509,6 +526,15 @@ where
         ));
     }
     lp.validate_opening_batch(opening_batch)?;
+    #[cfg(feature = "projected-l2")]
+    if inner_image_shift.is_some()
+        && (opening_batch.num_groups() != 1
+            || opening_batch.group_layout(0)?.num_polynomials() != 1)
+    {
+        return Err(AkitaError::Internal(
+            "a shifted inner-image segment spans more than one commitment source".into(),
+        ));
+    }
     let mut owned = Vec::with_capacity(groups.len());
     for (group_index, group) in groups.into_iter().enumerate() {
         let group_lp = lp.group_params(opening_batch, group_index)?;
@@ -598,11 +624,30 @@ where
                             }
                             blocks.extend(typed_rows.chunks_exact(group_lp.a_rows_len()));
                         }
-                        decompose_commit_blocks_into::<F, D_G, D_B>(
-                            &blocks,
-                            group_lp.num_digits_outer(),
-                            group_lp.log_basis_outer(),
-                        )
+                        let (depth, log_basis) =
+                            (group_lp.num_digits_outer(), group_lp.log_basis_outer());
+                        #[cfg_attr(not(feature = "projected-l2"), expect(unused_mut))]
+                        let mut t_hat =
+                            decompose_commit_blocks_into::<F, D_G, D_B>(&blocks, depth, log_basis)?;
+                        // The predecessor's B stage shifted these digits by
+                        // the same rule. Decomposing `x̄ + T_T` instead can
+                        // wrap modulo `q`, so they are rebuilt and checked.
+                        #[cfg(feature = "projected-l2")]
+                        if let Some(sent) = inner_image_shift {
+                            let shift = crate::projected_l2::shift_field_planes::<F, D_B>(
+                                t_hat.typed_planes_mut::<D_B>()?,
+                                depth,
+                                log_basis,
+                            )?;
+                            if shift != sent {
+                                return Err(AkitaError::Internal(
+                                    "rebuilt inner-image digits carry a shift other than the \
+                                     sent one"
+                                        .into(),
+                                ));
+                            }
+                        }
+                        Ok(t_hat)
                     }
                 )
             }
@@ -712,6 +757,20 @@ where
         }
         response_shift = response_shift.or(unit_shift);
     }
+    let compression_flip = match (
+        lp.projected_l2
+            .as_ref()
+            .is_some_and(|form| form.shifts.compression_flip),
+        compression.as_deref(),
+    ) {
+        (false, _) => None,
+        (true, Some(compression)) => Some(choose_compression_flip(&witness_layout, compression)?),
+        (true, None) => {
+            return Err(AkitaError::Internal(
+                "a projected L2 flip bit on a level without compression material".into(),
+            ))
+        }
+    };
     {
         let _span = tracing::info_span!("ring_switch_emit_tail").entered();
         match tail {
@@ -722,7 +781,13 @@ where
                 r_decomp_levels::<F>(lp.open().digits.log_basis),
                 lp.open().digits.log_basis,
                 compression.as_deref(),
+                compression_flip == Some(true),
             )?,
+            PreparedWitnessTail::ReducedEvaluation if compression_flip.is_some() => {
+                return Err(AkitaError::UnsupportedSchedule(
+                    "a projected L2 flip bit under reduced evaluation".into(),
+                ))
+            }
             PreparedWitnessTail::ReducedEvaluation => {
                 emit_reduced_witness_tail(&mut out, &witness_layout, compression.as_deref())?
             }
@@ -747,6 +812,7 @@ where
         binding,
     )?;
     handle.response_shift = response_shift;
+    handle.compression_flip = compression_flip;
     Ok(handle)
 }
 
@@ -810,6 +876,7 @@ fn emit_witness_tail<F: Field + CanonicalEncoding>(
     levels: usize,
     log_basis: u32,
     compression: Option<&CompressionWitnessMaterialization<F>>,
+    flipped: bool,
 ) -> Result<(), AkitaError> {
     if layout.r_rows().len() != r.rows().len() || layout.quotient_depth() != Some(levels) {
         return Err(AkitaError::Internal(
@@ -886,6 +953,7 @@ fn emit_witness_tail<F: Field + CanonicalEncoding>(
                     })?,
                     source,
                     map_index,
+                    flipped,
                 )?;
             }
             WitnessTailEvent::IntegerQuotient {
@@ -1006,7 +1074,51 @@ fn emit_compression_witness_event<F: Field + CanonicalEncoding>(
     compression: &CompressionWitnessMaterialization<F>,
     source: CompressionSourceId,
     map_index: usize,
+    flipped: bool,
 ) -> Result<(), AkitaError> {
+    let (span, packed) = compression_span_digits(layout, compression, source, map_index)?;
+    emit_packed_negative_binary(
+        |offset, digits| out.write_at(offset, digits),
+        span,
+        packed,
+        flipped,
+    )
+}
+
+/// The flip bit `f` of a projected-L2 level's compression digits `I_C`:
+/// `1` exactly when more than half of the cells hold `−1`, so the committed
+/// cells hold at most `⌊|I_C|/2⌋` of them (`specs/projected-l2-norm-check.md`,
+/// Protocol: shifts and flip bits).
+fn choose_compression_flip<F: Field + CanonicalEncoding>(
+    layout: &WitnessLayout,
+    compression: &CompressionWitnessMaterialization<F>,
+) -> Result<bool, AkitaError> {
+    let (mut negative, mut cells) = (0usize, 0usize);
+    for layer in layout.compression_layers() {
+        let sources = layer
+            .f_spans()
+            .iter()
+            .map(|(group_index, _)| CompressionSourceId::Outer {
+                group_index: *group_index,
+            })
+            .chain(std::iter::once(CompressionSourceId::Opening));
+        for source in sources {
+            let (span, packed) =
+                compression_span_digits(layout, compression, source, layer.map_index())?;
+            negative += negative_digit_count(packed);
+            cells += span.range().len();
+        }
+    }
+    Ok(negative > cells / 2)
+}
+
+/// The witness span and packed digits of one compression source at one map.
+fn compression_span_digits<'a, F: Field + CanonicalEncoding>(
+    layout: &'a WitnessLayout,
+    compression: &'a CompressionWitnessMaterialization<F>,
+    source: CompressionSourceId,
+    map_index: usize,
+) -> Result<(&'a CompressionWitnessSpan, &'a PackedNegativeBinary), AkitaError> {
     let layer = layout.compression_layers().get(map_index).ok_or_else(|| {
         AkitaError::Internal("compression witness event refers to a missing layout layer".into())
     })?;
@@ -1032,7 +1144,7 @@ fn emit_compression_witness_event<F: Field + CanonicalEncoding>(
                 "compression witness event refers to a missing packed stage".into(),
             )
         })?;
-    emit_packed_negative_binary(|offset, digits| out.write_at(offset, digits), span, packed)
+    Ok((span, packed))
 }
 
 /// Write every group's B randomness and the D randomness into the randomness
@@ -1099,6 +1211,7 @@ fn emit_reduced_witness_tail<F: Field + CanonicalEncoding>(
                     group_index: *group_index,
                 },
                 layer.map_index(),
+                false,
             )?;
         }
         emit_compression_witness_event(
@@ -1107,6 +1220,7 @@ fn emit_reduced_witness_tail<F: Field + CanonicalEncoding>(
             compression,
             CompressionSourceId::Opening,
             layer.map_index(),
+            false,
         )?;
     }
     Ok(())
@@ -1195,7 +1309,7 @@ mod integer_quotient_tail_tests {
             WitnessCoeffBound::HalfOpen(4),
         )
         .expect("writer");
-        emit_witness_tail::<F>(&mut out, &layout, &r, levels, LOG_BASIS, None)
+        emit_witness_tail::<F>(&mut out, &layout, &r, levels, LOG_BASIS, None, false)
             .expect("tail with integer quotient rows is written in address order");
         assert_eq!(out.position(), second_r_start + r_len);
         let digits = out
@@ -1226,7 +1340,8 @@ mod integer_quotient_tail_tests {
             WitnessCoeffBound::HalfOpen(4),
         )
         .expect("writer");
-        let refused = emit_witness_tail::<F>(&mut out, &layout, &stray, levels, LOG_BASIS, None);
+        let refused =
+            emit_witness_tail::<F>(&mut out, &layout, &stray, levels, LOG_BASIS, None, false);
         assert!(refused.is_err());
     }
 
@@ -1310,7 +1425,7 @@ mod integer_quotient_tail_tests {
                 layout.live_coeff_len(),
                 WitnessCoeffBound::HalfOpen(4),
             )?;
-            emit_witness_tail::<F>(&mut out, &layout, &r, levels, FAULT_LOG_BASIS, None)?;
+            emit_witness_tail::<F>(&mut out, &layout, &r, levels, FAULT_LOG_BASIS, None, false)?;
             out.finish()
         });
         let digits = written
@@ -1334,7 +1449,7 @@ mod integer_quotient_tail_tests {
             WitnessCoeffBound::HalfOpen(4),
         )
         .expect("writer");
-        emit_witness_tail::<F>(&mut out, &layout, &r, levels, FAULT_LOG_BASIS, None)
+        emit_witness_tail::<F>(&mut out, &layout, &r, levels, FAULT_LOG_BASIS, None, false)
             .expect("honest tail");
         let digits = out
             .finish()
@@ -1367,7 +1482,7 @@ mod integer_quotient_tail_tests {
                 layout.live_coeff_len(),
                 WitnessCoeffBound::HalfOpen(4),
             )?;
-            emit_witness_tail::<F>(&mut out, &layout, &r, levels, FAULT_LOG_BASIS, None)?;
+            emit_witness_tail::<F>(&mut out, &layout, &r, levels, FAULT_LOG_BASIS, None, false)?;
             out.finish()
         });
         // Row 0, plane 0, coefficient 1: -2 becomes 6, outside [-4, 4).

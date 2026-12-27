@@ -207,6 +207,17 @@ impl<'a, F: Field, E: Field> RelationSumcheckTerms<'a, F, E> {
     pub fn compression_binary(&self) -> Option<CompressionBinaryTerm<'a, E>> {
         self.compression_binary
     }
+    /// Whether the committed compression digits `y'` stand for
+    /// `y = −y' − 1`: a projected-L2 level's flip bit `f = 1`.
+    pub fn compression_flipped(&self) -> bool {
+        match self.norm_check {
+            NormCheckInputs::RangeImage { .. } => false,
+            #[cfg(feature = "projected-l2")]
+            NormCheckInputs::ProjectedL2(projected) => {
+                projected.terms.compression_flip() == Some(true)
+            }
+        }
+    }
 
     /// The claims of the terms that only weight `w`: the relation, the
     /// opening and the response norm.

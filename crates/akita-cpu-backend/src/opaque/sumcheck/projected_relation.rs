@@ -3,10 +3,14 @@
 //! The sumcheck proves `Σ_x ω₀(x) + ω₁(x)·w(x) + ω₂(x)·w(x)(w(x)+1)` over
 //! dense tables, with the boundary corrections below:
 //!
-//! - `ω₀`, on a level that shifts its response by `T`: `−T·μ_Z` times the
-//!   relation weight on the response cells
-//!   ([`akita_types::ProjectedL2Terms::response_shift_scale`]);
-//! - `ω₁`: the relation, opening and compression-relation weights, each
+//! - `ω₀`, on a level that shifts a segment `g` by `T_g`: `−T_g·μ_g`
+//!   ([`akita_types::ProjectedL2Terms::shift_scales`]) times the weights that
+//!   read `g` recomposed: on `ẑ` the relation weight on its cells, on `ê` the
+//!   consistency rows' and the evaluation-trace opening's, on `t̂` the inner
+//!   rows' ([`CompiledStage2Weights::recomposed_et`]); under a
+//!   flip bit `f = 1`, `−ω_C` on the compression digits;
+//! - `ω₁`: the relation, opening and compression-relation weights, the
+//!   compression digits' under a flip bit `f = 1` negated, each
 //!   square set's `−ρ_σ·χ_σ`, each part's merged projection weights
 //!   `χ_{P_j}·Π_jᵀ(ρ_{Π,j}·λ_j)`, and on a shifted level each plane's
 //!   `ρ_{L,k}·χ_{Z,k}`;
@@ -130,6 +134,8 @@ where
             response_norm,
             ordinary,
             linear: mut sparse_linear,
+            public: sparse_public,
+            recomposed_et,
             binary,
         } = weights;
         if response_norm.is_some() {
@@ -165,21 +171,34 @@ where
             .map(|binary| binary_weights(&binary, domain_len))
             .transpose()?
             .unwrap_or_default();
-        if sparse_linear
-            .last()
-            .is_some_and(|&(index, _)| index >= domain_len)
-        {
+        if [&sparse_linear, &sparse_public].iter().any(|weights| {
+            weights
+                .last()
+                .is_some_and(|&(index, _)| index >= domain_len)
+        }) {
             return Err(AkitaError::Internal(
                 "sparse Stage 2 weights exceed the domain".into(),
             ));
         }
-        let fill = Stage2Fill::new(shape, relation, opening, sparse_linear, binary, projected)?;
+        let fill = Stage2Fill::new(
+            shape,
+            relation,
+            recomposed_et,
+            opening,
+            Stage2Sparse {
+                linear: sparse_linear,
+                quadratic: binary,
+                public: sparse_public,
+            },
+            projected,
+        )?;
         let mut linear = linear;
         let mut quadratic = vec![E::zero(); domain_len];
-        let mut public = fill
-            .response_shift
-            .as_ref()
-            .map(|_| vec![E::zero(); domain_len]);
+        let mut public = (fill.response_shift.is_some()
+            || fill.opening_shift.is_some()
+            || fill.inner_image_shift.is_some()
+            || !fill.sparse_public.is_empty())
+        .then(|| vec![E::zero(); domain_len]);
         let round_zero = witness.dispatch(RoundZeroFill {
             fill: &fill,
             linear: &mut linear,
@@ -363,11 +382,16 @@ struct Stage2Fill<'a, E: Field + 'static> {
     /// Factored relation weights, written into `ω₁`; `None` when `ω₁`
     /// starts as the reduced relation table.
     relation: Option<RelationWeightFactorization<E>>,
+    /// The recomposed `ê` and `t̂` lanes under `relation`'s common alpha
+    /// factor, on a level that shifts either.
+    recomposed_et: Option<Vec<E>>,
     opening: PreparedProverLinearTerms<E>,
     /// Sparse `ω₁` weights, by increasing cell.
     sparse_linear: Vec<(usize, E)>,
     /// Sparse `ω₂` weights, by increasing cell.
     sparse_quadratic: Vec<(usize, E)>,
+    /// Sparse `ω₀` weights, by increasing cell.
+    sparse_public: Vec<(usize, E)>,
     /// `−ρ_σ` and `ρ_σ` in square-set order.
     square_linear: Vec<E>,
     square_quadratic: Vec<E>,
@@ -375,15 +399,26 @@ struct Stage2Fill<'a, E: Field + 'static> {
     parts: Vec<(PreparedTranspose<E, Arc<Projection>>, PartCells)>,
     /// The response cells and `−T·μ_Z`, on a level that shifts its response.
     response_shift: Option<(Range<usize>, E)>,
+    /// The opening cells and `−T_E·μ_E`, on a level that shifts `ê`.
+    opening_shift: Option<(Range<usize>, E)>,
+    /// The inner-image cells and `−T_T·μ_T`, on a level that shifts `t̂`.
+    inner_image_shift: Option<(Range<usize>, E)>,
+}
+
+/// A level's sparse `ω₁`, `ω₂` and `ω₀` weights, each by increasing cell.
+struct Stage2Sparse<E> {
+    linear: Vec<(usize, E)>,
+    quadratic: Vec<(usize, E)>,
+    public: Vec<(usize, E)>,
 }
 
 impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
     fn new(
         shape: &'a ProjectedL2Shape,
         relation: Option<RelationWeightFactorization<E>>,
+        recomposed_et: Option<Vec<E>>,
         opening: PreparedProverLinearTerms<E>,
-        sparse_linear: Vec<(usize, E)>,
-        sparse_quadratic: Vec<(usize, E)>,
+        sparse: Stage2Sparse<E>,
         projected: ProjectedL2NormCheckInputs<'_, E>,
     ) -> Result<Self, AkitaError> {
         let terms = projected.terms;
@@ -411,9 +446,33 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
                 })?;
             square_linear[set] += *term.batching();
         }
-        let response_shift = terms
-            .response_shift_scale()
-            .map(|&scale| {
+        let scales = terms.shift_scales();
+        let segment_shift = |segment: Option<&akita_params::FieldSegmentShift>,
+                             scale: Option<E>| {
+            match (segment, scale) {
+                (Some(segment), Some(scale)) => Ok(Some((segment.span(), scale))),
+                (None, None) => Ok(None),
+                _ => Err(AkitaError::Internal(
+                    "a segment shift differs from the level's shape".into(),
+                )),
+            }
+        };
+        let opening_shift = segment_shift(shape.opening_shift(), scales.opening)?;
+        let inner_image_shift = segment_shift(shape.inner_image_shift(), scales.inner_image)?;
+        let shifts_et = opening_shift.is_some() || inner_image_shift.is_some();
+        let lanes_match = match (&relation, &recomposed_et) {
+            (Some(relation), Some(lanes)) => lanes.len() == relation.relation_lane_weights().len(),
+            (_, None) => true,
+            (None, Some(_)) => false,
+        };
+        if shifts_et != recomposed_et.is_some() || !lanes_match {
+            return Err(AkitaError::Internal(
+                "recomposed relation lanes differ from the level's segment shifts".into(),
+            ));
+        }
+        let response_shift = scales
+            .response
+            .map(|scale| {
                 let span = shape
                     .square_set_cells()
                     .find_map(|cells| match cells {
@@ -446,13 +505,17 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
         Ok(Self {
             shape,
             relation,
+            recomposed_et,
             opening,
-            sparse_linear,
-            sparse_quadratic,
+            sparse_linear: sparse.linear,
+            sparse_quadratic: sparse.quadratic,
+            sparse_public: sparse.public,
             square_linear,
             square_quadratic,
             parts,
             response_shift,
+            opening_shift,
+            inner_image_shift,
         })
     }
 
@@ -468,6 +531,8 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
         quadratic: &mut [E],
         public: Option<&mut [E]>,
     ) -> Result<(), AkitaError> {
+        let end = start + linear.len();
+        let within = |span: &Range<usize>| span.start.max(start)..span.end.min(end);
         if let Some(relation) = &self.relation {
             let alpha = relation.common_alpha_factor();
             let lanes = relation.relation_lane_weights();
@@ -475,13 +540,45 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
                 *slot = lanes[cell / alpha.len()] * alpha[cell % alpha.len()];
             }
         }
-        if let (Some((span, scale)), Some(public)) = (&self.response_shift, public) {
-            let cells = span.start.max(start)..span.end.min(start + linear.len());
-            for cell in cells {
-                public[cell - start] = *scale * linear[cell - start];
+        let mut opening = None;
+        if let Some(public) = public {
+            if let Some((span, scale)) = &self.response_shift {
+                for cell in within(span) {
+                    public[cell - start] = *scale * linear[cell - start];
+                }
             }
+            let recomposed = |public: &mut [E], (span, scale): &(Range<usize>, E)| {
+                if let (Some(relation), Some(lanes)) = (&self.relation, &self.recomposed_et) {
+                    let alpha = relation.common_alpha_factor();
+                    for cell in within(span) {
+                        public[cell - start] +=
+                            *scale * lanes[cell / alpha.len()] * alpha[cell % alpha.len()];
+                    }
+                }
+            };
+            if let Some(shift) = &self.inner_image_shift {
+                recomposed(public, shift);
+            }
+            if let Some(shift @ (span, scale)) = &self.opening_shift {
+                recomposed(public, shift);
+                // The evaluation-trace opening reads `ê` recomposed too.
+                let mut weights = vec![E::zero(); linear.len()];
+                self.opening.add_window(start, &mut weights);
+                for cell in within(span) {
+                    public[cell - start] += *scale * weights[cell - start];
+                }
+                opening = Some(weights);
+            }
+            add_sparse(&self.sparse_public, start, public);
         }
-        self.opening.add_window(start, linear);
+        match opening {
+            Some(weights) => {
+                for (slot, weight) in linear.iter_mut().zip(weights) {
+                    *slot += weight;
+                }
+            }
+            None => self.opening.add_window(start, linear),
+        }
         add_sparse(&self.sparse_linear, start, linear);
         add_square_set_weights(self.shape, &self.square_linear, start, linear)?;
         for (prepared, part) in &self.parts {

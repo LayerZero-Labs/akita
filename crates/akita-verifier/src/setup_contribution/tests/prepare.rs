@@ -182,8 +182,9 @@ fn deferred_structured_setup_supports_empty_chunk_slots() {
         expected
     );
     assert_eq!(
-        scan.evaluate_structured_group_cached::<F>(0, &block_challenges, &opening_a_evals)
-            .unwrap(),
+        scan.evaluate_structured_segments_cached::<F>(0, &block_challenges, &opening_a_evals)
+            .unwrap()
+            .total(),
         expected
     );
 }

@@ -610,15 +610,16 @@ impl FoldSchedule {
                 .any(|fold| fold.params.projected_l2.is_some())
     }
 
-    /// Whether a nonterminal fold of the schedule shifts its projected-L2
-    /// response, whose verifier evaluates the `A` role's setup share itself
-    /// (`specs/projected-l2-norm-check.md`, shift rules).
+    /// Whether a nonterminal fold of the schedule shifts a projected-L2
+    /// segment, `ẑ`, `ê` or `t̂`, whose verifier evaluates its relation weight
+    /// from its own setup scan (`specs/projected-l2-norm-check.md`, shift
+    /// rules).
     #[must_use]
-    pub fn shifts_a_projected_response(&self) -> bool {
+    pub fn shifts_a_projected_segment(&self) -> bool {
         std::iter::once(&self.root)
             .chain(&self.recursive_folds)
             .filter_map(|fold| fold.params.projected_l2.as_ref())
-            .any(|stored| stored.shifts.response)
+            .any(|stored| stored.shifts.shifts_a_segment())
     }
 
     /// The predecessor of fold `level`, counting the root as level 0 and the

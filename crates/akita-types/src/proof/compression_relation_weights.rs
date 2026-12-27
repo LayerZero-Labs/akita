@@ -46,10 +46,13 @@ struct EvaluatedCompressionMatrix<E: Field> {
 ///
 /// Events are stored individually or, for the recomposition and column
 /// families, as `factored::Groups` of aligned progressions whose scalars
-/// share one table; both forms describe the same additive table.
+/// share one table; both forms describe the same additive table. The events
+/// and groups weigh the compression digits `I_C`; `quotient_events` weigh
+/// the compression rows' quotient digits, which a flip bit leaves alone.
 #[derive(Clone, Debug)]
 pub struct CompressionRelationWeights<E: Field> {
     events: Vec<CompressionRelationEvent<E>>,
+    quotient_events: Vec<CompressionRelationEvent<E>>,
     alpha_powers: Vec<E>,
     coefficient_block_len: usize,
     physical_field_len: usize,
@@ -156,8 +159,47 @@ impl<E: Field> CompressionRelationWeights<E> {
         alpha_exponent_start: usize,
         scalar: E,
     ) -> Result<(), AkitaError> {
+        if let Some(event) = self.checked_event(
+            physical_start,
+            coefficient_count,
+            alpha_exponent_start,
+            scalar,
+        )? {
+            self.events.push(event);
+        }
+        Ok(())
+    }
+
+    /// [`Self::push`] for an event on a quotient digit.
+    fn push_quotient(
+        &mut self,
+        physical_start: usize,
+        coefficient_count: usize,
+        alpha_exponent_start: usize,
+        scalar: E,
+    ) -> Result<(), AkitaError> {
+        if let Some(event) = self.checked_event(
+            physical_start,
+            coefficient_count,
+            alpha_exponent_start,
+            scalar,
+        )? {
+            self.quotient_events.push(event);
+        }
+        Ok(())
+    }
+
+    /// The event, `None` for a zero scalar, after the domain checks.
+    #[inline(always)]
+    fn checked_event(
+        &self,
+        physical_start: usize,
+        coefficient_count: usize,
+        alpha_exponent_start: usize,
+        scalar: E,
+    ) -> Result<Option<CompressionRelationEvent<E>>, AkitaError> {
         if scalar.is_zero() {
-            return Ok(());
+            return Ok(None);
         }
         let physical_end = physical_start
             .checked_add(coefficient_count)
@@ -179,13 +221,12 @@ impl<E: Field> CompressionRelationWeights<E> {
                 "compression relation event is outside its checked domain".into(),
             ));
         }
-        self.events.push(CompressionRelationEvent {
+        Ok(Some(CompressionRelationEvent {
             physical_start,
             coefficient_count,
             alpha_exponent_start,
             scalar,
-        });
-        Ok(())
+        }))
     }
 
     /// Materialize the complete padded linear-weight table.
@@ -204,7 +245,12 @@ impl<E: Field> CompressionRelationWeights<E> {
             });
         }
         let expanded = self.expanded_group_events()?;
-        for event in self.events.iter().chain(&expanded) {
+        for event in self
+            .events
+            .iter()
+            .chain(&expanded)
+            .chain(&self.quotient_events)
+        {
             let alpha = self
                 .alpha_powers
                 .get(
@@ -236,83 +282,32 @@ impl<E: Field> CompressionRelationWeights<E> {
     /// small collection of aligned witness intervals, so retaining the padded
     /// full-domain table would turn a sparse addend into an avoidable scan and
     /// allocation at every Stage-2 round.
-    ///
-    /// Events sorted by first coefficient split into clusters of overlapping
-    /// intervals. Each cluster accumulates densely over its own span, so no
-    /// per-coefficient sort is needed and clusters are independent.
     pub fn into_sparse_entries(mut self) -> Result<Vec<(usize, E)>, AkitaError> {
-        /// Coefficients per parallel task, rounded up to whole clusters.
-        const TASK_COEFFICIENTS: usize = 1 << 14;
         let expanded = self.expanded_group_events()?;
         self.events.extend(expanded);
+        self.events.append(&mut self.quotient_events);
         self.groups = factored::Groups::default();
-        self.events
-            .sort_unstable_by_key(|event| event.physical_start);
-        // `push` bounds every event inside the physical domain, so these
-        // ends cannot overflow.
-        let mut tasks = Vec::new();
-        let (mut task_start, mut task_coefficients, mut cluster_end) = (0, 0, 0);
-        for (index, event) in self.events.iter().enumerate() {
-            if event.physical_start >= cluster_end && task_coefficients >= TASK_COEFFICIENTS {
-                tasks.push(task_start..index);
-                (task_start, task_coefficients) = (index, 0);
-            }
-            task_coefficients += event.coefficient_count;
-            cluster_end = cluster_end.max(event.physical_start + event.coefficient_count);
+        sparse_entries(self.events, &self.alpha_powers)
+    }
+
+    /// The prover's entries under flip bit `f = 1`, `(ω₁, ω₀)`: the
+    /// compression digits' weight `ω_C` enters `ω₁` as `(1 − 2f)·ω_C = −ω_C`
+    /// beside the quotient digits' weight, and `ω₀` as `−f·ω_C = −ω_C`
+    /// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
+    /// Each list is sorted by cell.
+    pub fn into_flipped_sparse_entries(
+        mut self,
+    ) -> Result<(SparseEntries<E>, SparseEntries<E>), AkitaError> {
+        let expanded = self.expanded_group_events()?;
+        self.events.extend(expanded);
+        for event in &mut self.events {
+            event.scalar = -event.scalar;
         }
-        tasks.push(task_start..self.events.len());
-        let events = &self.events;
-        let alpha_powers = &self.alpha_powers;
-        let entries = cfg_into_iter!(tasks)
-            .map(|task| {
-                let mut entries = Vec::new();
-                let mut dense = Vec::new();
-                let mut rest = &events[task];
-                while let Some(first) = rest.first() {
-                    let cluster_start = first.physical_start;
-                    let mut cluster_end = cluster_start + first.coefficient_count;
-                    let cluster_len = 1 + rest[1..]
-                        .iter()
-                        .take_while(|event| {
-                            let overlaps = event.physical_start < cluster_end;
-                            if overlaps {
-                                cluster_end =
-                                    cluster_end.max(event.physical_start + event.coefficient_count);
-                            }
-                            overlaps
-                        })
-                        .count();
-                    let (cluster, tail) = rest.split_at(cluster_len);
-                    rest = tail;
-                    dense.clear();
-                    dense.resize(cluster_end - cluster_start, E::zero());
-                    for event in cluster {
-                        let powers = alpha_powers
-                            .get(event.alpha_exponent_start..)
-                            .and_then(|powers| powers.get(..event.coefficient_count))
-                            .ok_or_else(|| {
-                                AkitaError::Internal(
-                                    "sparse compression event alpha span exceeds the power table"
-                                        .into(),
-                                )
-                            })?;
-                        let offset = event.physical_start - cluster_start;
-                        for (weight, &power) in dense[offset..].iter_mut().zip(powers) {
-                            *weight += event.scalar * power;
-                        }
-                    }
-                    entries.extend(
-                        dense
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, weight)| !weight.is_zero())
-                            .map(|(offset, &weight)| (cluster_start + offset, weight)),
-                    );
-                }
-                Ok(entries)
-            })
-            .collect::<Result<Vec<_>, AkitaError>>()?;
-        Ok(entries.concat())
+        let public = sparse_entries(self.events, &self.alpha_powers)?;
+        let mut linear = public.clone();
+        linear.extend(sparse_entries(self.quotient_events, &self.alpha_powers)?);
+        linear.sort_unstable_by_key(|&(cell, _)| cell);
+        Ok((linear, public))
     }
 
     /// Evaluate the table's multilinear extension at one full witness point.
@@ -326,8 +321,25 @@ impl<E: Field> CompressionRelationWeights<E> {
         Ok(events + self.evaluate_groups_at_point(point)?)
     }
 
-    /// The multilinear extension of the ungrouped events at `point`.
+    /// The multilinear extension of the ungrouped events, quotient events
+    /// included, at `point`.
     fn evaluate_events_at_point(&self, point: &[E]) -> Result<E, AkitaError> {
+        Ok(self.evaluate_event_list_at_point(&self.events, point)?
+            + self.evaluate_event_list_at_point(&self.quotient_events, point)?)
+    }
+
+    /// The multilinear extension of the quotient events alone at `point`:
+    /// [`Self::evaluate_at_point`] less the compression digits' weight `ω_C`.
+    pub fn evaluate_quotients_at_point(&self, point: &[E]) -> Result<E, AkitaError> {
+        self.evaluate_event_list_at_point(&self.quotient_events, point)
+    }
+
+    /// The multilinear extension of `events` at `point`.
+    fn evaluate_event_list_at_point(
+        &self,
+        events: &[CompressionRelationEvent<E>],
+        point: &[E],
+    ) -> Result<E, AkitaError> {
         if checked::pow2(point.len()) != Some(self.physical_field_len) {
             return Err(AkitaError::InvalidSize {
                 expected: self.physical_field_len.trailing_zeros() as usize,
@@ -342,7 +354,7 @@ impl<E: Field> CompressionRelationWeights<E> {
         // product sum lets a field-inline guest form every product in its
         // register file.
         let mut terms = [[E::zero(); 4]; 32];
-        for batch in self.events.chunks(terms.len()) {
+        for batch in events.chunks(terms.len()) {
             for (event, term) in batch.iter().zip(&mut terms) {
                 // `push` admits only power-of-two counts, so a mask tests
                 // alignment (a Jolt guest expands `remu` into many rows).
@@ -441,6 +453,87 @@ impl<E: Field> CompressionRelationWeights<E> {
         }
         Ok(evaluation)
     }
+}
+
+/// Nonzero physical entries `(cell, weight)`, sorted by cell.
+type SparseEntries<E> = Vec<(usize, E)>;
+
+/// `events` accumulated into sorted nonzero physical entries.
+///
+/// Events sorted by first coefficient split into clusters of overlapping
+/// intervals. Each cluster accumulates densely over its own span, so no
+/// per-coefficient sort is needed and clusters are independent.
+fn sparse_entries<E: Field>(
+    mut events: Vec<CompressionRelationEvent<E>>,
+    alpha_powers: &[E],
+) -> Result<SparseEntries<E>, AkitaError> {
+    /// Coefficients per parallel task, rounded up to whole clusters.
+    const TASK_COEFFICIENTS: usize = 1 << 14;
+    events.sort_unstable_by_key(|event| event.physical_start);
+    // `push` bounds every event inside the physical domain, so these
+    // ends cannot overflow.
+    let mut tasks = Vec::new();
+    let (mut task_start, mut task_coefficients, mut cluster_end) = (0, 0, 0);
+    for (index, event) in events.iter().enumerate() {
+        if event.physical_start >= cluster_end && task_coefficients >= TASK_COEFFICIENTS {
+            tasks.push(task_start..index);
+            (task_start, task_coefficients) = (index, 0);
+        }
+        task_coefficients += event.coefficient_count;
+        cluster_end = cluster_end.max(event.physical_start + event.coefficient_count);
+    }
+    tasks.push(task_start..events.len());
+    let events = &events;
+    let entries = cfg_into_iter!(tasks)
+        .map(|task| {
+            let mut entries = Vec::new();
+            let mut dense = Vec::new();
+            let mut rest = &events[task];
+            while let Some(first) = rest.first() {
+                let cluster_start = first.physical_start;
+                let mut cluster_end = cluster_start + first.coefficient_count;
+                let cluster_len = 1 + rest[1..]
+                    .iter()
+                    .take_while(|event| {
+                        let overlaps = event.physical_start < cluster_end;
+                        if overlaps {
+                            cluster_end =
+                                cluster_end.max(event.physical_start + event.coefficient_count);
+                        }
+                        overlaps
+                    })
+                    .count();
+                let (cluster, tail) = rest.split_at(cluster_len);
+                rest = tail;
+                dense.clear();
+                dense.resize(cluster_end - cluster_start, E::zero());
+                for event in cluster {
+                    let powers = alpha_powers
+                        .get(event.alpha_exponent_start..)
+                        .and_then(|powers| powers.get(..event.coefficient_count))
+                        .ok_or_else(|| {
+                            AkitaError::Internal(
+                                "sparse compression event alpha span exceeds the power table"
+                                    .into(),
+                            )
+                        })?;
+                    let offset = event.physical_start - cluster_start;
+                    for (weight, &power) in dense[offset..].iter_mut().zip(powers) {
+                        *weight += event.scalar * power;
+                    }
+                }
+                entries.extend(
+                    dense
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, weight)| !weight.is_zero())
+                        .map(|(offset, &weight)| (cluster_start + offset, weight)),
+                );
+            }
+            Ok(entries)
+        })
+        .collect::<Result<Vec<_>, AkitaError>>()?;
+    Ok(entries.concat())
 }
 
 /// Push one recomposition as individual events (the fallback of
@@ -706,6 +799,7 @@ where
         })?;
     let mut weights = CompressionRelationWeights {
         events: Vec::new(),
+        quotient_events: Vec::new(),
         alpha_powers: scalar_powers(alpha, maximum_dimension),
         coefficient_block_len,
         physical_field_len,
@@ -807,7 +901,7 @@ where
         .into_iter()
         .enumerate()
         {
-            weights.push(
+            weights.push_quotient(
                 witness_layout.r_coefficient_index(row_index, digit, 0, 0)?,
                 map.ring_dimension(),
                 0,
@@ -838,6 +932,7 @@ mod tests {
         for event_count in [0, 1, 3, 31, 32, 33, 64, 65] {
             let mut weights = CompressionRelationWeights {
                 events: Vec::new(),
+                quotient_events: Vec::new(),
                 alpha_powers: (1..=16).map(F::from_u64).collect(),
                 coefficient_block_len: 2,
                 physical_field_len: 16,
@@ -861,6 +956,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_flip_negates_the_digit_weights_and_keeps_the_quotient_weights() {
+        let empty = || CompressionRelationWeights {
+            events: Vec::new(),
+            quotient_events: Vec::new(),
+            alpha_powers: (1..=16).map(F::from_u64).collect(),
+            coefficient_block_len: 2,
+            physical_field_len: 16,
+            groups: factored::Groups::default(),
+        };
+        let (mut weights, mut digits, mut quotients) = (empty(), empty(), empty());
+        for table in [&mut weights, &mut digits] {
+            table.push(0, 4, 0, F::from_u64(3)).unwrap();
+            table.push(2, 2, 4, F::from_u64(5)).unwrap();
+        }
+        weights.push_quotient(8, 4, 2, F::from_u64(7)).unwrap();
+        quotients.push(8, 4, 2, F::from_u64(7)).unwrap();
+        let dense = |table: &CompressionRelationWeights<F>| table.materialize_dense().unwrap();
+        let nonzero = |table: Vec<F>| {
+            table
+                .into_iter()
+                .enumerate()
+                .filter(|(_, weight)| !weight.is_zero())
+                .collect::<Vec<_>>()
+        };
+        let point = [11, 13, 17, 19].map(F::from_u64);
+        assert_eq!(
+            weights.evaluate_quotients_at_point(&point).unwrap(),
+            multilinear_eval(&dense(&quotients), &point).unwrap()
+        );
+        assert_eq!(
+            weights.evaluate_at_point(&point).unwrap(),
+            multilinear_eval(&dense(&weights), &point).unwrap()
+        );
+        let negated: Vec<F> = dense(&digits).into_iter().map(|weight| -weight).collect();
+        let (linear, public) = weights.clone().into_flipped_sparse_entries().unwrap();
+        assert_eq!(public, nonzero(negated.clone()));
+        assert_eq!(
+            linear,
+            nonzero(
+                negated
+                    .iter()
+                    .zip(dense(&quotients))
+                    .map(|(&digit, quotient)| digit + quotient)
+                    .collect()
+            )
+        );
+        assert_eq!(
+            weights.into_sparse_entries().unwrap(),
+            nonzero(
+                dense(&digits)
+                    .iter()
+                    .zip(dense(&quotients))
+                    .map(|(&d, q)| d + q)
+                    .collect()
+            )
+        );
+    }
+
     /// Unsorted, overlapping, cancelling, and task-spanning events give the
     /// nonzero entries of the dense table in index order.
     #[test]
@@ -868,6 +1022,7 @@ mod tests {
         let physical_field_len = 1 << 16;
         let mut weights = CompressionRelationWeights {
             events: Vec::new(),
+            quotient_events: Vec::new(),
             alpha_powers: (1..=4096).map(F::from_u64).collect(),
             coefficient_block_len: 8,
             physical_field_len,

@@ -96,6 +96,17 @@ impl<F: Field + CanonicalEncoding + 'static, E> CpuBackend<F, E> {
         {
             return Err(AkitaError::InvalidProof);
         }
+        // The flip bit is chosen over every compression span of the whole
+        // witness, which a patch set does not report.
+        if level
+            .projected_l2
+            .as_ref()
+            .is_some_and(|form| form.shifts.compression_flip)
+        {
+            return Err(AkitaError::UnsupportedSchedule(
+                "compression witness patches of a level with a projected L2 flip bit".into(),
+            ));
+        }
         let quotient_plan = RelationQuotientPlan::for_field_bits(level, F::MODULUS_BITS)?;
         witness_layout.validate_tail(level, relation_layout, quotient_plan)?;
         let opening_plan = relation_layout.opening_compression_plan()?;
@@ -158,6 +169,7 @@ impl<F: Field + CanonicalEncoding + 'static, E> CpuBackend<F, E> {
                     },
                     span,
                     packed,
+                    false,
                 )?;
                 patches.push(PortableWitnessPatch {
                     offset: span.range().start,

@@ -32,6 +32,11 @@ pub struct CpuCommitmentMaterialHandle<F: Field> {
     pub(super) source_count: usize,
     commitment_id: Option<u128>,
     public_commitment: Option<RingVec<F>>,
+    /// The B stage's `T_T` of the committed inner-image digits, for a
+    /// successor that shifts them
+    /// ([`OuterCommitOutput`](crate::commitment::OuterCommitOutput)).
+    #[cfg(feature = "projected-l2")]
+    pub(crate) inner_image_shift: Option<F>,
 }
 
 impl<F: Field> CpuCommitmentMaterialHandle<F> {
@@ -159,6 +164,8 @@ where
             inner,
             compression,
             source_count,
+            #[cfg(feature = "projected-l2")]
+            inner_image_shift: None,
         })
     }
 }
