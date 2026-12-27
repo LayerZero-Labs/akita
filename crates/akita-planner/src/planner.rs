@@ -551,7 +551,7 @@ pub fn find_schedule_for_test_relation_mode(
 }
 
 /// Build a schedule that places the projected-L2 level the policy names,
-/// whether or not it is the cheaper route there.
+/// whether or not it is the cheaper route there, followed by `suffix`.
 #[cfg(feature = "test-support")]
 pub fn find_schedule_with_required_projected_l2_level(
     key: &ScheduleLookupKey,
@@ -562,6 +562,7 @@ pub fn find_schedule_with_required_projected_l2_level(
         usize,
     )
         -> Result<akita_challenges::FoldChallengeDistribution, AkitaError>,
+    suffix: super::schedule_params::ProjectedL2Suffix,
 ) -> Result<PlannedFoldSchedule, AkitaError> {
     find_schedule_in_relation_order(
         key,
@@ -570,7 +571,7 @@ pub fn find_schedule_with_required_projected_l2_level(
         policy,
         ring_challenge_config,
         ScheduleSearchOptions {
-            projected_l2_route: super::schedule_params::ProjectedL2Route::Required,
+            projected_l2_route: super::schedule_params::ProjectedL2Route::Required(suffix),
             ..ScheduleSearchOptions::canonical()
         },
     )

@@ -152,6 +152,7 @@ impl IncomingWidthFixture {
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .unwrap();
@@ -523,6 +524,7 @@ fn memo_key_has_a_bounded_inline_size() {
     );
     assert!(
         size <= std::mem::size_of::<Option<crate::response_model::SourceMomentEstimate>>()
+            + std::mem::size_of::<Option<super::ProjectedAncestor>>()
             + 16 * std::mem::size_of::<usize>(),
         "memo keys must not embed the ownership body array: {size}"
     );

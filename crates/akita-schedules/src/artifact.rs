@@ -920,10 +920,15 @@ pub(crate) fn validate_schedule_challenge_hooks(
             params.fold_challenge_config,
             akita_params::OpeningMethod::EvaluationTrace,
             params.d_a(),
-            matches!(
-                params.inner.matrix.security_route(),
-                akita_params::InnerCommitSecurityRoute::L2 { .. }
-            ),
+            // A terminal reading a projected-L2 witness draws the production
+            // family of its ring dimension unfiltered.
+            match schedule.terminal_fold_challenge_rule() {
+                FoldChallengeRule::ProjectedL2(_) => false,
+                FoldChallengeRule::SelectiveL2 => matches!(
+                    params.inner.matrix.security_route(),
+                    akita_params::InnerCommitSecurityRoute::L2 { .. }
+                ),
+            },
             position,
         ),
     })

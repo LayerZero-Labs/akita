@@ -277,22 +277,49 @@ impl TerminalFoldParams {
         self.inner.matrix.ring_dimension()
     }
 
-    /// Fold-challenge family of the terminal response.
+    /// Fold-challenge family of the terminal response under `rule`, the
+    /// schedule's [`FoldSchedule::terminal_fold_challenge_rule`].
     ///
-    /// A calibrated L2 route draws under its operator-norm rejection; an
-    /// L-infinity route draws the unfiltered family.
+    /// Under the selective-L2 rule a calibrated L2 route draws under its
+    /// operator-norm rejection and an L-infinity route draws the unfiltered
+    /// family. A terminal reading a projected-L2 witness draws the
+    /// production family of its ring dimension unfiltered.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for an L2 route without a
+    /// selective-L2 certificate under the selective-L2 rule, or an
+    /// unfiltered draw of another family, and
+    /// [`AkitaError::UnsupportedSchedule`] for a certified terminal draw.
     pub fn fold_challenge_family(
         &self,
+        rule: crate::FoldChallengeRule,
     ) -> Result<akita_challenges::FoldChallengeFamily, AkitaError> {
-        let rejection = match self.response_l2_sq_cap() {
-            Some(_) => Some(
-                self.fold_challenge_config
-                    .operator_norm_rejection(self.d_a())
-                    .ok_or_else(|| {
-                        AkitaError::InvalidSetup("unsupported terminal L2 challenge policy".into())
-                    })?,
-            ),
-            None => None,
+        let rejection = match rule {
+            crate::FoldChallengeRule::SelectiveL2 => match self.response_l2_sq_cap() {
+                Some(_) => Some(
+                    self.fold_challenge_config
+                        .operator_norm_rejection(self.d_a())
+                        .ok_or_else(|| {
+                            AkitaError::InvalidSetup(
+                                "unsupported terminal L2 challenge policy".into(),
+                            )
+                        })?,
+                ),
+                None => None,
+            },
+            crate::FoldChallengeRule::ProjectedL2(crate::ChallengeFilter::Unfiltered) => {
+                crate::ChallengeFilter::Unfiltered
+                    .check_draw(&self.fold_challenge_config, self.d_a())?;
+                None
+            }
+            // Extension seam: projected L2 norm check (#538). A stored
+            // terminal filter choice would draw a certified family here.
+            crate::FoldChallengeRule::ProjectedL2(crate::ChallengeFilter::Certified) => {
+                return Err(AkitaError::UnsupportedSchedule(
+                    "a certified terminal challenge draw".into(),
+                ));
+            }
         };
         akita_challenges::FoldChallengeFamily::new(
             akita_challenges::FoldChallengeDrawDomain::EvaluationTrace,
@@ -613,21 +640,50 @@ impl FoldSchedule {
         &self.root
     }
 
+    /// The witness the terminal fold reads: a projected-L2 witness exactly
+    /// when the last nonterminal fold runs the projected L2 norm check.
+    #[must_use]
+    pub fn terminal_source(&self) -> crate::TerminalSource {
+        crate::TerminalSource::reading(
+            self.recursive_folds
+                .last()
+                .map_or(&self.root.params, |fold| &fold.params),
+        )
+    }
+
+    /// The rule the terminal fold draws its challenges under, the one owner
+    /// every reader of the terminal's challenge family calls:
+    /// [`crate::TerminalSource::fold_challenge_rule`] of
+    /// [`Self::terminal_source`].
+    #[must_use]
+    pub fn terminal_fold_challenge_rule(&self) -> crate::FoldChallengeRule {
+        self.terminal_source().fold_challenge_rule()
+    }
+
     pub fn validate_structure(&self) -> Result<(), AkitaError> {
-        // Extension seam: projected L2 norm check (#538). A terminal sizes
-        // its certified response cap from balanced digits of its inner basis
-        // (`TerminalFoldParams::try_from_expanded_group`), which a
-        // projected-L2 witness can exceed. The spec's `δ = 1` row ends in an
-        // `I32` terminal sized from the witness bound instead; this build has
-        // no such terminal, so the schedule is unsupported, not malformed.
-        let last = self
-            .recursive_folds
-            .last()
-            .map_or(&self.root.params, |fold| &fold.params);
-        if last.projected_l2.is_some() {
-            return Err(AkitaError::UnsupportedSchedule(
-                "a terminal fold reading the witness of a projected-L2 fold".into(),
-            ));
+        // A terminal reading a projected-L2 witness bounds its response by an
+        // L2 route at the fold attempt's acceptance cap, which the audit
+        // derives from the predecessor's envelopes
+        // (`TerminalFoldParams::projected_acceptance_cap`); the route and the
+        // draw are checked here.
+        if self.terminal_source() == crate::TerminalSource::ProjectedL2 {
+            if self.terminal.response_l2_sq_cap().is_none()
+                || self
+                    .terminal
+                    .response_shape
+                    .layout
+                    .groups
+                    .iter()
+                    .any(|group| group.z_linf_cap.is_some())
+            {
+                return Err(AkitaError::InvalidSetup(
+                    "a terminal reading a projected-L2 witness without an L2 route, or with an \
+                     L-infinity response cap"
+                        .into(),
+                ));
+            }
+            self.terminal
+                .fold_challenge_family(self.terminal_fold_challenge_rule())?;
         }
         if self.root_accumulated_setup_prefix_len != 0 {
             crate::validate_setup_prefix_domain(

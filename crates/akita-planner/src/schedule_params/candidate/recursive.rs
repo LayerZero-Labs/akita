@@ -490,6 +490,10 @@ impl RecursiveCandidateContext<'_, '_> {
             usize,
         ) -> Result<(), AkitaError>,
     ) -> Result<(), AkitaError> {
+        #[cfg(test)]
+        if self.source_moment.is_none() {
+            UNIVERSAL_SPLIT_WALKS.with(|walks| walks.set(walks.get() + 1));
+        }
         let request = self.request;
         let policy = request.policy;
         let search = self.search;
@@ -588,6 +592,14 @@ impl RecursiveCandidateContext<'_, '_> {
 }
 
 type BestLinfCandidate = (usize, CommittedGroupParams, usize);
+
+#[cfg(test)]
+thread_local! {
+    /// Split walks without a source moment on this thread: the walks a
+    /// level's universal fold frontier, the seeds of its projected-L2 forms,
+    /// comes from.
+    static UNIVERSAL_SPLIT_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn best_linf_candidates_for(
     context: &RecursiveCandidateContext<'_, '_>,
@@ -802,28 +814,37 @@ fn derive_best_fold_candidates(
         successor_policy: SuccessorPolicy::RequireContraction,
     };
     let best_modeled = best_linf_candidates_for(&modeled_context, relation_domain)?;
-    let mut candidates: Vec<_> = best_modeled
-        .iter()
-        .map(|(_, candidate, next)| (candidate.clone(), *next))
-        .collect();
     let universal_context = RecursiveCandidateContext {
         source_moment: None,
         ..modeled_context
     };
-    let modeled_universal;
-    let best_universal = match request.source_moment {
-        Some(_) => {
-            modeled_universal = best_linf_candidates_for(&universal_context, relation_domain)?;
-            for (_, candidate, next) in &modeled_universal {
-                let universal = (candidate.clone(), *next);
-                if !candidates.contains(&universal) {
-                    candidates.push(universal);
-                }
-            }
-            &modeled_universal
-        }
-        None => &best_modeled,
+    let modeled_universal = match request.source_moment {
+        Some(_) => Some(best_linf_candidates_for(
+            &universal_context,
+            relation_domain,
+        )?),
+        None => None,
     };
+    let projected_forms = match projected::placed_level(&request, &search)? {
+        Some(placed) => projected::projected_level_candidates(
+            &universal_context,
+            placed,
+            modeled_universal.as_deref().unwrap_or(&best_modeled),
+        )?,
+        None => Vec::new(),
+    };
+    let mut candidates: Vec<_> = best_modeled
+        .iter()
+        .map(|(_, candidate, next)| (candidate.clone(), *next))
+        .collect();
+    for (_, candidate, next) in modeled_universal.into_iter().flatten() {
+        if !candidates
+            .iter()
+            .any(|(existing, existing_next)| *existing == candidate && *existing_next == next)
+        {
+            candidates.push((candidate, next));
+        }
+    }
     if !request.opening.is_coefficient_packing() {
         append_selective_l2_candidates(
             &mut candidates,
@@ -833,13 +854,7 @@ fn derive_best_fold_candidates(
             SuccessorPolicy::RequireContraction,
         )?;
     }
-    if let Some(placed) = projected::placed_level(&request, &search)? {
-        candidates.extend(projected::projected_level_candidates(
-            &universal_context,
-            placed,
-            best_universal,
-        )?);
-    }
+    candidates.extend(projected_forms);
     Ok(candidates)
 }
 
