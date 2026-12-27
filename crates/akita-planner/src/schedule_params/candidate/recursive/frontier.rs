@@ -115,5 +115,11 @@ pub(super) fn derive_fold_candidate_frontier(
             SuccessorPolicy::RequireContraction,
         )?;
     }
+    candidates.extend(projected::projected_level_candidates(
+        &request,
+        &search,
+        relation_domain,
+        None,
+    )?);
     Ok(candidates)
 }

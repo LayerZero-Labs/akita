@@ -218,3 +218,40 @@ fn projected_forms_do_not_read_the_source_moment() {
     assert!(!modeled.is_empty());
     assert_ne!(modeled, linf(best(None).0));
 }
+
+/// Both fold paths and the combined view plan the same projected-L2 forms at
+/// a placed level, whichever split retention the search asks for.
+#[test]
+fn every_fold_path_plans_the_same_projected_forms() {
+    let Some(policy) = placed_policy(
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
+        2,
+    ) else {
+        return;
+    };
+    let request = level_request(&policy, 2, 494_848, None);
+    let frontier = FoldCandidatePolicy::Frontier(SplitBoundPolicy::Enabled);
+    let fold_path = |fold_policy| {
+        projected(
+            derive_fold_candidates(
+                request,
+                RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced),
+                fold_policy,
+            )
+            .unwrap(),
+        )
+    };
+    let best = fold_path(FoldCandidatePolicy::Best);
+    assert!(!best.is_empty());
+    assert_eq!(fold_path(frontier), best);
+    let views = derive_recursive_candidate_views(
+        request,
+        frontier,
+        RelationSearchDomain::QuotientAndReduced,
+    )
+    .unwrap();
+    assert_eq!(projected(views.folds), best);
+}

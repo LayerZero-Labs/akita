@@ -825,14 +825,12 @@ fn derive_best_fold_candidates(
         )?),
         None => None,
     };
-    let projected_forms = match projected::placed_level(&request, &search)? {
-        Some(placed) => projected::projected_level_candidates(
-            &universal_context,
-            placed,
-            modeled_universal.as_deref().unwrap_or(&best_modeled),
-        )?,
-        None => Vec::new(),
-    };
+    let projected_forms = projected::projected_level_candidates(
+        &request,
+        &search,
+        relation_domain,
+        Some(modeled_universal.as_deref().unwrap_or(&best_modeled)),
+    )?;
     let mut candidates: Vec<_> = best_modeled
         .iter()
         .map(|(_, candidate, next)| (candidate.clone(), *next))
