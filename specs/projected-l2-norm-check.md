@@ -372,11 +372,11 @@ Next-witness cells summed over levels (prover memory proxy):
 Prove and verify times await measured runs of the end-to-end rows and the
 planner search (Known Limitations). Each projected part costs the verifier one
 transpose evaluation (measured 0.26–0.87 ms per evaluation for domains
-2^12–2^22 on a 4-core x86 machine at the 128-bit field, and 2.0, 2.6 and
-4.6 ms at 2^26, 2^28 and 2^30; past `ν = 26` the 128-bit plan balances its
-radices as the 64-bit plan does, where its fixed radices
-`[2^(ν − 12), 64, 64]` took 6.3 and 26 ms) and the proof one
-packed image (403–909 bytes over the same domains). A symmetrized draw of `W`
+2^12–2^22 on a 4-core x86 machine at the 128-bit field) and the proof one
+packed image (403–909 bytes over the same domains). Larger domains measure
+2.0, 2.6 and 4.6 ms at 2^26, 2^28 and 2^30: past `ν = 26` the 128-bit plan
+balances its radices as the 64-bit plan does, where the fixed radices
+`[2^(ν − 12), 64, 64]` would take 6.3 and 26 ms. A symmetrized draw of `W`
 challenges squeezes `W·(log₂ d + 1)` more bits before the message is rounded
 up to 64-bit words (`specs/sparse-challenge-stream.md`): 7 to 80 bytes of
 trailer, 8 to 80 more squeezed bytes after rounding, for 8 to 64 challenges at
@@ -413,9 +413,10 @@ after the pool decode.
   width): 160 under the primary topologies, `TOPOLOGY_3L_4X_43_43_40` from
   `ν = 14` and `TOPOLOGY_2L_4X_43_40` below, and 224–512 under a fallback.
   `select_for_modulus` certifies the primary for `ν` first and, over
-  `q = 2^64 − 59` only, then the fallbacks in their fixed order (4×(56,56,56)
-  only from `ν = 14`, `THREE_LAYER_MIN_NU_Z`), and returns the first that
-  certifies.
+  `q = 2^64 − 59` and `ν ≤ 26` only, then the fallbacks in their fixed order
+  (4×(56,56,56) only from `ν = 14`, `THREE_LAYER_MIN_NU_Z`), and returns the
+  first that certifies. Past `ν = 26` a fallback's radices would outgrow the
+  transpose and forward-pass storage bounds (`crates/akita-projection`).
 - Square sets `Σ`: index sets whose exact squared norm is proved, each inside
   one part `j(σ)`, with caps `cap_σ`; chosen by the route (below) and refined
   into sub-intervals by the planner when it splits a segment across parts.
@@ -915,7 +916,8 @@ place `X` in an interval of length less than `q` that also contains `X*`:
   check, with `cap_σ ≤ H_j < Q_j`);
 - linear sums, `X* = ⟨ẑ_k, 1⟩`: once `S_k` is exact, Cauchy–Schwarz and the
   linear-sum check place both in `[−√(N·S_k), √(N·S_k)]`, of length
-  `2√(N·Q_j) < q` (implied by `N ≤ 2^26` and `Q_j < q`).
+  `2√(N·Q_j) < q` (implied by `N ≤ 2^ν ≤ 2^30`, `Q_j < q` and `q > 2^32`:
+  `4·N·Q_j < 2^32·q < q²`).
 
 The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
 `1/|E|`).
@@ -1980,10 +1982,10 @@ cases within ±2%.
   fallbacks about `2^55.71` (4×(56,56,56), `ν ≥ 14`) or `2^58.07` (4×(64,64),
   `ν ≤ 13`) to `2^60.40` (1×(512,512)); a fallback's image has
   224–512 outputs instead of 160, so levels still trade parts, digits and image
-  size. The fallbacks also lift the cell bound: `X_j = 2^31 − 1` is admitted at
-  every `ν ≤ 26` and `X_j = 2^(57 − ν) − 1` (4×(64,64)) past it, where the
-  primaries alone stop at `X_j = 2^(52.15 − ν)` for `ν ≥ 22` (`2^30.15` at
-  `ν = 22`, `2^26.15` at `ν = 26`, `2^22.15` at `ν = 30`). The base 3×30-bit
+  size. Up to `ν = 26` the fallbacks also lift the cell bound to
+  `X_j = 2^31 − 1`; past it only the primary plans, and the primaries stop at
+  `X_j = 2^(52.15 − ν)` for `ν ≥ 22` (`2^30.15` at `ν = 22`, `2^26.15` at
+  `ν = 26`, `2^22.15` at `ν = 30`). The base 3×30-bit
   CRT profile cannot hold one product term above 2^18 at ring dimension 256
   (2^17 at 512); wide coefficients there need another prime profile or a
   16-bit limb split.

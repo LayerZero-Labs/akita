@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::Projection;
 use shake::digest::{ExtendableOutput, Update, XofReader};
 use shake::Shake128;
 
@@ -91,8 +92,8 @@ fn rejects_invalid_inputs_and_overflow_conditions() {
 
 #[test]
 fn plans_up_to_2_26_keep_their_radices_and_bounds() {
-    // A frozen digest of every plan on this grid, taken with Q128's fixed
-    // radices at every domain.
+    // Pins the plans up to 2^26 on this grid: radices feed
+    // `TernaryCore::layer_key`, so a change changes proof bytes.
     let mut hasher = Shake128::default();
     for nu_z in MIN_NU_Z..=26 {
         for modulus in [Q64_MODULUS, Q128_MODULUS] {
@@ -133,10 +134,10 @@ fn plans_up_to_2_26_keep_their_radices_and_bounds() {
 }
 
 #[test]
-fn the_primary_plans_domains_past_2_26_on_balanced_radices_up_to_its_accumulator_cap() {
+fn primary_plans_past_2_26_balance_radices_up_to_the_accumulator_cap() {
     // The largest cell bound whose layer-2 accumulator `X·2^ν·43²` fits i64,
     // `⌊(2^63 − 1) / (2^ν·43²)⌋ ≈ 2^(52.15 − ν)`, and the radices both moduli
-    // balance there.
+    // balance there. One past it, Q64 has no fallback to take.
     for (nu_z, z_abs_cap, radices) in [
         (27, 37_165_752, [16_384, 64, 128]),
         (28, 18_582_876, [16_384, 128, 128]),
@@ -149,11 +150,58 @@ fn the_primary_plans_domains_past_2_26_on_balanced_radices_up_to_its_accumulator
             assert_eq!(plan.topology(), &TOPOLOGY_3L_4X_43_43_40);
             assert_eq!(plan.domain_len(), 1 << nu_z);
             assert_eq!(plan.radices(), radices);
+            assert!(matches!(
+                ProjectionPlan::select_for_modulus(modulus, nu_z, 1 << 33, z_abs_cap + 1, 40),
+                Err(AkitaError::InvalidSetup(message)) if message.contains("deterministic i64")
+            ));
         }
+    }
+}
+
+#[test]
+fn q64_falls_back_from_the_primary_topology_only_up_to_2_26() {
+    let high_energy = |nu_z| {
+        ProjectionPlan::select_for_modulus(Q64_MODULUS, nu_z, 250_000_000_000_000_000, 512, 129)
+    };
+    assert_eq!(high_energy(26).unwrap().topology(), &TOPOLOGY_2L_1X_384_384);
+    for nu_z in 27..=MAX_NU_Z {
         assert!(matches!(
-            ProjectionPlan::select(nu_z, 1 << 33, z_abs_cap + 1, 40),
-            Err(AkitaError::InvalidSetup(message)) if message.contains("deterministic i64")
+            high_energy(nu_z),
+            Err(AkitaError::InvalidSetup(message)) if message.contains("integer lift")
         ));
+    }
+}
+
+/// The storage bounds of [`crate::transpose`] and [`crate::forward`] read
+/// each layer's point-evaluation accumulator, `c_in · radix` entries, and
+/// its dense expansion, `groups · c_out · c_in · radix` coefficients.
+#[test]
+fn plans_past_2_26_pin_their_accumulators_and_expansions() {
+    for (nu_z, accumulators, expansions) in [
+        (27, [16_384, 2_752, 5_504], [2_818_048, 473_344, 880_640]),
+        (28, [16_384, 5_504, 5_504], [2_818_048, 946_688, 880_640]),
+        (29, [32_768, 5_504, 5_504], [5_636_096, 946_688, 880_640]),
+        (30, [32_768, 5_504, 11_008], [5_636_096, 946_688, 1_761_280]),
+    ] {
+        for modulus in [Q64_MODULUS, Q128_MODULUS] {
+            for (h_z_bound, honest_abort_bits) in [(1 << 20, 129), (1 << 33, 40)] {
+                let plan = ProjectionPlan::select_for_modulus(
+                    modulus,
+                    nu_z,
+                    h_z_bound,
+                    512,
+                    honest_abort_bits,
+                )
+                .unwrap();
+                let projection = Projection::sample(plan, [7; 32]);
+                let cores = projection.cores();
+                let accumulator = |layer: usize| cores[layer].c_in * cores[layer].radix;
+                let expansion =
+                    |layer: usize| cores[layer].groups * cores[layer].c_out * accumulator(layer);
+                assert_eq!([0, 1, 2].map(accumulator), accumulators);
+                assert_eq!([0, 1, 2].map(expansion), expansions);
+            }
+        }
     }
 }
 

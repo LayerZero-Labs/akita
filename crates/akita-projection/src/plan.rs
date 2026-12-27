@@ -60,12 +60,18 @@ pub const MAX_NU_Z: u32 = 30;
 /// Minimum `nu_z` that uses the primary 3-layer topology `FB 4g × (43, 43, 40)`.
 pub const THREE_LAYER_MIN_NU_Z: u32 = 14;
 
-/// Largest `nu_z` at which a Q128 plan keeps the fixed radices
-/// `[2^(nu_z - 12), 64, 64]`, or `[2^(nu_z - 6), 64]` below
-/// [`THREE_LAYER_MIN_NU_Z`]. Larger Q128 domains, like every Q64 domain,
-/// balance their radices, so that the verifier's transpose evaluation does not
-/// grow with a first radix of `2^(nu_z - 12)`.
+/// Largest `nu_z` at which a Q128 plan keeps its fixed radices
+/// ([`ProjectionPlan::radices_for`]). The radices feed
+/// [`TernaryCore::layer_key`](crate::core::TernaryCore::layer_key), so
+/// changing them up to this changes proof bytes.
 const Q128_FIXED_RADICES_MAX_NU_Z: u32 = 26;
+
+/// Largest `nu_z` at which a Q64 plan falls back from the primary topology.
+/// Past it only the primary three-layer topology plans: the fallbacks'
+/// radices outgrow the storage bounds of [`crate::transpose`] and
+/// [`crate::forward`] there, a two-layer fallback's upper radix reaching
+/// `2^(nu_z - 15)`.
+const FALLBACK_MAX_NU_Z: u32 = 26;
 
 /// Maximum number of layers in any certified topology.
 pub const MAX_LAYERS: usize = 3;
@@ -561,7 +567,7 @@ impl TryFrom<ProjectionPlanWire> for ProjectionPlan {
 }
 
 impl ProjectionPlan {
-    /// Select the Q128 plan with the original topology and radix schedule.
+    /// Select the [`Q128_MODULUS`] plan ([`Self::select_for_modulus`]).
     ///
     /// # Errors
     ///
@@ -616,10 +622,8 @@ impl ProjectionPlan {
     /// Select and certify a plan for [`Q64_MODULUS`] or [`Q128_MODULUS`].
     ///
     /// Q128 uses either `(43, 40)` or `(43, 43, 40)` according to the domain
-    /// size. Q64 tries the eligible topologies in verifier-work order. Q128
-    /// keeps its original radices up to `nu_z = 26`; every other plan searches
-    /// for radices that minimize sampled coefficients plus retained prefix
-    /// entries.
+    /// size. Up to `nu_z = 26`, Q64 tries the eligible topologies in
+    /// verifier-work order; past it, only `(43, 43, 40)`.
     ///
     /// # Errors
     ///
@@ -659,7 +663,7 @@ impl ProjectionPlan {
             )
         };
         let mut plan = certify(primary);
-        if modulus == Q64_MODULUS {
+        if modulus == Q64_MODULUS && nu_z <= FALLBACK_MAX_NU_Z {
             for &topology in fallbacks {
                 if plan.is_ok() {
                     break;
@@ -820,10 +824,12 @@ impl ProjectionPlan {
 
     /// The radices of a plan of `topology` at `modulus` over `2^nu_z` whose
     /// Lemma B radix limits are `limits`: up to
-    /// [`Q128_FIXED_RADICES_MAX_NU_Z`], Q128 keeps its fixed radices;
+    /// [`Q128_FIXED_RADICES_MAX_NU_Z`], Q128 keeps the fixed radices
+    /// `[2^(nu_z - 12), 64, 64]`, or `[2^(nu_z - 6), 64]` on two layers;
     /// otherwise [`balanced_radices`] searches for the radices that minimize
-    /// sampled coefficients plus retained prefix entries. `None` when no
-    /// split fits `limits`.
+    /// sampled coefficients plus retained prefix entries, so that the
+    /// verifier's transpose evaluation does not grow with a first radix of
+    /// `2^(nu_z - 12)`. `None` when no split fits `limits`.
     fn radices_for(
         topology: &CertifiedTopology,
         modulus: u128,

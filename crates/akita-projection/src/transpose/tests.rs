@@ -149,7 +149,6 @@ fn a_balanced_q128_plan_agrees_with_its_forward_pass_and_its_table() {
     });
     assert_eq!(lhs, rhs);
 
-    // At a Boolean point the verifier's MLE evaluation reads the table.
     for address in [0, z_len - 1, (1 << 26) + 12_345, (1 << nu_z) - 1] {
         let point: Vec<F> = (0..nu_z)
             .map(|bit| F::from_u64(((address >> bit) & 1) as u64))
