@@ -2,9 +2,7 @@
 //! its descriptor bytes, and its text and binary encodings.
 
 use super::response_cap::digit_range_cap;
-#[cfg(any(test, feature = "test-support"))]
 use super::response_cap::{shifted_envelope_overflow, shifted_plane_cap, shifted_plane_cells};
-#[cfg(any(test, feature = "test-support"))]
 use super::shift::shifted_field_segment_cap;
 use super::{response_plane_envelope, ChallengeFilter};
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};

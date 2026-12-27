@@ -103,7 +103,6 @@ pub fn field_segment_shift_stays_balanced(digits: GadgetDigits, modulus: u128) -
 /// lower plane at most `n·u_b`, and the top digit, within `[−b/2, b/2]`
 /// unshifted ([`super::projected_digit_abs`]), moves by at most one. `None`
 /// on overflow or below radix 2.
-#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn shifted_field_segment_cap(digits: GadgetDigits, scalars: u128) -> Option<u128> {
     let lower_planes = u128::try_from(digits.num_digits.checked_sub(1)?).ok()?;
     let half = super::projected_digit_abs(digits.log_basis).ok()?;
