@@ -168,6 +168,9 @@ fn plan<Cfg: CommitmentConfig>(
                 "dimensions": format!("{:?}", fold.params.role_dims()),
                 "positions_per_block": fold.params.blocks().positions_per_block,
                 "relation_mode": format!("{:?}", fold.params.ring_relation_mode),
+                "opening_method": format!("{:?}", fold.params.opening_method()),
+                "num_chunks": fold.params.witness_chunk.num_chunks,
+                "payload_mode": format!("{:?}", fold.params.payload_mode),
             }))
         })
         .collect();
@@ -181,6 +184,10 @@ fn plan<Cfg: CommitmentConfig>(
         "exact_score": objective.exact_score.to_string(),
         "descriptor_digest": hex(&digest_descriptor_bytes(&schedule.canonical_descriptor_bytes())),
         "projected_levels": projected_levels,
+        "fold_dimensions": std::iter::once(&schedule.root)
+            .chain(&schedule.recursive_folds)
+            .map(|fold| format!("{:?}", fold.params.role_dims()))
+            .collect::<Vec<_>>(),
     });
     match (levels, setup_budget) {
         (Some(ProjectedL2Levels::Full), Some(_)) => {
