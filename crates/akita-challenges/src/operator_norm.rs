@@ -12,9 +12,9 @@ use crate::SparseChallengeConfig;
 use akita_error::AkitaError;
 
 #[cfg(feature = "projected-l2")]
-mod projected_l2;
+mod pool_exhaustion_table;
 #[cfg(feature = "projected-l2")]
-mod run_out_table;
+mod projected_l2;
 
 /// D=64 exact shell used by the selective-L2 operator-norm route.
 ///
@@ -135,7 +135,8 @@ pub(crate) enum RootRounding {
 /// measured rate, both stated at each row. It is an estimate, not a proven
 /// bound; the certificate proves only a lower combined rate. `fail_bits` is a
 /// rational lower bound on `-log2(1 - u / v)`. A wrong rate changes only how
-/// often an honest message runs out, never which challenges are accepted.
+/// often an honest message exhausts its pool, never which challenges are
+/// accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PoolRates {
     pub(crate) accept: (u128, u128),
@@ -155,24 +156,24 @@ pub(crate) struct OperatorNormCertificate {
     /// `floor(log2)` of the accepted-set size the certificate proves. Fold
     /// grinding prices each challenge as uniform on a set of this size.
     pub(crate) accepted_set_bits: u32,
-    /// Run-out bounds of this row's pools at the certified rate.
+    /// Exhaustion bounds of this row's pools at the certified rate.
     #[cfg(feature = "projected-l2")]
-    pub(crate) run_out: RunOutTable,
+    pub(crate) pool_exhaustion: PoolExhaustionTable,
 }
 
-/// Upper bounds on the probability that one message runs out, at the
+/// Upper bounds on the probability that one message exhausts its pool, at the
 /// certified rate `p0·N_raw/2^K` of the row's certificate: entry `W - 1` is
 /// `(B, ρ)` with `B` the pool the sampler sizes for `W` challenges and `ρ` a
-/// bound on `P[Bin(B, p0·N_raw/2^K) < W]` in units of `2^-64`, rounded up.
-/// The table ends at the largest `W` whose bound is within the projected L2
-/// norm check's margin `m(1)`; `scripts/operator_norm/run_out_tables.py`
+/// bound on `P[Bin(B, p0·N_raw/2^K) < W]` in units of `2^-64`, rounded up. The
+/// table ends at the largest `W` whose bound is within the projected L2 norm
+/// check's margin `m(1)`; `scripts/operator_norm/pool_exhaustion_tables.py`
 /// generates it from the certificate files with exact arithmetic.
 #[cfg(feature = "projected-l2")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RunOutTable(pub(crate) &'static [(u32, u64)]);
+pub(crate) struct PoolExhaustionTable(pub(crate) &'static [(u32, u64)]);
 
 #[cfg(feature = "projected-l2")]
-impl RunOutTable {
+impl PoolExhaustionTable {
     /// The bound for `count` challenges drawn from a pool of `pool`
     /// candidates.
     ///
@@ -187,13 +188,13 @@ impl RunOutTable {
             .copied()
             .ok_or_else(|| {
                 AkitaError::UnsupportedSchedule(format!(
-                    "a filtered draw of {count} challenges has no run-out bound within the \
+                    "a filtered draw of {count} challenges has no exhaustion bound within the \
                      completeness margin"
                 ))
             })?;
         if usize::try_from(table_pool).ok() != Some(pool) {
             return Err(AkitaError::Internal(
-                "the run-out table's pool disagrees with the sampler's".into(),
+                "the pool-exhaustion table's pool disagrees with the sampler's".into(),
             ));
         }
         Ok(bound)
@@ -219,7 +220,7 @@ pub(crate) const OPERATOR_NORM_CERTIFICATES: &[OperatorNormCertificate] = &[
         },
         accepted_set_bits: 128,
         #[cfg(feature = "projected-l2")]
-        run_out: run_out_table::D64,
+        pool_exhaustion: pool_exhaustion_table::D64,
     },
     // In-range rate 0.7692, sizing predicate rate 0.78 (about 3.8 standard
     // errors below the 0.7908 measured on 20,000 draws). The certificate
@@ -237,7 +238,7 @@ pub(crate) const OPERATOR_NORM_CERTIFICATES: &[OperatorNormCertificate] = &[
         },
         accepted_set_bits: 128,
         #[cfg(feature = "projected-l2")]
-        run_out: run_out_table::D128,
+        pool_exhaustion: pool_exhaustion_table::D128,
     },
     #[cfg(feature = "projected-l2")]
     projected_l2::D256_CERTIFICATE,
@@ -345,18 +346,18 @@ mod tests {
         }
     }
 
-    /// Each run-out entry is at the pool the sampler sizes for its count, and
-    /// a count past a row's table has no bound.
+    /// Each exhaustion-table entry is at the pool the sampler sizes for its
+    /// count, and a count past a row's table has no bound.
     #[cfg(feature = "projected-l2")]
     #[test]
-    fn run_out_tables_are_at_the_sampler_pools() {
+    fn pool_exhaustion_tables_are_at_the_sampler_pools() {
         use crate::sampler::SparseChallengeShell;
 
         for row in OPERATOR_NORM_CERTIFICATES {
             let shell =
                 SparseChallengeShell::new(row.ring_dimension, &row.config, Some(row.rejection))
                     .unwrap();
-            for (index, &(pool, bound)) in row.run_out.0.iter().enumerate() {
+            for (index, &(pool, bound)) in row.pool_exhaustion.0.iter().enumerate() {
                 let stream = shell.stream(index + 1).unwrap();
                 assert_eq!(
                     stream.candidates(),
@@ -364,11 +365,11 @@ mod tests {
                     "D{}",
                     row.ring_dimension
                 );
-                assert_eq!(stream.run_out_bound(), Ok(bound));
+                assert_eq!(stream.exhaustion_bound(), Ok(bound));
             }
-            let past = shell.stream(row.run_out.0.len() + 1).unwrap();
+            let past = shell.stream(row.pool_exhaustion.0.len() + 1).unwrap();
             assert!(matches!(
-                past.run_out_bound(),
+                past.exhaustion_bound(),
                 Err(AkitaError::UnsupportedSchedule(_))
             ));
         }
@@ -376,10 +377,10 @@ mod tests {
 
     #[cfg(feature = "projected-l2")]
     #[test]
-    fn a_run_out_pool_other_than_the_samplers_is_internal() {
-        assert_eq!(RunOutTable(&[(4, 1)]).bound(1, 4), Ok(1));
+    fn an_exhaustion_table_pool_other_than_the_samplers_is_internal() {
+        assert_eq!(PoolExhaustionTable(&[(4, 1)]).bound(1, 4), Ok(1));
         assert!(matches!(
-            RunOutTable(&[(4, 1)]).bound(1, 5),
+            PoolExhaustionTable(&[(4, 1)]).bound(1, 5),
             Err(AkitaError::Internal(_))
         ));
     }

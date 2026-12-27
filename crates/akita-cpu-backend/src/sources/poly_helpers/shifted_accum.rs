@@ -82,7 +82,7 @@ impl ShiftedChallenge {
             let index = &mut next[usize::from(coefficient.unsigned_abs() == 2)];
             let slot = *index % WORD_OFFSETS;
             let (start, live) = &mut starts[*index / WORD_OFFSETS];
-            let offset = D - position as usize + if coefficient < 0 { D } else { 0 };
+            let offset = extended_offset::<D>(position as usize, coefficient < 0);
             *start |= (offset as u64) << (16 * slot);
             *live |= 1u64 << (16 * slot);
             *index += 1;
@@ -155,7 +155,7 @@ impl ByteFold31 {
             if pos as usize >= D || !matches!(sign, -1 | 1) {
                 return None;
             }
-            *offset = (D - pos as usize + if sign < 0 { D } else { 0 }) as u16;
+            *offset = extended_offset::<D>(pos as usize, sign < 0) as u16;
         }
         Some(Self { offsets, degree: D })
     }
@@ -286,10 +286,12 @@ pub(crate) mod routes {
     }
 }
 
-/// Whether the shifted kernel is the faster narrow kernel here.
+/// Whether the register-blocked shifted kernels run here: this module's
+/// narrow kernel and the wide `i32` kernel of `wide_shifted_accum`.
 ///
-/// NEON on aarch64 and AVX2/AVX-512BW on x86_64 register-block every output
-/// slice across all challenge terms; other targets keep the per-term kernel.
+/// NEON on aarch64 and AVX2 or AVX-512 on x86_64 register-block every output
+/// slice across all challenge terms. Other targets keep the per-term kernels,
+/// and so do `AKITA_SCALAR_NTT=1` and the `portable` fold level (`fold_x86`).
 pub(super) fn shifts_windows() -> bool {
     #[cfg(any(
         target_arch = "aarch64",
@@ -310,6 +312,13 @@ pub(super) fn shifts_windows() -> bool {
 /// `(-x, x, -x)` followed by one [`GATHER`] slice of zeros.
 const fn extended_len<const D: usize>() -> usize {
     3 * D + GATHER
+}
+
+/// Offset of the term `±X^position` in the extended plane `(-x, x, -x)`:
+/// output coefficient `k` of the term reads `offset + k`. Requires
+/// `position < D`.
+pub(super) const fn extended_offset<const D: usize>(position: usize, negative: bool) -> usize {
+    D - position + if negative { D } else { 0 }
 }
 
 /// Reusable storage for the extended plane of one digit plane.

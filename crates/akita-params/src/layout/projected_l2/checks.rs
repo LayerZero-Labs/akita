@@ -5,7 +5,8 @@
 //! [`check_level`] runs those that do not read the level's Stage-2 round count
 //! `ν`, and [`CheckedLevel::resolve`] those that do, which [`has_plan`] reads
 //! as a verdict at one `ν`. Prover storage limits belong to prover admission,
-//! and the filtered-draw run-out limit needs the schedule's level count.
+//! and the filtered-draw pool-exhaustion limit needs the schedule's level
+//! count.
 //!
 //! The lift budget and the cell-bound limit read each part's cell bound `X_j`
 //! from [`CommittedGroupParams::projected_cell_bounds`], which needs the

@@ -106,8 +106,8 @@ storage, reuse exact-sized buffers, and release obsolete buffers when the requir
 exact sizes change.
 The kernels overwrite every logical output and partial before reading retained
 contents, so steady-state calls need no buffer clearing. Returned rows borrow the
-workspace until the caller finishes using them. This replaces the earlier
-allocating `commit_onehot` function; there is one canonical execution path.
+workspace until the caller finishes using them. `OneHotWorkspace::commit` is
+the device's only one-hot commit path.
 
 ### Testing
 

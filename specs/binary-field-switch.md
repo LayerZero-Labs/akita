@@ -6,13 +6,11 @@ Tracking: https://github.com/LayerZero-Labs/akita/issues/45
 
 ## Scope and representations
 
-The arithmetic implementation and scoped acceptance checks have landed in
-`akita-algebra`. This record preserves their arithmetic contract until it is
-folded into the Book. Native field-switch integration is described in
-[binary-opening.md](binary-opening.md); the standalone F192 host
-opening API was removed.
+The arithmetic and its scoped acceptance checks live in `akita-algebra`. This
+record holds their arithmetic contract until it is folded into the Book. Native
+field-switch integration is described in [binary-opening.md](binary-opening.md).
 
-This slice supplies accelerated host arithmetic and field-switch kernels for
+This spec covers accelerated host arithmetic and field-switch kernels for
 both F128-witness/F128-challenge and F64-witness/F192-challenge profiles. It
 builds on the packed F162 round/fold kernels. It does not admit a production
 profile, define a proof encoding, sample transcript challenges or implement a
@@ -149,5 +147,5 @@ polynomial-coordinate definition in LaBinius
 `96b57f724fc15c8e40495015c01dc3e6d8dfe595`
 (`crates/pcs/src/fields/scalar.rs`). No reference implementation code is copied.
 The latter reference's cross-field partials use the transposed witness-coordinate
-orientation; this slice deliberately implements the challenge-coordinate
+orientation; this implementation deliberately uses the challenge-coordinate
 contract above for both profiles.

@@ -713,7 +713,10 @@ fn audit_terminal(
     // `I16` cells.
     params
         .validate_terminal_coeff_width()
-        .map_err(|error| invalid(label, &error.to_string()))?;
+        .map_err(|error| match error {
+            AkitaError::UnsupportedSchedule(_) => error,
+            error => invalid(label, &error.to_string()),
+        })?;
     if group.coeff_width != expected_coeff_width {
         return Err(invalid(
             label,
@@ -1164,12 +1167,12 @@ mod tests {
         audit_terminal(&narrow, state, &policy(), TerminalCoeffWidth::I16).expect("i16 cells");
         let derived = TerminalResponseShape::derive(&narrow, 10, wide.terminal_response_policy);
         if wide.terminal_response_policy.validate().is_err() {
-            assert!(matches!(derived, Err(AkitaError::InvalidSetup(_))));
+            assert!(matches!(derived, Err(AkitaError::UnsupportedSchedule(_))));
             let mut crafted = narrow;
             crafted.response_shape.layout.groups[0].coeff_width = i32_cells;
             assert!(matches!(
                 audit_terminal(&crafted, state, &wide, i32_cells),
-                Err(AkitaError::InvalidSetup(_))
+                Err(AkitaError::UnsupportedSchedule(_))
             ));
             return;
         }

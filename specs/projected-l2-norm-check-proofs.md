@@ -482,7 +482,7 @@ is that an accept means `max_k |c(ζ_k)| ≤ T` over the reals. That maximum ove
 the odd `2s`-th roots of unity is `‖c‖_{mul,2,S}`, since negacyclic
 multiplication is a normal operator diagonalized by them. Unfiltered,
 `‖c‖_{mul,2} ≤ ‖c‖₁ = κ₁`. The verifier derives every challenge itself and
-rejects on pool run-out (`FoldDraw::draw_message`). Lemma 7 transports both norms to `R`, and
+rejects on pool exhaustion (`FoldDraw::draw_message`). Lemma 7 transports both norms to `R`, and
 `ι(c) − ι(c') = ι(c − c')`, so `‖ι(c̄)‖_{mul,2} ≤ 2Γ` and
 `‖ι(c̄)‖₁ ≤ 2κ₁`. (A2): pairwise differences are units in `S` (Akita §3.2),
 hence in `R`. (A3): Thm 10.31's sibling step holds with coefficient packing

@@ -457,8 +457,14 @@ fn large_basis_partitioned_fold_preserves_i16_digits() {
     assert_eq!(actual, expected);
 }
 
+/// Twelve `i16` digit planes of at most 1024 (`log_basis = 11`) at degree 64
+/// against the scalar fold. In the first fold the 41-term `±1`/`±2`
+/// challenge (mass 51) takes the wide shifted plan where the shifted kernels
+/// run, and the oversized term the generic plan. In the second, twelve `±3`
+/// terms (mass 36) take the chunked narrow plan on every target, in chunks of
+/// mass 30 and 6.
 #[test]
-fn large_basis_d64_chunks_ring_and_falls_back_for_oversized_term() {
+fn large_basis_d64_wide_shifted_chunked_and_generic_folds_match_scalar() {
     type F = Prime128Offset275;
     const D: usize = 64;
     const POSITIONS: usize = 2;
@@ -471,46 +477,56 @@ fn large_basis_d64_chunks_ring_and_falls_back_for_oversized_term() {
             }))
         })
         .collect::<Vec<_>>();
-    let challenges = vec![
-        SparseChallenge {
-            positions: (0..41).map(|index| ((index * 13) % D) as u32).collect(),
-            coeffs: (0usize..41)
-                .map(|index| {
-                    let magnitude = if index < 31 { 1 } else { 2 };
-                    if index.is_multiple_of(2) {
-                        magnitude
-                    } else {
-                        -magnitude
-                    }
-                })
-                .collect(),
-        },
-        SparseChallenge {
-            positions: vec![7].into(),
-            coeffs: vec![127].into(),
-        },
-    ];
+    let unit_and_double = SparseChallenge {
+        positions: (0..41).map(|index| ((index * 13) % D) as u32).collect(),
+        coeffs: (0usize..41)
+            .map(|index| {
+                let magnitude = if index < 31 { 1 } else { 2 };
+                if index.is_multiple_of(2) {
+                    magnitude
+                } else {
+                    -magnitude
+                }
+            })
+            .collect(),
+    };
+    let oversized = SparseChallenge {
+        positions: vec![7].into(),
+        coeffs: vec![127].into(),
+    };
+    let triple = SparseChallenge {
+        positions: (0..12).map(|index| (index * 5) as u32).collect(),
+        coeffs: (0..12)
+            .map(|index| if index % 3 == 0 { -3 } else { 3 })
+            .collect(),
+    };
     let params = BalancedDecomposePow2Params::new(num_digits, log_basis);
 
-    let actual = balanced_ring_decompose_fold_partitioned(&rings, &challenges, POSITIONS, &params)
-        .unwrap()
-        .centered_coeffs_owned::<D>();
-    let mut expected = vec![[0i32; D]; POSITIONS * num_digits];
-    for (block, challenge) in challenges.iter().enumerate() {
-        for position in 0..POSITIONS {
-            let mut digits = vec![[0i16; D]; num_digits];
-            rings[block * POSITIONS + position]
-                .balanced_decompose_pow2_i16_into(&mut digits, &params);
-            for digit in 0..num_digits {
-                sparse_mul_acc_i16_scalar(
-                    &digits[digit],
-                    challenge,
-                    &mut expected[position * num_digits + digit],
-                );
+    for challenges in [
+        vec![unit_and_double, oversized],
+        vec![triple.clone(), triple],
+    ] {
+        let actual =
+            balanced_ring_decompose_fold_partitioned(&rings, &challenges, POSITIONS, &params)
+                .unwrap()
+                .centered_coeffs_owned::<D>();
+        let mut expected = vec![[0i32; D]; POSITIONS * num_digits];
+        for (block, challenge) in challenges.iter().enumerate() {
+            for position in 0..POSITIONS {
+                let mut digits = vec![[0i16; D]; num_digits];
+                rings[block * POSITIONS + position]
+                    .balanced_decompose_pow2_i16_into(&mut digits, &params);
+                for digit in 0..num_digits {
+                    sparse_mul_acc_i16_scalar(
+                        &digits[digit],
+                        challenge,
+                        &mut expected[position * num_digits + digit],
+                    );
+                }
             }
         }
+        assert_eq!(actual, expected);
     }
-    assert_eq!(actual, expected);
 }
 
 #[test]
