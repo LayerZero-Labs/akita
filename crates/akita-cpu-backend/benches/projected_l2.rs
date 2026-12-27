@@ -26,7 +26,7 @@ mod levels;
 
 use akita_cpu_backend::benchmark_support::{PackedSignedDigits, WitnessCoeffs};
 use akita_cpu_backend::projected_l2::{
-    add_projection_weights, add_square_set_weights, project_segments, PartCells, ProjectionBoundary,
+    add_projection_weights, add_square_set_weights, project_parts, PartCells, ProjectionBoundary,
 };
 use akita_projection::transpose::PreparedTranspose;
 use akita_projection::Projection;
@@ -60,10 +60,10 @@ fn projected_l2(c: &mut Criterion) {
             .map(|part| Projection::sample(shape.projection_plan(part).unwrap(), SEED))
             .collect();
 
-        group.bench_function(BenchmarkId::new("project_segments", name), |b| {
+        group.bench_function(BenchmarkId::new("project_parts", name), |b| {
             b.iter(|| {
                 black_box(
-                    project_segments(&coeffs, shape, &projections, None)
+                    project_parts(&coeffs, shape, &projections, None)
                         .unwrap()
                         .unwrap(),
                 )

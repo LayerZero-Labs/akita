@@ -253,7 +253,7 @@ pub(crate) fn root_round_trip(
             image,
             gamma,
         )?
-        .with_negative_binary_weights(negative)?;
+        .with_compression_binary_weights(negative)?;
         let (point, _) = akita_sumcheck::prove_sumcheck::<F, E, _, _>(
             &mut RelationRounds(&mut relation),
             &mut GrindingSumcheckProver::<F, E>::new(&mut grinding, SumcheckProtocol::Stage2, 0, 0),

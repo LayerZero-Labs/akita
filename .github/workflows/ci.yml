@@ -115,7 +115,9 @@ jobs:
       - name: Clippy trinomial arithmetic and benchmarks
         run: cargo clippy -p akita-algebra --lib --benches --no-default-features --features binary -- -D warnings
       - name: Test trinomial relation geometry
-        run: cargo test -p akita-types --lib --no-default-features --features binary,transcript-keccak
+        run: cargo test -p akita-types --lib --no-default-features --features binary,prover,transcript-keccak
+      - name: Test trinomial relation geometry with projected L2 compiled in
+        run: cargo test --release -p akita-types --lib --no-default-features --features binary,prover,projected-l2,transcript-keccak
       - name: Test trinomial quotient kernel
         run: cargo test -p akita-cpu-backend --lib --no-default-features --features binary,transcript-keccak -- kernels::trinomial_relation
       - name: Test compact imports and ordinary preimages

@@ -7,8 +7,8 @@ mod levels;
 use akita_algebra::poly::multilinear_eval;
 use akita_cpu_backend::benchmark_support::{PackedSignedDigits, WitnessCoeffs};
 use akita_cpu_backend::projected_l2::{
-    add_projection_weights, add_square_set_weights, project_segments, shift_field_planes,
-    PartCells, ProjectionBoundary,
+    add_projection_weights, add_square_set_weights, project_parts, shift_field_planes, PartCells,
+    ProjectionBoundary,
 };
 use akita_error::AkitaError;
 use akita_params::test_fixtures::{projected_l2_relation_geometry, ProjectedL2Fixture};
@@ -149,7 +149,7 @@ fn images_and_square_sums_match_their_definitions() {
         let projections = projections(shape);
         for random in [true, false] {
             let digits = witness(&level, &mut rng, random);
-            let message = project_segments(
+            let message = project_parts(
                 &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits.clone())),
                 shape,
                 &projections,
@@ -208,8 +208,8 @@ fn an_i16_store_projects_at_the_cell_extremes() {
     for (i, cell) in response.span().zip([i16::MAX, -i16::MAX, i16::MIN]) {
         cells[i] = cell;
     }
-    let message = project_segments(
-        &WitnessCoeffs::from_i16_cells(cells.clone()),
+    let message = project_parts(
+        &WitnessCoeffs::from_i16_coeffs(cells.clone()),
         &level.shape,
         &projections(&level.shape),
         None,
@@ -268,8 +268,8 @@ fn a_shifted_level_sends_each_planes_digit_sum() {
             expected[plane] += i128::from(digits[plane]);
         }
     }
-    let coeffs = WitnessCoeffs::from_i16_cells(cells.clone());
-    let message = project_segments(&coeffs, shape, &projections(shape), Some(shift))
+    let coeffs = WitnessCoeffs::from_i16_coeffs(cells.clone());
+    let message = project_parts(&coeffs, shape, &projections(shape), Some(shift))
         .unwrap()
         .expect("an honest image passes its plan");
     assert_eq!(message.linear_sums, expected);
@@ -282,14 +282,14 @@ fn a_shifted_level_sends_each_planes_digit_sum() {
         "on a shifted level",
     );
 
-    let unshifted = project_segments(&coeffs, shape, &projections(shape), None);
+    let unshifted = project_parts(&coeffs, shape, &projections(shape), None);
     assert!(
         matches!(&unshifted, Err(AkitaError::InvalidInput(message)) if message.contains("shift")),
         "{unshifted:?}"
     );
     let plain = level(4, 2);
     let digits = witness(&plain, &mut StdRng::seed_from_u64(4), true);
-    let refused = project_segments(
+    let refused = project_parts(
         &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits)),
         &plain.shape,
         &projections(&plain.shape),
@@ -380,7 +380,7 @@ fn a_square_sum_above_its_cap_is_rejected() {
         .find(|set| set.cells() == ProjectedCells::Opening)
         .unwrap();
     digits[opening.span()].fill(5);
-    let result = project_segments(
+    let result = project_parts(
         &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits)),
         &level.shape,
         &projections(&level.shape),
@@ -435,7 +435,7 @@ fn interpolate(values: [F; 4], r: F) -> F {
 }
 
 /// A Stage 2 sumcheck over the prover's tables (the square weights, each
-/// part's merged projection term `χ_{P_j}·Π_jᵀ(ρ_{Π,j}·λ_j)` in the linear
+/// part's merged part-image term `χ_{P_j}·Π_jᵀ(ρ_{Π,j}·λ_j)` in the linear
 /// table, and the straddling-pair corrections) meets the verifier: its
 /// first round sums to the input claim, every round to the previous
 /// round's value, and the last value to the verifier's weights at the
@@ -461,7 +461,7 @@ fn stage2_rounds_match_the_verifier_terms() {
         let len = 1 << shape.domain_vars();
         let projections = projections(shape);
         let digits = witness(&level, &mut rng, true);
-        let message = project_segments(
+        let message = project_parts(
             &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits.clone())),
             shape,
             &projections,

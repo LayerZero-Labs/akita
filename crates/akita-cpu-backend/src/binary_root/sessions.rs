@@ -164,7 +164,7 @@ pub(super) fn begin_root_relation<F, E>(
     backend: &CpuBackend<F, E>,
     witness: &CpuWitnessHandle,
     weights: NativeRootWeights<E>,
-    negative_binary_weights: Vec<(usize, E)>,
+    compression_binary_weights: Vec<(usize, E)>,
     claim: E,
     norm_check: NormCheckTerms<'_, E>,
 ) -> Result<CpuStage2SessionHandle<E>, AkitaError>
@@ -199,7 +199,7 @@ where
         padded.resize(live_len, 0);
         PackedSignedDigits::from_i8_digits_auto(padded)
     };
-    let Some((stage1_point, &range_image_evaluation, batching)) = norm_check.range_image() else {
+    let Some((stage1_point, &range_image_evaluation, batching)) = norm_check.digit_range() else {
         return Err(AkitaError::UnsupportedSchedule(
             "a native root has no projected L2 norm check (audit_native_root refuses one)".into(),
         ));
@@ -213,7 +213,7 @@ where
         range_image_evaluation,
         batching,
     )?
-    .with_negative_binary_weights(negative_binary_weights)?;
+    .with_compression_binary_weights(compression_binary_weights)?;
     let binding = backend.next_binding(parent)?;
     let lease = binding.scope_lease().clone();
     session.set_operation_binding(binding, lease);

@@ -300,7 +300,7 @@ where
         DigitRangePlan::new(1 << BINARY_ROOT_LOG_DIGIT_BOUND)?,
     )
     .verify::<F, _>(grinding, None, 0)?;
-    let norm_check = NormCheckTerms::RangeImage {
+    let norm_check = NormCheckTerms::DigitRange {
         point: &stage1.point,
         range_image_evaluation: stage1.range_image_evaluation,
         batching: grinding.grinded_ext_challenge::<E>(GrindingSite::Stage2Batch { level: 0 })?,

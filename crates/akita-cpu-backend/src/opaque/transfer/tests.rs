@@ -368,7 +368,7 @@ fn a_16_bit_witness_reimports_within_its_closed_bound() {
         (i % (2 * half as usize)) as i16 - half
     };
     let witness = |response: i16| {
-        WitnessCoeffs::from_i16_cells(
+        WitnessCoeffs::from_i16_coeffs(
             (0..t.end)
                 .map(|i| match i {
                     _ if z.contains(&i) && i % 2 == 0 => response,

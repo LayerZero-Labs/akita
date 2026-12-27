@@ -6,7 +6,9 @@ use akita_algebra::offset_eq::{
 };
 use akita_prover::backend::{RelationCompiler, RelationSumcheckTerms, Stage2OpeningDescription};
 
-use crate::opaque::sumcheck::relation_range_image::{AdditionalRelationTerms, NegativeBinaryTerm};
+use crate::opaque::sumcheck::relation_range_image::{
+    AdditionalRelationTerms, PreparedCompressionBinaryTerm,
+};
 
 /// CPU-owned relation weights consumed by the shared Stage 2 engine.
 pub struct CompiledStage2Weights<E: Field> {
@@ -25,7 +27,7 @@ pub struct CompiledStage2Weights<E: Field> {
     )]
     pub(crate) recomposed_et: Option<Vec<E>>,
     /// Present exactly on compressed folds.
-    pub(crate) binary: Option<NegativeBinaryTerm<E>>,
+    pub(crate) binary: Option<PreparedCompressionBinaryTerm<E>>,
 }
 
 impl<E: Field> CompiledStage2Weights<E> {
@@ -63,7 +65,7 @@ impl<E: Field> CompiledStage2Weights<E> {
 impl<E: Field + Ring> CompiledStage2Weights<E> {
     /// The sparse Stage 2 addend over a compact witness of `witness_len`
     /// coefficients: the sparse linear weights and, on a compressed fold, the
-    /// negative-binary term. `None` when both are empty.
+    /// compression binary term. `None` when both are empty.
     pub(crate) fn take_additional_terms(
         &mut self,
         witness_len: usize,
@@ -338,7 +340,7 @@ where
             terms.compression_binary(),
             parameters.payload_mode.is_compressed(),
         ) {
-            (Some(term), true) => Some(NegativeBinaryTerm {
+            (Some(term), true) => Some(PreparedCompressionBinaryTerm {
                 intervals: akita_types::NegativeBinarySupport::new(&layout, domain_len)?
                     .intervals()
                     .to_vec(),

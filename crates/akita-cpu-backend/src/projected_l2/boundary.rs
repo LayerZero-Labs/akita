@@ -61,7 +61,7 @@ struct Node<E> {
     merged: E,
 }
 
-/// The straddling pairs of one part's projection term through its Stage 2
+/// The straddling pairs of one part's part-image term through its Stage 2
 /// rounds, for the projection and scaled `λ` of a [`PreparedTranspose`]
 /// whose projection it holds as `P`.
 pub struct ProjectionBoundary<E: Field + 'static, P = Projection> {

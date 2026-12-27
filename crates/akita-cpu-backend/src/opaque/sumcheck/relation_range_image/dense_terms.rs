@@ -61,10 +61,10 @@ struct DebugDenseRoundAtZero<'a, E: Field> {
 impl<E: Field + Ring + Unreduced> CoeffKernel for DebugDenseRoundAtZero<'_, E> {
     type Output = Option<E>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Option<E> {
+    fn run<S: CoeffView>(self, view: S) -> Option<E> {
         self.prover
-            .debug_dense_round_at_zero_with(self.relation, slab.len(), |index| {
-                slab.get(index).map_or_else(E::zero, |w| {
+            .debug_dense_round_at_zero_with(self.relation, view.len(), |index| {
+                view.get(index).map_or_else(E::zero, |w| {
                     let w: i32 = w.into();
                     E::from_i64(i64::from(w))
                 })
@@ -77,7 +77,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         skip_all,
         name = "RelationRangeImageProver::compute_round_compact_dense_terms"
     )]
-    fn compute_round_compact_dense_terms_with<S: CoeffSlab>(
+    fn compute_round_compact_dense_terms_with<S: CoeffView>(
         &self,
         compact_witness: S,
         live_pairs: usize,
@@ -100,7 +100,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         (NormRoundTerms::from_totals(norm, recovery), relation)
     }
 
-    fn compute_round_compact_dense_terms_with_skip_linear<S: CoeffSlab, const SKIP_LINEAR: bool>(
+    fn compute_round_compact_dense_terms_with_skip_linear<S: CoeffView, const SKIP_LINEAR: bool>(
         &self,
         compact_witness: S,
         live_pairs: usize,
@@ -187,7 +187,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         move |left| (weight(left), weight(left + 1))
     }
 
-    pub(super) fn compute_round_compact_dense_terms<S: CoeffSlab>(
+    pub(super) fn compute_round_compact_dense_terms<S: CoeffView>(
         &self,
         compact_witness: S,
         weights: &RelationWeightFactorization<E>,
@@ -335,10 +335,10 @@ where
 {
     type Output = (NormRoundTerms<'a, E>, RoundMessage<E>);
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+    fn run<S: CoeffView>(self, view: S) -> Self::Output {
         self.state.compute_round_compact_dense_terms_with(
-            slab,
-            slab.len().div_ceil(2),
+            view,
+            view.len().div_ceil(2),
             self.relation_pair,
         )
     }

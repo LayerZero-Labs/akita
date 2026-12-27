@@ -1,6 +1,6 @@
 use akita_error::AkitaError;
 
-use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab, WitnessCoeffs};
+use crate::sources::witness_coeffs::{CoeffKernel, CoeffView, WitnessCoeffs};
 
 /// Produce the compact eval table of `w` for the fused prover, in a store of
 /// the same kind as `w`.
@@ -69,7 +69,7 @@ struct CompactRelationWitness {
 impl CoeffKernel for CompactRelationWitness {
     type Output = Result<WitnessCoeffs, AkitaError>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+    fn run<S: CoeffView>(self, view: S) -> Self::Output {
         let Self {
             d,
             half,
@@ -77,10 +77,10 @@ impl CoeffKernel for CompactRelationWitness {
             live_physical_cols,
             opening_source_len,
         } = self;
-        let mut compact = vec![S::Cell::default(); live_physical_cols * packed_len];
-        let mut ring = vec![S::Cell::default(); d];
+        let mut compact = vec![S::Coeff::default(); live_physical_cols * packed_len];
+        let mut ring = vec![S::Coeff::default(); d];
         for physical_index in 0..live_physical_cols {
-            slab.read_range(physical_index * d, &mut ring)?;
+            view.read_range(physical_index * d, &mut ring)?;
             let opening_index =
                 akita_params::checked_opening_source_index(opening_source_len, physical_index)?;
             let dst = &mut compact[opening_index * packed_len..(opening_index + 1) * packed_len];

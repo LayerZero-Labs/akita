@@ -3,7 +3,7 @@
 //! A witness is held in one [`WitnessCoeffs`] store. A kernel with a path for
 //! every store implements [`CoeffKernel`] and runs through
 //! [`WitnessCoeffs::dispatch`]: one branch per call, and inside it code
-//! monomorphized for that store's [`CoeffSlab`]. An engine with a path for one
+//! monomorphized for that store's [`CoeffView`]. An engine with a path for one
 //! store only reads it through [`WitnessCoeffs::packed`].
 
 use std::ops::Range;
@@ -21,11 +21,11 @@ use crate::sources::block_digits::{
 };
 use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits, SignedDigitBounds};
 
-mod i16_cells;
+mod i16_coeffs;
 
 #[cfg(test)]
-pub(crate) use i16_cells::I16CellView;
-pub(crate) use i16_cells::I16Coeffs;
+pub(crate) use i16_coeffs::I16CoeffView;
+pub(crate) use i16_coeffs::I16Coeffs;
 
 /// The coefficients of one recursive witness, in the narrowest store that
 /// holds them.
@@ -104,7 +104,7 @@ impl WitnessCoeffs {
         }
     }
 
-    /// [`CoeffSlab::first_bind`] over the store.
+    /// [`CoeffView::first_bind`] over the store.
     pub(crate) fn first_bind<E: Field + Unreduced>(&self, r: E) -> Vec<E> {
         self.dispatch(FirstBind(r))
     }
@@ -121,8 +121,8 @@ struct FirstBind<E>(E);
 impl<E: Field + Unreduced> CoeffKernel for FirstBind<E> {
     type Output = Vec<E>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Vec<E> {
-        slab.first_bind(self.0)
+    fn run<S: CoeffView>(self, view: S) -> Vec<E> {
+        view.first_bind(self.0)
     }
 }
 
@@ -201,33 +201,33 @@ impl From<SignedDigitBounds> for CoeffExtrema {
 }
 
 /// Read access to one store's coefficients: a borrowed view, passed by value.
-pub(crate) trait CoeffSlab: Copy + Sync {
-    /// A cell converts to `i16`, so kernels may form `w1 - w0` in `i32` and
-    /// [`CoeffExtrema`] holds every magnitude in `u16`. `Cell::default()` is
-    /// the zero coefficient.
-    type Cell: Copy + Default + Into<i16> + Into<i32>;
+pub(crate) trait CoeffView: Copy + Sync {
+    /// A coefficient converts to `i16`, so kernels may form `w1 - w0` in
+    /// `i32` and [`CoeffExtrema`] holds every magnitude in `u16`.
+    /// `Coeff::default()` is the zero coefficient.
+    type Coeff: Copy + Default + Into<i16> + Into<i32>;
 
-    /// A store of this slab's kind holding `cells`.
-    fn store(cells: Vec<Self::Cell>) -> WitnessCoeffs;
+    /// A store of this view's kind holding `coeffs`.
+    fn store(coeffs: Vec<Self::Coeff>) -> WitnessCoeffs;
 
     fn len(self) -> usize;
 
     /// The coefficient at `index`, or `None` at or past [`Self::len`].
-    fn get(self, index: usize) -> Option<Self::Cell>;
+    fn get(self, index: usize) -> Option<Self::Coeff>;
 
     /// [`Self::get`] at an index the caller has already bounds-checked.
     #[inline(always)]
-    fn at(self, index: usize) -> Self::Cell {
+    fn at(self, index: usize) -> Self::Coeff {
         self.get(index).expect("coefficient index is in bounds")
     }
 
-    fn iter(self) -> impl Iterator<Item = Self::Cell>;
+    fn iter(self) -> impl Iterator<Item = Self::Coeff>;
 
     /// Copies the `out.len()` coefficients from `start` into `out`, or returns
     /// an error if they run past [`Self::len`].
-    fn read_range(self, start: usize, out: &mut [Self::Cell]) -> Result<(), AkitaError>;
+    fn read_range(self, start: usize, out: &mut [Self::Coeff]) -> Result<(), AkitaError>;
 
-    /// Bounds every coefficient of the slab, and is exact for a slab over its
+    /// Bounds every coefficient of the view, and is exact for a view over its
     /// whole store: a slice reports its store's extrema.
     fn extrema(self) -> CoeffExtrema;
 
@@ -258,7 +258,7 @@ pub(crate) trait CoeffSlab: Copy + Sync {
     ) -> Result<impl I8Rows<D> + I16Rows<D>, AkitaError>;
 
     /// Maps whole 64-coefficient blocks directly in the packed store when the
-    /// slab is packed; returns `None` for other stores.
+    /// view is packed; returns `None` for other stores.
     fn try_map_packed_64(
         self,
         _transform: impl Fn(&[i8; 64]) -> [i8; 64] + Sync,
@@ -267,18 +267,18 @@ pub(crate) trait CoeffSlab: Copy + Sync {
     }
 }
 
-/// A computation over one store's coefficients, monomorphized per slab.
+/// A computation over one store's coefficients, monomorphized per view.
 pub(crate) trait CoeffKernel {
     type Output;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output;
+    fn run<S: CoeffView>(self, view: S) -> Self::Output;
 }
 
-impl CoeffSlab for PackedSignedDigitView<'_> {
-    type Cell = i8;
+impl CoeffView for PackedSignedDigitView<'_> {
+    type Coeff = i8;
 
-    fn store(cells: Vec<i8>) -> WitnessCoeffs {
-        WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(cells))
+    fn store(coeffs: Vec<i8>) -> WitnessCoeffs {
+        WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(coeffs))
     }
 
     #[inline(always)]

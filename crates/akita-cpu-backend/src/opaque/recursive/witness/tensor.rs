@@ -4,7 +4,7 @@ use super::SuffixWitnessView;
 use crate::arithmetic::extension_opening_reduction::{
     tensor_column_partials_split_fold, TensorColumnSource,
 };
-use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab};
+use crate::sources::witness_coeffs::{CoeffKernel, CoeffView};
 use akita_algebra::SplitEqEvals;
 use akita_error::{checked, AkitaError};
 use akita_types::tensor_opening_split;
@@ -78,13 +78,13 @@ struct TensorPackedEvals<F, E> {
 impl<F: Field, E: ExtField<F>> CoeffKernel for TensorPackedEvals<F, E> {
     type Output = Vec<E>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Vec<E> {
+    fn run<S: CoeffView>(self, view: S) -> Vec<E> {
         let width = self.width;
         let pack = |tail: usize| {
             E::from_base_fn(|column| {
                 tail.checked_mul(width)
                     .and_then(|start| start.checked_add(column))
-                    .and_then(|index| slab.get(index))
+                    .and_then(|index| view.get(index))
                     .map_or_else(F::zero, |cell| F::from_i16(cell.into()))
             })
         };
@@ -109,33 +109,33 @@ struct TensorColumnPartials<'s, F, E: Field> {
 impl<F: Field, E: MulBaseUnreduced<F>> CoeffKernel for TensorColumnPartials<'_, F, E> {
     type Output = Vec<E>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Vec<E> {
+    fn run<S: CoeffView>(self, view: S) -> Vec<E> {
         tensor_column_partials_split_fold::<F, E, _>(
             self.split,
             self.width,
             &SuffixTensorColumns {
-                slab,
+                view,
                 _marker: PhantomData,
             },
         )
     }
 }
 
-/// A slab's coefficients as tensor rows, zero past its length.
+/// A view's coefficients as tensor rows, zero past its length.
 struct SuffixTensorColumns<S, F> {
-    slab: S,
+    view: S,
     _marker: PhantomData<F>,
 }
 
 struct SuffixTensorRow<S, F> {
-    slab: S,
+    view: S,
     start: usize,
     width: usize,
     offset: usize,
     _marker: PhantomData<F>,
 }
 
-impl<S: CoeffSlab, F: Field> Iterator for SuffixTensorRow<S, F> {
+impl<S: CoeffView, F: Field> Iterator for SuffixTensorRow<S, F> {
     type Item = F;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -146,7 +146,7 @@ impl<S: CoeffSlab, F: Field> Iterator for SuffixTensorRow<S, F> {
         self.offset += 1;
         Some(
             index
-                .and_then(|index| self.slab.get(index))
+                .and_then(|index| self.view.get(index))
                 .map_or_else(F::zero, |cell| F::from_i16(cell.into())),
         )
     }
@@ -157,9 +157,9 @@ impl<S: CoeffSlab, F: Field> Iterator for SuffixTensorRow<S, F> {
     }
 }
 
-impl<S: CoeffSlab, F: Field> ExactSizeIterator for SuffixTensorRow<S, F> {}
+impl<S: CoeffView, F: Field> ExactSizeIterator for SuffixTensorRow<S, F> {}
 
-impl<S: CoeffSlab, F: Field> TensorColumnSource<F> for SuffixTensorColumns<S, F> {
+impl<S: CoeffView, F: Field> TensorColumnSource<F> for SuffixTensorColumns<S, F> {
     type Row<'a>
         = SuffixTensorRow<S, F>
     where
@@ -168,7 +168,7 @@ impl<S: CoeffSlab, F: Field> TensorColumnSource<F> for SuffixTensorColumns<S, F>
     #[inline]
     fn row(&self, tail: usize, width: usize) -> Self::Row<'_> {
         SuffixTensorRow {
-            slab: self.slab,
+            view: self.view,
             start: tail.saturating_mul(width),
             width,
             offset: 0,
