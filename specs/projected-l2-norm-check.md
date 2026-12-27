@@ -592,7 +592,7 @@ arithmetic and turns overflow into rejection.
 | Route | `δ` | Square sets on `I_Z` | Extra protocol | Enforced `cap_Z2` | Honest bound on the verified quantity |
 |---|---|---|---|---|---|
 | (a) direct | 1 | `I_Z`, or its pieces (route-square-sets check) | none | one chunk: `Z_acc`; `C ≥ 2` chunks: `⌈(√(C·Z_acc) + C)²⌉` | exact |
-| (b) digit-norm triangle | ≥ 2 | `I_{Z,k}` for every `k`, or their pieces | none | one chunk, unshifted: `(Σ_k B^k·⌈√cap_k⌉)²` over the plane caps (derived-response-cap check); shifted (one chunk): `⌈(√Z_acc + 2Λ + Σ_k B^k/√N)²⌉`, the last term covering the response-norm check's rounding; `C ≥ 2` chunks: `⌈(√(C·Z_acc) + C·ε)²⌉`, `ε = √N·B(M−1)/(B−1) + Σ_k B^k` | unshifted: `√Z_acc + √N·B(M−1)/(B−1)`, a norm factor `1 + 1/s_top` at `δ = 2` (`s_top` the top plane's RMS in digit units); shifted: `‖z‖ + 2Λ`, about `1 + 0.577/s_top` |
+| (b) digit-norm triangle | ≥ 2 | `I_{Z,k}` for every `k`, or their pieces | none | one chunk, unshifted: `(Σ_k B^k·⌈√cap_k⌉)²` over the plane caps (derived-response-cap check); shifted (one chunk): the integer evaluation of `(√Z_acc + 2Λ + Σ_k B^k/√N)²` in "Protocol: shifts and flip bits", at least that real value, the last term covering the response-norm check's rounding; `C ≥ 2` chunks: `⌈(√(C·Z_acc) + C·ε)²⌉`, `ε = √N·B(M−1)/(B−1) + Σ_k B^k` | unshifted: `√Z_acc + √N·B(M−1)/(B−1)`, a norm factor `1 + 1/s_top` at `δ = 2` (`s_top` the top plane's RMS in digit units); shifted: `‖z‖ + 2Λ`, about `1 + 0.577/s_top` |
 
 `Λ` is defined with the `ẑ` shift. Every cap in the table reads the level's one
 stored `Z_acc` (derived-response-cap check). The fold-digit count fixes the
@@ -1290,8 +1290,9 @@ rejects with a typed error in release builds.
   - `cap_Z2`. Route (a) on one chunk: `Z_acc`. Route (b) on one chunk,
     unshifted: `(Σ_k B^k·⌈√cap_k⌉)²` over the plane caps. Route (b) with a
     `ẑ` shift (route (b) only, by the no-route-(a)-shift check; one chunk, by
-    the multi-chunk-layout check): the route table's shifted formula
-    `⌈(√Z_acc + 2Λ + Σ_k B^k/√N)²⌉`, from the same stored `Z_acc`. `C ≥ 2`
+    the multi-chunk-layout check): the integer evaluation of
+    `(√Z_acc + 2Λ + Σ_k B^k/√N)²` in "Protocol: shifts and flip bits", from the
+    same stored `Z_acc`. `C ≥ 2`
     chunks, either route: the response-norm check's honest cap
     `⌈(√(C·Z_acc) + C·ε)²⌉`, with `ε = 1` under route (a) and
     `ε = √N·B(M−1)/(B−1) + Σ_k B^k` under route (b).
