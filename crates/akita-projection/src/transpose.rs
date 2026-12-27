@@ -36,7 +36,8 @@
 //! splits have upper radix at most 2,048 for two layers, or 128 and 256
 //! respectively for three layers. Past 26 address bits, up to 30, only the
 //! primary topology `4g × (43, 43, 40)` plans, on radices at most
-//! `[32768, 128, 256]` for both moduli, within the same bounds. These
+//! `[32768, 128, 256]` for both moduli, within the same bounds except the
+//! top contraction of the block folds and the lane pass below. These
 //! conservative bounds can be reproduced by enumerating the planner's
 //! power-of-two splits at each change in the radix limits. For each candidate
 //! fan-in, keep the largest coordinate cap satisfying its layer inequality.
@@ -77,8 +78,9 @@
 //! while layer zero is bound, an equality table and one block's cell values
 //! (at most 16,384 elements each, and 32,768 for the table during the bind
 //! that completes layer zero); while a middle layer is bound, its folded
-//! table and the transposed top contraction (at most `4 * 56 * 128` elements
-//! each, 448 KiB); and on the top layer one value per top address. Reading
+//! table (at most `4 * 56 * 128` elements, 448 KiB) and the transposed top
+//! contraction (at most `4 * 43 * 256` elements, 688 KiB, on the primary over
+//! `2^30`); and on the top layer one value per top address. Reading
 //! many blocks at once adds one worker's scratch per thread on layer zero.
 //!
 //! The streaming SIMD selector contraction adapts Quang Dao's [FastBool]

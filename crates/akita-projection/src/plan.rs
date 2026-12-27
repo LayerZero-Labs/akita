@@ -67,10 +67,11 @@ pub const THREE_LAYER_MIN_NU_Z: u32 = 14;
 const Q128_FIXED_RADICES_MAX_NU_Z: u32 = 26;
 
 /// Largest `nu_z` at which a Q64 plan falls back from the primary topology.
-/// Past it only the primary three-layer topology plans: the fallbacks'
-/// radices outgrow the storage bounds of [`crate::transpose`] and
-/// [`crate::forward`] there, a two-layer fallback's upper radix reaching
-/// `2^(nu_z - 15)`.
+/// Past it only the primary three-layer topology plans: a two-layer
+/// fallback's upper radix reaches `2^(nu_z - 15)`, and `4 x (56, 56, 56)`
+/// reaches `[32768, 256, 128]` at `nu_z = 30`, outgrowing the storage bounds
+/// of [`crate::transpose`] and [`crate::forward`]; one cap keeps the rule
+/// simple.
 const FALLBACK_MAX_NU_Z: u32 = 26;
 
 /// Maximum number of layers in any certified topology.
