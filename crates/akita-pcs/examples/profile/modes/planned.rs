@@ -29,15 +29,13 @@ use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
 use std::marker::PhantomData;
 use std::time::Instant;
 
-/// The placement of `crates/akita-pcs/tests/projected_l2_e2e.rs`: fold level
-/// 2, two response digits of radix `2^8` on the digit-norm route, and B and D
-/// rings from 64 to 256.
+/// Fold level 4 with one response digit on the direct route, and B and D rings
+/// from 64 to 256: among single projected-L2 levels at folds 2 to 4, on either
+/// route, the placement with the fewest planned proof bytes at dense `nv = 28`
+/// and one-hot `nv = 33`.
 const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
-    fold_level: 2,
-    response_digits: ProjectedResponseDigits::DigitNorm {
-        fold_digits: 2,
-        log_basis: 8,
-    },
+    fold_level: 4,
+    response_digits: ProjectedResponseDigits::Direct,
     outer_opening_ring_dims: &[64, 128, 256],
 };
 
