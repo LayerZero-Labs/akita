@@ -138,7 +138,8 @@ fn oracle_frontier_retains_lower_query_tradeoffs() -> Result<(), AkitaError> {
             inner.ring_dimension(),
         );
     let (terminal_params, linf_cap) =
-        akita_params::TerminalFoldParams::try_from_expanded_group(params)?;
+        akita_params::TerminalFoldParams::try_from_expanded_group(params)?
+            .expect("an admissible terminal");
     let response_shape = akita_params::TerminalResponseShape::derive(
         &terminal_params,
         linf_cap,
