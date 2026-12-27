@@ -1,6 +1,11 @@
-//! The response caps of a projected-L2 level, each derived from the stored
-//! acceptance cap `Z_acc`: the plane envelopes, `cap_Z2`, the shifted
-//! envelopes and `T_max`, and the honest prover's fold acceptance.
+//! The acceptance cap `Z_acc` of a projected-L2 level and the response caps
+//! derived from it: [`projected_acceptance_cap`], which defines `Z_acc` from
+//! the draw and the source energy; the plane envelopes, `cap_Z2`, the
+//! shifted envelopes and `T_max`; the honest prover's fold acceptance; and
+//! the energy `E_w` of the witness the level emits
+//! ([`CommittedGroupParams::projected_witness_energy`]), which the level's
+//! checks derive and from which the fold reading that witness derives its
+//! source energy `E_s` (`E_w` doubled under the tensor subfield projection).
 
 use super::{
     check_level, digit_norm_bound, response_shift_bound, shifted_lower_plane_cap,

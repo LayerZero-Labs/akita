@@ -128,12 +128,11 @@ pub(super) fn terminal(
     {
         return Ok(None);
     }
-    let (mut terminal_params, certified_linf_cap) =
-        match akita_params::TerminalFoldParams::try_from_expanded_group(params.clone()) {
-            Ok(result) => result,
-            Err(AkitaError::InvalidSetup(_)) => return Ok(None),
-            Err(error) => return Err(error),
-        };
+    let Some((mut terminal_params, certified_linf_cap)) =
+        akita_params::TerminalFoldParams::try_from_expanded_group(params.clone())?
+    else {
+        return Ok(None);
+    };
     if let Some(l2_challenge) =
         akita_challenges::selective_l2_challenge_config(terminal_params.d_a())
             .map(akita_challenges::FoldChallengeDistribution::SignedSparse)

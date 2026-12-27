@@ -374,6 +374,27 @@ fn a_view_takes_version_3_for_either_third_slot_state() {
     assert!(verifier_view::needs_version_3(&schedule));
 }
 
+/// A terminal reading a projected-L2 witness bounds its response by an L2
+/// route; the structure check refuses one on an L-infinity route.
+#[test]
+fn a_terminal_reading_a_projected_l2_witness_on_an_linf_route_is_invalid() {
+    use akita_params::{ChallengeFilter, ProjectedL2Params, ProjectedShifts};
+    let mut schedule = one_recursive_fold_schedule();
+    schedule.recursive_folds[0].params.projected_l2 = Some(ProjectedL2Params {
+        response_acceptance_cap: 1 << 30,
+        response_log_basis: 3,
+        parts: Vec::new(),
+        pieces: Vec::new(),
+        challenge_filter: ChallengeFilter::Unfiltered,
+        shifts: ProjectedShifts::default(),
+    });
+    assert!(matches!(
+        schedule.validate_structure(),
+        Err(AkitaError::InvalidSetup(message))
+            if message.starts_with("a terminal reading a projected-L2 witness without an L2 route")
+    ));
+}
+
 /// The terminal draws by the witness it reads, on an L2 A route. After a
 /// projected-L2 fold it draws the production (31, 10) family at 64
 /// unfiltered, priced at `κ₁ = 51` and `κ₂² = 71`; after a digit-range
