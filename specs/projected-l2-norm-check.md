@@ -1001,8 +1001,12 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
     bound `CommittedGroupParams::witness_coeff_abs()`.
   - After a projected-L2 fold, that fold's honest witness energy `E_h`
     (`CommittedGroupParams::projected_honest_witness_energy`), doubled under
-    the tensor subfield projection: the envelopes (below) of its square sets
-    and the honest bounds of its other cells.
+    the tensor subfield projection: the caps its square sets store, which are
+    the envelopes (below), and the honest bounds of its other cells. A
+    shifted segment's square sets store its shifted envelopes, `N·u_B` per
+    lower plane with `u_B = (B² + 2)/12` (Protocol: shifts and flip bits),
+    which the prover's greedy shift meets for every input, so no expectation
+    over the shift enters. Relation-quotient digits take no shift.
 
   Each bound holds for the honest prover whether or not the verifier enforces
   it, so `E_s` is deterministic and no response model enters. A multi-chunk

@@ -91,7 +91,7 @@ const D64: Level = Level {
 };
 
 /// An Fp64 dense row's fold-2 level: width 512 at ring dimension 128 with
-/// two base-32 fold digits, given response digits of radix 16. The
+/// two base-32 fold digits, given response digits of radix 8. The
 /// production shell has the certificate row at 128.
 #[cfg(feature = "projected-l2")]
 const D128: Level = Level {
@@ -100,7 +100,7 @@ const D128: Level = Level {
     opening_method: OpeningMethod::EvaluationTrace,
     open_log_basis: 5,
     fold_digits: 2,
-    response_log_basis: 4,
+    response_log_basis: 3,
     certified_shell: None,
     outer_rank_growth: 1,
     open_rank_growth: 1,
@@ -200,19 +200,20 @@ const D64_CERTIFIED: ResponseCaps = ResponseCaps {
     cap_z2: 567_296 * 567_296,
 };
 
-/// At [`D128`], with `B = 16`, two fold digits, `M = 16` and `H_low = 8`, a
-/// lower plane of `2^16` cells caps at `2^16·8² = 2048²`. `Z_acc = (2^16)²`:
-/// the top plane caps at `((2^16 + 256·8)/16)² = 4224²` exactly, and
-/// `cap_Z2 = (2048 + 16·4224)² = 69632²`. Under the D128 certificate's
-/// `Γ = 13`, `64·13²·cap_Z2 ≈ 2^45.58` prices A at bucket `2^46`, at the
-/// row's rank 4; at the production shell's `κ₁ = 31`, `≈ 2^48.08` would
+/// At [`D128`], with `B = 8`, two fold digits, `M = 8` and `H_low = 4`, a
+/// lower plane of `2^16` cells caps at `2^16·4² = 1024²`. `Z_acc = 77824²`,
+/// above the honest cap `5,867,723,750` of the row's fold-2 source: the top
+/// plane caps at `((77824 + 256·4)/8)² = 9856²` exactly, and
+/// `cap_Z2 = (1024 + 8·9856)² = 79872²`. Under the D128 certificate's
+/// `Γ = 13`, `64·13²·cap_Z2 ≈ 2^45.97` prices A at bucket `2^46`, at the
+/// row's rank 4; at the production shell's `κ₁ = 31`, `≈ 2^48.48` would
 /// price it at `2^49`.
 #[cfg(feature = "projected-l2")]
 const D128_CERTIFIED: ResponseCaps = ResponseCaps {
-    acceptance: 1 << 32,
-    low_plane: 2048 * 2048,
-    top_plane: 4224 * 4224,
-    cap_z2: 69_632 * 69_632,
+    acceptance: 77_824 * 77_824,
+    low_plane: 1024 * 1024,
+    top_plane: 9856 * 9856,
+    cap_z2: 79_872 * 79_872,
 };
 
 /// At [`P128`], with `B = 4`, four fold digits, `M = 64` and `H_low = 42`,
@@ -234,19 +235,20 @@ const P128_UNFILTERED: ResponseCaps = ResponseCaps {
 
 /// At [`FOLD1_D128`], with `B = 4`, four fold digits, `M = 64` and `H_low = 42`,
 /// a lower plane of `2^19` cells caps at `2^19·2² = 2^21`, whose root rounds
-/// up to 1449. `Z_acc = 2^34`: the top plane caps at
-/// `⌈((2^17 + √2^19·42)/64)²⌉ = ⌈6,366,415.90…⌉`, whose root rounds up to
-/// 2524, and `cap_Z2 = (21·1449 + 64·2524)² = 191965²`. Under the D128
-/// certificate's `Γ = 13`, `64·13²·cap_Z2 ≈ 2^48.50` prices A at bucket
-/// `2^49`, at the row's rank 3; at the production family's `κ₁ = 31`,
-/// `≈ 2^51.01` would price it at `2^52`. Computed independently at 60
+/// up to 1449. `Z_acc = 3·2^34`, above the honest cap `45,874,931,135` of
+/// the row's fold-1 source: the top plane caps at
+/// `⌈((√(3·2^34) + √2^19·42)/64)²⌉ = ⌈16,179,828.95…⌉`, whose root rounds up
+/// to 4023, and `cap_Z2 = (21·1449 + 64·4023)² = 287901²`. Under the D128
+/// certificate's `Γ = 13`, `64·13²·cap_Z2 ≈ 2^49.67` prices A at bucket
+/// `2^50`, at the row's rank 3; at the production family's `κ₁ = 31`,
+/// `≈ 2^52.18` would price it at `2^53`. Computed independently at 60
 /// significant digits.
 #[cfg(feature = "projected-l2")]
 const FOLD1_D128_CERTIFIED: ResponseCaps = ResponseCaps {
-    acceptance: 1 << 34,
+    acceptance: 3 << 34,
     low_plane: 1 << 21,
-    top_plane: 6_366_416,
-    cap_z2: 191_965 * 191_965,
+    top_plane: 16_179_829,
+    cap_z2: 287_901 * 287_901,
 };
 
 /// At [`ROOT_D256`], with `B = 16`, two fold digits, `M = 16` and
@@ -792,7 +794,7 @@ fn a_filtered_packed_level_prices_a_at_its_certificate() {
         &FOLD1_D128_CERTIFIED,
         13,
         31,
-        1 << 49,
+        1 << 50,
         3,
     );
 }
