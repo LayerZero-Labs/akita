@@ -116,7 +116,6 @@ where
 /// [`Self::coeffs`] or, under a ring dimension, through [`Self::view`], whose
 /// kernels dispatch once per call over the store.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(unreachable_pub)]
 pub(crate) struct RecursiveWitnessFlat {
     coeffs: WitnessCoeffs,
     pub(in crate::opaque) live_coeff_len: usize,
@@ -174,18 +173,18 @@ impl RecursiveWitnessFlat {
         })
     }
 
-    pub(crate) fn from_tensor_packed_digits(
-        digits: PackedSignedDigits,
+    pub(crate) fn from_tensor_packed_coeffs(
+        coeffs: WitnessCoeffs,
         live_coeff_len: usize,
     ) -> Result<Self, AkitaError> {
-        if live_coeff_len > digits.len() {
+        if live_coeff_len > coeffs.len() {
             return Err(AkitaError::InvalidSize {
-                expected: digits.len(),
+                expected: coeffs.len(),
                 actual: live_coeff_len,
             });
         }
         Ok(Self {
-            coeffs: WitnessCoeffs::Packed(digits),
+            coeffs,
             live_coeff_len,
             committed_coeff_len: None,
             commitment_ring_dim: None,
@@ -281,7 +280,6 @@ impl RecursiveWitnessFlat {
     }
 
     #[doc(hidden)]
-    #[allow(unreachable_pub)]
     pub(crate) fn view<F: Field, const D: usize>(
         &self,
     ) -> Result<SuffixWitnessView<'_, F, D>, AkitaError> {

@@ -781,7 +781,7 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
             current_lb: successor_lb,
             projected: source_abs.map(|abs| super::ProjectedAncestor {
                 source_abs: Some(abs),
-                attempt_loss: 0,
+                horizon: akita_params::AttemptMargin::horizon(0),
             }),
             source_moment: None,
             dimension_ceiling: projected.params.role_dims(),
@@ -908,7 +908,7 @@ fn a_terminal_after_a_projected_level_fits_the_run_out_margin() {
             current_lb: 4,
             projected: Some(super::ProjectedAncestor {
                 source_abs: None,
-                attempt_loss,
+                horizon: akita_params::AttemptMargin::horizon(attempt_loss),
             }),
             source_moment: crate::response_model::SourceMomentEstimate::new(2_048 * 6),
             dimension_ceiling: akita_params::CommitmentRingDims::uniform(64),
@@ -933,9 +933,9 @@ fn a_terminal_after_a_projected_level_fits_the_run_out_margin() {
 }
 
 /// The fold reading a projected-L2 witness is admitted at the witness's
-/// bound: from a `2^28`-bounded source its responses pass the prover's `i32`
-/// response carrier (`ProverCapacity::admit_fold`), so no fold reads it, while
-/// a source at the balanced bound of its basis is read.
+/// bound: from a `2^28`-bounded source its responses exceed the prover's
+/// `i32` response carrier (`ProverCapacity::admit_fold`), so no fold reads it,
+/// while a source at the balanced bound of its basis is read.
 #[test]
 fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
     use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
@@ -982,7 +982,7 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
             current_lb,
             projected: Some(super::ProjectedAncestor {
                 source_abs: Some(source_abs),
-                attempt_loss: 0,
+                horizon: akita_params::AttemptMargin::horizon(0),
             }),
             source_moment: crate::response_model::SourceMomentEstimate::new(
                 current_witness_len as u128 * 6,
@@ -1011,15 +1011,150 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
 /// A projected-L2 edge is dropped before a successor only when the
 /// projection has no plan at the round count `ν` that successor gives it:
 /// before a successor reading `2^27` coefficients, `ν = 27` is past
-/// `MAX_NU_Z`. Every other refusal of the level propagates.
+/// `MAX_NU_Z`. Every other refusal of the level propagates. A one-digit and a
+/// two-digit response are each priced, with their grinding cost, before a
+/// successor of their own length.
 #[test]
 fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
     use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
-    use akita_params::WitnessCoeffBound;
+    use akita_error::AkitaError;
+    use akita_params::{
+        FoldChallengeCost, FoldSuccessor, ProjectedResponseDigits, WitnessCoeffBound,
+    };
+    let current_witness_len = 494_848;
+    let current_lb = 3;
+    let planned = FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
+        akita_params::balanced_signed_digit_abs_bound(current_lb).unwrap(),
+    ));
+    let placement = |response_digits| akita_params::ProjectedL2Placement {
+        fold_level: 2,
+        response_digits,
+        outer_opening_ring_dims: &[64],
+    };
+    let production = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
+    if placement(ProjectedResponseDigits::Direct)
+        .validate(production.sis_modulus_profile, production.sis_table_digest)
+        .is_err()
+    {
+        return;
+    }
+    for response_digits in [
+        ProjectedResponseDigits::Direct,
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
+    ] {
+        let mut policy = production;
+        let placement = placement(response_digits);
+        placement
+            .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+            .unwrap();
+        policy.projected_l2 = Some(placement);
+        let request = super::RecursiveCandidateRequest {
+            input_chunks: None,
+            policy: &policy,
+            payload_mode: akita_params::CommitmentPayloadMode::Raw,
+            opening: crate::schedule_params::PlannerOpeningCandidate::evaluation_trace(
+                Dense::ring_challenge_config(64).unwrap(),
+            ),
+            dimensions: akita_params::CommitmentRingDims::uniform(64),
+            current_witness_len,
+            source: crate::InnerBasisSource::BalancedDigits {
+                log_basis: current_lb,
+            },
+            log_basis_inner: 3,
+            log_basis_open: 3,
+            fold_level: placement.fold_level,
+            source_moment: None,
+            relation_traversal_order: super::RelationTraversalOrder::Canonical,
+            guide: None,
+        };
+        let (form, next_witness_len) = super::derive_recursive_candidate_views(
+            request,
+            crate::schedule_params::FoldCandidatePolicy::Best,
+            super::RelationSearchDomain::QuotientAndReduced,
+        )
+        .unwrap()
+        .folds
+        .into_iter()
+        .find(|(params, _)| params.projected_l2.is_some())
+        .unwrap();
+        let opening_layout = form.opening_layout_for_final_group(form.group()).unwrap();
+        let price =
+            |params: &akita_params::CommittedGroupParams, predecessor, successor_input_len| {
+                super::edge_payload_bytes(
+                    &policy,
+                    params,
+                    predecessor,
+                    &opening_layout,
+                    FoldSuccessor::Recursive(params),
+                    successor_input_len,
+                )
+            };
+        assert!(price(&form, planned, next_witness_len).unwrap().is_some());
+        let state = super::SuffixState {
+            input_chunks: None,
+            level: placement.fold_level,
+            current_witness_len,
+            current_lb,
+            projected: None,
+            source_moment: None,
+            dimension_ceiling: akita_params::CommitmentRingDims::uniform(64),
+            topology: super::SuffixTopology::Direct {
+                payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
+                relation_phase: super::RingRelationPhase::QuotientPrefix,
+            },
+        };
+        let grinding_cost = super::PendingQueryEdge::new(
+            state,
+            true,
+            &opening_layout,
+            &form,
+            FoldChallengeCost::new(&form, &opening_layout).unwrap(),
+        )
+        .unwrap()
+        .grinding_cost(
+            &policy,
+            policy.transcript_grinding_order().unwrap(),
+            FoldSuccessor::Recursive(&form),
+            None,
+        )
+        .unwrap();
+        assert!(grinding_cost.is_some());
+        assert!(price(&form, planned, 1 << 27).unwrap().is_none());
+        assert!(matches!(
+            price(&form, FoldPredecessor::Unplanned, 1 << 27),
+            Err(AkitaError::UnsupportedSchedule(_))
+        ));
+        let mut without_parts = form;
+        without_parts.projected_l2.as_mut().unwrap().parts.clear();
+        assert!(matches!(
+            price(&without_parts, planned, 1 << 27),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+    }
+}
+
+/// The level prune drops a form only for a retained form with the same next
+/// state whose edge costs no more: its direct payload, which carries a
+/// projected-L2 level's messages, and its fold nonce, before one fixed
+/// successor. Without the response model, the production draw and the
+/// certified shell at ring dimension 64 give projected-L2 forms of the same
+/// next state, the shell's at one more byte.
+#[test]
+fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
+    use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
+    use akita_params::{
+        ChallengeFilter, FoldSuccessor, ProjectedResponseDigits, WitnessCoeffBound,
+    };
+    let current_witness_len = 868_352;
+    let current_lb = 3;
     let mut policy = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
+    policy.selective_l2_response_model = crate::SelectiveL2ResponseModelId::Disabled;
     let placement = akita_params::ProjectedL2Placement {
         fold_level: 2,
-        response_digits: akita_params::ProjectedResponseDigits::DigitNorm {
+        response_digits: ProjectedResponseDigits::DigitNorm {
             fold_digits: 2,
             log_basis: 8,
         },
@@ -1032,7 +1167,39 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
         return;
     }
     policy.projected_l2 = Some(placement);
-    let current_witness_len = 494_848;
+    let key =
+        akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(20));
+    let ctx = super::SuffixCtx {
+        policy: &policy,
+        challenge_order: policy.transcript_grinding_order().unwrap(),
+        diagnostics: None,
+        ring_challenge_config: &Dense::ring_challenge_config,
+        key: key.final_group,
+        setup_field_budget: None,
+        root_lookup_key: Some(&key),
+        root_main_constraint: None,
+        adaptation_guide: None,
+        root_setup_mode: None,
+        root_source_contract: Some(Dense::committed_source_contract().unwrap()),
+        precommitted_source_contracts: &[],
+        level_zero_is_root: true,
+        relation_traversal_order: super::RelationTraversalOrder::Canonical,
+        relation_mode_filter: super::RelationModeFilter::All,
+        projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
+    };
+    let state = super::SuffixState {
+        input_chunks: None,
+        level: placement.fold_level,
+        current_witness_len,
+        current_lb,
+        projected: None,
+        source_moment: None,
+        dimension_ceiling: akita_params::CommitmentRingDims::uniform(64),
+        topology: super::SuffixTopology::Direct {
+            payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
+            relation_phase: super::RingRelationPhase::QuotientPrefix,
+        },
+    };
     let request = super::RecursiveCandidateRequest {
         input_chunks: None,
         policy: &policy,
@@ -1042,48 +1209,107 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
         ),
         dimensions: akita_params::CommitmentRingDims::uniform(64),
         current_witness_len,
-        source: crate::InnerBasisSource::BalancedDigits { log_basis: 3 },
-        log_basis_inner: 3,
-        log_basis_open: 3,
+        source: crate::InnerBasisSource::BalancedDigits {
+            log_basis: current_lb,
+        },
+        log_basis_inner: current_lb,
+        log_basis_open: 4,
         fold_level: placement.fold_level,
         source_moment: None,
         relation_traversal_order: super::RelationTraversalOrder::Canonical,
         guide: None,
     };
-    let (form, next_witness_len) = super::derive_recursive_candidate_views(
+    // The split frontier the search keeps at this level.
+    let folds = super::derive_recursive_candidate_views(
         request,
-        crate::schedule_params::FoldCandidatePolicy::Best,
+        crate::schedule_params::FoldCandidatePolicy::Frontier(
+            crate::schedule_params::SplitBoundPolicy::Enabled,
+        ),
         super::RelationSearchDomain::QuotientAndReduced,
     )
     .unwrap()
-    .folds
-    .into_iter()
-    .find(|(params, _)| params.projected_l2.is_some())
+    .folds;
+    let successor = folds.first().unwrap().0.clone();
+    let predecessor = FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
+        akita_params::balanced_signed_digit_abs_bound(current_lb).unwrap(),
+    ));
+    let planned = super::attach_source_moments(
+        &ctx,
+        state,
+        false,
+        folds
+            .into_iter()
+            .map(
+                |(params, next_witness_len)| super::candidates::RawFoldCandidate {
+                    params,
+                    next_witness_len,
+                },
+            )
+            .collect(),
+    )
     .unwrap();
-    let opening_layout = super::suffix_opening_layout(current_witness_len, None).unwrap();
-    let planned = FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
-        akita_params::balanced_signed_digit_abs_bound(3).unwrap(),
-    ));
-    let price = |params: &akita_params::CommittedGroupParams, predecessor, successor_input_len| {
-        super::edge_payload_bytes(
-            &policy,
-            params,
-            predecessor,
-            &opening_layout,
-            akita_params::FoldSuccessor::Recursive(params),
-            successor_input_len,
-        )
-    };
-    assert!(price(&form, planned, next_witness_len).unwrap().is_some());
-    assert!(price(&form, planned, 1 << 27).unwrap().is_none());
-    assert!(matches!(
-        price(&form, FoldPredecessor::Unplanned, 1 << 27),
-        Err(akita_error::AkitaError::UnsupportedSchedule(_))
-    ));
-    let mut without_parts = form;
-    without_parts.projected_l2.as_mut().unwrap().parts.clear();
-    assert!(matches!(
-        price(&without_parts, planned, 1 << 27),
-        Err(akita_error::AkitaError::InvalidSetup(_))
-    ));
+    // Each form's descriptor, filter, next state and edge cost; `None` when
+    // the projection has no plan before the successor.
+    let edges: Vec<_> = planned
+        .iter()
+        .map(|candidate| {
+            let layout = candidate
+                .params
+                .opening_layout_for_final_group(candidate.params.group())
+                .unwrap();
+            let cost = super::edge_payload_bytes(
+                &policy,
+                &candidate.params,
+                predecessor,
+                &layout,
+                FoldSuccessor::Recursive(&successor),
+                candidate.next_witness_len,
+            )
+            .unwrap()
+            .map(|payload| payload.direct + candidate.fold_cost.nonce_max_bytes());
+            (
+                candidate.params.canonical_descriptor_bytes(),
+                candidate
+                    .params
+                    .projected_l2
+                    .as_ref()
+                    .map(|stored| stored.challenge_filter),
+                (
+                    candidate.next_witness_len,
+                    candidate.next_source_moment,
+                    candidate.next_projected,
+                ),
+                cost,
+            )
+        })
+        .collect();
+    assert!(edges.iter().any(|unfiltered| {
+        unfiltered.1 == Some(ChallengeFilter::Unfiltered)
+            && edges.iter().any(|certified| {
+                certified.1 == Some(ChallengeFilter::Certified) && certified.2 == unfiltered.2
+            })
+    }));
+    let retained: Vec<_> = super::prune::level_candidates(
+        &super::suffix_opening_layout(current_witness_len, None).unwrap(),
+        false,
+        planned,
+    )
+    .unwrap()
+    .iter()
+    .map(|candidate| candidate.params.canonical_descriptor_bytes())
+    .collect();
+    for (descriptor, _, next_state, cost) in &edges {
+        if retained.contains(descriptor) {
+            continue;
+        }
+        let Some(cost) = cost else { continue };
+        assert!(
+            edges.iter().any(|(kept, _, kept_next_state, kept_cost)| {
+                retained.contains(kept)
+                    && kept_next_state == next_state
+                    && kept_cost.is_some_and(|kept_cost| kept_cost <= *cost)
+            }),
+            "a dropped form costs {cost} B"
+        );
+    }
 }

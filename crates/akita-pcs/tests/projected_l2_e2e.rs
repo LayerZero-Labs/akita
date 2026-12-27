@@ -5,13 +5,13 @@
 //! plans with the placement required. The proof's length matches the
 //! schedule's byte model, and its commitment and proof bytes are pinned by
 //! one golden line. A backend that fails the first image check drives the
-//! level through a second fold attempt.
+//! level through a second fold attempt. The same schedule with the level's
+//! response shifted proves and verifies under its own golden line.
 
 #![allow(missing_docs)]
 
 mod common;
 #[path = "common/forwarding_backend.rs"]
-#[macro_use]
 mod forwarding_backend;
 
 use akita_config::{
@@ -22,16 +22,21 @@ use akita_cpu_backend::{AkitaProverSetup, CommitmentHandle, CpuBackend, DensePol
 use akita_error::AkitaError;
 use akita_params::{
     lagrange_weights, BasisMode, ChunkedWitnessCfg, CommittedGroupBatchProfile,
-    GroupCommitPhaseParams, PolynomialGroupLayout, ProjectedL2Placement, ProjectedL2Shape,
-    ProjectedResponseDigits, ScheduleLookupKey, SisModulusProfileId,
+    GroupCommitPhaseParams, OpeningScheduleSelection, PolynomialGroupLayout, ProjectedL2Placement,
+    ProjectedL2Shape, ProjectedResponseDigits, ScheduleLookupKey, SisModulusProfileId,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_projection::Projection;
+use akita_prover::backend::{OpaqueRecursiveWitnessBuildKernel, ProverHandleFamily};
 use akita_prover::{BackendRegistry, FixedFoldRoute, SelectedProverOpeningData};
 use akita_serialization::AkitaSerialize;
-use akita_types::{GroupBatchStatement, OpeningClaims, PolynomialGroupClaims, ProjectedL2Message};
-use akita_verifier::SetupPolicy;
+use akita_types::setup_claims::SetupPolynomialId;
+use akita_types::{
+    CommittedGroup, GroupBatchStatement, OpeningClaims, PolynomialGroupClaims, ProjectedL2Message,
+};
+use akita_verifier::{SetupClaimAccumulator, SetupPolicy};
 use common::proof_size::prove_matching_byte_model;
+use forwarding_backend::{Forwarding, Hooks};
 use jolt_field::{One, Ring};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -97,13 +102,19 @@ const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();
 /// To regenerate, copy the `actual` line from the failure message.
 const GOLDEN: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73965 proof=af9002098ee9cee384553fd23b76bee69d5ba75311628e55a543bb7cbed59e0b";
 
+/// Commitment digest, proof length and proof digest of the opening below on
+/// the schedule whose projected level shifts its response.
+const GOLDEN_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73955 proof=c5a24f48ce8f1e55d9b830a65b4e90d7e4da36e453c06db6562d5ee68427aebb";
+
 /// Plans the single-group schedule and returns the trusted catalog holding
-/// it, after checking that its fold-2 level, and only that one, is projected.
-fn planned_catalog() -> TrustedScheduleCatalog<Fp128DenseProjected> {
+/// it, after checking that its fold-2 level, and only that one, is projected;
+/// with `shifted`, that level shifts its response
+/// ([`akita_params::ProjectedL2Params::shift_response`]).
+fn planned_catalog(shifted: bool) -> TrustedScheduleCatalog<Fp128DenseProjected> {
     validate_config_policy::<Fp128DenseProjected>(CHUNKING).unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(NV));
     let policy = policy_of::<Fp128DenseProjected>(CHUNKING);
-    let planned = akita_planner::find_schedule_with_required_projected_l2_level(
+    let mut planned = akita_planner::find_schedule_with_required_projected_l2_level(
         &key,
         Fp128DenseProjected::committed_source_contract().unwrap(),
         &[],
@@ -129,6 +140,39 @@ fn planned_catalog() -> TrustedScheduleCatalog<Fp128DenseProjected> {
         },
         PLACEMENT.response_digits
     );
+    if shifted {
+        let params = &mut planned.schedule.recursive_folds[PLACEMENT.fold_level - 1].params;
+        params
+            .projected_l2
+            .as_mut()
+            .unwrap()
+            .shift_response(digits)
+            .unwrap();
+        // A is priced at the level's `cap_Z2`, which the shift changes; the
+        // re-priced A keeps its rank, so the schedule's geometry stands.
+        let a = params.inner().matrix;
+        let family = params
+            .own_group()
+            .fold_challenge_family(params.fold_challenge_rule())
+            .unwrap();
+        let repriced = akita_schedules::planner_support::l2_inner_matrix(
+            &policy,
+            a.ring_dimension(),
+            a.input_width(),
+            family.collision_operator_bound(),
+            params.projected_response_cap().unwrap().unwrap(),
+            akita_params::PhysicalL2NormProofShape::Direct {
+                physical_response_len: a.input_width() * a.ring_dimension(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (repriced.output_rank(), repriced.input_width()),
+            (a.output_rank(), a.input_width())
+        );
+        params.own_group_mut().profile.inner.matrix = repriced;
+    }
     let profiles = CommittedGroupBatchProfile {
         final_group: GroupCommitPhaseParams::try_from_params(
             key.final_group,
@@ -164,8 +208,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
-        let scheme = AkitaCommitmentScheme::<Fp128DenseProjected>::new(planned_catalog());
+    fn new(shifted: bool) -> Self {
+        let scheme = AkitaCommitmentScheme::<Fp128DenseProjected>::new(planned_catalog(shifted));
         let setup = scheme.setup_prover(NV, 1).unwrap();
         let backend = Arc::new(CpuBackend::new(setup.expanded.clone()).unwrap());
         Self {
@@ -175,13 +219,9 @@ impl Fixture {
         }
     }
 
-    /// Commits the fixture polynomial and proves its opening with `prove`,
-    /// checks the proof against the schedule's byte model, verifies it and
-    /// rejects a wrong claim, and returns the commitment and proof bytes.
-    fn prove_and_verify(
-        &self,
-        prove: impl FnOnce(OpeningData<'_>) -> Result<Vec<u8>, AkitaError>,
-    ) -> (Vec<u8>, Vec<u8>) {
+    /// Commits the fixture polynomial and returns its commitment, opening
+    /// point and value, and the prover's data for that opening.
+    fn commit(&self) -> (CommittedGroup<F>, Vec<F>, F, OpeningData<'_>) {
         let backend = &self.backend;
         let evals = common::dense_field_evals(NV, 0x9a01_0001);
         let point = common::random_point(NV, 0x9a01_0002);
@@ -206,27 +246,45 @@ impl Fixture {
             self.scheme.schedules(),
         )
         .unwrap();
-        let selection = prover_data.selection();
-        let proof =
-            prove_matching_byte_model(self.scheme.schedules(), selection, || prove(prover_data));
+        (commitment, point, opening, prover_data)
+    }
 
+    /// Verifies `proof` for the opening `claimed` at `point` of `commitment`
+    /// under `setup_policy`.
+    fn verify(
+        &self,
+        proof: &[u8],
+        selection: OpeningScheduleSelection,
+        (commitment, point, claimed): (&CommittedGroup<F>, &[F], F),
+        setup_policy: SetupPolicy<'_, '_, E>,
+    ) -> Result<(), AkitaError> {
         let verifier = self
             .scheme
             .verifier(self.scheme.setup_verifier(&self.setup).unwrap())
             .unwrap();
+        let group = PolynomialGroupClaims::new(point.to_vec(), vec![claimed], commitment).unwrap();
+        let statement =
+            GroupBatchStatement::new(selection, OpeningClaims::from_groups(vec![group]).unwrap())
+                .unwrap();
+        verifier.batched_verify(proof, SESSION, statement, BasisMode::Lagrange, setup_policy)
+    }
+
+    /// Commits the fixture polynomial and proves its opening with `prove`,
+    /// checks the proof against the schedule's byte model, verifies it and
+    /// rejects a wrong claim, and returns the commitment and proof bytes.
+    fn prove_and_verify(
+        &self,
+        prove: impl FnOnce(OpeningData<'_>) -> Result<Vec<u8>, AkitaError>,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let (commitment, point, opening, prover_data) = self.commit();
+        let selection = prover_data.selection();
+        let proof =
+            prove_matching_byte_model(self.scheme.schedules(), selection, || prove(prover_data));
         let verify = |claimed| {
-            let group =
-                PolynomialGroupClaims::new(point.clone(), vec![claimed], &commitment).unwrap();
-            let statement = GroupBatchStatement::new(
-                selection,
-                OpeningClaims::from_groups(vec![group]).unwrap(),
-            )
-            .unwrap();
-            verifier.batched_verify(
+            self.verify(
                 &proof,
-                SESSION,
-                statement,
-                BasisMode::Lagrange,
+                selection,
+                (&commitment, &point, claimed),
                 SetupPolicy::Check(None),
             )
         };
@@ -245,7 +303,7 @@ impl Fixture {
     /// concrete CPU backend, so it cannot run a wrapper.
     fn prove_on(
         &self,
-        backend: &FirstImageCheckFails,
+        backend: &Forwarding<NativeBackend, FirstImageCheckFails>,
         data: OpeningData<'_>,
     ) -> Result<Vec<u8>, AkitaError> {
         let schedules = self.scheme.schedules();
@@ -274,6 +332,37 @@ impl Fixture {
     }
 }
 
+/// A verifier set up to check its setup obligations, replaying the shifted
+/// level under a deferred setup policy, refuses the schedule before it reads
+/// a proof byte: the level's `ω₀` reads the `A` role's setup share, which a
+/// deferred contribution leaves to an external claim. The unshifted
+/// schedule reaches the empty proof instead.
+#[test]
+fn a_deferred_setup_policy_refuses_a_shifted_level_before_reading_the_proof() {
+    common::run_on_large_stack(|| {
+        for shifted in [false, true] {
+            let fixture = Fixture::new(shifted);
+            let (commitment, point, opening, prover_data) = fixture.commit();
+            let polynomial = SetupPolynomialId::new::<F, E>(&fixture.setup.expanded, 32).unwrap();
+            let mut accumulator = SetupClaimAccumulator::new(polynomial);
+            let error = fixture
+                .verify(
+                    &[],
+                    prover_data.selection(),
+                    (&commitment, &point, opening),
+                    SetupPolicy::Defer(&mut accumulator),
+                )
+                .unwrap_err();
+            assert_eq!(
+                matches!(error, AkitaError::UnsupportedSchedule(_)),
+                shifted,
+                "{error:?}"
+            );
+            assert!(accumulator.into_pending().is_empty());
+        }
+    });
+}
+
 /// Whether [`GOLDEN`] pins this build: it pins the default keccak transcript
 /// and SHA3-256 digests, which another workspace dependency can switch.
 fn golden_applies() -> bool {
@@ -286,7 +375,7 @@ fn golden_applies() -> bool {
 #[test]
 fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
     common::run_on_large_stack(|| {
-        let fixture = Fixture::new();
+        let fixture = Fixture::new(false);
         let (commitment, proof) = fixture.prove_and_verify(|data| {
             fixture.scheme.batched_prove(
                 &fixture.setup,
@@ -308,39 +397,70 @@ fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
     });
 }
 
-/// The CPU backend with its first projected-L2 image check failed: the first
-/// `project_recursive_witness` call answers `None`, as when an image misses
-/// its plan's acceptance check, and every other call forwards. It counts the
-/// witness-build forks, one per fold attempt, and the projections.
+/// The level's response shift costs the shift message and one linear sum per
+/// plane, which the byte model prices; the proof verifies and a wrong claim
+/// is rejected.
+#[test]
+fn a_shifted_projected_level_proves_verifies_and_keeps_its_bytes() {
+    common::run_on_large_stack(|| {
+        let fixture = Fixture::new(true);
+        let (commitment, proof) = fixture.prove_and_verify(|data| {
+            fixture.scheme.batched_prove(
+                &fixture.setup,
+                data,
+                &fixture.backend,
+                SESSION,
+                BasisMode::Lagrange,
+            )
+        });
+        let actual = format!(
+            "fp128_dense_projected_shifted final={NV}:1 commitments={} proof_len={} proof={}",
+            hex(&akita_params::digest_descriptor_bytes(&commitment)),
+            proof.len(),
+            hex(&akita_params::digest_descriptor_bytes(&proof)),
+        );
+        if golden_applies() {
+            assert_eq!(actual, GOLDEN_SHIFTED, "actual:\n{actual}");
+        }
+    });
+}
+
+/// Hooks that fail the CPU backend's first projected-L2 image check: the
+/// first `project_recursive_witness` call answers `None`, as when an image
+/// misses its plan's acceptance check, and every other call forwards. They
+/// count the witness-build forks, one per fold attempt, and the projections.
+#[derive(Default)]
 struct FirstImageCheckFails {
-    inner: Arc<NativeBackend>,
     forks: AtomicUsize,
     projections: AtomicUsize,
 }
 
-forward_backend!(
-    FirstImageCheckFails => NativeBackend, F = F, E = E;
-    recursive_witness_build {
-        fn fork_recursive_witness_build(
-            &self,
-            build_handle: &Self::WitnessBuildHandle,
-        ) -> Result<Self::WitnessBuildHandle, AkitaError> {
-            self.forks.fetch_add(1, Ordering::SeqCst);
-            self.inner.fork_recursive_witness_build(build_handle)
-        }
-        fn project_recursive_witness(
-            &self,
-            witness: &Self::WitnessHandle,
-            shape: &ProjectedL2Shape,
-            projections: &[Projection],
-        ) -> Result<Option<ProjectedL2Message>, AkitaError> {
-            if self.projections.fetch_add(1, Ordering::SeqCst) == 0 {
-                return Ok(None);
-            }
-            self.inner.project_recursive_witness(witness, shape, projections)
-        }
+type WitnessBuild = <NativeBackend as ProverHandleFamily<F, E>>::WitnessBuildHandle;
+type Witness = <NativeBackend as ProverHandleFamily<F, E>>::WitnessHandle;
+
+impl Hooks<NativeBackend, F, E> for FirstImageCheckFails {
+    fn fork_recursive_witness_build(
+        &self,
+        inner: &NativeBackend,
+        build_handle: &WitnessBuild,
+    ) -> Result<WitnessBuild, AkitaError> {
+        self.forks.fetch_add(1, Ordering::SeqCst);
+        inner.fork_recursive_witness_build(build_handle)
     }
-);
+
+    fn project_recursive_witness(
+        &self,
+        inner: &NativeBackend,
+        witness: &Witness,
+        shape: &ProjectedL2Shape,
+        projections: &[Projection],
+    ) -> Result<Option<ProjectedL2Message>, AkitaError> {
+        if self.projections.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Ok(None);
+        }
+        inner.project_recursive_witness(witness, shape, projections)
+    }
+}
 
 /// A failed image check aborts the projected level's fold attempt; the
 /// prover forks the witness build again for an attempt at a later nonce,
@@ -351,15 +471,14 @@ forward_backend!(
 #[test]
 fn a_failed_image_check_retries_the_projected_level() {
     common::run_on_large_stack(|| {
-        let fixture = Fixture::new();
-        let backend = FirstImageCheckFails {
+        let fixture = Fixture::new(false);
+        let backend = Forwarding {
             inner: Arc::clone(&fixture.backend),
-            forks: AtomicUsize::new(0),
-            projections: AtomicUsize::new(0),
+            hooks: FirstImageCheckFails::default(),
         };
         let (_, proof) = fixture.prove_and_verify(|data| fixture.prove_on(&backend, data));
-        assert_eq!(backend.projections.load(Ordering::SeqCst), 2);
-        assert_eq!(backend.forks.load(Ordering::SeqCst), 2);
+        assert_eq!(backend.hooks.projections.load(Ordering::SeqCst), 2);
+        assert_eq!(backend.hooks.forks.load(Ordering::SeqCst), 2);
         if golden_applies() {
             let retried = hex(&akita_params::digest_descriptor_bytes(&proof));
             assert!(

@@ -20,6 +20,7 @@ use super::decomposition_digits::{balanced_digit_abs_max, num_digits_for_linf_ca
 use super::l2_table::{sis_l2_table_key_for_collision_sq, SisL2TableDigest};
 use crate::layout::digit_math::isqrt_ceil;
 use crate::layout::segment_bound::SegmentBound;
+use crate::signed_digit::balanced_digit_abs;
 
 pub use super::fold_linf_cap::{
     rademacher_proxy_variance, FoldWitnessLinfCapConfig, FOLD_LINF_GRIND_TARGET_ACCEPT_PROB_DEN,
@@ -400,15 +401,27 @@ impl FoldWitnessNorms {
     /// the worst-case `‖z‖_inf` envelope `β_inf` on the fold sum `z = Σ c_i·s_i`.
     ///
     /// `||s||_inf = b/2 = 2^(log_basis-1)` and every ring coefficient may be
-    /// nonzero.
+    /// nonzero. A zero `log_basis` takes `||s||_inf = 1`, the least norm
+    /// [`Self::validate`] admits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when `2^(log_basis-1)` overflows
+    /// `u128`.
     #[inline]
-    #[must_use]
-    pub fn bounded(log_basis: u32, ring_dimension: usize) -> Self {
-        let infinity_norm = 1u128 << (log_basis.saturating_sub(1));
-        Self {
+    pub fn bounded(log_basis: u32, ring_dimension: usize) -> Result<Self, AkitaError> {
+        let infinity_norm = match log_basis {
+            0 => 1,
+            _ => balanced_digit_abs(log_basis).ok_or_else(|| {
+                AkitaError::InvalidSetup(format!(
+                    "balanced digit of log basis {log_basis} overflows u128"
+                ))
+            })?,
+        };
+        Ok(Self {
             infinity_norm,
             l1_norm: infinity_norm.saturating_mul(ring_dimension as u128),
-        }
+        })
     }
 
     /// Per-block committed witness `s` whose every ring coefficient may be
@@ -678,7 +691,7 @@ mod tests {
     #[test]
     fn witness_block_l1_norm_chunks() {
         // Dense: ||s||_1 = D · b/2 = 64 · 4.
-        assert_eq!(FoldWitnessNorms::bounded(3, 64).l1_norm, 64 * 4);
+        assert_eq!(FoldWitnessNorms::bounded(3, 64).unwrap().l1_norm, 64 * 4);
         // one-hot single-chunk (K >= D): nonzeros = 1.
         assert_eq!(FoldWitnessNorms::sparse_binary(64, 64).unwrap().l1_norm, 1);
         // one-hot multi-chunk (K < D): nonzeros = ceil(D/K) = 8.
@@ -698,8 +711,13 @@ mod tests {
                 .infinity_norm,
             1
         );
-        assert_eq!(FoldWitnessNorms::bounded(3, 64).infinity_norm, 4); // 2^2
-        assert_eq!(FoldWitnessNorms::bounded(5, 64).infinity_norm, 16); // 2^4
+        assert_eq!(FoldWitnessNorms::bounded(3, 64).unwrap().infinity_norm, 4); // 2^2
+        assert_eq!(FoldWitnessNorms::bounded(5, 64).unwrap().infinity_norm, 16); // 2^4
+        assert_eq!(FoldWitnessNorms::bounded(0, 64).unwrap().infinity_norm, 1);
+        assert!(matches!(
+            FoldWitnessNorms::bounded(129, 64),
+            Err(AkitaError::InvalidSetup(_))
+        ));
     }
 
     #[test]
@@ -875,7 +893,7 @@ mod tests {
                 count_pm2: D64_PRODUCTION_PM2_COUNT,
             });
         let challenge = FoldChallengeNorms::new(&fold_challenge_config);
-        let witness = FoldWitnessNorms::bounded(3, 64);
+        let witness = FoldWitnessNorms::bounded(3, 64).unwrap();
         let decomposition = DecompositionParams {
             log_basis: 3,
             log_commit_bound: 128,
@@ -932,7 +950,7 @@ mod tests {
         let (d, num_live_blocks, num_claims, inner_width) = (64usize, 2usize, 1usize, 2u64);
 
         let challenge = FoldChallengeNorms::new(&fold_challenge_config);
-        let witness = FoldWitnessNorms::bounded(decomposition.log_basis, d);
+        let witness = FoldWitnessNorms::bounded(decomposition.log_basis, d).unwrap();
         let cap_config = FoldWitnessLinfCapConfig::for_fold_coeffs(
             &fold_challenge_config,
             inner_width as usize * d,

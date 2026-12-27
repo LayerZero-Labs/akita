@@ -22,18 +22,12 @@ type W = <NativeBackend as ProverHandleFamily<F, F>>::WitnessHandle;
 type Session = <NativeBackend as ProofScopeConsumer>::ProofSessionHandle;
 type Stage2 = <NativeBackend as ProverHandleFamily<F, F>>::Stage2SessionHandle;
 
-#[path = "../common/forwarding_backend.rs"]
-#[macro_use]
-mod forwarding_backend;
 #[path = "fault_witness.rs"]
 mod fault_witness;
+#[path = "../common/forwarding_backend.rs"]
+mod forwarding_backend;
 
-forward_backend!(
-    FaultBackend => NativeBackend, F = F, E = E,
-    prepare_root_group = prepare_fault_root_group,
-    build_root_group = build_fault_root_group,
-    begin_root_relation = begin_fault_root_relation
-);
+use forwarding_backend::{Forwarding, Hooks};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Fault {
@@ -94,8 +88,12 @@ struct FaultPreparation {
     plan: BinaryRootWitnessPlan,
 }
 
-pub(super) struct FaultBackend {
-    inner: Arc<NativeBackend>,
+/// The CPU backend with `fault` injected into its native binary root.
+pub(super) type FaultBackend = Forwarding<NativeBackend, FaultInjection>;
+
+/// The hooks of a [`FaultBackend`]: the root it rebuilds from `seed` and
+/// `words` with `fault` applied, and the digits it imported.
+pub(super) struct FaultInjection {
     seed: [u8; 32],
     words: Vec<u128>,
     fault: Fault,
@@ -136,23 +134,26 @@ impl FaultBackend {
     ) -> Self {
         Self {
             inner,
-            seed,
-            words,
-            fault,
-            digits: Mutex::new(None),
+            hooks: FaultInjection {
+                seed,
+                words,
+                fault,
+                digits: Mutex::new(None),
+            },
         }
     }
+}
 
-    fn prepare_fault_root_group(
+impl Hooks<NativeBackend, F, E> for FaultInjection {
+    fn prepare_root_group(
         &self,
+        inner: &NativeBackend,
         session: &Session,
         context: &ProofContext,
         handle: &C,
         request: &dyn Any,
     ) -> Result<(Vec<F>, Box<dyn Any + Send + Sync>), AkitaError> {
-        let (mut payload, native) = self
-            .inner
-            .prepare_root_group(session, context, handle, request)?;
+        let (mut payload, native) = inner.prepare_root_group(session, context, handle, request)?;
         if request.is::<akita_types::binary::BinaryFieldSwitchSourceRequest>()
             || request.is::<akita_types::binary::BinaryProjectionRequest>()
         {
@@ -190,8 +191,9 @@ impl FaultBackend {
         ))
     }
 
-    fn build_fault_root_group(
+    fn build_root_group(
         &self,
+        inner: &NativeBackend,
         session: &Session,
         context: &ProofContext,
         preparation: &dyn Any,
@@ -200,8 +202,7 @@ impl FaultBackend {
         destination_ring_dimension: usize,
     ) -> Result<Option<W>, AkitaError> {
         let preparation = preparation.downcast_ref::<FaultPreparation>().unwrap();
-        if self
-            .inner
+        if inner
             .build_root_group(
                 session,
                 context,
@@ -235,13 +236,14 @@ impl FaultBackend {
             assert!((-4..=3).contains(&digits[address]));
         }
         *self.digits.lock().unwrap() = Some(digits.clone());
-        self.inner
+        inner
             .import_root_witness(session, context, digits, destination_ring_dimension)
             .map(Some)
     }
 
-    fn begin_fault_root_relation(
+    fn begin_root_relation(
         &self,
+        inner: &NativeBackend,
         witness: &W,
         weights: NativeRootWeights<F>,
         negative_binary_weights: Vec<(usize, F)>,
@@ -281,8 +283,7 @@ impl FaultBackend {
             .filter(|(_, weight)| !weight.is_zero())
             .collect();
         let weights = NativeRootWeights::new(weights.table_len(), terms, weights.claim())?;
-        self.inner
-            .begin_root_relation(witness, weights, negative_binary_weights, claim, norm_check)
+        inner.begin_root_relation(witness, weights, negative_binary_weights, claim, norm_check)
     }
 }
 

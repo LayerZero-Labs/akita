@@ -135,9 +135,9 @@ impl FoldProofShape {
 
     /// Whether the projection plans `lp`'s projected-L2 level at the Stage-2
     /// round count `relation_geometry` fixes, once the level passes
-    /// [`Self::check_projected_l2_level`]: `false` exactly when
-    /// [`Self::derive`] would refuse the level with
-    /// [`AkitaError::UnsupportedSchedule`] at that round count.
+    /// [`Self::check_projected_l2_level`]: `false` exactly when the projection
+    /// has no plan at that round count, a domain outside its range or a part
+    /// with no lift budget or only a fallback topology there.
     ///
     /// # Errors
     ///
@@ -188,7 +188,9 @@ impl FoldProofShape {
     /// topology, the selected L2 norm geometry is invalid, a commitment
     /// payload geometry is invalid or overflows, or a projected-L2 level fails
     /// an admissibility check, has no planned predecessor or is derived
-    /// without the `projected-l2` feature.
+    /// without the `projected-l2` feature, and
+    /// [`AkitaError::UnsupportedSchedule`] when a level that shifts its
+    /// response precedes a successor that consumes a setup prefix.
     pub fn derive(
         lp: &CommittedGroupParams,
         opening_batch: &OpeningClaimsLayout,
@@ -219,6 +221,16 @@ impl FoldProofShape {
                 predecessor.witness_coeff_abs()?,
             )?),
         };
+        // A successor that consumes a setup prefix gives this level a Stage 3
+        // setup claim, which speaks of the whole setup term; a shifted
+        // response reads its `A` share alone.
+        if let (NormCheck::ProjectedL2(shape), Some(next_lp)) = (&norm_check, next_outer_payload) {
+            if shape.response_shift().is_some() && next_lp.setup_prefix().is_some() {
+                return Err(AkitaError::UnsupportedSchedule(
+                    "a shifted projected L2 response before a recursive setup contribution".into(),
+                ));
+            }
+        }
         let next_outer_payload = next_outer_payload
             .map(|next_lp| {
                 Ok::<_, AkitaError>(PayloadShape {
@@ -365,8 +377,12 @@ impl FoldProofShape {
         .ok_or_else(|| AkitaError::InvalidSetup("opening payload size overflow".into()))?;
         let norm_check_bytes = match &self.norm_check {
             NormCheck::DigitRange(shape) => stage1_proof_bytes(*shape, challenge_field_bytes)?,
-            // One absorbed message; no Stage 1 and no range image.
-            NormCheck::ProjectedL2(shape) => shape.message_bytes(),
+            // The shift message and the absorbed message; no Stage 1 and no
+            // range image.
+            NormCheck::ProjectedL2(shape) => shape
+                .shift_message_bytes()
+                .checked_add(shape.message_bytes())
+                .ok_or_else(|| AkitaError::InvalidSetup("projected L2 message overflow".into()))?,
         };
         let stage2_bytes = sumcheck_bytes(
             self.stage2_sumcheck.num_rounds(),

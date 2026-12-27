@@ -194,11 +194,13 @@ impl<F: Field> CpuAcceptedFold<F> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Write the unit's response digits `ẑ`, of `z + T·1` with the shift `T`
+    /// the response picks on a unit that shifts it, and return that shift.
     pub(super) fn emit_z_planes<const D: usize>(
         &self,
         plan: &recursive_witness_builder::CpuRecursiveWitnessUnitPlan<'_>,
         builder: &mut recursive_witness_builder::CpuRecursiveWitnessBuilder,
-    ) -> Result<(), AkitaError> {
+    ) -> Result<Option<i128>, AkitaError> {
         self.ensure_ring_dim::<D>()?;
         let actual_chunks = self.chunks.as_ref().map_or(1, Vec::len);
         if actual_chunks != plan.expected_chunks() {
@@ -252,6 +254,25 @@ impl<F: Field> CpuAcceptedFold<F> {
             )));
         }
         let (num_digits_fold, log_basis) = (fold_digits.num_digits, fold_digits.log_basis);
+        // A shifted response is one chunk (level checks), so `centered` is
+        // all of `z`.
+        let response_shift = if plan.shifts_response() {
+            if actual_chunks != 1 {
+                return Err(AkitaError::Internal(
+                    "a shifted response spans several witness chunks".into(),
+                ));
+            }
+            Some(akita_params::choose_response_shift(centered, fold_digits)?)
+        } else {
+            None
+        };
+        let shift = match response_shift {
+            None => 0,
+            Some(shift) => i64::try_from(shift)
+                .ok()
+                .filter(|shift| shift.unsigned_abs() < 1 << 62)
+                .ok_or_else(|| AkitaError::Internal("a response shift past 2^62".into()))?,
+        };
         let overflow = AtomicBool::new(false);
         let record = |fits: bool| {
             if !fits {
@@ -265,14 +286,15 @@ impl<F: Field> CpuAcceptedFold<F> {
             cfg_iter!(rows)
                 .zip(cfg_chunks_mut!(&mut planes, num_digits_fold))
                 .for_each(|(row, planes)| {
-                    record(decompose_response_planes(row, planes, log_basis))
+                    record(decompose_response_planes(row, planes, log_basis, shift))
                 });
             if !overflow.into_inner() {
-                return builder.write_i16_at(range.start, planes.as_flattened());
+                builder.write_i16_at(range.start, planes.as_flattened())?;
+                return Ok(response_shift);
             }
         } else {
             let generate = |row: &[i32; D], planes: &mut [[i8; D]]| {
-                record(decompose_response_planes(row, planes, log_basis));
+                record(decompose_response_planes(row, planes, log_basis, shift));
             };
             if !builder.try_write_generated_planes(range.start, rows, num_digits_fold, generate)? {
                 let mut planes = vec![[0i8; D]; plane_count];
@@ -282,7 +304,7 @@ impl<F: Field> CpuAcceptedFold<F> {
                 builder.write_at(range.start, planes.as_flattened())?;
             }
             if !overflow.into_inner() {
-                return Ok(());
+                return Ok(response_shift);
             }
         }
         Err(AkitaError::Internal(
@@ -962,7 +984,7 @@ mod tests {
         if group.coeff_width.validate().is_ok() {
             assert_eq!(decoded.unwrap(), wide);
         } else {
-            assert!(matches!(decoded, Err(AkitaError::InvalidSetup(_))));
+            assert!(matches!(decoded, Err(AkitaError::UnsupportedSchedule(_))));
         }
         assert!(admit([65_536, 0, 0, 0]).is_none());
         assert!(admit([0, 0, 0, -65_536]).is_none());

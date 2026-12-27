@@ -69,14 +69,18 @@ impl InnerBasisSource {
     /// Norms of the witness a fold commits at `selected_log_basis`, per ring
     /// element of dimension `ring_dimension`: balanced digits of that basis,
     /// or the closed bound of a projected-L2 producer's cells.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`FoldWitnessNorms::bounded`].
     pub(crate) fn fold_witness_norms(
         self,
         selected_log_basis: u32,
         ring_dimension: usize,
-    ) -> FoldWitnessNorms {
+    ) -> Result<FoldWitnessNorms, AkitaError> {
         match self {
             Self::ProjectedCells { coeff_abs, .. } => {
-                FoldWitnessNorms::dense(coeff_abs, ring_dimension)
+                Ok(FoldWitnessNorms::dense(coeff_abs, ring_dimension))
             }
             Self::RawCoefficients { .. } | Self::UnitOneHot | Self::BalancedDigits { .. } => {
                 FoldWitnessNorms::bounded(selected_log_basis, ring_dimension)

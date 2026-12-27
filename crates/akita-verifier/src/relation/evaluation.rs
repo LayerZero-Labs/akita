@@ -49,6 +49,35 @@ impl<E: Field> RelationMatrixEvaluator<E> {
         Ok(prepared.evaluate_relation_weight::<F>()? + prepared.evaluate_setup::<F>(setup)?)
     }
 
+    /// [`Self::eval_flat_at_point`] with its share on the response cells,
+    /// `ω_Z^rec(point)`: the `A` rows' and the consistency rows' weights on
+    /// `ẑ`, which a shifted projected-L2 level's public weight reads
+    /// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::UnsupportedSchedule`] under reduced evaluation,
+    /// and the errors of [`Self::eval_flat_at_point`].
+    pub fn eval_flat_at_point_with_response<F>(
+        &self,
+        point: &[E],
+        setup: &AkitaExpandedSetup<F>,
+        alpha: E,
+    ) -> Result<(E, E), AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F>,
+    {
+        let prepared = {
+            let _span =
+                tracing::info_span!("relation_coefficient_functional_preparation").entered();
+            PreparedDirectRelation::prepare::<F>(self, point, alpha)?
+        };
+        let weight =
+            prepared.evaluate_relation_weight::<F>()? + prepared.evaluate_setup::<F>(setup)?;
+        Ok((weight, prepared.evaluate_response::<F>(setup)?))
+    }
+
     /// Evaluate quotient-lift relation weights using an authenticated deferred
     /// setup-contribution claim.
     ///
@@ -425,6 +454,36 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
         match self {
             Self::Quotient { relation, .. } => relation.evaluate_quotient_tail::<F>(),
             Self::Reduced { .. } => Ok(E::zero()),
+        }
+    }
+
+    /// The relation weight's share on the response cells: the consistency
+    /// rows' structured weight on `ẑ` and the `A` role's setup share. The
+    /// quotient tail reads `I_R`, and the other structured and setup terms
+    /// read `ê` and `t̂`.
+    fn evaluate_response<F>(&self, setup: &AkitaExpandedSetup<F>) -> Result<E, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F>,
+    {
+        let _span = tracing::info_span!("relation_response_weight").entered();
+        match self {
+            Self::Quotient { relation, scan } => {
+                let structured = relation.groups.iter().try_fold(E::zero(), |sum, group| {
+                    Ok::<_, AkitaError>(
+                        sum + scan.evaluate_structured_response_cached::<F>(
+                            group.group_id,
+                            &group.multipliers.c_alphas,
+                            &group.multipliers.opening_a_evals,
+                        )?,
+                    )
+                })?;
+                Ok(relation.point.common_alpha_evaluation()
+                    * (structured + scan.evaluate_direct_a_role::<F>(setup)?))
+            }
+            Self::Reduced { .. } => Err(AkitaError::UnsupportedSchedule(
+                "the response cells' relation weight under reduced evaluation".into(),
+            )),
         }
     }
 

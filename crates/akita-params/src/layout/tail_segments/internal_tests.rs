@@ -37,10 +37,12 @@ fn i32_cells_are_refused_on_a_linf_route_and_beside_a_linf_cap() {
         let group = &mut wide.response_shape.layout.groups[0];
         group.coeff_width = i32_cells;
         group.z_linf_cap = z_linf_cap;
-        assert!(matches!(
-            wide.validate_terminal_coeff_width(),
-            Err(AkitaError::InvalidSetup(_))
-        ));
+        let refusal = wide.validate_terminal_coeff_width();
+        if cfg!(feature = "projected-l2") {
+            assert!(matches!(refusal, Err(AkitaError::InvalidSetup(_))));
+        } else {
+            assert!(matches!(refusal, Err(AkitaError::UnsupportedSchedule(_))));
+        }
     }
 
     let mut layout = terminal.response_shape.layout;

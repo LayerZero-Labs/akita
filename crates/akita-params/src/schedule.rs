@@ -248,7 +248,7 @@ impl TerminalFoldParams {
             crate::sis::FoldWitnessLinfCapConfig::for_fold_coeffs(&sparse, num_fold_coeffs)?;
         let challenge = crate::sis::FoldChallengeNorms::new(&sparse);
         let witness =
-            crate::sis::FoldWitnessNorms::bounded(params.inner().digits.log_basis, params.d_a());
+            crate::sis::FoldWitnessNorms::bounded(params.inner().digits.log_basis, params.d_a())?;
         let (unconstrained_target, _) = crate::sis::fold_witness_linf_cap(
             params.blocks().live_blocks,
             1,
@@ -419,9 +419,10 @@ impl TerminalFoldParams {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] for a width the terminal does not
-    /// admit, and [`AkitaError::Internal`] when the shape does not have
-    /// exactly one group.
+    /// Returns the errors of [`crate::TerminalCoeffWidth::validate`],
+    /// [`AkitaError::InvalidSetup`] for a width the terminal does not admit,
+    /// and [`AkitaError::Internal`] when the shape does not have exactly one
+    /// group.
     pub fn validate_terminal_coeff_width(&self) -> Result<crate::TerminalCoeffWidth, AkitaError> {
         let group = self.terminal_group()?;
         let crate::TerminalCoeffWidth::I32 { x_term } = group.coeff_width else {
@@ -574,6 +575,17 @@ impl FoldSchedule {
                 .recursive_folds
                 .iter()
                 .any(|fold| fold.params.projected_l2.is_some())
+    }
+
+    /// Whether a nonterminal fold of the schedule shifts its projected-L2
+    /// response, whose verifier evaluates the `A` role's setup share itself
+    /// (`specs/projected-l2-norm-check.md`, shift rules).
+    #[must_use]
+    pub fn shifts_a_projected_response(&self) -> bool {
+        std::iter::once(&self.root)
+            .chain(&self.recursive_folds)
+            .filter_map(|fold| fold.params.projected_l2.as_ref())
+            .any(|stored| stored.shifts.response)
     }
 
     /// The predecessor of fold `level`, counting the root as level 0 and the
@@ -818,7 +830,9 @@ impl FoldSchedule {
     /// multi-chunk fold. Extension-field setup prefixes also require packing.
     /// Other later single-chunk folds admit either method. Every group
     /// consumed by one fold uses the same method family. Packing requires the
-    /// audited production challenge family under the L-infinity A route.
+    /// audited production challenge family, and the L-infinity A route except
+    /// on the own group of a projected-L2 level, which may take the L2 route
+    /// in a `projected-l2` build and is unsupported without one.
     pub fn validate_nonterminal_opening_execution(
         &self,
         extension_degree: usize,
@@ -858,6 +872,7 @@ impl FoldSchedule {
                         group.profile.group.num_vars(),
                         true,
                     )),
+                    projected_l2: false,
                 }
             })
             .collect();
@@ -873,6 +888,7 @@ impl FoldSchedule {
                 self.root.input_witness_len.trailing_zeros() as usize,
                 true,
             )),
+            projected_l2: root_final.projected_l2.is_some(),
         });
         validate_level_opening_execution(
             0,
@@ -891,6 +907,7 @@ impl FoldSchedule {
                     fold_challenge_config: prefix.opening.fold_challenge_config,
                     source_encoding: crate::CommittedSourceEncoding::CanonicalCoefficientTable,
                     expected_source_encoding: None,
+                    projected_l2: false,
                 });
             }
             groups.push(OpeningExecutionGroup {
@@ -905,6 +922,7 @@ impl FoldSchedule {
                     0,
                     false,
                 )),
+                projected_l2: witness.projected_l2.is_some(),
             });
             validate_level_opening_execution(
                 index + 1,
@@ -958,6 +976,11 @@ struct OpeningExecutionGroup<'a> {
     /// would make both tensor-projection rejections below unreachable.
     source_encoding: crate::CommittedSourceEncoding,
     expected_source_encoding: Option<crate::CommittedSourceEncoding>,
+    /// Whether the group is the own group of a projected-L2 level, the only
+    /// packed group admitted on an L2 A route, in a `projected-l2` build: its
+    /// caps follow from the level's enforced checks, not from a modelled
+    /// response cap.
+    projected_l2: bool,
 }
 
 fn validate_level_opening_execution(
@@ -1045,12 +1068,19 @@ fn validate_level_opening_execution(
         let matrix = group.inner_commit_matrix;
         // The small-modulus route is an L-infinity route as well; it is
         // admitted at the root only.
-        let linf_route = match matrix.security_route() {
+        let admitted_route = match matrix.security_route() {
             InnerCommitSecurityRoute::Linf(_) => true,
             InnerCommitSecurityRoute::LinfSmallModulus { .. } => absolute_level == 0,
-            InnerCommitSecurityRoute::L2 { .. } => false,
+            InnerCommitSecurityRoute::L2 { .. } => {
+                if group.projected_l2 && !cfg!(feature = "projected-l2") {
+                    return Err(AkitaError::UnsupportedSchedule(
+                        "projected L2 norm check requires the projected-l2 feature".into(),
+                    ));
+                }
+                group.projected_l2
+            }
         };
-        if !linf_route {
+        if !admitted_route {
             return Err(AkitaError::InvalidSetup(
                 "coefficient packing requires the L-infinity A security route".into(),
             ));

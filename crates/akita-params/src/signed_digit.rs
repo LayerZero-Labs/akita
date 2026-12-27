@@ -37,7 +37,8 @@ pub const fn is_i8_log_basis(log_basis: u32) -> bool {
     )
 }
 
-/// Return the absolute bound for balanced base-`2^log_basis` digits.
+/// `2^{log_basis − 1}` for a radix whose balanced digits have a signed-digit
+/// storage kernel ([`SignedDigitKernel::for_log_basis`]); `None` otherwise.
 pub const fn balanced_signed_digit_abs_bound(log_basis: u32) -> Option<u64> {
     // A storage kernel's radix is at most `2^16`, so its digit bound fits `u64`.
     match (
