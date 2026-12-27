@@ -25,7 +25,7 @@ use akita_params::{
     ScheduleLookupKey, SisModulusProfileId,
 };
 use akita_pcs::AkitaCommitmentScheme;
-use akita_planner::ProjectedL2Suffix;
+use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
 use std::marker::PhantomData;
 use std::time::Instant;
 
@@ -170,6 +170,7 @@ fn planned_scheme<Cfg: CommitmentConfig<Field = F, ExtField = F>>(
                 &policy,
                 Cfg::ring_challenge_config,
                 ProjectedL2Suffix::Searched,
+                TestRelationModeFilter::All,
             )
         }
     }
