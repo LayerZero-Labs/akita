@@ -624,18 +624,17 @@ where
             &compression_registration.owner,
             "compression",
         )?;
-        let output = FullCommitmentOutput::new(image, compression)?;
-        #[cfg_attr(not(feature = "projected-l2"), expect(unused_mut))]
-        let mut output = CommitmentExecutionOutput::from_full(
+        let output = FullCommitmentOutput::new(
+            image,
+            compression,
+            #[cfg(feature = "projected-l2")]
+            inner_image_shift,
+        )?;
+        CommitmentExecutionOutput::from_full(
             output,
             &self.state_policy,
             self.state_exporters(plan)?,
-        )?;
-        #[cfg(feature = "projected-l2")]
-        {
-            output.inner_image_shift = inner_image_shift;
-        }
-        Ok(output)
+        )
     }
 
     fn trace_route(&self, mode: super::CommitmentExecutionMode) {

@@ -117,10 +117,8 @@ pub(crate) struct RingRelationWitness<F: Field + CanonicalEncoding> {
     compression: Option<Arc<CompressionWitnessMaterialization<F>>>,
     /// D hiding randomness the opening payload was computed with.
     d_randomness: Vec<i8>,
-    /// The sent `T_T` of the consumed commitment's inner-image digits
-    /// ([`crate::opaque::ValidatedRecursiveWitnessPlan::inner_image_shift`]).
     #[cfg(feature = "projected-l2")]
-    pub(super) inner_image_shift: Option<F>,
+    inner_image_shift: Option<F>,
 }
 
 impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
@@ -142,6 +140,14 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
     /// Attach the D hiding randomness the opening payload was computed with.
     pub(crate) fn with_d_randomness(mut self, d_randomness: Vec<i8>) -> Self {
         self.d_randomness = d_randomness;
+        self
+    }
+
+    /// Attach the sent `T_T` of the consumed commitment's inner-image digits
+    /// ([`crate::opaque::ValidatedRecursiveWitnessPlan::inner_image_shift`]).
+    #[cfg(feature = "projected-l2")]
+    pub(crate) fn with_inner_image_shift(mut self, inner_image_shift: Option<F>) -> Self {
+        self.inner_image_shift = inner_image_shift;
         self
     }
 }
@@ -520,17 +526,6 @@ where
         ));
     }
     lp.validate_opening_batch(opening_batch)?;
-    #[cfg(feature = "projected-l2")]
-    if lp
-        .projected_l2
-        .as_ref()
-        .is_some_and(|form| form.shifts.inner_image)
-        != inner_image_shift.is_some()
-    {
-        return Err(AkitaError::Internal(
-            "the sent inner-image shift differs from the level's".into(),
-        ));
-    }
     #[cfg(feature = "projected-l2")]
     if inner_image_shift.is_some()
         && (opening_batch.num_groups() != 1

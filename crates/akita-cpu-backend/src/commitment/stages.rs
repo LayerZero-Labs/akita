@@ -133,20 +133,36 @@ pub(crate) struct CompressionStageOutput<F: Field> {
 pub(crate) struct FullCommitmentOutput<F: Field> {
     image: BackendStateRef<InnerImage>,
     compression: CompressionStageOutput<F>,
+    #[cfg(feature = "projected-l2")]
+    inner_image_shift: Option<F>,
 }
 
 impl<F: Field> FullCommitmentOutput<F> {
-    /// Join stage outputs that belong to the same checked request.
+    /// Join stage outputs that belong to the same checked request, with the
+    /// outer stage's `T_T` under a plan that shifts `t̂`.
     pub(crate) fn new(
         image: BackendStateRef<InnerImage>,
         compression: CompressionStageOutput<F>,
+        #[cfg(feature = "projected-l2")] inner_image_shift: Option<F>,
     ) -> Result<Self, AkitaError> {
         if image.binding() != compression.state().binding() {
             return Err(AkitaError::Internal(
                 "complete commitment stage outputs belong to different requests".into(),
             ));
         }
-        Ok(Self { image, compression })
+        Ok(Self {
+            image,
+            compression,
+            #[cfg(feature = "projected-l2")]
+            inner_image_shift,
+        })
+    }
+
+    /// `T_T` of the committed inner-image digits, under a plan that shifts
+    /// them.
+    #[cfg(feature = "projected-l2")]
+    pub(crate) const fn inner_image_shift(&self) -> Option<F> {
+        self.inner_image_shift
     }
 
     /// Consume into the resident inner image and compression-stage output.

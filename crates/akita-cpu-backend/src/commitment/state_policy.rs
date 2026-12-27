@@ -977,7 +977,7 @@ pub(crate) struct CommitmentExecutionOutput<F: Field, S> {
     prover_state: S,
     /// The B stage's `T_T` ([`super::OuterCommitOutput`]).
     #[cfg(feature = "projected-l2")]
-    pub(super) inner_image_shift: Option<F>,
+    inner_image_shift: Option<F>,
 }
 
 impl<F: Field, S> CommitmentExecutionOutput<F, S> {
@@ -986,6 +986,8 @@ impl<F: Field, S> CommitmentExecutionOutput<F, S> {
         policy: &impl CommitmentStatePolicy<F, State = S>,
         exporters: CommitmentStateExporters<F>,
     ) -> Result<Self, AkitaError> {
+        #[cfg(feature = "projected-l2")]
+        let inner_image_shift = output.inner_image_shift();
         let (image, compression) = output.into_parts();
         let (terminal_payload, compression) = compression.into_parts();
         let components = CommitmentStateComponents::new(
@@ -999,7 +1001,7 @@ impl<F: Field, S> CommitmentExecutionOutput<F, S> {
             terminal_payload,
             prover_state,
             #[cfg(feature = "projected-l2")]
-            inner_image_shift: None,
+            inner_image_shift,
         })
     }
 
