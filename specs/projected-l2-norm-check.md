@@ -372,10 +372,10 @@ Next-witness cells summed over levels (prover memory proxy):
 Prove and verify times await measured runs of the end-to-end rows and the
 planner search (Known Limitations). Each projected part costs the verifier one
 transpose evaluation (measured 0.26–0.87 ms per evaluation for domains
-2^12–2^22 on a 4-core x86 machine at the 128-bit field, and 2.2, 6.9 and
-26.6 ms at 2^26, 2^28 and 2^30, where the plan's first radix `2^(ν − 12)`
-dominates; 1.6, 2.6 and 4.6 ms at the 64-bit field, whose radices are
-balanced) and the proof one
+2^12–2^22 on a 4-core x86 machine at the 128-bit field, and 2.0, 2.6 and
+4.6 ms at 2^26, 2^28 and 2^30; past `ν = 26` the 128-bit plan balances its
+radices as the 64-bit plan does, where its fixed radices
+`[2^(ν − 12), 64, 64]` took 6.3 and 26 ms) and the proof one
 packed image (403–909 bytes over the same domains). A symmetrized draw of `W`
 challenges squeezes `W·(log₂ d + 1)` more bits before the message is rounded
 up to 64-bit words (`specs/sparse-challenge-stream.md`): 7 to 80 bytes of

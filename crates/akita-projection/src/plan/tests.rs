@@ -1,4 +1,6 @@
 use super::*;
+use shake::digest::{ExtendableOutput, Update, XofReader};
+use shake::Shake128;
 
 #[test]
 fn headline_operating_points_certify_cleanly() {
@@ -88,21 +90,65 @@ fn rejects_invalid_inputs_and_overflow_conditions() {
 }
 
 #[test]
-fn the_primary_plans_domains_past_2_26_up_to_its_accumulator_cap() {
+fn plans_up_to_2_26_keep_their_radices_and_bounds() {
+    // A frozen digest of every plan on this grid, taken with Q128's fixed
+    // radices at every domain.
+    let mut hasher = Shake128::default();
+    for nu_z in MIN_NU_Z..=26 {
+        for modulus in [Q64_MODULUS, Q128_MODULUS] {
+            for (h_z, z_abs_cap) in [
+                (1u128 << 33, 512),
+                (1 << 50, 1_000_000),
+                (1 << 60, 4_000_000),
+            ] {
+                for abort_bits in [40, 129] {
+                    let Ok(plan) = ProjectionPlan::select_for_modulus(
+                        modulus, nu_z, h_z, z_abs_cap, abort_bits,
+                    ) else {
+                        hasher.update(&[0]);
+                        continue;
+                    };
+                    hasher.update(plan.topology().name.as_bytes());
+                    for &radix in plan.radices() {
+                        hasher.update(&(radix as u64).to_le_bytes());
+                    }
+                    for bound in plan.layer_det_abs_bounds() {
+                        hasher.update(&bound.to_le_bytes());
+                    }
+                    hasher.update(&plan.c_z_cap().to_le_bytes());
+                    hasher.update(&plan.m_cap().to_le_bytes());
+                    hasher.update(&plan.q_z_upper().to_le_bytes());
+                    hasher.update(&plan.elem_bits().to_le_bytes());
+                }
+            }
+        }
+    }
+    let mut digest = [0u8; 32];
+    hasher.finalize_xof().read(&mut digest);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        hex,
+        "a13e4fee2f0b5c070fcd0e00d8caa10fa50b3c1eac15be463f09cbe35c3d9476"
+    );
+}
+
+#[test]
+fn the_primary_plans_domains_past_2_26_on_balanced_radices_up_to_its_accumulator_cap() {
     // The largest cell bound whose layer-2 accumulator `X·2^ν·43²` fits i64,
-    // `⌊(2^63 − 1) / (2^ν·43²)⌋ ≈ 2^(52.15 − ν)`.
-    for (nu_z, z_abs_cap) in [
-        (27, 37_165_752),
-        (28, 18_582_876),
-        (29, 9_291_438),
-        (30, 4_645_719),
+    // `⌊(2^63 − 1) / (2^ν·43²)⌋ ≈ 2^(52.15 − ν)`, and the radices both moduli
+    // balance there.
+    for (nu_z, z_abs_cap, radices) in [
+        (27, 37_165_752, [16_384, 64, 128]),
+        (28, 18_582_876, [16_384, 128, 128]),
+        (29, 9_291_438, [32_768, 128, 128]),
+        (30, 4_645_719, [32_768, 128, 256]),
     ] {
         for modulus in [Q64_MODULUS, Q128_MODULUS] {
             let plan =
                 ProjectionPlan::select_for_modulus(modulus, nu_z, 1 << 33, z_abs_cap, 40).unwrap();
             assert_eq!(plan.topology(), &TOPOLOGY_3L_4X_43_43_40);
             assert_eq!(plan.domain_len(), 1 << nu_z);
-            assert_eq!(plan.radices().iter().product::<usize>(), 1 << nu_z);
+            assert_eq!(plan.radices(), radices);
         }
         assert!(matches!(
             ProjectionPlan::select(nu_z, 1 << 33, z_abs_cap + 1, 40),
