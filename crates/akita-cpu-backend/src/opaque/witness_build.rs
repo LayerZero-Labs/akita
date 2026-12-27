@@ -34,6 +34,8 @@ pub(crate) use finalize::{
     RelationDQuotientWitness, RingRelationGroupWitness, RingRelationWitness,
 };
 pub(crate) use finalize::{decompose_response_planes, CpuRecursiveWitnessUnitPlan};
+#[cfg(test)]
+pub(crate) use prepared_openings::OpeningDigits;
 pub(crate) use prepared_openings::PreparedOpeningWitness;
 #[cfg(test)]
 pub(crate) use relation_quotient::{multi_group_quotient_calls, reset_multi_group_quotient_calls};
