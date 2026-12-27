@@ -832,6 +832,7 @@ impl<E: Field> CompressionRelationWeights<E> {
         };
         Self {
             events: Vec::new(),
+            quotient_events: Vec::new(),
             alpha_powers: self.alpha_powers.clone(),
             coefficient_block_len: self.coefficient_block_len,
             physical_field_len: self.physical_field_len,
@@ -850,6 +851,7 @@ impl<E: Field> CompressionRelationWeights<E> {
         let mut expanded = self.crosscheck_twin(false);
         expanded.events.clone_from(&self.events);
         expanded.events.extend(self.expanded_group_events()?);
+        expanded.quotient_events.clone_from(&self.quotient_events);
         Ok(expanded)
     }
 
@@ -1029,6 +1031,7 @@ mod tests {
     ) -> CompressionRelationWeights<F> {
         CompressionRelationWeights {
             events: Vec::new(),
+            quotient_events: Vec::new(),
             alpha_powers: (0..alpha_len).map(|_| stream.field()).collect(),
             coefficient_block_len: block,
             physical_field_len,

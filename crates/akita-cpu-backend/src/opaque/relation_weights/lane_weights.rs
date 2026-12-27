@@ -19,6 +19,7 @@ pub(crate) struct RelationLaneWeights<E: Field> {
     alpha_powers: Vec<E>,
     relation_coefficient_block_len: usize,
     setup_is_deferred: bool,
+    recomposed_et: Option<Vec<E>>,
 }
 
 /// Rank-one response-norm weights in low coefficient and high lane coordinates.
@@ -130,7 +131,27 @@ impl<E: Field> RelationLaneWeights<E> {
             alpha_powers,
             relation_coefficient_block_len,
             setup_is_deferred,
+            recomposed_et: None,
         })
+    }
+
+    /// Track, beside the relation lanes, the lanes of the weights that read
+    /// `ê` and `t̂` recomposed ([`Self::take_recomposed_et`]).
+    pub(super) fn track_recomposed_et(&mut self) {
+        self.recomposed_et = Some(vec![E::zero(); self.lanes.len()]);
+    }
+
+    pub(super) fn recomposed_et_mut(&mut self) -> Option<&mut [E]> {
+        self.recomposed_et.as_deref_mut()
+    }
+
+    /// The lanes, under the relation's common alpha factor, of the
+    /// consistency rows' weights on `ê` and the inner rows' weights on `t̂`,
+    /// which read those segments recomposed, without the `D` and `B` rows'
+    /// setup weights on their digits; tracked on a level that shifts `ê` or
+    /// `t̂`.
+    pub(crate) fn take_recomposed_et(&mut self) -> Option<Vec<E>> {
+        self.recomposed_et.take()
     }
 
     #[must_use]

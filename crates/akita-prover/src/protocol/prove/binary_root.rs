@@ -482,6 +482,7 @@ where
                 sumcheck_challenges: stage2.challenges,
                 opening: stage2.witness_evaluation,
                 setup_prefix_opening,
+                inner_image_shift: None,
             },
         },
     })

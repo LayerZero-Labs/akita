@@ -403,6 +403,7 @@ impl CpuWitnessHandle {
             logical,
             committed,
             response_shift: None,
+            compression_flip: None,
         })
     }
 }

@@ -182,6 +182,8 @@ impl<'a> ValidatedFoldProbePlan<'a> {
 pub struct ValidatedRecursiveWitnessPlan<'a, F: Field> {
     expected_logical_len: usize,
     commitment_ring_dimension: usize,
+    #[cfg(feature = "projected-l2")]
+    inner_image_shift: Option<F>,
     _field: PhantomData<&'a F>,
 }
 
@@ -235,8 +237,19 @@ impl<'a, F: Field> ValidatedRecursiveWitnessPlan<'a, F> {
         Self {
             expected_logical_len,
             commitment_ring_dimension,
-
+            #[cfg(feature = "projected-l2")]
+            inner_image_shift: None,
             _field: PhantomData,
+        }
+    }
+
+    /// The plan of a level that shifts its consumed commitment's inner-image
+    /// digits by `T_T`, sent in its predecessor's shift message.
+    #[cfg(feature = "projected-l2")]
+    pub(crate) fn with_inner_image_shift(self, inner_image_shift: Option<F>) -> Self {
+        Self {
+            inner_image_shift,
+            ..self
         }
     }
 
@@ -246,6 +259,15 @@ impl<'a, F: Field> ValidatedRecursiveWitnessPlan<'a, F> {
 
     pub const fn commitment_ring_dimension(&self) -> usize {
         self.commitment_ring_dimension
+    }
+
+    /// `T_T`, whose `x̄ + T_T·1` the consumed commitment's inner-image
+    /// digits decompose, on a projected-L2 level that shifts them. The
+    /// witness build must rebuild exactly the digits the predecessor's B
+    /// stage committed.
+    #[cfg(feature = "projected-l2")]
+    pub const fn inner_image_shift(&self) -> Option<F> {
+        self.inner_image_shift
     }
 }
 

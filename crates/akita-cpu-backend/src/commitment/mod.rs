@@ -67,7 +67,7 @@ pub use source::{
 pub(crate) use stages::{
     CompressionOperation, CompressionStageOutput, FullCommitmentOutput, FusedInnerOuterOperation,
     InnerCommitOperation, InnerCommitOutput, InnerImageExportOperation, InnerImageInput,
-    OuterCommitOperation, UncompressedCommitmentOutput,
+    OuterCommitOperation, OuterCommitOutput, UncompressedCommitmentOutput,
 };
 pub(crate) use state_policy::{
     CommitmentExecutionOutput, CommitmentStateComponents, CommitmentStatePolicy,

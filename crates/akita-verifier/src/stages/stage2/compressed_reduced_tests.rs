@@ -447,6 +447,7 @@ fn compressed_reduced_stage2_matches_literal_full_equation_and_rejects_mutations
         support: &support,
         point: stage1_point.clone(),
         binary_batching,
+        flipped: false,
     };
     let weights = compression.weights_at(&setup, &point).unwrap().accumulate();
     assert_eq!(weights.output_claim(witness_evaluation), expected);

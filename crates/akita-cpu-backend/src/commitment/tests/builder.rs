@@ -4,10 +4,10 @@ use crate::commitment::{
     CommitmentRequestCapabilities, CommitmentResourceControl, CommitmentSource,
     CommitmentStateBinding, CompressionOperation, CompressionOperationCapabilities,
     CompressionStageOutput, CompressionState, InnerCommitOperation, InnerCommitOutput, InnerImage,
-    InnerImageInput, InnerRelationState, OuterCommitOperation, OuterCompressionState,
-    PolynomialType, PreparedCommitmentResources, PreparedCompression, PreparedInnerCommitment,
-    PreparedOuterCommitment, ResidentStatePolicy, ResolvedCommitSource, StageDimensionCapabilities,
-    StageResources, StateOwnerCapability,
+    InnerImageInput, InnerRelationState, OuterCommitOperation, OuterCommitOutput,
+    OuterCompressionState, PolynomialType, PreparedCommitmentResources, PreparedCompression,
+    PreparedInnerCommitment, PreparedOuterCommitment, ResidentStatePolicy, ResolvedCommitSource,
+    StageDimensionCapabilities, StageResources, StateOwnerCapability,
 };
 use crate::opaque::{
     ComputeBackendSetup, CpuBackend, CpuCompressionOperation, CpuInnerCommitOperation,
@@ -47,7 +47,7 @@ impl OuterCommitOperation<F> for UnusedOuter {
         &self,
         _plan: &crate::commitment::UncompressedCommitPlan,
         _inner: InnerImageInput<'_, F>,
-    ) -> Result<RingVec<F>, AkitaError> {
+    ) -> Result<OuterCommitOutput<F>, AkitaError> {
         Err(AkitaError::InvalidInput("unused test operation".into()))
     }
 }
@@ -76,7 +76,7 @@ impl OuterCommitOperation<F> for RecordingCpuOuter<'_> {
         &self,
         plan: &crate::commitment::UncompressedCommitPlan,
         inner: InnerImageInput<'_, F>,
-    ) -> Result<RingVec<F>, AkitaError> {
+    ) -> Result<OuterCommitOutput<F>, AkitaError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.operation.commit_outer(plan, inner)
     }

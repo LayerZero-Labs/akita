@@ -181,7 +181,10 @@ impl Instance {
             &self.shape,
             &self.seeds,
             &self.message,
-            self.shape.response_shift().map(|_| SHIFT),
+            &ProjectedL2LevelShifts {
+                response: self.shape.response_shift().map(|_| SHIFT),
+                ..ProjectedL2LevelShifts::default()
+            },
             &self.lambda,
             &self.batching,
         )

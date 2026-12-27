@@ -73,6 +73,8 @@ where
     pub(in crate::protocol) groups: Vec<PreparedRelationGroupPublic<F, E>>,
     pub(in crate::protocol) trace_claim: crate::protocol::prove::PreparedEvaluationTraceClaim<E>,
     pub(in crate::protocol) row_coefficients: Vec<E>,
+    /// `T_E`, on a projected-L2 level that shifts its opening digits.
+    pub(in crate::protocol) opening_shift: Option<F>,
 }
 
 pub fn validate_prepared_relation_groups<F, E>(
@@ -263,6 +265,7 @@ impl RingRelationProver {
                 relation_rhs_layout,
                 &group_commitments,
             )?;
+        let opening_shift = build_start.opening_shift();
         let (
             prepared_relation_groups,
             opening_payload,
@@ -295,6 +298,23 @@ impl RingRelationProver {
             }
             .id()?,
             opening_payload.coeffs(),
+        )?;
+        let shifts_opening = lp
+            .projected_l2
+            .as_ref()
+            .is_some_and(|form| form.shifts.opening);
+        if shifts_opening != opening_shift.is_some() {
+            return Err(AkitaError::Internal(
+                "the recursive witness build's opening shift differs from the level's".into(),
+            )
+            .into());
+        }
+        #[cfg(feature = "projected-l2")]
+        akita_types::projected_l2_opening_shift::<F, _>(
+            grinding,
+            level,
+            shifts_opening,
+            opening_shift,
         )?;
         drop(opening_rows_span);
 
@@ -354,6 +374,7 @@ impl RingRelationProver {
             groups: prepared_relation_groups,
             trace_claim,
             row_coefficients,
+            opening_shift,
         })
     }
 }
@@ -412,7 +433,8 @@ where
     /// One fold attempt of a projected-L2 level: commit the first fold
     /// response accepted at a nonce of at least `start`, and build the
     /// successor witness from a fork of the build state, which stays for the
-    /// next attempt. Returns the accepted nonce with the folded relation.
+    /// next attempt, with the level's sent `inner_image_shift`. Returns the
+    /// accepted nonce with the folded relation.
     ///
     /// # Errors
     ///
@@ -426,6 +448,7 @@ where
         grinding: &mut akita_types::ProverGrinding<'_, C>,
         level: u32,
         start: u32,
+        inner_image_shift: Option<F>,
     ) -> Result<(u32, FoldedRingRelation<F, B::WitnessHandle>), crate::FoldResponseError>
     where
         C: akita_types::ProverGrindingChannel,
@@ -440,7 +463,8 @@ where
         let witness_plan = crate::backend::ValidatedRecursiveWitnessPlan::new(
             self.expected_witness_len,
             self.commitment_ring_dimension,
-        );
+        )
+        .with_inner_image_shift(inner_image_shift);
         let witness_handle =
             crate::backend::OpaqueRecursiveWitnessBuildKernel::finish_recursive_witness(
                 backend,
