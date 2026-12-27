@@ -252,66 +252,133 @@ impl RecursiveCandidateContext<'_, '_> {
     }
 }
 
-/// The placement and the predecessor's balanced-digit bound when `request`
-/// plans the level the policy's placement names and that level is eligible
-/// for projected-L2 forms: an evaluation-trace level of one chunk with a raw
-/// payload and no setup prefix or layout guide, read after a digit-range fold.
-pub(super) fn placed_level(
+/// Why the level a request plans offers no projected-L2 forms
+/// ([`eligibility`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectedLevelRefusal {
+    /// The policy places no projected-L2 level here.
+    NotPlaced,
+    /// The level's witness is not balanced digits, so its predecessor bound
+    /// has no signed-digit form.
+    UnbalancedSource,
+    /// The level opens by coefficient packing.
+    CoefficientPacking,
+    /// The level's witness has more than one chunk.
+    MultiChunk,
+    /// The level's payload is compressed.
+    CompressedPayload,
+    /// The level follows a layout guide.
+    Guided,
+    /// The level carries a setup prefix. [`projected_level_candidates`]
+    /// builds its forms without one, so admitting this level means attaching
+    /// the prefix to each form (`attach_recursive_setup_prefix`, as
+    /// `walk_splits` does).
+    SetupPrefix,
+}
+
+/// A level that may carry projected-L2 forms ([`eligibility`]).
+struct EligibleLevel {
+    placement: ProjectedL2Placement,
+    /// The log basis of the balanced digits the level reads.
+    source_log_basis: u32,
+}
+
+/// The level `request` plans, when it may carry projected-L2 forms: the
+/// level the policy's placement names, opening by evaluation trace a witness
+/// of one chunk of balanced digits, with a raw payload and no setup prefix or
+/// layout guide.
+///
+/// # Errors
+///
+/// The [`ProjectedLevelRefusal`] of the first condition the level fails.
+fn eligibility(
     request: &RecursiveCandidateRequest<'_>,
     search: &RecursiveLevelSearch,
-) -> Result<Option<PlacedLevel>, AkitaError> {
+) -> Result<EligibleLevel, ProjectedLevelRefusal> {
     let Some(placement) = request
         .policy
         .projected_l2
         .filter(|placement| placement.fold_level == request.fold_level)
     else {
-        return Ok(None);
+        return Err(ProjectedLevelRefusal::NotPlaced);
     };
     let crate::InnerBasisSource::BalancedDigits { log_basis } = request.source else {
-        return Ok(None);
+        return Err(ProjectedLevelRefusal::UnbalancedSource);
     };
-    if search.num_chunks != 1
-        || request.opening.is_coefficient_packing()
-        || request.payload_mode.is_compressed()
-        || request.guide.is_some()
-        || search.setup_prefixes.iter().any(Option::is_some)
-    {
-        return Ok(None);
+    if request.opening.is_coefficient_packing() {
+        return Err(ProjectedLevelRefusal::CoefficientPacking);
     }
-    let predecessor_coeff_abs = akita_params::balanced_signed_digit_abs_bound(log_basis)
-        .ok_or_else(|| {
-            AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
-        })?;
-    Ok(Some(PlacedLevel {
+    if search.num_chunks != 1 {
+        return Err(ProjectedLevelRefusal::MultiChunk);
+    }
+    if request.payload_mode.is_compressed() {
+        return Err(ProjectedLevelRefusal::CompressedPayload);
+    }
+    if request.guide.is_some() {
+        return Err(ProjectedLevelRefusal::Guided);
+    }
+    if search.setup_prefixes.iter().any(Option::is_some) {
+        return Err(ProjectedLevelRefusal::SetupPrefix);
+    }
+    Ok(EligibleLevel {
         placement,
-        predecessor_coeff_abs,
-    }))
+        source_log_basis: log_basis,
+    })
 }
 
-/// A level eligible for projected-L2 forms ([`placed_level`]).
-pub(super) struct PlacedLevel {
-    placement: ProjectedL2Placement,
-    predecessor_coeff_abs: u64,
+/// The best L∞ forms without a source moment that seed a level's
+/// projected-L2 forms ([`projected_level_candidates`]).
+pub(super) enum UniversalSeeds<'a> {
+    /// The forms, as the caller walked them.
+    Walked(&'a [BestLinfCandidate]),
+    /// The domain to walk them in, once the level is eligible.
+    Walk(RelationSearchDomain),
 }
 
-/// The projected-L2 fold candidates of `placed`, the level `context` plans,
-/// offered beside its digit-range candidates at the request's ring
-/// dimensions. Each of `seeds`, the level's best L∞ forms in
-/// `relation_domain` under `context`, contributes its split and relation
+/// The projected-L2 fold candidates of the level `request` plans when it is
+/// eligible ([`eligibility`]), offered beside its digit-range candidates at
+/// the request's ring dimensions, the same in every fold path. Each of the
+/// level's `seeds`, its best L∞ forms without a source moment, which a
+/// level's projected-L2 forms do not read, contributes its split and relation
 /// mode, as for the selective-L2 candidates.
+///
+/// # Errors
+///
+/// Returns [`AkitaError::InvalidSetup`] when the balanced digits the level
+/// reads have no signed-digit bound, and the errors of the walk and the level
+/// checks.
 pub(super) fn projected_level_candidates(
-    context: &RecursiveCandidateContext<'_, '_>,
-    placed: PlacedLevel,
-    seeds: &[BestLinfCandidate],
+    request: &RecursiveCandidateRequest<'_>,
+    search: &RecursiveLevelSearch,
+    seeds: UniversalSeeds<'_>,
 ) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
-    let request = context.request;
-    let search = context.search;
+    let Ok(eligible) = eligibility(request, search) else {
+        return Ok(Vec::new());
+    };
+    let predecessor_coeff_abs =
+        akita_params::balanced_signed_digit_abs_bound(eligible.source_log_basis).ok_or_else(
+            || AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into()),
+        )?;
+    let context = RecursiveCandidateContext {
+        request,
+        search,
+        source_moment: None,
+        successor_policy: SuccessorPolicy::RequireContraction,
+    };
+    let walked;
+    let seeds = match seeds {
+        UniversalSeeds::Walked(best) => best,
+        UniversalSeeds::Walk(relation_domain) => {
+            walked = best_linf_candidates_for(&context, relation_domain)?;
+            &walked
+        }
+    };
     let policy = request.policy;
     let mut candidates = Vec::new();
     let level = ProjectedLevel {
         policy,
-        placement: placed.placement,
-        predecessor_coeff_abs: placed.predecessor_coeff_abs,
+        placement: eligible.placement,
+        predecessor_coeff_abs,
     };
     let delta_commit = request
         .source
@@ -327,12 +394,17 @@ pub(super) fn projected_level_candidates(
             continue;
         }
         seen.push((*block_index_bits, relation_transition));
-        let Some(core) = context.candidate_core(*block_index_bits, 1, delta_commit, delta_open)?
+        let Some(core) = context.candidate_core(
+            *block_index_bits,
+            search.num_chunks,
+            delta_commit,
+            delta_open,
+        )?
         else {
             continue;
         };
-        let relation_domain = RelationSearchDomain::for_mode(relation_transition);
-        for params in context.projected_l2_candidates(&level, core, relation_domain)? {
+        let seed_domain = RelationSearchDomain::for_mode(relation_transition);
+        for params in context.projected_l2_candidates(&level, core, seed_domain)? {
             let Some((_, params, next_witness_len)) =
                 finalize_recursive_level_candidate(policy, search, params)?
             else {
