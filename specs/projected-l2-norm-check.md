@@ -1503,8 +1503,10 @@ rejects with a typed error in release builds.
   (`ValidatedScheduleCatalog::validate_source_contract`, from
   `TrustedScheduleCatalog`'s constructors). The check is for completeness
   only: `Z_acc` bounds only completeness (Completeness: failure target), while
-  soundness rests on the enforced caps derived from it, at which A, B and D
-  are priced (Security: A collision; B, D collision). A's stored `norm_proof_shape` is
+  soundness rests on the enforced caps, A's `cap_Z2` and the `ẑ` plane caps
+  derived from it and the `ê` and `t̂` envelopes of the level's geometry, at
+  which A, B and D are priced (Security: A collision; B, D collision). A's
+  stored `norm_proof_shape` is
   `Direct { physical_response_len }` at the length
   `validate_l2_response_shape` already requires (A's input width times `d_A`),
   and nothing else; the planner stores the same value for the terminal's L2
