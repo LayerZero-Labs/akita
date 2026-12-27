@@ -11,23 +11,22 @@ use akita_params::sis::{
     role_a_collision_l2_sq_for_response_bound, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
 };
 use akita_params::{
-    ChallengeFilter, ChunkedWitnessCfg, CommittedGroupBatchProfile, FoldSchedule,
-    InnerCommitMatrixParams, OpenCommitMatrixParams, OpeningMethod, OuterCommitMatrixParams,
-    PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params, ProjectedPart, ProjectedPiece,
-    ProjectedShifts, SisL2TableKey,
+    ChallengeFilter, ChunkedWitnessCfg, CommittedGroupBatchProfile, CommittedGroupParams,
+    CommittedSourceEncoding, FoldSchedule, InnerCommitMatrixParams, OpenCommitMatrixParams,
+    OpeningMethod, OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells,
+    ProjectedL2Params, ProjectedPart, ProjectedPiece, ProjectedShifts, RingRelationMode,
+    SisL2TableKey,
 };
-#[cfg(feature = "projected-l2")]
-use akita_params::{CommittedGroupParams, CommittedSourceEncoding, RingRelationMode};
 use akita_schedules::planner_support::planned_next_witness_len;
 use akita_schedules::{PlannerPolicy, SelectiveL2ResponseModelId};
 
-/// The fold-2 level a load edits: its geometry on a checked-in row, the
-/// radix it gives the response digits, and what the edit does to B's and D's
-/// ranks.
+/// The level a load edits: its geometry on a checked-in row, the radix it
+/// gives the response digits, and what the edit does to B's and D's ranks.
 struct Level {
     ring: usize,
     /// A's input width.
     a_width: usize,
+    opening_method: OpeningMethod,
     open_log_basis: u32,
     fold_digits: usize,
     response_log_basis: u32,
@@ -45,6 +44,17 @@ impl Level {
     const fn response_cells(&self) -> usize {
         self.a_width * self.ring
     }
+
+    /// Whether `lp` is a level of one group and one chunk with this geometry.
+    fn matches(&self, lp: &CommittedGroupParams) -> bool {
+        lp.opening_method() == self.opening_method
+            && lp.groups().len() == 1
+            && lp.witness_chunk.num_chunks == 1
+            && lp.d_a() == self.ring
+            && lp.inner().matrix.input_width() == self.a_width
+            && lp.open().digits.log_basis == self.open_log_basis
+            && lp.num_digits_fold() == self.fold_digits
+    }
 }
 
 /// An Fp128 dense row's fold-2 level: width 4096 at ring dimension 64 with
@@ -53,6 +63,7 @@ impl Level {
 const D64: Level = Level {
     ring: 64,
     a_width: 4096,
+    opening_method: OpeningMethod::EvaluationTrace,
     open_log_basis: 3,
     fold_digits: 4,
     response_log_basis: 2,
@@ -70,12 +81,50 @@ const D64: Level = Level {
 const D128: Level = Level {
     ring: 128,
     a_width: 512,
+    opening_method: OpeningMethod::EvaluationTrace,
     open_log_basis: 5,
     fold_digits: 2,
     response_log_basis: 4,
     certified_shell: None,
     outer_rank_growth: 1,
     open_rank_growth: 1,
+};
+
+/// An Fp64 dense row's fold-2 level packed at `s = 64`: width 1024 at ring
+/// dimension 128 with four base-8 fold digits, given response digits of
+/// radix 4. Its packed draw is the production family at 64, not at 128.
+#[cfg(feature = "projected-l2")]
+const P128: Level = Level {
+    ring: 128,
+    a_width: 1024,
+    opening_method: OpeningMethod::SubringCoefficientPacking {
+        challenge_subring_dimension: 64,
+    },
+    open_log_basis: 3,
+    fold_digits: 4,
+    response_log_basis: 2,
+    certified_shell: None,
+    outer_rank_growth: 1,
+    open_rank_growth: 0,
+};
+
+/// An Fp128 one-hot row's root, packed at `s = 128`: width 64 at ring
+/// dimension 256 with two base-8 fold digits, given response digits of
+/// radix 16. B and D are at ring dimension 64, where their Euclidean ranks
+/// at their envelopes equal their coefficient-L∞ ranks.
+#[cfg(feature = "projected-l2")]
+const ROOT_D256: Level = Level {
+    ring: 256,
+    a_width: 64,
+    opening_method: OpeningMethod::SubringCoefficientPacking {
+        challenge_subring_dimension: 128,
+    },
+    open_log_basis: 3,
+    fold_digits: 2,
+    response_log_basis: 4,
+    certified_shell: None,
+    outer_rank_growth: 0,
+    open_rank_growth: 0,
 };
 
 /// An acceptance cap `Z_acc` and the response caps it derives.
@@ -130,6 +179,37 @@ const D128_CERTIFIED: ResponseCaps = ResponseCaps {
     cap_z2: 69_632 * 69_632,
 };
 
+/// At [`P128`], with `B = 4`, four fold digits, `M = 64` and `H_low = 42`,
+/// a lower plane of `2^17` cells caps at `2^17·2² = 2^19`, whose root rounds
+/// up to 725. `Z_acc = 2^36`: the top plane caps at
+/// `⌈((2^18 + √2^17·42)/64)²⌉ = ⌈18,779,983.90…⌉`, whose root rounds up to
+/// 4334, and `cap_Z2 = (21·725 + 64·4334)² = 292601²`. Under the packed
+/// draw's `Γ = κ₁ = 51`, `64·51²·cap_Z2 ≈ 2^53.66` prices A at bucket `2^54`;
+/// under the `d_A = 128` production family's `κ₁ = 31`, `≈ 2^52.23` would
+/// price it at `2^53`. Both are at the row's rank 6. Computed independently
+/// at 60 significant digits.
+#[cfg(feature = "projected-l2")]
+const P128_UNFILTERED: ResponseCaps = ResponseCaps {
+    acceptance: 1 << 36,
+    low_plane: 1 << 19,
+    top_plane: 18_779_984,
+    cap_z2: 292_601 * 292_601,
+};
+
+/// At [`ROOT_D256`], with `B = 16`, two fold digits, `M = 16` and
+/// `H_low = 8`, a lower plane of `2^14` cells caps at `2^14·8² = 1024²`.
+/// `Z_acc = 30720²`: the top plane caps at `((30720 + 128·8)/16)² = 1984²`
+/// exactly, and `cap_Z2 = (1024 + 16·1984)² = 2^30`. Under the production
+/// family at 128, `κ₁ = 31`, `64·31²·2^30 ≈ 2^45.91` prices A at bucket
+/// `2^46`, at the row's rank 1.
+#[cfg(feature = "projected-l2")]
+const ROOT_D256_UNFILTERED: ResponseCaps = ResponseCaps {
+    acceptance: 30_720 * 30_720,
+    low_plane: 1024 * 1024,
+    top_plane: 1984 * 1984,
+    cap_z2: 1 << 30,
+};
+
 fn policy<Cfg: CommitmentConfig>() -> PlannerPolicy {
     policy_of::<Cfg>(ChunkedWitnessCfg::default_non_chunked())
 }
@@ -145,8 +225,7 @@ fn l2_key(policy: &PlannerPolicy, ring: usize, collision_l2_sq: u128) -> SisL2Ta
     .expect("a Euclidean table row")
 }
 
-/// A checked-in row whose fold-2 level is an evaluation-trace fold of one
-/// group and one chunk with `level`'s geometry.
+/// A checked-in row whose fold-2 level matches `level`.
 fn row_with_a_fold_two_level<Cfg: CommitmentConfig>(
     level: &Level,
 ) -> (CommittedGroupBatchProfile, FoldSchedule) {
@@ -154,26 +233,17 @@ fn row_with_a_fold_two_level<Cfg: CommitmentConfig>(
     let row = catalog
         .rows()
         .find(|row| {
-            row.schedule().recursive_folds.get(1).is_some_and(|fold| {
-                let lp = &fold.params;
-                lp.opening_method() == OpeningMethod::EvaluationTrace
-                    && lp.groups().len() == 1
-                    && lp.witness_chunk.num_chunks == 1
-                    && lp.d_a() == level.ring
-                    && lp.inner().matrix.input_width() == level.a_width
-                    && lp.open().digits.log_basis == level.open_log_basis
-                    && lp.num_digits_fold() == level.fold_digits
-            })
+            row.schedule()
+                .recursive_folds
+                .get(1)
+                .is_some_and(|fold| level.matches(&fold.params))
         })
-        .expect("a fold-2 evaluation-trace level of the pinned geometry");
+        .expect("a fold-2 level of the pinned geometry");
     (row.profiles().clone(), row.schedule().clone())
 }
 
-/// Turn the fold-2 level into a projected-L2 level of `level` under `filter`
-/// at the acceptance cap of `caps`, with A, B and D on the Euclidean keys its
-/// stored form prices, then carry its longer output into fold 3. A certified
-/// choice draws `level`'s certified shell. A keeps its rank and fold 3 its
-/// block count.
+/// Turn the fold-2 level into a projected-L2 level ([`project_level`]), then
+/// carry its longer output into fold 3.
 fn make_projected(
     schedule: &mut FoldSchedule,
     policy: &PlannerPolicy,
@@ -181,14 +251,42 @@ fn make_projected(
     filter: ChallengeFilter,
     caps: &ResponseCaps,
 ) {
-    let lp = &mut schedule.recursive_folds[1].params;
+    project_level(
+        &mut schedule.recursive_folds[1].params,
+        policy,
+        level,
+        filter,
+        caps,
+    );
+    carry_output(schedule, policy, 2, 1);
+}
+
+/// Turn `lp` into a projected-L2 level of `level` under `filter` at the
+/// acceptance cap of `caps`, with A, B and D on the Euclidean keys its stored
+/// form prices. A certified choice draws `level`'s certified shell. A keeps
+/// its rank.
+fn project_level(
+    lp: &mut CommittedGroupParams,
+    policy: &PlannerPolicy,
+    level: &Level,
+    filter: ChallengeFilter,
+    caps: &ResponseCaps,
+) {
     if let (ChallengeFilter::Certified, Some(shell)) = (filter, level.certified_shell) {
         lp.own_group_mut().opening.fold_challenge_config = shell;
     }
     let ring = level.ring;
     let digit_sq = |log_basis: u32| (1u128 << (log_basis - 1)).pow(2);
-    let outer_cells = lp.outer().matrix.input_width() * ring;
-    let opening_cells = lp.open_matrix.input_width() * ring;
+    let outer_ring = lp.outer().matrix.ring_dimension();
+    let open_ring = lp.open_matrix.ring_dimension();
+    let outer_cells = lp
+        .own_group()
+        .profile
+        .derive_slice_geometry()
+        .unwrap()
+        .logical_input_width()
+        * outer_ring;
+    let opening_cells = lp.open_matrix.input_width() * open_ring;
     let mut pieces = (0..level.fold_digits as u32)
         .map(|plane| ProjectedPiece {
             cells: ProjectedCells::ResponsePlane { plane },
@@ -256,12 +354,12 @@ fn make_projected(
     .unwrap();
     let outer_width = lp.outer().matrix.input_width();
     lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::try_new_l2_with_min_rank(
-        l2_key(policy, ring, 4 * outer_cap),
+        l2_key(policy, outer_ring, 4 * outer_cap),
         outer_width,
     )
     .unwrap();
     lp.open_matrix = OpenCommitMatrixParams::try_new_l2_with_min_rank(
-        l2_key(policy, ring, 4 * opening_cap),
+        l2_key(policy, open_ring, 4 * opening_cap),
         lp.open_matrix.input_width(),
     )
     .unwrap();
@@ -274,17 +372,35 @@ fn make_projected(
         lp.open_matrix.output_rank(),
         ranks.2 + level.open_rank_growth
     );
+}
+
+/// Carry the output witness of nonterminal fold `level`, the root at 0, over
+/// `num_polys` final polynomials into its successor, which keeps its block
+/// count.
+fn carry_output(
+    schedule: &mut FoldSchedule,
+    policy: &PlannerPolicy,
+    level: usize,
+    num_polys: usize,
+) {
+    let (params, output_witness_len) = match level.checked_sub(1) {
+        None => (&schedule.root.params, &mut schedule.root.output_witness_len),
+        Some(index) => {
+            let fold = &mut schedule.recursive_folds[index];
+            (&fold.params, &mut fold.output_witness_len)
+        }
+    };
     let output = planned_next_witness_len(
         policy.decomposition.field_bits(),
         policy.claim_ext_degree,
-        lp,
-        1,
+        params,
+        num_polys,
         1,
     )
     .unwrap()
     .unwrap();
-    schedule.recursive_folds[1].output_witness_len = output;
-    let successor = &mut schedule.recursive_folds[2];
+    *output_witness_len = output;
+    let successor = &mut schedule.recursive_folds[level];
     successor.input_witness_len = output;
     let ring_dimension = successor.params.d_a();
     let blocks = &mut successor.params.own_group_mut().profile.blocks;
@@ -321,10 +437,14 @@ fn a_projected_level_needs_the_feature_to_load() {
         ChallengeFilter::Unfiltered,
         &D64_UNFILTERED,
     );
-    assert!(matches!(
-        admit::<fp128::Dense>((profiles, schedule)),
-        Err(AkitaError::UnsupportedSchedule(message)) if message.contains("projected-l2 feature")
-    ));
+    for row in [(profiles, schedule), packed_d64_row(&policy)] {
+        let error = admit::<fp128::Dense>(row).expect_err("a build without projected L2");
+        assert!(
+            matches!(&error, AkitaError::UnsupportedSchedule(message)
+                if message.contains("projected-l2 feature")),
+            "{error:?}"
+        );
+    }
 }
 
 #[cfg(feature = "projected-l2")]
@@ -613,17 +733,16 @@ fn prices_a_at_its_certificate<Cfg: CommitmentConfig>(
     assert!(error.contains("L2 A matrix disagrees"), "{error}");
 }
 
-#[cfg(feature = "projected-l2")]
-#[test]
-fn a_projected_level_that_packs_its_opening_is_refused() {
-    // Coefficient packing takes an L-infinity A and a projected-L2 level an L2
-    // A, so the schedule's opening checks refuse the pair. The level packs in
-    // the quotient-lift prefix, the one relation mode packing admits.
-    let policy = policy::<fp128::Dense>();
+/// A checked-in Fp128 dense row whose fold-2 level is a projected-L2 level
+/// of [`D64`] that packs at `s = d_A = 64` in the quotient-lift prefix, the
+/// one relation mode packing admits. At `k = 1` the packed opening is as wide
+/// as the evaluation trace, so only the opening method changes, and the
+/// packed draw is the production family A is priced at.
+fn packed_d64_row(policy: &PlannerPolicy) -> (CommittedGroupBatchProfile, FoldSchedule) {
     let (profiles, mut schedule) = row_with_a_fold_two_level::<fp128::Dense>(&D64);
     make_projected(
         &mut schedule,
-        &policy,
+        policy,
         &D64,
         ChallengeFilter::Unfiltered,
         &D64_UNFILTERED,
@@ -638,16 +757,126 @@ fn a_projected_level_that_packs_its_opening_is_refused() {
     };
     lp.source_encoding = CommittedSourceEncoding::CanonicalCoefficientTable;
     lp.ring_relation_mode = RingRelationMode::QuotientLift;
-    assert!(matches!(
-        admit::<fp128::Dense>((profiles, schedule)),
-        Err(AkitaError::InvalidSetup(message))
-            if message.contains("coefficient packing requires the L-infinity A security route")
-    ));
+    carry_output(&mut schedule, policy, 2, 1);
+    (profiles, schedule)
+}
+
+/// Assert that the opening validator refused a packed L2 A route.
+#[cfg(feature = "projected-l2")]
+fn assert_packing_refused(admission: Result<ValidatedScheduleCatalog, AkitaError>) {
+    let error = admission.expect_err("a packed L2 A route off a projected-L2 level");
+    assert!(
+        matches!(&error, AkitaError::InvalidSetup(message)
+            if message.contains("coefficient packing requires the L-infinity A security route")),
+        "{error:?}"
+    );
 }
 
 #[cfg(feature = "projected-l2")]
 #[test]
-fn a_projected_level_past_the_run_out_limit_is_refused() {
+fn an_l2_a_route_packs_only_on_a_projected_level() {
+    let policy = policy::<fp128::Dense>();
+    let (profiles, schedule) = packed_d64_row(&policy);
+    admit::<fp128::Dense>((profiles.clone(), schedule.clone()))
+        .expect("a packed projected-L2 level at fold 2");
+    let mut digit_range = schedule;
+    digit_range.recursive_folds[1].params.projected_l2 = None;
+    assert_packing_refused(admit::<fp128::Dense>((profiles, digit_range)));
+}
+
+#[cfg(feature = "projected-l2")]
+#[test]
+fn a_packed_level_prices_a_at_its_subring_family() {
+    let policy = policy::<fp64::Dense>();
+    // A row whose fold 3 has room in its live blocks for the longer output
+    // B's rank growth gives the level.
+    let catalog = checked_in_catalog::<fp64::Dense>(ChunkedWitnessCfg::default_non_chunked());
+    let row = catalog
+        .rows()
+        .find(|row| {
+            let folds = &row.schedule().recursive_folds;
+            folds.len() > 2 && P128.matches(&folds[1].params) && {
+                let successor = &folds[2].params;
+                let blocks = successor.own_group().profile.blocks;
+                let capacity = blocks.live_blocks * blocks.positions_per_block * successor.d_a();
+                capacity - folds[1].output_witness_len >= 1 << 15
+            }
+        })
+        .expect("a packed fold-2 level of the pinned geometry");
+    let (profiles, mut schedule) = (row.profiles().clone(), row.schedule().clone());
+    make_projected(
+        &mut schedule,
+        &policy,
+        &P128,
+        ChallengeFilter::Unfiltered,
+        &P128_UNFILTERED,
+    );
+    let lp = &schedule.recursive_folds[1].params;
+    let family = lp
+        .own_group()
+        .fold_challenge_family(lp.fold_challenge_rule())
+        .unwrap();
+    assert_eq!(family.collision_operator_bound(), 51);
+    admit::<fp64::Dense>((profiles.clone(), schedule.clone()))
+        .expect("a packed level priced at its drawn family");
+
+    // A priced at the `d_A = 128` production family's `κ₁ = 31`, at the
+    // same rank.
+    let lp = &mut schedule.recursive_folds[1].params;
+    let rank = lp.inner().matrix.output_rank();
+    lp.own_group_mut().profile.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
+        l2_key(
+            &policy,
+            P128.ring,
+            role_a_collision_l2_sq_for_response_bound(31, P128_UNFILTERED.cap_z2).unwrap(),
+        ),
+        P128.a_width,
+        P128_UNFILTERED.cap_z2,
+        PhysicalL2NormProofShape::Direct {
+            physical_response_len: P128.response_cells(),
+        },
+    )
+    .unwrap();
+    assert_eq!(lp.inner().matrix.output_rank(), rank);
+    let error = admit::<fp64::Dense>((profiles, schedule))
+        .expect_err("A priced off its drawn family")
+        .to_string();
+    assert!(error.contains("L2 A matrix disagrees"), "{error}");
+}
+
+#[cfg(feature = "projected-l2")]
+#[test]
+fn a_packed_projected_root_loads_on_an_l2_a_route() {
+    let policy = policy::<fp128::OneHot>();
+    let catalog = checked_in_catalog::<fp128::OneHot>(ChunkedWitnessCfg::default_non_chunked());
+    let row = catalog
+        .rows()
+        .find(|row| {
+            let schedule = row.schedule();
+            !schedule.recursive_folds.is_empty() && ROOT_D256.matches(&schedule.root.params)
+        })
+        .expect("a root of the pinned geometry with a recursive successor");
+    let mut profiles = row.profiles().clone();
+    let mut schedule = row.schedule().clone();
+    project_level(
+        &mut schedule.root.params,
+        &policy,
+        &ROOT_D256,
+        ChallengeFilter::Unfiltered,
+        &ROOT_D256_UNFILTERED,
+    );
+    profiles.final_group = schedule.root.params.own_group().profile;
+    let num_polys = profiles.final_group.group.num_polynomials();
+    carry_output(&mut schedule, &policy, 0, num_polys);
+    admit::<fp128::OneHot>((profiles.clone(), schedule.clone()))
+        .expect("a packed projected-L2 root");
+    schedule.root.params.projected_l2 = None;
+    assert_packing_refused(admit::<fp128::OneHot>((profiles, schedule)));
+}
+
+#[cfg(feature = "projected-l2")]
+#[test]
+fn a_projected_level_past_the_pool_exhaustion_limit_is_refused() {
     // A part that aborts an honest attempt with probability `2^-4` leaves the
     // attempt below the margin `m(n_L) ≈ 2^-8.3`.
     let policy = policy::<fp128::Dense>();

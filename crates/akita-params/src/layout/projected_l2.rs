@@ -30,15 +30,15 @@ mod stored;
 pub use cells::SquareSetCells;
 #[cfg(feature = "projected-l2")]
 pub(crate) use checks::{check_level, derive_shape, has_plan};
-pub use filter::{ChallengeFilter, FoldChallengeRule};
+pub use filter::{ChallengeFilter, FoldChallengeRule, TerminalSource};
 pub use placement::{ProjectedL2Placement, ProjectedResponseDigits};
 use planes::digit_norm_bound;
 pub use planes::ResponsePlanes;
-pub use response_cap::FoldAcceptance;
 pub(crate) use response_cap::{
     field_segment_digit_abs, projected_digit_abs, response_plane_envelope, response_top_plane,
     ResponsePlaneWeights,
 };
+pub use response_cap::{projected_acceptance_cap, FoldAcceptance};
 pub use shape::{
     FieldSegmentShift, ProjectedCellBounds, ProjectedL2Shape, ProjectedPartShape,
     ProjectedSquareSet, ResponseShift, ShiftedResponseSums,

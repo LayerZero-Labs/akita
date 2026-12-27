@@ -25,12 +25,13 @@ pub const FOLD_RESPONSE_ATTEMPTS: u32 = 1 << FOLD_RESPONSE_NONCE_BITS;
 /// which a fold attempt's energy cap accepts it.
 ///
 /// Markov's inequality gives `Pr[X <= t·E[X]] >= 1 - 1/t = 1/40` for every
-/// nonnegative response energy `X`: a distribution-free completeness
-/// guarantee for grinding, not a Gaussian-tail assumption. With
-/// [`FOLD_RESPONSE_ATTEMPTS`] independent attempts, the probability that
-/// every attempt misses the cap is below `2^-149`. The run-out limit's
-/// margin is generated at this `t` (`scripts/operator_norm/run_out_tables.py`),
-/// and its table asserts the value.
+/// nonnegative response energy `X`: a distribution-free completeness guarantee
+/// for grinding, not a Gaussian-tail assumption. With
+/// [`FOLD_RESPONSE_ATTEMPTS`] independent attempts, the probability that every
+/// attempt misses the cap is below `2^-149`. The pool-exhaustion limit's margin
+/// is generated at this `t`
+/// (`scripts/operator_norm/pool_exhaustion_tables.py`), and its table asserts
+/// the value.
 pub const RESPONSE_MEAN_MULTIPLIER_NUMERATOR: u128 = 40;
 /// Denominator of `t` ([`RESPONSE_MEAN_MULTIPLIER_NUMERATOR`]).
 pub const RESPONSE_MEAN_MULTIPLIER_DENOMINATOR: u128 = 39;
@@ -786,7 +787,8 @@ impl GrindingRun {
 
     fn append_canonical_bytes(self, out: &mut Vec<u8>) {
         if let Some(group) = self.binary_group {
-            // New discriminators keep every legacy site's encoding unchanged.
+            // No `GrindingSite` encodes with discriminator 17 or 18, so a
+            // binary-group query's encoding never collides with a site's.
             out.push(match self.kind() {
                 GrindingQueryKind::FoldResponse => 17,
                 _ => 18,
@@ -868,15 +870,19 @@ impl FoldChallengeCost {
         Self::from_runs(work, groups)
     }
 
-    /// Price the terminal fold's challenge queries.
+    /// Price the terminal fold's challenge queries, drawn under `rule`
+    /// ([`crate::FoldSchedule::terminal_fold_challenge_rule`]).
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the terminal challenge
     /// family is invalid or its message exceeds the message limit.
-    pub fn terminal(terminal: &crate::TerminalFoldParams) -> Result<Self, AkitaError> {
+    pub fn terminal(
+        terminal: &crate::TerminalFoldParams,
+        rule: crate::FoldChallengeRule,
+    ) -> Result<Self, AkitaError> {
         let (work, group) =
-            crate::transcript_grinding_plan::terminal_fold_challenge_runs(0, terminal)?;
+            crate::transcript_grinding_plan::terminal_fold_challenge_runs(0, terminal, rule)?;
         Self::from_runs(work, [group])
     }
 

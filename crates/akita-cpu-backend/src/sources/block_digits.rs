@@ -22,10 +22,17 @@ pub(crate) struct DigitShape {
 }
 
 pub(crate) trait RingValues<F: Field, const D: usize> {
+    const HAS_I16_COEFFS: bool = false;
+
     fn coeff(&self, k: usize) -> F;
     /// The ring as stored signed bytes, when `coeff(k)` is `F::from_i8` of
     /// entry `k` for every `k`.
     fn i8_coeffs(&self) -> Option<&[i8; D]> {
+        None
+    }
+    /// The ring as stored signed 16-bit cells, when `coeff(k)` is
+    /// `F::from_i16` of entry `k` for every `k`.
+    fn i16_coeffs(&self) -> Option<&[i16; D]> {
         None
     }
 }
@@ -46,8 +53,13 @@ impl<F: Field, const D: usize> RingValues<F, D> for [i8; D] {
 }
 
 impl<F: Field, const D: usize> RingValues<F, D> for [i16; D] {
+    const HAS_I16_COEFFS: bool = true;
+
     fn coeff(&self, k: usize) -> F {
         F::from_i16(self[k])
+    }
+    fn i16_coeffs(&self) -> Option<&[i16; D]> {
+        Some(self)
     }
 }
 
@@ -577,40 +589,70 @@ pub(crate) struct I16Rings<'a> {
     pub(crate) abs_max: u64,
 }
 
-impl I16Rings<'_> {
-    /// Ring `ring`, borrowed when all its cells are stored and otherwise
-    /// copied into `scratch` and zero-padded.
-    fn ring<'s, const D: usize>(
-        &'s self,
-        ring: usize,
-        scratch: &'s mut [i16; D],
-    ) -> Result<&'s [i16; D], AkitaError> {
+impl<'a> I16Rings<'a> {
+    /// Ring `ring`, borrowed when all its cells are stored and zero-padded
+    /// otherwise.
+    #[inline]
+    fn ring_values<const D: usize>(&self, ring: usize) -> Result<I16RingValues<'a, D>, AkitaError> {
         if ring >= self.num_rings {
             return Err(AkitaError::InvalidInput(
                 "16-bit ring index is outside the source".into(),
             ));
         }
-        let stored = self.cells.get(ring * D..).unwrap_or_default();
+        let stored = ring
+            .checked_mul(D)
+            .and_then(|start| self.cells.get(start..))
+            .unwrap_or_default();
         if let Some(cells) = stored.first_chunk::<D>() {
-            return Ok(cells);
+            return Ok(I16RingValues::Borrowed(cells));
         }
-        scratch[..stored.len()].copy_from_slice(stored);
-        scratch[stored.len()..].fill(0);
-        Ok(scratch)
+        let mut padded = [0; D];
+        padded[..stored.len()].copy_from_slice(stored);
+        Ok(I16RingValues::Padded(padded))
+    }
+}
+
+/// One ring of 16-bit cells, borrowed from contiguous storage when whole and
+/// zero-padded in place otherwise.
+pub(crate) enum I16RingValues<'a, const D: usize> {
+    Borrowed(&'a [i16; D]),
+    Padded([i16; D]),
+}
+
+impl<const D: usize> I16RingValues<'_, D> {
+    #[inline(always)]
+    fn as_array(&self) -> &[i16; D] {
+        match self {
+            Self::Borrowed(cells) => cells,
+            Self::Padded(cells) => cells,
+        }
+    }
+}
+
+impl<F: Field, const D: usize> RingValues<F, D> for I16RingValues<'_, D> {
+    const HAS_I16_COEFFS: bool = true;
+
+    #[inline(always)]
+    fn coeff(&self, k: usize) -> F {
+        F::from_i16(self.as_array()[k])
+    }
+
+    #[inline(always)]
+    fn i16_coeffs(&self) -> Option<&[i16; D]> {
+        Some(self.as_array())
     }
 }
 
 impl<F: Field, const D: usize> RingValueSource<F, D> for I16Rings<'_> {
     type Values<'a>
-        = [i16; D]
+        = I16RingValues<'a, D>
     where
         Self: 'a;
     fn num_rings(&self) -> usize {
         self.num_rings
     }
     fn values(&self, ring: usize) -> Result<Self::Values<'_>, AkitaError> {
-        let mut scratch = [0; D];
-        self.ring(ring, &mut scratch).copied()
+        self.ring_values(ring)
     }
 }
 
@@ -640,9 +682,14 @@ impl<const D: usize> BlockDigits<D> for I16Rings<'_> {
     ) -> Result<Self::Planes<'a>, AkitaError> {
         debug_assert_eq!(shape.num_digits, 1);
         let [scratch] = s;
-        Ok(DigitPlanes::I16(std::slice::from_ref(
-            self.ring(ring, scratch)?,
-        )))
+        let ring = match self.ring_values::<D>(ring)? {
+            I16RingValues::Borrowed(cells) => cells,
+            I16RingValues::Padded(padded) => {
+                *scratch = padded;
+                scratch
+            }
+        };
+        Ok(DigitPlanes::I16(std::slice::from_ref(ring)))
     }
 }
 

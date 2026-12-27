@@ -1,13 +1,13 @@
-//! The run-out limit of a schedule with projected-L2 levels
-//! (`specs/projected-l2-norm-check.md`, Architecture: run-out limit).
+//! The pool-exhaustion limit of a schedule with projected-L2 levels
+//! (`specs/projected-l2-norm-check.md`, Architecture: pool-exhaustion limit).
 //!
-//! A projected-L2 level and the terminal retry their fold attempt from the
-//! next nonce, at most `FOLD_RESPONSE_ATTEMPTS` times. An attempt succeeds
-//! with probability at least `(1 − 1/t) − Σ_j 2^-a_j − δ_pool − δ_other`
+//! A projected-L2 level and the terminal retry their fold attempt from the next
+//! nonce, at most `FOLD_RESPONSE_ATTEMPTS` times. An attempt succeeds with
+//! probability at least `(1 − 1/t) − Σ_j 2^-a_j − δ_pool − δ_other`
 //! (Completeness: fold attempt), and the schedule's failure target needs
 //! `p_req(n_L)` per attempt, so the per-attempt losses must sum to at most the
-//! margin `m(n_L) = (1 − 1/t) − p_req(n_L)`. `δ_pool` sums the run-out bounds
-//! of the level's filtered draws, and `δ_other` is zero.
+//! margin `m(n_L) = (1 − 1/t) − p_req(n_L)`. `δ_pool` sums the exhaustion
+//! bounds of the level's filtered draws, and `δ_other` is zero.
 
 mod attempt_margin_table;
 
@@ -32,7 +32,7 @@ const _: () = {
     }
 };
 
-/// The margin `m(n_L)` of the run-out limit at a schedule of `n_L` fold
+/// The margin `m(n_L)` of the pool-exhaustion limit at a schedule of `n_L` fold
 /// levels, in units of `2^-64`, rounded down. It falls as `n_L` grows, since
 /// `p_req(n_L)` rises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +48,8 @@ impl AttemptMargin {
             .map(|&margin| Self(u128::from(margin)))
     }
 
-    /// Whether a fold attempt losing `loss` (in units of `2^-64`) to run-out
-    /// and image aborts fits the margin.
+    /// Whether a fold attempt losing `loss` (in units of `2^-64`) to pool
+    /// exhaustion and image aborts fits the margin.
     #[must_use]
     pub const fn admits(self, loss: u128) -> bool {
         loss <= self.0
@@ -72,15 +72,15 @@ fn abort_bound(bits: u32) -> u128 {
 
 impl CommittedGroupParams {
     /// The per-attempt loss of this fold as a projected-L2 level, in units of
-    /// `2^-64`: the run-out bounds of the draws of the groups it opens, and
+    /// `2^-64`: the exhaustion bounds of the draws of the groups it opens, and
     /// `2^-a_j` for each of its parts.
     ///
     /// # Errors
     ///
-    /// The errors of the draws' run-out bounds
-    /// (`akita_challenges::FoldChallengeFamily::run_out_bound`):
+    /// The errors of the draws' exhaustion bounds
+    /// (`akita_challenges::FoldChallengeFamily::exhaustion_bound`):
     /// [`AkitaError::UnsupportedSchedule`] for a draw past its certificate
-    /// row's run-out table, or for any fold without the `projected-l2`
+    /// row's pool-exhaustion table, or for any fold without the `projected-l2`
     /// feature, under which no fold runs the check.
     pub fn projected_attempt_loss(&self) -> Result<u128, AkitaError> {
         #[cfg(not(feature = "projected-l2"))]
@@ -103,7 +103,7 @@ impl CommittedGroupParams {
                     .ok_or_else(|| {
                         AkitaError::InvalidSetup("fold challenge count overflow".into())
                     })?;
-                loss += u128::from(group.fold_challenge_family(rule)?.run_out_bound(count)?);
+                loss += u128::from(group.fold_challenge_family(rule)?.exhaustion_bound(count)?);
             }
             Ok(loss)
         }
@@ -112,40 +112,48 @@ impl CommittedGroupParams {
 
 impl TerminalFoldParams {
     /// The per-attempt loss of the terminal fold, in units of `2^-64`: the
-    /// run-out bound of its draw over its live blocks.
+    /// exhaustion bound of its draw under `rule`
+    /// ([`crate::FoldSchedule::terminal_fold_challenge_rule`]) over its live blocks.
     ///
     /// # Errors
     ///
-    /// As for [`CommittedGroupParams::projected_attempt_loss`].
-    pub fn attempt_loss(&self) -> Result<u128, AkitaError> {
+    /// As for [`CommittedGroupParams::projected_attempt_loss`], and the errors
+    /// of [`TerminalFoldParams::fold_challenge_family`].
+    #[cfg_attr(
+        not(feature = "projected-l2"),
+        expect(unused_variables, reason = "only the exhaustion bound reads the rule")
+    )]
+    pub fn attempt_loss(&self, rule: crate::FoldChallengeRule) -> Result<u128, AkitaError> {
         #[cfg(not(feature = "projected-l2"))]
         return Err(without_projected_l2());
         #[cfg(feature = "projected-l2")]
         Ok(u128::from(
-            self.fold_challenge_family()?
-                .run_out_bound(self.blocks.live_blocks)?,
+            self.fold_challenge_family(rule)?
+                .exhaustion_bound(self.blocks.live_blocks)?,
         ))
     }
 }
 
 #[cfg(not(feature = "projected-l2"))]
 fn without_projected_l2() -> AkitaError {
-    AkitaError::UnsupportedSchedule("the run-out limit needs the `projected-l2` feature".into())
+    AkitaError::UnsupportedSchedule(
+        "the pool-exhaustion limit needs the `projected-l2` feature".into(),
+    )
 }
 
 #[cfg(feature = "projected-l2")]
 impl FoldSchedule {
-    /// Checks the run-out limit of a schedule with a projected-L2 level: at
-    /// each projected-L2 fold and at the terminal, the per-attempt loss is at
-    /// most `m(n_L)` at the schedule's `n_L` fold levels.
+    /// Checks the pool-exhaustion limit of a schedule with a projected-L2
+    /// level: at each projected-L2 fold and at the terminal, the per-attempt
+    /// loss is at most `m(n_L)` at the schedule's `n_L` fold levels.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] naming the first fold whose loss
-    /// exceeds the margin, the errors of the draws' run-out bounds
-    /// ([`akita_challenges::FoldChallengeFamily::run_out_bound`]), and an
+    /// exceeds the margin, the errors of the draws' exhaustion bounds
+    /// ([`akita_challenges::FoldChallengeFamily::exhaustion_bound`]), and an
     /// error when the schedule has more fold levels than the margin table.
-    pub(crate) fn validate_run_out_limit(&self) -> Result<(), AkitaError> {
+    pub(crate) fn validate_pool_exhaustion_limit(&self) -> Result<(), AkitaError> {
         let margin = AttemptMargin::at(self.num_fold_levels()).ok_or_else(|| {
             AkitaError::InvalidSetup(format!(
                 "no attempt margin at {} fold levels",
@@ -157,8 +165,8 @@ impl FoldSchedule {
                 return Ok(());
             }
             Err(AkitaError::InvalidSetup(format!(
-                "{fold}: a fold attempt loses {loss}·2^-64 to run-out and image aborts, above \
-                 the margin {}·2^-64 at {} fold levels",
+                "{fold}: a fold attempt loses {loss}·2^-64 to pool exhaustion and image \
+                 aborts, above the margin {}·2^-64 at {} fold levels",
                 margin.0,
                 self.num_fold_levels()
             )))
@@ -173,7 +181,11 @@ impl FoldSchedule {
                 )?;
             }
         }
-        check("terminal fold", self.terminal.attempt_loss()?)
+        check(
+            "terminal fold",
+            self.terminal
+                .attempt_loss(self.terminal_fold_challenge_rule())?,
+        )
     }
 }
 

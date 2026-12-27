@@ -225,11 +225,12 @@ completeness slack at the certified rate for every count up to `d = 256` (see
 the end of the next section).
 
 The D256 and D512 rows exist only with the off-by-default `projected-l2`
-feature of `akita-challenges`. No schedule selects them: the selective-L2
+feature of `akita-challenges`. No selective-L2 schedule selects them: that
 route keeps the unfiltered shell at those dimensions, and a family draws under
-one of them only when it is built with the row's rejection, as the projected
-L2 norm check (#538) will. Their root tables reflect the first-quadrant
-entries, so the predicate is exactly invariant under `x -> x^j` for odd `j`
+one of them only when it is built with the row's rejection, as a projected-L2
+level's stored filter choice builds it (`specs/projected-l2-norm-check.md`,
+Filter choice). Their root tables reflect the first-quadrant entries, so the
+predicate is exactly invariant under `x -> x^j` for odd `j`
 (`RootRounding::Reflected` in `crates/akita-challenges/src/operator_norm.rs`).
 
 ### Pool size for the operator-norm families
@@ -291,17 +292,17 @@ for one fold-response attempt:
 | D512 | `<= 512` | -115.2 |
 | D512 | 1024 | -97.1 |
 
-A run-out costs one attempt. `decode` returns `None`, the prover's probe for
-that fold-response nonce returns `Ok(None)` (the terminal fold and the
+A pool exhaustion costs one attempt. `decode` returns `None`, the prover's probe
+for that fold-response nonce returns `Ok(None)` (the terminal fold and the
 multi-group fold in `crates/akita-prover/src/protocol/fold_grind.rs`), and
-`first_jointly_accepted_nonce` moves to the next of the 4096 nonces. Every
-group drawn at a level adds its run-out probability to the failure
-probability of the attempt.
+`first_jointly_accepted_nonce` moves to the next of the 4096 nonces. Every group
+drawn at a level adds its pool-exhaustion probability to the failure probability
+of the attempt.
 
 The completeness target is a total failure probability of at most `2^-128`,
 with 4096 nonces per fold level. Given its source envelope, the `40/39`
 response cap makes an attempt succeed with probability at least `1/40`
-(Markov; see `selective-l2-fold-security-sizing.md`), and a run-out of
+(Markov; see `selective-l2-fold-security-sizing.md`), and a pool exhaustion of
 probability `rho` lowers that to at least `1/40 - rho`. All 4096 attempts of
 a level fail with probability at most `2^-128` once an attempt succeeds with
 probability `s >= 1 - 2^(-128/4096) = 0.021428`; with the budget split over
@@ -318,14 +319,15 @@ certified rate:
 
 A finer split shrinks these slightly; split over up to 13 levels, D256 still
 covers `W <= 256`. Every row thus covers `W <= d` on its own. A larger count,
-or several groups at one level whose run-out probabilities sum past the slack,
-is complete only under the measured rate. A proof fails only if every nonce of some level
-fails. A level searched with `FoldResponseSearch::OneShot` has no retry:
-`accepted_fold_response` turns its first run-out into `FoldOverflow`. No plan
-schedules such a level (`GrindingPlan::new` rejects it); one that does needs
-its run-out probability far below `2^-128`. An exact tail at the certified
-rates would need pools 2 to 3.4 times larger (D64, `W = 8`: 1197 candidates
-instead of 357; D128, `W = 8`: 347 instead of 172) for no soundness gain.
+or several groups at one level whose pool-exhaustion probabilities sum past
+the slack, is complete only under the measured rate. A proof fails only if
+every nonce of some level fails. A level searched with
+`FoldResponseSearch::OneShot` has no retry: `accepted_fold_response` turns its
+first pool exhaustion into `FoldOverflow`. No plan schedules such a level
+(`GrindingPlan::new` rejects it); one that does needs its pool-exhaustion
+probability far below `2^-128`. An exact tail at the certified rates would need
+pools 2 to 3.4 times larger (D64, `W = 8`: 1197 candidates instead of 357;
+D128, `W = 8`: 347 instead of 172) for no soundness gain.
 
 ### Symmetrized operator-norm families
 

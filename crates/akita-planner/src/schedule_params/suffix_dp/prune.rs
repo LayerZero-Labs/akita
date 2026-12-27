@@ -47,7 +47,7 @@ pub(super) fn level_candidates(
         // caps scale with the draw's `κ₂²`. Two projected-L2 forms are
         // compared only at the same per-attempt loss, which separates the
         // draws a level offers; their child states keep the loss only as its
-        // run-out horizon (`ProjectedAncestor::horizon`).
+        // pool-exhaustion horizon (`ProjectedAncestor::horizon`).
         let projected_loss = params
             .projected_l2
             .is_some()

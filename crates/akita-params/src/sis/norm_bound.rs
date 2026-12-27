@@ -401,23 +401,19 @@ impl FoldWitnessNorms {
     /// the worst-case `‖z‖_inf` envelope `β_inf` on the fold sum `z = Σ c_i·s_i`.
     ///
     /// `||s||_inf = b/2 = 2^(log_basis-1)` and every ring coefficient may be
-    /// nonzero. A zero `log_basis` takes `||s||_inf = 1`, the least norm
-    /// [`Self::validate`] admits.
+    /// nonzero.
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when `2^(log_basis-1)` overflows
-    /// `u128`.
+    /// Returns [`AkitaError::InvalidSetup`] when `log_basis` is zero or
+    /// `2^(log_basis-1)` overflows `u128`.
     #[inline]
     pub fn bounded(log_basis: u32, ring_dimension: usize) -> Result<Self, AkitaError> {
-        let infinity_norm = match log_basis {
-            0 => 1,
-            _ => balanced_digit_abs(log_basis).ok_or_else(|| {
-                AkitaError::InvalidSetup(format!(
-                    "balanced digit of log basis {log_basis} overflows u128"
-                ))
-            })?,
-        };
+        let infinity_norm = balanced_digit_abs(log_basis).ok_or_else(|| {
+            AkitaError::InvalidSetup(format!(
+                "log basis {log_basis} has no balanced digit bound in u128"
+            ))
+        })?;
         Ok(Self {
             infinity_norm,
             l1_norm: infinity_norm.saturating_mul(ring_dimension as u128),
@@ -713,11 +709,12 @@ mod tests {
         );
         assert_eq!(FoldWitnessNorms::bounded(3, 64).unwrap().infinity_norm, 4); // 2^2
         assert_eq!(FoldWitnessNorms::bounded(5, 64).unwrap().infinity_norm, 16); // 2^4
-        assert_eq!(FoldWitnessNorms::bounded(0, 64).unwrap().infinity_norm, 1);
-        assert!(matches!(
-            FoldWitnessNorms::bounded(129, 64),
-            Err(AkitaError::InvalidSetup(_))
-        ));
+        for log_basis in [0, 129] {
+            assert!(matches!(
+                FoldWitnessNorms::bounded(log_basis, 64),
+                Err(AkitaError::InvalidSetup(_))
+            ));
+        }
     }
 
     #[test]

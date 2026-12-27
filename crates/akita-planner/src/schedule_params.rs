@@ -84,14 +84,25 @@ pub(crate) use setup_score::{level_setup_field_elements, terminal_setup_field_el
 /// Extension seam: projected L2 norm check (#538). How the search treats the
 /// level a policy's placement names: the canonical search offers its
 /// projected-L2 forms beside the digit-range ones and keeps the cheaper,
-/// and a test-support search requires one, so a test can prove a
-/// projected-L2 level on a shape where it costs more.
+/// and a test-support search requires one, followed by the suffix it names,
+/// so a test can prove a projected-L2 level on a shape where it costs more.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ProjectedL2Route {
     #[default]
     Offered,
     #[cfg(any(test, feature = "test-support"))]
-    Required,
+    Required(ProjectedL2Suffix),
+}
+
+/// The suffix a test-support search plans after the projected-L2 level it
+/// requires.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectedL2Suffix {
+    /// The cheapest suffix the search finds.
+    Searched,
+    /// The terminal fold, reading the projected-L2 witness.
+    Terminal,
 }
 
 impl ProjectedL2Route {
@@ -101,7 +112,17 @@ impl ProjectedL2Route {
         match self {
             Self::Offered => false,
             #[cfg(any(test, feature = "test-support"))]
-            Self::Required => true,
+            Self::Required(_) => true,
+        }
+    }
+
+    /// Whether the search ends every schedule at the terminal right after
+    /// the placed level.
+    pub(crate) const fn requires_terminal_after_placement(self) -> bool {
+        match self {
+            Self::Offered => false,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Required(suffix) => matches!(suffix, ProjectedL2Suffix::Terminal),
         }
     }
 }

@@ -4,6 +4,10 @@
 
 .DS_Store
 
+# Merge and patch leftovers.
+*.orig
+*.rej
+
 .urs
 
 profile_traces/

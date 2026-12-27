@@ -114,29 +114,6 @@ impl PackedSignedDigits {
         }
     }
 
-    /// Map one padded input block to one output block. The transform can
-    /// grow the signed width by at most one bit. Record the actual extrema
-    /// while encoding and compact again only when they allow a smaller width.
-    pub(crate) fn map_blocks_with_one_extra_bit(
-        &self,
-        transform: impl Fn(&[i8; DIGITS_PER_BLOCK]) -> [i8; DIGITS_PER_BLOCK] + Sync,
-    ) -> Result<Self, AkitaError> {
-        let len = self
-            .len
-            .checked_next_multiple_of(DIGITS_PER_BLOCK)
-            .ok_or_else(|| AkitaError::InvalidInput("mapped digit length overflow".into()))?;
-        let width = (minimum_signed_bit_width(self.bounds) + 1).min(8);
-        let source = self.zero_padded(len)?;
-        let packed =
-            Self::encode_generated_blocks(len, width, |i| Ok(transform(&source.decode_array(i)?)))?;
-        let actual = minimum_signed_bit_width(packed.bounds);
-        if actual == width {
-            return Ok(packed);
-        }
-        let view = packed.view();
-        Self::encode_generated_blocks(len, actual, |i| view.decode_array(i))
-    }
-
     fn encode_generated_blocks(
         len: usize,
         width: u8,
@@ -268,6 +245,7 @@ impl PackedSignedDigits {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn zero_padded(&self, len: usize) -> Result<PackedSignedDigitView<'_>, AkitaError> {
         self.view().zero_padded(len)
     }
@@ -555,6 +533,30 @@ pub(crate) struct PackedSignedDigitView<'a> {
 }
 
 impl<'a> PackedSignedDigitView<'a> {
+    /// Map one padded input block to one output block. The transform can
+    /// grow the signed width by at most one bit. Record the actual extrema
+    /// while encoding and compact again only when they allow a smaller width.
+    pub(crate) fn map_blocks_with_one_extra_bit(
+        self,
+        transform: impl Fn(&[i8; DIGITS_PER_BLOCK]) -> [i8; DIGITS_PER_BLOCK] + Sync,
+    ) -> Result<PackedSignedDigits, AkitaError> {
+        let len = self
+            .len
+            .checked_next_multiple_of(DIGITS_PER_BLOCK)
+            .ok_or_else(|| AkitaError::InvalidInput("mapped digit length overflow".into()))?;
+        let width = (minimum_signed_bit_width(self.bounds) + 1).min(8);
+        let source = self.zero_padded(len)?;
+        let packed = PackedSignedDigits::encode_generated_blocks(len, width, |i| {
+            Ok(transform(&source.decode_array(i)?))
+        })?;
+        let actual = minimum_signed_bit_width(packed.bounds);
+        if actual == width {
+            return Ok(packed);
+        }
+        let view = packed.view();
+        PackedSignedDigits::encode_generated_blocks(len, actual, |i| view.decode_array(i))
+    }
+
     /// Scan a validated view in independent blocks, without per-digit iterator overhead.
     pub(crate) fn scan_bounds(self) -> SignedDigitBounds {
         const CHUNK: usize = 1 << 16;

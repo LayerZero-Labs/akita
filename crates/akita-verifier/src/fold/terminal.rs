@@ -20,6 +20,7 @@ pub(super) fn verify_terminal_suffix<F, E>(
     level: u32,
     current_state: &SuffixVerifierState<F, E>,
     scheduled: &TerminalFoldParams,
+    rule: akita_params::FoldChallengeRule,
 ) -> Result<(), AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + PseudoMersenne,
@@ -134,7 +135,7 @@ where
         )?,
     };
     grinding.read_fold_response(akita_params::GrindingSite::FoldResponse { level })?;
-    let family = scheduled.fold_challenge_family()?;
+    let family = scheduled.fold_challenge_family(rule)?;
     let challenges = {
         let mut draw = akita_challenges::VerifierFoldDraw::new(grinding.state_mut(), level, 0);
         draw.draw_fold_challenges(&family, scheduled.blocks.live_blocks, 1)?

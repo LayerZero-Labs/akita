@@ -5,7 +5,8 @@
 //! [`check_level`] runs those that do not read the level's Stage-2 round count
 //! `ν`, and [`CheckedLevel::resolve`] those that do, which [`has_plan`] reads
 //! as a verdict at one `ν`. Prover storage limits belong to prover admission,
-//! and the filtered-draw run-out limit needs the schedule's level count.
+//! and the filtered-draw pool-exhaustion limit needs the schedule's level
+//! count.
 //!
 //! The lift budget and the cell-bound limit read each part's cell bound `X_j`
 //! from [`CommittedGroupParams::projected_cell_bounds`], which needs the
@@ -112,10 +113,11 @@ pub(crate) fn derive_shape(
 }
 
 /// A level that passes every check [`check_level`] runs, with what
-/// [`Self::resolve`] reads.
+/// [`Self::resolve`] reads and its witness energy.
 pub(crate) struct CheckedLevel {
     modulus: u128,
     live_coeff_len: usize,
+    witness_energy: u128,
     parts: Vec<PartPlanInputs>,
     square_sets: Vec<ProjectedSquareSet>,
     planes: ResponsePlanes,
@@ -321,9 +323,29 @@ pub(crate) fn check_level(
             })
         })
         .collect::<Result<Vec<_>, AkitaError>>()?;
+    // The square sets partition `I_Z`, `I_E` and `I_T`; every other live cell
+    // is bounded by the witness bound alone.
+    let unprojected = [&segments.response, &segments.opening, &segments.inner_image]
+        .into_iter()
+        .try_fold(layout.live_coeff_len(), |rest, segment| {
+            rest.checked_sub(segment.len())
+        })
+        .ok_or_else(|| {
+            AkitaError::Internal("the projected segments exceed the live witness".into())
+        })?;
+    let witness_abs = u128::from(lp.witness_coeff_abs(predecessor_coeff_abs)?.abs());
+    let witness_energy = pieces_cap(stored.pieces.iter())
+        .zip(witness_abs.checked_mul(witness_abs))
+        .and_then(|(caps, square)| {
+            square
+                .checked_mul(u128::try_from(unprojected).ok()?)?
+                .checked_add(caps)
+        })
+        .ok_or_else(|| reject("the witness energy overflows"))?;
     Ok(CheckedLevel {
         modulus,
         live_coeff_len: layout.live_coeff_len(),
+        witness_energy,
         parts,
         square_sets,
         planes,
@@ -547,6 +569,13 @@ pub(crate) fn has_plan(
 }
 
 impl CheckedLevel {
+    /// `E_w`: the caps of the level's square sets, which partition `I_Z`,
+    /// `I_E` and `I_T`, plus the squared witness bound for each other live
+    /// cell ([`CommittedGroupParams::projected_witness_energy`]).
+    pub(crate) fn witness_energy(&self) -> u128 {
+        self.witness_energy
+    }
+
     /// The level's shape at the Stage-2 round count `domain_vars`: the
     /// projection domain holds the witness, and each part has a plan on a
     /// primary topology.

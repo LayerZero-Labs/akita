@@ -56,8 +56,8 @@ pub use layout::{
     commitment_execution_setup_field_elements, extension_opening_reduction_level_bytes,
     extension_opening_reduction_proof_bytes, field_bytes, gadget_row_scalars, lagrange_weights,
     monomial_weights, opening_d_segment_width, opening_domain_len, padded_boolean_opening_vars,
-    padded_setup_prefix_len, reduce_inner_opening_to_ring_element, ring_opening_point_from_field,
-    scheduled_setup_prefix, setup_matrix_capacity_for_schedule,
+    padded_setup_prefix_len, projected_acceptance_cap, reduce_inner_opening_to_ring_element,
+    ring_opening_point_from_field, scheduled_setup_prefix, setup_matrix_capacity_for_schedule,
     setup_matrix_field_elements_for_schedule, setup_prefix_precommitted_params,
     setup_prefix_slot_field_elements, shared_d_digit_log_basis, signed_value_bytes,
     suffix_opening_layout, sumcheck_rounds, terminal_response_max_bytes,
@@ -80,10 +80,10 @@ pub use layout::{
     RingRole, RoleParams, SegmentBound, SetupMatrixCapacity, SetupPrefixSlotId,
     SetupProjectionGeometry, ShiftedResponseSums, Stage1StageShape,
     SubringCoefficientPackingGeometry, TailSegmentGroupLayout, TailSegmentLayout,
-    TerminalResponseShape, DEV_PROTOCOL, EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS,
-    MIN_A_ROLE_FOLD_CHALLENGE_RING_D, SCHEDULE_ARTIFACT_SET, SCHEDULE_CATALOG_SNAPSHOT,
-    SETUP_PREFIX_CONTENT_TAG, SETUP_SUMCHECK_DEGREE, SUPPORTED_CHALLENGE_RING_DIMS,
-    SUPPORTED_COMMITMENT_RING_DIMS, TERMINAL_BLOCK_DIGEST_BYTES,
+    TerminalResponseShape, TerminalSource, DEV_PROTOCOL, EXTENSION_OPENING_REDUCTION_DEGREE,
+    MAX_FOLD_LEVELS, MIN_A_ROLE_FOLD_CHALLENGE_RING_D, SCHEDULE_ARTIFACT_SET,
+    SCHEDULE_CATALOG_SNAPSHOT, SETUP_PREFIX_CONTENT_TAG, SETUP_SUMCHECK_DEGREE,
+    SUPPORTED_CHALLENGE_RING_DIMS, SUPPORTED_COMMITMENT_RING_DIMS, TERMINAL_BLOCK_DIGEST_BYTES,
 };
 #[cfg(feature = "binary")]
 pub use layout::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};
