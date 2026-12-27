@@ -39,9 +39,7 @@ paired field profiles, `BinaryFieldProfile` in
 `crates/akita-params/src/binary_setup.rs`: P128 has `P = 2^128 - 275` and
 base-field challenges, and P64 has `p = 2^64 - 59` and challenges in
 `E64 = F_p[u]/(u^2 - 2)`. The commitment manifest fixes the profile. The
-`binary` feature, off by default, enables both. The former standalone
-LaBinius crates were removed, together with the F192 host path, arbitrary prime
-functionals, and the old Family64 PCS.
+`binary` feature, off by default, enables both.
 
 Key structural facts:
 

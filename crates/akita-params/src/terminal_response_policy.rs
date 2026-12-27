@@ -151,11 +151,11 @@ impl TerminalResponsePolicyId {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] for `I32CellsSearchedRiceV1` in a
-    /// build without the `projected-l2` feature.
+    /// Returns [`AkitaError::UnsupportedSchedule`] for `I32CellsSearchedRiceV1`
+    /// in a build without the `projected-l2` feature.
     pub fn validate(self) -> Result<(), AkitaError> {
         if self == Self::I32CellsSearchedRiceV1 && !cfg!(feature = "projected-l2") {
-            return Err(AkitaError::InvalidSetup(
+            return Err(AkitaError::UnsupportedSchedule(
                 "terminal i32 cells require the projected-l2 feature".into(),
             ));
         }
@@ -174,8 +174,8 @@ impl TerminalResponsePolicyId {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when this build does not admit the
-    /// policy or `P(k)` overflows at every `k`.
+    /// Returns the error of [`Self::validate`], and [`AkitaError::InvalidSetup`]
+    /// when `P(k)` overflows at every `k`.
     pub fn l2_route_rice_encoding(
         self,
         z_coords: usize,
@@ -213,8 +213,8 @@ impl TerminalResponsePolicyId {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when this build does not admit the
-    /// policy, [`AkitaError::UnsupportedSchedule`] when `X_term` exceeds
+    /// Returns the error of [`Self::validate`],
+    /// [`AkitaError::UnsupportedSchedule`] when `X_term` exceeds
     /// [`TERMINAL_I32_CELL_LIMIT`], and the error of `response_beta_inf`.
     pub fn l2_route_coeff_width(
         self,
@@ -264,7 +264,7 @@ mod tests {
                 wide.validate(),
                 Err(AkitaError::UnsupportedSchedule(_))
             ));
-            assert!(matches!(policy, Err(AkitaError::InvalidSetup(_))));
+            assert!(matches!(policy, Err(AkitaError::UnsupportedSchedule(_))));
         }
         for x_term in [I16_LIMIT, TERMINAL_I32_CELL_LIMIT + 1] {
             assert!(TerminalCoeffWidth::I32 { x_term }.validate().is_err());
@@ -285,7 +285,7 @@ mod tests {
         if searched.validate().is_err() {
             assert!(matches!(
                 searched.l2_route_coeff_width(cap, || Ok(1)),
-                Err(AkitaError::InvalidSetup(_))
+                Err(AkitaError::UnsupportedSchedule(_))
             ));
             return;
         }
@@ -311,7 +311,7 @@ mod tests {
         if searched.validate().is_err() {
             assert!(matches!(
                 searched.l2_route_rice_encoding(z_coords, 1),
-                Err(AkitaError::InvalidSetup(_))
+                Err(AkitaError::UnsupportedSchedule(_))
             ));
             return;
         }

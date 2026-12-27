@@ -115,7 +115,7 @@ impl<'a> GroupContext<'a> {
     /// Binary commits check the carrier profile and use only the roster length to
     /// check the manifest's setup group. Each precommitted group's profile is checked
     /// when its commitment is admitted to an opening. This is commit-side support only;
-    /// the binary opening entry points do not yet open a group at index > 0.
+    /// the binary opening entry points do not open a group at index > 0.
     /// For ordinary sources, the explicit profile alone determines the commitment;
     /// the roster is not read.
     #[must_use]
