@@ -26,7 +26,7 @@ use crate::relation::RingSwitchReplay;
 use crate::stages::opening_claims::FoldPrefix;
 use crate::stages::opening_semantics::{prepare_opening_semantics, OpeningSemanticsInput};
 #[cfg(feature = "projected-l2")]
-use crate::stages::projected_l2::{ProjectedL2Front, ProjectedL2Replay, SegmentShifts};
+use crate::stages::projected_l2::{ProjectedL2Received, ProjectedL2Replay, SegmentShifts};
 use crate::stages::relation_claim::prepare_relation_claim;
 use crate::stages::ring_switch::{ring_switch_relation_plan, ring_switch_verifier};
 use crate::stages::stage1::verify_stage1;
@@ -160,12 +160,12 @@ where
     let projected_l2 = prepared
         .fold_shape
         .projected_l2()
-        .map(|shape| ProjectedL2Front::receive(grinding, level, shape, prepared.segment_shifts))
+        .map(|shape| ProjectedL2Received::receive(grinding, level, shape, prepared.segment_shifts))
         .transpose()?;
     #[cfg(feature = "projected-l2")]
     let successor_inner_image_shift = projected_l2
         .as_ref()
-        .and_then(ProjectedL2Front::successor_inner_image_shift);
+        .and_then(ProjectedL2Received::successor_inner_image_shift);
     let ring_switch_replay = RingSwitchReplay {
         setup: setup.expanded(),
         relation: &relation_instance,

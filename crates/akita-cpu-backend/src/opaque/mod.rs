@@ -394,7 +394,7 @@ where
         projections: &[akita_projection::Projection],
     ) -> Result<Option<akita_types::ProjectedL2Message>, AkitaError> {
         self.validate_binding(&witness.operation_binding())?;
-        crate::projected_l2::project_segments(
+        crate::projected_l2::project_parts(
             witness.logical.coeffs(),
             shape,
             projections,

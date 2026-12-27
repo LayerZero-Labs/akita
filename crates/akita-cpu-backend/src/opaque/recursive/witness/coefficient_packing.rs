@@ -5,7 +5,7 @@ use crate::opaque::{
     SubringCoefficientPackingPlan,
 };
 use crate::sources::dense::seam_packing_partials;
-use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab};
+use crate::sources::witness_coeffs::{CoeffKernel, CoeffView};
 use akita_error::AkitaError;
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
 use std::marker::PhantomData;
@@ -48,9 +48,9 @@ where
 {
     type Output = Result<Vec<F>, AkitaError>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+    fn run<S: CoeffView>(self, view: S) -> Self::Output {
         seam_packing_partials::<F, E, _, D>(
-            &slab.rings::<F, D>(self.geometry.live_ring_elems)?,
+            &view.rings::<F, D>(self.geometry.live_ring_elems)?,
             self.geometry.live_coeff_len,
             self.geometry.num_vars(),
             self.fused_weights,
@@ -88,7 +88,7 @@ mod tests {
     use crate::arithmetic::coefficient_packing::try_i16_coefficient_packing_partials;
     use crate::arithmetic::coefficient_packing_fold::coefficient_packing_partials;
     use crate::sources::packed_digits::PackedSignedDigits;
-    use crate::sources::witness_coeffs::I16CellView;
+    use crate::sources::witness_coeffs::I16CoeffView;
     use akita_params::{BasisMode, SubringCoefficientPackingGeometry};
     use akita_types::{
         FpExtEncoding, PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables,
@@ -141,7 +141,7 @@ mod tests {
             fused_weights: &fused_weights,
             _marker: PhantomData,
         }
-        .run(I16CellView::from_slice(&cells))
+        .run(I16CoeffView::from_slice(&cells))
         .unwrap();
         assert_eq!(from_i16, from_packed);
 
@@ -286,7 +286,7 @@ mod tests {
             .unwrap();
             let fused_weights = FusedPackingWeights::new(&tables).unwrap();
 
-            let rings = I16CellView::from_slice(&cells)
+            let rings = I16CoeffView::from_slice(&cells)
                 .rings::<F, D>(geometry.live_ring_elems)
                 .unwrap();
             assert!(try_i16_coefficient_packing_partials::<F, F, _, D>(

@@ -176,7 +176,7 @@ impl<E: Field, V: Clone> NormCheckReplay<E, V> {
                 point,
                 range_image_evaluation,
                 batching,
-            } => NormCheckTerms::RangeImage {
+            } => NormCheckTerms::DigitRange {
                 point,
                 range_image_evaluation: range_image_evaluation.clone(),
                 batching: *batching,

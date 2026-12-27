@@ -10,9 +10,9 @@ use akita_sumcheck::fold_small_pair;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field, Unreduced};
 
-use super::{CoeffExtrema, CoeffSlab, WitnessCoeffs};
+use super::{CoeffExtrema, CoeffView, WitnessCoeffs};
 use crate::sources::block_digits::{
-    BlockDigits, DecomposedDigits, I16Rings, I16Rows, I8Rows, RingValueSource,
+    BlockDigits, DecomposedDigits, I16CoeffRings, I16Rows, I8Rows, RingValueSource,
 };
 use crate::sources::packed_digits::PackedSignedDigits;
 
@@ -34,8 +34,8 @@ impl I16Coeffs {
         self.extrema
     }
 
-    pub(crate) fn view(&self) -> I16CellView<'_> {
-        I16CellView {
+    pub(crate) fn view(&self) -> I16CoeffView<'_> {
+        I16CoeffView {
             cells: &self.cells,
             extrema: self.extrema,
         }
@@ -117,12 +117,12 @@ fn cell_extrema(cells: &[i16]) -> CoeffExtrema {
 
 /// A borrowed [`I16Coeffs`].
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct I16CellView<'a> {
+pub(crate) struct I16CoeffView<'a> {
     cells: &'a [i16],
     extrema: CoeffExtrema,
 }
 
-impl<'a> I16CellView<'a> {
+impl<'a> I16CoeffView<'a> {
     #[cfg(test)]
     pub(crate) fn from_slice(cells: &'a [i16]) -> Self {
         Self {
@@ -132,10 +132,10 @@ impl<'a> I16CellView<'a> {
     }
 
     /// The first `num_rings` rings of `D` consecutive cells, zero-padded.
-    fn ring_cells<const D: usize>(self, num_rings: usize) -> Result<I16Rings<'a>, AkitaError> {
+    fn ring_cells<const D: usize>(self, num_rings: usize) -> Result<I16CoeffRings<'a>, AkitaError> {
         checked::product([num_rings, D])
             .ok_or_else(|| AkitaError::InvalidInput("ring source extent overflow".into()))?;
-        Ok(I16Rings {
+        Ok(I16CoeffRings {
             cells: self.cells,
             num_rings,
             abs_max: self.extrema.abs_max(),
@@ -143,8 +143,8 @@ impl<'a> I16CellView<'a> {
     }
 }
 
-impl CoeffSlab for I16CellView<'_> {
-    type Cell = i16;
+impl CoeffView for I16CoeffView<'_> {
+    type Coeff = i16;
 
     fn store(cells: Vec<i16>) -> WitnessCoeffs {
         WitnessCoeffs::from_i16_cells(cells)

@@ -413,13 +413,6 @@ where
     ResponseNormTerm::new(plan, stage1_point.to_vec(), eta, &virtual_evaluations).map(Some)
 }
 
-/// What a projected-L2 level's accepted fold attempt bound after its
-/// successor witness; a prover without the norm check has none.
-#[cfg(feature = "projected-l2")]
-type ProjectedFront<F> = projected::ProjectedL2Front<F>;
-#[cfg(not(feature = "projected-l2"))]
-type ProjectedFront<F> = (std::convert::Infallible, std::marker::PhantomData<F>);
-
 #[cfg(feature = "projected-l2")]
 fn projected_shape(
     fold_shape: &FoldProofShape,
@@ -476,7 +469,7 @@ impl<E: Field> NormCheckProof<E> {
                 point,
                 range_image_evaluation,
                 batching,
-            } => Ok(crate::backend::NormCheckInputs::RangeImage {
+            } => Ok(crate::backend::NormCheckInputs::DigitRange {
                 point,
                 range_image_evaluation: *range_image_evaluation,
                 batching: *batching,
@@ -730,7 +723,7 @@ where
                 next_witness_binding,
                 witness_handle,
             )?;
-            (instance, committed, Option::<ProjectedFront<F>>::None)
+            (instance, committed, None)
         }
         #[cfg(feature = "projected-l2")]
         FoldResponse::Pending(pending) => {
@@ -774,13 +767,16 @@ where
     #[cfg(feature = "projected-l2")]
     let successor_inner_image_shift = projected
         .as_ref()
-        .and_then(projected::ProjectedL2Front::successor_inner_image_shift);
+        .and_then(projected::AcceptedProjection::successor_inner_image_shift);
     #[cfg(not(feature = "projected-l2"))]
     let successor_inner_image_shift = None;
     #[cfg(feature = "projected-l2")]
     let projected = projected
         .map(|front| front.draw_lambda::<E, C>(grinding, fold_level, projected_shape(&fold_shape)?))
         .transpose()?;
+    // A prover without the projected L2 norm check accepts no projection.
+    #[cfg(not(feature = "projected-l2"))]
+    let projected: Option<std::convert::Infallible> = projected;
     let next_opening_source_len = committed_witness_len / next_opening_ring_dim;
     let relation_range_image_plan = ring_switch_relation_plan::<F, E>(
         &instance,

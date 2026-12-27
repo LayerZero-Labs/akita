@@ -24,13 +24,13 @@
 //! in cache. The first bind needs `r₀`, which the round-0 message fixes, so
 //! it cannot share that pass.
 
-use super::relation_range_image::{NegativeBinaryTerm, PreparedProverLinearTerms, ProductSum};
+use super::relation_range_image::{CompressionBinaryTerm, PreparedProverLinearTerms, ProductSum};
 use crate::opaque::relation_weights::RelationWeightFactorization;
 use crate::opaque::{CompiledStage2Weights, RelationWeightDescription};
 use crate::projected_l2::{
     add_projection_weights, add_square_set_weights, PartCells, ProjectionBoundary,
 };
-use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab, WitnessCoeffs};
+use crate::sources::witness_coeffs::{CoeffKernel, CoeffView, WitnessCoeffs};
 use akita_algebra::poly::fold_evals_with_spare;
 use akita_error::AkitaError;
 use akita_params::{ProjectedL2Shape, SquareSetCells};
@@ -365,7 +365,7 @@ where
 /// `ẽq(τ_C, x)·ρ_C` at each cell `x` of the compression check's support, in
 /// increasing order.
 fn binary_weights<E: Field + Ring>(
-    binary: &NegativeBinaryTerm<E>,
+    binary: &CompressionBinaryTerm<E>,
     domain_len: usize,
 ) -> Result<Vec<(usize, E)>, AkitaError> {
     let (indices, equality) = binary.support_equality(domain_len)?;
@@ -678,17 +678,17 @@ struct WindowTables<'w, E> {
 impl<E: Field + Unreduced + 'static> CoeffKernel for RoundZeroFill<'_, '_, E> {
     type Output = Result<[E; 3], AkitaError>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+    fn run<S: CoeffView>(self, view: S) -> Self::Output {
         let fill = self.fill;
         // One cell and witness buffer per worker, reused across its windows.
         let scratch = || {
             (
-                vec![S::Cell::default(); FILL_WINDOW],
+                vec![S::Coeff::default(); FILL_WINDOW],
                 vec![E::zero(); FILL_WINDOW],
             )
         };
         let window_sums =
-            |(cells, witness): &mut (Vec<S::Cell>, Vec<E>),
+            |(cells, witness): &mut (Vec<S::Coeff>, Vec<E>),
              (window, tables): (usize, WindowTables<'_, E>)| {
                 let WindowTables {
                     linear,
@@ -699,9 +699,9 @@ impl<E: Field + Unreduced + 'static> CoeffKernel for RoundZeroFill<'_, '_, E> {
                 fill.window(start, linear, quadratic, public.as_deref_mut())?;
                 // A window past the witness reads no cell: the store refuses
                 // a read that starts past its end.
-                let live = slab.len().saturating_sub(start).min(linear.len());
+                let live = view.len().saturating_sub(start).min(linear.len());
                 if live > 0 {
-                    slab.read_range(start, &mut cells[..live])?;
+                    view.read_range(start, &mut cells[..live])?;
                 }
                 let witness = &mut witness[..linear.len()];
                 for (value, &cell) in witness.iter_mut().zip(&cells[..live]) {
@@ -748,8 +748,8 @@ struct FirstBind<E>(E);
 impl<E: Field + Unreduced> CoeffKernel for FirstBind<E> {
     type Output = Vec<E>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Vec<E> {
-        slab.first_bind(self.0)
+    fn run<S: CoeffView>(self, view: S) -> Vec<E> {
+        view.first_bind(self.0)
     }
 }
 
@@ -759,8 +759,8 @@ struct CellPair(usize);
 impl CoeffKernel for CellPair {
     type Output = [i32; 2];
 
-    fn run<S: CoeffSlab>(self, slab: S) -> [i32; 2] {
-        [2 * self.0, 2 * self.0 + 1].map(|index| slab.get(index).map_or(0, Into::into))
+    fn run<S: CoeffView>(self, view: S) -> [i32; 2] {
+        [2 * self.0, 2 * self.0 + 1].map(|index| view.get(index).map_or(0, Into::into))
     }
 }
 

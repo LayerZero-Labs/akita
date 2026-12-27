@@ -5,7 +5,7 @@
 //! each square set `σ` (`specs/projected-l2-norm-check.md`). These kernels
 //! compute the prover's side from the next witness's coefficient store:
 //!
-//! - [`project_segments`]: every part's image `y_j = Π_j·w_j` and every square
+//! - [`project_parts`]: every part's image `y_j = Π_j·w_j` and every square
 //!   sum `S_σ = Σ_{i∈σ} w_i²`, in one streamed pass per part;
 //! - [`add_square_set_weights`]: `Σ_σ c_σ·χ_σ` on a window of the Stage 2
 //!   domain, which gives the square terms' weights;
@@ -26,7 +26,7 @@ mod weights;
 
 pub use boundary::{ProjectionBoundary, StraddlingPair};
 pub use field_shift::shift_field_planes;
-pub use project::project_segments;
+pub use project::project_parts;
 pub use weights::{add_projection_weights, add_square_set_weights};
 
 use akita_error::AkitaError;

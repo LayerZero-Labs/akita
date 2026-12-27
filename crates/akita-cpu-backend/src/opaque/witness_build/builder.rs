@@ -214,7 +214,7 @@ mod tests {
         match coeffs {
             WitnessCoeffs::Packed(digits) => digits.iter().map(i16::from).collect(),
             WitnessCoeffs::I16(cells) => {
-                crate::sources::witness_coeffs::CoeffSlab::iter(cells.view()).collect()
+                crate::sources::witness_coeffs::CoeffView::iter(cells.view()).collect()
             }
         }
     }

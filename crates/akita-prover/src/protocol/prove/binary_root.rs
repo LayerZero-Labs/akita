@@ -378,7 +378,7 @@ where
     if relation.table_len() != domain.domain_len() {
         return Err(AkitaError::InvalidProof);
     }
-    let norm_check = NormCheckTerms::RangeImage {
+    let norm_check = NormCheckTerms::DigitRange {
         point: &stage1.point,
         range_image_evaluation: stage1.range_image_evaluation,
         batching: gamma,

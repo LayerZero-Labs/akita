@@ -97,15 +97,15 @@ type Readings = (
     Vec<Vec<CyclotomicRing<F, D>>>,
 );
 
-/// What each consumer reads from `slab`: the Stage-2 first bind, an opening
+/// What each consumer reads from `view`: the Stage-2 first bind, an opening
 /// evaluation and fold, the witness fold, and the commitment rows at one
 /// 16-bit inner digit and at two 5-bit digits.
-fn consumer_readings<S: CoeffSlab>(
-    slab: S,
+fn consumer_readings<S: CoeffView>(
+    view: S,
     backend: &CpuBackend<F, F>,
     prepared: &CpuPreparedSetup<F>,
 ) -> Readings {
-    let num_rings = slab.len().div_ceil(D);
+    let num_rings = view.len().div_ceil(D);
     let challenges = [
         SparseChallenge {
             positions: vec![0, 7].into(),
@@ -134,13 +134,13 @@ fn consumer_readings<S: CoeffSlab>(
                 inner_modulus: InnerCommitModulus::Field,
             },
         }
-        .run(slab)
+        .run(view)
         .unwrap()
     };
     (
-        slab.first_bind(F::from_u64(11)),
+        view.first_bind(F::from_u64(11)),
         evaluate_and_fold_base::<F, _, D>(
-            &slab.rings::<F, D>(num_rings).unwrap(),
+            &view.rings::<F, D>(num_rings).unwrap(),
             &[F::from_u64(7), F::from_u64(9)],
             &position_weights,
             POSITIONS_PER_BLOCK,
@@ -148,7 +148,7 @@ fn consumer_readings<S: CoeffSlab>(
         )
         .unwrap(),
         element_partitioned_decompose_fold::<_, D>(
-            &slab.block_digits::<D>(num_rings).unwrap(),
+            &view.block_digits::<D>(num_rings).unwrap(),
             &challenges,
             std::slice::from_ref(&(0..BLOCKS)),
             POSITIONS_PER_BLOCK,
@@ -180,7 +180,7 @@ fn a_16_bit_slab_reads_as_the_packed_slab_on_cells_that_fit() {
         .collect();
     let narrow =
         PackedSignedDigits::from_i8_digits_auto(cells.iter().map(|&cell| cell as i8).collect());
-    let wide = I16CellView {
+    let wide = I16CoeffView {
         cells: &cells,
         extrema: cell_extrema(&cells),
     };

@@ -101,7 +101,7 @@ use std::mem;
 use crate::opaque::relation_weights::RelationWeightFactorization;
 use crate::opaque::sumcheck::add_assign_all;
 use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits};
-use crate::sources::witness_coeffs::{fold_compact_pairs, CoeffKernel, CoeffSlab, WitnessCoeffs};
+use crate::sources::witness_coeffs::{fold_compact_pairs, CoeffKernel, CoeffView, WitnessCoeffs};
 
 enum WitnessState<E: Field> {
     CompactPrefix(WitnessCoeffs),
@@ -391,7 +391,7 @@ mod round_flow;
 mod weight_oracle;
 mod wide_mass;
 
-pub(crate) use additional_terms::{AdditionalRelationTerms, NegativeBinaryTerm};
+pub(crate) use additional_terms::{AdditionalRelationTerms, CompressionBinaryTerm};
 pub(crate) use coefficient_packing_terms::prepare_coefficient_packing_linear_terms;
 #[allow(unused_imports)]
 pub(crate) use evaluation_trace::build_evaluation_trace_weights;

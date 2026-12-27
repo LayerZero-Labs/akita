@@ -23,7 +23,7 @@ pub struct CpuStage2SessionHandle<E: Field + 'static> {
 /// The prover of a Stage 2 session: a digit-range level's fused range-image
 /// prover, or a projected-L2 level's.
 enum Stage2Prover<E: Field + 'static> {
-    RangeImage(RelationRangeImageProver<E>),
+    DigitRange(RelationRangeImageProver<E>),
     #[cfg(feature = "projected-l2")]
     ProjectedL2(ProjectedRelationProver<E>),
 }
@@ -31,7 +31,7 @@ enum Stage2Prover<E: Field + 'static> {
 impl<E: Field + Ring + Unreduced + Fold + 'static> Stage2Prover<E> {
     fn num_rounds(&self) -> usize {
         match self {
-            Self::RangeImage(prover) => prover.num_rounds(),
+            Self::DigitRange(prover) => prover.num_rounds(),
             #[cfg(feature = "projected-l2")]
             Self::ProjectedL2(prover) => prover.num_rounds(),
         }
@@ -39,7 +39,7 @@ impl<E: Field + Ring + Unreduced + Fold + 'static> Stage2Prover<E> {
 
     fn input_claim(&self) -> E {
         match self {
-            Self::RangeImage(prover) => prover.input_claim(),
+            Self::DigitRange(prover) => prover.input_claim(),
             #[cfg(feature = "projected-l2")]
             Self::ProjectedL2(prover) => prover.input_claim(),
         }
@@ -51,7 +51,7 @@ impl<E: Field + Ring + Unreduced + Fold + 'static> Stage2Prover<E> {
         previous_claim: E,
     ) -> Result<UnivariatePoly<E>, AkitaError> {
         match self {
-            Self::RangeImage(prover) => Ok(prover.compute_round_univariate(round, previous_claim)),
+            Self::DigitRange(prover) => Ok(prover.compute_round_univariate(round, previous_claim)),
             #[cfg(feature = "projected-l2")]
             Self::ProjectedL2(prover) => prover.round_polynomial(previous_claim),
         }
@@ -59,7 +59,7 @@ impl<E: Field + Ring + Unreduced + Fold + 'static> Stage2Prover<E> {
 
     fn bind(&mut self, round: usize, challenge: E) -> Result<(), AkitaError> {
         match self {
-            Self::RangeImage(prover) => {
+            Self::DigitRange(prover) => {
                 prover.ingest_challenge(round, challenge);
                 Ok(())
             }
@@ -72,7 +72,7 @@ impl<E: Field + Ring + Unreduced + Fold + 'static> Stage2Prover<E> {
     /// point, after the last round.
     fn finish(&mut self) -> Result<(E, E), AkitaError> {
         match self {
-            Self::RangeImage(prover) => {
+            Self::DigitRange(prover) => {
                 prover.finalize();
                 Ok((prover.expected_final_claim()?, prover.final_w_eval()?))
             }
@@ -93,7 +93,7 @@ impl<E: Field + Ring + 'static> Stage2Prover<E> {
         weights: Vec<(usize, E)>,
     ) -> Result<(), AkitaError> {
         match self {
-            Self::RangeImage(prover) => prover.attach_negative_binary_weights(weights),
+            Self::DigitRange(prover) => prover.attach_negative_binary_weights(weights),
             #[cfg(feature = "projected-l2")]
             Self::ProjectedL2(_) => Err(AkitaError::UnsupportedSchedule(
                 "negative-binary terms on a projected-L2 Stage 2 session".into(),
@@ -108,7 +108,7 @@ impl<E: Field> CpuStage2SessionHandle<E> {
         Self {
             binding: crate::opaque::OperationBinding::unbound(),
             lease: None,
-            prover: Stage2Prover::RangeImage(prover),
+            prover: Stage2Prover::DigitRange(prover),
             claim,
             next_round: 0,
             pending: None,
@@ -484,7 +484,7 @@ where
             ),
             None,
         )?;
-        let prover = Stage2Prover::RangeImage(prover);
+        let prover = Stage2Prover::DigitRange(prover);
         let claim = prover.input_claim();
         Ok(Self {
             binding: crate::opaque::OperationBinding::unbound(),
@@ -700,7 +700,7 @@ where
             linear_terms,
             additional,
         )?;
-        let prover = Stage2Prover::RangeImage(prover);
+        let prover = Stage2Prover::DigitRange(prover);
         let claim = prover.input_claim();
         Ok(Self {
             binding: witness.binding.for_operation(0),

@@ -3,7 +3,7 @@
 
 use akita_config::proof_optimized::fp64;
 use akita_cpu_backend::standalone::{
-    recursive_witness_from_i16_cells, recursive_witness_from_i8_digits,
+    recursive_witness_from_i16_coeffs, recursive_witness_from_i8_digits,
     recursive_witness_tensor_pack,
 };
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
@@ -22,7 +22,7 @@ fn bench_tensor_packing(c: &mut Criterion) {
             .map(|index| ((index * 11 + index / D * 3) % 7) as i8 - 3)
             .collect(),
     );
-    let wide = recursive_witness_from_i16_cells(
+    let wide = recursive_witness_from_i16_coeffs(
         (0..CELLS)
             .map(|index| ((index.wrapping_mul(0x9e37) % 32_768) as i32 - 16_384) as i16)
             .collect(),

@@ -402,8 +402,8 @@ impl RingSwitchLevel {
         }
     }
 
-    /// Replay `proven` through the verifier's front, ring switch and Stage 2
-    /// draws, and hand their outputs to `check`.
+    /// Replay `proven` through `ProjectedL2Received::receive`, the ring switch
+    /// and the Stage 2 draws, and hand their outputs to `check`.
     fn verify(
         &self,
         proven: &LevelProof,
@@ -422,7 +422,8 @@ impl RingSwitchLevel {
                 .map(|_| F::from_u64(INNER_IMAGE_SHIFT)),
         };
         let front =
-            ProjectedL2Front::receive(&mut verifier, LEVEL, self.shape(), segment_shifts).unwrap();
+            ProjectedL2Received::receive(&mut verifier, LEVEL, self.shape(), segment_shifts)
+                .unwrap();
         let replay = RingSwitchReplay {
             setup: &self.setup,
             relation: &self.relation,
@@ -581,7 +582,7 @@ fn a_shifted_level_receives_its_shift_before_its_seeds() {
 
 /// One mutation of a shifted level's proof: its shift raised past `T_max`,
 /// a linear sum outside its plane's square sum, or the shift moved so that
-/// `U² + Δ²` passes `N·cap_Z2`. The front rejects each.
+/// `U² + Δ²` passes `N·cap_Z2`. `ProjectedL2Received::receive` rejects each.
 #[test]
 fn a_shifted_level_rejects_each_mutation_of_its_shift_messages() {
     let level = shifted_level();
@@ -600,7 +601,7 @@ fn a_shifted_level_rejects_each_mutation_of_its_shift_messages() {
         tamper(&mut proof);
         let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
         let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
-        ProjectedL2Front::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
+        ProjectedL2Received::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
             .err()
     };
     assert!(reject(&|_| {}).is_none());
@@ -730,9 +731,10 @@ fn a_flip_bit_negates_the_compression_weight_on_its_digits_alone() {
     });
 }
 
-/// The flip byte follows the shift and precedes the seeds: the front reads
-/// the honest byte, and rejects a toggled one, under which the seeds' proof
-/// of work no longer verifies, and a byte other than `0` or `1`.
+/// The flip byte follows the shift and precedes the seeds:
+/// `ProjectedL2Received::receive` reads the honest byte, and rejects a
+/// toggled one, under which the seeds' proof of work no longer verifies, and
+/// a byte other than `0` or `1`.
 #[test]
 fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
     let level = flipped_level();
@@ -745,7 +747,7 @@ fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
         tamper(&mut proof);
         let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
         let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
-        ProjectedL2Front::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
+        ProjectedL2Received::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
     };
     let honest = front(&|_| {}).unwrap();
     assert_eq!(honest.shifts, shifts_of(shape));
@@ -868,9 +870,10 @@ fn carrying_level() -> RingSwitchLevel {
     )
 }
 
-/// The successor's `T_T` follows the shift and precedes the seeds: the front
-/// hands on the honest value, and rejects a changed one, under which the
-/// seeds' proof of work no longer verifies, and a non-canonical one.
+/// The successor's `T_T` follows the shift and precedes the seeds:
+/// `ProjectedL2Received::receive` hands on the honest value, and rejects a
+/// changed one, under which the seeds' proof of work no longer verifies, and
+/// a non-canonical one.
 #[test]
 fn a_carrying_level_reads_its_successors_inner_image_shift_before_its_seeds() {
     let level = carrying_level();
@@ -882,7 +885,7 @@ fn a_carrying_level_reads_its_successors_inner_image_shift_before_its_seeds() {
         tamper(&mut proof);
         let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
         let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
-        ProjectedL2Front::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
+        ProjectedL2Received::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
     };
     let honest = front(&|_| {}).unwrap();
     assert_eq!(

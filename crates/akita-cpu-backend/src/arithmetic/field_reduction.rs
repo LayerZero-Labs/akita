@@ -1,6 +1,6 @@
 use crate::opaque::RecursiveWitnessFlat;
 use crate::sources::packed_digits::PackedSignedDigits;
-use crate::sources::witness_coeffs::{CoeffExtrema, CoeffKernel, CoeffSlab, WitnessCoeffs};
+use crate::sources::witness_coeffs::{CoeffExtrema, CoeffKernel, CoeffView, WitnessCoeffs};
 use akita_error::{checked, AkitaError};
 use akita_types::SubfieldParams;
 use jolt_field::{ExtField, Field};
@@ -58,7 +58,7 @@ struct TensorPack<const D: usize> {
 impl<const D: usize> CoeffKernel for TensorPack<D> {
     type Output = Result<WitnessCoeffs, AkitaError>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+    fn run<S: CoeffView>(self, view: S) -> Self::Output {
         if self.width == 0 || self.width > self.extension_degree {
             return Err(AkitaError::InvalidInput(
                 "tensor pack width must be in 1..=extension_degree".to_string(),
@@ -70,9 +70,9 @@ impl<const D: usize> CoeffKernel for TensorPack<D> {
                     "degree-one tensor pack must have width 1".to_string(),
                 ));
             }
-            return Ok(S::store(slab.iter().collect()));
+            return Ok(S::store(view.iter().collect()));
         }
-        let len = slab.len();
+        let len = view.len();
         if !len.is_multiple_of(self.width) {
             return Err(AkitaError::InvalidSize {
                 expected: self.width,
@@ -84,15 +84,15 @@ impl<const D: usize> CoeffKernel for TensorPack<D> {
                 "tensor pack requires full width equal to extension degree".to_string(),
             ));
         }
-        if D == 64 && self.extension_degree == 2 && slab.extrema().fits_balanced_log_basis(7) {
-            if let Some(packed) = slab.try_map_packed_64(quadratic_64_ring) {
+        if D == 64 && self.extension_degree == 2 && view.extrema().fits_balanced_log_basis(7) {
+            if let Some(packed) = view.try_map_packed_64(quadratic_64_ring) {
                 return packed;
             }
         }
         match self.extension_degree {
-            2 => pack_slab::<S, D, 2>(slab),
-            4 => pack_slab::<S, D, 4>(slab),
-            8 => pack_slab::<S, D, 8>(slab),
+            2 => pack_slab::<S, D, 2>(view),
+            4 => pack_slab::<S, D, 4>(view),
+            8 => pack_slab::<S, D, 8>(view),
             _ => Err(AkitaError::InvalidInput(format!(
                 "unsupported ring-subfield extension degree {}",
                 self.extension_degree
@@ -101,11 +101,11 @@ impl<const D: usize> CoeffKernel for TensorPack<D> {
     }
 }
 
-fn pack_slab<S: CoeffSlab, const D: usize, const K: usize>(
-    slab: S,
+fn pack_slab<S: CoeffView, const D: usize, const K: usize>(
+    view: S,
 ) -> Result<WitnessCoeffs, AkitaError> {
     SubfieldParams::<D, K>::new()?;
-    let len = slab.len();
+    let len = view.len();
     let num_rings = len.div_ceil(D);
     let output_len = checked::product([num_rings, D])
         .ok_or_else(|| AkitaError::InvalidInput("tensor packed witness length overflow".into()))?;
@@ -114,39 +114,39 @@ fn pack_slab<S: CoeffSlab, const D: usize, const K: usize>(
             PackedSignedDigits::from_i8_digits_auto(Vec::new()),
         ));
     }
-    let extrema = slab.extrema();
+    let extrema = view.extrema();
     if extrema.fits_balanced_log_basis(7) {
-        return pack_slab_i8::<S, D, K>(slab, len, output_len);
+        return pack_slab_i8::<S, D, K>(view, len, output_len);
     }
     if extrema.fits_balanced_log_basis(15) {
-        return pack_slab_i16_unchecked::<S, D, K>(slab, len, output_len);
+        return pack_slab_i16_unchecked::<S, D, K>(view, len, output_len);
     }
-    pack_slab_i16_checked::<S, D, K>(slab, len, output_len)
+    pack_slab_i16_checked::<S, D, K>(view, len, output_len)
 }
 
 #[inline(always)]
-fn read_ring<S: CoeffSlab, const D: usize>(
-    slab: S,
+fn read_ring<S: CoeffView, const D: usize>(
+    view: S,
     len: usize,
     ring_index: usize,
-) -> Result<[S::Cell; D], AkitaError> {
-    let mut src = [S::Cell::default(); D];
+) -> Result<[S::Coeff; D], AkitaError> {
+    let mut src = [S::Coeff::default(); D];
     let start = ring_index * D;
     let live = (len - start).min(D);
-    slab.read_range(start, &mut src[..live])?;
+    view.read_range(start, &mut src[..live])?;
     Ok(src)
 }
 
-fn pack_slab_i8<S: CoeffSlab, const D: usize, const K: usize>(
-    slab: S,
+fn pack_slab_i8<S: CoeffView, const D: usize, const K: usize>(
+    view: S,
     len: usize,
     output_len: usize,
 ) -> Result<WitnessCoeffs, AkitaError> {
     let mut packed = vec![0i8; output_len];
     let pack_run = |(start_ring, out): (usize, &mut [[i8; D]])| -> Result<(), AkitaError> {
         for (offset, dst) in out.iter_mut().enumerate() {
-            let src = read_ring::<S, D>(slab, len, start_ring + offset)?;
-            pack_ring_i8::<S::Cell, D, K>(&src, dst);
+            let src = read_ring::<S, D>(view, len, start_ring + offset)?;
+            pack_ring_i8::<S::Coeff, D, K>(&src, dst);
         }
         Ok(())
     };
@@ -172,8 +172,8 @@ fn pack_slab_i8<S: CoeffSlab, const D: usize, const K: usize>(
     ))
 }
 
-fn pack_slab_i16_unchecked<S: CoeffSlab, const D: usize, const K: usize>(
-    slab: S,
+fn pack_slab_i16_unchecked<S: CoeffView, const D: usize, const K: usize>(
+    view: S,
     len: usize,
     output_len: usize,
 ) -> Result<WitnessCoeffs, AkitaError> {
@@ -181,8 +181,8 @@ fn pack_slab_i16_unchecked<S: CoeffSlab, const D: usize, const K: usize>(
     let pack_run = |(start_ring, out): (usize, &mut [[i16; D]])| -> Result<(i16, i16), AkitaError> {
         let (mut min, mut max) = (0i16, 0i16);
         for (offset, dst) in out.iter_mut().enumerate() {
-            let src = read_ring::<S, D>(slab, len, start_ring + offset)?;
-            let (rmin, rmax) = pack_ring_i16_unchecked::<S::Cell, D, K>(&src, dst);
+            let src = read_ring::<S, D>(view, len, start_ring + offset)?;
+            let (rmin, rmax) = pack_ring_i16_unchecked::<S::Coeff, D, K>(&src, dst);
             min = min.min(rmin);
             max = max.max(rmax);
         }
@@ -213,8 +213,8 @@ fn pack_slab_i16_unchecked<S: CoeffSlab, const D: usize, const K: usize>(
     ))
 }
 
-fn pack_slab_i16_checked<S: CoeffSlab, const D: usize, const K: usize>(
-    slab: S,
+fn pack_slab_i16_checked<S: CoeffView, const D: usize, const K: usize>(
+    view: S,
     len: usize,
     output_len: usize,
 ) -> Result<WitnessCoeffs, AkitaError> {
@@ -223,8 +223,8 @@ fn pack_slab_i16_checked<S: CoeffSlab, const D: usize, const K: usize>(
         let (mut min, mut max) = (0i16, 0i16);
         let mut overflow = 0i32;
         for (offset, dst) in out.iter_mut().enumerate() {
-            let src = read_ring::<S, D>(slab, len, start_ring + offset)?;
-            let (rmin, rmax, ring_overflow) = pack_ring_i16_checked::<S::Cell, D, K>(&src, dst);
+            let src = read_ring::<S, D>(view, len, start_ring + offset)?;
+            let (rmin, rmax, ring_overflow) = pack_ring_i16_checked::<S::Coeff, D, K>(&src, dst);
             min = min.min(rmin);
             max = max.max(rmax);
             overflow |= ring_overflow;
@@ -442,7 +442,7 @@ fn quadratic_64_ring(source: &[i8; 64]) -> [i8; 64] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::witness_coeffs::I16CellView;
+    use crate::sources::witness_coeffs::I16CoeffView;
     use jolt_field::{Ext2, FpExt4, Prime32Offset99, Prime64Offset59};
 
     fn unpack_i16(coeffs: &WitnessCoeffs) -> Vec<i16> {
@@ -719,7 +719,7 @@ mod tests {
                         extension_degree: degree,
                         width: degree,
                     }
-                    .run(I16CellView::from_slice(&cells))
+                    .run(I16CoeffView::from_slice(&cells))
                     .unwrap();
                     assert_eq!(
                         from_i16, from_packed,
@@ -788,7 +788,7 @@ mod tests {
                         extension_degree: degree,
                         width: degree,
                     }
-                    .run(I16CellView::from_slice(&cells))
+                    .run(I16CoeffView::from_slice(&cells))
                     .unwrap();
                     assert_canonical_and_exact(&out, &cells, degree);
                 }
@@ -805,7 +805,7 @@ mod tests {
                             extension_degree: degree,
                             width: degree,
                         }
-                        .run(I16CellView::from_slice(&diff_overflow)),
+                        .run(I16CoeffView::from_slice(&diff_overflow)),
                         Err(AkitaError::InvalidInput(m)) if m == "packed tensor digit overflow"
                     ),
                     "expected difference-only overflow for degree {degree}, len {len}"
@@ -818,7 +818,7 @@ mod tests {
                 extension_degree: degree,
                 width: degree,
             }
-            .run(I16CellView::from_slice(&mirror))
+            .run(I16CoeffView::from_slice(&mirror))
             .unwrap();
             assert_canonical_and_exact(&mirror_out, &mirror, degree);
 
@@ -830,7 +830,7 @@ mod tests {
                 extension_degree: degree,
                 width: degree,
             }
-            .run(I16CellView::from_slice(&stays_packed))
+            .run(I16CoeffView::from_slice(&stays_packed))
             .unwrap();
             assert!(matches!(packed_out, WitnessCoeffs::Packed(_)));
             assert_canonical_and_exact(&packed_out, &stays_packed, degree);
@@ -859,7 +859,7 @@ mod tests {
                 extension_degree: degree,
                 width: degree,
             }
-            .run(I16CellView::from_slice(&stays_i8_min))
+            .run(I16CoeffView::from_slice(&stays_i8_min))
             .unwrap();
             assert!(matches!(stays_min_out, WitnessCoeffs::Packed(_)));
             assert_canonical_and_exact(&stays_min_out, &stays_i8_min, degree);

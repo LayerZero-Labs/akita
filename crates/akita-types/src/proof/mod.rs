@@ -76,7 +76,7 @@ pub(crate) use levels::{
 };
 #[cfg(feature = "projected-l2")]
 pub use projected_l2_terms::{
-    LinearSumTerm, ProjectedL2LevelShifts, ProjectedL2Terms, ProjectedSquareTerm, ProjectionTerm,
+    LinearSumTerm, PartImageTerm, ProjectedL2LevelShifts, ProjectedL2Terms, SquareSetTerm,
 };
 pub use relation::{
     assemble_compressed_relation_rhs, assemble_relation_rhs, generate_relation_rhs,

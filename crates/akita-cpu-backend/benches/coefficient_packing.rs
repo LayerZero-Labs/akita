@@ -4,7 +4,7 @@ use akita_algebra::CyclotomicRing;
 use akita_config::proof_optimized::{fp128, fp32, fp64};
 use akita_cpu_backend::standalone::{
     dense_coefficient_packing, onehot_coefficient_packing,
-    recursive_witness_coefficient_packing_partials, recursive_witness_from_i16_cells,
+    recursive_witness_coefficient_packing_partials, recursive_witness_from_i16_coeffs,
     recursive_witness_from_i8_digits,
 };
 use akita_cpu_backend::{DensePoly, OneHotPoly};
@@ -121,7 +121,7 @@ fn bench_recursive_i16_shape<const D: usize>(
     let cells = (0..live_len)
         .map(|index| (index.wrapping_mul(0x9e37) % 65_536) as u16 as i16)
         .collect();
-    let poly = recursive_witness_from_i16_cells(cells);
+    let poly = recursive_witness_from_i16_coeffs(cells);
     let mut group = c.benchmark_group("coefficient_packing");
     group.sample_size(20);
     group.measurement_time(Duration::from_secs(5));

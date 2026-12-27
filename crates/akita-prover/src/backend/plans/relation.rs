@@ -128,7 +128,7 @@ pub struct RelationSumcheckTerms<'a, F: Field, E: Field> {
 pub enum NormCheckInputs<'a, E: Field> {
     /// A digit-range level's range image: Stage 1's final point `r₁`, the
     /// range image `s₁` and its batching coefficient `γ`.
-    RangeImage {
+    DigitRange {
         point: &'a [E],
         range_image_evaluation: E,
         batching: E,
@@ -152,11 +152,11 @@ impl<'a, E: Field> NormCheckInputs<'a, E> {
     /// The terms as the shared Stage 2 norm-check terms.
     pub fn terms(&self) -> NormCheckTerms<'a, E> {
         match *self {
-            Self::RangeImage {
+            Self::DigitRange {
                 point,
                 range_image_evaluation,
                 batching,
-            } => NormCheckTerms::RangeImage {
+            } => NormCheckTerms::DigitRange {
                 point,
                 range_image_evaluation,
                 batching,
@@ -189,7 +189,7 @@ impl<'a, F: Field, E: Field> RelationSumcheckTerms<'a, F, E> {
     pub fn projected_l2(&self) -> Option<ProjectedL2NormCheckInputs<'a, E>> {
         match self.norm_check {
             NormCheckInputs::ProjectedL2(projected) => Some(projected),
-            NormCheckInputs::RangeImage { .. } => None,
+            NormCheckInputs::DigitRange { .. } => None,
         }
     }
     pub fn relation(&self) -> &RelationWeightRequest<'a, F, E> {
@@ -211,7 +211,7 @@ impl<'a, F: Field, E: Field> RelationSumcheckTerms<'a, F, E> {
     /// `y = −y' − 1`: a projected-L2 level's flip bit `f = 1`.
     pub fn compression_flipped(&self) -> bool {
         match self.norm_check {
-            NormCheckInputs::RangeImage { .. } => false,
+            NormCheckInputs::DigitRange { .. } => false,
             #[cfg(feature = "projected-l2")]
             NormCheckInputs::ProjectedL2(projected) => {
                 projected.terms.compression_flip() == Some(true)

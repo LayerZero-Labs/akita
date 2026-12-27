@@ -136,13 +136,13 @@ struct CompactQuotientRoundTerms<'a, E: Field> {
 impl<'a, E: Field + Ring + Unreduced> CoeffKernel for CompactQuotientRoundTerms<'a, E> {
     type Output = (NormRoundTerms<'a, E>, RoundMessage<E>);
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+    fn run<S: CoeffView>(self, view: S) -> Self::Output {
         if self.state.use_partial_lane_coefficient_round() {
             self.state
-                .compute_compact_partial_lane_coefficient_round_terms(slab, self.weights)
+                .compute_compact_partial_lane_coefficient_round_terms(view, self.weights)
         } else {
             self.state
-                .compute_round_compact_dense_terms(slab, self.weights)
+                .compute_round_compact_dense_terms(view, self.weights)
         }
     }
 }
@@ -155,9 +155,9 @@ struct CompactPartialLaneNormTerms<'a, E: Field> {
 impl<'a, E: Field + Ring + Unreduced> CoeffKernel for CompactPartialLaneNormTerms<'a, E> {
     type Output = NormRoundTerms<'a, E>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+    fn run<S: CoeffView>(self, view: S) -> Self::Output {
         self.state
-            .compute_compact_partial_lane_coefficient_round_norm_terms(slab, self.weights)
+            .compute_compact_partial_lane_coefficient_round_norm_terms(view, self.weights)
     }
 }
 
