@@ -49,6 +49,9 @@ fn plans_projected_levels() -> bool {
     true
 }
 
+/// The dense schedule with the placed fold-2 level required plans that level
+/// on a compressed payload, which costs less there than a raw one, and passes
+/// the schedule audit.
 #[test]
 fn a_required_projected_level_is_admitted_and_fits_the_prover() {
     let policy = dense_policy(Some(PLACEMENT));
@@ -90,6 +93,10 @@ fn a_required_projected_level_is_admitted_and_fits_the_prover() {
             "{dims:?}"
         );
     }
+    assert_eq!(
+        schedule.recursive_folds[FOLD_LEVEL - 1].params.payload_mode,
+        CommitmentPayloadMode::Compressed
+    );
     let profiles = CommittedGroupBatchProfile {
         final_group: schedule.root.params.own_group().profile,
         precommitteds: vec![],
