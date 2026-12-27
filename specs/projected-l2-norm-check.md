@@ -70,8 +70,8 @@ their digits.
    `SegmentBound::L2Squared`, `SisKey::L2`) are not feature-gated; engines are.
 4. **Lift budget.** For each projected part `j`,
    `ProjectionPlan::select_for_modulus(q, ν, H_j, X_j, a_j)` succeeds when the
-   schedule is validated, with a primary topology or, over `q = 2^64 − 59`, a
-   fallback; this certifies `Q_j < q`.
+   schedule is validated, with a primary topology or, over `q = 2^64 − 59`
+   at `ν ≤ 26`, a fallback; this certifies `Q_j < q`.
 5. **Order.** Every projected cell is bound by the successor commitment before
    its seed is drawn. Images and sums are absorbed before `λ`. Every prover
    integer, shifts and flip bits included, is absorbed before any challenge
@@ -242,16 +242,17 @@ their digits.
   `I32CellsSearchedRiceV1`, each pinned by a golden line and driven through a
   failed image check. A further terminal-reading row opens that level at
   radix `2^10`, its `ê` in `i16` planes and cells: it matches its byte model,
-  rejects a wrong claim and is pinned by a golden line. Two planned schedules
-  whose root is the projected-L2 level, one dense on the digit-norm route
-  (four digits of radix `2^6`) and one one-hot on the direct route, with B and
-  D also searched at ring dimension 32, each followed by the cheapest suffix,
-  load through the audit, match their byte models, reject a wrong claim and
-  are pinned by golden lines; a commitment to the dense root whose B key names
-  another collision bucket at the same rank is refused against its row. A dense row with a fold-2 `Direct` level proves
-  and verifies through the fold reading its witness, whose three radix-`2^5`
-  fold digits reach the witness's response floor; it matches its byte model,
-  rejects a wrong claim and is pinned by a golden line.
+  rejects a wrong claim and is pinned by a golden line. A dense row with a
+  fold-2 `Direct` level proves and verifies through the fold reading its
+  witness, whose three radix-`2^5` fold digits reach the witness's response
+  floor; it matches its byte model, rejects a wrong claim and is pinned by a
+  golden line. Two planned schedules whose root is the projected-L2 level,
+  one dense on the digit-norm route (four digits of radix `2^6`) and one
+  one-hot on the direct route, with B and D also searched at ring dimension
+  32, each followed by the cheapest suffix, load through the audit, match
+  their byte models, reject a wrong claim and are pinned by golden lines; a
+  commitment to the dense root whose B key names another collision bucket at
+  the same rank is refused against its row.
 - **Opening digits past `2^8`:** D's exact 16-bit product against schoolbook
   composition with digits at `i16::MIN` and `i16::MAX`, and its refusal of a
   digit outside the radix's balanced range; opening rows decomposed at radices
@@ -293,12 +294,13 @@ their digits.
   the bound that predecessor accepts, its acceptance cap at that witness's
   honest energy `E_h` (Completeness: fold attempt), and an `I32` terminal
   reads the last, drawing the production family unfiltered, where the
-  certified shell also leaves its A rank of 7 unchanged and costs 5 bytes.
-  B and D are re-keyed and the successor's blocks, group and chunk ends follow
-  each output. The row asserts the base schedule's shape and the admitted
-  draws and bounds, matches the byte model, rejects a wrong claim and is pinned
-  by a golden line. With its last fold drawn at half its honest source energy,
-  the audit refuses the schedule (honest acceptance cap).
+  certified shell also leaves its A rank of 5 unchanged and costs 66 more
+  bytes in the planner's estimate. B and D are re-keyed and the successor's
+  blocks, group and chunk ends follow each output. The row asserts the base
+  schedule's shape and the admitted draws and bounds, matches the byte model,
+  rejects a wrong claim and is pinned by a golden line. With its last fold
+  drawn at half its honest source energy, the audit refuses the schedule
+  (honest acceptance cap).
 - **Planner:** artifact drift for the new artifacts; every artifact passes the
   audit (Audit rule). At a placed packed level the planner's forms draw at the
   packing subring, open every chunk, agree between the fold policies, and
@@ -438,8 +440,9 @@ after the pool decode.
   `select_for_modulus` certifies the primary for `ν` first and, over
   `q = 2^64 − 59` and `ν ≤ 26` only, then the fallbacks in their fixed order
   (4×(56,56,56) only from `ν = 14`, `THREE_LAYER_MIN_NU_Z`), and returns the
-  first that certifies. Past `ν = 26` a fallback's radices would outgrow the
-  transpose and forward-pass storage bounds (`crates/akita-projection`).
+  first that certifies. Past `ν = 26` the two-layer fallbacks' radices, and at
+  `ν = 30` those of 4×(56,56,56), would outgrow the transpose and forward-pass
+  storage bounds (`crates/akita-projection`); one cap keeps the rule simple.
 - Square sets `Σ`: index sets whose exact squared norm is proved, each inside
   one part `j(σ)`, with caps `cap_σ`; chosen by the route (below) and refined
   into sub-intervals by the planner when it splits a segment across parts.
@@ -956,7 +959,7 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
 
 | Claim | Status | Basis |
 |---|---|---|
-| Lemma L | proved at the pinned constants (`specs/projected-l2-norm-check-proofs.md`, §1) | Whiteout Thm 2.10, adapted from Aerie Thm 5.1 and Lemma A.6; its predicate is the per-group image check alone. Its Lemma B.1 reads the scalar only through the comparison law, so it holds at any certified scalar (§1.1, Lemma 2). Every pinned topology has `ε_Π ≤ 2^-136` (`CERTIFIED_SOUNDNESS_BITS`) at its pinned constants, collapse term included; `specs/projected-l2-norm-check-proofs.md` (§1.3, Theorem 4) gives each topology's exact bound. The primary shapes 4×(43,43,40) and 4×(43,40) reach it under Aerie's published scalar (constants 21/40 and 3); the fallbacks 4×(64,64), 4×(56,56,56), 2×(128,128), 1×(384,384) and 1×(512,512) reach it, at `2^-136.14` or better, only under FastBool's scalar (681/1250 and 2.5123), whose admissibility the proofs doc certifies exactly (§1.2, Theorem 3). Schedule validation admits the fallbacks (the lift-budget check), so their soundness rests on that certificate; FastBool's clipped-energy argument is not used (§1.4). The bounds rest on the exact checkers in `scripts/projection_certificates/`; no formal proof covers these shapes. The ChaCha12 expansion of the seed is outside every theorem. |
+| Lemma L | proved at the pinned constants (`specs/projected-l2-norm-check-proofs.md`, §1) | Whiteout Thm 2.10, adapted from Aerie Thm 5.1 and Lemma A.6; its predicate is the per-group image check alone. Its Lemma B.1 reads the scalar only through the comparison law, so it holds at any certified scalar (§1.1, Lemma 2). Every pinned topology has `ε_Π ≤ 2^-136` (`CERTIFIED_SOUNDNESS_BITS`) at its pinned constants, collapse term included; `specs/projected-l2-norm-check-proofs.md` (§1.3, Theorem 4) gives each topology's exact bound. The primary shapes 4×(43,43,40) and 4×(43,40) reach it under Aerie's published scalar (constants 21/40 and 3); the fallbacks 4×(64,64), 4×(56,56,56), 2×(128,128), 1×(384,384) and 1×(512,512) reach it, at `2^-136.14` or better, only under FastBool's scalar (681/1250 and 2.5123), whose admissibility the proofs doc certifies exactly (§1.2, Theorem 3). Schedule validation admits the fallbacks at `ν ≤ 26` (the lift-budget check), so their soundness rests on that certificate; FastBool's clipped-energy argument is not used (§1.4). The bounds rest on the exact checkers in `scripts/projection_certificates/`; no formal proof covers these shapes. The ChaCha12 expansion of the seed is outside every theorem. |
 | Fiat–Shamir accounting | proved (`specs/projected-l2-norm-check-proofs.md`, §2) | The seed is its level's checkpoint stage: by Def. 10.16 the first challenge after the successor payload opens one, and the seed holds that place (§2.1). The seed stage costs `ε_seed = max_j ε_{Π,j} ≤ 2^-136` per queried seed input, whatever `n_P`, because each bad seed set accounts for the first false lift claim (§2.3, Lemma 5). `ε_int(sch)` is eq. 194 with each projected-L2 level's term keeping its fold-challenge error `ε_cw,h` and its Stage 3 term, and with the rest replaced by the checkpoint segment's errors (§2.4). Those errors charge `1/|E|` for each of the level's `1 + c_h` relation batching sites and `N_SB/|E|`, with `N_SB = MAX_SETUP_BATCH_CLAIMS`, for `SetupBatch` on the level `setup_batch_level` names (Protocol: messages and transcript order); a digit-range level that `setup_batch_level` names adds the same `N_SB/|E|` to its Akita term, which has no `SetupBatch` stage (§2.4). The schedule must satisfy eq. 195 (Akita's admissibility condition), `(Q_max + 1)·ε_int(sch) ≤ 2^-λ_FS`, with this `ε_int(sch)`. The seed carries no proof of work. Fold nonces count toward `Q_max` and cost no bits (Thm 10.9, Cor. 10.10). Retrying an image abort (Completeness: fold attempt) changes no verifier step: the verifier sees one nonce below 4096 and never an aborted attempt. A cheating prover can already redraw the seeds through `T`, the binding bytes or the nonce, at one counted query per draw, each against a `w_j` fixed before the draw, so each query costs `ε_seed` once; FastBool's "retries multiply ε_proj by R" is this query count, not an extra factor (§2.4). Only checkpoint-route extraction (Prop. 10.44, Thms 10.45–10.46) carries over: the projection step is not special-sound, so complete-tree extraction (Thm 10.40) does not (Known Limitations). |
 | A collision | cited; packing and multi-chunk folds proved (`specs/projected-l2-norm-check-proofs.md`, §4) | For one occurrence, `‖z_A‖² ≤ 64·min{κ₁², Γ²}·cap_Z2` (Cor. 10.26, eq. 179; Cor. 10.35(ii)). Across a source-comparison class, the class maximum of the mixed occurrence-pair envelope (eqs. 165–166), whose diagonal is that formula; the Euclidean choice is admissible only if every occurrence pair of the class has an L2 route. No no-wrap premise; centered reduction does not increase the norm, so any integer bound on `‖z‖` serves. Route (a): `S_{Z,0} = ‖z‖²` by Lemma L. Route (b): `U ≥ Σ_k B^k‖ẑ_k‖ ≥ ‖z‖` (upward rounding, triangle inequality); shifted, `z = Σ_k B^k ẑ_k^⊥ + (Δ/N)·1` with `ẑ_k^⊥ ⊥ 1` and `‖ẑ_k^⊥‖² = S_k − L_k²/N`. `cap_Z2` is enforced, so completeness margin costs security one for one. Packing folds: `R = Z[X]/(X^{d_A} + 1)` is free over `ι(S)`, `S = Z[Y]/(Y^s + 1)`, with basis `X^r`, `r < d_A/s`, and the coefficient permutation `r + (d_A/s)·j` is an isometry, so `M_{ι(c)}` is `d_A/s` copies of `M_c`: `‖ι(c)·v‖ ≤ ‖c‖_{mul,2,S}·‖v‖` and `‖ι(c)‖_p = ‖c‖_p` for `p ∈ {1, 2, ∞}` (Lemma 4.2; Cor. 10.35, "no lane or extension-degree factor is added"; tested by the packing spec's block-reduction criterion). The formula above therefore holds with the subring family's `κ₁` and `Γ`. The paper keeps folds 0 and 1 on L∞ as a stated simplification (§5.1 and the scope restriction on p. 64), not a requirement; the proofs doc checks the premises at packing folds, `Γ` from the stored filter choice included (§4, Lemma 7). Multi-chunk folds: `z = Σ_i z^{(i)}` over `C` chunks, so `‖z‖ ≤ Σ_i ‖z^{(i)}‖` and the response-norm check bounds the sum (≤ `C·Σ_i ‖z^{(i)}‖²` by Cauchy–Schwarz); the paper's L2 route covers no chunked response, and the proofs doc proves this case from Thm 11.2's chunked subtraction, with no chunk-count factor beyond the one in `cap_Z2` (§4, Lemma 8). |
 | B, D collision | proved (`specs/projected-l2-norm-check-proofs.md`, §3) | Two inputs with squared norms at most `C` and `C'` differ by at most `√C + √C'` (the form of Greyhound Lemma 2.11; Akita's Lemma 4.3 with this premise is the proofs doc's Lemma 6), so a class's shared B key is `max_{ν,ν'} (√C_ν + √C_ν')² = 4·max_ν C_ν` over its occurrences, attained by the diagonal pair, the canonical reference occurrence included (the L2 analogue of eq. 167); `C_ν` is the certified squared radius at occurrence `ν` (`n_T·(b⋆/2)²` for `n_T` cells at a digit-range occurrence, `b⋆` the scanning level's base, whose balanced alphabet its range check certifies; Remark 10.24). D is occurrence-local: `4·cap_E`. The Akita paper's inventory has only L∞ B and D keys, so these extend it (§3). Euclidean pricing never lowers a B or D rank on its own (at digit-range occurrences the key `n_T·b⋆²` exceeds `n_T·(b⋆ − 1)²`, the squared L2 norm of a vector at the L∞ diameter); it frees the radix. |
@@ -1024,8 +1027,12 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
     bound `CommittedGroupParams::witness_coeff_abs()`.
   - After a projected-L2 fold, that fold's honest witness energy `E_h`
     (`CheckedFoldLevel::projected_honest_witness_energy`), doubled under
-    the tensor subfield projection: the envelopes (below) of its square sets
-    and the honest bounds of its other cells.
+    the tensor subfield projection: the caps its square sets store, which are
+    the envelopes (below), and the honest bounds of its other cells. A
+    shifted segment's square sets store its shifted envelopes, `N·u_B` per
+    lower plane with `u_B = (B² + 2)/12` (Protocol: shifts and flip bits),
+    which the prover's greedy shift meets for every input, so no expectation
+    over the shift enters. Relation-quotient digits take no shift.
 
   Each bound holds for the honest prover whether or not the verifier enforces
   it, so `E_s` is deterministic and no response model enters. A multi-chunk
@@ -1315,20 +1322,23 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   returns a fallback, whose image has 224–512 outputs instead of 160, the
   planner prices the fallback against those two options.
 - **Placement.** A policy's `ProjectedL2Placement`
-  (`crates/akita-params/src/layout/projected_l2/placement.rs`) names one fold
-  level, the response digits `ẑ` of its projected-L2 level and B and D rings
-  the planner adds at every level; `ProjectedL2Placement::validate` checks the
-  digits and rings and refuses no fold level. The planner offers projected-L2
-  forms beside the digit-range ones at that level only, so a planned schedule
-  has at most one projected-L2 level, and the objective (setup, then work
-  score, then proof bytes) picks between them. At fold `L ≥ 1` the level reads
-  a digit-range fold's witness, whose balanced digits bound its cells
-  (`FoldPredecessor::Level`). At fold 0 the root reads the committed source
-  (`FoldPredecessor::Root`): coefficient-packed field elements or one-hot
-  cells, which the balanced digits of its inner radix bound, so `E_s` is that
-  encoding's worst case (Completeness: fold attempt); the root's `t̂` is fixed
-  by the public root commitment before any challenge, and its shifts are
-  refused (Protocol: shifts and flip bits). Every check reads schedule
+  (`crates/akita-params/src/layout/projected_l2/placement.rs`) names the
+  levels the planner offers projected-L2 forms at and their response digits
+  `ẑ` (Offered levels, below), the B and D rings the planner adds at every
+  level, and the opening radices a projected-L2 level may take in place of
+  the policy's opening range, which the level's digit-range forms keep;
+  `ProjectedL2Placement::validate` checks the digits, rings and radices. The
+  planner offers projected-L2 forms beside the digit-range ones at each
+  offered level, and the objective (setup, then work score, then proof bytes)
+  picks between them. At fold `L ≥ 1` the level reads a digit-range fold's
+  witness, whose balanced digits bound its cells (`FoldPredecessor::Level`),
+  or, under `Every`, a projected-L2 fold's witness, whose honest energy `E_h`
+  bounds it. At fold 0 the root reads the committed source
+  (`FoldPredecessor::Root`): coefficient-packed field elements, whose `E_s`
+  counts every cell at the balanced bound of its inner digits, or one-hot
+  cells, whose `E_s` counts their nonzero cells (Completeness: fold attempt);
+  the root's `t̂` is fixed by the public root commitment before any
+  challenge, and its shifts are refused (Protocol: shifts and flip bits). Every check reads schedule
   constants, not that bound (`specs/projected-l2-norm-check-proofs.md`, §2.2),
   so the soundness argument is the same at every fold level.
   - One construction (`ProjectedLevel` in
@@ -1340,12 +1350,12 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
     gives them; then the level checks, the compression ladder, the prover
     admission (`prover_admits_fold_reading`, which reads the root's source at
     fold 0) and the pool-exhaustion limit.
-  - Root forms (`projected_root_candidates`) start from the root's digit-range
-    candidates at the root batch, so they search the same A, B and D rings and
-    ranks, B and D at 32 among them when the policy's B and D domains list it
-    (Parameters: B and D at ring dimension 32). The root keeps the opening
-    radix at the minimum of the policy's range, as on the digit-range route.
-    It offers no projected-L2 form when it opens precommitted groups
+  - Root forms (`projected_root_forms`) start from each of the root's
+    digit-range candidates at the root batch, so they search the same A, B and
+    D rings and ranks, B and D at 32 among them when the policy's B and D
+    domains list it (Parameters: B and D at ring dimension 32), at each opening
+    radix of the placement's range. It offers no projected-L2 form when it
+    opens precommitted groups
     (Alternatives Considered) or follows a main-group constraint or an
     adaptation guide.
   - The guided suffix search bounds each candidate below by its proof at the
@@ -1358,8 +1368,8 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   (b), with no extra rounds and an enforced cap larger by `(1 + 1/s_top)²` at
   `δ = 2`, `(1 + 0.577/s_top)²` with a shift. Objective: proof bytes, prover
   time and verifier time, the last including one transpose evaluation per part.
-- **Placement.** A policy's `ProjectedL2Placement` names the levels the planner
-  offers projected-L2 forms at (`ProjectedL2Levels`). `At` offers one fold level
+- **Offered levels.** `ProjectedL2Levels` names the levels the planner
+  offers projected-L2 forms at. `At` offers one fold level
   in one response digits. `Full` offers every fold level but the root, in every
   response digits of `ProjectedResponseDigits::full_search`. `Every` offers
   every fold level, the root included, in the response digits of the planner's
@@ -1518,7 +1528,7 @@ rejects with a typed error in release builds.
 - **Norm kinds:** every key's norm kind matches its segment's bound, A included;
 - **Lift budget per part:** the lift budget holds for every part, with the
   topology `select_for_modulus` returns (Notation): a primary or, over
-  `q = 2^64 − 59`, a fallback, each pinned in
+  `q = 2^64 − 59` at `ν ≤ 26`, a fallback, each pinned in
   `crates/akita-projection/src/plan.rs` with `ε_Π ≤ 2^-136` (Security: Lemma L);
 - **One part per square set:** every square set lies in one part;
 - **Size limits:** `10 ≤ ν ≤ 30`, `X_j ≤ 2^31 − 1`, `n_P ≤ 2^8`;
@@ -1580,8 +1590,10 @@ rejects with a typed error in release builds.
   (`ValidatedScheduleCatalog::validate_source_contract`, from
   `TrustedScheduleCatalog`'s constructors). The check is for completeness
   only: `Z_acc` bounds only completeness (Completeness: failure target), while
-  soundness rests on the enforced caps derived from it, at which A, B and D
-  are priced (Security: A collision; B, D collision). A's stored `norm_proof_shape` is
+  soundness rests on the enforced caps, A's `cap_Z2` and the `ẑ` plane caps
+  derived from it and the `ê` and `t̂` envelopes of the level's geometry, at
+  which A, B and D are priced (Security: A collision; B, D collision). A's
+  stored `norm_proof_shape` is
   `Direct { physical_response_len }` at the length
   `validate_l2_response_shape` already requires (A's input width times `d_A`),
   and nothing else; the planner stores the same value for the terminal's L2
@@ -2158,7 +2170,7 @@ cases within ±2%.
 - **64-bit field.** The lift budget `H_j·slack < 2^64 − 59` bounds a part's
   `H_j`. From `ProjectionPlan::select_for_modulus` at honest tier 40, the
   primaries admit at most `2^51.36` (`ν ≥ 14`) or `2^53.57` (`ν ≤ 13`), and the
-  fallbacks about `2^55.71` (4×(56,56,56), `ν ≥ 14`) or `2^58.07` (4×(64,64),
+  fallbacks, at `ν ≤ 26`, about `2^55.71` (4×(56,56,56), `ν ≥ 14`) or `2^58.07` (4×(64,64),
   `ν ≤ 13`) to `2^60.40` (1×(512,512)); a fallback's image has
   224–512 outputs instead of 160, so levels still trade parts, digits and image
   size. Up to `ν = 26` the fallbacks also lift the cell bound to
@@ -2199,11 +2211,6 @@ cases within ±2%.
   Cauchy–Schwarz step over the `C` chunks costs up to a factor `C` in squared
   norm, which chunks of equal energy reach, and each chunk adds the route's
   slack `ε`.
-- **One-hot root energy.** A projected-L2 root takes `E_s` from the balanced
-  digits of its inner radix (Completeness: fold attempt), so a one-hot root's
-  `E_s` counts up to `(b/2)²` per cell where its unit cells carry at most 1:
-  sound, but its `Z_acc`, and with it A's key, can be larger than the source
-  needs.
 - **Excluded levels.** Levels outside `10 ≤ ν ≤ 30`, other moduli, small-modulus
   groups, integer quotient rows, and levels that open precommitted or
   setup-prefix groups stay on the digit-range proof.

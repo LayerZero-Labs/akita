@@ -440,7 +440,7 @@ impl RecursiveCandidateContext<'_, '_> {
 /// Extension seam: projected L2 norm check (#538). The projected-L2 forms of
 /// the root `seed`, an L∞ root of one group opened by `opening` over a
 /// source of `source_contract`, in each response digits `offer` names at the
-/// root, under every draw and A matrix
+/// root, under every draw, A matrix and shift choice
 /// [`ProjectedLevel::inner_routes`] offers, and B over A's rank.
 pub(crate) fn projected_root_forms(
     policy: &PlannerPolicy,

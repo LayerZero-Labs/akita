@@ -17,7 +17,10 @@
 //! On lanes, the pass holds one `i32` per layer-0 fiber and row slot
 //! (`4 * ceil(c_0 / 4)` slots per group: at most 22 MiB, for the 32,768
 //! fibers of a plan over `2^30`), and each worker sixteen fibers of cells,
-//! one table batch (32 KiB) and the sums of sixteen fibers (11 KiB).
+//! one table batch (32 KiB) and the sums of sixteen fibers (11 KiB). When
+//! only layer 0 fits on lanes, the pass also holds its rows widened to `i64`
+//! (`groups * c_0` per fiber, 43 MiB over `2^30`) beside the lane rows, 65 MiB
+//! at peak.
 //!
 //! Otherwise, with the [certified radix bounds](crate::transpose), layer zero
 //! holds at most 16 MiB of expanded coefficients and reads at most four

@@ -940,8 +940,9 @@ fn audit_projected_acceptance_caps(
 /// Refuse the projected-L2 level `params` at `position` when its acceptance
 /// cap is below `⌈t·κ₂²·E_s⌉` at the energy of its honest `source`
 /// ([`CommittedGroupParams::honest_source_energy`]). The cap bounds only
-/// completeness: soundness rests on the caps derived from it, at which A, B
-/// and D are priced.
+/// completeness: soundness rests on the enforced caps, A's `cap_Z2` and the
+/// `ẑ` plane caps derived from it and the `ê` and `t̂` envelopes of the
+/// level's geometry, at which A, B and D are priced.
 pub(crate) fn audit_projected_acceptance_cap(
     position: ScheduleGroupPosition,
     params: &CommittedGroupParams,
