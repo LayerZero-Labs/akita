@@ -6,7 +6,9 @@
 //! schedule's byte model, and its commitment and proof bytes are pinned by
 //! one golden line. A backend that fails the first image check drives the
 //! level through a second fold attempt. The same schedule with the level's
-//! response shifted proves and verifies under its own golden line.
+//! response shifted proves and verifies under its own golden line. Checked-in
+//! one-hot schedules whose fold 1 packs, on one chunk and on two, prove and
+//! verify with that fold made a projected-L2 level.
 
 #![allow(missing_docs)]
 
@@ -18,17 +20,25 @@ use akita_config::{
     policy_of, proof_optimized::fp128, validate_config_policy, CommitmentConfig,
     TrustedScheduleCatalog, ValidatedScheduleCatalog,
 };
-use akita_cpu_backend::{AkitaProverSetup, CommitmentHandle, CpuBackend, DensePoly, GroupContext};
+use akita_cpu_backend::{
+    AkitaProverSetup, CommitOutput, CommitmentHandle, CpuBackend, DensePoly, GroupContext,
+};
 use akita_error::AkitaError;
+use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq};
 use akita_params::{
-    lagrange_weights, BasisMode, ChunkedWitnessCfg, CommittedGroupBatchProfile,
-    GroupCommitPhaseParams, OpeningScheduleSelection, PolynomialGroupLayout, ProjectedL2Placement,
-    ProjectedL2Shape, ProjectedResponseDigits, ScheduleLookupKey, SisModulusProfileId,
+    lagrange_weights, BasisMode, ChallengeFilter, ChunkedWitnessCfg, CommittedGroupBatchProfile,
+    FoldSchedule, GroupCommitPhaseParams, MultiChunkProfileId, OpenCommitMatrixParams,
+    OpeningMethod, OpeningScheduleSelection, OuterCommitMatrixParams, PhysicalL2NormProofShape,
+    PolynomialGroupLayout, ProjectedCells, ProjectedL2Params, ProjectedL2Placement,
+    ProjectedL2Shape, ProjectedResponseDigits, ScheduleLookupKey, ScheduleSisBound, SegmentBound,
+    SisL2TableKey, SisModulusProfileId, RESPONSE_MEAN_MULTIPLIER_DENOMINATOR,
+    RESPONSE_MEAN_MULTIPLIER_NUMERATOR,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_projection::Projection;
 use akita_prover::backend::{OpaqueRecursiveWitnessBuildKernel, ProverHandleFamily};
 use akita_prover::{BackendRegistry, FixedFoldRoute, SelectedProverOpeningData};
+use akita_schedules::PlannerPolicy;
 use akita_serialization::AkitaSerialize;
 use akita_types::setup_claims::SetupPolynomialId;
 use akita_types::{
@@ -161,7 +171,7 @@ fn planned_catalog(shifted: bool) -> TrustedScheduleCatalog<Fp128DenseProjected>
             a.input_width(),
             family.collision_operator_bound(),
             params.projected_response_cap().unwrap().unwrap(),
-            akita_params::PhysicalL2NormProofShape::Direct {
+            PhysicalL2NormProofShape::Direct {
                 physical_response_len: a.input_width() * a.ring_dimension(),
             },
         )
@@ -486,5 +496,240 @@ fn a_failed_image_check_retries_the_projected_level() {
                 "the retried proof equals the first attempt's"
             );
         }
+    });
+}
+
+/// `a_j` of a converted level's one part, the planner's.
+const HONEST_ABORT_BITS: u32 = 40;
+
+/// The Euclidean key that prices a B or D matrix at `ring_dimension` whose
+/// inputs the square-sum check holds to `cap`.
+fn radius_key(policy: &PlannerPolicy, ring_dimension: usize, cap: u128) -> SisL2TableKey {
+    let Some(ScheduleSisBound::L2Squared(collision)) =
+        collision_bound(SegmentBound::L2Squared { cap })
+    else {
+        panic!("a Euclidean collision bound for cap {cap}");
+    };
+    sis_l2_table_key_for_collision_sq(
+        policy.sis_security_policy,
+        policy.sis_l2_table_digest,
+        policy.sis_modulus_profile,
+        ring_dimension as u32,
+        collision,
+    )
+    .expect("a Euclidean table row")
+}
+
+/// Makes `schedule.recursive_folds[fold]` a projected-L2 level as an
+/// opted-in planner stores one: response digits of radix `2^log_basis`, the
+/// unfiltered draw, the acceptance cap `⌈t·κ₂²·E_s⌉` of its honest sources,
+/// A priced at the level's `cap_Z2`, and B and D re-keyed on the Euclidean
+/// keys their square-sum caps price. A keeps its rank and the successor its
+/// block count, so carrying the level's output into the successor is the only
+/// other change.
+fn project_fold(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize, log_basis: u32) {
+    let predecessor_abs = schedule.witness_coeff_abs(fold).unwrap().abs();
+    let lp = &mut schedule.recursive_folds[fold].params;
+    let energy = lp.honest_source_energy(Some(predecessor_abs)).unwrap();
+    let challenge_l2_sq = lp
+        .own_group()
+        .opening
+        .fold_challenge_config
+        .challenge_l2_sq_max();
+    let acceptance_cap = (challenge_l2_sq * energy * RESPONSE_MEAN_MULTIPLIER_NUMERATOR)
+        .div_ceil(RESPONSE_MEAN_MULTIPLIER_DENOMINATOR);
+    let opening = lp.opening_layout_for_final_group(lp.group()).unwrap();
+    let stored = ProjectedL2Params::whole_segments(
+        lp,
+        &opening,
+        policy.claim_ext_degree,
+        acceptance_cap,
+        log_basis,
+        ChallengeFilter::Unfiltered,
+        HONEST_ABORT_BITS,
+    )
+    .unwrap();
+    lp.projected_l2 = Some(stored.clone());
+    let cap_z2 = lp.projected_response_cap().unwrap().unwrap();
+    let gamma = lp
+        .own_group()
+        .fold_challenge_family(lp.fold_challenge_rule())
+        .unwrap()
+        .collision_operator_bound();
+    let a = lp.inner().matrix;
+    let repriced = akita_schedules::planner_support::l2_inner_matrix(
+        policy,
+        a.ring_dimension(),
+        a.input_width(),
+        gamma,
+        cap_z2,
+        PhysicalL2NormProofShape::Direct {
+            physical_response_len: a.input_width() * a.ring_dimension(),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(repriced.output_rank(), a.output_rank());
+    lp.own_group_mut().profile.inner.matrix = repriced;
+    let cap = |cells| match stored.segment_bound(cells) {
+        Some(SegmentBound::L2Squared { cap }) => cap,
+        bound => panic!("{cells:?} bound {bound:?}"),
+    };
+    let outer = lp.outer().matrix;
+    lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::try_new_l2_with_min_rank(
+        radius_key(
+            policy,
+            outer.ring_dimension(),
+            cap(ProjectedCells::InnerImage),
+        ),
+        outer.input_width(),
+    )
+    .unwrap();
+    lp.open_matrix = OpenCommitMatrixParams::try_new_l2_with_min_rank(
+        radius_key(
+            policy,
+            lp.open_matrix.ring_dimension(),
+            cap(ProjectedCells::Opening),
+        ),
+        lp.open_matrix.input_width(),
+    )
+    .unwrap();
+
+    let params = &schedule.recursive_folds[fold].params;
+    let output = akita_schedules::planner_support::planned_next_witness_len(
+        policy.decomposition.field_bits(),
+        policy.claim_ext_degree,
+        params,
+        1,
+        params.witness_chunk.num_chunks,
+    )
+    .unwrap()
+    .unwrap();
+    schedule.recursive_folds[fold].output_witness_len = output;
+    let successor = &mut schedule.recursive_folds[fold + 1];
+    successor.input_witness_len = output;
+    let ring_dimension = successor.params.d_a();
+    let blocks = &mut successor.params.own_group_mut().profile.blocks;
+    let live_blocks = blocks.live_blocks;
+    blocks.live_ring_elements_per_claim = output / ring_dimension;
+    assert_eq!(
+        blocks
+            .live_ring_elements_per_claim
+            .div_ceil(blocks.positions_per_block),
+        live_blocks
+    );
+}
+
+/// The checked-in `Cfg` catalog's schedule for one polynomial of `num_vars`
+/// variables, whose fold 1 packs at `s` on `num_chunks` chunks, with that
+/// fold made a projected-L2 level ([`project_fold`]).
+fn packed_projected_catalog<Cfg: CommitmentConfig>(
+    chunking: ChunkedWitnessCfg,
+    num_vars: usize,
+    (s, num_chunks): (usize, usize),
+    log_basis: u32,
+) -> TrustedScheduleCatalog<Cfg> {
+    let policy = policy_of::<Cfg>(chunking);
+    let catalog = akita_config::test_support::workspace_schedule_catalog::<Cfg>(chunking).unwrap();
+    let row = catalog
+        .resolve_key(&ScheduleLookupKey::single(
+            PolynomialGroupLayout::singleton(num_vars),
+        ))
+        .unwrap();
+    let (profiles, mut schedule) = (row.profiles().clone(), row.schedule().clone());
+    let lp = &schedule.recursive_folds[0].params;
+    assert_eq!(
+        (lp.opening_method(), lp.witness_chunk.num_chunks),
+        (
+            OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension: s,
+            },
+            num_chunks
+        )
+    );
+    project_fold(&mut schedule, &policy, 0, log_basis);
+    let validated = ValidatedScheduleCatalog::try_new(
+        Cfg::schedule_family_name(),
+        [(profiles, schedule)],
+        &policy,
+        Cfg::ring_challenge_config,
+    )
+    .unwrap();
+    TrustedScheduleCatalog::new(validated, chunking).unwrap()
+}
+
+/// Commits a one-hot polynomial of `num_vars` variables under `catalog`,
+/// proves an opening matching the schedule's byte model, verifies it and
+/// rejects a wrong claim.
+fn prove_and_verify_one_hot<Cfg>(catalog: TrustedScheduleCatalog<Cfg>, num_vars: usize)
+where
+    Cfg: CommitmentConfig<Field = F, ExtField = E>,
+{
+    let scheme = AkitaCommitmentScheme::<Cfg>::new(catalog);
+    let setup = scheme.setup_prover(num_vars, 1).unwrap();
+    let backend = NativeBackend::new(setup.expanded.clone()).unwrap();
+    let poly = common::make_onehot_poly::<Cfg>(num_vars, 0x9a01_0003);
+    let point = common::random_point(num_vars, 0x9a01_0004);
+    let opening = common::onehot_opening_lagrange(&poly, &point);
+    let CommitOutput {
+        committed_group: commitment,
+        private_handle,
+    } = backend
+        .commit(
+            scheme.schedules(),
+            &backend.import_source(vec![poly]).unwrap(),
+            GroupContext::scheduler_without_precommitted_groups(),
+        )
+        .unwrap();
+    let data = common::prove_input::<Cfg>(
+        &point,
+        &[opening],
+        &commitment,
+        private_handle,
+        scheme.schedules(),
+    );
+    let proof = prove_matching_byte_model(scheme.schedules(), data.selection(), || {
+        scheme.batched_prove(&setup, data, &backend, SESSION, BasisMode::Lagrange)
+    });
+    let verifier = scheme
+        .verifier(scheme.setup_verifier(&setup).unwrap())
+        .unwrap();
+    let verify = |claimed: F| {
+        let claims = [claimed];
+        let statement =
+            common::verify_input::<Cfg>(&point, &claims, &commitment, scheme.schedules());
+        verifier.batched_verify(
+            &proof,
+            SESSION,
+            statement,
+            BasisMode::Lagrange,
+            SetupPolicy::Check(None),
+        )
+    };
+    verify(opening).unwrap();
+    assert!(verify(opening + F::one()).is_err());
+}
+
+/// A one-chunk fold-1 level that packs at `s = 128` on `d_A = 256` proves as
+/// a projected-L2 level.
+#[test]
+fn a_packed_projected_fold_one_proves_and_verifies() {
+    common::run_on_large_stack(|| {
+        let chunking = ChunkedWitnessCfg::default_non_chunked();
+        let catalog = packed_projected_catalog::<fp128::OneHot>(chunking, 15, (128, 1), 4);
+        prove_and_verify_one_hot(catalog, 15);
+    });
+}
+
+/// A two-chunk fold-1 level that packs at `s = d_A = 64` proves as a
+/// projected-L2 level, whose pieces each lie in one chunk's segment and whose
+/// acceptance bounds the sum of the chunks' squared response norms.
+#[test]
+fn a_packed_two_chunk_projected_fold_proves_and_verifies() {
+    common::run_on_large_stack(|| {
+        let chunking = MultiChunkProfileId::W2R3.cfg();
+        let catalog =
+            packed_projected_catalog::<fp128::OneHotMultiChunkW2R3>(chunking, 16, (64, 2), 5);
+        prove_and_verify_one_hot(catalog, 16);
     });
 }
