@@ -111,21 +111,24 @@ class DensityTests(unittest.TestCase):
             self.assertNotIn("+0.0%", text)
 
 
+WORKFLOW = Path(".github/workflows/profile-bench.yml")
+MATRIX_CASES = len(policy.read_matrix_cases(WORKFLOW))
+
+
 class OrchestrationFailureTests(unittest.TestCase):
-    def test_all_missing_shards_still_report_all_thirteen_cases(self):
+    def test_all_missing_shards_still_report_every_matrix_case(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            collect(root / "parts", root / "head", root / "base",
-                    Path(".github/workflows/profile-bench.yml"))
+            collect(root / "parts", root / "head", root / "base", WORKFLOW)
             payload = json.loads((root / "head/summary.json").read_text())
-            self.assertEqual(len(payload["cases"]), 13)
+            self.assertEqual(len(payload["cases"]), MATRIX_CASES)
             self.assertTrue(all(case["exit_code"] == 1 for case in payload["cases"]))
             output = io.StringIO()
             args = argparse.Namespace(summary=str(root / "head/summary.json"),
                                       main_baseline_dir="", previous_baseline_dir="", compact=True)
             with contextlib.redirect_stdout(output):
                 self.assertEqual(report.render_report(args), 0)
-            self.assertIn("0 of 13 profiles passed", output.getvalue())
+            self.assertIn(f"0 of {MATRIX_CASES} profiles passed", output.getvalue())
             self.assertIn("Failed cases", output.getvalue())
 
     def test_missing_case_preserves_its_passing_neighbor(self):
@@ -135,10 +138,9 @@ class OrchestrationFailureTests(unittest.TestCase):
             part.mkdir(parents=True)
             case = {"mode": "dense_fp32", "num_vars": 30, "num_polys": 1, "exit_code": 0}
             (part / "summary.json").write_text(json.dumps({"cases": [case]}))
-            collect(root / "parts", root / "head", root / "base",
-                    Path(".github/workflows/profile-bench.yml"))
+            collect(root / "parts", root / "head", root / "base", WORKFLOW)
             cases = json.loads((root / "head/summary.json").read_text())["cases"]
-            self.assertEqual(len(cases), 13)
+            self.assertEqual(len(cases), MATRIX_CASES)
             self.assertEqual(sum(case["exit_code"] == 0 for case in cases), 1)
 
     def test_missing_supported_baseline_is_a_failure(self):

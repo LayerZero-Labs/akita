@@ -9,6 +9,10 @@ from unittest import mock
 
 from scripts import profile_bench_report as report
 from scripts.profile_bench_collect import collect, read_shard_summary
+from scripts.profile_bench_merge_base_policy import read_matrix_cases
+
+WORKFLOW = Path(".github/workflows/profile-bench.yml")
+MATRIX_CASES = len(read_matrix_cases(WORKFLOW))
 
 
 class SampleFailureTests(unittest.TestCase):
@@ -124,10 +128,9 @@ class EnvelopeValidationTests(unittest.TestCase):
                 part = root / "parts/profile-bench-data-1-fp32-base/pr"
                 part.mkdir(parents=True)
                 (part / "summary.json").write_text(json.dumps(payload))
-                collect(root / "parts", root / "head", root / "base",
-                        Path(".github/workflows/profile-bench.yml"))
+                collect(root / "parts", root / "head", root / "base", WORKFLOW)
                 cases = json.loads((root / "head/summary.json").read_text())["cases"]
-                self.assertEqual(len(cases), 13)
+                self.assertEqual(len(cases), MATRIX_CASES)
                 self.assertTrue(all(case["exit_code"] == 1 for case in cases))
                 self.assertEqual(cases[0]["failure_phase"], "benchmark orchestration")
                 output = io.StringIO()
@@ -135,7 +138,7 @@ class EnvelopeValidationTests(unittest.TestCase):
                                           main_baseline_dir="", previous_baseline_dir="", compact=True)
                 with contextlib.redirect_stdout(output):
                     self.assertEqual(report.render_report(args), 0)
-                self.assertIn("0 of 13 profiles passed", output.getvalue())
+                self.assertIn(f"0 of {MATRIX_CASES} profiles passed", output.getvalue())
 
     def test_malformed_baseline_envelopes_preserve_unpaired_neighbor(self):
         for payload in self.malformed_payloads():

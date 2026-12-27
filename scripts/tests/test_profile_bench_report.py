@@ -251,6 +251,73 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
         self.assertEqual(summary["prove_total_s"], 3.0)
         self.assertEqual(summary["verifier_ntt_cache_bytes"], 8192)
 
+    def test_runtime_schedule_plan_pairs_render_side_by_side(self) -> None:
+        from scripts.profile_bench_report import (
+            extract_summary,
+            human_case_label,
+            normalize_case_summary,
+            render_matrix_summary,
+        )
+
+        def plan_log(mode: str, planner: str, level: str, digits: str, basis: str) -> str:
+            return (
+                f" INFO akita_profile_run: schedule_plan label={mode} elapsed_s=12.5\n"
+                f" INFO akita_profile_run: runtime schedule plan label={mode} "
+                f"planner={planner} projected_l2_fold_level={level} "
+                f"projected_l2_response_digits={digits} "
+                f"projected_l2_response_log_basis={basis}\n"
+            )
+
+        projected = extract_summary(
+            plan_log(
+                "dense_fp128_projected_l2",
+                "find_schedule_with_required_projected_l2_level",
+                "Some(2)",
+                "Some(2)",
+                "Some(8)",
+            ),
+            "dense_fp128_projected_l2",
+            28,
+            1,
+        )
+        default = extract_summary(
+            plan_log("dense_fp128_planned", "find_schedule", "None", "None", "None"),
+            "dense_fp128_planned",
+            28,
+            1,
+        )
+
+        self.assertEqual(projected["schedule_plan_s"], 12.5)
+        self.assertEqual(
+            projected["schedule_planner"], "find_schedule_with_required_projected_l2_level"
+        )
+        self.assertEqual(projected["projected_l2_fold_level"], 2)
+        self.assertEqual(projected["projected_l2_response_digits"], 2)
+        self.assertEqual(projected["projected_l2_response_log_basis"], 8)
+        self.assertEqual(default["schedule_planner"], "find_schedule")
+        self.assertNotIn("projected_l2_fold_level", default)
+
+        cases = [
+            normalize_case_summary(dict(summary, exit_code=0))
+            for summary in (default, projected)
+        ]
+        self.assertEqual(
+            [human_case_label(case) for case in cases],
+            [
+                "Fp128 dense nv28, default policy, direct setup check",
+                "Fp128 dense nv28, projected L2, direct setup check",
+            ],
+        )
+        self.assertNotEqual(cases[0]["case_id"], cases[1]["case_id"])
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            render_matrix_summary(cases, None)
+        report = output.getvalue()
+        self.assertIn("| Profile | Schedule planning | Setup |", report)
+        self.assertIn("| Profile | Fold A/B/D schedule | Projected-L2 level |", report)
+        self.assertIn("level 2, 2 response digits of radix 2^8", report)
+
     def test_onehot_commit_schedule_is_recorded(self) -> None:
         from scripts.profile_bench_report import extract_summary
 
