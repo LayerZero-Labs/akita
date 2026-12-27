@@ -4,6 +4,8 @@ use super::{
 };
 use crate::claims::ClaimReplay;
 use crate::stages::opening_claims::{finalize_claims, verify_coefficient_packing_root_prefix};
+#[cfg(feature = "projected-l2")]
+use crate::stages::projected_l2::SegmentShifts;
 use akita_error::AkitaError;
 use akita_params::{
     BasisMode, CommittedGroupParams, FoldParams, FoldPredecessor, FoldProofShape,
@@ -164,6 +166,8 @@ where
             next_opening_source_len,
             stage3,
             evaluation_trace_basis: basis,
+            #[cfg(feature = "projected-l2")]
+            segment_shifts: SegmentShifts::default(),
         },
         setup_policy,
     )

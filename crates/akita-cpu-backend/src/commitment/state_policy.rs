@@ -975,6 +975,9 @@ impl<F: Field> CommitmentStatePolicy<F> for PortableStatePolicy {
 pub(crate) struct CommitmentExecutionOutput<F: Field, S> {
     terminal_payload: RingVec<F>,
     prover_state: S,
+    /// The B stage's `T_T` ([`super::OuterCommitOutput`]).
+    #[cfg(feature = "projected-l2")]
+    inner_image_shift: Option<F>,
 }
 
 impl<F: Field, S> CommitmentExecutionOutput<F, S> {
@@ -983,6 +986,8 @@ impl<F: Field, S> CommitmentExecutionOutput<F, S> {
         policy: &impl CommitmentStatePolicy<F, State = S>,
         exporters: CommitmentStateExporters<F>,
     ) -> Result<Self, AkitaError> {
+        #[cfg(feature = "projected-l2")]
+        let inner_image_shift = output.inner_image_shift();
         let (image, compression) = output.into_parts();
         let (terminal_payload, compression) = compression.into_parts();
         let components = CommitmentStateComponents::new(
@@ -995,6 +1000,8 @@ impl<F: Field, S> CommitmentExecutionOutput<F, S> {
         Ok(Self {
             terminal_payload,
             prover_state,
+            #[cfg(feature = "projected-l2")]
+            inner_image_shift,
         })
     }
 
@@ -1003,6 +1010,8 @@ impl<F: Field, S> CommitmentExecutionOutput<F, S> {
         policy: &impl CommitmentStatePolicy<F, State = S>,
         exporters: CommitmentStateExporters<F>,
     ) -> Result<Self, AkitaError> {
+        #[cfg(feature = "projected-l2")]
+        let inner_image_shift = output.inner_image_shift();
         let (image, terminal_payload) = output.into_parts();
         let components = CommitmentStateComponents::new(
             CommitmentExecutionMode::Uncompressed,
@@ -1014,7 +1023,16 @@ impl<F: Field, S> CommitmentExecutionOutput<F, S> {
         Ok(Self {
             terminal_payload,
             prover_state,
+            #[cfg(feature = "projected-l2")]
+            inner_image_shift,
         })
+    }
+
+    /// `T_T` of the inner-image digits the B stage committed, under a plan
+    /// that shifts them.
+    #[cfg(feature = "projected-l2")]
+    pub(crate) const fn inner_image_shift(&self) -> Option<F> {
+        self.inner_image_shift
     }
 
     /// Public terminal compressed payload.

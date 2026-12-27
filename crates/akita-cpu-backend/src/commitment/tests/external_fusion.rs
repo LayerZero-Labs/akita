@@ -180,7 +180,7 @@ impl FusedInnerOuterOperation<F> for EncodingFused {
             vec![F::default(); plan.outer().output_coefficient_len()?],
             plan.outer().ring_dimension(),
         )?;
-        UncompressedCommitmentOutput::new(image, u, plan)
+        UncompressedCommitmentOutput::new(image, u.into(), plan)
     }
 }
 

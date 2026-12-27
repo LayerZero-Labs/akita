@@ -93,9 +93,47 @@ where
     })
 }
 
+/// One group's structured terms, by the segment whose cells they weigh: the
+/// consistency rows' on `ê`, the inner rows' on `t̂` and the consistency rows'
+/// on `ẑ`. Each reads its segment recomposed through the segment's gadget,
+/// the share a shifted segment's public weight reads
+/// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StructuredSegmentWeights<E> {
+    pub(crate) opening: E,
+    pub(crate) inner_image: E,
+    pub(crate) response: E,
+}
+
+impl<E: Field> StructuredSegmentWeights<E> {
+    pub(crate) fn total(self) -> E {
+        self.opening + self.inner_image + self.response
+    }
+
+    pub(crate) fn scale(self, factor: E) -> Self {
+        Self {
+            opening: factor * self.opening,
+            inner_image: factor * self.inner_image,
+            response: factor * self.response,
+        }
+    }
+}
+
+impl<E: Field> std::ops::Add for StructuredSegmentWeights<E> {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            opening: self.opening + other.opening,
+            inner_image: self.inner_image + other.inner_image,
+            response: self.response + other.response,
+        }
+    }
+}
+
 impl<E: Field> DirectScan<E> {
-    /// Contract one group's structured E/T/Z terms against the E/T/Z column
-    /// weights already materialized by this lifted direct scan.
+    /// Contract one group's structured E/T/Z terms, by segment, against the
+    /// E/T/Z column weights already materialized by this lifted direct scan.
     ///
     /// The lifted alpha is the one this scan was prepared for.
     ///
@@ -104,12 +142,12 @@ impl<E: Field> DirectScan<E> {
     /// Returns [`AkitaError::InvalidSetup`] if this is not a lifted scan, and
     /// [`AkitaError::InvalidProof`] if the challenge vectors do not match the
     /// group's shape.
-    pub(crate) fn evaluate_structured_group_cached<F>(
+    pub(crate) fn evaluate_structured_segments_cached<F>(
         &self,
         group_id: usize,
         block_challenges: &[E],
         opening_a_evals: &[E],
-    ) -> Result<E, AkitaError>
+    ) -> Result<StructuredSegmentWeights<E>, AkitaError>
     where
         F: Field + CanonicalEncoding,
         E: ExtField<F>,
@@ -192,7 +230,7 @@ impl<E: Field> DirectScan<E> {
         // gate. Splitting E from T would drop the multi-core reduce
         // whenever each side alone sits under the threshold but the pair
         // clears it.
-        let fold_et = |acc: Result<E, AkitaError>, block_claim: usize| {
+        let fold_et = |acc: Result<(E, E), AkitaError>, block_claim: usize| {
             let e_start = block_claim
                 .checked_mul(e_stride)
                 .ok_or(AkitaError::InvalidProof)?;
@@ -224,22 +262,32 @@ impl<E: Field> DirectScan<E> {
             } else {
                 E::zero()
             };
-            Ok(acc? + block_challenge * (consistency + t))
+            let (opening, inner_image) = acc?;
+            Ok((
+                opening + block_challenge * consistency,
+                inner_image + block_challenge * t,
+            ))
         };
         const PARALLEL_THRESHOLD: usize = 1 << 14;
         let et_work = e_len
             .checked_add(t_len)
             .ok_or_else(|| AkitaError::InvalidSetup("structured E/T width overflow".into()))?;
-        let run_et = || -> Result<E, AkitaError> {
+        let zero = || Ok((E::zero(), E::zero()));
+        let run_et = || -> Result<(E, E), AkitaError> {
             if et_work >= PARALLEL_THRESHOLD {
-                cfg_fold_reduce!(
-                    0..block_claims,
-                    || Ok(E::zero()),
-                    fold_et,
-                    |lhs: Result<E, AkitaError>, rhs: Result<E, AkitaError>| Ok(lhs? + rhs?)
-                )
+                cfg_fold_reduce!(0..block_claims, zero, fold_et, |lhs: Result<
+                    (E, E),
+                    AkitaError,
+                >,
+                                                                  rhs: Result<
+                    (E, E),
+                    AkitaError,
+                >| {
+                    let ((lhs_e, lhs_t), (rhs_e, rhs_t)) = (lhs?, rhs?);
+                    Ok((lhs_e + rhs_e, lhs_t + rhs_t))
+                })
             } else {
-                (0..block_claims).fold(Ok(E::zero()), fold_et)
+                (0..block_claims).fold(zero(), fold_et)
             }
         };
         let run_z =
@@ -250,7 +298,7 @@ impl<E: Field> DirectScan<E> {
         // threshold its own reduce uses keeps the fork on groups where
         // each side is independently worth a parallel reduce; a group
         // with one large and one small side runs them in sequence.
-        let (et, z) = if et_work.min(z_cols) >= PARALLEL_THRESHOLD {
+        let ((opening, inner_image), z) = if et_work.min(z_cols) >= PARALLEL_THRESHOLD {
             let (et, z) = cfg_join!(run_et, run_z);
             (et?, z?)
         } else {
@@ -259,61 +307,15 @@ impl<E: Field> DirectScan<E> {
         // Z carries the group's consistency weight on every position;
         // applying it once after reduction drops one field multiplication
         // per position and leaves the contracted equation auditable.
-        Ok(if uses_evaluation_trace_consistency {
-            et + group.consistency_weight() * z
-        } else {
-            et
+        Ok(StructuredSegmentWeights {
+            opening,
+            inner_image,
+            response: if uses_evaluation_trace_consistency {
+                group.consistency_weight() * z
+            } else {
+                E::zero()
+            },
         })
-    }
-
-    /// The response cells' share of [`Self::evaluate_structured_group_cached`]:
-    /// the consistency rows' weight on `ẑ`, zero without evaluation-trace
-    /// consistency. The other structured terms read `ê` and `t̂`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::evaluate_structured_group_cached`].
-    pub(crate) fn evaluate_structured_response_cached<F>(
-        &self,
-        group_id: usize,
-        block_challenges: &[E],
-        opening_a_evals: &[E],
-    ) -> Result<E, AkitaError>
-    where
-        F: Field + CanonicalEncoding,
-        E: ExtField<F>,
-    {
-        let DirectScanMode::Lifted {
-            groups: scan_groups,
-            ..
-        } = &self.mode
-        else {
-            return Err(AkitaError::InvalidSetup(
-                "cached structured relation requires a lifted direct scan".into(),
-            ));
-        };
-        let shape = structured_group_shape::<F, _>(
-            &self.plan,
-            group_id,
-            block_challenges,
-            opening_a_evals,
-        )?;
-        if !shape.uses_evaluation_trace_consistency {
-            return Ok(E::zero());
-        }
-        let weights = scan_groups.get(shape.group_index).ok_or_else(|| {
-            AkitaError::InvalidSetup("lifted direct-scan group is missing".into())
-        })?;
-        if weights.z.len() != shape.z_cols {
-            return Err(AkitaError::InvalidProof);
-        }
-        Ok(shape.group.consistency_weight()
-            * contract_response_columns(
-                shape.group,
-                &weights.z,
-                &shape.witness_gadget,
-                opening_a_evals,
-            )?)
     }
 }
 

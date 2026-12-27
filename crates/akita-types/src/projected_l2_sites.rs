@@ -3,10 +3,16 @@
 //! A projected-L2 level absorbs one message after its seeds: every part's
 //! packed image, then every square sum at its fixed width, in shape order,
 //! then on a shifted level every plane's linear sum at its fixed width. A
-//! shifted level first absorbs its shift message, after the successor
-//! witness's binding and before the seeds: the response shift `T` at its
-//! fixed width (`specs/projected-l2-norm-check.md`, Protocol: shifts and
-//! flip bits). Signed values are two's complement, little-endian.
+//! level with a shift or a flip bit first absorbs its shift message, after
+//! the successor witness's binding and before the seeds: the response shift
+//! `T` at its fixed width, then the successor's inner-image shift `T_T` as
+//! one canonical field element, then the compression flip bit `f` as one
+//! byte, `0` or `1`, each only on a level that has it. A level that shifts
+//! its opening digits absorbs `T_E`, one canonical field element, right after
+//! its opening payload (`specs/projected-l2-norm-check.md`, Protocol: shifts
+//! and flip bits). `T_E` and `T_T` take any canonical value: they enter the
+//! relation only modulo `q`. Signed values are two's complement,
+//! little-endian.
 
 use crate::GrindingReplay;
 use akita_error::AkitaError;
@@ -21,6 +27,32 @@ use jolt_field::{CanonicalEncoding, Field};
 /// The stage of a level's shift message within its projected-L2 sites; the
 /// level's later message keeps stage 0.
 const SHIFT_MESSAGE_STAGE: u32 = 1;
+
+/// The stage of a level's opening shift `T_E` within its projected-L2 sites.
+const OPENING_SHIFT_STAGE: u32 = 2;
+
+/// The values of a projected-L2 level's shift message, each present exactly
+/// when the level's shape has it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProjectedL2Shifts<F> {
+    /// `T`, the response shift.
+    pub response: Option<i128>,
+    /// `T_T`, the shift of the successor's inner-image digits, which this
+    /// level's binding fixes.
+    pub successor_inner_image: Option<F>,
+    /// `f`, the compression flip bit.
+    pub compression_flip: Option<bool>,
+}
+
+impl<F> ProjectedL2Shifts<F> {
+    /// Whether these values are the ones `shape` sends.
+    #[must_use]
+    pub fn match_shape(&self, shape: &ProjectedL2Shape) -> bool {
+        self.response.is_some() == shape.response_shift().is_some()
+            && self.successor_inner_image.is_some() == shape.successor_inner_image_shift()
+            && self.compression_flip.is_some() == shape.compression_flip()
+    }
+}
 
 /// The values of one projected-L2 message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,61 +235,131 @@ impl ProjectedL2Message {
     }
 }
 
-/// Exchange a shifted projected-L2 level's shift message and decode it; a
-/// level that shifts nothing exchanges nothing and returns `None`.
+/// Exchange a projected-L2 level's shift message and decode it; a level
+/// with no shift and no flip bit exchanges nothing and returns the empty
+/// values.
 ///
-/// The prover passes its shift `T`, which is encoded here; the verifier
-/// passes `None` and receives it from the channel.
+/// The prover passes its values, which are encoded here; the verifier passes
+/// `None` and receives them from the channel.
 ///
 /// # Errors
 ///
-/// Returns [`AkitaError::InvalidInput`] on a masked channel, for a prover
-/// shift on a level that shifts nothing, or above `T_max`, before any
-/// transcript activity; and [`AkitaError::InvalidProof`] when the received
-/// shift fails the shift check `|T| ≤ T_max`, after which the transcript is
-/// poisoned.
-pub fn projected_l2_shift<F, G>(
+/// Returns [`AkitaError::InvalidInput`] on a masked channel, for prover
+/// values that do not match the shape's shifts, or a response shift above
+/// `T_max`, before any transcript activity; and [`AkitaError::InvalidProof`]
+/// when the received response shift fails the shift check `|T| ≤ T_max`,
+/// `T_T` is not canonical, or the flip byte is neither `0` nor `1`, after
+/// which the transcript is poisoned.
+pub fn projected_l2_shifts<F, G>(
     grinding: &mut G,
     level: u32,
     shape: &ProjectedL2Shape,
-    shift: Option<i128>,
-) -> Result<Option<i128>, AkitaError>
+    shifts: Option<&ProjectedL2Shifts<F>>,
+) -> Result<ProjectedL2Shifts<F>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     G: GrindingReplay<State: PrivateProofChannel<F>>,
 {
-    let Some(response) = shape.response_shift() else {
+    if shifts.is_some_and(|shifts| !shifts.match_shape(shape)) {
+        return Err(AkitaError::InvalidInput(
+            "projected L2 shifts do not match the level's shifts".into(),
+        ));
+    }
+    if !shape.has_shift_message() {
+        return Ok(ProjectedL2Shifts::default());
+    }
+    let width = shape.shift_message_bytes(F::NUM_BYTES);
+    let response_width = shape
+        .response_shift()
+        .map_or(0, |response| response.shift_bytes());
+    let mut bytes = Vec::with_capacity(width);
+    match shifts {
+        Some(shifts) => {
+            if let (Some(response), Some(shift)) = (shape.response_shift(), shifts.response) {
+                response.check_shift(shift).map_err(|_| {
+                    AkitaError::InvalidInput("projected L2 shift above T_max".into())
+                })?;
+                push_signed(&mut bytes, shift, response_width)?;
+            }
+            if let Some(shift) = shifts.successor_inner_image {
+                bytes.extend_from_slice(&shift.to_bytes_le_vec());
+            }
+            if let Some(flip) = shifts.compression_flip {
+                bytes.push(u8::from(flip));
+            }
+        }
+        None => bytes.resize(width, 0),
+    }
+    exchange_checked(grinding, level, SHIFT_MESSAGE_STAGE, bytes, |bytes| {
+        decode_shifts(shape, response_width, bytes)
+    })
+}
+
+/// Exchange a projected-L2 level's opening shift `T_E` right after its
+/// opening payload; a level that does not shift its opening digits
+/// (`shifts_opening`, [`ProjectedL2Shape::opening_shift`]) exchanges nothing
+/// and returns `None`.
+///
+/// The prover passes its shift; the verifier passes `None` and receives it.
+///
+/// # Errors
+///
+/// Returns [`AkitaError::InvalidInput`] on a masked channel or for a prover
+/// shift the shape does not send, before any transcript activity; and
+/// [`AkitaError::InvalidProof`] for a non-canonical element, after which the
+/// transcript is poisoned.
+pub fn projected_l2_opening_shift<F, G>(
+    grinding: &mut G,
+    level: u32,
+    shifts_opening: bool,
+    shift: Option<F>,
+) -> Result<Option<F>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    G: GrindingReplay<State: PrivateProofChannel<F>>,
+{
+    if !shifts_opening {
         return match shift {
-            None => Ok(None),
             Some(_) => Err(AkitaError::InvalidInput(
-                "a projected L2 level that shifts nothing has no shift message".into(),
+                "an opening shift on a level that does not shift its opening digits".into(),
             )),
+            None => Ok(None),
         };
-    };
+    }
+    let bytes = shift.map_or_else(|| vec![0; F::NUM_BYTES], |shift| shift.to_bytes_le_vec());
+    exchange_checked(grinding, level, OPENING_SHIFT_STAGE, bytes, |bytes| {
+        F::from_bytes_le_checked(bytes)
+            .map(Some)
+            .ok_or(AkitaError::InvalidProof)
+    })
+}
+
+/// Exchange `bytes` at the level's projected-L2 site `stage` on a clear
+/// channel and decode them; a decoding failure poisons the transcript.
+fn exchange_checked<F, G, T>(
+    grinding: &mut G,
+    level: u32,
+    stage: u32,
+    mut bytes: Vec<u8>,
+    decode: impl FnOnce(&[u8]) -> Result<T, AkitaError>,
+) -> Result<T, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    G: GrindingReplay<State: PrivateProofChannel<F>>,
+{
     let state = grinding.state_mut();
     if state.is_masked() {
         return Err(AkitaError::InvalidInput(
             "projected L2 norm check requires a clear channel".into(),
         ));
     }
-    let width = response.shift_bytes();
-    let mut bytes = Vec::with_capacity(width);
-    match shift {
-        Some(shift) => {
-            response
-                .check_shift(shift)
-                .map_err(|_| AkitaError::InvalidInput("projected L2 shift above T_max".into()))?;
-            push_signed(&mut bytes, shift, width)?;
-        }
-        None => bytes.resize(width, 0),
-    }
-    let len = u64::try_from(width)
+    let len = u64::try_from(bytes.len())
         .map_err(|_| AkitaError::InvalidInput("projected L2 shift length overflow".into()))?;
     state.context(ProtocolContextRecord::new(
         ProtocolSiteId {
             family: SITE_FAMILY_PROJECTED_L2,
             level,
-            stage: SHIFT_MESSAGE_STAGE,
+            stage,
             ..ProtocolSiteId::default()
         }
         .to_bytes(),
@@ -267,18 +369,58 @@ where
         0,
     ));
     state.exchange(&mut bytes)?;
-    let decoded = read_signed(&bytes).and_then(|shift| {
-        response.check_shift(shift)?;
-        Ok(Some(shift))
-    });
+    let decoded = decode(&bytes);
     state.guard(decoded)
+}
+
+/// The values of a received shift message whose response shift takes its
+/// first `response_width` bytes.
+fn decode_shifts<F: CanonicalEncoding>(
+    shape: &ProjectedL2Shape,
+    response_width: usize,
+    bytes: &[u8],
+) -> Result<ProjectedL2Shifts<F>, AkitaError> {
+    let (response_bytes, rest) = bytes
+        .split_at_checked(response_width)
+        .ok_or(AkitaError::InvalidProof)?;
+    let response = shape
+        .response_shift()
+        .map(|response| {
+            let shift = read_signed(response_bytes)?;
+            response.check_shift(shift)?;
+            Ok::<_, AkitaError>(shift)
+        })
+        .transpose()?;
+    let inner_width = if shape.successor_inner_image_shift() {
+        F::NUM_BYTES
+    } else {
+        0
+    };
+    let (inner_bytes, flip_bytes) = rest
+        .split_at_checked(inner_width)
+        .ok_or(AkitaError::InvalidProof)?;
+    let successor_inner_image = shape
+        .successor_inner_image_shift()
+        .then(|| F::from_bytes_le_checked(inner_bytes).ok_or(AkitaError::InvalidProof))
+        .transpose()?;
+    let compression_flip = match (shape.compression_flip(), flip_bytes) {
+        (false, []) => None,
+        (true, [0]) => Some(false),
+        (true, [1]) => Some(true),
+        _ => return Err(AkitaError::InvalidProof),
+    };
+    Ok(ProjectedL2Shifts {
+        response,
+        successor_inner_image,
+        compression_flip,
+    })
 }
 
 /// Exchange a projected-L2 level's message and decode it.
 ///
 /// The prover passes its message, which is encoded here; the verifier passes
 /// `None` and receives the message from the channel. `shift` is the level's
-/// response shift ([`projected_l2_shift`]), `None` on a level that shifts
+/// response shift ([`projected_l2_shifts`]), `None` on a level that shifts
 /// nothing.
 ///
 /// # Errors

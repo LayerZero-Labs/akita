@@ -127,6 +127,35 @@ pub struct ProjectedL2Shape {
     pub(super) num_chunks: usize,
     pub(super) cap_z2: u128,
     pub(super) response_shift: Option<ResponseShift>,
+    pub(super) compression_flip: bool,
+    pub(super) opening_shift: Option<FieldSegmentShift>,
+    pub(super) inner_image_shift: Option<FieldSegmentShift>,
+    pub(super) successor_inner_image_shift: bool,
+}
+
+/// The top-carry shift of a field segment of a derived shape, `ê` or `t̂`: its
+/// committed digits `d` satisfy `G·d = x̄ + T·1` for a public `T ∈ F_q`, and
+/// the relation's consumers of the recomposed values read `G·d − T·1`
+/// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldSegmentShift {
+    pub(super) span: Range<usize>,
+    pub(super) weight_residue: u128,
+}
+
+impl FieldSegmentShift {
+    /// The segment's cells.
+    #[must_use]
+    pub fn span(&self) -> Range<usize> {
+        self.span.clone()
+    }
+
+    /// `Σ_k b^k mod q`, the residue of the sum of the segment's plane
+    /// weights, which the level checks hold nonzero.
+    #[must_use]
+    pub const fn weight_residue(&self) -> u128 {
+        self.weight_residue
+    }
 }
 
 /// The response shift of a derived shape: the shift check's `T_max` and the
@@ -241,13 +270,76 @@ impl ProjectedL2Shape {
         self.response_shift.as_ref()
     }
 
-    /// Byte length of the level's shift message: `T` at its fixed width, or
-    /// nothing on a level that shifts nothing.
+    /// Whether the level's committed compression digits stand for their
+    /// flips under the prover's flip bit `f`.
     #[must_use]
-    pub fn shift_message_bytes(&self) -> usize {
+    pub const fn compression_flip(&self) -> bool {
+        self.compression_flip
+    }
+
+    /// The top-carry shift of the opening digits `ê`, on a level that shifts them.
+    #[must_use]
+    pub const fn opening_shift(&self) -> Option<&FieldSegmentShift> {
+        self.opening_shift.as_ref()
+    }
+
+    /// The top-carry shift of the inner-image digits `t̂`, on a level that shifts
+    /// them; the predecessor's shift message carries its `T_T`.
+    #[must_use]
+    pub const fn inner_image_shift(&self) -> Option<&FieldSegmentShift> {
+        self.inner_image_shift.as_ref()
+    }
+
+    /// Whether the successor shifts its `t̂`, whose `T_T` this level's shift
+    /// message carries.
+    #[must_use]
+    pub const fn successor_inner_image_shift(&self) -> bool {
+        self.successor_inner_image_shift
+    }
+
+    /// Whether the level shifts a segment that its relation reads
+    /// recomposed, `ẑ`, `ê` or `t̂`, whose share of the relation weight its
+    /// verifier evaluates apart (`specs/projected-l2-norm-check.md`, shift
+    /// rules).
+    #[must_use]
+    pub const fn shifts_a_segment(&self) -> bool {
+        self.response_shift.is_some()
+            || self.opening_shift.is_some()
+            || self.inner_image_shift.is_some()
+    }
+
+    /// Whether the level sends a shift message.
+    #[must_use]
+    pub const fn has_shift_message(&self) -> bool {
+        self.response_shift.is_some() || self.successor_inner_image_shift || self.compression_flip
+    }
+
+    /// Byte length of the level's shift message over a field of
+    /// `field_bytes`-byte canonical elements: `T` at its fixed width, then
+    /// the successor's `T_T` as one canonical element, then one byte for the
+    /// flip bit, each only on a level that has it.
+    #[must_use]
+    pub fn shift_message_bytes(&self, field_bytes: usize) -> usize {
         self.response_shift
             .as_ref()
             .map_or(0, ResponseShift::shift_bytes)
+            + if self.successor_inner_image_shift {
+                field_bytes
+            } else {
+                0
+            }
+            + usize::from(self.compression_flip)
+    }
+
+    /// Byte length of `T_E`, one canonical element of `field_bytes` bytes
+    /// after the opening payload on a level that shifts its `ê`.
+    #[must_use]
+    pub const fn opening_shift_bytes(&self, field_bytes: usize) -> usize {
+        if self.opening_shift.is_some() {
+            field_bytes
+        } else {
+            0
+        }
     }
 
     /// The cells of every square set, in stored order.

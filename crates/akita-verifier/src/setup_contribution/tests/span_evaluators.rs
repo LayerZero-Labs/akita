@@ -528,12 +528,13 @@ fn canonical_tensors_match_dense_oracles_across_geometries() {
         let reference =
             structured_slice_reference(group, direct, &block_challenges, &opening_a_evals, alpha);
         assert_eq!(
-            scan.evaluate_structured_group_cached::<F>(
+            scan.evaluate_structured_segments_cached::<F>(
                 group.group_id(),
                 &block_challenges,
                 &opening_a_evals,
             )
-            .unwrap(),
+            .unwrap()
+            .total(),
             reference
         );
         assert_eq!(

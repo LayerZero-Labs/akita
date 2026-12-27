@@ -21,29 +21,40 @@ pub(crate) fn response_top_plane(digits: GadgetDigits) -> Result<usize, AkitaErr
         .ok_or_else(|| AkitaError::InvalidSetup("projected L2 level has no fold digit".into()))
 }
 
-/// The plane weights of `δ` response digits of radix `B` that the response
-/// caps read ([`top_plane_scale`]).
+/// The radix and plane weights of `δ` response digits of radix `B`, which the
+/// response caps, the shifted envelopes and the response shift read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TopPlaneScale {
-    /// `M = B^{δ−1}`, the weight of the top plane.
-    pub(crate) top_scale: u128,
+pub(crate) struct ResponsePlaneWeights {
+    /// `B`.
+    pub(crate) radix: u128,
+    /// `M = B^{δ−1} = (B − 1)·L + 1`, the weight of the top plane.
+    pub(crate) top_weight: u128,
     /// `L = 1 + B + … + B^{δ−2}`, the sum of the lower planes' weights.
-    pub(crate) low_weights: u128,
+    pub(crate) low_weight_sum: u128,
     /// `H_low = (B/2)·L`, which bounds the part of a response coefficient
     /// below the top plane, every lower digit being balanced.
     pub(crate) low_reach: u128,
 }
 
-/// The [`TopPlaneScale`] of the response digits `digits`, with
-/// `M = (B − 1)·L + 1`; `None` on overflow.
-pub(crate) fn top_plane_scale(digits: GadgetDigits) -> Option<TopPlaneScale> {
-    let radix = 1u128.checked_shl(digits.log_basis)?;
-    let low_weights = checked_digit_series(digits.log_basis, digits.num_digits.saturating_sub(1))?;
-    Some(TopPlaneScale {
-        top_scale: (radix - 1).checked_mul(low_weights)?.checked_add(1)?,
-        low_weights,
-        low_reach: low_weights.checked_mul(balanced_digit_abs(digits.log_basis)?)?,
-    })
+impl ResponsePlaneWeights {
+    /// The weights of the response digits `digits`; `None` below radix 2 or
+    /// on overflow.
+    pub(crate) fn of(digits: GadgetDigits) -> Option<Self> {
+        let radix = 1u128.checked_shl(digits.log_basis)?;
+        let low_weight_sum =
+            checked_digit_series(digits.log_basis, digits.num_digits.saturating_sub(1))?;
+        Some(Self {
+            radix,
+            top_weight: (radix - 1).checked_mul(low_weight_sum)?.checked_add(1)?,
+            low_weight_sum,
+            low_reach: low_weight_sum.checked_mul(balanced_digit_abs(digits.log_basis)?)?,
+        })
+    }
+
+    /// `B² + 2`, twelve times `u_B`.
+    pub(crate) fn twelve_u(self) -> Option<u128> {
+        self.radix.checked_mul(self.radix)?.checked_add(2)
+    }
 }
 
 impl CommittedGroupParams {
@@ -116,8 +127,9 @@ impl CommittedGroupParams {
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the level has no fold digit
     /// or no witness chunk, its response radix is below 2 under the
-    /// digit-norm route, a shifted response is on the direct route or has a
-    /// plane of several pieces, a response piece's cap is not its envelope, a
+    /// digit-norm route, a shifted response is on the direct route or its
+    /// square sets are not whole planes (one piece per plane, all of one span
+    /// the planes divide), a response piece's cap is not its envelope, a
     /// piece names a plane outside the fold, the top plane's cells do not
     /// split evenly over the chunks, or an envelope overflows `u128`, the
     /// top-plane cap's exact cross term `4·H_low²·Z_acc·N` first. Such a
@@ -242,13 +254,14 @@ impl CommittedGroupParams {
                 .ok_or_else(overflow);
         }
         // `B(M − 1)/(B − 1) = B·L` and `Σ_{k<δ} B^k = L + M`.
-        let TopPlaneScale {
-            top_scale,
-            low_weights,
-            ..
-        } = top_plane_scale(digits).ok_or_else(overflow)?;
-        let w = radix.checked_mul(low_weights).ok_or_else(overflow)?;
-        let p = low_weights.checked_add(top_scale).ok_or_else(overflow)?;
+        let weights = ResponsePlaneWeights::of(digits).ok_or_else(overflow)?;
+        let w = radix
+            .checked_mul(weights.low_weight_sum)
+            .ok_or_else(overflow)?;
+        let p = weights
+            .low_weight_sum
+            .checked_add(weights.top_weight)
+            .ok_or_else(overflow)?;
         chunked_response_cap(acceptance_cap, chunks, w, chunk_cells, p)
             .map(Some)
             .ok_or_else(overflow)
@@ -295,7 +308,8 @@ impl CommittedGroupParams {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the shifted response is on
-    /// the direct route, a plane has several pieces, or the bound overflows
+    /// the direct route, its square sets are not whole planes (one piece per
+    /// plane, all of one span the planes divide), or the bound overflows
     /// `u128`.
     pub fn projected_response_shift_bound(&self) -> Result<Option<u128>, AkitaError> {
         let (Some(stored), Some(digits)) = (&self.projected_l2, self.projected_response_digits())
@@ -314,7 +328,7 @@ impl CommittedGroupParams {
     }
 }
 
-fn shifted_envelope_overflow() -> AkitaError {
+pub(super) fn shifted_envelope_overflow() -> AkitaError {
     AkitaError::InvalidSetup("projected L2 level: a shifted envelope overflows".into())
 }
 
@@ -338,8 +352,15 @@ pub(super) fn shifted_plane_cap(
 /// `N`, the cells of one plane of a shifted response, whose square sets are
 /// whole planes: exactly one piece per plane, all of one span that the
 /// planes divide evenly, which the partition check holds to the whole
-/// response. The direct route has no shift. The plane count is checked
-/// against the stored pieces before anything is sized by it.
+/// response. The plane count is checked against the stored pieces before
+/// anything is sized by it.
+///
+/// # Errors
+///
+/// Returns [`AkitaError::InvalidSetup`] on the direct route, which has no
+/// shift, when a plane has no piece or several, a piece names a plane
+/// outside the fold, the planes' spans differ or the planes do not divide
+/// it, or a plane has no cell.
 pub(super) fn shifted_plane_cells(
     stored: &ProjectedL2Params,
     digits: GadgetDigits,
@@ -513,12 +534,8 @@ pub(crate) fn response_plane_envelope(
     match plane.cmp(&top_plane) {
         std::cmp::Ordering::Less => digit_range_cap(digits.log_basis, cells),
         std::cmp::Ordering::Equal => {
-            let TopPlaneScale {
-                top_scale,
-                low_reach,
-                ..
-            } = top_plane_scale(digits)?;
-            top_plane_cap(acceptance_cap, cells, low_reach, top_scale)
+            let weights = ResponsePlaneWeights::of(digits)?;
+            top_plane_cap(acceptance_cap, cells, weights.low_reach, weights.top_weight)
         }
         std::cmp::Ordering::Greater => None,
     }
@@ -537,6 +554,13 @@ pub(crate) fn projected_digit_abs(log_basis: u32) -> Result<u128, AkitaError> {
     balanced_digit_abs(log_basis).ok_or_else(|| {
         AkitaError::InvalidSetup("projected L2 radix is below 2 or past 2^128".into())
     })
+}
+
+/// Bound on a cell of a field segment, `ê` or `t̂`, of radix `2^log_basis`:
+/// a balanced digit, one more when `shifted`, since a top-carry shift moves the
+/// top digit by at most one.
+pub(crate) fn field_segment_digit_abs(log_basis: u32, shifted: bool) -> Result<u128, AkitaError> {
+    Ok(projected_digit_abs(log_basis)? + u128::from(shifted))
 }
 
 /// `⌈((√z + √n·h)/m)²⌉`, the least `c` with `c·m² − z − n·h² ≥ √(4h²·z·n)`;

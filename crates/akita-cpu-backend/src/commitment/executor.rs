@@ -542,7 +542,7 @@ where
             &resolved,
         )?;
         Self::validate_output_state(&binding, inner.image(), &inner_registration.owner, "inner")?;
-        let u = if inner_registration
+        let outer = if inner_registration
             .owner
             .same_owner(&outer_registration.owner)
         {
@@ -566,7 +566,7 @@ where
                 .operation
                 .commit_outer(uncompressed, super::InnerImageInput::HostRows(&rows))?
         };
-        UncompressedCommitmentOutput::new(inner.into_image(), u, uncompressed)
+        UncompressedCommitmentOutput::new(inner.into_image(), outer, uncompressed)
     }
 
     /// Execute an uncompressed A/B route and bind its policy-selected state.
@@ -607,6 +607,8 @@ where
             )
         })?;
         let uncompressed = self.execute_uncompressed_stages(plan, sources, None)?;
+        #[cfg(feature = "projected-l2")]
+        let inner_image_shift = uncompressed.inner_image_shift();
         let (image, u) = uncompressed.into_parts();
         let expected_binding = image.binding().clone();
         let compression_registration = self.compression()?;
@@ -622,7 +624,12 @@ where
             &compression_registration.owner,
             "compression",
         )?;
-        let output = FullCommitmentOutput::new(image, compression)?;
+        let output = FullCommitmentOutput::new(
+            image,
+            compression,
+            #[cfg(feature = "projected-l2")]
+            inner_image_shift,
+        )?;
         CommitmentExecutionOutput::from_full(
             output,
             &self.state_policy,
@@ -970,7 +977,7 @@ mod tests {
             &self,
             plan: &super::super::UncompressedCommitPlan,
             inner: super::super::InnerImageInput<'_, F>,
-        ) -> Result<akita_types::RingVec<F>, AkitaError> {
+        ) -> Result<super::super::OuterCommitOutput<F>, AkitaError> {
             if !matches!(inner, super::super::InnerImageInput::HostRows(_)) {
                 return Err(AkitaError::InvalidInput(
                     "recording outer expected an explicit host transfer".into(),
@@ -981,6 +988,7 @@ mod tests {
                 vec![F::from_u64(0); plan.outer().output_coefficient_len()?],
                 plan.outer().ring_dimension(),
             )
+            .map(Into::into)
         }
     }
 
@@ -1474,3 +1482,7 @@ mod binding_tests;
 #[cfg(test)]
 #[path = "tests/executor_resources.rs"]
 mod resource_tests;
+
+#[cfg(all(test, feature = "projected-l2"))]
+#[path = "tests/projected_relation_inner_image.rs"]
+mod projected_relation_inner_image_tests;

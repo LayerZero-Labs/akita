@@ -102,6 +102,25 @@ where
             scalar_openings,
         ));
     }
+    let opening_shift = match &level.projected_l2 {
+        #[cfg(feature = "projected-l2")]
+        Some(form) if form.shifts.opening => {
+            let [opening] = group_openings.as_mut_slice() else {
+                return Err(AkitaError::Internal(
+                    "a shifted opening segment spans more than one opening group".into(),
+                ));
+            };
+            let group = level.group_params_geometry(opening_batch, 0)?;
+            Some(dispatch_for_field!(
+                ProtocolDispatchSlot::Role(RingRole::Opening),
+                F,
+                level.group_role_dims_geometry(opening_batch, 0)?.d_d(),
+                |D_D| opening
+                    .shift_opening_digits::<D_D>(group.num_digits_open(), group.log_basis_open())
+            )?)
+        }
+        _ => None,
+    };
     crate::arithmetic::requirements::warm_relation_ntt_cache(backend, prepared, level)?;
     let dims = level.role_dims();
     // Extension seam: outer hiding randomness columns, zero width on main (akita#120). No route
@@ -162,6 +181,7 @@ where
         public_groups,
         opening_payload,
         opening_payload_ring_dimension,
+        opening_shift,
         build_handle,
     ))
 }
@@ -236,8 +256,21 @@ where
             opening.into_relation_witness(fold_handle, challenges, inner_relation, group_dims)?;
         group_witnesses.push(witness);
     }
+    #[cfg(feature = "projected-l2")]
+    if level
+        .projected_l2
+        .as_ref()
+        .is_some_and(|form| form.shifts.inner_image)
+        != plan.inner_image_shift().is_some()
+    {
+        return Err(AkitaError::Internal(
+            "the sent inner-image shift differs from the level's".into(),
+        ));
+    }
     let witness = RingRelationWitness::from_groups(group_witnesses, d_quotients, compression)
         .with_d_randomness(d_randomness);
+    #[cfg(feature = "projected-l2")]
+    let witness = witness.with_inner_image_shift(plan.inner_image_shift());
     RingRelationInstance::check_v_shape_for_level(&v, &level)?;
     if *relation_rhs != *relation.rhs() {
         return Err(AkitaError::InvalidInput(
