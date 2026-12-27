@@ -579,6 +579,10 @@ fn each_packed_only_consumer_refuses_a_16_bit_witness() {
     type P = Prime32Offset99;
     type X = FpExt4<P>;
     const RING: usize = 256;
+    assert_eq!(
+        PROVER_CAPACITY.packed_only_consumers,
+        &[WitnessConsumer::DigitRange]
+    );
     let witness = RecursiveWitnessFlat::from_i16_cells(
         (0..2 * RING)
             .map(|index| ((index % 200) as i16 - 100) * 100)
