@@ -132,6 +132,58 @@ fn opting_in_to_a_projected_level_never_worsens_the_objective() {
     assert!(opted_in <= required, "{opted_in:?} > {required:?}");
 }
 
+/// A `Direct` level's response cells hold whole response coefficients, so
+/// the dense fold after a fold-2 `Direct` level at 16 variables takes three
+/// radix-32 fold digits. The audit refuses the schedule with two: their
+/// reach falls below the response floor of the witness the fold reads.
+#[test]
+fn the_audit_refuses_a_fold_below_its_projected_source_floor() {
+    if !plans_projected_levels() {
+        return;
+    }
+    let direct = ProjectedL2Placement {
+        fold_level: 2,
+        response_digits: ProjectedResponseDigits::Direct,
+        ..PLACEMENT
+    };
+    let policy = dense_policy(Some(direct));
+    let mut schedule = find_schedule_in_relation_order(
+        &dense_key(16),
+        Dense::committed_source_contract().unwrap(),
+        &[],
+        &policy,
+        Dense::ring_challenge_config,
+        ScheduleSearchOptions {
+            projected_l2_route: ProjectedL2Route::Required(
+                crate::schedule_params::ProjectedL2Suffix::Searched,
+            ),
+            ..ScheduleSearchOptions::canonical()
+        },
+    )
+    .unwrap()
+    .schedule;
+    let profiles = CommittedGroupBatchProfile {
+        final_group: schedule.root.params.own_group().profile,
+        precommitteds: vec![],
+    };
+    let successor = &schedule.recursive_folds[direct.fold_level].params;
+    assert_eq!(
+        (
+            successor.open().digits.log_basis,
+            successor.num_digits_fold()
+        ),
+        (5, 3)
+    );
+    ResolvedScheduleRow::try_new(profiles.clone(), schedule.clone(), &policy).unwrap();
+    schedule.recursive_folds[direct.fold_level]
+        .params
+        .own_group_mut()
+        .opening
+        .num_digits_fold = 2;
+    let error = ResolvedScheduleRow::try_new(profiles, schedule, &policy).unwrap_err();
+    assert!(error.to_string().contains("response floor"), "{error}");
+}
+
 /// The W2R3 one-hot policy with a `Direct` projected-L2 level at fold 1,
 /// which packs on two chunks.
 fn w2r3_policy() -> PlannerPolicy {
@@ -173,7 +225,7 @@ fn planned_w2r3() -> Option<&'static FoldSchedule> {
 }
 
 /// A `Direct` level at a two-chunk packed fold 1 plans: it draws the
-/// certified production family at the packing subring `s = 128` and carries
+/// certified production family at the packing subring `s = 256` and carries
 /// one opening-radix response digit, so its witness outgrows the packed
 /// cells, and the packed fold 2 reads it. The row passes the schedule audit.
 #[test]
@@ -185,7 +237,7 @@ fn a_packed_projected_level_hands_a_wide_witness_to_a_packed_fold() {
     assert_eq!(
         level.opening_method(),
         OpeningMethod::SubringCoefficientPacking {
-            challenge_subring_dimension: 128
+            challenge_subring_dimension: 256
         }
     );
     assert_eq!(

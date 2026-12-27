@@ -818,6 +818,7 @@ impl<'a> CandidateDomain<'a> {
                     ctx.policy,
                     root_key,
                     work.opening,
+                    final_source_contract,
                     self.root_main_constraint.is_some() || self.adaptation_guided,
                     &dimension_candidates,
                 )?;

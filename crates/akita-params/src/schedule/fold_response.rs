@@ -3,17 +3,18 @@
 
 use akita_algebra::ntt::exact_product_fits_portably;
 use akita_challenges::FoldChallengeDistribution;
-use akita_error::AkitaError;
+use akita_error::{checked, AkitaError};
 
 use super::{CommittedSourceEncoding, FoldPredecessor, FoldSchedule, FoldSuccessor};
 use crate::layout::projected_l2::{
     field_segment_digit_abs, field_segment_shift_stays_balanced, projected_digit_abs,
-    response_top_plane, ResponsePlaneWeights,
+    response_mean_coeff_sq, response_top_plane, ResponsePlaneWeights,
 };
 use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{
-    balanced_digit_representable_bounds, fold_witness_beta_inf, FoldChallengeNorms,
-    FoldWitnessNorms, TERMINAL_RESPONSE_WIRE_LINF_LIMIT,
+    balanced_digit_representable_bounds, fold_witness_beta_inf, CommittedSourceClass,
+    CommittedSourceContract, FoldChallengeNorms, FoldWitnessNorms,
+    TERMINAL_RESPONSE_WIRE_LINF_LIMIT,
 };
 use crate::{
     balanced_signed_digit_abs_bound, is_i8_log_basis, CommittedGroupParams, GadgetDigits,
@@ -601,6 +602,25 @@ fn group_response_abs(
     )
 }
 
+/// The witness a fold's own group commits, at the bound its honest
+/// predecessor leaves on it ([`CommittedGroupParams::honest_source_energy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HonestSource {
+    /// The root's own group, which commits a source of this contract in
+    /// balanced digits of its inner basis.
+    Root(CommittedSourceContract),
+    /// A witness every coefficient of which lies within this bound, the
+    /// [`FoldSchedule::witness_coeff_abs`] of a predecessor without the
+    /// projected L2 norm check.
+    Coefficients(u64),
+    /// The witness of a projected-L2 predecessor of honest energy `E_h`
+    /// ([`CommittedGroupParams::projected_honest_witness_energy`]).
+    ProjectedL2 {
+        /// The predecessor's `E_h`.
+        honest_witness_energy: u128,
+    },
+}
+
 /// Balanced digit bound of `group`'s inner basis.
 fn inner_digit_abs(group: &GroupOpenPhaseParams) -> Result<u64, AkitaError> {
     balanced_signed_digit_abs_bound(group.profile.inner.digits.log_basis).ok_or_else(|| {
@@ -908,22 +928,54 @@ impl CommittedGroupParams {
     }
 
     /// `E_s`, a bound on `Σ_b‖s_b‖²` over the blocks `s_b` this fold's own
-    /// group commits, for every honest source: each live block of each
-    /// polynomial holds `A`'s input width of ring elements, every
-    /// coefficient within the source bound. `predecessor_coeff_abs` is as
-    /// for [`Self::witness_coeff_abs`]. A projected-L2 level's acceptance cap
-    /// is `⌈t·κ₂²·E_s⌉` (`specs/projected-l2-norm-check.md`, Completeness);
-    /// no check reads it, because the cap bounds only completeness.
+    /// group commits, for every honest source. From `source`:
+    ///
+    /// - [`HonestSource::Root`] of a unit one-hot contract: the source's
+    ///   nonzero cells ([`CommittedSourceContract::source_norms`]). The
+    ///   commit path refuses a source that is not one-hot under that
+    ///   contract, so the honest source is one-hot.
+    /// - [`HonestSource::Root`] of a balanced signed-digit contract and
+    ///   [`HonestSource::Coefficients`]: each live block of each polynomial
+    ///   holds `A`'s input width of ring elements, every coefficient within
+    ///   the source bound.
+    /// - [`HonestSource::ProjectedL2`]: the predecessor's honest witness
+    ///   energy `E_h`, doubled under the tensor subfield projection.
+    ///
+    /// A projected-L2 level's acceptance cap is at least `⌈t·κ₂²·E_s⌉`, and a
+    /// digit-range fold reading a projected-L2 witness sizes its response
+    /// floor from it (`specs/projected-l2-norm-check.md`, Completeness). The
+    /// audit refuses a projected-L2 level whose cap is below it; no
+    /// soundness check reads it, because the cap bounds only completeness.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the source bound is not
-    /// representable or the sum overflows `u128`.
-    pub fn honest_source_energy(
-        &self,
-        predecessor_coeff_abs: Option<u64>,
-    ) -> Result<u128, AkitaError> {
+    /// representable or the energy overflows `u128`.
+    pub fn honest_source_energy(&self, source: HonestSource) -> Result<u128, AkitaError> {
         let own = self.own_group();
+        let predecessor_coeff_abs = match source {
+            HonestSource::Root(contract) => match contract.class() {
+                CommittedSourceClass::UnitOneHot { .. } => {
+                    let digits = own.profile.inner.digits;
+                    let logical_len = checked::pow2(own.profile.group.num_vars())
+                        .and_then(|len| len.checked_mul(own.profile.group.num_polynomials()))
+                        .ok_or_else(|| AkitaError::InvalidSetup("source length overflow".into()))?;
+                    return contract
+                        .source_norms(
+                            digits.log_basis,
+                            digits.num_digits,
+                            own.profile.inner.matrix.ring_dimension(),
+                            logical_len,
+                        )
+                        .map(|norms| norms.l2_sq);
+                }
+                CommittedSourceClass::BalancedSignedDigit => None,
+            },
+            HonestSource::Coefficients(abs) => Some(abs),
+            HonestSource::ProjectedL2 {
+                honest_witness_energy,
+            } => return committed_source_energy(self.source_encoding, honest_witness_energy),
+        };
         let abs = u128::from(self.own_source_abs(predecessor_coeff_abs)?);
         [
             own.num_live_blocks() as u128,
@@ -936,6 +988,53 @@ impl CommittedGroupParams {
         .into_iter()
         .try_fold(1u128, u128::checked_mul)
         .ok_or_else(|| AkitaError::InvalidSetup("honest source energy overflows u128".into()))
+    }
+
+    /// Extension seam: projected L2 norm check (#538). Whether this fold's
+    /// fold digits can carry its response to the witness of a projected-L2
+    /// fold of honest energy `honest_witness_energy`
+    /// ([`Self::projected_honest_witness_energy`]): the positive reach `R` of
+    /// its own group's fold digits must satisfy `R² ≥ ⌈κ₂²·E_s/n⌉`, with
+    /// `κ₂²` the squared norm of its challenges, `E_s` the energy of the
+    /// source it commits ([`Self::honest_source_energy`] of
+    /// [`HonestSource::ProjectedL2`]) and `n` its response coefficients over
+    /// every chunk.
+    ///
+    /// This is a floor, not a completeness bound: a range below it misses
+    /// the root-mean-square response coefficient of an honest witness at
+    /// `E_h`. Above it, completeness rests on the planner's response model,
+    /// as for every digit-range fold. The trusted-catalog audit refuses a
+    /// schedule below the floor, and the planner's suffix search drops such a
+    /// candidate. A projected-L2 fold has no digit range: its acceptance cap
+    /// prices its own sources, so it carries any response it reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the source energy or the
+    /// floor overflows `u128`.
+    pub fn carries_projected_source_response(
+        &self,
+        honest_witness_energy: u128,
+    ) -> Result<bool, AkitaError> {
+        let Some((_, reach)) = self.fold_acceptance(self.own_group()).digit_range else {
+            return Ok(true);
+        };
+        let source_energy = self.honest_source_energy(HonestSource::ProjectedL2 {
+            honest_witness_energy,
+        })?;
+        let coefficients = self
+            .num_fold_coeffs()
+            .checked_mul(self.witness_chunk.num_chunks as u128)
+            .ok_or_else(|| AkitaError::InvalidSetup("fold response width overflows".into()))?;
+        let floor = response_mean_coeff_sq(
+            self.fold_challenge_config().challenge_l2_sq_max(),
+            source_energy,
+            coefficients,
+        )
+        .ok_or_else(|| AkitaError::InvalidSetup("fold response floor overflows u128".into()))?;
+        Ok(reach
+            .checked_mul(reach)
+            .is_none_or(|reach_sq| reach_sq >= floor))
     }
 
     /// Bound on every coefficient of this producer's recursive witness.

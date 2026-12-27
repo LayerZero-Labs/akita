@@ -9,14 +9,15 @@ use akita_params::sis::{
 #[cfg(test)]
 use akita_params::TerminalResponseShape;
 use akita_params::{
-    shared_d_digit_log_basis, validate_role_dims, CommitmentSliceGeometry,
-    CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldChallengeRule,
-    FoldSchedule, GadgetDigits, GroupOpenPhaseParams, ProjectedCells, SegmentBound,
-    SisL2TableDigest, TerminalCoeffWidth, TerminalFoldParams, TerminalRiceEncoding,
+    projected_acceptance_cap, shared_d_digit_log_basis, validate_role_dims,
+    CommitmentSliceGeometry, CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams,
+    FoldChallengeRule, FoldSchedule, GadgetDigits, GroupOpenPhaseParams, HonestSource,
+    ProjectedCells, SegmentBound, SisL2TableDigest, TerminalCoeffWidth, TerminalFoldParams,
+    TerminalRiceEncoding,
 };
 
 use crate::candidate::{l2_inner_matrix, selective_l2_inner_matrix, SelectiveL2CandidateGeometry};
-use crate::runtime::{validate_policy, walk_nonterminal_levels};
+use crate::runtime::{validate_policy, walk_nonterminal_levels, NonterminalWalk};
 use crate::traversal::{visit_schedule_groups, ScheduleGroup, ScheduleGroupPosition};
 use crate::PlannerPolicy;
 
@@ -815,24 +816,27 @@ pub(crate) fn audit_resolved_schedule(
     // A terminal reading a projected-L2 witness is priced at the energy of
     // that witness, which the walk derives at the layout it is opened with.
     let terminal_rule = schedule.terminal_fold_challenge_rule();
-    let terminal_acceptance_cap = match terminal_rule {
+    let terminal_walk = match terminal_rule {
         FoldChallengeRule::SelectiveL2 => None,
-        FoldChallengeRule::ProjectedL2(_) => {
-            let witness_energy =
-                walk_nonterminal_levels(schedule, policy, profiles.opening_layout()?)?
-                    .last_witness_energy
-                    .ok_or_else(|| {
-                        AkitaError::Internal(
-                            "a terminal reading a projected-L2 witness without its energy".into(),
-                        )
-                    })?;
-            Some(
-                schedule
-                    .terminal
-                    .projected_acceptance_cap(policy.claim_ext_degree, witness_energy)?,
-            )
-        }
+        FoldChallengeRule::ProjectedL2(_) => Some(walk_nonterminal_levels(
+            schedule,
+            policy,
+            profiles.opening_layout()?,
+        )?),
     };
+    let terminal_acceptance_cap = terminal_walk
+        .as_ref()
+        .map(|walk| {
+            let witness_energy = walk.last_witness_energy.ok_or_else(|| {
+                AkitaError::Internal(
+                    "a terminal reading a projected-L2 witness without its energy".into(),
+                )
+            })?;
+            schedule
+                .terminal
+                .projected_acceptance_cap(policy.claim_ext_degree, witness_energy)
+        })
+        .transpose()?;
 
     visit_schedule_groups(schedule, |group| {
         let label = group.position().to_string();
@@ -882,8 +886,113 @@ pub(crate) fn audit_resolved_schedule(
             }
         }
     })?;
-    if projected && terminal_acceptance_cap.is_none() {
-        walk_nonterminal_levels(schedule, policy, profiles.opening_layout()?)?;
+    let walk = match terminal_walk {
+        Some(walk) => Some(walk),
+        None if projected => Some(walk_nonterminal_levels(
+            schedule,
+            policy,
+            profiles.opening_layout()?,
+        )?),
+        None => None,
+    };
+    if let Some(walk) = walk {
+        audit_projected_acceptance_caps(schedule, &walk)?;
+        audit_projected_successors(schedule, &walk)?;
+    }
+    Ok(())
+}
+
+/// Refuse each recursive projected-L2 level whose acceptance cap is below
+/// the honest prover's ([`audit_projected_acceptance_cap`]), at the source
+/// its predecessor leaves: that predecessor's honest witness energy when it
+/// is a projected-L2 level, its witness bound otherwise. The root's source is
+/// the committed source contract, which a row does not store; a catalog
+/// bound to a config checks the root
+/// ([`crate::ValidatedScheduleCatalog::validate_source_contract`]).
+fn audit_projected_acceptance_caps(
+    schedule: &FoldSchedule,
+    walk: &NonterminalWalk,
+) -> Result<(), AkitaError> {
+    for (index, (fold, predecessor_energy)) in schedule
+        .recursive_folds
+        .iter()
+        .zip(&walk.honest_witness_energies)
+        .enumerate()
+    {
+        if fold.params.projected_l2.is_none() {
+            continue;
+        }
+        let source = match *predecessor_energy {
+            Some(honest_witness_energy) => HonestSource::ProjectedL2 {
+                honest_witness_energy,
+            },
+            None => HonestSource::Coefficients(schedule.witness_coeff_abs(index)?.abs()),
+        };
+        audit_projected_acceptance_cap(
+            ScheduleGroupPosition::RecursiveFinal(index),
+            &fold.params,
+            source,
+        )?;
+    }
+    Ok(())
+}
+
+/// Refuse the projected-L2 level `params` at `position` when its acceptance
+/// cap is below `⌈t·κ₂²·E_s⌉` at the energy of its honest `source`
+/// ([`CommittedGroupParams::honest_source_energy`]). The cap bounds only
+/// completeness: soundness rests on the enforced caps, A's `cap_Z2` and the
+/// `ẑ` plane caps derived from it and the `ê` and `t̂` envelopes of the
+/// level's geometry, at which A, B and D are priced.
+pub(crate) fn audit_projected_acceptance_cap(
+    position: ScheduleGroupPosition,
+    params: &CommittedGroupParams,
+    source: HonestSource,
+) -> Result<(), AkitaError> {
+    let Some(stored) = &params.projected_l2 else {
+        return Ok(());
+    };
+    let honest_cap = projected_acceptance_cap(
+        params.fold_challenge_config().challenge_l2_sq_max(),
+        params.honest_source_energy(source)?,
+    )
+    .ok_or_else(|| AkitaError::InvalidSetup("the honest acceptance cap overflows".into()))?;
+    if stored.response_acceptance_cap < honest_cap {
+        return Err(invalid(
+            &position.to_string(),
+            &format!(
+                "the projected-L2 acceptance cap {} falls below the honest prover's {honest_cap}",
+                stored.response_acceptance_cap
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse a recursive fold whose fold digits cannot carry its response to
+/// the projected-L2 witness it reads
+/// ([`CommittedGroupParams::carries_projected_source_response`]).
+fn audit_projected_successors(
+    schedule: &FoldSchedule,
+    walk: &NonterminalWalk,
+) -> Result<(), AkitaError> {
+    for (index, (successor, honest_witness_energy)) in schedule
+        .recursive_folds
+        .iter()
+        .zip(&walk.honest_witness_energies)
+        .enumerate()
+    {
+        let Some(honest_witness_energy) = *honest_witness_energy else {
+            continue;
+        };
+        if !successor
+            .params
+            .carries_projected_source_response(honest_witness_energy)?
+        {
+            return Err(invalid(
+                &ScheduleGroupPosition::RecursiveFinal(index).to_string(),
+                "fold digits fall below the response floor of the projected-L2 witness it reads",
+            ));
+        }
     }
     Ok(())
 }

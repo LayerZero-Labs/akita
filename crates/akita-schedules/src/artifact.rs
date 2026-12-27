@@ -4,9 +4,10 @@ mod verifier_view;
 
 use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
+use akita_params::sis::CommittedSourceContract;
 use akita_params::{
     digest_descriptor_bytes, CommittedGroupBatchProfile, FoldChallengeRule, FoldSchedule,
-    OpeningScheduleSelection, ScheduleRowDigest, AKITA_INSTANCE_DESCRIPTOR_VERSION,
+    HonestSource, OpeningScheduleSelection, ScheduleRowDigest, AKITA_INSTANCE_DESCRIPTOR_VERSION,
 };
 use akita_params::{ScheduleLookupKey, ScheduleLookupOrderKey};
 use serde::de::{self, DeserializeSeed, SeqAccess, Visitor};
@@ -404,6 +405,30 @@ impl ValidatedScheduleCatalog {
         }
         for row in &self.rows_by_digest {
             validate_schedule_challenge_hooks(row.schedule(), &ring_challenge_config)?;
+        }
+        Ok(())
+    }
+
+    /// Refuse a row whose root is a projected-L2 level with an acceptance cap
+    /// below the honest prover's for a source of `contract`
+    /// (`audit_projected_acceptance_cap`). A row stores no
+    /// source class, so the schedule audit leaves the root to this check,
+    /// which a catalog bound to a config runs with the config's contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for a refused row, and the errors
+    /// of [`akita_params::CommittedGroupParams::honest_source_energy`].
+    pub fn validate_source_contract(
+        &self,
+        contract: CommittedSourceContract,
+    ) -> Result<(), AkitaError> {
+        for row in &self.rows_by_digest {
+            crate::audit::audit_projected_acceptance_cap(
+                ScheduleGroupPosition::RootFinal,
+                &row.schedule().root.params,
+                HonestSource::Root(contract),
+            )?;
         }
         Ok(())
     }
