@@ -127,7 +127,7 @@ pub enum NormCheckTerms<'a, E, V = E> {
         /// One term per square set, in the shape's order.
         square_sets: &'a [SquareSetTerm<E>],
         /// One term per part, in the shape's order.
-        parts: &'a [PartImageTerm<E>],
+        part_images: &'a [PartImageTerm<E>],
         /// One term per response plane of a shifted level, in plane order.
         linear_sums: &'a [LinearSumTerm<E>],
     },
@@ -137,7 +137,7 @@ impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
     /// The digit-range terms: Stage 1's final point `r₁`, the range image
     /// `s₁` and its batching coefficient `γ`; `None` for another norm check's
     /// terms.
-    pub const fn range_image(&self) -> Option<(&'a [E], &V, E)> {
+    pub const fn digit_range(&self) -> Option<(&'a [E], &V, E)> {
         match self {
             Self::DigitRange {
                 point,
@@ -171,9 +171,11 @@ impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
             #[cfg(feature = "projected-l2")]
             Self::ProjectedL2 {
                 square_sets,
-                parts,
+                part_images,
                 linear_sums,
-            } => super::projected_l2_terms::weights_at(square_sets, parts, linear_sums, point),
+            } => {
+                super::projected_l2_terms::weights_at(square_sets, part_images, linear_sums, point)
+            }
         }
     }
 
@@ -201,11 +203,11 @@ impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
             #[cfg(feature = "projected-l2")]
             Self::ProjectedL2 {
                 square_sets,
-                parts,
+                part_images,
                 linear_sums,
             } => constant(super::projected_l2_terms::claim(
                 square_sets,
-                parts,
+                part_images,
                 linear_sums,
             )),
         }

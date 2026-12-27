@@ -62,7 +62,7 @@ fn parent_pairs<E: Field>(
 
 /// The compression binary term `ρ·ẽq(r, x)·w(x)(w(x)+1)` of a compressed fold,
 /// over the sorted, disjoint support `intervals`.
-pub(crate) struct CompressionBinaryTerm<E> {
+pub(crate) struct PreparedCompressionBinaryTerm<E> {
     pub(crate) intervals: Vec<Range<usize>>,
     /// `r`, with one variable per bit of the Stage 2 domain.
     pub(crate) point: Vec<E>,
@@ -70,7 +70,7 @@ pub(crate) struct CompressionBinaryTerm<E> {
     pub(crate) batching: E,
 }
 
-impl<E: Field + Ring> CompressionBinaryTerm<E> {
+impl<E: Field + Ring> PreparedCompressionBinaryTerm<E> {
     /// The support's indices `x` in increasing order, and `ẽq(r, x)` for each.
     pub(crate) fn support_equality(
         &self,
@@ -127,7 +127,7 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
         witness_len: usize,
         domain_len: usize,
         linear_weights: Vec<(usize, E)>,
-        binary: Option<&CompressionBinaryTerm<E>>,
+        binary: Option<&PreparedCompressionBinaryTerm<E>>,
     ) -> Result<Self, AkitaError> {
         if !domain_len.is_power_of_two() || witness_len > domain_len {
             return Err(AkitaError::Internal(format!(
@@ -507,5 +507,5 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
 mod tests;
 
 #[cfg(feature = "binary")]
-#[path = "negative_binary_weights.rs"]
-mod negative_binary_weights;
+#[path = "compression_binary_weights.rs"]
+mod compression_binary_weights;

@@ -41,14 +41,14 @@ pub fn project_parts(
     projections: &[Projection],
     shift: Option<i128>,
 ) -> Result<Option<ProjectedL2Message>, AkitaError> {
-    coeffs.dispatch(ProjectSegments {
+    coeffs.dispatch(ProjectParts {
         shape,
         projections,
         shift,
     })
 }
 
-struct ProjectSegments<'a> {
+struct ProjectParts<'a> {
     shape: &'a ProjectedL2Shape,
     projections: &'a [Projection],
     shift: Option<i128>,
@@ -86,7 +86,7 @@ fn plane_linear_sums<S: CoeffView>(
     Ok(sums)
 }
 
-impl CoeffKernel for ProjectSegments<'_> {
+impl CoeffKernel for ProjectParts<'_> {
     type Output = Result<Option<ProjectedL2Message>, AkitaError>;
 
     fn run<S: CoeffView>(self, view: S) -> Self::Output {

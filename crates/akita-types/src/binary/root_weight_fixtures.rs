@@ -27,7 +27,7 @@ pub type RootFixtureField = Prime128Offset275;
 pub struct RootWeightFixture {
     pub name: String,
     pub weights: NativeRootWeights<RootFixtureField>,
-    pub negative_binary_weights: Vec<(usize, RootFixtureField)>,
+    pub compression_binary_weights: Vec<(usize, RootFixtureField)>,
     /// Live witness prefix: the natural end of the repacked digits plus any
     /// extra zero rings.
     pub logical_len: usize,
@@ -340,7 +340,7 @@ impl RootWeightScenario {
 
     /// Compile only the Stage 2 root relation, including its A operand.
     pub fn compile_stage2(&self) -> RootWeightFixture {
-        let (weights, negative_binary_weights) = self
+        let (weights, compression_binary_weights) = self
             .public
             .relation(
                 &self.challenges,
@@ -359,7 +359,7 @@ impl RootWeightScenario {
         RootWeightFixture {
             name: self.name.clone(),
             weights,
-            negative_binary_weights,
+            compression_binary_weights,
             logical_len: self.logical_len,
         }
     }

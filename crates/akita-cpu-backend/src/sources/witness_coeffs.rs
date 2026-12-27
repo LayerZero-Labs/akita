@@ -207,8 +207,8 @@ pub(crate) trait CoeffView: Copy + Sync {
     /// `Coeff::default()` is the zero coefficient.
     type Coeff: Copy + Default + Into<i16> + Into<i32>;
 
-    /// A store of this view's kind holding `cells`.
-    fn store(cells: Vec<Self::Coeff>) -> WitnessCoeffs;
+    /// A store of this view's kind holding `coeffs`.
+    fn store(coeffs: Vec<Self::Coeff>) -> WitnessCoeffs;
 
     fn len(self) -> usize;
 
@@ -277,8 +277,8 @@ pub(crate) trait CoeffKernel {
 impl CoeffView for PackedSignedDigitView<'_> {
     type Coeff = i8;
 
-    fn store(cells: Vec<i8>) -> WitnessCoeffs {
-        WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(cells))
+    fn store(coeffs: Vec<i8>) -> WitnessCoeffs {
+        WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(coeffs))
     }
 
     #[inline(always)]

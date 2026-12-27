@@ -688,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn tensor_packing_i16_slab_matches_packed_slab() {
+    fn tensor_packing_i16_view_matches_packed_view() {
         for degree in [2usize, 4, 8] {
             for len in [
                 degree,

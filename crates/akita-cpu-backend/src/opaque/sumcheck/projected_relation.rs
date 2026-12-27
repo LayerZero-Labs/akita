@@ -24,7 +24,9 @@
 //! in cache. The first bind needs `r₀`, which the round-0 message fixes, so
 //! it cannot share that pass.
 
-use super::relation_range_image::{CompressionBinaryTerm, PreparedProverLinearTerms, ProductSum};
+use super::relation_range_image::{
+    PreparedCompressionBinaryTerm, PreparedProverLinearTerms, ProductSum,
+};
 use crate::opaque::relation_weights::RelationWeightFactorization;
 use crate::opaque::{CompiledStage2Weights, RelationWeightDescription};
 use crate::projected_l2::{
@@ -365,7 +367,7 @@ where
 /// `ẽq(τ_C, x)·ρ_C` at each cell `x` of the compression check's support, in
 /// increasing order.
 fn binary_weights<E: Field + Ring>(
-    binary: &CompressionBinaryTerm<E>,
+    binary: &PreparedCompressionBinaryTerm<E>,
     domain_len: usize,
 ) -> Result<Vec<(usize, E)>, AkitaError> {
     let (indices, equality) = binary.support_equality(domain_len)?;
@@ -422,8 +424,8 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
         projected: ProjectedL2NormCheckInputs<'_, E>,
     ) -> Result<Self, AkitaError> {
         let terms = projected.terms;
-        if projected.projections.len() != terms.parts().len()
-            || terms.parts().len() != shape.parts().len()
+        if projected.projections.len() != terms.part_images().len()
+            || terms.part_images().len() != shape.parts().len()
             || terms.square_sets().len() != shape.square_sets().len()
         {
             return Err(AkitaError::Internal(
@@ -488,7 +490,7 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
         let parts = projected
             .projections
             .iter()
-            .zip(terms.parts())
+            .zip(terms.part_images())
             .enumerate()
             .map(|(part, (projection, term))| {
                 let scaled: Vec<E> = term

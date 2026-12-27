@@ -62,7 +62,7 @@ pub struct LinearSumTerm<E> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedL2Terms<E> {
     square_sets: Vec<SquareSetTerm<E>>,
-    parts: Vec<PartImageTerm<E>>,
+    part_images: Vec<PartImageTerm<E>>,
     linear_sums: Vec<LinearSumTerm<E>>,
     shift_scales: SegmentShiftScales<E>,
     compression_flip: Option<bool>,
@@ -138,8 +138,8 @@ impl<E> ProjectedL2Terms<E> {
     }
 
     /// The part-image terms, in part order.
-    pub fn parts(&self) -> &[PartImageTerm<E>] {
-        &self.parts
+    pub fn part_images(&self) -> &[PartImageTerm<E>] {
+        &self.part_images
     }
 
     /// The linear-sum terms, in plane order; empty on a level that shifts
@@ -262,7 +262,7 @@ impl<E: Field> ProjectedL2Terms<E> {
             })
             .collect();
         let mut lambda = lambda;
-        let parts = shape
+        let part_images = shape
             .parts()
             .iter()
             .enumerate()
@@ -297,7 +297,7 @@ impl<E: Field> ProjectedL2Terms<E> {
             .collect::<Result<Vec<_>, AkitaError>>()?;
         Ok(Self {
             square_sets,
-            parts,
+            part_images,
             linear_sums,
             shift_scales,
             compression_flip: shifts.compression_flip,
@@ -309,7 +309,7 @@ impl<E: Field> ProjectedL2Terms<E> {
     pub fn norm_check<V>(&self) -> NormCheckTerms<'_, E, V> {
         NormCheckTerms::ProjectedL2 {
             square_sets: &self.square_sets,
-            parts: &self.parts,
+            part_images: &self.part_images,
             linear_sums: &self.linear_sums,
         }
     }
@@ -318,11 +318,11 @@ impl<E: Field> ProjectedL2Terms<E> {
 /// The square-set, part-image and linear-sum terms' weights at `point`.
 pub(super) fn weights_at<E: Field + 'static>(
     square_sets: &[SquareSetTerm<E>],
-    parts: &[PartImageTerm<E>],
+    part_images: &[PartImageTerm<E>],
     linear_sums: &[LinearSumTerm<E>],
     point: &[E],
 ) -> Result<RelationSumcheckWeights<E>, AkitaError> {
-    let mut part_indicators = vec![E::zero(); parts.len()];
+    let mut part_indicators = vec![E::zero(); part_images.len()];
     let mut weights = RelationSumcheckWeights::linear(E::zero());
     for square in square_sets {
         let indicator = square.cells.indicator_at(point)?;
@@ -333,7 +333,7 @@ pub(super) fn weights_at<E: Field + 'static>(
         weights.linear -= weight;
         weights.quadratic += weight;
     }
-    for (term, part_indicator) in parts.iter().zip(part_indicators) {
+    for (term, part_indicator) in part_images.iter().zip(part_indicators) {
         let transpose = eval_transpose_at_point(&term.plan, term.seed, &term.lambda, point)?;
         weights.linear += term.batching * part_indicator * transpose;
     }
@@ -347,13 +347,17 @@ pub(super) fn weights_at<E: Field + 'static>(
 /// input claim.
 pub(super) fn claim<E: Field>(
     square_sets: &[SquareSetTerm<E>],
-    parts: &[PartImageTerm<E>],
+    part_images: &[PartImageTerm<E>],
     linear_sums: &[LinearSumTerm<E>],
 ) -> E {
     square_sets
         .iter()
         .map(|square| square.batching * square.square_sum)
-        .chain(parts.iter().map(|term| term.batching * term.image_claim))
+        .chain(
+            part_images
+                .iter()
+                .map(|term| term.batching * term.image_claim),
+        )
         .chain(
             linear_sums
                 .iter()

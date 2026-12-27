@@ -6,8 +6,8 @@ use akita_error::{checked, AkitaError};
 use jolt_field::{Field, Ring};
 
 impl<E: Field + Ring> RelationRangeImageProver<E> {
-    /// Install independently batched negative-binary equations before any round.
-    pub(crate) fn attach_negative_binary_weights(
+    /// Install independently batched compression binary equations before any round.
+    pub(crate) fn attach_compression_binary_weights(
         &mut self,
         weights: Vec<(usize, E)>,
     ) -> Result<(), AkitaError> {

@@ -7,7 +7,7 @@ use akita_algebra::offset_eq::{
 use akita_prover::backend::{RelationCompiler, RelationSumcheckTerms, Stage2OpeningDescription};
 
 use crate::opaque::sumcheck::relation_range_image::{
-    AdditionalRelationTerms, CompressionBinaryTerm,
+    AdditionalRelationTerms, PreparedCompressionBinaryTerm,
 };
 
 /// CPU-owned relation weights consumed by the shared Stage 2 engine.
@@ -27,7 +27,7 @@ pub struct CompiledStage2Weights<E: Field> {
     )]
     pub(crate) recomposed_et: Option<Vec<E>>,
     /// Present exactly on compressed folds.
-    pub(crate) binary: Option<CompressionBinaryTerm<E>>,
+    pub(crate) binary: Option<PreparedCompressionBinaryTerm<E>>,
 }
 
 impl<E: Field> CompiledStage2Weights<E> {
@@ -340,7 +340,7 @@ where
             terms.compression_binary(),
             parameters.payload_mode.is_compressed(),
         ) {
-            (Some(term), true) => Some(CompressionBinaryTerm {
+            (Some(term), true) => Some(PreparedCompressionBinaryTerm {
                 intervals: akita_types::NegativeBinarySupport::new(&layout, domain_len)?
                     .intervals()
                     .to_vec(),

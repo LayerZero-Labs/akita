@@ -304,7 +304,7 @@ where
         &self,
         _witness: &Self::WitnessHandle,
         _weights: akita_types::native_root_relation::NativeRootWeights<E>,
-        _negative_binary_weights: Vec<(usize, E)>,
+        _compression_binary_weights: Vec<(usize, E)>,
         _claim: E,
         _norm_check: akita_types::NormCheckTerms<'_, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {

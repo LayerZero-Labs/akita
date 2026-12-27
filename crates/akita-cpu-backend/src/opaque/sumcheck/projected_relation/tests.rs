@@ -90,7 +90,7 @@ fn prove_level(level: &Level, relation: Relation, shift: Option<i128>, rng: &mut
     let sparse: Vec<(usize, F)> = (0..9)
         .map(|_| (rng.gen_range(0..domain_len), F::from_u64(rng.gen())))
         .collect();
-    let binary = CompressionBinaryTerm {
+    let binary = PreparedCompressionBinaryTerm {
         intervals: vec![5..40, domain_len / 2 + 3..domain_len / 2 + 70],
         point: random_field(rng, shape.domain_vars()),
         batching: F::from_u64(rng.gen()),

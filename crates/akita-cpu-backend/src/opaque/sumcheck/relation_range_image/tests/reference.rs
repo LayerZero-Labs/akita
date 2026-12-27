@@ -138,7 +138,7 @@ fn check_configuration(coefficient_bits: usize, live_lanes: usize, mode: WeightM
             packed_witness.len(),
             domain_len,
             weights.to_vec(),
-            Some(&CompressionBinaryTerm {
+            Some(&PreparedCompressionBinaryTerm {
                 intervals: intervals.to_vec(),
                 point: binary_point,
                 batching: rho,

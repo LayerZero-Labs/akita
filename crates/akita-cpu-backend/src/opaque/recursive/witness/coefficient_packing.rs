@@ -98,7 +98,7 @@ mod tests {
         Ring, Zero,
     };
 
-    fn assert_slabs_match<F, E, const D: usize>(subring: usize, live_len: usize)
+    fn assert_views_match<F, E, const D: usize>(subring: usize, live_len: usize)
     where
         F: Field + CanonicalEncoding + Ring,
         E: ExtField<F> + FpExtEncoding<F> + MulBaseUnreduced<F> + Ring,
@@ -175,16 +175,16 @@ mod tests {
     }
 
     #[test]
-    fn coefficient_packing_i16_slab_matches_packed_slab() {
+    fn coefficient_packing_i16_view_matches_packed_view() {
         for live_len in [6 * 256, 6 * 256 - 73] {
-            assert_slabs_match::<Prime32Offset99, FpExt4<Prime32Offset99>, 256>(64, live_len);
+            assert_views_match::<Prime32Offset99, FpExt4<Prime32Offset99>, 256>(64, live_len);
         }
         for live_len in [6 * 128, 6 * 128 - 19] {
-            assert_slabs_match::<Prime64Offset59, Ext2<Prime64Offset59>, 128>(64, live_len);
+            assert_views_match::<Prime64Offset59, Ext2<Prime64Offset59>, 128>(64, live_len);
         }
         for live_len in [6 * 64, 6 * 64 - 11] {
-            assert_slabs_match::<Prime128Offset6A23801F, Prime128Offset6A23801F, 64>(64, live_len);
-            assert_slabs_match::<Prime128Offset275, Prime128Offset275, 64>(64, live_len);
+            assert_views_match::<Prime128Offset6A23801F, Prime128Offset6A23801F, 64>(64, live_len);
+            assert_views_match::<Prime128Offset275, Prime128Offset275, 64>(64, live_len);
         }
     }
 

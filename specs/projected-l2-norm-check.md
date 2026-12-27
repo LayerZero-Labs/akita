@@ -488,7 +488,7 @@ where a digit-range level takes Stage 1's final point. With
 ẽq_{I_C}(τ_C, x) := Σ_{i ∈ I_C} eq(τ_C, i)·eq(i, x)      (one multilinear function of x),
 ```
 
-the added terms (`NormCheckTerms::ProjectedL2 { square_sets, parts }`) are:
+the added terms (`NormCheckTerms::ProjectedL2 { square_sets, part_images }`) are:
 
 | Term | `ω₁(x)` gains | `ω₂(x)` gains | `c_in` gains |
 |---|---|---|---|
@@ -1288,7 +1288,7 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 | `OperatorNormCertificate`, `collision_operator_bound` | `akita-challenges` | certificate table |
 | `FoldChallengeSymmetry::{Identity, SignedAutomorphism}`, `FoldChallengeFamily::with_symmetry`, `SparseChallenge::signed_automorphism` | `akita-challenges` (`fold_draw.rs`; trailer read and map in `sampler/stream/symmetry.rs`) | the map from each decoded challenge to the one a fold uses: the trailer read after the pool and the signed Galois image (Completeness: mean identity); only an operator-norm family with a power-of-two ring dimension takes `SignedAutomorphism`, every other family `Identity`, which reads no trailer |
 | `TerminalCoeffWidth::{I16, I32 { x_term }}` on `TailSegmentGroupLayout`, `TerminalResponsePolicyId::{l2_route_rice_encoding, l2_route_coeff_width}`, `TerminalRiceEncoding`, `FoldSchedule::{terminal_response_beta_inf, terminal_coeff_width, fix_terminal_coeff_width}` | `akita-params` | terminal encoding constants, one owner each under `I32CellsSearchedRiceV1`: the searched Rice width with its budget, which `TerminalResponseShape::derive` stores, and the cell width with `X_term = min(⌊√cap_term⌋, β_∞)`, which `fix_terminal_coeff_width` stores in the assembled schedule; the terminal route-and-width and Rice-width checks |
-| `NormCheckTerms::{DigitRange, ProjectedL2 { square_sets, parts }}` with its `weights_at`, `ResponseNormTerm`, `RelationSumcheckWeights { public, linear, quadratic }` | `akita-types` | the Stage 2 terms both sides share and the accumulator form, with the public accumulator `ω₀`; `NormCheckTerms::weights_at` is the verifier's evaluator of the norm-check terms |
+| `NormCheckTerms::{DigitRange, ProjectedL2 { square_sets, part_images }}` with its `weights_at`, `ResponseNormTerm`, `RelationSumcheckWeights { public, linear, quadratic }` | `akita-types` | the Stage 2 terms both sides share and the accumulator form, with the public accumulator `ω₀`; `NormCheckTerms::weights_at` is the verifier's evaluator of the norm-check terms |
 | `RelationSumcheckTerms` | `akita-prover` (`backend/plans/relation.rs`), `akita-verifier` (`stages/stage2.rs`) | the closed Stage 2 term set, one per side because the weight sources differ; the verifier's `weights_at` returns each term's weights apart, the compression weights as `CompressionWeights { relation, binary }`, and `ω_g^{rec}(r)` and `ω_C(r)` as components |
 | plan, sampler, image codec, `eval_transpose_at_point`, `PreparedTranspose` | `akita-projection` | image acceptance and transpose |
 | `project_recursive_witness` | `akita-prover` backend | images and exact square sums of the prepared witness; defaults to a typed unsupported error |

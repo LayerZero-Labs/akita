@@ -346,7 +346,7 @@ where
         None => Vec::new(),
     };
     let span = tracing::info_span!("binary_root_relation_compile").entered();
-    let (relation, negative_binary_weights) = public.relation(
+    let (relation, compression_binary_weights) = public.relation(
         &challenges,
         alpha,
         &batches,
@@ -386,7 +386,7 @@ where
     let session = backend.begin_root_relation(
         &witness,
         relation,
-        negative_binary_weights,
+        compression_binary_weights,
         relation_claim,
         norm_check,
     )?;

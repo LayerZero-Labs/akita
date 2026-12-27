@@ -5,7 +5,7 @@ use akita_error::AkitaError;
 use jolt_field::{Field, Ring};
 
 impl<E: Field + Ring> CpuStage2SessionHandle<E> {
-    pub(crate) fn with_negative_binary_weights(
+    pub(crate) fn with_compression_binary_weights(
         mut self,
         weights: Vec<(usize, E)>,
     ) -> Result<Self, AkitaError> {
@@ -14,7 +14,7 @@ impl<E: Field + Ring> CpuStage2SessionHandle<E> {
                 "compression binary terms require a fresh session".into(),
             ));
         }
-        self.prover.attach_negative_binary_weights(weights)?;
+        self.prover.attach_compression_binary_weights(weights)?;
         Ok(self)
     }
 }

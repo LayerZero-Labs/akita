@@ -86,14 +86,14 @@ impl<E: Field + Ring + Unreduced + Fold + 'static> Stage2Prover<E> {
 
 #[cfg(feature = "binary")]
 impl<E: Field + Ring + 'static> Stage2Prover<E> {
-    /// Attach a binary root's negative-binary compression equations, which
+    /// Attach a binary root's compression binary equations, which
     /// only the range-image prover carries.
-    fn attach_negative_binary_weights(
+    fn attach_compression_binary_weights(
         &mut self,
         weights: Vec<(usize, E)>,
     ) -> Result<(), AkitaError> {
         match self {
-            Self::DigitRange(prover) => prover.attach_negative_binary_weights(weights),
+            Self::DigitRange(prover) => prover.attach_compression_binary_weights(weights),
             #[cfg(feature = "projected-l2")]
             Self::ProjectedL2(_) => Err(AkitaError::UnsupportedSchedule(
                 "compression binary terms on a projected-L2 Stage 2 session".into(),
@@ -657,7 +657,7 @@ where
             });
         }
         let Some((stage1_point, &range_image_evaluation, batching_coefficient)) =
-            norm_check.range_image()
+            norm_check.digit_range()
         else {
             return Err(AkitaError::UnsupportedSchedule(
                 "the CPU backend was built without the projected L2 norm check".into(),

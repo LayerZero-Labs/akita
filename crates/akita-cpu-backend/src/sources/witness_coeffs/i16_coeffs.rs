@@ -42,7 +42,7 @@ impl I16Coeffs {
     }
 
     pub(crate) fn range_extrema(&self, range: Range<usize>) -> Result<CoeffExtrema, AkitaError> {
-        self.cells.get(range).map(cell_extrema).ok_or_else(|| {
+        self.cells.get(range).map(coeff_extrema).ok_or_else(|| {
             AkitaError::InvalidInput("16-bit cell range is outside the store".into())
         })
     }
@@ -72,7 +72,7 @@ impl I16Coeffs {
             .chunks_exact(2)
             .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
             .collect::<Vec<_>>();
-        let extrema = cell_extrema(&cells);
+        let extrema = coeff_extrema(&cells);
         if extrema.fits_packed() {
             return Err(AkitaError::InvalidInput(
                 "16-bit cells that fit the packed range are noncanonical".into(),
@@ -86,31 +86,32 @@ impl I16Coeffs {
 }
 
 impl WitnessCoeffs {
-    /// The canonical store of `cells`: packed when every cell is a signed
-    /// byte, otherwise `I16`.
-    pub fn from_i16_coeffs(cells: Vec<i16>) -> Self {
-        let extrema = cell_extrema(&cells);
-        Self::from_i16_coeffs_with_extrema(cells, extrema)
+    /// The canonical store of `coeffs`: packed when every coefficient is a
+    /// signed byte, otherwise `I16`.
+    pub fn from_i16_coeffs(coeffs: Vec<i16>) -> Self {
+        let extrema = coeff_extrema(&coeffs);
+        Self::from_i16_coeffs_with_extrema(coeffs, extrema)
     }
 
-    /// Canonical store of `cells` when `extrema` are already exact for `cells`.
-    pub(crate) fn from_i16_coeffs_with_extrema(cells: Vec<i16>, extrema: CoeffExtrema) -> Self {
-        debug_assert_eq!(extrema, cell_extrema(&cells));
+    /// Canonical store of `coeffs` when `extrema` are already exact for
+    /// `coeffs`.
+    pub(crate) fn from_i16_coeffs_with_extrema(coeffs: Vec<i16>, extrema: CoeffExtrema) -> Self {
+        debug_assert_eq!(extrema, coeff_extrema(&coeffs));
         if extrema.fits_packed() {
             return Self::Packed(PackedSignedDigits::from_i8_digits_auto(
-                cells.into_iter().map(|cell| cell as i8).collect(),
+                coeffs.into_iter().map(|coeff| coeff as i8).collect(),
             ));
         }
         Self::I16(I16Coeffs {
-            cells: Arc::new(cells),
+            cells: Arc::new(coeffs),
             extrema,
         })
     }
 }
 
-fn cell_extrema(cells: &[i16]) -> CoeffExtrema {
-    let (min, max) = cells.iter().fold((0i16, 0i16), |(min, max), &cell| {
-        (min.min(cell), max.max(cell))
+fn coeff_extrema(coeffs: &[i16]) -> CoeffExtrema {
+    let (min, max) = coeffs.iter().fold((0i16, 0i16), |(min, max), &coeff| {
+        (min.min(coeff), max.max(coeff))
     });
     CoeffExtrema::from_min_max(min, max)
 }
@@ -127,7 +128,7 @@ impl<'a> I16CoeffView<'a> {
     pub(crate) fn from_slice(cells: &'a [i16]) -> Self {
         Self {
             cells,
-            extrema: cell_extrema(cells),
+            extrema: coeff_extrema(cells),
         }
     }
 
@@ -149,8 +150,8 @@ impl<'a> I16CoeffView<'a> {
 impl CoeffView for I16CoeffView<'_> {
     type Coeff = i16;
 
-    fn store(cells: Vec<i16>) -> WitnessCoeffs {
-        WitnessCoeffs::from_i16_coeffs(cells)
+    fn store(coeffs: Vec<i16>) -> WitnessCoeffs {
+        WitnessCoeffs::from_i16_coeffs(coeffs)
     }
 
     #[inline(always)]

@@ -164,7 +164,7 @@ fn consumer_readings<S: CoeffView>(
 }
 
 #[test]
-fn a_16_bit_slab_reads_as_the_packed_slab_on_cells_that_fit() {
+fn a_16_bit_view_reads_as_the_packed_view_on_cells_that_fit() {
     let setup = AkitaProverSetup::generate_with_capacity(
         9,
         1,
@@ -182,7 +182,7 @@ fn a_16_bit_slab_reads_as_the_packed_slab_on_cells_that_fit() {
         PackedSignedDigits::from_i8_digits_auto(cells.iter().map(|&cell| cell as i8).collect());
     let wide = I16CoeffView {
         cells: &cells,
-        extrema: cell_extrema(&cells),
+        extrema: coeff_extrema(&cells),
     };
     assert_eq!(
         consumer_readings(wide, &backend, &prepared),
