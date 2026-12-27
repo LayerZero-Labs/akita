@@ -7,7 +7,8 @@ use akita_error::AkitaError;
 
 use super::{CommittedSourceEncoding, FoldPredecessor, FoldSchedule, FoldSuccessor};
 use crate::layout::projected_l2::{
-    field_segment_digit_abs, projected_digit_abs, response_top_plane, ResponsePlaneWeights,
+    field_segment_digit_abs, field_segment_shift_stays_balanced, projected_digit_abs,
+    response_top_plane, ResponsePlaneWeights,
 };
 use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{
@@ -189,8 +190,10 @@ impl ProverCapacity {
     /// contribution within the response carrier, the witness it emits within
     /// the widest cell store and, past the packed range, read by no
     /// digit-range prover of its own, its witness digits on the `i8` kernel,
-    /// and the exact products of a recursive fold's preceding groups. Returns
-    /// the bound of the witness the fold emits.
+    /// its shifted opening and inner-image digits within the balanced range
+    /// the backend's D and B kernels read, and the exact products of a
+    /// recursive fold's preceding groups. Returns the bound of the witness the
+    /// fold emits.
     ///
     /// # Errors
     ///
@@ -228,6 +231,27 @@ impl ProverCapacity {
                 "{fold}: its opening and outer digits of radix 2^{digit_log_basis} leave the \
                  prover backend's 8-bit digit planes"
             )));
+        }
+        if let Some(stored) = &params.projected_l2 {
+            let modulus = params.inner().matrix.sis_modulus_profile().modulus();
+            for (shifted, segment, digits) in [
+                (stored.shifts.opening, "opening", params.open().digits),
+                (
+                    stored.shifts.inner_image,
+                    "inner-image",
+                    params.outer().digits,
+                ),
+            ] {
+                if shifted && !field_segment_shift_stays_balanced(digits, modulus) {
+                    let GadgetDigits {
+                        log_basis,
+                        num_digits,
+                    } = digits;
+                    return Err(AkitaError::UnsupportedSchedule(format!(
+                        "{fold}: its shifted {segment} digits, {num_digits} of radix                          2^{log_basis}, can leave the balanced range of the prover backend's                          digit kernels"
+                    )));
+                }
+            }
         }
         if level > 0 {
             for group in params.preceding_group_iter() {

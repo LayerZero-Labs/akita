@@ -1,4 +1,5 @@
 use akita_error::AkitaError;
+use akita_params::is_i8_log_basis;
 use jolt_field::Field;
 
 /// The top-carry shift of one field segment's digits
@@ -20,13 +21,16 @@ use jolt_field::Field;
 /// # Errors
 ///
 /// Returns [`AkitaError::Internal`] when `planes` is not whole groups of
-/// `depth` planes, `log_basis` is outside `1..=7`, or a top digit leaves `i8`.
+/// `depth` planes, the radix has no 8-bit digit kernel
+/// ([`is_i8_log_basis`]), or a top digit leaves `i8`. Prover admission takes
+/// a shifted segment only where every shifted digit stays balanced
+/// (`ProverCapacity::admit_fold`), so an admitted level never leaves `i8`.
 pub fn shift_field_planes<F: Field, const D: usize>(
     planes: &mut [[i8; D]],
     depth: usize,
     log_basis: u32,
 ) -> Result<F, AkitaError> {
-    if depth == 0 || !planes.len().is_multiple_of(depth) || !(1..=7).contains(&log_basis) {
+    if depth == 0 || !planes.len().is_multiple_of(depth) || !is_i8_log_basis(log_basis) {
         return Err(AkitaError::Internal(
             "a shifted field segment's digit planes are malformed".into(),
         ));
@@ -68,7 +72,7 @@ pub fn shift_field_planes<F: Field, const D: usize>(
                 let value = i32::from(*digit) + *carry + step;
                 let shifted = balanced(value);
                 *carry = (value - shifted) / radix;
-                // A balanced digit of radix at most `2^7` fits `i8`.
+                // A balanced digit of an 8-bit kernel's radix fits `i8`.
                 *digit = shifted as i8;
             }
         }

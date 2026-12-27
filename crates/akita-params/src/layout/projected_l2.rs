@@ -43,6 +43,7 @@ pub use shape::{
     FieldSegmentShift, ProjectedCellBounds, ProjectedL2Shape, ProjectedPartShape,
     ProjectedSquareSet, ResponseShift, ShiftedResponseSums,
 };
+pub(crate) use shift::field_segment_shift_stays_balanced;
 pub use shift::{choose_response_shift, signed_value_bytes};
 use shift::{
     response_shift_bound, shifted_lower_plane_cap, shifted_response_norm_cap, shifted_top_plane_cap,

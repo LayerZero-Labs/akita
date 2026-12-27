@@ -15,6 +15,7 @@ use crate::layout::digit_math::isqrt_ceil;
 use crate::signed_digit::balanced_signed_digit_abs_bound;
 use crate::sis::decomposition_digits::checked_digit_series;
 use crate::GadgetDigits;
+use akita_algebra::ring::cyclotomic::decompose_centering_threshold;
 use akita_error::AkitaError;
 
 /// The plane weights of a shifted response; `None` at one plane, below radix
@@ -54,6 +55,46 @@ pub(crate) fn field_segment_weight_residue(digits: GadgetDigits, modulus: u128) 
         }
     }
     Some(sum)
+}
+
+/// Whether every digit of a field segment, `ê` or `t̂`, of `digits` stays in
+/// the balanced range `[−b/2, b/2)` under every top-carry shift of every
+/// input (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
+///
+/// A field element decomposes from its centered value `x ∈ [θ + 1 − q, θ]`,
+/// `θ` the decomposition's centering threshold
+/// ([`decompose_centering_threshold`]). The shifted digits recompose `x + T`
+/// with balanced lower digits, and `T = Σ_{k < δ' − 1} t_k·b^k` with
+/// `t_k ∈ [−b/2, b/2)` spans exactly the lower planes' reach. So the top
+/// digit stays balanced for every `x` and `T` exactly when
+/// `−(b/2)·M ≤ x ≤ (b/2 − 1)·M`, `M = b^{δ' − 1}`, the top digit's own reach.
+/// False with no digit or at a radix without a signed-digit storage kernel.
+pub(crate) fn field_segment_shift_stays_balanced(digits: GadgetDigits, modulus: u128) -> bool {
+    let (Some(half), Some(top_plane)) = (
+        balanced_signed_digit_abs_bound(digits.log_basis).map(u128::from),
+        digits.num_digits.checked_sub(1),
+    ) else {
+        return false;
+    };
+    let threshold = decompose_centering_threshold(digits.num_digits, digits.log_basis, modulus);
+    let Some(negative) = modulus
+        .checked_sub(1)
+        .and_then(|largest| largest.checked_sub(threshold))
+    else {
+        return false;
+    };
+    // `None` when `M` is past `u128`.
+    let top_weight = u32::try_from(top_plane)
+        .ok()
+        .and_then(|plane| plane.checked_mul(digits.log_basis))
+        .and_then(|bits| 1u128.checked_shl(bits));
+    // `x ≤ factor·M`, a reach past `u128` holding every `x`.
+    let within = |x: u128, factor: u128| match top_weight.map(|weight| weight.checked_mul(factor)) {
+        Some(Some(reach)) => x <= reach,
+        Some(None) => true,
+        None => factor > 0 || x == 0,
+    };
+    within(negative, half) && within(threshold, half - 1)
 }
 
 /// The top-carry envelope of a shifted field segment, `ê` or `t̂`, of `scalars`
