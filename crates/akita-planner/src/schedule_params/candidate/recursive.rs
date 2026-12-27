@@ -18,6 +18,7 @@ use level_search::{
 pub(crate) use oracle::{
     derive_unpruned_fold_candidates_for_oracle, derive_unpruned_terminal_candidates_for_oracle,
 };
+pub(crate) use projected::projected_draws;
 use projected::UniversalSeeds;
 pub(crate) use split::recursive_split_search_domain;
 use split::recursive_witness_body_lower_bound;
