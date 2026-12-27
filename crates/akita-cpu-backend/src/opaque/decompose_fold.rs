@@ -387,8 +387,8 @@ fn add_wide(sum: &mut [i64], addend: impl Iterator<Item = i64>) -> Result<(), Ak
 /// product `c_j * s_k` of a challenge coefficient and a source coefficient
 /// once, widened before the add (or as `|c_j|` adds of `±s_k`), or receives
 /// once a narrower sum of distinct such products that is exact under its own
-/// guard. No path adds a bias or reads a precomputed table entry that sums
-/// several products. A cell folding `claims` sources, whose coefficients are
+/// guard. No path adds to a cell a bias or a precomputed table entry that
+/// sums several products. A cell folding `claims` sources, whose coefficients are
 /// at most `source_coeff_abs` in absolute value, over a block range then
 /// holds a signed sum of distinct products of that range, at most the sum of
 /// their magnitudes, which `sis::fold_witness_beta_inf` bounds at the range's
@@ -399,10 +399,20 @@ fn add_wide(sum: &mut [i64], addend: impl Iterator<Item = i64>) -> Result<(), Ak
 /// `sources/poly_helpers/rotated_accum.rs`, the narrow `i16` tiles that
 /// `flush_narrow_accumulator` adds into `i32` under `prepare_challenge`'s
 /// guard (`decompose_fold_partitioned.rs`), and the one-hot `add_rotated`
-/// (`sources/onehot/decompose_fold/rotations.rs`). A kernel that breaks the
-/// contract voids the certificate without failing any check. The AVX2 and
-/// NEON kernels add with wrapping lane instructions in every build, and the
-/// scalar paths wrap in release builds, so nothing else catches an overflow.
+/// (`sources/onehot/decompose_fold/rotations.rs`). So does
+/// `sources/poly_helpers/wide_shifted_accum.rs`, which adds to a cell, once
+/// per ring, a register sum of the ring's products with the `±1`/`±2` terms.
+/// On AArch64, as on every target but x86-64, when a digit can be
+/// `i16::MIN`, its `i16` plane stores each negated copy as `!x = -x - 1`, and
+/// it adds a non-negative per-coefficient bias `corr[k] <= ‖c‖₁` to that
+/// register sum before the accumulator update, which makes the sum exact
+/// again. Every value the register sum takes, before and after the bias, is
+/// at most `digit_abs_bound · ‖c‖₁` in magnitude, which
+/// `WideShiftedChallenge::new` checks against `i32::MAX`. A kernel that
+/// breaks the contract voids the certificate without failing any check. The
+/// AVX2 and NEON kernels add with wrapping lane instructions in every build,
+/// and the scalar paths wrap in release builds, so nothing else catches an
+/// overflow.
 ///
 /// A range whose bound is within the declared response carrier
 /// ([`PROVER_CAPACITY`]'s `response_abs`, `i32::MAX`) runs whole in `i32`;

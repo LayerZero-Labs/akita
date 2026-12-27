@@ -5,11 +5,14 @@
 //! `-C target-cpu=native` on such a CPU) keeps the kernels its flags select,
 //! inlined as before, and never reads the variable below.
 //!
-//! Three kernel groups are selected here, once per process:
+//! Four kernel groups are selected here, once per process:
 //!
 //! - the sparse products into `i32` of `kernels::decompose_fold_avx`;
 //! - the windowed accumulation of `windowed_accum`;
-//! - the shifted accumulation of `shifted_accum`, with its fused decode.
+//! - the shifted accumulation of `shifted_accum`, with its fused decode;
+//! - the wide shifted accumulation into `i32` of `wide_shifted_accum`, which
+//!   the fold plans only at a vector level, where it adds 8 (`avx2`) or 16
+//!   (`avx512`) `i32` lanes per term.
 //!
 //! # `AKITA_DECOMPOSE_FOLD`
 //!
@@ -29,9 +32,9 @@
 //! `AKITA_AVX512_NTT` does not change the fold's level. The sparse products
 //! have no 512-bit form and use AVX2 at both vector levels.
 //!
-//! Every level adds the same terms to every output coefficient, in `i16`
-//! with wraparound under the caller's proven bound, so the folded integers
-//! are the same at every level.
+//! Every level adds the same terms to every output coefficient, with
+//! wraparound under the caller's proven bound, so the folded integers are
+//! the same at every level.
 //!
 //! The table of a challenge always has one entry per 16-coefficient window
 //! in these builds. The 32-lane kernel reads every second entry: the offsets
