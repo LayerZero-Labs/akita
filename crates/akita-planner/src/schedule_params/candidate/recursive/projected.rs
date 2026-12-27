@@ -5,10 +5,9 @@ use super::*;
 use akita_challenges::FoldChallengeDistribution;
 use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq, SisL2TableKey};
 use akita_params::{
-    projected_acceptance_cap, AttemptMargin, ChallengeFilter, CommitmentPayloadMode,
-    CommitmentPayloadPhase, FoldPredecessor, FoldProofShape, OuterCommitMatrixParams,
-    PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params, ProjectedL2Placement,
-    ScheduleSisBound, WitnessCoeffBound,
+    projected_acceptance_cap, AttemptMargin, ChallengeFilter, FoldPredecessor, FoldProofShape,
+    OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params,
+    ProjectedL2Placement, ScheduleSisBound, WitnessCoeffBound,
 };
 use akita_schedules::planner_support::l2_inner_matrix;
 
@@ -295,10 +294,6 @@ enum ProjectedLevelRefusal {
     /// The level's witness is not balanced digits, so its predecessor bound
     /// has no signed-digit form.
     UnbalancedSource,
-    /// The level's payload is compressed where the protocol also admits a
-    /// raw one (`CommitmentPayloadPhase::candidate_modes`), so the level
-    /// offers its forms on the raw payload only.
-    CompressedPayload,
     /// The level follows a layout guide.
     Guided,
     /// The level carries a setup prefix. [`projected_level_candidates`]
@@ -317,9 +312,9 @@ struct EligibleLevel {
 
 /// The level `request` plans, when it may carry projected-L2 forms: the
 /// level the policy's placement names, reading balanced digits, with no
-/// setup prefix or layout guide, and with a raw payload, or a compressed one
-/// where the protocol admits no other. It may open by evaluation trace or by
-/// coefficient packing, on one witness chunk or several.
+/// setup prefix or layout guide. It may open by evaluation trace or by
+/// coefficient packing, on one witness chunk or several, with a raw or a
+/// compressed payload.
 ///
 /// # Errors
 ///
@@ -341,18 +336,8 @@ fn eligibility(
     if request.guide.is_some() {
         return Err(ProjectedLevelRefusal::Guided);
     }
-    let consumes_setup_prefix = search.setup_prefixes.iter().any(Option::is_some);
-    if consumes_setup_prefix {
+    if search.setup_prefixes.iter().any(Option::is_some) {
         return Err(ProjectedLevelRefusal::SetupPrefix);
-    }
-    // The raw suffix issues a compressed request only where both phases admit
-    // compression alone, so the compressed prefix's modes are the request's.
-    if request.payload_mode.is_compressed()
-        && CommitmentPayloadPhase::CompressedPrefix
-            .candidate_modes(request.fold_level, consumes_setup_prefix)
-            .contains(&CommitmentPayloadMode::Raw)
-    {
-        return Err(ProjectedLevelRefusal::CompressedPayload);
     }
     Ok(EligibleLevel {
         placement,

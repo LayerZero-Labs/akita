@@ -10,8 +10,9 @@
 //! backend that fails the first image check drives the level through a
 //! second fold attempt. Each schedule with the level's response shifted, and
 //! the first with its opening digits shifted, proves and verifies under its
-//! own golden line; the one ending at the level with its response shifted is
-//! planned over quotient-lift relations. Checked-in one-hot schedules whose
+//! own golden line; those folding on past the level plan it on a raw payload,
+//! and the one ending at the level with its response shifted is planned over
+//! quotient-lift relations. Checked-in one-hot schedules whose
 //! fold 1 packs, on one chunk and on two, prove and verify with that fold made
 //! a projected-L2 level. The planner's own W2R3 schedule with a `Direct` level
 //! at its compressed, two-chunk packed fold 1, drawing certified challenges
@@ -206,7 +207,7 @@ const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();
 /// Commitment digest, proof length and proof digest of the opening below,
 /// on the schedule with the cheapest suffix after the projected-L2 level.
 /// To regenerate, copy the `actual` line from the failure message.
-const GOLDEN: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73965 proof=af9002098ee9cee384553fd23b76bee69d5ba75311628e55a543bb7cbed59e0b";
+const GOLDEN: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=71005 proof=70be710d7b9886c3a74d9cdb727cfebeeb4bc3196e248f7cac450774a210f40b";
 
 /// Commitment digest, proof length and proof digest of the opening below on
 /// the schedule whose projected level shifts its response.
@@ -266,7 +267,11 @@ impl Shift {
 /// shifts that level as `shift` says. A response shift needs a quotient-lift
 /// relation at the level, which the cheapest schedule ending at the level
 /// does not give it, so that schedule is planned over quotient-lift
-/// relations alone.
+/// relations alone. A shifted level the search continues past is planned
+/// with [`ProjectedL2Suffix::Raw`]: on a compressed payload the cheapest
+/// level takes a reduced-evaluation relation, under which the audit refuses
+/// a shift, and over quotient-lift relations alone its opening digits leave
+/// the balanced range of the prover's digit kernels.
 fn planned_catalog<Cfg: CommitmentConfig>(
     suffix: ProjectedL2Suffix,
     shift: Shift,
@@ -584,7 +589,7 @@ fn a_deferred_setup_policy_refuses_a_shifted_level_before_reading_the_proof() {
     common::run_on_large_stack(|| {
         for shift in [Shift::Nothing, Shift::Response, Shift::Opening] {
             let shifted = shift != Shift::Nothing;
-            let fixture = Fixture::<Fp128DenseProjected>::new(ProjectedL2Suffix::Searched, shift);
+            let fixture = Fixture::<Fp128DenseProjected>::new(ProjectedL2Suffix::Raw, shift);
             let (commitment, point, opening, prover_data) = fixture.commit();
             let polynomial = SetupPolynomialId::new::<F, E>(&fixture.setup.expanded, 32).unwrap();
             let mut accumulator = SetupClaimAccumulator::new(polynomial);
@@ -667,7 +672,7 @@ fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
 #[test]
 fn a_shifted_projected_level_proves_verifies_and_keeps_its_bytes() {
     assert_keeps_its_bytes::<Fp128DenseProjected>(
-        ProjectedL2Suffix::Searched,
+        ProjectedL2Suffix::Raw,
         Shift::Response,
         GOLDEN_SHIFTED,
         |_| Vec::new(),
@@ -680,7 +685,7 @@ fn a_shifted_projected_level_proves_verifies_and_keeps_its_bytes() {
 #[test]
 fn a_projected_level_with_its_opening_shifted_proves_verifies_and_keeps_its_bytes() {
     assert_keeps_its_bytes::<Fp128DenseProjected>(
-        ProjectedL2Suffix::Searched,
+        ProjectedL2Suffix::Raw,
         Shift::Opening,
         GOLDEN_OPENING_SHIFTED,
         |proof| {

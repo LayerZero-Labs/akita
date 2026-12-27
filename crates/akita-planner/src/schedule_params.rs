@@ -103,6 +103,9 @@ pub enum ProjectedL2Suffix {
     Searched,
     /// The terminal fold, reading the projected-L2 witness.
     Terminal,
+    /// The cheapest suffix with the projected-L2 level on a raw payload, and
+    /// so every later level (`CommitmentPayloadPhase::after`).
+    Raw,
 }
 
 impl ProjectedL2Route {
@@ -123,6 +126,15 @@ impl ProjectedL2Route {
             Self::Offered => false,
             #[cfg(any(test, feature = "test-support"))]
             Self::Required(suffix) => matches!(suffix, ProjectedL2Suffix::Terminal),
+        }
+    }
+
+    /// Whether the search plans the placed level on a raw payload alone.
+    pub(crate) const fn requires_raw_payload_at_placement(self) -> bool {
+        match self {
+            Self::Offered => false,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Required(suffix) => matches!(suffix, ProjectedL2Suffix::Raw),
         }
     }
 }
