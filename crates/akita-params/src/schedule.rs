@@ -248,7 +248,7 @@ impl TerminalFoldParams {
             crate::sis::FoldWitnessLinfCapConfig::for_fold_coeffs(&sparse, num_fold_coeffs)?;
         let challenge = crate::sis::FoldChallengeNorms::new(&sparse);
         let witness =
-            crate::sis::FoldWitnessNorms::bounded(params.inner().digits.log_basis, params.d_a());
+            crate::sis::FoldWitnessNorms::bounded(params.inner().digits.log_basis, params.d_a())?;
         let (unconstrained_target, _) = crate::sis::fold_witness_linf_cap(
             params.blocks().live_blocks,
             1,
@@ -419,9 +419,10 @@ impl TerminalFoldParams {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] for a width the terminal does not
-    /// admit, and [`AkitaError::Internal`] when the shape does not have
-    /// exactly one group.
+    /// Returns the errors of [`crate::TerminalCoeffWidth::validate`],
+    /// [`AkitaError::InvalidSetup`] for a width the terminal does not admit,
+    /// and [`AkitaError::Internal`] when the shape does not have exactly one
+    /// group.
     pub fn validate_terminal_coeff_width(&self) -> Result<crate::TerminalCoeffWidth, AkitaError> {
         let group = self.terminal_group()?;
         let crate::TerminalCoeffWidth::I32 { x_term } = group.coeff_width else {
@@ -819,7 +820,8 @@ impl FoldSchedule {
     /// Other later single-chunk folds admit either method. Every group
     /// consumed by one fold uses the same method family. Packing requires the
     /// audited production challenge family, and the L-infinity A route except
-    /// on the own group of a projected-L2 level, which may take the L2 route.
+    /// on the own group of a projected-L2 level, which may take the L2 route
+    /// in a `projected-l2` build and is unsupported without one.
     pub fn validate_nonterminal_opening_execution(
         &self,
         extension_degree: usize,
@@ -964,8 +966,9 @@ struct OpeningExecutionGroup<'a> {
     source_encoding: crate::CommittedSourceEncoding,
     expected_source_encoding: Option<crate::CommittedSourceEncoding>,
     /// Whether the group is the own group of a projected-L2 level, the only
-    /// packed group admitted on an L2 A route: its caps follow from the
-    /// level's enforced checks, not from a modelled response cap.
+    /// packed group admitted on an L2 A route, in a `projected-l2` build: its
+    /// caps follow from the level's enforced checks, not from a modelled
+    /// response cap.
     projected_l2: bool,
 }
 
@@ -1057,7 +1060,14 @@ fn validate_level_opening_execution(
         let admitted_route = match matrix.security_route() {
             InnerCommitSecurityRoute::Linf(_) => true,
             InnerCommitSecurityRoute::LinfSmallModulus { .. } => absolute_level == 0,
-            InnerCommitSecurityRoute::L2 { .. } => group.projected_l2,
+            InnerCommitSecurityRoute::L2 { .. } => {
+                if group.projected_l2 && !cfg!(feature = "projected-l2") {
+                    return Err(AkitaError::UnsupportedSchedule(
+                        "projected L2 norm check requires the projected-l2 feature".into(),
+                    ));
+                }
+                group.projected_l2
+            }
         };
         if !admitted_route {
             return Err(AkitaError::InvalidSetup(

@@ -120,11 +120,22 @@ fn packing_admits_an_l2_a_route_only_on_a_projected_l2_level() {
     for (level, num_chunks) in [(0, 1), (1, 1), (2, 2)] {
         let error = validate_level_opening_execution(level, num_chunks, 1, &[group(false)])
             .expect_err("a packed L2 A route off a projected-L2 level");
-        assert!(error
-            .to_string()
-            .contains("coefficient packing requires the L-infinity A security route"));
-        validate_level_opening_execution(level, num_chunks, 1, &[group(true)])
-            .expect("a projected-L2 packing level admits the L2 A route");
+        assert!(
+            matches!(&error, AkitaError::InvalidSetup(message)
+                if message.contains("coefficient packing requires the L-infinity A security route")),
+            "{error:?}"
+        );
+        let projected = validate_level_opening_execution(level, num_chunks, 1, &[group(true)]);
+        if cfg!(feature = "projected-l2") {
+            projected.expect("the opening validator admits a projected-L2 packing level");
+        } else {
+            let error = projected.expect_err("a build without projected L2");
+            assert!(
+                matches!(&error, AkitaError::UnsupportedSchedule(message)
+                    if message.contains("requires the projected-l2 feature")),
+                "{error:?}"
+            );
+        }
     }
 }
 

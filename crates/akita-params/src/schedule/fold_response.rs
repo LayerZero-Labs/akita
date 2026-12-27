@@ -901,6 +901,18 @@ mod tests {
     }
 
     #[test]
+    fn honest_source_energy_needs_a_signed_digit_kernel_for_the_inner_basis() {
+        let mut params = sample_level_params();
+        params.own_group_mut().profile.inner.digits.log_basis = 16;
+        assert!(params.honest_source_energy(None).is_ok());
+        params.own_group_mut().profile.inner.digits.log_basis = 17;
+        assert!(matches!(
+            params.honest_source_energy(None),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+    }
+
+    #[test]
     fn recursive_response_reads_the_predecessor_witness_bound() {
         let mut params = widest_shipped_root();
         assert_eq!(own_worst_response(&params, Some(32)), 32 * 2048 * 31);

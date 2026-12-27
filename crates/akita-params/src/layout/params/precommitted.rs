@@ -563,7 +563,8 @@ impl GroupOpenPhaseParams {
     /// evaluation-trace group of any other level keeps the selective-L2
     /// rule: it filters exactly when its A route is L2 and its family has a
     /// selective-L2 certificate row. A packed group whose A route is L2 needs
-    /// `projected-l2`; off a projected-L2 level it draws its subring's
+    /// `projected-l2`, without which a projected-L2 level's is unsupported and
+    /// any other is invalid; off a projected-L2 level it draws its subring's
     /// certified filter whenever the table has one.
     /// `validate_level_opening_execution` refuses such a packed group off a
     /// projected-L2 level in every build, `projected-l2` included.
@@ -630,9 +631,15 @@ impl GroupOpenPhaseParams {
                     },
                     #[cfg(not(feature = "projected-l2"))]
                     InnerCommitSecurityRoute::L2 { .. } => {
-                        return Err(AkitaError::InvalidSetup(
-                            "coefficient packing requires an L-infinity A security route".into(),
-                        ));
+                        return Err(match rule {
+                            FoldChallengeRule::ProjectedL2(_) => AkitaError::UnsupportedSchedule(
+                                "projected L2 norm check requires the projected-l2 feature".into(),
+                            ),
+                            FoldChallengeRule::SelectiveL2 => AkitaError::InvalidSetup(
+                                "coefficient packing requires an L-infinity A security route"
+                                    .into(),
+                            ),
+                        });
                     }
                 };
                 let family = FoldChallengeFamily::new(

@@ -11,7 +11,6 @@
 
 mod common;
 #[path = "common/forwarding_backend.rs"]
-#[macro_use]
 mod forwarding_backend;
 
 use akita_config::{
@@ -27,11 +26,13 @@ use akita_params::{
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_projection::Projection;
+use akita_prover::backend::{OpaqueRecursiveWitnessBuildKernel, ProverHandleFamily};
 use akita_prover::{BackendRegistry, FixedFoldRoute, SelectedProverOpeningData};
 use akita_serialization::AkitaSerialize;
 use akita_types::{GroupBatchStatement, OpeningClaims, PolynomialGroupClaims, ProjectedL2Message};
 use akita_verifier::SetupPolicy;
 use common::proof_size::prove_matching_byte_model;
+use forwarding_backend::{Forwarding, Hooks};
 use jolt_field::{One, Ring};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -245,7 +246,7 @@ impl Fixture {
     /// concrete CPU backend, so it cannot run a wrapper.
     fn prove_on(
         &self,
-        backend: &FirstImageCheckFails,
+        backend: &Forwarding<NativeBackend, FirstImageCheckFails>,
         data: OpeningData<'_>,
     ) -> Result<Vec<u8>, AkitaError> {
         let schedules = self.scheme.schedules();
@@ -308,39 +309,42 @@ fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
     });
 }
 
-/// The CPU backend with its first projected-L2 image check failed: the first
-/// `project_recursive_witness` call answers `None`, as when an image misses
-/// its plan's acceptance check, and every other call forwards. It counts the
-/// witness-build forks, one per fold attempt, and the projections.
+/// Hooks that fail the CPU backend's first projected-L2 image check: the
+/// first `project_recursive_witness` call answers `None`, as when an image
+/// misses its plan's acceptance check, and every other call forwards. They
+/// count the witness-build forks, one per fold attempt, and the projections.
+#[derive(Default)]
 struct FirstImageCheckFails {
-    inner: Arc<NativeBackend>,
     forks: AtomicUsize,
     projections: AtomicUsize,
 }
 
-forward_backend!(
-    FirstImageCheckFails => NativeBackend, F = F, E = E;
-    recursive_witness_build {
-        fn fork_recursive_witness_build(
-            &self,
-            build_handle: &Self::WitnessBuildHandle,
-        ) -> Result<Self::WitnessBuildHandle, AkitaError> {
-            self.forks.fetch_add(1, Ordering::SeqCst);
-            self.inner.fork_recursive_witness_build(build_handle)
-        }
-        fn project_recursive_witness(
-            &self,
-            witness: &Self::WitnessHandle,
-            shape: &ProjectedL2Shape,
-            projections: &[Projection],
-        ) -> Result<Option<ProjectedL2Message>, AkitaError> {
-            if self.projections.fetch_add(1, Ordering::SeqCst) == 0 {
-                return Ok(None);
-            }
-            self.inner.project_recursive_witness(witness, shape, projections)
-        }
+type WitnessBuild = <NativeBackend as ProverHandleFamily<F, E>>::WitnessBuildHandle;
+type Witness = <NativeBackend as ProverHandleFamily<F, E>>::WitnessHandle;
+
+impl Hooks<NativeBackend, F, E> for FirstImageCheckFails {
+    fn fork_recursive_witness_build(
+        &self,
+        inner: &NativeBackend,
+        build_handle: &WitnessBuild,
+    ) -> Result<WitnessBuild, AkitaError> {
+        self.forks.fetch_add(1, Ordering::SeqCst);
+        inner.fork_recursive_witness_build(build_handle)
     }
-);
+
+    fn project_recursive_witness(
+        &self,
+        inner: &NativeBackend,
+        witness: &Witness,
+        shape: &ProjectedL2Shape,
+        projections: &[Projection],
+    ) -> Result<Option<ProjectedL2Message>, AkitaError> {
+        if self.projections.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Ok(None);
+        }
+        inner.project_recursive_witness(witness, shape, projections)
+    }
+}
 
 /// A failed image check aborts the projected level's fold attempt; the
 /// prover forks the witness build again for an attempt at a later nonce,
@@ -352,14 +356,13 @@ forward_backend!(
 fn a_failed_image_check_retries_the_projected_level() {
     common::run_on_large_stack(|| {
         let fixture = Fixture::new();
-        let backend = FirstImageCheckFails {
+        let backend = Forwarding {
             inner: Arc::clone(&fixture.backend),
-            forks: AtomicUsize::new(0),
-            projections: AtomicUsize::new(0),
+            hooks: FirstImageCheckFails::default(),
         };
         let (_, proof) = fixture.prove_and_verify(|data| fixture.prove_on(&backend, data));
-        assert_eq!(backend.projections.load(Ordering::SeqCst), 2);
-        assert_eq!(backend.forks.load(Ordering::SeqCst), 2);
+        assert_eq!(backend.hooks.projections.load(Ordering::SeqCst), 2);
+        assert_eq!(backend.hooks.forks.load(Ordering::SeqCst), 2);
         if golden_applies() {
             let retried = hex(&akita_params::digest_descriptor_bytes(&proof));
             assert!(

@@ -116,7 +116,6 @@ where
 /// [`Self::coeffs`] or, under a ring dimension, through [`Self::view`], whose
 /// kernels dispatch once per call over the store.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(unreachable_pub)]
 pub(crate) struct RecursiveWitnessFlat {
     coeffs: WitnessCoeffs,
     pub(in crate::opaque) live_coeff_len: usize,
@@ -281,7 +280,6 @@ impl RecursiveWitnessFlat {
     }
 
     #[doc(hidden)]
-    #[allow(unreachable_pub)]
     pub(crate) fn view<F: Field, const D: usize>(
         &self,
     ) -> Result<SuffixWitnessView<'_, F, D>, AkitaError> {
