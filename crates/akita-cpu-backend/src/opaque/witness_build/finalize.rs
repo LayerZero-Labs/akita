@@ -117,6 +117,10 @@ pub(crate) struct RingRelationWitness<F: Field + CanonicalEncoding> {
     compression: Option<Arc<CompressionWitnessMaterialization<F>>>,
     /// D hiding randomness the opening payload was computed with.
     d_randomness: Vec<i8>,
+    /// The sent `T_T` of the consumed commitment's inner-image digits
+    /// ([`crate::opaque::ValidatedRecursiveWitnessPlan::inner_image_shift`]).
+    #[cfg(feature = "projected-l2")]
+    pub(super) inner_image_shift: Option<F>,
 }
 
 impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
@@ -130,6 +134,8 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
             d_quotients,
             compression,
             d_randomness: Vec::new(),
+            #[cfg(feature = "projected-l2")]
+            inner_image_shift: None,
         }
     }
 
@@ -505,6 +511,8 @@ where
         d_quotients,
         compression,
         d_randomness,
+        #[cfg(feature = "projected-l2")]
+        inner_image_shift,
     } = witness;
     if groups.len() != opening_batch.num_groups() {
         return Err(AkitaError::InvalidInput(
@@ -513,12 +521,18 @@ where
     }
     lp.validate_opening_batch(opening_batch)?;
     #[cfg(feature = "projected-l2")]
-    let shifts_inner_image = lp
+    if lp
         .projected_l2
         .as_ref()
-        .is_some_and(|form| form.shifts.inner_image);
+        .is_some_and(|form| form.shifts.inner_image)
+        != inner_image_shift.is_some()
+    {
+        return Err(AkitaError::Internal(
+            "the sent inner-image shift differs from the level's".into(),
+        ));
+    }
     #[cfg(feature = "projected-l2")]
-    if shifts_inner_image
+    if inner_image_shift.is_some()
         && (opening_batch.num_groups() != 1
             || opening_batch.group_layout(0)?.num_polynomials() != 1)
     {
@@ -620,16 +634,23 @@ where
                         #[cfg_attr(not(feature = "projected-l2"), expect(unused_mut))]
                         let mut t_hat =
                             decompose_commit_blocks_into::<F, D_G, D_B>(&blocks, depth, log_basis)?;
-                        // The predecessor's B stage committed these rows'
-                        // digits shifted, and sent their `T_T`
-                        // (`crate::arithmetic::outer_digits`).
+                        // The predecessor's B stage shifted these digits by
+                        // the same rule. Decomposing `x̄ + T_T` instead can
+                        // wrap modulo `q`, so they are rebuilt and checked.
                         #[cfg(feature = "projected-l2")]
-                        if shifts_inner_image {
-                            crate::projected_l2::shift_field_planes::<F, D_B>(
+                        if let Some(sent) = inner_image_shift {
+                            let shift = crate::projected_l2::shift_field_planes::<F, D_B>(
                                 t_hat.typed_planes_mut::<D_B>()?,
                                 depth,
                                 log_basis,
                             )?;
+                            if shift != sent {
+                                return Err(AkitaError::Internal(
+                                    "rebuilt inner-image digits carry a shift other than the \
+                                     sent one"
+                                        .into(),
+                                ));
+                            }
                         }
                         Ok(t_hat)
                     }

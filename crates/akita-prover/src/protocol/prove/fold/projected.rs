@@ -115,7 +115,14 @@ where
                     instance,
                     witness_handle,
                 },
-            ) = pending.fold_attempt(ctx, groups, replay, level, start)?;
+            ) = pending.fold_attempt(
+                ctx,
+                groups,
+                replay,
+                level,
+                start,
+                segment_shifts.inner_image,
+            )?;
             // A nonce lies below `FOLD_RESPONSE_ATTEMPTS`.
             start = nonce + 1;
             let committed = commit_next_witness::<F, E, B, ProverChannel>(

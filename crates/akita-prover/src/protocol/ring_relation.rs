@@ -303,6 +303,12 @@ impl RingRelationProver {
             .projected_l2
             .as_ref()
             .is_some_and(|form| form.shifts.opening);
+        if shifts_opening != opening_shift.is_some() {
+            return Err(AkitaError::Internal(
+                "the recursive witness build's opening shift differs from the level's".into(),
+            )
+            .into());
+        }
         #[cfg(feature = "projected-l2")]
         akita_types::projected_l2_opening_shift::<F, _>(
             grinding,
@@ -310,12 +316,6 @@ impl RingRelationProver {
             shifts_opening,
             opening_shift,
         )?;
-        if shifts_opening != opening_shift.is_some() {
-            return Err(AkitaError::Internal(
-                "the recursive witness build's opening shift differs from the level's".into(),
-            )
-            .into());
-        }
         drop(opening_rows_span);
 
         // Public claim batching is intentionally delayed until every
@@ -433,7 +433,8 @@ where
     /// One fold attempt of a projected-L2 level: commit the first fold
     /// response accepted at a nonce of at least `start`, and build the
     /// successor witness from a fork of the build state, which stays for the
-    /// next attempt. Returns the accepted nonce with the folded relation.
+    /// next attempt, with the level's sent `inner_image_shift`. Returns the
+    /// accepted nonce with the folded relation.
     ///
     /// # Errors
     ///
@@ -447,6 +448,7 @@ where
         grinding: &mut akita_types::ProverGrinding<'_, C>,
         level: u32,
         start: u32,
+        inner_image_shift: Option<F>,
     ) -> Result<(u32, FoldedRingRelation<F, B::WitnessHandle>), crate::FoldResponseError>
     where
         C: akita_types::ProverGrindingChannel,
@@ -461,7 +463,8 @@ where
         let witness_plan = crate::backend::ValidatedRecursiveWitnessPlan::new(
             self.expected_witness_len,
             self.commitment_ring_dimension,
-        );
+        )
+        .with_inner_image_shift(inner_image_shift);
         let witness_handle =
             crate::backend::OpaqueRecursiveWitnessBuildKernel::finish_recursive_witness(
                 backend,

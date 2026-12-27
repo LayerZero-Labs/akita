@@ -95,7 +95,7 @@ impl OuterCommitPlan {
     }
 
     /// Whether the committed digits `t̂` decompose `x̄ + T_T·1`
-    /// ([`crate::arithmetic::outer_digits`]).
+    /// ([`OuterCommitOutput`](crate::commitment::OuterCommitOutput)).
     #[cfg(feature = "projected-l2")]
     pub(crate) const fn shifts_inner_image(&self) -> bool {
         self.shifts_inner_image

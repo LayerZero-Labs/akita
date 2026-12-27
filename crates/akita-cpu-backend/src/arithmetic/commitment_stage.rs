@@ -2,8 +2,8 @@ use super::{CpuBackend, CpuPreparedSetup};
 use crate::commitment::{
     for_each_outer_slice_input, full_outer_slice_views, BackendStateRef, CommitmentStateBinding,
     InnerCommitOperation, InnerCommitOutput, InnerImage, InnerImageExportOperation,
-    InnerImageInput, OuterCommitOperation, OuterCommitPlan, ResolvedCommitSource,
-    StateOwnerCapability,
+    InnerImageInput, OuterCommitOperation, OuterCommitOutput, OuterCommitPlan,
+    ResolvedCommitSource, StateOwnerCapability,
 };
 use crate::kernels::linear::decompose_commit_blocks_into;
 use crate::opaque::{CommitInnerPlan, DigitRowsComputeBackend};
@@ -22,7 +22,7 @@ fn compute_outer_commitment_from_rows<F, B, const D_A: usize, const D_B: usize>(
     inner_rows: &[&RingVec<F>],
     inner_plan: &CommitInnerPlan,
     outer_plan: &OuterCommitPlan,
-) -> Result<RingVec<F>, AkitaError>
+) -> Result<OuterCommitOutput<F>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     B: DigitRowsComputeBackend<F>,
@@ -47,15 +47,13 @@ where
         ));
     }
     let prepared_polynomials = cfg_into_iter!(inner_rows)
-        .map(|rows| {
-            outer_digits::<F, D_A, D_B>(rows, inner_plan, outer_plan).map(|(t_hat, _)| t_hat)
-        })
+        .map(|rows| outer_digits::<F, D_A, D_B>(rows, inner_plan, outer_plan))
         .collect::<Result<Vec<_>, _>>()?;
     let typed_u = commit_outer_slices::<F, _, D_B>(
         backend,
         prepared,
         outer_plan.n_b(),
-        prepared_polynomials.iter(),
+        prepared_polynomials.iter().map(|(t_hat, _)| t_hat),
         // Extension seam: outer hiding randomness columns, zero width on main (akita#120). No
         // commitment route samples B randomness, so every frozen profile it
         // commits has a zero randomness width.
@@ -71,14 +69,19 @@ where
             u.coeff_len()
         )));
     }
-    Ok(u)
+    Ok(OuterCommitOutput {
+        u,
+        #[cfg(feature = "projected-l2")]
+        inner_image_shift: prepared_polynomials.first().and_then(|(_, shift)| *shift),
+    })
 }
 
 /// The digits `t̂` the B stage of `outer_plan` commits for one source's inner
 /// rows, with `T_T` when the plan shifts them to decompose `x̄ + T_T·1`
 /// ([`crate::projected_l2::shift_field_planes`]). The consuming level's
-/// witness build shifts the same rows' digits the same way.
-pub(crate) fn outer_digits<F, const D_A: usize, const D_B: usize>(
+/// witness build shifts the same rows' digits the same way and checks its
+/// shift against the `T_T` sent.
+fn outer_digits<F, const D_A: usize, const D_B: usize>(
     rows: &RingVec<F>,
     inner_plan: &CommitInnerPlan,
     outer_plan: &OuterCommitPlan,
@@ -471,7 +474,7 @@ impl<'a, F: Field, E> CpuOuterCommitOperation<'a, F, E> {
         inner_plan: &CommitInnerPlan,
         outer_plan: &OuterCommitPlan,
         rows: &[&RingVec<F>],
-    ) -> Result<RingVec<F>, AkitaError>
+    ) -> Result<OuterCommitOutput<F>, AkitaError>
     where
         F: CanonicalEncoding,
     {
@@ -503,7 +506,7 @@ where
         &self,
         plan: &crate::commitment::UncompressedCommitPlan,
         inner: InnerImageInput<'_, F>,
-    ) -> Result<RingVec<F>, AkitaError> {
+    ) -> Result<OuterCommitOutput<F>, AkitaError> {
         let inner_plan = *plan.inner();
         let outer_plan = plan.outer();
         match inner {

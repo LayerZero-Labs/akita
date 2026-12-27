@@ -1,7 +1,5 @@
 use crate::commitment::{InnerRelationMaterial, OuterCompressionMaterial};
 use akita_error::AkitaError;
-#[cfg(feature = "projected-l2")]
-use akita_params::dispatch_for_field;
 use akita_serialization::AkitaSerialize;
 use akita_types::RingVec;
 use jolt_field::{CanonicalEncoding, Field};
@@ -34,8 +32,9 @@ pub struct CpuCommitmentMaterialHandle<F: Field> {
     pub(super) source_count: usize,
     commitment_id: Option<u128>,
     public_commitment: Option<RingVec<F>>,
-    /// `T_T` of the committed inner-image digits, for a successor that
-    /// shifts them ([`Self::record_inner_image_shift`]).
+    /// The B stage's `T_T` of the committed inner-image digits, for a
+    /// successor that shifts them
+    /// ([`OuterCommitOutput`](crate::commitment::OuterCommitOutput)).
     #[cfg(feature = "projected-l2")]
     pub(crate) inner_image_shift: Option<F>,
 }
@@ -168,35 +167,6 @@ where
             #[cfg(feature = "projected-l2")]
             inner_image_shift: None,
         })
-    }
-
-    /// Record `T_T` of the inner-image digits that `plan`'s B stage
-    /// committed, for a plan that shifts them: the stage's digits of the
-    /// retained rows ([`crate::arithmetic::outer_digits`]).
-    #[cfg(feature = "projected-l2")]
-    pub(crate) fn record_inner_image_shift(
-        &mut self,
-        plan: &crate::commitment::UncompressedCommitPlan,
-    ) -> Result<(), AkitaError> {
-        let ([rows], true) = (self.inner.rows(), plan.outer().shifts_inner_image()) else {
-            return Err(AkitaError::Internal(
-                "an inner-image shift needs one source under a shifting plan".into(),
-            ));
-        };
-        let (inner, outer) = (plan.inner(), plan.outer());
-        let (_, shift) = dispatch_for_field!(
-            ProtocolDispatchSlot::Role(RingRole::Inner),
-            F,
-            inner.ring_dimension,
-            |D_A| dispatch_for_field!(
-                ProtocolDispatchSlot::Role(RingRole::Outer),
-                F,
-                outer.ring_dimension(),
-                |D_B| crate::arithmetic::outer_digits::<F, D_A, D_B>(rows, inner, outer)
-            )
-        )?;
-        self.inner_image_shift = shift;
-        Ok(())
     }
 }
 

@@ -248,7 +248,9 @@ impl ProverCapacity {
                         num_digits,
                     } = digits;
                     return Err(AkitaError::UnsupportedSchedule(format!(
-                        "{fold}: its shifted {segment} digits, {num_digits} of radix                          2^{log_basis}, can leave the balanced range of the prover backend's                          digit kernels"
+                        "{fold}: its shifted {segment} digits, {num_digits} of radix \
+                         2^{log_basis}, can leave the balanced range of the prover backend's \
+                         digit kernels"
                     )));
                 }
             }

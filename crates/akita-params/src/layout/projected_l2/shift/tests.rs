@@ -166,16 +166,21 @@ fn signed_values_take_the_least_two_complement_width() {
 /// At `q = 2^128 − 1,780,711,455` and radix 16, 32 digits span exactly 128
 /// bits, so the decomposition centers at `7·(2^128 − 1)/15`, past the top
 /// digit's positive reach `7·16^31`. With 33 digits it centers at `⌊q/2⌋`,
-/// within `7·16^32` and `8·16^32`.
+/// within `7·16^32` and `8·16^32`, which are past `u128`. At `q = 2^64 − 59`
+/// the same holds for 16 and 17 digits, whose reaches fit `u128`.
 #[test]
 fn a_shifted_field_segment_stays_balanced_only_with_room_above_the_field() {
-    let modulus = 340_282_366_920_938_463_463_374_607_429_987_500_001;
-    assert!(!field_segment_shift_stays_balanced(
-        GadgetDigits::new(4, 32),
-        modulus
-    ));
-    assert!(field_segment_shift_stays_balanced(
-        GadgetDigits::new(4, 33),
-        modulus
-    ));
+    for (modulus, field_digits) in [
+        (340_282_366_920_938_463_463_374_607_429_987_500_001, 32),
+        (18_446_744_073_709_551_557, 16),
+    ] {
+        assert!(
+            !field_segment_shift_stays_balanced(GadgetDigits::new(4, field_digits), modulus),
+            "{modulus}"
+        );
+        assert!(
+            field_segment_shift_stays_balanced(GadgetDigits::new(4, field_digits + 1), modulus),
+            "{modulus}"
+        );
+    }
 }

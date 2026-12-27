@@ -256,8 +256,13 @@ where
             opening.into_relation_witness(fold_handle, challenges, inner_relation, group_dims)?;
         group_witnesses.push(witness);
     }
-    let witness = RingRelationWitness::from_groups(group_witnesses, d_quotients, compression)
+    #[cfg_attr(not(feature = "projected-l2"), expect(unused_mut))]
+    let mut witness = RingRelationWitness::from_groups(group_witnesses, d_quotients, compression)
         .with_d_randomness(d_randomness);
+    #[cfg(feature = "projected-l2")]
+    {
+        witness.inner_image_shift = plan.inner_image_shift();
+    }
     RingRelationInstance::check_v_shape_for_level(&v, &level)?;
     if *relation_rhs != *relation.rhs() {
         return Err(AkitaError::InvalidInput(

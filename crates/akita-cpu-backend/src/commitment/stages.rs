@@ -38,28 +38,72 @@ pub(crate) enum InnerImageInput<'a, F: Field> {
     HostRows(&'a [RingVec<F>]),
 }
 
+/// Output of one outer commitment stage: the canonical B image of the inner
+/// image's digits.
+pub(crate) struct OuterCommitOutput<F: Field> {
+    pub(crate) u: RingVec<F>,
+    /// `T_T` of the committed digits, which decompose `x̄ + T_T·1`; present
+    /// exactly when the plan shifts them
+    /// ([`UncompressedCommitmentOutput::new`] checks).
+    #[cfg(feature = "projected-l2")]
+    pub(crate) inner_image_shift: Option<F>,
+}
+
+#[cfg(test)]
+impl<F: Field> From<RingVec<F>> for OuterCommitOutput<F> {
+    fn from(u: RingVec<F>) -> Self {
+        Self {
+            u,
+            #[cfg(feature = "projected-l2")]
+            inner_image_shift: None,
+        }
+    }
+}
+
 /// Output of an inner-plus-outer operation.
 pub(crate) struct UncompressedCommitmentOutput<F: Field> {
     image: BackendStateRef<InnerImage>,
     u: RingVec<F>,
+    #[cfg(feature = "projected-l2")]
+    inner_image_shift: Option<F>,
 }
 
 impl<F: Field> UncompressedCommitmentOutput<F> {
-    /// Construct after validating the B image against the checked plan.
+    /// Construct after validating the B image, and its inner-image shift,
+    /// against the checked plan.
     pub(crate) fn new(
         image: BackendStateRef<InnerImage>,
-        u: RingVec<F>,
+        outer: OuterCommitOutput<F>,
         plan: &UncompressedCommitPlan,
     ) -> Result<Self, AkitaError> {
+        let u = outer.u;
+        #[cfg(feature = "projected-l2")]
+        let shift_disagrees =
+            outer.inner_image_shift.is_some() != plan.outer().shifts_inner_image();
+        #[cfg(not(feature = "projected-l2"))]
+        let shift_disagrees = false;
         if image.binding().inner_plan() != plan.inner()
             || u.ring_dim() != plan.outer().ring_dimension()
             || u.coeff_len() != plan.outer().output_coefficient_len()?
+            || shift_disagrees
         {
             return Err(AkitaError::Internal(
                 "uncompressed commitment output disagrees with its checked plan".into(),
             ));
         }
-        Ok(Self { image, u })
+        Ok(Self {
+            image,
+            u,
+            #[cfg(feature = "projected-l2")]
+            inner_image_shift: outer.inner_image_shift,
+        })
+    }
+
+    /// `T_T` of the committed inner-image digits, under a plan that shifts
+    /// them.
+    #[cfg(feature = "projected-l2")]
+    pub(crate) const fn inner_image_shift(&self) -> Option<F> {
+        self.inner_image_shift
     }
 
     /// Borrow the resident inner image.
@@ -167,7 +211,7 @@ pub(crate) trait OuterCommitOperation<F: Field>: Send + Sync {
         &self,
         plan: &UncompressedCommitPlan,
         inner: InnerImageInput<'_, F>,
-    ) -> Result<RingVec<F>, AkitaError>;
+    ) -> Result<OuterCommitOutput<F>, AkitaError>;
 }
 
 /// Object-safe commitment-compression operation.
