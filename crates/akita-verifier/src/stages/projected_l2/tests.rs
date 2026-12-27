@@ -421,7 +421,7 @@ impl RingSwitchLevel {
                 .inner_image_shift()
                 .map(|_| F::from_u64(INNER_IMAGE_SHIFT)),
         };
-        let front =
+        let received =
             ProjectedL2Received::receive(&mut verifier, LEVEL, self.shape(), segment_shifts)
                 .unwrap();
         let replay = RingSwitchReplay {
@@ -440,7 +440,7 @@ impl RingSwitchLevel {
             LEVEL,
         )
         .unwrap();
-        let stage2 = front.stage2_terms(&rs, &mut verifier, LEVEL).unwrap();
+        let stage2 = received.stage2_terms(&rs, &mut verifier, LEVEL).unwrap();
         verifier.finish().unwrap().check_eof(state).unwrap();
         check(&rs, stage2);
     }
@@ -742,19 +742,19 @@ fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
     let proven = level.prove();
     let width = shape.response_shift().unwrap().shift_bytes();
     assert_eq!(proven.proof[width], 1);
-    let front = |tamper: &dyn Fn(&mut Vec<u8>)| {
+    let receive = |tamper: &dyn Fn(&mut Vec<u8>)| {
         let mut proof = proven.proof.clone();
         tamper(&mut proof);
         let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
         let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
         ProjectedL2Received::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
     };
-    let honest = front(&|_| {}).unwrap();
+    let honest = receive(&|_| {}).unwrap();
     assert_eq!(honest.shifts, shifts_of(shape));
     assert_eq!(honest.seeds, proven.seeds);
     for byte in [0, 2] {
         assert!(matches!(
-            front(&|proof| proof[width] = byte),
+            receive(&|proof| proof[width] = byte),
             Err(AkitaError::InvalidProof)
         ));
     }
@@ -880,14 +880,14 @@ fn a_carrying_level_reads_its_successors_inner_image_shift_before_its_seeds() {
     let shape = level.shape();
     let proven = level.prove();
     let at = shape.response_shift().unwrap().shift_bytes();
-    let front = |tamper: &dyn Fn(&mut Vec<u8>)| {
+    let receive = |tamper: &dyn Fn(&mut Vec<u8>)| {
         let mut proof = proven.proof.clone();
         tamper(&mut proof);
         let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
         let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
         ProjectedL2Received::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
     };
-    let honest = front(&|_| {}).unwrap();
+    let honest = receive(&|_| {}).unwrap();
     assert_eq!(
         honest.successor_inner_image_shift(),
         Some(F::from_u64(INNER_IMAGE_SHIFT))
@@ -897,6 +897,6 @@ fn a_carrying_level_reads_its_successors_inner_image_shift_before_its_seeds() {
         &(|proof: &mut Vec<u8>| proof[at] ^= 1) as &dyn Fn(&mut Vec<u8>),
         &|proof| proof[at..at + 16].copy_from_slice(&[0xff; 16]),
     ] {
-        assert!(matches!(front(tamper), Err(AkitaError::InvalidProof)));
+        assert!(matches!(receive(tamper), Err(AkitaError::InvalidProof)));
     }
 }

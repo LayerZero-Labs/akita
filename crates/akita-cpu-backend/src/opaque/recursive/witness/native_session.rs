@@ -11,7 +11,7 @@ impl<E: Field + Ring> CpuStage2SessionHandle<E> {
     ) -> Result<Self, AkitaError> {
         if self.next_round != 0 || self.pending.is_some() {
             return Err(AkitaError::InvalidInput(
-                "negative-binary terms require a fresh session".into(),
+                "compression binary terms require a fresh session".into(),
             ));
         }
         self.prover.attach_negative_binary_weights(weights)?;

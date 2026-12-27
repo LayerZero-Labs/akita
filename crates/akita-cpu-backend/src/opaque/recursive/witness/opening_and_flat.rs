@@ -136,10 +136,10 @@ impl RecursiveWitnessFlat {
     }
 
     #[doc(hidden)]
-    pub(crate) fn from_i16_cells(cells: Vec<i16>) -> Self {
+    pub(crate) fn from_i16_coeffs(cells: Vec<i16>) -> Self {
         let live_coeff_len = cells.len();
         Self {
-            coeffs: WitnessCoeffs::from_i16_cells(cells),
+            coeffs: WitnessCoeffs::from_i16_coeffs(cells),
             live_coeff_len,
             committed_coeff_len: None,
             commitment_ring_dim: None,

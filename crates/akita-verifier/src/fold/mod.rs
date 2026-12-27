@@ -210,9 +210,9 @@ where
     };
     #[cfg(feature = "projected-l2")]
     let (norm_check, response_norm, compression) = match projected_l2 {
-        Some(front) => {
+        Some(received) => {
             let ProjectedL2Replay { terms, compression } =
-                front.stage2_terms(&rs, grinding, level)?;
+                received.stage2_terms(&rs, grinding, level)?;
             (NormCheckReplay::ProjectedL2(terms), None, compression)
         }
         None => digit_range(grinding)?,

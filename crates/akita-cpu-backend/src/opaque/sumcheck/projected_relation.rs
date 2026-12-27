@@ -422,16 +422,16 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
         projected: ProjectedL2NormCheckInputs<'_, E>,
     ) -> Result<Self, AkitaError> {
         let terms = projected.terms;
-        if projected.projections.len() != terms.projections().len()
-            || terms.projections().len() != shape.parts().len()
-            || terms.squares().len() != shape.square_sets().len()
+        if projected.projections.len() != terms.parts().len()
+            || terms.parts().len() != shape.parts().len()
+            || terms.square_sets().len() != shape.square_sets().len()
         {
             return Err(AkitaError::Internal(
                 "projected L2 Stage 2 terms differ from the level's shape".into(),
             ));
         }
         let square_quadratic: Vec<E> = terms
-            .squares()
+            .square_sets()
             .iter()
             .map(|term| *term.batching())
             .collect();
@@ -488,7 +488,7 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
         let parts = projected
             .projections
             .iter()
-            .zip(terms.projections())
+            .zip(terms.parts())
             .enumerate()
             .map(|(part, (projection, term))| {
                 let scaled: Vec<E> = term

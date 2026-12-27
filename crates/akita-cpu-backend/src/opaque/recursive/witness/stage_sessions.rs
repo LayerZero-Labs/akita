@@ -96,7 +96,7 @@ impl<E: Field + Ring + 'static> Stage2Prover<E> {
             Self::DigitRange(prover) => prover.attach_negative_binary_weights(weights),
             #[cfg(feature = "projected-l2")]
             Self::ProjectedL2(_) => Err(AkitaError::UnsupportedSchedule(
-                "negative-binary terms on a projected-L2 Stage 2 session".into(),
+                "compression binary terms on a projected-L2 Stage 2 session".into(),
             )),
         }
     }

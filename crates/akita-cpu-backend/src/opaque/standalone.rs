@@ -24,7 +24,7 @@ pub fn recursive_witness_from_i8_digits(digits: Vec<i8>) -> RecursiveWitnessBenc
 /// leaves the packed range, for a named standalone benchmark.
 pub fn recursive_witness_from_i16_coeffs(cells: Vec<i16>) -> RecursiveWitnessBenchmark {
     RecursiveWitnessBenchmark {
-        witness: super::recursive::RecursiveWitnessFlat::from_i16_cells(cells),
+        witness: super::recursive::RecursiveWitnessFlat::from_i16_coeffs(cells),
     }
 }
 

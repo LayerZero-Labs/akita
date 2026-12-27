@@ -8,7 +8,7 @@
 //! - [`project_parts`]: every part's image `y_j = Π_j·w_j` and every square
 //!   sum `S_σ = Σ_{i∈σ} w_i²`, in one streamed pass per part;
 //! - [`add_square_set_weights`]: `Σ_σ c_σ·χ_σ` on a window of the Stage 2
-//!   domain, which gives the square terms' weights;
+//!   domain, which gives the square-set terms' weights;
 //! - [`add_projection_weights`]: `Π_jᵀλ_j` on the cells of `P_j` in a
 //!   window, streamed from the sampled cores without materializing `Π_j`;
 //! - [`ProjectionBoundary`]: the round-by-round corrections that turn the

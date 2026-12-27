@@ -154,7 +154,7 @@ mod tests {
                 _ => ((i.wrapping_mul(0x9e37) % 65_536) as u16) as i16,
             };
         }
-        let wide_witness = RecursiveWitnessFlat::from_i16_cells(wide.clone())
+        let wide_witness = RecursiveWitnessFlat::from_i16_coeffs(wide.clone())
             .align_for_commitment_ring_dim(D)
             .unwrap();
         let got =
@@ -213,7 +213,7 @@ mod tests {
         cells[8_192 * D] = i16::MIN;
         cells[8_192 * D + 1] = i16::MAX;
 
-        let witness = RecursiveWitnessFlat::from_i16_cells(cells.clone())
+        let witness = RecursiveWitnessFlat::from_i16_coeffs(cells.clone())
             .align_for_commitment_ring_dim(D)
             .unwrap();
         let geometry = witness.ring_geometry::<D>().unwrap();
@@ -267,7 +267,7 @@ mod tests {
                     _ => ((i.wrapping_mul(0x9e37) % 65_536) as u16) as i16,
                 };
             }
-            let witness = RecursiveWitnessFlat::from_i16_cells(cells.clone())
+            let witness = RecursiveWitnessFlat::from_i16_coeffs(cells.clone())
                 .align_for_commitment_ring_dim(D)
                 .unwrap();
             let geometry = witness.ring_geometry::<D>().unwrap();

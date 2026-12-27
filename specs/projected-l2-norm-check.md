@@ -473,7 +473,7 @@ weight `ω₀`, linear weight `ω₁`, quadratic weight `ω₂`),
 `ω₀` is zero unless the level has a shift or a flip bit (Protocol: shifts and
 flip bits).
 
-The range-image term `batching·eq(stage1_point, ·)` and its claim
+The digit-range term `batching·eq(stage1_point, ·)` and its claim
 (`NormCheckTerms::DigitRange`) are absent. The relation, packing, trace and
 virtual-opening weights in `ω₁` are those of a digit-range level. The
 compression terms' weights at a point are
@@ -488,19 +488,19 @@ where a digit-range level takes Stage 1's final point. With
 ẽq_{I_C}(τ_C, x) := Σ_{i ∈ I_C} eq(τ_C, i)·eq(i, x)      (one multilinear function of x),
 ```
 
-the added terms (`NormCheckTerms::ProjectedL2 { squares, projection }`) are:
+the added terms (`NormCheckTerms::ProjectedL2 { square_sets, parts }`) are:
 
 | Term | `ω₁(x)` gains | `ω₂(x)` gains | `c_in` gains |
 |---|---|---|---|
-| square of `σ` | `−ρ_σ·χ̃_σ(x)` | `ρ_σ·χ̃_σ(x)` | `ρ_σ·S_σ` |
-| projection `j` | `ρ_{Π,j}·χ̃_{P_j}(x)·ṽ_j(x)`, with `v_j := Π_jᵀλ_j` on `{0,1}^ν` | | `ρ_{Π,j}·⟨λ_j, y_j⟩` |
+| square set `σ` | `−ρ_σ·χ̃_σ(x)` | `ρ_σ·χ̃_σ(x)` | `ρ_σ·S_σ` |
+| part image `j` | `ρ_{Π,j}·χ̃_{P_j}(x)·ṽ_j(x)`, with `v_j := Π_jᵀλ_j` on `{0,1}^ν` | | `ρ_{Π,j}·⟨λ_j, y_j⟩` |
 | linear sum `k` (shift) | `ρ_{L,k}·χ̃_{Z,k}(x)` | | `ρ_{L,k}·L_k` |
 | compression | | `ρ_C·ẽq_{I_C}(τ_C, x)` | `0` |
 
 Integers enter `c_in` through their canonical embedding in `F_q`. Each plan is
 sampled over the full `ν`-variable domain and applied to the zero-extended
 `w_j`, so `Σ_x χ_{P_j}(x)·v_j(x)·W(x) ≡ ⟨λ_j, Π_j w_j⟩ (mod q)`. Every `ω₂`
-entry is multilinear, so `ω₂·W̃(W̃ + 1)` has degree 3; the projection term is a
+entry is multilinear, so `ω₂·W̃(W̃ + 1)` has degree 3; the part-image term is a
 product of three multilinear functions, also degree 3. Merging `χ_{P_j}·v_j`
 into one multilinear table would change the polynomial and is not allowed.
 
@@ -1291,7 +1291,7 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 | `NormCheckTerms::{DigitRange, ProjectedL2 { square_sets, parts }}` with its `weights_at`, `ResponseNormTerm`, `RelationSumcheckWeights { public, linear, quadratic }` | `akita-types` | the Stage 2 terms both sides share and the accumulator form, with the public accumulator `ω₀`; `NormCheckTerms::weights_at` is the verifier's evaluator of the norm-check terms |
 | `RelationSumcheckTerms` | `akita-prover` (`backend/plans/relation.rs`), `akita-verifier` (`stages/stage2.rs`) | the closed Stage 2 term set, one per side because the weight sources differ; the verifier's `weights_at` returns each term's weights apart, the compression weights as `CompressionWeights { relation, binary }`, and `ω_g^{rec}(r)` and `ω_C(r)` as components |
 | plan, sampler, image codec, `eval_transpose_at_point`, `PreparedTranspose` | `akita-projection` | image acceptance and transpose |
-| `project_parts` | `akita-prover` backend | images and exact square sums of the prepared witness; defaults to a typed unsupported error |
+| `project_recursive_witness` | `akita-prover` backend | images and exact square sums of the prepared witness; defaults to a typed unsupported error |
 | `WitnessCoeffs::{Packed, I16}`, `CoeffView`, `CoeffKernel`, `RecursiveWitnessFlat::coeffs()` | `akita-cpu-backend` | one store per witness from exact values (one writer); one dispatch per kernel call; `I32`, with an `i64` fold path, for schedules whose cell bounds exceed `2^15 − 1` |
 | `FoldAccumulatorRanges`, `FoldResponse::{Narrow, Wide}` | `akita-cpu-backend` | per-range certified `i32` accumulation, exact `i64` sums |
 

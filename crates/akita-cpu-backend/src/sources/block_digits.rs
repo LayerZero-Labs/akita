@@ -484,20 +484,20 @@ impl<const D: usize> I16Rows<D> for PackedDigits<'_> {
     }
 }
 
-/// Rings of small signed cells, decoded by range for [`DecomposedDigits`].
+/// Rings of small signed coefficients, decoded by range for [`DecomposedDigits`].
 pub(crate) trait SignedRingCoeffs<const D: usize>: Sync {
-    type Cell: SmallSignedValue + Default + Send;
+    type Coeff: SmallSignedValue + Default + Send;
 
     /// Copies rings `rings` into the front of `out`.
     fn decode_rings(
         &self,
         rings: Range<usize>,
-        out: &mut [[Self::Cell; D]],
+        out: &mut [[Self::Coeff; D]],
     ) -> Result<(), AkitaError>;
 }
 
 impl<const D: usize> SignedRingCoeffs<D> for PackedDigits<'_> {
-    type Cell = i8;
+    type Coeff = i8;
 
     fn decode_rings(&self, rings: Range<usize>, out: &mut [[i8; D]]) -> Result<(), AkitaError> {
         let out = out.get_mut(..rings.len()).ok_or_else(|| {
@@ -520,10 +520,10 @@ where
     S: SignedRingCoeffs<D>,
     F: Field + CanonicalEncoding,
 {
-    type I8Scratch = (Vec<[S::Cell; D]>, Vec<[i8; D]>);
+    type I8Scratch = (Vec<[S::Coeff; D]>, Vec<[i8; D]>);
     fn i8_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I8Scratch {
         (
-            vec![[S::Cell::default(); D]; max_rings],
+            vec![[S::Coeff::default(); D]; max_rings],
             vec![[0; D]; shape.num_digits * max_rings],
         )
     }
@@ -557,10 +557,10 @@ where
     S: SignedRingCoeffs<D>,
     F: Field + CanonicalEncoding,
 {
-    type I16Scratch = (Vec<[S::Cell; D]>, Vec<[i16; D]>);
+    type I16Scratch = (Vec<[S::Coeff; D]>, Vec<[i16; D]>);
     fn i16_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I16Scratch {
         (
-            vec![[S::Cell::default(); D]; max_rings],
+            vec![[S::Coeff::default(); D]; max_rings],
             vec![[0; D]; shape.num_digits * max_rings],
         )
     }
@@ -754,7 +754,7 @@ impl<const D: usize> I16Rows<D> for I16CoeffRings<'_> {
 }
 
 impl<const D: usize> SignedRingCoeffs<D> for I16CoeffRings<'_> {
-    type Cell = i16;
+    type Coeff = i16;
 
     /// Zero-fills the rest of `out`.
     fn decode_rings(&self, rings: Range<usize>, out: &mut [[i16; D]]) -> Result<(), AkitaError> {

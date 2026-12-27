@@ -90,9 +90,9 @@ impl<const D: usize> CoeffKernel for TensorPack<D> {
             }
         }
         match self.extension_degree {
-            2 => pack_slab::<S, D, 2>(view),
-            4 => pack_slab::<S, D, 4>(view),
-            8 => pack_slab::<S, D, 8>(view),
+            2 => pack_view::<S, D, 2>(view),
+            4 => pack_view::<S, D, 4>(view),
+            8 => pack_view::<S, D, 8>(view),
             _ => Err(AkitaError::InvalidInput(format!(
                 "unsupported ring-subfield extension degree {}",
                 self.extension_degree
@@ -101,7 +101,7 @@ impl<const D: usize> CoeffKernel for TensorPack<D> {
     }
 }
 
-fn pack_slab<S: CoeffView, const D: usize, const K: usize>(
+fn pack_view<S: CoeffView, const D: usize, const K: usize>(
     view: S,
 ) -> Result<WitnessCoeffs, AkitaError> {
     SubfieldParams::<D, K>::new()?;
@@ -116,12 +116,12 @@ fn pack_slab<S: CoeffView, const D: usize, const K: usize>(
     }
     let extrema = view.extrema();
     if extrema.fits_balanced_log_basis(7) {
-        return pack_slab_i8::<S, D, K>(view, len, output_len);
+        return pack_view_i8::<S, D, K>(view, len, output_len);
     }
     if extrema.fits_balanced_log_basis(15) {
-        return pack_slab_i16_unchecked::<S, D, K>(view, len, output_len);
+        return pack_view_i16_unchecked::<S, D, K>(view, len, output_len);
     }
-    pack_slab_i16_checked::<S, D, K>(view, len, output_len)
+    pack_view_i16_checked::<S, D, K>(view, len, output_len)
 }
 
 #[inline(always)]
@@ -137,7 +137,7 @@ fn read_ring<S: CoeffView, const D: usize>(
     Ok(src)
 }
 
-fn pack_slab_i8<S: CoeffView, const D: usize, const K: usize>(
+fn pack_view_i8<S: CoeffView, const D: usize, const K: usize>(
     view: S,
     len: usize,
     output_len: usize,
@@ -172,7 +172,7 @@ fn pack_slab_i8<S: CoeffView, const D: usize, const K: usize>(
     ))
 }
 
-fn pack_slab_i16_unchecked<S: CoeffView, const D: usize, const K: usize>(
+fn pack_view_i16_unchecked<S: CoeffView, const D: usize, const K: usize>(
     view: S,
     len: usize,
     output_len: usize,
@@ -207,13 +207,13 @@ fn pack_slab_i16_unchecked<S: CoeffView, const D: usize, const K: usize>(
     };
     #[cfg(not(feature = "parallel"))]
     let (min, max) = pack_run((0, rings))?;
-    Ok(WitnessCoeffs::from_i16_cells_with_extrema(
+    Ok(WitnessCoeffs::from_i16_coeffs_with_extrema(
         packed,
         CoeffExtrema::from_min_max(min, max),
     ))
 }
 
-fn pack_slab_i16_checked<S: CoeffView, const D: usize, const K: usize>(
+fn pack_view_i16_checked<S: CoeffView, const D: usize, const K: usize>(
     view: S,
     len: usize,
     output_len: usize,
@@ -255,7 +255,7 @@ fn pack_slab_i16_checked<S: CoeffView, const D: usize, const K: usize>(
     };
     #[cfg(not(feature = "parallel"))]
     let (min, max) = pack_run((0, rings))?;
-    Ok(WitnessCoeffs::from_i16_cells_with_extrema(
+    Ok(WitnessCoeffs::from_i16_coeffs_with_extrema(
         packed,
         CoeffExtrema::from_min_max(min, max),
     ))
@@ -571,7 +571,7 @@ mod tests {
         overflow[1] = 20_000;
         overflow[33] = 20_000;
         assert!(
-            tensor_pack_recursive_witness::<F, E, 64>(&RecursiveWitnessFlat::from_i16_cells(
+            tensor_pack_recursive_witness::<F, E, 64>(&RecursiveWitnessFlat::from_i16_coeffs(
                 overflow
             ))
             .is_err()
@@ -665,7 +665,7 @@ mod tests {
         let len = PACK_GUARD + 3 * PACK_TASK;
         let mut overflowing = vec![0i16; len];
         overflowing[len - PACK_D..].fill(i16::MAX);
-        let overflow_witness = RecursiveWitnessFlat::from_i16_cells(overflowing);
+        let overflow_witness = RecursiveWitnessFlat::from_i16_coeffs(overflowing);
         assert!(matches!(
             overflow_witness.coeffs().dispatch(TensorPack::<PACK_D> {
                 extension_degree: 4,
@@ -772,7 +772,7 @@ mod tests {
                         })
                         .collect();
                     if checked_path {
-                        // Force `pack_slab_i16_checked` via c0 extrema and an
+                        // Force `pack_view_i16_checked` via c0 extrema and an
                         // asymmetric pair whose sum and difference still fit `i16`.
                         cells[0] = i16::MIN;
                         if len >= PACK_D {
@@ -874,7 +874,7 @@ mod tests {
             .collect();
         cells[0] = i16::MIN;
         cells[PACK_D / 2] = i16::MAX;
-        let witness = RecursiveWitnessFlat::from_i16_cells(cells.clone());
+        let witness = RecursiveWitnessFlat::from_i16_coeffs(cells.clone());
         let packed = tensor_pack_recursive_witness::<F, E, PACK_D>(&witness).unwrap();
         assert_eq!(packed.live_coeff_len(), len);
         assert_canonical_and_exact(packed.coeffs(), &cells, 2);

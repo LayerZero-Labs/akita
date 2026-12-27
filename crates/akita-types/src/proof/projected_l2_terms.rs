@@ -132,13 +132,13 @@ impl<E> PartImageTerm<E> {
 }
 
 impl<E> ProjectedL2Terms<E> {
-    /// The square terms, in square-set order.
-    pub fn squares(&self) -> &[SquareSetTerm<E>] {
+    /// The square-set terms, in square-set order.
+    pub fn square_sets(&self) -> &[SquareSetTerm<E>] {
         &self.square_sets
     }
 
-    /// The projection terms, in part order.
-    pub fn projections(&self) -> &[PartImageTerm<E>] {
+    /// The part-image terms, in part order.
+    pub fn parts(&self) -> &[PartImageTerm<E>] {
         &self.parts
     }
 
@@ -315,16 +315,16 @@ impl<E: Field> ProjectedL2Terms<E> {
     }
 }
 
-/// The square, projection and linear-sum terms' weights at `point`.
+/// The square-set, part-image and linear-sum terms' weights at `point`.
 pub(super) fn weights_at<E: Field + 'static>(
-    squares: &[SquareSetTerm<E>],
-    projection: &[PartImageTerm<E>],
+    square_sets: &[SquareSetTerm<E>],
+    parts: &[PartImageTerm<E>],
     linear_sums: &[LinearSumTerm<E>],
     point: &[E],
 ) -> Result<RelationSumcheckWeights<E>, AkitaError> {
-    let mut part_indicators = vec![E::zero(); projection.len()];
+    let mut part_indicators = vec![E::zero(); parts.len()];
     let mut weights = RelationSumcheckWeights::linear(E::zero());
-    for square in squares {
+    for square in square_sets {
         let indicator = square.cells.indicator_at(point)?;
         *part_indicators.get_mut(square.part).ok_or_else(|| {
             AkitaError::InvalidInput("a projected L2 square set names no part".into())
@@ -333,7 +333,7 @@ pub(super) fn weights_at<E: Field + 'static>(
         weights.linear -= weight;
         weights.quadratic += weight;
     }
-    for (term, part_indicator) in projection.iter().zip(part_indicators) {
+    for (term, part_indicator) in parts.iter().zip(part_indicators) {
         let transpose = eval_transpose_at_point(&term.plan, term.seed, &term.lambda, point)?;
         weights.linear += term.batching * part_indicator * transpose;
     }
@@ -343,21 +343,17 @@ pub(super) fn weights_at<E: Field + 'static>(
     Ok(weights)
 }
 
-/// The square, projection and linear-sum terms' share of the Stage 2 input
-/// claim.
+/// The square-set, part-image and linear-sum terms' share of the Stage 2
+/// input claim.
 pub(super) fn claim<E: Field>(
-    squares: &[SquareSetTerm<E>],
-    projection: &[PartImageTerm<E>],
+    square_sets: &[SquareSetTerm<E>],
+    parts: &[PartImageTerm<E>],
     linear_sums: &[LinearSumTerm<E>],
 ) -> E {
-    squares
+    square_sets
         .iter()
         .map(|square| square.batching * square.square_sum)
-        .chain(
-            projection
-                .iter()
-                .map(|term| term.batching * term.image_claim),
-        )
+        .chain(parts.iter().map(|term| term.batching * term.image_claim))
         .chain(
             linear_sums
                 .iter()

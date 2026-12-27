@@ -41,7 +41,7 @@ where
 {
     pub(super) instance: RingRelationInstance<F>,
     pub(super) committed: CommittedNextWitness<F, B::WitnessHandle, B::CommitmentMaterialHandle>,
-    pub(super) front: AcceptedProjection<F>,
+    pub(super) accepted: AcceptedProjection<F>,
 }
 
 /// The top-carry shifts of a level's own segments, sent before its shift message:
@@ -66,7 +66,7 @@ pub(super) struct AcceptedProjection<F> {
 
 /// A projected-L2 level's accepted projection with its image challenges `λ`.
 pub(super) struct ChallengedProjection<F, E> {
-    front: AcceptedProjection<F>,
+    accepted: AcceptedProjection<F>,
     lambda: Vec<E>,
 }
 
@@ -162,7 +162,7 @@ where
             Ok::<_, FoldResponseError>(Some(ProjectedFold {
                 instance,
                 committed,
-                front: AcceptedProjection {
+                accepted: AcceptedProjection {
                     shifts,
                     segment_shifts,
                     seeds,
@@ -199,7 +199,7 @@ impl<F: Field + CanonicalEncoding> AcceptedProjection<F> {
             shape.image_challenges(),
         )?;
         Ok(ChallengedProjection {
-            front: self,
+            accepted: self,
             lambda,
         })
     }
@@ -230,7 +230,7 @@ impl<F: Field + CanonicalEncoding, E: Field> ChallengedProjection<F, E> {
             seeds,
             projections,
             message,
-        } = self.front;
+        } = self.accepted;
         let terms = ProjectedL2Terms::new(
             shape,
             &seeds,

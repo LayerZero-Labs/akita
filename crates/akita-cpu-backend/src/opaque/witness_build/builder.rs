@@ -149,7 +149,7 @@ impl CpuRecursiveWitnessBuilder {
     pub(crate) fn finish(self) -> Result<WitnessCoeffs, AkitaError> {
         match self.cells {
             BuilderCells::Packed(writer) => writer.finish().map(WitnessCoeffs::Packed),
-            BuilderCells::I16 { cells, .. } => Ok(WitnessCoeffs::from_i16_cells(cells)),
+            BuilderCells::I16 { cells, .. } => Ok(WitnessCoeffs::from_i16_coeffs(cells)),
         }
     }
 

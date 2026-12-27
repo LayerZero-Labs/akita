@@ -88,13 +88,13 @@ impl I16Coeffs {
 impl WitnessCoeffs {
     /// The canonical store of `cells`: packed when every cell is a signed
     /// byte, otherwise `I16`.
-    pub fn from_i16_cells(cells: Vec<i16>) -> Self {
+    pub fn from_i16_coeffs(cells: Vec<i16>) -> Self {
         let extrema = cell_extrema(&cells);
-        Self::from_i16_cells_with_extrema(cells, extrema)
+        Self::from_i16_coeffs_with_extrema(cells, extrema)
     }
 
     /// Canonical store of `cells` when `extrema` are already exact for `cells`.
-    pub(crate) fn from_i16_cells_with_extrema(cells: Vec<i16>, extrema: CoeffExtrema) -> Self {
+    pub(crate) fn from_i16_coeffs_with_extrema(cells: Vec<i16>, extrema: CoeffExtrema) -> Self {
         debug_assert_eq!(extrema, cell_extrema(&cells));
         if extrema.fits_packed() {
             return Self::Packed(PackedSignedDigits::from_i8_digits_auto(
@@ -131,8 +131,11 @@ impl<'a> I16CoeffView<'a> {
         }
     }
 
-    /// The first `num_rings` rings of `D` consecutive cells, zero-padded.
-    fn ring_cells<const D: usize>(self, num_rings: usize) -> Result<I16CoeffRings<'a>, AkitaError> {
+    /// The first `num_rings` rings of `D` consecutive coefficients, zero-padded.
+    fn ring_coeffs<const D: usize>(
+        self,
+        num_rings: usize,
+    ) -> Result<I16CoeffRings<'a>, AkitaError> {
         checked::product([num_rings, D])
             .ok_or_else(|| AkitaError::InvalidInput("ring source extent overflow".into()))?;
         Ok(I16CoeffRings {
@@ -147,7 +150,7 @@ impl CoeffView for I16CoeffView<'_> {
     type Coeff = i16;
 
     fn store(cells: Vec<i16>) -> WitnessCoeffs {
-        WitnessCoeffs::from_i16_cells(cells)
+        WitnessCoeffs::from_i16_coeffs(cells)
     }
 
     #[inline(always)]
@@ -192,14 +195,14 @@ impl CoeffView for I16CoeffView<'_> {
         self,
         num_rings: usize,
     ) -> Result<impl RingValueSource<F, D>, AkitaError> {
-        self.ring_cells::<D>(num_rings)
+        self.ring_coeffs::<D>(num_rings)
     }
 
     fn block_digits<const D: usize>(
         self,
         num_rings: usize,
     ) -> Result<impl BlockDigits<D> + I8Rows<D> + I16Rows<D>, AkitaError> {
-        self.ring_cells::<D>(num_rings)
+        self.ring_coeffs::<D>(num_rings)
     }
 
     fn decomposed_digits<F: Field + CanonicalEncoding, const D: usize>(
@@ -208,7 +211,7 @@ impl CoeffView for I16CoeffView<'_> {
         params: BalancedDecomposePow2Params<F>,
     ) -> Result<impl I8Rows<D> + I16Rows<D>, AkitaError> {
         Ok(DecomposedDigits {
-            rings: self.ring_cells::<D>(num_rings)?,
+            rings: self.ring_coeffs::<D>(num_rings)?,
             params,
         })
     }

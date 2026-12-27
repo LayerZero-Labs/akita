@@ -126,7 +126,7 @@ pub struct RelationSumcheckTerms<'a, F: Field, E: Field> {
 /// A level's Stage 2 norm-check inputs.
 #[derive(Clone, Copy)]
 pub enum NormCheckInputs<'a, E: Field> {
-    /// A digit-range level's range image: Stage 1's final point `r₁`, the
+    /// A digit-range level's terms: Stage 1's final point `r₁`, the
     /// range image `s₁` and its batching coefficient `γ`.
     DigitRange {
         point: &'a [E],

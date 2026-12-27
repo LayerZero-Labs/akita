@@ -134,7 +134,7 @@ pub enum NormCheckTerms<'a, E, V = E> {
 }
 
 impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
-    /// The range image's terms: Stage 1's final point `r₁`, the range image
+    /// The digit-range terms: Stage 1's final point `r₁`, the range image
     /// `s₁` and its batching coefficient `γ`; `None` for another norm check's
     /// terms.
     pub const fn range_image(&self) -> Option<(&'a [E], &V, E)> {
@@ -178,8 +178,8 @@ impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
     }
 
     /// The terms' share of the Stage 2 input claim in a claim algebra:
-    /// `scale(s₁, γ)` for a range image, whose value the claim type holds, and
-    /// `constant(c)` for terms whose share `c` is public.
+    /// `scale(s₁, γ)` for the digit-range terms, whose `s₁` the claim type
+    /// holds, and `constant(c)` for terms whose share `c` is public.
     pub fn claim_with<C>(
         &self,
         scale: impl FnOnce(&V, E) -> C,

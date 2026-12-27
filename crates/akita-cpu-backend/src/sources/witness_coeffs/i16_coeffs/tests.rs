@@ -20,7 +20,7 @@ const N_A: usize = 2;
 #[test]
 fn le_bytes_round_trip_the_i16_extremes() {
     let WitnessCoeffs::I16(cells) =
-        WitnessCoeffs::from_i16_cells(vec![i16::MIN, i16::MAX, -1, 0, 1])
+        WitnessCoeffs::from_i16_coeffs(vec![i16::MIN, i16::MAX, -1, 0, 1])
     else {
         panic!("cells beyond a signed byte store 16-bit");
     };
@@ -58,10 +58,10 @@ fn the_16_bit_decoder_rejects_a_wrong_length_and_signed_byte_cells() {
 
 #[test]
 fn cells_store_packed_until_one_leaves_a_signed_byte() {
-    let packed = WitnessCoeffs::from_i16_cells(vec![127, -128, 0]);
+    let packed = WitnessCoeffs::from_i16_coeffs(vec![127, -128, 0]);
     assert_eq!(packed.packed().unwrap().decode(), [127, -128, 0]);
     for wide in [128, -129, 32_767, -32_767, i16::MIN] {
-        let coeffs = WitnessCoeffs::from_i16_cells(vec![127, wide, -128]);
+        let coeffs = WitnessCoeffs::from_i16_coeffs(vec![127, wide, -128]);
         let WitnessCoeffs::I16(cells) = &coeffs else {
             panic!("{wide} leaves a signed byte");
         };
@@ -74,7 +74,7 @@ fn the_16_bit_first_bind_folds_the_lifted_cells() {
     let mut rng = StdRng::seed_from_u64(0x16b1);
     let mut cells: Vec<i16> = (0..1001).map(|_| rng.gen()).collect();
     cells[..4].copy_from_slice(&[i16::MIN, i16::MAX, i16::MAX, i16::MIN]);
-    let coeffs = WitnessCoeffs::from_i16_cells(cells.clone());
+    let coeffs = WitnessCoeffs::from_i16_coeffs(cells.clone());
     assert!(matches!(coeffs, WitnessCoeffs::I16(_)));
     let r = F::from_u64(0x1234_5678_9abc_def0);
     let lift = |cell: i16| F::from_i64(i64::from(cell));

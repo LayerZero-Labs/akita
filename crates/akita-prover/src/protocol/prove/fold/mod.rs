@@ -731,7 +731,7 @@ where
             let projected::ProjectedFold {
                 instance,
                 committed,
-                front,
+                accepted,
             } = projected::attempt_fold::<F, E, B, C>(
                 &consumer_ctx,
                 &pending,
@@ -747,7 +747,7 @@ where
                     inner_image: inner_image_shift,
                 },
             )?;
-            (instance, committed, Some(front))
+            (instance, committed, Some(accepted))
         }
     };
     let CommittedNextWitness {
@@ -772,7 +772,9 @@ where
     let successor_inner_image_shift = None;
     #[cfg(feature = "projected-l2")]
     let projected = projected
-        .map(|front| front.draw_lambda::<E, C>(grinding, fold_level, projected_shape(&fold_shape)?))
+        .map(|accepted| {
+            accepted.draw_lambda::<E, C>(grinding, fold_level, projected_shape(&fold_shape)?)
+        })
         .transpose()?;
     // A prover without the projected L2 norm check accepts no projection.
     #[cfg(not(feature = "projected-l2"))]
@@ -845,11 +847,11 @@ where
             )
         }
         #[cfg(feature = "projected-l2")]
-        Some(front) => {
+        Some(challenged) => {
             let compression_batching =
                 prepare_compression_binary::<F, E, _, C>(grinding, fold_level, &rs)?;
             (
-                NormCheckProof::ProjectedL2(front.terms::<C>(
+                NormCheckProof::ProjectedL2(challenged.terms::<C>(
                     grinding,
                     fold_level,
                     projected_shape(&fold_shape)?,

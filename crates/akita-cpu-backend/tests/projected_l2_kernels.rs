@@ -209,7 +209,7 @@ fn an_i16_store_projects_at_the_cell_extremes() {
         cells[i] = cell;
     }
     let message = project_parts(
-        &WitnessCoeffs::from_i16_cells(cells.clone()),
+        &WitnessCoeffs::from_i16_coeffs(cells.clone()),
         &level.shape,
         &projections(&level.shape),
         None,
@@ -268,7 +268,7 @@ fn a_shifted_level_sends_each_planes_digit_sum() {
             expected[plane] += i128::from(digits[plane]);
         }
     }
-    let coeffs = WitnessCoeffs::from_i16_cells(cells.clone());
+    let coeffs = WitnessCoeffs::from_i16_coeffs(cells.clone());
     let message = project_parts(&coeffs, shape, &projections(shape), Some(shift))
         .unwrap()
         .expect("an honest image passes its plan");
@@ -435,7 +435,7 @@ fn interpolate(values: [F; 4], r: F) -> F {
 }
 
 /// A Stage 2 sumcheck over the prover's tables (the square weights, each
-/// part's merged projection term `χ_{P_j}·Π_jᵀ(ρ_{Π,j}·λ_j)` in the linear
+/// part's merged part-image term `χ_{P_j}·Π_jᵀ(ρ_{Π,j}·λ_j)` in the linear
 /// table, and the straddling-pair corrections) meets the verifier: its
 /// first round sums to the input claim, every round to the previous
 /// round's value, and the last value to the verifier's weights at the

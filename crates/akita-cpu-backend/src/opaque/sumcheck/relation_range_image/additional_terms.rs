@@ -111,7 +111,7 @@ impl<E: Field + Ring> CompressionBinaryTerm<E> {
 /// Sparse Stage-2 addend over the canonical witness table.
 ///
 /// Only the sparse linear weights (compression relation, and response-norm
-/// weights that do not factor) and the negative-binary weights are retained.
+/// weights that do not factor) and the compression binary weights are retained.
 /// Witness values are read from `RelationRangeImageProver`'s existing compact
 /// or folded table, avoiding a full-domain field copy and keeping the addend's
 /// work proportional to its live support.

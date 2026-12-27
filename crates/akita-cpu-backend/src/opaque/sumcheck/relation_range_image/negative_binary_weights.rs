@@ -16,7 +16,7 @@ impl<E: Field + Ring> RelationRangeImageProver<E> {
         }
         if self.state.rounds_completed != 0 || self.state.additional_relation_terms.is_some() {
             return Err(AkitaError::InvalidInput(
-                "negative-binary terms require a fresh relation session".into(),
+                "compression binary terms require a fresh relation session".into(),
             ));
         }
         let domain_len = checked::pow2(self.state.num_vars).ok_or(AkitaError::InvalidProof)?;
@@ -28,7 +28,8 @@ impl<E: Field + Ring> RelationRangeImageProver<E> {
         for (index, binary) in weights {
             if index >= domain_len || previous.is_some_and(|previous| index <= previous) {
                 return Err(AkitaError::InvalidInput(
-                    "negative-binary weights are outside the domain or not strictly sorted".into(),
+                    "compression binary weights are outside the domain or not strictly sorted"
+                        .into(),
                 ));
             }
             previous = Some(index);
