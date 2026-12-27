@@ -8,6 +8,7 @@ mod decompose_fold_partitioned;
 mod narrow_accum;
 mod rotated_accum;
 mod shifted_accum;
+mod wide_shifted_accum;
 mod windowed_accum;
 
 pub use decompose_fold_partitioned::balanced_ring_decompose_fold_partitioned;
