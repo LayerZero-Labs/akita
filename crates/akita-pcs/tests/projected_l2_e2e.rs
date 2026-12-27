@@ -8,8 +8,9 @@
 //! response bound needs. Each proof's length matches the schedule's byte
 //! model, and its commitment and proof bytes are pinned by a golden line. A
 //! backend that fails the first image check drives the level through a
-//! second fold attempt. The first schedule with the level's response
-//! shifted proves and verifies under its own golden line.
+//! second fold attempt. Each schedule with the level's response shifted
+//! proves and verifies under its own golden line; the one ending at the level
+//! is planned over quotient-lift relations.
 
 #![allow(missing_docs)]
 
@@ -224,10 +225,7 @@ fn planned_catalog<Cfg: CommitmentConfig>(
         )
         .unwrap()
         .unwrap();
-        assert_eq!(
-            (repriced.output_rank(), repriced.input_width()),
-            (a.output_rank(), a.input_width())
-        );
+        assert_eq!(repriced.output_rank(), a.output_rank());
         params.own_group_mut().profile.inner.matrix = repriced;
         if suffix == ProjectedL2Suffix::Terminal {
             reprice_terminal(&mut planned.schedule, &policy);
@@ -252,9 +250,10 @@ fn planned_catalog<Cfg: CommitmentConfig>(
 }
 
 /// Re-price the terminal of `schedule`, which reads its projected-L2 level,
-/// at the acceptance cap of that level's witness energy: A at the cap and
-/// the response shape at `X_term = min(⌊√cap⌋, β_∞)`. The re-priced A keeps
-/// its rank, so the schedule's geometry stands.
+/// at the acceptance cap of that level's witness energy: A at the cap, and
+/// the response shape at `X_term = min(⌊√cap⌋, β_∞)` in the cells the policy
+/// fixes for it. The re-priced A keeps its rank, so the schedule's geometry
+/// stands.
 fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
     let level = &schedule.recursive_folds[PLACEMENT.fold_level - 1].params;
     let energy = level
@@ -290,10 +289,7 @@ fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(
-        (repriced.output_rank(), repriced.input_width()),
-        (a.output_rank(), a.input_width())
-    );
+    assert_eq!(repriced.output_rank(), a.output_rank());
     terminal.inner.matrix = repriced;
     let encoding_scale = cap.isqrt().min(
         terminal
@@ -303,6 +299,9 @@ fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
     terminal.response_shape =
         TerminalResponseShape::derive(terminal, encoding_scale, policy.terminal_response_policy)
             .unwrap();
+    schedule
+        .fix_terminal_coeff_width(policy.terminal_response_policy, policy.claim_ext_degree)
+        .unwrap();
 }
 
 const SHA3_256_EMPTY: [u8; 32] = [
