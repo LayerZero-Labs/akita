@@ -7,8 +7,7 @@ use akita_error::AkitaError;
 
 use super::{CommittedSourceEncoding, FoldPredecessor, FoldSchedule, FoldSuccessor};
 use crate::layout::projected_l2::{
-    field_segment_digit_abs, projected_digit_abs, response_top_plane, top_plane_scale,
-    TopPlaneScale,
+    field_segment_digit_abs, projected_digit_abs, response_top_plane, ResponsePlaneWeights,
 };
 use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{
@@ -361,14 +360,13 @@ fn exact_commit_abs(inner: &InnerRoleParams, cells: Option<WitnessCoeffBound>) -
 
 /// Bound on the top fold digit of a response coefficient of magnitude at most
 /// `response`, under the response digits `digits`: `⌊(response + H_low)/M⌋`
-/// ([`top_plane_scale`]), which is `response` itself at `δ = 1`.
+/// ([`ResponsePlaneWeights`]), which is `response` itself at `δ = 1`.
 fn top_fold_digit_abs(digits: GadgetDigits, response: u128) -> Result<u128, AkitaError> {
-    let TopPlaneScale {
-        top_scale,
-        low_reach,
-        ..
-    } = top_plane_scale(digits).ok_or_else(overflow)?;
-    Ok(response.checked_add(low_reach).ok_or_else(overflow)? / top_scale)
+    let weights = ResponsePlaneWeights::of(digits).ok_or_else(overflow)?;
+    Ok(response
+        .checked_add(weights.low_reach)
+        .ok_or_else(overflow)?
+        / weights.top_weight)
 }
 
 /// Worst-case `||z||_inf` of a response `z = sum c_{p,b} * s_{p,b}` over

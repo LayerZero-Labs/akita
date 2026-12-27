@@ -10,46 +10,20 @@
 //! Every bound below reads the acceptance cap `Z_acc ≥ ‖z‖²`, and rounds each
 //! square root up, so each is at least its real-valued formula.
 
-use super::{response_top_plane, top_plane_scale, TopPlaneScale};
+use super::{response_top_plane, ResponsePlaneWeights};
 use crate::layout::digit_math::isqrt_ceil;
-use crate::signed_digit::balanced_digit_abs;
+use crate::signed_digit::balanced_signed_digit_abs_bound;
 use crate::sis::decomposition_digits::checked_digit_series;
 use crate::GadgetDigits;
 use akita_error::AkitaError;
 
-/// The planes' integers: `B`, `δ`, `M`, `L` and `H_low`.
-#[derive(Clone, Copy)]
-struct PlaneScale {
-    radix: u128,
-    top_scale: u128,
-    low_weights: u128,
-    low_reach: u128,
-}
-
-impl PlaneScale {
-    /// `None` at one plane, below radix 2, or on overflow.
-    fn of(digits: GadgetDigits) -> Option<Self> {
-        if response_top_plane(digits).ok()? == 0 || digits.log_basis == 0 {
-            return None;
-        }
-        let radix = 1u128.checked_shl(digits.log_basis)?;
-        let TopPlaneScale {
-            top_scale,
-            low_weights,
-            low_reach,
-        } = top_plane_scale(digits)?;
-        Some(Self {
-            radix,
-            top_scale,
-            low_weights,
-            low_reach,
-        })
+/// The plane weights of a shifted response; `None` at one plane, below radix
+/// 2, or on overflow.
+fn shifted_plane_weights(digits: GadgetDigits) -> Option<ResponsePlaneWeights> {
+    if response_top_plane(digits).ok()? == 0 {
+        return None;
     }
-
-    /// `B² + 2`, twelve times `u_B`.
-    fn twelve_u(self) -> Option<u128> {
-        self.radix.checked_mul(self.radix)?.checked_add(2)
-    }
+    ResponsePlaneWeights::of(digits)
 }
 
 /// `a + b mod q` for `a, b < q`.
@@ -102,8 +76,8 @@ pub(crate) fn shifted_field_segment_cap(digits: GadgetDigits, scalars: u128) -> 
 
 /// `⌈N·u_B⌉`, the cap of a lower plane of `cells` cells.
 pub(crate) fn shifted_lower_plane_cap(digits: GadgetDigits, cells: u128) -> Option<u128> {
-    let scale = PlaneScale::of(digits)?;
-    Some(scale.twelve_u()?.checked_mul(cells)?.div_ceil(12))
+    let weights = shifted_plane_weights(digits)?;
+    Some(weights.twelve_u()?.checked_mul(cells)?.div_ceil(12))
 }
 
 /// `⌈((√Z_acc + Λ)/M)² + N/4⌉`, the cap of the top plane of `cells` cells:
@@ -114,24 +88,24 @@ pub(crate) fn shifted_top_plane_cap(
     digits: GadgetDigits,
     cells: u128,
 ) -> Option<u128> {
-    let scale = PlaneScale::of(digits)?;
-    let twelve_u = scale.twelve_u()?;
+    let weights = shifted_plane_weights(digits)?;
+    let twelve_u = weights.twelve_u()?;
     let cross = isqrt_ceil(
         acceptance_cap
             .checked_mul(cells)?
             .checked_mul(twelve_u)?
             .div_ceil(3),
     );
-    let square_scale = scale.top_scale.checked_mul(scale.top_scale)?;
+    let square_scale = weights.top_weight.checked_mul(weights.top_weight)?;
     let numerator = acceptance_cap
         .checked_mul(12)?
         .checked_add(
             cells
                 .checked_mul(twelve_u)?
-                .checked_mul(scale.low_weights)?
-                .checked_mul(scale.low_weights)?,
+                .checked_mul(weights.low_weight_sum)?
+                .checked_mul(weights.low_weight_sum)?,
         )?
-        .checked_add(scale.low_weights.checked_mul(12)?.checked_mul(cross)?)?
+        .checked_add(weights.low_weight_sum.checked_mul(12)?.checked_mul(cross)?)?
         .checked_add(cells.checked_mul(3)?.checked_mul(square_scale)?)?;
     Some(numerator.div_ceil(square_scale.checked_mul(12)?))
 }
@@ -145,16 +119,16 @@ pub(crate) fn shifted_response_norm_cap(
     digits: GadgetDigits,
     cells: u128,
 ) -> Option<u128> {
-    let scale = PlaneScale::of(digits)?;
+    let weights = shifted_plane_weights(digits)?;
     if cells == 0 {
         return None;
     }
     let lambda_term = isqrt_ceil(
         cells
             .checked_mul(cells)?
-            .checked_mul(scale.low_weights)?
-            .checked_mul(scale.low_weights)?
-            .checked_mul(scale.twelve_u()?)?
+            .checked_mul(weights.low_weight_sum)?
+            .checked_mul(weights.low_weight_sum)?
+            .checked_mul(weights.twelve_u()?)?
             .div_ceil(3),
     );
     let root = isqrt_ceil(cells.checked_mul(acceptance_cap)?)
@@ -174,25 +148,20 @@ pub(crate) fn response_shift_bound(
     digits: GadgetDigits,
     cells: u128,
 ) -> Option<u128> {
-    let scale = PlaneScale::of(digits)?;
+    let weights = shifted_plane_weights(digits)?;
     if cells == 0 {
         return None;
     }
     let rms = isqrt_ceil(acceptance_cap.div_ceil(cells));
     let doubled = rms
-        .checked_add(scale.low_reach.checked_mul(2)?)?
+        .checked_add(weights.low_reach.checked_mul(2)?)?
         .checked_mul(2)?
-        .checked_add(scale.top_scale)?;
-    let recentering = doubled / scale.top_scale.checked_mul(2)?;
-    scale
+        .checked_add(weights.top_weight)?;
+    let recentering = doubled / weights.top_weight.checked_mul(2)?;
+    weights
         .low_reach
-        .checked_add(scale.top_scale.checked_mul(recentering)?)
+        .checked_add(weights.top_weight.checked_mul(recentering)?)
 }
-
-/// Largest response radix [`choose_response_shift`] scans, `2^16`: a lower
-/// digit of a larger radix leaves every witness cell store, so prover
-/// admission refuses such a level first.
-const MAX_SHIFT_LOG_RADIX: u32 = 16;
 
 /// The shift `T` the prover sends for the response coefficients `z` under
 /// the response digits `digits` (`δ ≥ 2`).
@@ -208,20 +177,20 @@ const MAX_SHIFT_LOG_RADIX: u32 = 16;
 /// # Errors
 ///
 /// Returns [`AkitaError::InvalidInput`] on an empty response, at one plane,
-/// outside radices `2..=2^16`, and when an intermediate leaves `i128`.
+/// at a radix whose balanced digits no witness cell stores
+/// ([`crate::SignedDigitKernel::for_log_basis`]), and when an intermediate
+/// leaves `i128`.
 pub fn choose_response_shift<C: Copy + Into<i128>>(
     z: &[C],
     digits: GadgetDigits,
 ) -> Result<i128, AkitaError> {
     let invalid = |detail: &str| AkitaError::InvalidInput(format!("response shift: {detail}"));
-    if digits.log_basis > MAX_SHIFT_LOG_RADIX {
-        return Err(invalid("the radix is above 2^16"));
-    }
-    let scale = PlaneScale::of(digits).ok_or_else(|| invalid("not a digit-norm response"))?;
-    let radix = i128::try_from(scale.radix).map_err(|_| invalid("the radix leaves i128"))?;
-    let half = balanced_digit_abs(digits.log_basis)
-        .and_then(|half| i128::try_from(half).ok())
-        .ok_or_else(|| invalid("not a digit-norm response"))?;
+    let half = balanced_signed_digit_abs_bound(digits.log_basis)
+        .map(i128::from)
+        .ok_or_else(|| invalid("no witness cell stores the radix's digits"))?;
+    let weights =
+        shifted_plane_weights(digits).ok_or_else(|| invalid("not a digit-norm response"))?;
+    let radix = i128::try_from(weights.radix).map_err(|_| invalid("the radix leaves i128"))?;
     let count = i128::try_from(z.len()).map_err(|_| invalid("too many coefficients"))?;
     if count == 0 {
         return Err(invalid("no coefficient"));

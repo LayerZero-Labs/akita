@@ -1050,7 +1050,8 @@ fn rejects_a_shift_off_whole_planes_or_on_the_direct_route() {
 }
 
 /// A shifted level's plane count is checked against its stored pieces
-/// before anything is sized by it, and every plane has its one piece.
+/// before anything is sized by it, every plane has its one piece, and the
+/// planes divide their span.
 #[test]
 fn a_shifted_level_refuses_a_plane_count_its_pieces_do_not_hold() {
     let fixture = shifted_fixture();
@@ -1070,6 +1071,18 @@ fn a_shifted_level_refuses_a_plane_count_its_pieces_do_not_hold() {
     let error = lp.projected_response_shift_bound().unwrap_err();
     assert!(
         matches!(&error, AkitaError::InvalidSetup(message) if message.contains("not whole planes")),
+        "{error:?}"
+    );
+
+    let mut lp = fixture.lp.clone();
+    for piece in &mut lp.projected_l2.as_mut().unwrap().pieces {
+        if matches!(piece.cells, ProjectedCells::ResponsePlane { .. }) {
+            piece.end -= 1;
+        }
+    }
+    let error = lp.projected_response_shift_bound().unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::InvalidSetup(message) if message.contains("do not divide its span")),
         "{error:?}"
     );
 }
