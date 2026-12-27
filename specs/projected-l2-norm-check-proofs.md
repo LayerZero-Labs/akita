@@ -185,6 +185,12 @@ the relation is decidable in polynomial time, refers to no later challenge and
 no short opening of the successor payload (`Q_j` and the caps are schedule
 constants), and refers to no norm message.
 
+Nothing in the relation reads a bound on the witness the level folds. That
+bound, a digit-range predecessor's digits or, at fold 0, the committed
+source's encoding, enters only the honest prover's acceptance (the spec's
+Completeness: fold attempt), so the relation and what follows hold at every
+fold level, the root included.
+
 It supplies what the one-fold extraction reads (Cor. 10.32, which is
 Thm 10.31 after its first step): (i′) is Lemma 4.3's chain alphabet; (S),
 with the square sets partitioning every `L2Squared` segment and the B and D
