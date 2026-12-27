@@ -75,6 +75,7 @@ fn direct_witness_shape_rejects_oversized_allocations() {
                 z_payload_bytes: 1,
                 z_rice_low_bits: 0,
                 coeff_width: akita_params::TerminalCoeffWidth::I16,
+                challenge_filter: akita_params::ChallengeFilter::Unfiltered,
             }],
             logical_num_elems: DEFAULT_MAX_SEQUENCE_LEN + 1,
         },

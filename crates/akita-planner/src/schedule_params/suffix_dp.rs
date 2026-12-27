@@ -15,12 +15,13 @@ use crate::PlannerPolicy;
 
 use super::{
     derive_fold_candidates, derive_recursive_candidate_views, derive_terminal_candidates,
-    dimension_candidates, level_setup_field_elements, suffix_opening_layout,
+    dimension_candidates, level_setup_field_elements, projected_draws, suffix_opening_layout,
     terminal_setup_field_elements, CandidateFoldStep, CandidateInnerRoute, CandidateLayoutGuide,
-    CandidateTerminalResponse, CompleteObjectiveBound, FoldCandidatePolicy, ProofCost,
-    RecursiveCandidateRequest, RecursiveFoldWork, RelationCandidateTopology, RelationModeFilter,
-    RelationSearchDomain, RelationTraversalOrder, RingRelationPhase, ScheduleCandidate,
-    SetupPrefixCapacity, SetupPrefixLayoutGuide, SetupPrefixSearchCache, SplitBoundPolicy,
+    CandidateTerminalResponse, CompleteObjectiveBound, FoldCandidatePolicy,
+    PlannerOpeningCandidate, ProofCost, RecursiveCandidateRequest, RecursiveFoldWork,
+    RelationCandidateTopology, RelationModeFilter, RelationSearchDomain, RelationTraversalOrder,
+    RingRelationPhase, ScheduleCandidate, SetupPrefixCapacity, SetupPrefixLayoutGuide,
+    SetupPrefixSearchCache, SplitBoundPolicy,
 };
 use akita_schedules::planner_support::{
     nonterminal_level_payload_bytes, nonterminal_level_relation_geometry,
@@ -871,10 +872,10 @@ fn price_terminal_candidate(
     // this terminal as fold `state.level`
     // (`akita_params::FoldSchedule::validate_structure`).
     if let Some(ancestor) = state.projected {
-        let terminal_loss = match direct_step
+        let rule = direct_step
             .params
-            .attempt_loss(terminal_source(state.projected_source()).fold_challenge_rule())
-        {
+            .fold_challenge_rule(terminal_source(state.projected_source()));
+        let terminal_loss = match direct_step.params.attempt_loss(rule) {
             Ok(loss) => loss,
             Err(AkitaError::UnsupportedSchedule(_)) => return Ok(()),
             Err(error) => return Err(error),
