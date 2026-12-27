@@ -248,7 +248,7 @@ impl TerminalFoldParams {
             crate::sis::FoldWitnessLinfCapConfig::for_fold_coeffs(&sparse, num_fold_coeffs)?;
         let challenge = crate::sis::FoldChallengeNorms::new(&sparse);
         let witness =
-            crate::sis::FoldWitnessNorms::bounded(params.inner().digits.log_basis, params.d_a());
+            crate::sis::FoldWitnessNorms::bounded(params.inner().digits.log_basis, params.d_a())?;
         let (unconstrained_target, _) = crate::sis::fold_witness_linf_cap(
             params.blocks().live_blocks,
             1,
@@ -419,9 +419,10 @@ impl TerminalFoldParams {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] for a width the terminal does not
-    /// admit, and [`AkitaError::Internal`] when the shape does not have
-    /// exactly one group.
+    /// Returns the errors of [`crate::TerminalCoeffWidth::validate`],
+    /// [`AkitaError::InvalidSetup`] for a width the terminal does not admit,
+    /// and [`AkitaError::Internal`] when the shape does not have exactly one
+    /// group.
     pub fn validate_terminal_coeff_width(&self) -> Result<crate::TerminalCoeffWidth, AkitaError> {
         let group = self.terminal_group()?;
         let crate::TerminalCoeffWidth::I32 { x_term } = group.coeff_width else {

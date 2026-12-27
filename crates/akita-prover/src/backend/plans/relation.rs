@@ -114,7 +114,7 @@ pub enum Stage2OpeningDescription<'a, E: Field> {
 /// `−f·ω_C` to `ω₀`. The relation request compiles `ω_C` with the ring
 /// relation, so both corrections are one new field here.
 pub struct RelationSumcheckTerms<'a, F: Field, E: Field> {
-    pub(crate) norm_check: Stage2NormCheck<'a, E>,
+    pub(crate) norm_check: NormCheckInputs<'a, E>,
     pub(crate) relation: RelationWeightRequest<'a, F, E>,
     pub(crate) relation_claim: E,
     pub(crate) opening: Stage2OpeningDescription<'a, E>,
@@ -125,7 +125,7 @@ pub struct RelationSumcheckTerms<'a, F: Field, E: Field> {
 
 /// A level's Stage 2 norm-check inputs.
 #[derive(Clone, Copy)]
-pub enum Stage2NormCheck<'a, E: Field> {
+pub enum NormCheckInputs<'a, E: Field> {
     /// A digit-range level's range image: Stage 1's final point `r₁`, the
     /// range image `s₁` and its batching coefficient `γ`.
     RangeImage {
@@ -135,20 +135,20 @@ pub enum Stage2NormCheck<'a, E: Field> {
     },
     /// A projected-L2 level's terms.
     #[cfg(feature = "projected-l2")]
-    ProjectedL2(ProjectedL2Stage2<'a, E>),
+    ProjectedL2(ProjectedL2NormCheckInputs<'a, E>),
 }
 
 /// A projected-L2 level's Stage 2 terms with the shape they were formed from
 /// and the projections the level's parts were sampled with, in part order.
 #[cfg(feature = "projected-l2")]
 #[derive(Clone, Copy)]
-pub struct ProjectedL2Stage2<'a, E> {
+pub struct ProjectedL2NormCheckInputs<'a, E> {
     pub shape: &'a akita_params::ProjectedL2Shape,
     pub terms: &'a akita_types::ProjectedL2Terms<E>,
     pub projections: &'a [akita_projection::Projection],
 }
 
-impl<'a, E: Field> Stage2NormCheck<'a, E> {
+impl<'a, E: Field> NormCheckInputs<'a, E> {
     /// The terms as the shared Stage 2 norm-check terms.
     pub fn terms(&self) -> NormCheckTerms<'a, E> {
         match *self {
@@ -186,10 +186,10 @@ impl<'a, F: Field, E: Field> RelationSumcheckTerms<'a, F, E> {
     /// A projected-L2 level's norm-check inputs; `None` on a digit-range
     /// level.
     #[cfg(feature = "projected-l2")]
-    pub fn projected_l2(&self) -> Option<ProjectedL2Stage2<'a, E>> {
+    pub fn projected_l2(&self) -> Option<ProjectedL2NormCheckInputs<'a, E>> {
         match self.norm_check {
-            Stage2NormCheck::ProjectedL2(projected) => Some(projected),
-            Stage2NormCheck::RangeImage { .. } => None,
+            NormCheckInputs::ProjectedL2(projected) => Some(projected),
+            NormCheckInputs::RangeImage { .. } => None,
         }
     }
     pub fn relation(&self) -> &RelationWeightRequest<'a, F, E> {

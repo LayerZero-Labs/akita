@@ -305,7 +305,7 @@ impl RecursiveCandidateContext<'_, '_> {
                 num_positions_per_block,
                 num_chunks,
                 num_inner_digit_planes: delta_commit,
-                witness_norms: request.source.fold_witness_norms(log_basis_inner, d_a),
+                witness_norms: request.source.fold_witness_norms(log_basis_inner, d_a)?,
                 log_basis_open,
                 width_s,
                 modeled_linf_cap,
