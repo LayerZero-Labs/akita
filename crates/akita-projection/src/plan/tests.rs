@@ -1,4 +1,7 @@
 use super::*;
+use crate::core::Projection;
+use shake::digest::{ExtendableOutput, Update, XofReader};
+use shake::Shake128;
 
 #[test]
 fn headline_operating_points_certify_cleanly() {
@@ -30,7 +33,7 @@ fn headline_operating_points_certify_cleanly() {
     assert!(p_k2_a80.q_z_upper() < Q128_MODULUS);
     assert!(p_k2_a80.layer_det_abs_bounds()[2] > 0);
 
-    // 4. All small and large domains nu_z in 10..=26 work with reasonable bounds.
+    // 4. All small and large domains nu_z in 10..=30 work with reasonable bounds.
     for nu_z in MIN_NU_Z..=MAX_NU_Z {
         let plan = ProjectionPlan::select(nu_z, 1u128 << 50, 1_000_000, 40).unwrap();
         assert_eq!(plan.domain_len(), 1usize << nu_z);
@@ -52,7 +55,7 @@ fn rejects_invalid_inputs_and_overflow_conditions() {
         Err(AkitaError::InvalidSetup(_))
     ));
     assert!(matches!(
-        ProjectionPlan::select(27, 1 << 40, 1000, 40),
+        ProjectionPlan::select(31, 1 << 40, 1000, 40),
         Err(AkitaError::InvalidSetup(_))
     ));
     // Invalid h_z_bound
@@ -85,6 +88,121 @@ fn rejects_invalid_inputs_and_overflow_conditions() {
         ProjectionPlan::select(24, 1u128 << 70, 350_000_000, 40),
         Err(AkitaError::InvalidSetup(msg)) if msg.contains("deterministic i64")
     ));
+}
+
+#[test]
+fn plans_up_to_2_26_keep_their_radices_and_bounds() {
+    // Pins the plans up to 2^26 on this grid: radices feed
+    // `TernaryCore::layer_key`, so a change changes proof bytes.
+    let mut hasher = Shake128::default();
+    for nu_z in MIN_NU_Z..=26 {
+        for modulus in [Q64_MODULUS, Q128_MODULUS] {
+            for (h_z, z_abs_cap) in [
+                (1u128 << 33, 512),
+                (1 << 50, 1_000_000),
+                (1 << 60, 4_000_000),
+            ] {
+                for abort_bits in [40, 129] {
+                    let Ok(plan) = ProjectionPlan::select_for_modulus(
+                        modulus, nu_z, h_z, z_abs_cap, abort_bits,
+                    ) else {
+                        hasher.update(&[0]);
+                        continue;
+                    };
+                    hasher.update(plan.topology().name.as_bytes());
+                    for &radix in plan.radices() {
+                        hasher.update(&(radix as u64).to_le_bytes());
+                    }
+                    for bound in plan.layer_det_abs_bounds() {
+                        hasher.update(&bound.to_le_bytes());
+                    }
+                    hasher.update(&plan.c_z_cap().to_le_bytes());
+                    hasher.update(&plan.m_cap().to_le_bytes());
+                    hasher.update(&plan.q_z_upper().to_le_bytes());
+                    hasher.update(&plan.elem_bits().to_le_bytes());
+                }
+            }
+        }
+    }
+    let mut digest = [0u8; 32];
+    hasher.finalize_xof().read(&mut digest);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        hex,
+        "a13e4fee2f0b5c070fcd0e00d8caa10fa50b3c1eac15be463f09cbe35c3d9476"
+    );
+}
+
+#[test]
+fn primary_plans_past_2_26_balance_radices_up_to_the_accumulator_cap() {
+    // The largest cell bound whose layer-2 accumulator `X·2^ν·43²` fits i64,
+    // `⌊(2^63 − 1) / (2^ν·43²)⌋ ≈ 2^(52.15 − ν)`, and the radices both moduli
+    // balance there. One past it, Q64 has no fallback to take.
+    for (nu_z, z_abs_cap, radices) in [
+        (27, 37_165_752, [16_384, 64, 128]),
+        (28, 18_582_876, [16_384, 128, 128]),
+        (29, 9_291_438, [32_768, 128, 128]),
+        (30, 4_645_719, [32_768, 128, 256]),
+    ] {
+        for modulus in [Q64_MODULUS, Q128_MODULUS] {
+            let plan =
+                ProjectionPlan::select_for_modulus(modulus, nu_z, 1 << 33, z_abs_cap, 40).unwrap();
+            assert_eq!(plan.topology(), &TOPOLOGY_3L_4X_43_43_40);
+            assert_eq!(plan.domain_len(), 1 << nu_z);
+            assert_eq!(plan.radices(), radices);
+            assert!(matches!(
+                ProjectionPlan::select_for_modulus(modulus, nu_z, 1 << 33, z_abs_cap + 1, 40),
+                Err(AkitaError::InvalidSetup(message)) if message.contains("deterministic i64")
+            ));
+        }
+    }
+}
+
+#[test]
+fn q64_falls_back_from_the_primary_topology_only_up_to_2_26() {
+    let high_energy = |nu_z| {
+        ProjectionPlan::select_for_modulus(Q64_MODULUS, nu_z, 250_000_000_000_000_000, 512, 129)
+    };
+    assert_eq!(high_energy(26).unwrap().topology(), &TOPOLOGY_2L_1X_384_384);
+    for nu_z in 27..=MAX_NU_Z {
+        assert!(matches!(
+            high_energy(nu_z),
+            Err(AkitaError::InvalidSetup(message)) if message.contains("integer lift")
+        ));
+    }
+}
+
+/// The storage bounds of [`crate::transpose`] and [`crate::forward`] read
+/// each layer's point-evaluation accumulator, `c_in · radix` entries, and
+/// its dense expansion, `groups · c_out · c_in · radix` coefficients.
+#[test]
+fn plans_past_2_26_pin_their_accumulators_and_expansions() {
+    for (nu_z, accumulators, expansions) in [
+        (27, [16_384, 2_752, 5_504], [2_818_048, 473_344, 880_640]),
+        (28, [16_384, 5_504, 5_504], [2_818_048, 946_688, 880_640]),
+        (29, [32_768, 5_504, 5_504], [5_636_096, 946_688, 880_640]),
+        (30, [32_768, 5_504, 11_008], [5_636_096, 946_688, 1_761_280]),
+    ] {
+        for modulus in [Q64_MODULUS, Q128_MODULUS] {
+            for (h_z_bound, honest_abort_bits) in [(1 << 20, 129), (1 << 33, 40)] {
+                let plan = ProjectionPlan::select_for_modulus(
+                    modulus,
+                    nu_z,
+                    h_z_bound,
+                    512,
+                    honest_abort_bits,
+                )
+                .unwrap();
+                let projection = Projection::sample(plan, [7; 32]);
+                let cores = projection.cores();
+                let accumulator = |layer: usize| cores[layer].c_in * cores[layer].radix;
+                let expansion =
+                    |layer: usize| cores[layer].groups * cores[layer].c_out * accumulator(layer);
+                assert_eq!([0, 1, 2].map(accumulator), accumulators);
+                assert_eq!([0, 1, 2].map(expansion), expansions);
+            }
+        }
+    }
 }
 
 #[test]

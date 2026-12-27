@@ -253,7 +253,8 @@ shift, `L_k ≡ ⟨ẑ_k, 1⟩ (mod q)`.
   exact: each square sum as above, and `L_k` because the linear-sum check
   (`L_k² ≤ N·S_k`) and Cauchy–Schwarz put `L_k` and `⟨ẑ_k, 1⟩` in
   `[−√(N S_k), √(N S_k)]`, of length `2√(N·Q_j) < q` for the part `j` that
-  holds the shifted plane `k` (`ν ≤ 26` and `Q_j < q`). Then the
+  holds the shifted plane `k`: `N ≤ 2^ν ≤ 2^30` and `Q_j < q` give
+  `4·N·Q_j < 2^32·q < q²`, both moduli exceeding `2^32`. Then the
   response-norm check would bound `‖z‖²` by `cap_Z2`: route (a) reads
   `S_{Z,0}`, the sum of the square sums of `I_Z`'s pieces, which is
   `‖ẑ‖² = ‖z‖²` (route (a) has no shift); route (b) unshifted has
@@ -390,7 +391,7 @@ Premises of §2:
 | the table `w` is fixed before the seed | the spec's order invariant |
 | `ε_{Π,j}` | Theorem 4 |
 | `cap_σ ≤ H_j < Q_j < q` | the definition of `H_j`; Theorem 4's lift slack; `certify`'s integer-lift check |
-| `cap_Z2` derived by the derived-response-cap check and equal to A's stored cap; route (a) has no shift; `ν ≤ 26`; no integer-quotient rows; the level opens no precommitted or setup-prefix group; every key's norm kind matches its segment's bound, A included (`FoldProofShape::derive`'s norm-kind check, in the spec's Architecture section); square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
+| `cap_Z2` derived by the derived-response-cap check and equal to A's stored cap; route (a) has no shift; `ν ≤ 30`; no integer-quotient rows; the level opens no precommitted or setup-prefix group; every key's norm kind matches its segment's bound, A included (`FoldProofShape::derive`'s norm-kind check, in the spec's Architecture section); square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
 | the setup-claim statement is bound before `SetupBatch`'s coefficients, one independent coefficient per claim | `specs/external-setup-accumulation.md` (Protocol); `prepare_outer_setup` (`crates/akita-verifier/src/setup_batch/outer.rs`) and `batch_coefficients` (`crates/akita-types/src/setup_claims/transcript.rs`) |
 | the image, square-sum, linear-sum, shift and response-norm checks reject in release builds | the spec's typed-rejection invariant |
 | seeds | read from the random oracle, their ChaCha12 expansion modeled as ideal |

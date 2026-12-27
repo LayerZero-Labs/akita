@@ -122,6 +122,48 @@ fn transpose_inner_product_and_verifier_mle_identities_hold() {
 }
 
 #[test]
+fn a_balanced_q128_plan_agrees_with_its_forward_pass_and_its_table() {
+    let nu_z = 27;
+    let plan = ProjectionPlan::select(nu_z, 1u128 << 40, 1_000_000, 40).unwrap();
+    assert_ne!(plan.radices()[1..], [64, 64]);
+    let seed = [0x27; 32];
+    let lambda = deterministic_field_vec(plan.num_outputs(), 27);
+
+    let z_len = 3 * plan.radices()[0] + 11;
+    let mut state = 0x2700_0000_0000_0001u64;
+    let z: Vec<i32> = (0..z_len)
+        .map(|_| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((state >> 33) % 2_000_001) as i32 - 1_000_000
+        })
+        .collect();
+    let (y, _bz) = project_and_l2_sq_i32(&plan, seed, &z).unwrap();
+    let lhs = lambda
+        .iter()
+        .zip(&y)
+        .fold(F::zero(), |acc, (&l, &yi)| acc + l * field_from_i64(yi));
+    let mut w = vec![F::zero(); z_len];
+    eval_transpose_slab(&plan, seed, &lambda, 0, &mut w).unwrap();
+    let rhs = w.iter().zip(&z).fold(F::zero(), |acc, (&wi, &zi)| {
+        acc + wi * field_from_i64(i64::from(zi))
+    });
+    assert_eq!(lhs, rhs);
+
+    for address in [0, z_len - 1, (1 << 26) + 12_345, (1 << nu_z) - 1] {
+        let point: Vec<F> = (0..nu_z)
+            .map(|bit| F::from_u64(((address >> bit) & 1) as u64))
+            .collect();
+        let mut entry = [F::zero()];
+        eval_transpose_slab(&plan, seed, &lambda, address, &mut entry).unwrap();
+        assert_eq!(
+            eval_transpose_at_point(&plan, seed, &lambda, &point).unwrap(),
+            entry[0],
+            "address {address}"
+        );
+    }
+}
+
+#[test]
 fn prepared_workers_share_indices_and_seek_independently() {
     let plan = ProjectionPlan::select(18, 1u128 << 60, 1_000_000, 40).unwrap();
     let projection = Projection::sample(plan, [0x36; 32]);
