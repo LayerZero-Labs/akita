@@ -7,7 +7,7 @@
 //! the terms a fold runs; the terms both sides share live here.
 
 #[cfg(feature = "projected-l2")]
-use super::projected_l2_terms::{LinearSumTerm, ProjectedSquareTerm, ProjectionTerm};
+use super::projected_l2_terms::{LinearSumTerm, PartImageTerm, SquareSetTerm};
 use super::relation_range_image::batch_l2_virtual_evaluations;
 use crate::PhysicalResponsePlan;
 use akita_algebra::eq_poly::EqPolynomial;
@@ -111,7 +111,7 @@ pub enum NormCheckTerms<'a, E, V = E> {
     /// Stage 1 checked every witness digit against the digit range and left
     /// the range image `s₁ = Σ_x eq(r₁, x)·w(x)(w(x)+1)` at its final point
     /// `r₁`. Stage 2 binds `s₁` to the committed witness, batched by `γ`.
-    RangeImage {
+    DigitRange {
         /// Stage 1's final point `r₁`.
         point: &'a [E],
         /// The range image `s₁`; a verifier holds it as its claim type.
@@ -125,21 +125,21 @@ pub enum NormCheckTerms<'a, E, V = E> {
     #[cfg(feature = "projected-l2")]
     ProjectedL2 {
         /// One term per square set, in the shape's order.
-        squares: &'a [ProjectedSquareTerm<E>],
+        square_sets: &'a [SquareSetTerm<E>],
         /// One term per part, in the shape's order.
-        projection: &'a [ProjectionTerm<E>],
+        part_images: &'a [PartImageTerm<E>],
         /// One term per response plane of a shifted level, in plane order.
         linear_sums: &'a [LinearSumTerm<E>],
     },
 }
 
 impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
-    /// The range image's terms: Stage 1's final point `r₁`, the range image
+    /// The digit-range terms: Stage 1's final point `r₁`, the range image
     /// `s₁` and its batching coefficient `γ`; `None` for another norm check's
     /// terms.
-    pub const fn range_image(&self) -> Option<(&'a [E], &V, E)> {
+    pub const fn digit_range(&self) -> Option<(&'a [E], &V, E)> {
         match self {
-            Self::RangeImage {
+            Self::DigitRange {
                 point,
                 range_image_evaluation,
                 batching,
@@ -161,7 +161,7 @@ impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
         E: 'static,
     {
         match self {
-            Self::RangeImage {
+            Self::DigitRange {
                 point: stage1_point,
                 batching,
                 ..
@@ -170,16 +170,18 @@ impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
             )),
             #[cfg(feature = "projected-l2")]
             Self::ProjectedL2 {
-                squares,
-                projection,
+                square_sets,
+                part_images,
                 linear_sums,
-            } => super::projected_l2_terms::weights_at(squares, projection, linear_sums, point),
+            } => {
+                super::projected_l2_terms::weights_at(square_sets, part_images, linear_sums, point)
+            }
         }
     }
 
     /// The terms' share of the Stage 2 input claim in a claim algebra:
-    /// `scale(s₁, γ)` for a range image, whose value the claim type holds, and
-    /// `constant(c)` for terms whose share `c` is public.
+    /// `scale(s₁, γ)` for the digit-range terms, whose `s₁` the claim type
+    /// holds, and `constant(c)` for terms whose share `c` is public.
     pub fn claim_with<C>(
         &self,
         scale: impl FnOnce(&V, E) -> C,
@@ -193,19 +195,19 @@ impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
         constant: impl FnOnce(E) -> C,
     ) -> C {
         match self {
-            Self::RangeImage {
+            Self::DigitRange {
                 range_image_evaluation,
                 batching,
                 ..
             } => scale(range_image_evaluation, *batching),
             #[cfg(feature = "projected-l2")]
             Self::ProjectedL2 {
-                squares,
-                projection,
+                square_sets,
+                part_images,
                 linear_sums,
             } => constant(super::projected_l2_terms::claim(
-                squares,
-                projection,
+                square_sets,
+                part_images,
                 linear_sums,
             )),
         }

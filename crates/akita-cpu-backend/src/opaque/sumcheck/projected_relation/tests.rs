@@ -6,7 +6,7 @@ mod levels;
 use super::*;
 use crate::opaque::relation_weights::RelationWeightFactorization;
 use crate::opaque::sumcheck::relation_range_image::opening_trace_fixture;
-use crate::projected_l2::project_segments;
+use crate::projected_l2::project_parts;
 use crate::sources::packed_digits::PackedSignedDigits;
 use akita_algebra::offset_eq::OffsetEqWindow;
 use akita_params::test_fixtures::ProjectedL2Fixture;
@@ -59,7 +59,7 @@ fn prove_level(level: &Level, relation: Relation, shift: Option<i128>, rng: &mut
         .map(|part| Projection::sample(shape.projection_plan(part).unwrap(), SEED))
         .collect();
     let coeffs = WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits.clone()));
-    let message = project_segments(&coeffs, shape, &projections, shift)
+    let message = project_parts(&coeffs, shape, &projections, shift)
         .unwrap()
         .expect("an honest image passes its plan");
     let lambda = random_field(rng, shape.image_challenges());
@@ -90,7 +90,7 @@ fn prove_level(level: &Level, relation: Relation, shift: Option<i128>, rng: &mut
     let sparse: Vec<(usize, F)> = (0..9)
         .map(|_| (rng.gen_range(0..domain_len), F::from_u64(rng.gen())))
         .collect();
-    let binary = NegativeBinaryTerm {
+    let binary = PreparedCompressionBinaryTerm {
         intervals: vec![5..40, domain_len / 2 + 3..domain_len / 2 + 70],
         point: random_field(rng, shape.domain_vars()),
         batching: F::from_u64(rng.gen()),

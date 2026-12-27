@@ -1179,9 +1179,9 @@ mod tests {
     #[test]
     fn wide_shifted_fold_matches_scalar_reference_and_8bit_path() {
         use super::super::sparse_mul_acc_i16_scalar;
-        use crate::sources::block_digits::I16Rings;
+        use crate::sources::block_digits::I16CoeffRings;
         use crate::sources::packed_digits::PackedSignedDigits;
-        use crate::sources::witness_coeffs::CoeffSlab;
+        use crate::sources::witness_coeffs::CoeffView;
         use rand::{rngs::StdRng, Rng, SeedableRng};
 
         /// The fold of `blocks` blocks of `positions` rings of `cells`, with
@@ -1296,7 +1296,7 @@ mod tests {
                         "D={D} {label} block {block}"
                     );
                 }
-                let source = I16Rings {
+                let source = I16CoeffRings {
                     cells: &cells,
                     num_rings,
                     abs_max,

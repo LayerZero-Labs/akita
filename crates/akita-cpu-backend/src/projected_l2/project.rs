@@ -1,6 +1,6 @@
 //! Images and exact square sums of a projected-L2 level.
 
-use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab, WitnessCoeffs};
+use crate::sources::witness_coeffs::{CoeffKernel, CoeffView, WitnessCoeffs};
 use akita_error::AkitaError;
 use akita_params::{ProjectedL2Shape, ProjectedSquareSet, ShiftedResponseSums, SquareSetCells};
 use akita_projection::{Projection, ProjectionImage, ProjectionInput};
@@ -15,7 +15,7 @@ const DECODE_CHUNK: usize = 256;
 /// and on a level that shifts its response by `shift` every plane's linear
 /// sum.
 ///
-/// `coeffs` is the next witness's store, read through its `CoeffSlab`, and
+/// `coeffs` is the next witness's store, read through its `CoeffView`, and
 /// `projections[j]` is part `j`'s projection, sampled from its seed with the
 /// plan [`ProjectedL2Shape::projection_plan`] selects. Each part is one
 /// streamed pass over its cells of `coeffs`: layer 0 of the projection reads
@@ -35,20 +35,20 @@ const DECODE_CHUNK: usize = 256;
 /// response-norm check ([`ProjectedL2Shape::check_response_norm`]), which the
 /// fold's response acceptance rules out, and [`AkitaError::InvalidSize`] when
 /// a square set ends past the witness.
-pub fn project_segments(
+pub fn project_parts(
     coeffs: &WitnessCoeffs,
     shape: &ProjectedL2Shape,
     projections: &[Projection],
     shift: Option<i128>,
 ) -> Result<Option<ProjectedL2Message>, AkitaError> {
-    coeffs.dispatch(ProjectSegments {
+    coeffs.dispatch(ProjectParts {
         shape,
         projections,
         shift,
     })
 }
 
-struct ProjectSegments<'a> {
+struct ProjectParts<'a> {
     shape: &'a ProjectedL2Shape,
     projections: &'a [Projection],
     shift: Option<i128>,
@@ -56,15 +56,15 @@ struct ProjectSegments<'a> {
 
 /// The digit sum of each response plane of a shifted level, in plane order;
 /// empty on a level that shifts nothing.
-fn plane_linear_sums<S: CoeffSlab>(
-    slab: S,
+fn plane_linear_sums<S: CoeffView>(
+    view: S,
     shape: &ProjectedL2Shape,
 ) -> Result<Vec<i128>, AkitaError> {
     let Some(response) = shape.response_shift() else {
         return Ok(Vec::new());
     };
     let mut sums = vec![0i128; response.linear_sum_bounds().len()];
-    let mut decoded = [S::Cell::default(); DECODE_CHUNK];
+    let mut decoded = [S::Coeff::default(); DECODE_CHUNK];
     for cells in shape.square_set_cells() {
         let SquareSetCells::Plane { span, plane, .. } = &cells else {
             continue;
@@ -75,7 +75,7 @@ fn plane_linear_sums<S: CoeffSlab>(
         for run in cells.runs(span.clone()) {
             for offset in run.clone().step_by(DECODE_CHUNK) {
                 let decoded = &mut decoded[..DECODE_CHUNK.min(run.end - offset)];
-                slab.read_range(offset, decoded)?;
+                view.read_range(offset, decoded)?;
                 *sum += decoded
                     .iter()
                     .map(|&cell| i128::from(Into::<i32>::into(cell)))
@@ -86,10 +86,10 @@ fn plane_linear_sums<S: CoeffSlab>(
     Ok(sums)
 }
 
-impl CoeffKernel for ProjectSegments<'_> {
+impl CoeffKernel for ProjectParts<'_> {
     type Output = Result<Option<ProjectedL2Message>, AkitaError>;
 
-    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+    fn run<S: CoeffView>(self, view: S) -> Self::Output {
         let Self {
             shape,
             projections,
@@ -111,7 +111,7 @@ impl CoeffKernel for ProjectSegments<'_> {
                     "projection of part {part} was not sampled for its plan"
                 )));
             }
-            let cells = PartReader::new(slab, shape, part)?;
+            let cells = PartReader::new(view, shape, part)?;
             let (y, sums) = projection.project_input(&cells)?;
             for ((set_index, set, _), sum) in cells.sets.iter().zip(sums) {
                 if sum > set.cap() {
@@ -128,7 +128,7 @@ impl CoeffKernel for ProjectSegments<'_> {
             }
             images.push(image);
         }
-        let linear_sums = plane_linear_sums(slab, shape)?;
+        let linear_sums = plane_linear_sums(view, shape)?;
         let shifted = match (shift, linear_sums.is_empty()) {
             (Some(shift), false) => Some(ShiftedResponseSums {
                 shift,
@@ -161,7 +161,7 @@ impl CoeffKernel for ProjectSegments<'_> {
 /// its square sets. [`ProjectionInput::read`] holds the kernel's only access
 /// to the witness store.
 struct PartReader<'a, S> {
-    slab: S,
+    view: S,
     /// The part's square sets with their shape indices and cells, in shape
     /// order.
     sets: Vec<(usize, &'a ProjectedSquareSet, SquareSetCells)>,
@@ -171,8 +171,8 @@ struct PartReader<'a, S> {
     narrow: bool,
 }
 
-impl<'a, S: CoeffSlab> PartReader<'a, S> {
-    fn new(slab: S, shape: &'a ProjectedL2Shape, part: usize) -> Result<Self, AkitaError> {
+impl<'a, S: CoeffView> PartReader<'a, S> {
+    fn new(view: S, shape: &'a ProjectedL2Shape, part: usize) -> Result<Self, AkitaError> {
         let sets: Vec<_> = shape
             .square_sets()
             .iter()
@@ -186,16 +186,16 @@ impl<'a, S: CoeffSlab> PartReader<'a, S> {
             .map(|(_, set, _)| set.span())
             .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
             .unwrap_or(0..0);
-        if support.end > slab.len() {
+        if support.end > view.len() {
             return Err(AkitaError::InvalidSize {
-                expected: slab.len(),
+                expected: view.len(),
                 actual: support.end,
             });
         }
-        let extrema = slab.extrema();
+        let extrema = view.extrema();
         let magnitude = u64::from(extrema.negative_abs_max().max(extrema.positive_max()));
         Ok(Self {
-            slab,
+            view,
             sets,
             support,
             narrow: magnitude * magnitude * DECODE_CHUNK as u64 <= u64::from(u32::MAX),
@@ -203,7 +203,7 @@ impl<'a, S: CoeffSlab> PartReader<'a, S> {
     }
 }
 
-impl<S: CoeffSlab> ProjectionInput for PartReader<'_, S> {
+impl<S: CoeffView> ProjectionInput for PartReader<'_, S> {
     type Summary = Vec<u128>;
 
     fn support(&self) -> Range<usize> {
@@ -217,7 +217,7 @@ impl<S: CoeffSlab> ProjectionInput for PartReader<'_, S> {
     fn read(&self, start: usize, out: &mut [i32], sums: &mut Vec<u128>) -> Result<u32, AkitaError> {
         out.fill(0);
         let window = start..start + out.len();
-        let mut decoded = [S::Cell::default(); DECODE_CHUNK];
+        let mut decoded = [S::Coeff::default(); DECODE_CHUNK];
         let mut max_abs = 0u32;
         for ((_, _, set), sum) in self.sets.iter().zip(sums.iter_mut()) {
             for run in set.runs(window.clone()) {
@@ -227,7 +227,7 @@ impl<S: CoeffSlab> ProjectionInput for PartReader<'_, S> {
                     .zip(cells.chunks_mut(DECODE_CHUNK))
                 {
                     let decoded = &mut decoded[..cells.len()];
-                    self.slab.read_range(offset, decoded)?;
+                    self.view.read_range(offset, decoded)?;
                     *sum += if self.narrow {
                         widen::<_, u32>(decoded, cells, &mut max_abs)
                     } else {

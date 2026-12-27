@@ -10,7 +10,7 @@ use crate::opaque::RecursiveWitnessFlat;
 use crate::opaque::{OperationCtx, RuntimeRingSwitchProveBackend};
 use crate::protocol::validate_chunked_witness_cfg;
 #[cfg(feature = "response-model-diagnostics")]
-use crate::sources::witness_coeffs::{CoeffSlab, WitnessCoeffs};
+use crate::sources::witness_coeffs::{CoeffView, WitnessCoeffs};
 use crate::validation::validate_i8_setup_log_basis;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::AkitaError;
