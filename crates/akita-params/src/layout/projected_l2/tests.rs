@@ -1033,6 +1033,29 @@ fn a_two_chunk_level_caps_its_response_at_the_chunked_cap() {
     assert_eq!(top.cap(), 4104 * 4104);
 }
 
+/// `E_w` of a two-chunk level whose successor blocks hold 1,024 coefficients:
+/// each chunk's `I_Z` cap `2^30` and its `ê` and `t̂` envelopes `128·16`,
+/// plus `X² = 408²` for each of the `41,792 − 2·512` other live cells (each
+/// chunk's 512 alignment cells and the 39,744-cell tail after the chunks),
+/// where `X = 2·51·4`, two blocks at `‖c‖₁ = 51` over radix-8 digits, is the
+/// root's response bound, below `⌊√Z_acc⌋`:
+/// `2·2^30 + 4·2,048 + 166,464·40,768`. The tensor doubling applies later,
+/// to the source a successor reads.
+const TWO_CHUNK_WITNESS_ENERGY: u128 = 8_933_896_192;
+
+#[test]
+fn a_two_chunk_level_bounds_its_witness_energy_over_every_chunk() {
+    let mut fixture = two_chunk_fixture(1, 2);
+    fixture.lp.successor_block_len = Some(1024);
+    assert_eq!(
+        fixture
+            .lp
+            .projected_witness_energy(&fixture.opening, 1, FoldPredecessor::Root)
+            .unwrap(),
+        Some(TWO_CHUNK_WITNESS_ENERGY)
+    );
+}
+
 /// Acceptance at `Σ_i ‖z^{(i)}‖² ≤ Z_acc` implies the verifier's response
 /// checks on two chunks of 256 coefficients, under both routes: responses
 /// whose chunk energies sum to `Z_acc` exactly, split evenly where the
