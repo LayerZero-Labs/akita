@@ -5,7 +5,7 @@
 //! witness from `I16` cells. The opening proves, verifies, rejects a wrong
 //! claim and keeps its bytes.
 
-use super::{assert_golden, hex, CHUNKING, SESSION};
+use super::{assert_golden, golden_line, CHUNKING, NV, SESSION};
 use crate::common;
 use crate::common::proof_size::prove_matching_byte_model;
 use akita_config::proof_optimized::fp64;
@@ -33,7 +33,6 @@ use rand::{Rng, SeedableRng};
 type F = <fp64::Dense as CommitmentConfig>::Field;
 type E = <fp64::Dense as CommitmentConfig>::ExtField;
 
-const NV: usize = 16;
 const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
     fold_level: 3,
     response_digits: ProjectedResponseDigits::DigitNorm {
@@ -206,12 +205,9 @@ fn an_fp64_projected_level_tensor_packed_from_i16_cells_proves_verifies_and_keep
         commitment
             .serialize_compressed(&mut commitment_bytes)
             .unwrap();
-        let actual = format!(
-            "fp64_dense_tensor_projected final={NV}:1 commitments={} proof_len={} proof={}",
-            hex(&akita_params::digest_descriptor_bytes(&commitment_bytes)),
-            proof.len(),
-            hex(&akita_params::digest_descriptor_bytes(&proof)),
+        assert_golden(
+            &golden_line("fp64_dense_tensor_projected", &commitment_bytes, &proof),
+            GOLDEN,
         );
-        assert_golden(&actual, GOLDEN);
     });
 }
