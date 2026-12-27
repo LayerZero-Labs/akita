@@ -57,7 +57,8 @@ impl ProjectedL2Base for fp128::OneHot {
     const PROJECTED_L2_FAMILY: &'static str = "profile_fp128_onehot_projected_l2";
 }
 
-/// `Base` with [`PLACEMENT`]; every other policy item is the base preset's.
+/// `Base` with [`PLACEMENT`] and its own family name. Every other
+/// `CommitmentConfig` item, defaulted ones included, forwards to `Base`.
 #[derive(Clone, Copy, Debug, Default)]
 struct ProjectedL2Preset<Base>(PhantomData<Base>);
 
@@ -82,6 +83,9 @@ impl<Base: ProjectedL2Base> CommitmentConfig for ProjectedL2Preset<Base> {
     fn sis_modulus_profile() -> SisModulusProfileId {
         Base::sis_modulus_profile()
     }
+    fn validate_sis_modulus_profile() -> Result<(), AkitaError> {
+        Base::validate_sis_modulus_profile()
+    }
     fn opening_basis_range() -> (u32, u32) {
         Base::opening_basis_range()
     }
@@ -91,8 +95,15 @@ impl<Base: ProjectedL2Base> CommitmentConfig for ProjectedL2Preset<Base> {
     fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
         Base::committed_source_class()
     }
+    fn committed_source_contract() -> Result<akita_params::sis::CommittedSourceContract, AkitaError>
+    {
+        Base::committed_source_contract()
+    }
     fn recursive_setup_planning() -> bool {
         Base::recursive_setup_planning()
+    }
+    fn selection_policy() -> akita_schedules::SelectionPolicyId {
+        Base::selection_policy()
     }
     fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
         Base::selective_l2_response_model()

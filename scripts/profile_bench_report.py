@@ -14,6 +14,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
 
 if __package__:
     from .profile_bench_fold_details import (
@@ -121,6 +122,13 @@ class BenchmarkCaseSpec:
         return case_id(self.mode, self.num_vars, self.num_polys, self.setup_mode)
 
 
+class RuntimePlan(Enum):
+    """Policy of a profile that plans its schedule in the measured process."""
+
+    DEFAULT_POLICY = "default policy"
+    PROJECTED_L2 = "projected L2"
+
+
 @dataclass(frozen=True)
 class CaseMetadata:
     field_family: str
@@ -128,7 +136,7 @@ class CaseMetadata:
     workload_label: str
     config: str
     opening_topology: str = "single_group"
-    label_variant: str = ""
+    runtime_plan: RuntimePlan | None = None
 
 
 # Securable families under honest committed-fold A-role pricing, i.e. the ones
@@ -176,19 +184,19 @@ CASE_METADATA: dict[str, CaseMetadata] = {
     # preset with a projected-L2 level.
     "dense_fp128_planned": CaseMetadata(
         "fp128", "dense", "dense", "planned default policy",
-        label_variant="default policy",
+        runtime_plan=RuntimePlan.DEFAULT_POLICY,
     ),
     "dense_fp128_projected_l2": CaseMetadata(
         "fp128", "dense", "dense", "planned projected L2",
-        label_variant="projected L2",
+        runtime_plan=RuntimePlan.PROJECTED_L2,
     ),
     "onehot_fp128_planned": CaseMetadata(
         "fp128", "onehot", ONEHOT_WORKLOAD_LABEL, "planned default policy",
-        label_variant="default policy",
+        runtime_plan=RuntimePlan.DEFAULT_POLICY,
     ),
     "onehot_fp128_projected_l2": CaseMetadata(
         "fp128", "onehot", ONEHOT_WORKLOAD_LABEL, "planned projected L2",
-        label_variant="projected L2",
+        runtime_plan=RuntimePlan.PROJECTED_L2,
     ),
 }
 
@@ -694,8 +702,19 @@ def require_int(summary: dict[str, object], key: str) -> int:
     return int(value)
 
 
+def required_planning_metrics(summary: dict[str, object]) -> tuple[str, ...]:
+    """Metrics a runtime-planned profile emits before setup."""
+    plan = case_metadata(str(summary.get("mode", ""))).runtime_plan
+    if plan is None:
+        return ()
+    if plan is RuntimePlan.PROJECTED_L2:
+        return ("schedule_plan_s", "schedule_planner", *PROJECTED_L2_LEVEL_KEYS)
+    return ("schedule_plan_s", "schedule_planner")
+
+
 def missing_required_run_metrics(summary: dict[str, object]) -> list[str]:
-    missing = [key for key in REQUIRED_RUN_METRICS if summary.get(key) is None]
+    missing = [key for key in required_planning_metrics(summary) if summary.get(key) is None]
+    missing += [key for key in REQUIRED_RUN_METRICS if summary.get(key) is None]
     if (
         summary.get("verification_modes") == "multi_and_single"
         and summary.get("verify_single_total_s") is None
@@ -1758,8 +1777,13 @@ def infer_failure_phase(summary: dict[str, object], first_missing: str | None = 
         "tail_encoding": "tail encoding",
         "tail_bits_per_elem": "tail encoding",
     }
+    planning_metrics = required_planning_metrics(summary)
+    if first_missing in planning_metrics:
+        return "schedule planning"
     if first_missing in phase_by_metric:
         return phase_by_metric[first_missing]
+    if any(summary.get(metric) is None for metric in planning_metrics):
+        return "schedule planning"
     for metric, phase in phase_by_metric.items():
         if metric == "consistent_proof_accounting":
             continue
@@ -2837,8 +2861,8 @@ def human_case_label(summary: dict[str, object]) -> str:
     num_polys = int(summary.get("num_polys", 1))
     if num_polys > 1:
         label += f", {num_polys} polynomials"
-    if metadata.label_variant:
-        label += f", {metadata.label_variant}"
+    if metadata.runtime_plan is not None:
+        label += f", planned, {metadata.runtime_plan.value}"
     return f"{label}, {setup_mode} setup check"
 
 
@@ -3350,7 +3374,9 @@ def render_matrix_summary(
                 if any_projected:
                     row.append(projected_l2_level(current) or "—")
             for metric in metrics:
-                if metric.key == "tail_bytes":
+                if metric.key == "schedule_plan_s" and current.get("schedule_planner") is None:
+                    row.append("—")
+                elif metric.key == "tail_bytes":
                     row.append(
                         terminal_response_metric_value(
                             current,
