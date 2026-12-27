@@ -788,14 +788,12 @@ where
                 compression.as_deref(),
                 compression_flip == Some(true),
             )?,
-            PreparedWitnessTail::ReducedEvaluation if compression_flip.is_some() => {
-                return Err(AkitaError::UnsupportedSchedule(
-                    "a projected L2 flip bit under reduced evaluation".into(),
-                ))
-            }
-            PreparedWitnessTail::ReducedEvaluation => {
-                emit_reduced_witness_tail(&mut out, &witness_layout, compression.as_deref())?
-            }
+            PreparedWitnessTail::ReducedEvaluation => emit_reduced_witness_tail(
+                &mut out,
+                &witness_layout,
+                compression.as_deref(),
+                compression_flip == Some(true),
+            )?,
         }
         emit_witness_randomness(&mut out, &witness_layout, &owned, &d_randomness)?;
     }
@@ -1192,6 +1190,7 @@ fn emit_reduced_witness_tail<F: Field + CanonicalEncoding>(
     out: &mut CpuRecursiveWitnessBuilder,
     layout: &WitnessLayout,
     compression: Option<&CompressionWitnessMaterialization<F>>,
+    flipped: bool,
 ) -> Result<(), AkitaError> {
     if !layout.r_rows().is_empty() || layout.quotient_depth().is_some() {
         return Err(AkitaError::Internal(
@@ -1216,7 +1215,7 @@ fn emit_reduced_witness_tail<F: Field + CanonicalEncoding>(
                     group_index: *group_index,
                 },
                 layer.map_index(),
-                false,
+                flipped,
             )?;
         }
         emit_compression_witness_event(
@@ -1225,7 +1224,7 @@ fn emit_reduced_witness_tail<F: Field + CanonicalEncoding>(
             compression,
             CompressionSourceId::Opening,
             layer.map_index(),
-            false,
+            flipped,
         )?;
     }
     Ok(())

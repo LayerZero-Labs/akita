@@ -55,7 +55,11 @@ fn shifted_level(payload_mode: CommitmentPayloadMode) -> CommittedGroupParams {
     let fixture = fixture.with_outer_digits(compute_num_digits_field_width(field_bits, log_basis));
     let mut stored = fixture.stored();
     stored
-        .shift_field_segment(ProjectedCells::InnerImage, fixture.lp.outer().digits)
+        .shift_field_segment(
+            ProjectedCells::InnerImage,
+            fixture.lp.outer().digits,
+            fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
+        )
         .unwrap();
     let mut lp = fixture.lp;
     lp.projected_l2 = Some(stored);

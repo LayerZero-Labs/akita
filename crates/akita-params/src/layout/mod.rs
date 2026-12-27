@@ -52,6 +52,7 @@ pub use params::{
     OuterCommitMatrixParams, PrecommittedGroupAdmissionPolicy, SisModulusProfileId,
 };
 pub use prefix::NttPrefixRequirement;
+pub use projected_l2::shifted_field_segment_digits;
 #[cfg(feature = "projected-l2")]
 pub use projected_l2::SquareSetCells;
 pub use projected_l2::{

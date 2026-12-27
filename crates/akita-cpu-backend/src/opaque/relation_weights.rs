@@ -221,7 +221,17 @@ where
                     "packing relation group appears more than once".into(),
                 ));
             }
-            weights.extend_events(coefficient_packing_relation_events::<F, E>(group)?)?;
+            let events = coefficient_packing_relation_events::<F, E>(group)?;
+            // The E events read `ê` recomposed; the quotient events read
+            // the packing quotient digits.
+            weights.extend_recomposed_events(events.iter().filter(|event| {
+                let start = event.physical_coefficients().start;
+                group
+                    .witness_units()
+                    .iter()
+                    .any(|unit| unit.e_range().contains(&start))
+            }))?;
+            weights.extend_events(events)?;
         }
     }
     Ok(packing_a_ring_dims)

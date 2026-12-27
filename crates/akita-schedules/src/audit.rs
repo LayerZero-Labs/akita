@@ -9,11 +9,11 @@ use akita_params::sis::{
 #[cfg(test)]
 use akita_params::TerminalResponseShape;
 use akita_params::{
-    projected_acceptance_cap, shared_d_digit_log_basis, validate_role_dims,
-    CommitmentSliceGeometry, CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams,
-    FoldChallengeRule, FoldSchedule, GadgetDigits, GroupOpenPhaseParams, HonestSource,
-    ProjectedCells, SegmentBound, SisL2TableDigest, TerminalCoeffWidth, TerminalFoldParams,
-    TerminalRiceEncoding,
+    projected_acceptance_cap, shared_d_digit_log_basis, shifted_field_segment_digits,
+    validate_role_dims, CommitmentSliceGeometry, CommittedGroupBatchProfile, CommittedGroupParams,
+    DecompositionParams, FoldChallengeRule, FoldSchedule, GadgetDigits, GroupOpenPhaseParams,
+    HonestSource, ProjectedCells, ProjectedShifts, SegmentBound, SisL2TableDigest,
+    TerminalCoeffWidth, TerminalFoldParams, TerminalRiceEncoding,
 };
 
 use crate::candidate::{l2_inner_matrix, selective_l2_inner_matrix, SelectiveL2CandidateGeometry};
@@ -49,22 +49,39 @@ fn audit_digit_ranges(schedule: &FoldSchedule, field_bits: u32) -> Result<(), Ak
                 )
             })
         };
-        let (params, projected) = match group {
-            ScheduleGroup::Frozen { params, .. } => (params, None),
-            ScheduleGroup::Final { params, .. } => {
-                (params.own_group(), params.projected_response_digits())
-            }
+        let (params, projected, shifts) = match group {
+            ScheduleGroup::Frozen { params, .. } => (params, None, ProjectedShifts::default()),
+            ScheduleGroup::Final { params, .. } => (
+                params.own_group(),
+                params.projected_response_digits(),
+                params
+                    .projected_l2
+                    .as_ref()
+                    .map(|stored| stored.shifts)
+                    .unwrap_or_default(),
+            ),
             ScheduleGroup::Terminal { params, .. } => {
                 check("A", params.inner.digits)?;
                 return check("fold", params.fold);
             }
         };
         let opening = &params.opening;
+        // A shifted field segment may store a carry plane past the field
+        // decomposition (`shifted_field_segment_digits`); its exact depth is
+        // audited with the canonical depths.
+        let segment = |role: &str, digits: GadgetDigits, shifted: bool| {
+            let carries = usize::from(shifted);
+            check(
+                role,
+                GadgetDigits::new(digits.log_basis, digits.num_digits.saturating_sub(carries)),
+            )
+        };
         check("A", params.profile.inner.digits)?;
-        check("B", params.profile.outer.digits)?;
-        check(
+        segment("B", params.profile.outer.digits, shifts.inner_image)?;
+        segment(
             "opening",
             GadgetDigits::new(opening.log_basis_open, opening.num_digits_open),
+            shifts.opening,
         )?;
         if let Some(response) = projected {
             // A projected-L2 level's response digits have their own radix,
@@ -334,6 +351,31 @@ fn audit_committed_params(
             ..policy.decomposition
         },
         fold_level == 0,
+    );
+    // A shifted field segment stores the depth its shift needs.
+    let shifts = params
+        .projected_l2
+        .as_ref()
+        .map(|stored| stored.shifts)
+        .unwrap_or_default();
+    let modulus = params.inner().matrix.sis_modulus_profile().modulus();
+    let stored_depth = |log_basis: u32, canonical: usize, shifted: bool| {
+        if shifted {
+            shifted_field_segment_digits(GadgetDigits::new(log_basis, canonical), modulus)
+                .map_or(canonical, |digits| digits.num_digits)
+        } else {
+            canonical
+        }
+    };
+    let expected_outer_digits = stored_depth(
+        params.outer().digits.log_basis,
+        expected_outer_digits,
+        shifts.inner_image,
+    );
+    let expected_open_digits = stored_depth(
+        params.open().digits.log_basis,
+        expected_open_digits,
+        shifts.opening,
     );
     if params.inner().digits.num_digits != expected_inner_digits
         || params.outer().digits.num_digits != expected_outer_digits

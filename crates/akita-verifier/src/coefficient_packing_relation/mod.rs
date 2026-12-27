@@ -16,6 +16,7 @@ mod compact;
 
 pub(crate) use compact::{
     CoefficientPackingVerifierBatchSemantics, CoefficientPackingVerifierGroupSemantics,
+    CoefficientPackingWeights,
 };
 
 fn prepare_coefficient_packing_verifier_group<F, E>(

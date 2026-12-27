@@ -7,8 +7,8 @@ use akita_error::{checked, AkitaError};
 
 use super::{CommittedSourceEncoding, FoldPredecessor, FoldSchedule, FoldSuccessor};
 use crate::layout::projected_l2::{
-    field_segment_digit_abs, field_segment_shift_stays_balanced, projected_digit_abs,
-    response_mean_coeff_sq, response_top_plane, ResponsePlaneWeights,
+    field_segment_shift_stays_balanced, projected_digit_abs, response_mean_coeff_sq,
+    response_top_plane, FieldSegmentShiftForm, ResponsePlaneWeights,
 };
 use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{
@@ -893,6 +893,14 @@ impl CommittedGroupParams {
                 "projected L2 piece names a plane outside the fold".into(),
             )),
         };
+        let modulus = self.inner().matrix.sis_modulus_profile().modulus();
+        let segment_abs = |digits: GadgetDigits, shifted: bool| {
+            if shifted {
+                FieldSegmentShiftForm::of(digits, modulus).digit_abs(digits.log_basis)
+            } else {
+                projected_digit_abs(digits.log_basis)
+            }
+        };
         let mut parts = vec![0u128; stored.parts.len()];
         let mut pieces = Vec::with_capacity(stored.pieces.len());
         for piece in &stored.pieces {
@@ -906,11 +914,9 @@ impl CommittedGroupParams {
                     ))
                 }
                 ProjectedCells::ResponsePlane { plane } => plane_abs(plane)?,
-                ProjectedCells::Opening => {
-                    field_segment_digit_abs(own.log_basis_open(), stored.shifts.opening)?
-                }
+                ProjectedCells::Opening => segment_abs(self.open().digits, stored.shifts.opening)?,
                 ProjectedCells::InnerImage => {
-                    field_segment_digit_abs(own.log_basis_outer(), stored.shifts.inner_image)?
+                    segment_abs(self.outer().digits, stored.shifts.inner_image)?
                 }
             };
             let part = parts.get_mut(piece.part as usize).ok_or_else(|| {

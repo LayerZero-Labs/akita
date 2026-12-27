@@ -628,13 +628,6 @@ pub(crate) fn projected_digit_abs(log_basis: u32) -> Result<u128, AkitaError> {
     })
 }
 
-/// Bound on a cell of a field segment, `ê` or `t̂`, of radix `2^log_basis`:
-/// a balanced digit, one more when `shifted`, since a top-carry shift moves the
-/// top digit by at most one.
-pub(crate) fn field_segment_digit_abs(log_basis: u32, shifted: bool) -> Result<u128, AkitaError> {
-    Ok(projected_digit_abs(log_basis)? + u128::from(shifted))
-}
-
 /// `⌈((√z + √n·h)/m)²⌉`, the least `c` with `c·m² − z − n·h² ≥ √(4h²·z·n)`;
 /// the left side is an integer, so the root may be rounded up. `None` when a
 /// term, `4h²·z·n` first, overflows `u128`.

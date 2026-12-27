@@ -170,10 +170,7 @@ fn signed_values_take_the_least_two_complement_width() {
 /// the same holds for 16 and 17 digits, whose reaches fit `u128`.
 #[test]
 fn a_shifted_field_segment_stays_balanced_only_with_room_above_the_field() {
-    for (modulus, field_digits) in [
-        (340_282_366_920_938_463_463_374_607_429_987_500_001, 32),
-        (18_446_744_073_709_551_557, 16),
-    ] {
+    for (modulus, field_digits) in [(Q128, 32), (Q64, 16)] {
         assert!(
             !field_segment_shift_stays_balanced(GadgetDigits::new(4, field_digits), modulus),
             "{modulus}"
@@ -183,4 +180,72 @@ fn a_shifted_field_segment_stays_balanced_only_with_room_above_the_field() {
             "{modulus}"
         );
     }
+}
+
+const Q128: u128 = 340_282_366_920_938_463_463_374_607_429_987_500_001;
+const Q64: u128 = 18_446_744_073_709_551_557;
+
+/// A shifted field segment stores one digit past its canonical depth exactly
+/// where `log₂ b` divides `⌈log₂ q⌉`, at `q = 2^128 − 1,780,711,455` and
+/// `q = 2^64 − 59`, and its top plane there holds a carry.
+#[test]
+fn a_shifted_field_segment_stores_a_carry_plane_where_the_radix_divides_the_field_width() {
+    for (modulus, field_bits, canonical) in [
+        (
+            Q128,
+            128,
+            [
+                (2, 64),
+                (3, 43),
+                (4, 32),
+                (5, 26),
+                (6, 22),
+                (7, 19),
+                (8, 16),
+            ],
+        ),
+        (
+            Q64,
+            64,
+            [(2, 32), (3, 22), (4, 16), (5, 13), (6, 11), (7, 10), (8, 8)],
+        ),
+    ] {
+        for (log_basis, depth) in canonical {
+            let carry = field_bits % log_basis == 0;
+            let stored = GadgetDigits::new(log_basis, depth + usize::from(carry));
+            assert_eq!(
+                shifted_field_segment_digits(GadgetDigits::new(log_basis, depth), modulus),
+                Some(stored),
+                "{field_bits} bits, radix 2^{log_basis}"
+            );
+            if carry {
+                assert_eq!(
+                    FieldSegmentShiftForm::of(stored, modulus),
+                    FieldSegmentShiftForm::CarryPlane
+                );
+            }
+        }
+    }
+}
+
+/// A carry-plane segment of `n` scalars over `δ' + 1` digits is held at
+/// `n·(δ'·(b² + 2)/12 + 1)` with cells within `b/2`; the top-carry envelope
+/// of the same digits charges `(b/2 + 1)²` for its top plane.
+#[test]
+fn a_carry_plane_charges_one_per_scalar_for_its_top_plane() {
+    let digits = GadgetDigits::new(4, 33);
+    assert_eq!(
+        FieldSegmentShiftForm::of(GadgetDigits::new(4, 32), Q128),
+        FieldSegmentShiftForm::TopCarry
+    );
+    assert_eq!(
+        FieldSegmentShiftForm::CarryPlane.segment_cap(digits, 3),
+        Some(2_067)
+    );
+    assert_eq!(
+        FieldSegmentShiftForm::TopCarry.segment_cap(digits, 3),
+        Some(2_307)
+    );
+    assert_eq!(FieldSegmentShiftForm::CarryPlane.digit_abs(4).unwrap(), 8);
+    assert_eq!(FieldSegmentShiftForm::TopCarry.digit_abs(4).unwrap(), 9);
 }

@@ -375,11 +375,12 @@ fn assert_reduced_compiler_matches_structured_verifier(
         fixture.opening_source_len,
         REDUCED_D,
         &fixture.relation_plan,
+        false,
     )
     .expect("reduced dense relation weights");
     let crate::opaque::RelationWeightDescription::ReducedEvaluations {
         evaluations: dense, ..
-    } = dense
+    } = dense.ordinary
     else {
         panic!("expected reduced evaluations")
     };
