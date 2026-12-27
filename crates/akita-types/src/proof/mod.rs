@@ -75,7 +75,9 @@ pub(crate) use levels::{
     TerminalLevelProof,
 };
 #[cfg(feature = "projected-l2")]
-pub use projected_l2_terms::{ProjectedL2Terms, ProjectedSquareTerm, ProjectionTerm};
+pub use projected_l2_terms::{
+    LinearSumTerm, ProjectedL2Terms, ProjectedSquareTerm, ProjectionTerm,
+};
 pub use relation::{
     assemble_compressed_relation_rhs, assemble_relation_rhs, generate_relation_rhs,
     relation_claim_from_compressed_rhs_extension, relation_claim_from_layout_extension,

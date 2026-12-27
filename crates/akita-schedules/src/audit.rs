@@ -761,7 +761,10 @@ fn audit_projected_l2_table(policy: &PlannerPolicy) -> Result<(), AkitaError> {
 /// On a row with a projected-L2 level the table pin runs before any group is
 /// audited, and after every group passed its audit each nonterminal fold's
 /// shape is derived against its schedule predecessor and successor, which
-/// runs the level's checks before the row is trusted.
+/// runs the level's checks before the row is trusted. When the terminal
+/// reads a projected-L2 witness, that walk runs before the group audits
+/// instead, because the terminal's acceptance cap depends on the energy of
+/// that witness.
 pub(crate) fn audit_resolved_schedule(
     profiles: &CommittedGroupBatchProfile,
     schedule: &FoldSchedule,
@@ -1046,6 +1049,97 @@ mod tests {
             TerminalCoeffWidth::I16,
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_terminal_reading_a_projected_l2_witness_is_audited_at_its_cap_and_draw() {
+        const FOLD_LEVEL: usize = 3;
+        // κ₁ of the D=64 production family (31, 10), the draw of a terminal
+        // reading a projected-L2 witness, and Γ of the selective (31, 11)
+        // shell at D=64.
+        const PRODUCTION_KAPPA_1: u128 = 51;
+        const SELECTIVE_GAMMA: u128 = 18;
+        let policy = policy();
+        let rule = FoldChallengeRule::ProjectedL2(akita_params::ChallengeFilter::Unfiltered);
+        let shape = akita_params::PhysicalL2NormProofShape::Direct {
+            physical_response_len: INNER_WIDTH * 64,
+        };
+        let a_matrix = |gamma| {
+            l2_inner_matrix(&policy, 64, INNER_WIDTH, gamma, RESPONSE_CAP, shape)
+                .expect("candidate construction")
+                .expect("a secure Euclidean row")
+        };
+        let mut terminal = TerminalFoldParams {
+            blocks: akita_params::BlockGeometry::new(16, 16, 1),
+            inner: InnerRoleParams::new(GadgetDigits::new(4, 1), a_matrix(PRODUCTION_KAPPA_1)),
+            fold: GadgetDigits::new(4, 3),
+            fold_challenge_config:
+                akita_challenges::FoldChallengeDistribution::production_for_ring_dim(64)
+                    .expect("D64 production family"),
+            response_shape: TerminalResponseShape {
+                layout: TailSegmentLayout {
+                    ring_dimension: 64,
+                    groups: Vec::new(),
+                    logical_num_elems: 0,
+                },
+            },
+            input_witness_len: 1_024,
+        };
+        assert_eq!(
+            terminal
+                .fold_challenge_family(rule)
+                .expect("production draw")
+                .collision_operator_bound(),
+            PRODUCTION_KAPPA_1
+        );
+        terminal.response_shape = TerminalResponseShape::derive(
+            &terminal,
+            RESPONSE_CAP.isqrt(),
+            policy.terminal_response_policy,
+        )
+        .expect("valid terminal response shape");
+        let audit = |terminal: &TerminalFoldParams, acceptance_cap| {
+            audit_terminal(
+                terminal,
+                TerminalL2ModelState {
+                    fold_level: FOLD_LEVEL,
+                    rule,
+                    acceptance_cap: Some(acceptance_cap),
+                },
+                &policy,
+                TerminalCoeffWidth::I16,
+            )
+        };
+        let refusal = |result: Result<(), AkitaError>| match result {
+            Err(AkitaError::InvalidSetup(message)) => message,
+            other => panic!("expected an audit refusal, got {other:?}"),
+        };
+        audit(&terminal, RESPONSE_CAP).expect("A priced at the recomputed cap and κ₁");
+        assert!(refusal(audit(&terminal, RESPONSE_CAP + 1)).contains("acceptance cap"));
+
+        let selective = a_matrix(SELECTIVE_GAMMA);
+        assert_ne!(selective, terminal.inner.matrix);
+        let at_selective_gamma = TerminalFoldParams {
+            inner: InnerRoleParams::new(GadgetDigits::new(4, 1), selective),
+            ..terminal.clone()
+        };
+        assert!(refusal(audit(&at_selective_gamma, RESPONSE_CAP)).contains("L2 A matrix disagrees"));
+
+        let linf = InnerCommitMatrixParams::try_new(
+            policy.sis_security_policy,
+            policy.sis_table_digest,
+            policy.sis_modulus_profile,
+            8,
+            INNER_WIDTH,
+            1 << 20,
+            64,
+        )
+        .expect("a secure L-infinity matrix");
+        let on_linf = TerminalFoldParams {
+            inner: InnerRoleParams::new(GadgetDigits::new(4, 1), linf),
+            ..terminal
+        };
+        assert!(refusal(audit(&on_linf, RESPONSE_CAP)).contains("acceptance cap"));
     }
 
     #[test]

@@ -8,9 +8,14 @@
 //! Σ_σ ρ_σ·(Σ_{i ∈ σ} w_i² − S_σ) + Σ_j ρ_{Π,j}·(⟨Π_jᵀλ_j, w|_{P_j}⟩ − ⟨λ_j, y_j⟩) = 0,
 //! ```
 //!
-//! with `w² = w(w + 1) − w`. Both sides form these terms from the same
-//! transcript values through [`ProjectedL2Terms::new`]; the verifier evaluates
-//! their weights at the Stage 2 point through [`NormCheckTerms::weights_at`].
+//! with `w² = w(w + 1) − w`. A level that shifts its response by `T` adds
+//! `Σ_k ρ_{L,k}·(Σ_{i ∈ Z_k} w_i − L_k)` for the linear sums `L_k` of its
+//! planes `Z_k`, and its relation reads the response planes through the
+//! public weight `−T·μ_Z·ω_Z^rec`, with `μ_Z = (Σ_k B^k)⁻¹`
+//! (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
+//! Both sides form these terms from the same transcript values through
+//! [`ProjectedL2Terms::new`]; the verifier evaluates their weights at the
+//! Stage 2 point through [`NormCheckTerms::weights_at`].
 
 use super::relation_sumcheck::{NormCheckTerms, RelationSumcheckWeights};
 use crate::ProjectedL2Message;
@@ -42,11 +47,35 @@ pub struct ProjectionTerm<E> {
     batching: E,
 }
 
+/// The Stage 2 term of one response plane's linear sum `L_k` on a shifted
+/// level: `ρ_{L,k}·χ̃_{Z,k}` in `ω₁` and `ρ_{L,k}·L_k` in the input claim.
+/// The plane's one square set holds its cells (shift rules).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinearSumTerm<E> {
+    cells: SquareSetCells,
+    linear_sum: E,
+    batching: E,
+}
+
 /// The Stage 2 terms of one projected-L2 level.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedL2Terms<E> {
     squares: Vec<ProjectedSquareTerm<E>>,
     projection: Vec<ProjectionTerm<E>>,
+    linear_sums: Vec<LinearSumTerm<E>>,
+    response_shift_scale: Option<E>,
+}
+
+impl<E> LinearSumTerm<E> {
+    /// The plane's cells.
+    pub const fn cells(&self) -> &SquareSetCells {
+        &self.cells
+    }
+
+    /// The batching coefficient `ρ_{L,k}`.
+    pub const fn batching(&self) -> &E {
+        &self.batching
+    }
 }
 
 impl<E> ProjectedSquareTerm<E> {
@@ -78,31 +107,54 @@ impl<E> ProjectedL2Terms<E> {
     pub fn projections(&self) -> &[ProjectionTerm<E>] {
         &self.projection
     }
+
+    /// The linear-sum terms, in plane order; empty on a level that shifts
+    /// nothing.
+    pub fn linear_sums(&self) -> &[LinearSumTerm<E>] {
+        &self.linear_sums
+    }
+
+    /// `−T·μ_Z`, the factor of the relation's weight on the response cells
+    /// `ω_Z^rec` in the public weight `ω₀`; `None` on a level that shifts
+    /// nothing.
+    pub const fn response_shift_scale(&self) -> Option<&E> {
+        self.response_shift_scale.as_ref()
+    }
 }
 
 impl<E: Field> ProjectedL2Terms<E> {
     /// Form the level's terms from its shape and transcript values: one seed
-    /// and one image per part, one square sum per square set, the challenges
+    /// and one image per part, one square sum per square set, on a shifted
+    /// level the shift `T` and one linear sum per plane, the challenges
     /// `λ_j` of each part `j` in part order, as many as its output count
-    /// `o_j`, and the batching coefficients, every `ρ_σ` in square-set order
-    /// and then every `ρ_{Π,j}` in part order. Integers enter through their
-    /// canonical embedding.
+    /// `o_j`, and the batching coefficients, every `ρ_σ` in square-set order,
+    /// then every `ρ_{Π,j}` in part order, then every `ρ_{L,k}` in plane
+    /// order. Integers enter through their canonical embedding.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidInput`] when a count differs from the
-    /// shape's, and the error of [`ProjectedL2Shape::projection_plan`].
+    /// shape's or the shift does not match the level's,
+    /// [`AkitaError::InvalidSetup`] when `Σ_k B^k` is zero in `E`, which the
+    /// level's checks rule out modulo `q`, and the error of
+    /// [`ProjectedL2Shape::projection_plan`].
     pub fn new(
         shape: &ProjectedL2Shape,
         seeds: &[[u8; 32]],
         message: &ProjectedL2Message,
+        shift: Option<i128>,
         lambda: &[E],
         batching: &[E],
     ) -> Result<Self, AkitaError> {
         let square_count = shape.square_sets().len();
+        let plane_count = shape
+            .response_shift()
+            .map_or(0, |response| response.linear_sum_bounds().len());
         if seeds.len() != shape.parts().len()
             || message.images.len() != shape.parts().len()
             || message.square_sums.len() != square_count
+            || message.linear_sums.len() != plane_count
+            || shift.is_some() != shape.response_shift().is_some()
             || lambda.len() != shape.image_challenges()
             || batching.len() != shape.stage2_batching_coefficients()
         {
@@ -110,7 +162,44 @@ impl<E: Field> ProjectedL2Terms<E> {
                 "projected L2 terms do not match the level's shape".into(),
             ));
         }
-        let (square_batching, projection_batching) = batching.split_at(square_count);
+        let (square_batching, rest) = batching.split_at(square_count);
+        let (projection_batching, linear_batching) = rest.split_at(shape.parts().len());
+        let linear_sums = message
+            .linear_sums
+            .iter()
+            .zip(linear_batching)
+            .enumerate()
+            .map(|(plane, (&linear_sum, &batching))| {
+                let cells = shape
+                    .square_set_cells()
+                    .find(|cells| {
+                        matches!(cells, SquareSetCells::Plane { plane: named, .. }
+                            if *named == plane)
+                    })
+                    .ok_or_else(|| {
+                        AkitaError::InvalidInput(
+                            "a shifted response plane has no square set".into(),
+                        )
+                    })?;
+                Ok(LinearSumTerm {
+                    cells,
+                    linear_sum: E::from_i128(linear_sum),
+                    batching,
+                })
+            })
+            .collect::<Result<Vec<_>, AkitaError>>()?;
+        let response_shift_scale = shape
+            .response_shift()
+            .zip(shift)
+            .map(|(response, shift)| {
+                let inverse = E::from_u128(response.weight_sum())
+                    .inverse()
+                    .ok_or_else(|| {
+                        AkitaError::InvalidSetup("the response planes' weights sum to zero".into())
+                    })?;
+                Ok::<_, AkitaError>(-(E::from_i128(shift) * inverse))
+            })
+            .transpose()?;
         let squares = shape
             .square_set_cells()
             .zip(shape.square_sets())
@@ -161,6 +250,8 @@ impl<E: Field> ProjectedL2Terms<E> {
         Ok(Self {
             squares,
             projection,
+            linear_sums,
+            response_shift_scale,
         })
     }
 
@@ -170,14 +261,16 @@ impl<E: Field> ProjectedL2Terms<E> {
         NormCheckTerms::ProjectedL2 {
             squares: &self.squares,
             projection: &self.projection,
+            linear_sums: &self.linear_sums,
         }
     }
 }
 
-/// The square and projection terms' weights at `point`.
+/// The square, projection and linear-sum terms' weights at `point`.
 pub(super) fn weights_at<E: Field + 'static>(
     squares: &[ProjectedSquareTerm<E>],
     projection: &[ProjectionTerm<E>],
+    linear_sums: &[LinearSumTerm<E>],
     point: &[E],
 ) -> Result<RelationSumcheckWeights<E>, AkitaError> {
     let mut part_indicators = vec![E::zero(); projection.len()];
@@ -195,13 +288,18 @@ pub(super) fn weights_at<E: Field + 'static>(
         let transpose = eval_transpose_at_point(&term.plan, term.seed, &term.lambda, point)?;
         weights.linear += term.batching * part_indicator * transpose;
     }
+    for term in linear_sums {
+        weights.linear += term.batching * term.cells.indicator_at(point)?;
+    }
     Ok(weights)
 }
 
-/// The square and projection terms' share of the Stage 2 input claim.
+/// The square, projection and linear-sum terms' share of the Stage 2 input
+/// claim.
 pub(super) fn claim<E: Field>(
     squares: &[ProjectedSquareTerm<E>],
     projection: &[ProjectionTerm<E>],
+    linear_sums: &[LinearSumTerm<E>],
 ) -> E {
     squares
         .iter()
@@ -210,6 +308,11 @@ pub(super) fn claim<E: Field>(
             projection
                 .iter()
                 .map(|term| term.batching * term.image_claim),
+        )
+        .chain(
+            linear_sums
+                .iter()
+                .map(|term| term.batching * term.linear_sum),
         )
         .sum()
 }

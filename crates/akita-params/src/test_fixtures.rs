@@ -10,8 +10,8 @@ use crate::{
     GroupOpenPhaseParams, InnerCommitMatrixParams, InnerCommitSecurityRoute,
     OpenCommitMatrixParams, OpeningClaimsLayout, OuterCommitMatrixParams, PhysicalL2NormProofShape,
     PolynomialGroupLayout, ProjectedCells, ProjectedL2Params, ProjectedPart, ProjectedPiece,
-    RelationAddressGeometry, RelationQuotientPlan, RelationWitnessGeometry, SisL2TableKey,
-    SisModulusProfileId, WitnessLayout,
+    ProjectedShifts, RelationAddressGeometry, RelationQuotientPlan, RelationWitnessGeometry,
+    SisL2TableKey, SisModulusProfileId, WitnessLayout,
 };
 use akita_challenges::FoldChallengeDistribution;
 
@@ -720,6 +720,7 @@ impl ProjectedL2Fixture {
                 ),
             ],
             challenge_filter: ChallengeFilter::Unfiltered,
+            shifts: ProjectedShifts::default(),
         }
     }
 
@@ -768,7 +769,22 @@ impl ProjectedL2Fixture {
             parts: vec![Self::PART; 1 + usize::from(plane_parts)],
             pieces,
             challenge_filter: ChallengeFilter::Unfiltered,
+            shifts: ProjectedShifts::default(),
         }
+    }
+}
+
+impl ProjectedL2Fixture {
+    /// [`Self::stored_planes`] with a shifted response: each plane one square
+    /// set at its shifted envelope (`specs/projected-l2-norm-check.md`,
+    /// Protocol: shifts and flip bits).
+    pub fn stored_shifted_planes(&self) -> ProjectedL2Params {
+        let digits = GadgetDigits::new(Self::RESPONSE_LOG_BASIS, self.lp.num_digits_fold());
+        let mut stored = self.stored_planes(false);
+        stored
+            .shift_response(digits)
+            .expect("whole planes take a shift");
+        stored
     }
 }
 

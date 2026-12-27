@@ -154,6 +154,9 @@ where
     /// [`ProjectedL2Shape::projection_plan`](akita_params::ProjectedL2Shape::projection_plan)
     /// selects.
     ///
+    /// On a level that shifts its response the message carries every plane's
+    /// linear sum ([`Self::recursive_witness_response_shift`]).
+    ///
     /// Returns `None` when an image fails its plan's acceptance check, which
     /// aborts the fold attempt. A returned message passes every check of the
     /// verifier's decode.
@@ -166,6 +169,20 @@ where
     ) -> Result<Option<akita_types::ProjectedL2Message>, AkitaError> {
         Err(AkitaError::UnsupportedSchedule(
             "backend does not project a recursive witness for the projected L2 norm check".into(),
+        ))
+    }
+
+    /// The shift `T` whose `z + T·1` a projected-L2 level's successor
+    /// witness decomposes in its response digits, picked by
+    /// [`akita_params::choose_response_shift`]; `None` on a level that shifts
+    /// nothing.
+    #[cfg(feature = "projected-l2")]
+    fn recursive_witness_response_shift(
+        &self,
+        _witness: &Self::WitnessHandle,
+    ) -> Result<Option<i128>, AkitaError> {
+        Err(AkitaError::UnsupportedSchedule(
+            "backend does not shift a projected L2 response".into(),
         ))
     }
 }
