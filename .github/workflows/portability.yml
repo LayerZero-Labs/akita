@@ -64,7 +64,7 @@ jobs:
           cargo test --release -p akita-cpu-backend --lib wide_mass::tests
           cargo test --release -p akita-cpu-backend --lib windowed_accum::tests
           cargo test --release -p akita-cpu-backend --test binary --no-default-features --features binary,transcript-keccak limb_commit::
-          cargo test --release -p akita-cpu-backend --lib poly_helpers::tests::partitioned_fold
+          cargo test --release -p akita-cpu-backend --lib -- poly_helpers::fold_tests::partitioned_fold poly_helpers::fold_tests::large_basis decompose_fold_partitioned::tests::wide_shifted
       - name: Detect native SHA3
         id: sha3
         run: |
@@ -137,7 +137,19 @@ jobs:
         run: |
           cargo test --release -p akita-cpu-backend --lib windowed_accum::tests
           cargo test --release -p akita-cpu-backend --test binary --no-default-features --features binary,transcript-keccak limb_commit::
-          cargo test --release -p akita-cpu-backend --lib poly_helpers::tests::partitioned_fold
+          cargo test --release -p akita-cpu-backend --lib -- poly_helpers::fold_tests::partitioned_fold poly_helpers::fold_tests::large_basis decompose_fold_partitioned::tests::wide_shifted
+      # A build without compile-time AVX2 selects the fold kernels once per
+      # process. Each forced level runs in its own process, and its
+      # `require_*` test fails when the process selected another level.
+      - name: Run portable-level fold dispatch tests
+        env:
+          AKITA_DECOMPOSE_FOLD: portable
+        run: cargo test --release -p akita-cpu-backend --lib dispatch_tests::require_portable -- --ignored
+      - name: Run AVX2-level fold dispatch tests
+        if: steps.cpu.outputs.avx2 == 'true'
+        env:
+          AKITA_DECOMPOSE_FOLD: avx2
+        run: cargo test --release -p akita-cpu-backend --lib dispatch_tests::require_avx2 -- --ignored
       - name: Run native x86 projection tests
         env:
           AKITA_REQUIRE_PROJECTION_BACKEND: Avx2
@@ -192,7 +204,14 @@ jobs:
           RUSTFLAGS: -D warnings -C target-feature=+avx2,+avx512bw
         run: |
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-cpu-backend --lib windowed_accum::tests
-          cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-cpu-backend --lib poly_helpers::tests::partitioned_fold
+          cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-cpu-backend --lib -- poly_helpers::fold_tests::partitioned_fold poly_helpers::fold_tests::large_basis decompose_fold_partitioned::tests::wide_shifted
+      # Without compile-time AVX2, as the native x86 dispatch steps, on the
+      # emulated CPU that always has the `avx512` level's features.
+      - name: Run AVX-512-level fold dispatch tests under emulation
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: /opt/intel-sde/sde64 -icx --
+          AKITA_DECOMPOSE_FOLD: avx512
+        run: cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-cpu-backend --lib dispatch_tests::require_avx512 -- --ignored
 
   wasm-serialization:
     name: Wasm serialization check

@@ -5,6 +5,7 @@
 //! one they name.
 
 use super::shifted_accum::{shifted_mul_acc, shifted_mul_acc_i16, shifts_windows};
+use super::wide_shifted_accum::{wide_shifted_mul_acc, WideShiftedChallenge};
 use super::windowed_accum::{gathers_windows, windowed_mul_acc, WindowedChallenge};
 use super::*;
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -218,6 +219,40 @@ fn shifted_dispatch_matches_terms() {
     shifted_case::<48>(&mut rng, &[1, 47, 16], &[1, -2, -1]);
 }
 
+/// The wide shifted kernel against the scalar rotate-and-add fold, on `i16`
+/// planes holding `i16::MIN` and on `i8` planes. The kernel's entry at this
+/// level runs: AVX-512F, AVX2, or the baseline body at `portable`.
+fn wide_shifted_case<const N: usize>(rng: &mut StdRng, positions: &[u32], coeffs: &[i8]) {
+    let c = challenge(positions, coeffs);
+    let words_table = WideShiftedChallenge::new::<N>(&c, 32_768).unwrap();
+    let bytes_table = WideShiftedChallenge::new::<N>(&c, 128).unwrap();
+    for _ in 0..24 {
+        let mut words: [i16; N] = std::array::from_fn(|_| rng.gen());
+        let mut bytes: [i8; N] = std::array::from_fn(|_| rng.gen());
+        words[..3].copy_from_slice(&[i16::MIN, 0, i16::MAX]);
+        bytes[..3].copy_from_slice(&[i8::MIN, 0, i8::MAX]);
+        let start = [37i32; N];
+        let (mut expected, mut got) = (start, start);
+        sparse_mul_acc_i16_scalar(&words, &c, &mut expected);
+        wide_shifted_mul_acc(&words, &words_table, &mut got);
+        assert_eq!(got, expected);
+
+        let (mut expected, mut got) = (start, start);
+        sparse_mul_acc_scalar(&bytes, &c, &mut expected);
+        wide_shifted_mul_acc(&bytes, &bytes_table, &mut got);
+        assert_eq!(got, expected);
+    }
+}
+
+#[test]
+fn wide_shifted_dispatch_matches_scalar() {
+    let mut rng = StdRng::seed_from_u64(0x3216);
+    // `±2` terms at both ends and a zero term, in 64-coefficient strips.
+    wide_shifted_case::<D>(&mut rng, &[0, 127, 1, 64, 5, 90], &[-2, 2, -1, 1, 0, -2]);
+    // Strips of 32, 16 and 8 coefficients.
+    wide_shifted_case::<56>(&mut rng, &[0, 55, 13, 40], &[2, -2, -1, 1]);
+}
+
 /// The control of the comparisons above: a gather that drops one table word
 /// does not give the per-term sum, so the comparison can fail.
 #[test]
@@ -241,6 +276,7 @@ fn require_lanes(lanes: usize) {
     sparse_dispatch_matches_scalar();
     windowed_dispatch_matches_terms();
     shifted_dispatch_matches_terms();
+    wide_shifted_dispatch_matches_scalar();
 }
 
 #[test]

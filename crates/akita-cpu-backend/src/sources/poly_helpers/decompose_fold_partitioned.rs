@@ -65,13 +65,7 @@ struct PreparedChallenge<'a, const D: usize> {
     block_start: usize,
 }
 
-fn prepare_wide_plan<const D: usize>(
-    digit_abs_bound: u64,
-    challenge: &SparseChallenge,
-) -> ChallengePlan<D> {
-    if let Some(shifted) = WideShiftedChallenge::new::<D>(challenge, digit_abs_bound) {
-        return ChallengePlan::Wide(WidePlan::Shifted(Box::new(shifted)));
-    }
+fn prepare_wide_plan<const D: usize>(challenge: &SparseChallenge) -> ChallengePlan<D> {
     let mut positive = Vec::with_capacity(challenge.positions.len());
     let mut negative = Vec::with_capacity(challenge.positions.len());
     for (&position, &coefficient) in challenge.positions.iter().zip(&challenge.coeffs) {
@@ -100,22 +94,19 @@ fn prepare_challenge<const D: usize>(
     }
 
     let max_chunk_mass = i16::MAX as u64 / digit_abs_bound;
-    let mut total_mass = 0u64;
-    for coefficient in &challenge.coeffs {
-        let term_mass = u64::from(coefficient.unsigned_abs());
-        if term_mass > max_chunk_mass {
-            return prepare_wide_plan(digit_abs_bound, challenge);
-        }
-        let Some(next_total_mass) = total_mass.checked_add(term_mass) else {
-            return prepare_wide_plan(digit_abs_bound, challenge);
-        };
-        total_mass = next_total_mass;
-    }
-
-    let Some(contribution_bound) = digit_abs_bound.checked_mul(total_mass) else {
-        return prepare_wide_plan(digit_abs_bound, challenge);
-    };
-    if contribution_bound <= i16::MAX as u64 {
+    // `None` when one term outweighs a narrow chunk or the bound overflows.
+    let contribution_bound = challenge
+        .coeffs
+        .iter()
+        .try_fold(0u64, |total_mass, coefficient| {
+            let term_mass = u64::from(coefficient.unsigned_abs());
+            if term_mass > max_chunk_mass {
+                return None;
+            }
+            total_mass.checked_add(term_mass)
+        })
+        .and_then(|total_mass| digit_abs_bound.checked_mul(total_mass));
+    if let Some(contribution_bound) = contribution_bound.filter(|&bound| bound <= i16::MAX as u64) {
         let kernel = window_span
             .and_then(|span| WindowedChallenge::new::<D>(challenge, span))
             .map(NarrowKernel::Windowed)
@@ -128,9 +119,14 @@ fn prepare_challenge<const D: usize>(
             .unwrap_or(NarrowKernel::Terms);
         return ChallengePlan::NarrowFull(contribution_bound, kernel);
     }
-
-    if let Some(shifted) = WideShiftedChallenge::new::<D>(challenge, digit_abs_bound) {
+    if let Some(shifted) = shifts
+        .then(|| WideShiftedChallenge::new::<D>(challenge, digit_abs_bound))
+        .flatten()
+    {
         return ChallengePlan::Wide(WidePlan::Shifted(Box::new(shifted)));
+    }
+    if contribution_bound.is_none() {
+        return prepare_wide_plan(challenge);
     }
 
     let mut chunk_mass = 0u64;
@@ -1152,33 +1148,40 @@ mod tests {
         }
     }
 
+    /// The wide shifted plan against the scalar rotate-and-add fold, at
+    /// degrees 56, 64 and 128 (strips of 32 + 16 + 8, 64 and 2 × 64), for
+    /// `i16` digits up to `i16::MIN` (the complement plane off x86-64), up to
+    /// `i16::MAX`, and the `i8` kernel. Every challenge, one with a zero term,
+    /// plans wide shifted when the shifted kernels run, so the default-tiled
+    /// fold runs the wide accumulator. Small digits also match the 8-bit
+    /// narrow path.
     #[test]
-    fn i16_wide_shifted_fold_matches_scalar_reference_and_8bit_path() {
+    fn wide_shifted_fold_matches_scalar_reference_and_8bit_path() {
         use super::super::sparse_mul_acc_i16_scalar;
         use crate::sources::block_digits::I16Rings;
         use crate::sources::packed_digits::PackedSignedDigits;
         use crate::sources::witness_coeffs::CoeffSlab;
         use rand::{rngs::StdRng, Rng, SeedableRng};
 
-        fn scalar_i16_fold<const D: usize>(
+        /// The fold of `blocks` blocks of `positions` rings of `cells`, with
+        /// `mul_acc(plane, block, acc)` per ring.
+        fn fold_rings<const D: usize>(
             cells: &[i16],
-            challenges: &[SparseChallenge],
+            blocks: usize,
             positions: usize,
+            mut mul_acc: impl FnMut(&[i16; D], usize, &mut [i32; D]),
         ) -> Vec<[i32; D]> {
             let num_rings = cells.len().div_ceil(D);
             let mut out = vec![[0i32; D]; positions];
-            for (block, challenge) in challenges.iter().enumerate() {
+            for block in 0..blocks {
                 let block_start = block * positions;
-                if block_start >= num_rings {
-                    break;
-                }
                 let block_end = (block_start + positions).min(num_rings);
                 for (local, ring) in (block_start..block_end).enumerate() {
                     let mut plane = [0i16; D];
                     let start = ring * D;
                     let live = cells.len().saturating_sub(start).min(D);
                     plane[..live].copy_from_slice(&cells[start..start + live]);
-                    sparse_mul_acc_i16_scalar(&plane, challenge, &mut out[local]);
+                    mul_acc(&plane, block, &mut out[local]);
                 }
             }
             out
@@ -1222,8 +1225,8 @@ mod tests {
                         coeffs: vec![-2, 2, -2].into(),
                     },
                     3 => SparseChallenge {
-                        positions: vec![0, 5].into(),
-                        coeffs: vec![0, 0].into(),
+                        positions: vec![0, 5, 9].into(),
+                        coeffs: vec![0, 1, -2].into(),
                     },
                     _ => {
                         let terms = 17.min(D);
@@ -1260,11 +1263,18 @@ mod tests {
                 cells[D - 1] = min_val;
                 cells[live_len - 1] = max_val;
 
-                let expected = scalar_i16_fold::<D>(&cells, &challenges, positions);
-                assert!(matches!(
-                    prepare_challenge::<D>(abs_max, None, true, &challenges[0]),
-                    ChallengePlan::Wide(WidePlan::Shifted(_))
-                ));
+                let expected = fold_rings::<D>(&cells, blocks, positions, |plane, block, acc| {
+                    sparse_mul_acc_i16_scalar(plane, &challenges[block], acc)
+                });
+                for (block, challenge) in challenges.iter().enumerate() {
+                    assert!(
+                        matches!(
+                            prepare_challenge::<D>(abs_max, None, true, challenge),
+                            ChallengePlan::Wide(WidePlan::Shifted(_))
+                        ),
+                        "D={D} {label} block {block}"
+                    );
+                }
                 let source = I16Rings {
                     cells: &cells,
                     num_rings,
@@ -1299,6 +1309,17 @@ mod tests {
                 assert_eq!(tiled, expected, "D={D} {label} tiled");
 
                 if label == "small_i8_via_wide" {
+                    // An `i8` plane takes the plan only past production
+                    // masses (`‖c‖₁ >= 256` at bound 128): run the kernel.
+                    let i8_plans: Vec<_> = challenges
+                        .iter()
+                        .map(|challenge| WideShiftedChallenge::new::<D>(challenge, 128).unwrap())
+                        .collect();
+                    let i8_got = fold_rings::<D>(&cells, blocks, positions, |plane, block, acc| {
+                        wide_shifted_mul_acc(&plane.map(|v| v as i8), &i8_plans[block], acc)
+                    });
+                    assert_eq!(i8_got, expected, "D={D} i8 kernel");
+
                     let packed = PackedSignedDigits::from_i8_digits_auto(
                         cells.iter().map(|&v| v as i8).collect(),
                     );
@@ -1325,7 +1346,7 @@ mod tests {
         }
 
         let mut rng = StdRng::seed_from_u64(0x16f0_1d64);
-        check_degree::<24>(&mut rng);
+        check_degree::<56>(&mut rng);
         check_degree::<64>(&mut rng);
         check_degree::<128>(&mut rng);
     }
