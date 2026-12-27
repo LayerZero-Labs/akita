@@ -118,6 +118,10 @@ name = "coefficient_packing"
 harness = false
 
 [[bench]]
+name = "tensor_packing"
+harness = false
+
+[[bench]]
 name = "decompose_fold"
 harness = false
 

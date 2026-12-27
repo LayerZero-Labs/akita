@@ -4,8 +4,9 @@ use super::{ComputeBackendSetup, CpuBackend, CpuPreparedSetup};
 use crate::commitment::{CommitmentNttRoute, CommitmentNttStage};
 use akita_error::AkitaError;
 use akita_params::{
-    CommittedGroupParams, FoldSchedule, GroupOpenPhaseParams, InnerRoleParams, RingRelationMode,
-    SetupPrefixSlotId, SisModulusProfileId, TerminalFoldParams, WitnessCoeffBound,
+    CommittedGroupParams, FoldSchedule, FoldSuccessor, GroupOpenPhaseParams, InnerRoleParams,
+    RingRelationMode, SetupPrefixSlotId, SisModulusProfileId, TerminalFoldParams,
+    WitnessCoeffBound,
 };
 use akita_types::{centered_quotient_requires_i16_tail, NttCacheKey, NttTransformDomain};
 
@@ -52,8 +53,9 @@ impl NttExecutionRequirements {
     /// execution and other callers that own both phases.
     pub(crate) fn from_commit_and_prove_schedule(
         schedule: &FoldSchedule,
+        extension_degree: usize,
     ) -> Result<Self, AkitaError> {
-        let mut requirements = Self::from_prove_schedule(schedule)?;
+        let mut requirements = Self::from_prove_schedule(schedule, extension_degree)?;
         let root = &schedule.root.params;
         requirements.add_group_commit(0, root, SignedCommitSource::Dense)?;
         for precommitted in root.precommitted_groups() {
@@ -68,7 +70,10 @@ impl NttExecutionRequirements {
     /// excluded. Setup-prefix commitments are part of the execution plan:
     /// their slots are prepared before the recursive fold consumes them, so
     /// their commit-cluster requirements must be included here.
-    pub(crate) fn from_prove_schedule(schedule: &FoldSchedule) -> Result<Self, AkitaError> {
+    pub(crate) fn from_prove_schedule(
+        schedule: &FoldSchedule,
+        extension_degree: usize,
+    ) -> Result<Self, AkitaError> {
         schedule.validate_structure()?;
         let mut requirements = Self::default();
         let root = &schedule.root.params;
@@ -88,11 +93,17 @@ impl NttExecutionRequirements {
                 &step.params,
                 SignedCommitSource::RecursiveWitness,
             )?;
+            let committed = schedule
+                .witness_coeff_abs(predecessor_level)?
+                .committed_source(
+                    FoldSuccessor::Recursive(&step.params)
+                        .committed_source_encoding(extension_degree),
+                )?;
             requirements.add_raw_witness_commit(
                 predecessor_level,
                 CommitmentNttRoute::InnerOuter,
                 step.params.inner(),
-                schedule.witness_coeff_abs(predecessor_level)?,
+                committed,
             )?;
             requirements.add_group_relation(level, &step.params, num_chunks)?;
             if let Some(prefix) = &step.params.setup_prefix() {
@@ -109,11 +120,17 @@ impl NttExecutionRequirements {
 
         let terminal_level = schedule.recursive_folds.len();
         requirements.add_terminal(terminal_level, &schedule.terminal)?;
+        let committed = schedule
+            .witness_coeff_abs(terminal_level)?
+            .committed_source(
+                FoldSuccessor::Terminal(&schedule.terminal)
+                    .committed_source_encoding(extension_degree),
+            )?;
         requirements.add_raw_witness_commit(
             terminal_level,
             CommitmentNttRoute::InnerOnly,
             &schedule.terminal.inner,
-            schedule.witness_coeff_abs(terminal_level)?,
+            committed,
         )?;
         Ok(requirements)
     }
@@ -933,8 +950,8 @@ mod tests {
             .expect("generated schedule")
             .schedule()
             .clone();
-        let requirements =
-            NttExecutionRequirements::from_prove_schedule(&schedule).expect("compile requirements");
+        let requirements = NttExecutionRequirements::from_prove_schedule(&schedule, 1)
+            .expect("compile requirements");
         let mut expected_root_level_commits = NttExecutionRequirements::default();
         if let Some(first_recursive) = schedule.recursive_folds.first() {
             expected_root_level_commits
@@ -988,8 +1005,9 @@ mod tests {
             .expect("generated schedule")
             .schedule()
             .clone();
-        let prove = NttExecutionRequirements::from_prove_schedule(&schedule).unwrap();
-        let complete = NttExecutionRequirements::from_commit_and_prove_schedule(&schedule).unwrap();
+        let prove = NttExecutionRequirements::from_prove_schedule(&schedule, 1).unwrap();
+        let complete =
+            NttExecutionRequirements::from_commit_and_prove_schedule(&schedule, 1).unwrap();
         let root = &schedule.root.params;
         assert!(complete.entries().iter().any(|entry| {
             entry.fold_level == 0
@@ -1046,8 +1064,8 @@ mod tests {
             .expect("generated dense schedule")
             .schedule()
             .clone();
-        let requirements =
-            NttExecutionRequirements::from_prove_schedule(&schedule).expect("compile requirements");
+        let requirements = NttExecutionRequirements::from_prove_schedule(&schedule, 1)
+            .expect("compile requirements");
         let root = &schedule.root.params;
         let (negative, positive) = akita_params::sis::balanced_digit_representable_bounds(
             root.open().digits.log_basis,
@@ -1106,8 +1124,9 @@ mod tests {
                 domain,
             )
             .expect("root commit key");
-            let requirements = NttExecutionRequirements::from_commit_and_prove_schedule(&schedule)
-                .expect("compile complete NTT requirements");
+            let requirements =
+                NttExecutionRequirements::from_commit_and_prove_schedule(&schedule, 1)
+                    .expect("compile complete NTT requirements");
 
             assert!(requirements.entries().iter().any(|entry| {
                 entry.fold_level == 0
@@ -1127,21 +1146,27 @@ mod tests {
             akita_params::ChunkedWitnessCfg::default_non_chunked(),
         )
         .expect("fp64 workspace schedule catalog");
-        for schedule in [
-            fp32_catalog
-                .resolve_key(&ScheduleLookupKey::single(
-                    PolynomialGroupLayout::singleton(26),
-                ))
-                .expect("generated fp32 dense schedule")
-                .schedule()
-                .clone(),
-            fp64_catalog
-                .resolve_key(&ScheduleLookupKey::single(
-                    PolynomialGroupLayout::singleton(26),
-                ))
-                .expect("generated fp64 dense schedule")
-                .schedule()
-                .clone(),
+        for (schedule, extension_degree) in [
+            (
+                fp32_catalog
+                    .resolve_key(&ScheduleLookupKey::single(
+                        PolynomialGroupLayout::singleton(26),
+                    ))
+                    .expect("generated fp32 dense schedule")
+                    .schedule()
+                    .clone(),
+                4usize,
+            ),
+            (
+                fp64_catalog
+                    .resolve_key(&ScheduleLookupKey::single(
+                        PolynomialGroupLayout::singleton(26),
+                    ))
+                    .expect("generated fp64 dense schedule")
+                    .schedule()
+                    .clone(),
+                2usize,
+            ),
         ] {
             let root = &schedule.root.params;
             assert!(matches!(
@@ -1169,13 +1194,63 @@ mod tests {
             )
             .expect("selected root commit key");
 
-            let requirements = NttExecutionRequirements::from_commit_and_prove_schedule(&schedule)
-                .expect("compile complete small-field NTT requirements");
+            let requirements = NttExecutionRequirements::from_commit_and_prove_schedule(
+                &schedule,
+                extension_degree,
+            )
+            .expect("compile complete small-field NTT requirements");
             assert!(requirements.entries().iter().any(|entry| {
                 entry.fold_level == 0
                     && entry.cluster == NttOperationCluster::Commit
                     && entry.key == expected_commit_key
             }));
         }
+    }
+
+    #[test]
+    fn tensor_projected_packed_witness_plans_exact_i16_raw_commit() {
+        let catalog = akita_config::test_support::workspace_schedule_catalog::<fp64::Dense>(
+            akita_params::ChunkedWitnessCfg::default_non_chunked(),
+        )
+        .expect("fp64 workspace schedule catalog");
+        let mut schedule = catalog
+            .resolve_key(&ScheduleLookupKey::single(
+                PolynomialGroupLayout::singleton(26),
+            ))
+            .expect("generated fp64 dense schedule")
+            .schedule()
+            .clone();
+        // Force the last nonterminal fold to emit HalfOpen(128) (fits packed),
+        // and the terminal to commit raw single-digit cells at radix 8.
+        let last_nonterminal = schedule
+            .recursive_folds
+            .last_mut()
+            .map_or(&mut schedule.root.params, |step| &mut step.params);
+        last_nonterminal.own_group_mut().opening.log_basis_open = 8;
+        schedule.terminal.inner.digits = akita_params::GadgetDigits::new(3, 1);
+        let terminal_level = schedule.recursive_folds.len();
+        assert_eq!(
+            schedule.witness_coeff_abs(terminal_level).unwrap(),
+            WitnessCoeffBound::HalfOpen(128)
+        );
+        let width = schedule.terminal.inner.matrix.input_width();
+        let raw_i16_domain = NttTransformDomain::ExactNegacyclicI16 {
+            width,
+            rhs_abs_bound: akita_params::balanced_signed_digit_abs_bound(
+                akita_params::MAX_I16_LOG_BASIS,
+            )
+            .unwrap(),
+        };
+        let has_terminal_raw_i16 = |req: &NttExecutionRequirements| {
+            req.entries().iter().any(|entry| {
+                entry.fold_level == terminal_level
+                    && entry.cluster == NttOperationCluster::Commit
+                    && entry.key.domain == raw_i16_domain
+            })
+        };
+        let canonical = NttExecutionRequirements::from_prove_schedule(&schedule, 1).unwrap();
+        assert!(!has_terminal_raw_i16(&canonical));
+        let projected = NttExecutionRequirements::from_prove_schedule(&schedule, 2).unwrap();
+        assert!(has_terminal_raw_i16(&projected));
     }
 }
