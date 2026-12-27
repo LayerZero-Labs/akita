@@ -1,4 +1,8 @@
 //! Frozen predecessor vectors, captured before the indexed-group seam.
+//!
+//! The root statement absorbs the manifest's carrier profile digest, which
+//! covers the profile's SIS table keys, so these vectors change whenever
+//! `SisTableDigest::CURRENT` does.
 
 use super::*;
 use crate::binary::{
@@ -113,8 +117,8 @@ fn legacy_single_group_p128_transcript_pin() {
     assert_eq!(
         predecessor_vector::<Prime128Offset275, Prime128Offset275>(BinaryFieldProfile::P128),
         [
-            118, 11, 168, 195, 29, 235, 35, 189, 234, 112, 123, 181, 245, 98, 112, 8, 253, 125, 55,
-            185, 23, 169, 40, 87, 87, 111, 122, 74, 118, 109, 11, 13
+            249, 222, 143, 225, 18, 229, 238, 239, 152, 7, 83, 120, 156, 155, 43, 131, 191, 141,
+            174, 70, 118, 82, 59, 172, 164, 67, 121, 116, 175, 145, 29, 24
         ],
     );
 }
@@ -124,8 +128,8 @@ fn legacy_single_group_p64_atom_transcript_pin() {
     assert_eq!(
         predecessor_vector::<Prime64Offset59, Ext2<Prime64Offset59>>(BinaryFieldProfile::P64),
         [
-            165, 151, 142, 73, 124, 156, 208, 204, 88, 145, 249, 126, 143, 144, 241, 45, 251, 154,
-            99, 194, 118, 234, 179, 128, 112, 81, 179, 132, 135, 83, 192, 207
+            131, 195, 18, 238, 37, 252, 120, 41, 98, 80, 5, 103, 65, 110, 15, 214, 181, 159, 27,
+            251, 39, 135, 35, 170, 59, 119, 1, 162, 211, 57, 253, 41
         ],
     );
 }
