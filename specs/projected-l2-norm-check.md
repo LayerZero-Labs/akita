@@ -259,12 +259,15 @@ their digits.
   checked-in level past fold 1 has the `d_A ≥ k·128` that packing at 128 needs,
   and neither the draw nor A's audit reads the fold's index.
 - **Consecutive levels:** end to end on W2R3's checked-in schedule with every
-  recursive fold projected-L2 at its opening radix: two packed two-chunk folds,
-  one compressed and one raw, then two evaluation-trace folds, each reading its
-  predecessor's projected witness at that level's accepted bound, and an `I32`
-  terminal reading the last. Each level takes the draw whose A has the least
-  rank, with B and D re-keyed and the successor's group and blocks grown to its
-  output; the row matches the byte model, rejects a wrong claim and is pinned
+  recursive fold projected-L2 at its opening radix, each drawing the
+  production family at 64 unfiltered: two packed two-chunk folds at `s = 64`,
+  one compressed and one raw, then two evaluation-trace folds, where the
+  certified `(31, 11)` shell leaves A's rank unchanged at a larger acceptance
+  cap; each fold after the first reads its predecessor's projected witness at
+  the bound that predecessor accepts, and an `I32` terminal reads the last.
+  B and D are re-keyed and the successor's blocks, group and chunk ends follow
+  each output. The row asserts the base schedule's shape and the admitted
+  draws and bounds, matches the byte model, rejects a wrong claim and is pinned
   by a golden line.
 - **Planner:** artifact drift for the new artifacts; every artifact passes the
   audit (Audit rule). At a placed packed level the planner's forms draw at the

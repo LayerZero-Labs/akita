@@ -17,7 +17,10 @@
 //! a projected-L2 level. The planner's own W2R3 schedule with a `Direct` level
 //! at its compressed, two-chunk packed fold 1, drawing certified challenges
 //! at the packing subring, proves and verifies with a packed fold 2 reading
-//! the level's wide witness.
+//! the level's wide witness. W2R3's checked-in nv16 schedule with every
+//! recursive fold made projected-L2, each after the first reading its
+//! predecessor's projected witness, and an `I32` terminal reading the last,
+//! proves and verifies.
 
 #![allow(missing_docs)]
 
@@ -36,13 +39,16 @@ use akita_cpu_backend::{
 use akita_error::AkitaError;
 use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq};
 use akita_params::{
-    lagrange_weights, projected_acceptance_cap, BasisMode, ChallengeFilter, ChunkedWitnessCfg,
-    CommittedGroupBatchProfile, CommittedGroupParams, FoldSchedule, GroupCommitPhaseParams,
-    MultiChunkProfileId, OpenCommitMatrixParams, OpeningMethod, OpeningScheduleSelection,
-    OuterCommitMatrixParams, PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells,
-    ProjectedL2Params, ProjectedL2Placement, ProjectedL2Shape, ProjectedResponseDigits,
+    lagrange_weights, padded_boolean_opening_vars, projected_acceptance_cap, suffix_opening_layout,
+    BasisMode, BlockGeometry, ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode,
+    CommittedGroupBatchProfile, CommittedGroupParams, FoldParams, FoldSchedule, FoldSuccessor,
+    GroupCommitPhaseParams, MultiChunkProfileId, OpenCommitMatrixParams, OpeningMethod,
+    OpeningScheduleSelection, OuterCommitMatrixParams, PhysicalL2NormProofShape,
+    PolynomialGroupLayout, ProjectedCells, ProjectedL2Params, ProjectedL2Placement,
+    ProjectedL2Shape, ProjectedResponseDigits, RelationQuotientPlan, RelationWitnessGeometry,
     ScheduleLookupKey, ScheduleSisBound, SegmentBound, SisL2TableKey, SisModulusProfileId,
-    TerminalResponsePolicyId, TerminalResponseShape,
+    TerminalResponsePolicyId, TerminalResponseShape, TerminalSource, WitnessCoeffBound,
+    WitnessLayout,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
@@ -864,87 +870,52 @@ fn euclidean_key(policy: &PlannerPolicy, ring_dimension: usize, cap: u128) -> Si
     .expect("a Euclidean table row")
 }
 
-/// The draw a projected-L2 level makes ([`project_fold`]).
-#[derive(Clone, Copy)]
-enum Draw {
-    /// The production family at the draw dimension, unfiltered.
-    Unfiltered,
-    /// Of the draws the planner offers ([`projected_draws`]), the one whose A
-    /// has the least rank, then the least acceptance cap.
-    Cheapest,
-}
-
-/// The draws a projected-L2 level of `lp` may make, as the planner offers
-/// them: the production family at the draw dimension unfiltered and
-/// certified, and on an evaluation-trace level the certified selective-L2
-/// shell.
-fn projected_draws(lp: &CommittedGroupParams) -> Vec<(FoldChallengeDistribution, ChallengeFilter)> {
-    let (draw_dimension, packing) = match lp.opening_method() {
-        OpeningMethod::EvaluationTrace => (lp.d_a(), false),
-        OpeningMethod::SubringCoefficientPacking {
-            challenge_subring_dimension,
-        } => (challenge_subring_dimension, true),
-    };
-    let production = FoldChallengeDistribution::production_for_ring_dim(draw_dimension);
-    let shell = akita_challenges::selective_l2_challenge_config(lp.d_a())
-        .map(FoldChallengeDistribution::SignedSparse)
-        .filter(|shell| !packing && Some(shell) != production.as_ref());
-    production
-        .map(|config| (config, ChallengeFilter::Unfiltered))
-        .into_iter()
-        .chain(
-            [production, shell]
-                .into_iter()
-                .flatten()
-                .map(|config| (config, ChallengeFilter::Certified)),
-        )
-        .collect()
-}
+/// A draw a projected-L2 level makes: a family and the filter it is drawn
+/// under.
+type Draw = (FoldChallengeDistribution, ChallengeFilter);
 
 /// `lp` as a projected-L2 level of one part drawing `config` under `filter`
 /// ([`ProjectedL2Params::whole_segments`]): response digits of radix
 /// `2^log_basis`, the acceptance cap `⌈t·κ₂²·E_s⌉` over its sources' honest
 /// energy at `predecessor_abs`, and A on the Euclidean key of the level's
-/// `cap_Z2` at the drawn family's `Γ`. `None` when `filter` cannot draw
-/// `config`.
+/// `cap_Z2` at the drawn family's `Γ`. The `Γ` of a packed certified draw
+/// reads A's route, so no row makes one.
 fn projected_draw(
     lp: &CommittedGroupParams,
     policy: &PlannerPolicy,
     predecessor_abs: u64,
     log_basis: u32,
-    (config, filter): (FoldChallengeDistribution, ChallengeFilter),
-) -> Option<CommittedGroupParams> {
+    (config, filter): Draw,
+) -> CommittedGroupParams {
     let mut lp = lp.clone();
+    assert!(
+        filter == ChallengeFilter::Unfiltered
+            || lp.opening_method() == OpeningMethod::EvaluationTrace
+    );
     lp.own_group_mut().opening.fold_challenge_config = config;
-    filter.check_config(lp.own_group()).ok()?;
     let energy = lp.honest_source_energy(Some(predecessor_abs)).unwrap();
     let acceptance_cap = projected_acceptance_cap(config.challenge_l2_sq_max(), energy).unwrap();
     attach_stored_form(&mut lp, policy, acceptance_cap, log_basis, filter);
-    let cap_z2 = lp.projected_response_cap().unwrap().unwrap();
-    let a = lp.inner().matrix;
-    let inner_at = |gamma| {
-        akita_schedules::planner_support::l2_inner_matrix(
-            policy,
-            a.ring_dimension(),
-            a.input_width(),
-            gamma,
-            cap_z2,
-            PhysicalL2NormProofShape::Direct {
-                physical_response_len: a.input_width() * a.ring_dimension(),
-            },
-        )
-        .unwrap()
-        .unwrap()
-    };
-    // A packed group draws a certified filter only on an L2 A route.
-    lp.own_group_mut().profile.inner.matrix = inner_at(1);
     let gamma = lp
         .own_group()
         .fold_challenge_family(lp.fold_challenge_rule())
         .unwrap()
         .collision_operator_bound();
-    lp.own_group_mut().profile.inner.matrix = inner_at(gamma);
-    Some(lp)
+    let cap_z2 = lp.projected_response_cap().unwrap().unwrap();
+    let a = lp.inner().matrix;
+    lp.own_group_mut().profile.inner.matrix = akita_schedules::planner_support::l2_inner_matrix(
+        policy,
+        a.ring_dimension(),
+        a.input_width(),
+        gamma,
+        cap_z2,
+        PhysicalL2NormProofShape::Direct {
+            physical_response_len: a.input_width() * a.ring_dimension(),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    lp
 }
 
 /// Gives `lp` the stored form of a projected-L2 level of one part at
@@ -997,17 +968,10 @@ fn rekey_outer_and_open(lp: &mut CommittedGroupParams, policy: &PlannerPolicy) {
     )
     .unwrap();
     assert!(lp.precommitted_groups().is_empty() && lp.setup_prefix().is_none());
-    let open_width = akita_params::opening_d_segment_width(
-        lp.opening_method(),
-        policy.claim_ext_degree,
-        lp.d_a(),
-        lp.role_dims().d_d(),
-        lp.open().digits.num_digits,
-        lp.blocks().live_blocks,
-        lp.group().num_polynomials(),
-    )
-    .unwrap()
-        + lp.eval_blinding_cols;
+    let open_width = lp
+        .own_group()
+        .d_segment_width(policy.claim_ext_degree, lp.role_dims().d_d())
+        .unwrap();
     lp.open_matrix = OpenCommitMatrixParams::try_new_l2_with_min_rank(
         euclidean_key(
             policy,
@@ -1023,7 +987,8 @@ fn rekey_outer_and_open(lp: &mut CommittedGroupParams, policy: &PlannerPolicy) {
 /// under `draw` ([`projected_draw`]), with B and D on the Euclidean keys of
 /// their square-sum caps at their widths in the level's geometry, and
 /// carries its output into its successor, a fold or the terminal, whose
-/// group and block count grow with it.
+/// block count and group grow with it. A fold successor takes the chunk ends
+/// it inherits from the level's witness ([`inherited_chunks`]).
 fn project_fold(
     schedule: &mut FoldSchedule,
     policy: &PlannerPolicy,
@@ -1033,19 +998,7 @@ fn project_fold(
 ) {
     let predecessor_abs = schedule.witness_coeff_abs(fold).unwrap().abs();
     let lp = &mut schedule.recursive_folds[fold].params;
-    let draws = projected_draws(lp).into_iter().filter(|&(_, filter)| {
-        matches!(draw, Draw::Cheapest) || filter == ChallengeFilter::Unfiltered
-    });
-    let projected = draws
-        .filter_map(|draw| projected_draw(lp, policy, predecessor_abs, log_basis, draw))
-        .min_by_key(|lp| {
-            (
-                lp.inner().matrix.output_rank(),
-                lp.projected_l2.as_ref().unwrap().response_acceptance_cap,
-            )
-        })
-        .unwrap();
-    *lp = projected;
+    *lp = projected_draw(lp, policy, predecessor_abs, log_basis, draw);
     // A's rank and the level's block count size `t̂` and `ê`, so the stored
     // form is rebuilt once B and D take their widths.
     rekey_outer_and_open(lp, policy);
@@ -1064,41 +1017,72 @@ fn project_fold(
         policy.decomposition.field_bits(),
         policy.claim_ext_degree,
         params,
-        params.group().num_polynomials(),
+        1,
         params.witness_chunk.num_chunks,
     )
     .unwrap()
     .unwrap();
     schedule.recursive_folds[fold].output_witness_len = output;
-    let (input_witness_len, ring_dimension, blocks) =
-        match schedule.recursive_folds.get_mut(fold + 1) {
-            Some(successor) => {
-                let ring_dimension = successor.params.d_a();
-                let profile = &mut successor.params.own_group_mut().profile;
-                profile.group = PolynomialGroupLayout::new(
-                    output.next_power_of_two().ilog2() as usize,
-                    profile.group.num_polynomials(),
-                );
-                (
-                    &mut successor.input_witness_len,
-                    ring_dimension,
-                    &mut profile.blocks,
+    let producer = schedule.recursive_folds[fold].clone();
+    let grow = |blocks: &mut BlockGeometry, ring_dimension: usize| {
+        blocks.live_ring_elements_per_claim = output.div_ceil(ring_dimension);
+        blocks.live_blocks = blocks
+            .live_ring_elements_per_claim
+            .div_ceil(blocks.positions_per_block);
+    };
+    match schedule.recursive_folds.get_mut(fold + 1) {
+        Some(successor) => {
+            let (input_witness_len, ends) = inherited_chunks(&producer, &successor.params, policy);
+            assert_eq!(input_witness_len, output);
+            successor.input_witness_len = output;
+            successor.params.witness_chunk_ends = ends;
+            let ring_dimension = successor.params.d_a();
+            let profile = &mut successor.params.own_group_mut().profile;
+            grow(&mut profile.blocks, ring_dimension);
+            profile.group = PolynomialGroupLayout::new(
+                padded_boolean_opening_vars(
+                    profile.blocks.live_ring_elements_per_claim * ring_dimension,
                 )
-            }
-            None => {
-                let terminal = &mut schedule.terminal;
-                (
-                    &mut terminal.input_witness_len,
-                    terminal.inner.matrix.ring_dimension(),
-                    &mut terminal.blocks,
-                )
-            }
-        };
-    *input_witness_len = output;
-    blocks.live_ring_elements_per_claim = output.div_ceil(ring_dimension);
-    blocks.live_blocks = blocks
-        .live_ring_elements_per_claim
-        .div_ceil(blocks.positions_per_block);
+                .unwrap(),
+                profile.group.num_polynomials(),
+            );
+        }
+        None => {
+            let terminal = &mut schedule.terminal;
+            terminal.input_witness_len = output;
+            grow(&mut terminal.blocks, terminal.inner.matrix.ring_dimension());
+        }
+    }
+}
+
+/// The input length and chunk ends a fold of `successor`'s parameters
+/// inherits from the witness of `producer`, a recursive fold without a setup
+/// prefix: the producer's witness chunks aligned to the successor's source
+/// blocks, as the audit derives them.
+fn inherited_chunks(
+    producer: &FoldParams,
+    successor: &CommittedGroupParams,
+    policy: &PlannerPolicy,
+) -> (usize, Vec<usize>) {
+    let params = &producer.params;
+    let opening = suffix_opening_layout(producer.input_witness_len, None).unwrap();
+    WitnessLayout::new(
+        params,
+        &opening,
+        &RelationWitnessGeometry::for_level(params, &opening, policy.claim_ext_degree).unwrap(),
+        params.witness_chunk.num_chunks,
+        RelationQuotientPlan::for_field_bits(params, policy.decomposition.field_bits()).unwrap(),
+    )
+    .unwrap()
+    .chunk_shape()
+    .unwrap()
+    .align(
+        FoldSuccessor::Recursive(successor)
+            .source_block_len()
+            .unwrap(),
+        successor.witness_chunk.num_chunks,
+    )
+    .unwrap()
 }
 
 /// The checked-in `Base` catalog's schedule for a group of `layout`, edited
@@ -1145,27 +1129,64 @@ fn packed_projected_catalog<Cfg: CommitmentConfig>(
                 num_chunks
             )
         );
-        project_fold(schedule, policy, 0, log_basis, Draw::Unfiltered);
+        let production = FoldChallengeDistribution::production_for_ring_dim(s).unwrap();
+        project_fold(
+            schedule,
+            policy,
+            0,
+            log_basis,
+            (production, ChallengeFilter::Unfiltered),
+        );
     })
 }
 
-/// The checked-in `Base` catalog's schedule for a group of `layout`, as a
-/// `Cfg` catalog, with every recursive fold made a projected-L2 level at its
-/// opening radix under its cheapest draw ([`project_fold`]), each but the
-/// first reading its predecessor's projected witness, and the terminal
-/// re-priced to read the last ([`reprice_terminal`]).
+/// A recursive fold of a checked-in schedule, by its opening method, chunk
+/// count and payload mode, and the draw it makes as a projected-L2 level.
+#[derive(Clone, Copy)]
+struct ProjectedFold {
+    opening_method: OpeningMethod,
+    num_chunks: usize,
+    payload_mode: CommitmentPayloadMode,
+    draw: Draw,
+}
+
+/// The checked-in `Base` catalog's schedule for a group of `layout`, whose
+/// recursive folds have the shapes of `folds`, as a `Cfg` catalog with each
+/// fold made a projected-L2 level at its opening radix under its draw
+/// ([`project_fold`]), each but the first reading its predecessor's projected
+/// witness, and the terminal re-priced to read the last
+/// ([`reprice_terminal`]).
 fn every_recursive_fold_catalog<Base: CommitmentConfig, Cfg: CommitmentConfig>(
     chunking: ChunkedWitnessCfg,
     layout: PolynomialGroupLayout,
+    folds: &[ProjectedFold],
 ) -> TrustedScheduleCatalog<Cfg> {
     edited_catalog::<Base, Cfg>(chunking, layout, |schedule, policy| {
-        for fold in 0..schedule.recursive_folds.len() {
-            let log_basis = schedule.recursive_folds[fold]
+        let shape = |fold: &FoldParams| {
+            (
+                fold.params.opening_method(),
+                fold.params.witness_chunk.num_chunks,
+                fold.params.payload_mode,
+            )
+        };
+        assert_eq!(
+            schedule
+                .recursive_folds
+                .iter()
+                .map(shape)
+                .collect::<Vec<_>>(),
+            folds
+                .iter()
+                .map(|fold| (fold.opening_method, fold.num_chunks, fold.payload_mode))
+                .collect::<Vec<_>>()
+        );
+        for (index, fold) in folds.iter().enumerate() {
+            let log_basis = schedule.recursive_folds[index]
                 .params
                 .open()
                 .digits
                 .log_basis;
-            project_fold(schedule, policy, fold, log_basis, Draw::Cheapest);
+            project_fold(schedule, policy, index, log_basis, fold.draw);
         }
         reprice_terminal(schedule, policy);
     })
@@ -1335,16 +1356,68 @@ fn a_planned_packed_projected_level_proves_and_verifies() {
 }
 
 /// The two-chunk one-hot checked-in schedule with every recursive fold a
-/// projected-L2 level, its packed folds 1 and 2 consecutive, and the terminal
-/// reading the last.
+/// projected-L2 level drawing the production family at 64 unfiltered:
+/// packed folds 1 and 2 at `s = 64` on two chunks, compressed then raw, then
+/// two evaluation-trace folds, where the certified `(31, 11)` shell leaves A's
+/// rank unchanged at a larger acceptance cap. Each fold after the first reads
+/// its predecessor's `Closed` bound, and the terminal reads the last.
 #[test]
 fn every_recursive_fold_of_a_packed_schedule_projected_proves_and_verifies() {
     common::run_on_large_stack(|| {
         let chunking = MultiChunkProfileId::W2R3.cfg();
         let layout = PolynomialGroupLayout::singleton(16);
-        let catalog = every_recursive_fold_catalog::<W2R3, Fp128OneHotW2R3ProjectedI32Terminal>(
-            chunking, layout,
+        let draw = (
+            FoldChallengeDistribution::production_for_ring_dim(64).unwrap(),
+            ChallengeFilter::Unfiltered,
         );
+        let packed = |payload_mode| ProjectedFold {
+            opening_method: OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension: 64,
+            },
+            num_chunks: 2,
+            payload_mode,
+            draw,
+        };
+        let evaluation_trace = ProjectedFold {
+            opening_method: OpeningMethod::EvaluationTrace,
+            num_chunks: 1,
+            payload_mode: CommitmentPayloadMode::Raw,
+            draw,
+        };
+        let folds = [
+            packed(CommitmentPayloadMode::Compressed),
+            packed(CommitmentPayloadMode::Raw),
+            evaluation_trace,
+            evaluation_trace,
+        ];
+        let catalog = every_recursive_fold_catalog::<W2R3, Fp128OneHotW2R3ProjectedI32Terminal>(
+            chunking, layout, &folds,
+        );
+        let schedule = catalog
+            .resolve_key(&ScheduleLookupKey::single(layout))
+            .unwrap()
+            .schedule()
+            .clone();
+        assert_eq!(schedule.recursive_folds.len(), folds.len());
+        for (fold, expected) in schedule.recursive_folds.iter().zip(&folds) {
+            assert_eq!(
+                (
+                    fold.params.fold_challenge_config(),
+                    fold.params
+                        .projected_l2
+                        .as_ref()
+                        .map(|stored| stored.challenge_filter)
+                ),
+                (expected.draw.0, Some(expected.draw.1))
+            );
+        }
+        for level in 1..=folds.len() {
+            assert!(matches!(
+                schedule.witness_coeff_abs(level).unwrap(),
+                WitnessCoeffBound::Closed(_)
+            ));
+        }
+        assert_eq!(schedule.terminal_source(), TerminalSource::ProjectedL2);
         let actual = prove_and_verify_one_hot(
             catalog,
             "fp128_onehot_w2r3_every_recursive_fold_projected",
