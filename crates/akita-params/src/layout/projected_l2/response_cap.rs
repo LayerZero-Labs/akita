@@ -446,6 +446,24 @@ pub fn projected_acceptance_cap(challenge_l2_sq: u128, source_energy: u128) -> O
         .map(|numerator| numerator.div_ceil(crate::RESPONSE_MEAN_MULTIPLIER_DENOMINATOR))
 }
 
+/// `⌈κ₂²·E_s/n⌉`, the mean squared coefficient of a response of `n`
+/// coefficients folded by challenges of squared norm `κ₂²` over sources of
+/// energy `E_s`: the response mean of [`projected_acceptance_cap`] spread
+/// over the response's coefficients. `None` on overflow or when `n` is zero.
+#[must_use]
+pub(crate) fn response_mean_coeff_sq(
+    challenge_l2_sq: u128,
+    source_energy: u128,
+    coefficients: u128,
+) -> Option<u128> {
+    if coefficients == 0 {
+        return None;
+    }
+    challenge_l2_sq
+        .checked_mul(source_energy)
+        .map(|mean| mean.div_ceil(coefficients))
+}
+
 impl CommittedGroupParams {
     /// `E_w`, a bound on the squared norm of the witness this projected-L2
     /// level emits, for every honest accepted attempt: the caps of its square
@@ -479,6 +497,62 @@ impl CommittedGroupParams {
             predecessor_coeff_abs,
         )
         .map(|checked| Some(checked.witness_energy()));
+        #[cfg(not(feature = "projected-l2"))]
+        check_level(
+            self,
+            stored,
+            opening_batch,
+            extension_degree,
+            predecessor_coeff_abs,
+        )
+        .map(|()| None)
+    }
+
+    /// `E_h`, a bound on the squared norm of the witness this projected-L2
+    /// level emits on an accepted attempt of its honest prover, for
+    /// completeness only: the
+    /// caps of its square sets, plus for each other live cell the square of
+    /// the balanced digit bound of [`Self::witness_log_basis`]. That bound
+    /// holds every honest cell outside the square sets, relation-quotient
+    /// digits at the opening radix, compression digits in `{−1, 0}` and zero
+    /// alignment ([`Self::witness_coeff_abs`]); the verifier enforces it on
+    /// none of them, so `E_h` binds no cheating prover. It sizes only the
+    /// response floor of the fold reading this witness
+    /// ([`Self::carries_projected_source_response`]); the caps a check
+    /// enforces read [`Self::projected_witness_energy`]. `None` for a level
+    /// without the check.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::projected_witness_energy`], and
+    /// [`AkitaError::InvalidSetup`] when the witness basis has no balanced
+    /// digit bound.
+    pub fn projected_honest_witness_energy(
+        &self,
+        opening_batch: &crate::OpeningClaimsLayout,
+        extension_degree: usize,
+        predecessor: crate::FoldPredecessor,
+    ) -> Result<Option<u128>, AkitaError> {
+        let Some(stored) = &self.projected_l2 else {
+            return Ok(None);
+        };
+        let predecessor_coeff_abs = predecessor.witness_coeff_abs()?;
+        #[cfg(feature = "projected-l2")]
+        return check_level(
+            self,
+            stored,
+            opening_batch,
+            extension_degree,
+            predecessor_coeff_abs,
+        )
+        .and_then(|checked| {
+            balanced_digit_abs(self.witness_log_basis())
+                .and_then(|other_cell_abs| checked.energy_with_other_cells_at(other_cell_abs))
+                .map(Some)
+                .ok_or_else(|| {
+                    AkitaError::InvalidSetup("the honest witness energy overflows".into())
+                })
+        });
         #[cfg(not(feature = "projected-l2"))]
         check_level(
             self,

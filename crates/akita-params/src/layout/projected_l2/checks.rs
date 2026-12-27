@@ -181,6 +181,8 @@ pub(crate) struct CheckedLevel {
     modulus: u128,
     live_coeff_len: usize,
     witness_energy: u128,
+    square_set_caps: u128,
+    unprojected_cells: u128,
     parts: Vec<PartPlanInputs>,
     square_sets: Vec<ProjectedSquareSet>,
     planes: ResponsePlanes,
@@ -422,18 +424,18 @@ pub(crate) fn check_level(
     })
     .ok_or_else(|| AkitaError::Internal("the projected segments exceed the live witness".into()))?;
     let witness_abs = u128::from(lp.witness_coeff_abs(predecessor_coeff_abs)?.abs());
-    let witness_energy = pieces_cap(stored.pieces.iter())
-        .zip(witness_abs.checked_mul(witness_abs))
-        .and_then(|(caps, square)| {
-            square
-                .checked_mul(u128::try_from(unprojected).ok()?)?
-                .checked_add(caps)
-        })
-        .ok_or_else(|| reject("the witness energy overflows"))?;
+    let overflow = || reject("the witness energy overflows");
+    let square_set_caps = pieces_cap(stored.pieces.iter()).ok_or_else(overflow)?;
+    let unprojected_cells = u128::try_from(unprojected).map_err(|_| overflow())?;
+    let witness_energy =
+        energy_with_other_cells_at(square_set_caps, unprojected_cells, witness_abs)
+            .ok_or_else(overflow)?;
     Ok(CheckedLevel {
         modulus,
         live_coeff_len: layout.live_coeff_len(),
         witness_energy,
+        square_set_caps,
+        unprojected_cells,
         parts,
         square_sets,
         planes,
@@ -663,6 +665,12 @@ impl CheckedLevel {
     /// cell ([`CommittedGroupParams::projected_witness_energy`]).
     pub(crate) fn witness_energy(&self) -> u128 {
         self.witness_energy
+    }
+
+    /// The caps of the level's square sets plus `other_cell_abs²` for each
+    /// other live cell: [`Self::witness_energy`] at `other_cell_abs = X`.
+    pub(crate) fn energy_with_other_cells_at(&self, other_cell_abs: u128) -> Option<u128> {
+        energy_with_other_cells_at(self.square_set_caps, self.unprojected_cells, other_cell_abs)
     }
 
     /// The level's shape at the Stage-2 round count `domain_vars`: the
@@ -966,6 +974,19 @@ fn check_partition(
 
 fn pieces_cap<'a>(mut pieces: impl Iterator<Item = &'a ProjectedPiece>) -> Option<u128> {
     pieces.try_fold(0u128, |sum, piece| sum.checked_add(piece.cap))
+}
+
+/// `square_set_caps + unprojected_cells·other_cell_abs²`. `None` on
+/// overflow.
+fn energy_with_other_cells_at(
+    square_set_caps: u128,
+    unprojected_cells: u128,
+    other_cell_abs: u128,
+) -> Option<u128> {
+    other_cell_abs
+        .checked_mul(other_cell_abs)?
+        .checked_mul(unprojected_cells)?
+        .checked_add(square_set_caps)
 }
 
 /// `N·cap_σ` and `N·cap_Z2` stay below 2^127, with `N` a chunk's response

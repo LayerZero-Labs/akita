@@ -8,7 +8,7 @@ use akita_error::AkitaError;
 use super::{CommittedSourceEncoding, FoldPredecessor, FoldSchedule, FoldSuccessor};
 use crate::layout::projected_l2::{
     field_segment_digit_abs, field_segment_shift_stays_balanced, projected_digit_abs,
-    response_top_plane, ResponsePlaneWeights,
+    response_mean_coeff_sq, response_top_plane, ResponsePlaneWeights,
 };
 use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{
@@ -936,6 +936,54 @@ impl CommittedGroupParams {
         .into_iter()
         .try_fold(1u128, u128::checked_mul)
         .ok_or_else(|| AkitaError::InvalidSetup("honest source energy overflows u128".into()))
+    }
+
+    /// Extension seam: projected L2 norm check (#538). Whether this fold's
+    /// fold digits can carry its response to the witness of a projected-L2
+    /// fold of honest energy `honest_witness_energy`
+    /// ([`Self::projected_honest_witness_energy`]): the positive reach `R` of
+    /// its own group's fold digits must satisfy `R² ≥ ⌈κ₂²·E_s/n⌉`, with
+    /// `κ₂²` the squared norm of its challenges, `E_s` the energy of the
+    /// source it commits (`E_h` doubled under the tensor subfield projection)
+    /// and `n` its response coefficients over every chunk.
+    ///
+    /// This is a floor, not a completeness bound: a range below it misses
+    /// the root-mean-square response coefficient of an honest witness at
+    /// `E_h`. Above it, completeness rests on the planner's response model,
+    /// as for every digit-range fold. The trusted-catalog audit refuses a
+    /// schedule below the floor, and the planner's suffix search drops such a
+    /// candidate. A projected-L2 fold has no digit range: its acceptance cap
+    /// prices its own sources, so it carries any response it reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the source energy or the
+    /// floor overflows `u128`.
+    pub fn carries_projected_source_response(
+        &self,
+        extension_degree: usize,
+        honest_witness_energy: u128,
+    ) -> Result<bool, AkitaError> {
+        let Some((_, reach)) = self.fold_acceptance(self.own_group()).digit_range else {
+            return Ok(true);
+        };
+        let source_energy = committed_source_energy(
+            FoldSuccessor::Recursive(self).committed_source_encoding(extension_degree),
+            honest_witness_energy,
+        )?;
+        let coefficients = self
+            .num_fold_coeffs()
+            .checked_mul(self.witness_chunk.num_chunks as u128)
+            .ok_or_else(|| AkitaError::InvalidSetup("fold response width overflows".into()))?;
+        let floor = response_mean_coeff_sq(
+            self.fold_challenge_config().challenge_l2_sq_max(),
+            source_energy,
+            coefficients,
+        )
+        .ok_or_else(|| AkitaError::InvalidSetup("fold response floor overflows u128".into()))?;
+        Ok(reach
+            .checked_mul(reach)
+            .is_none_or(|reach_sq| reach_sq >= floor))
     }
 
     /// Bound on every coefficient of this producer's recursive witness.

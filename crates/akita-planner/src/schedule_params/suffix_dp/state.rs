@@ -451,6 +451,10 @@ pub(crate) struct ProjectedSource {
     /// ([`CommittedGroupParams::projected_witness_energy`]), which prices a
     /// terminal reading it.
     pub(crate) energy: u128,
+    /// `E_h`, a bound on its squared norm on an honest accepted attempt
+    /// ([`CommittedGroupParams::projected_honest_witness_energy`]), which
+    /// sizes the response floor of a fold reading it.
+    pub(crate) honest_energy: u128,
 }
 
 /// Extension seam: projected L2 norm check (#538). The witness a terminal
@@ -610,15 +614,19 @@ impl SuffixState<'_> {
                 ))
             }
         };
+        let missing =
+            || AkitaError::Internal("a projected-L2 fold without its witness energy".into());
         let energy = params
             .projected_witness_energy(opening_layout, extension_degree, predecessor)?
-            .ok_or_else(|| {
-                AkitaError::Internal("a projected-L2 fold without its witness energy".into())
-            })?;
+            .ok_or_else(missing)?;
+        let honest_energy = params
+            .projected_honest_witness_energy(opening_layout, extension_degree, predecessor)?
+            .ok_or_else(missing)?;
         Ok(Some(ProjectedAncestor {
             source: Some(ProjectedSource {
                 abs: params.witness_coeff_abs(predecessor_abs)?.abs(),
                 energy,
+                honest_energy,
             }),
             horizon: akita_params::AttemptMargin::horizon(params.projected_attempt_loss()?),
         }))
