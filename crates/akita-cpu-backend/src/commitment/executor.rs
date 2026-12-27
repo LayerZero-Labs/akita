@@ -1482,3 +1482,7 @@ mod binding_tests;
 #[cfg(test)]
 #[path = "tests/executor_resources.rs"]
 mod resource_tests;
+
+#[cfg(all(test, feature = "projected-l2"))]
+#[path = "tests/projected_relation_inner_image.rs"]
+mod projected_relation_inner_image_tests;
