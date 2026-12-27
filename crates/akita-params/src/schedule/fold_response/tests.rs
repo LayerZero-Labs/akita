@@ -459,7 +459,9 @@ fn sixteen_bit_opening_digits_need_an_unshifted_reduced_evaluation_projected_lev
     shifted.projected_l2.as_mut().unwrap().shifts.opening = true;
     assert!(refusal(&PROVER_CAPACITY, &open_at(&shifted, 10)).ends_with(" shifted"));
     let narrow = ProverCapacity {
-        exact_product_fits: |product| product.rhs_abs_bound < 512,
+        exact_product_fits: |product| {
+            product.rhs_abs_bound != 1 << 9 && (PROVER_CAPACITY.exact_product_fits)(product)
+        },
         ..PROVER_CAPACITY
     };
     open_at(&projected, 9)
