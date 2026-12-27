@@ -9,9 +9,9 @@
 //!
 //! `study.json` is a study output (`fp128-dense-26.json`, `fp128-onehot-30.json`
 //! or `fp64-dense-26.json`); `row` defaults to `recommended`. `--linf-root`
-//! keeps the root's rings, radices, opening and payload under the L∞ norm
-//! check. `--prefix k` replays the first `k` levels and searches the rest,
-//! which finds the first level the planner refuses.
+//! replaces the replayed root with the planner's best L∞ root. `--prefix k`
+//! replays the first `k` levels and searches the rest, which finds the first
+//! level the planner refuses.
 #![expect(clippy::print_stdout, reason = "the example prints its report")]
 
 use std::collections::BTreeSet;

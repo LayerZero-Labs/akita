@@ -223,14 +223,6 @@ impl ReplayLevel {
                 log_basis,
             } => params.num_digits_fold() == fold_digits && stored.response_log_basis == log_basis,
         };
-        response_digits
-            && stored.challenge_filter == self.challenge_filter
-            && self.admits_geometry(params)
-    }
-
-    /// Whether `params` commits and opens as this level does, whatever its
-    /// norm check.
-    fn admits_geometry(&self, params: &CommittedGroupParams) -> bool {
         let opening = match (self.opening, params.opening_method()) {
             (ReplayOpening::Any, _)
             | (ReplayOpening::EvaluationTrace, OpeningMethod::EvaluationTrace) => true,
@@ -242,12 +234,14 @@ impl ReplayLevel {
             ) => dimension == challenge_subring_dimension,
             _ => false,
         };
-        opening
+        response_digits
+            && opening
             && params.open().digits.log_basis == self.log_basis_open
             && self
                 .log_basis_inner
                 .is_none_or(|log_basis| params.inner().digits.log_basis == log_basis)
             && params.role_dims() == self.dimensions
+            && stored.challenge_filter == self.challenge_filter
             && params.payload_mode == self.payload_mode
     }
 }
@@ -258,8 +252,7 @@ impl ReplayLevel {
 pub enum ReplayRoot {
     /// The root takes the replay's first level.
     Replayed,
-    /// The root takes the replay's first level's rings, radices, opening
-    /// and payload under the L∞ norm check.
+    /// The root takes any L∞ form.
     Linf,
 }
 
@@ -278,17 +271,38 @@ impl ProjectedL2Replay<'_> {
     /// Whether fold level `level` may take the fold `params`.
     pub(crate) fn admits_fold(&self, level: usize, params: &CommittedGroupParams) -> bool {
         if level == 0 && self.root == ReplayRoot::Linf {
-            return params.projected_l2.is_none()
-                && self
-                    .levels
-                    .first()
-                    .is_some_and(|root| root.admits_geometry(params));
+            return params.projected_l2.is_none();
         }
         self.levels
             .get(level)
             .map_or(self.terminal_ring_dimension.is_none(), |replayed| {
                 replayed.admits(params)
             })
+    }
+
+    /// The rings fold level `level` takes: a replayed level's own, and the
+    /// terminal's A ring after the last one, its B and D no wider than A or
+    /// `ceiling`'s. `None` at an L∞ root and past them, where the policy's
+    /// domain is searched.
+    pub(crate) fn dimensions_at(
+        &self,
+        level: usize,
+        ceiling: CommitmentRingDims,
+    ) -> Option<CommitmentRingDims> {
+        if level == 0 && self.root == ReplayRoot::Linf {
+            return None;
+        }
+        match self.levels.get(level) {
+            Some(replayed) => Some(replayed.dimensions),
+            None => self
+                .terminal_ring_dimension
+                .filter(|_| level == self.levels.len())
+                .map(|inner| CommitmentRingDims {
+                    inner,
+                    outer: ceiling.d_b().min(inner),
+                    opening: ceiling.d_d().min(inner),
+                }),
+        }
     }
 
     /// Whether fold level `level` may take the terminal `params`.

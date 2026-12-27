@@ -105,13 +105,19 @@ pub(crate) const fn state_allows_terminal_seed(
 /// outside the policy's domain, which bounds every later level's ring
 /// (`SuffixState::dimension_ceiling`), for the dimensions that keep that
 /// ring. Every other dimension is the policy's ([`dimension_candidates`]), in
-/// the policy's order.
+/// the policy's order. A replayed level takes the replay's rings alone.
 fn level_dimension_domain(
     ctx: &SuffixCtx<'_>,
     state: SuffixState<'_>,
 ) -> Result<Vec<(CommitmentRingDims, bool)>, AkitaError> {
     let policy = ctx.policy;
     let ceiling = state.dimension_ceiling;
+    if let Some(dims) = ctx
+        .projected_l2_replay
+        .and_then(|replay| replay.dimensions_at(state.level, ceiling))
+    {
+        return Ok(vec![(dims, false)]);
+    }
     let mut ordinary = dimension_candidates(policy, state.level, ceiling)?;
     let Some(placement) = policy.projected_l2 else {
         return Ok(ordinary.into_iter().map(|dims| (dims, false)).collect());

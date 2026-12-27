@@ -1228,9 +1228,9 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
 /// state whose edge costs no more: its direct payload, which carries a
 /// projected-L2 level's messages, and its fold nonce, before one fixed
 /// successor. The production draw and the certified shell at ring dimension
-/// 64 give priced projected-L2 forms whose next states differ only in the
-/// witness energy their response caps bound, the shell's at one more byte;
-/// the prune keeps both.
+/// 64 give priced projected-L2 forms whose next states agree but for the
+/// witness energy their response caps bound, which the source grid may round
+/// to one value, the shell's at one more byte; the prune keeps both.
 #[test]
 fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
     use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
@@ -1409,7 +1409,6 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
             && edges.iter().any(|certified| {
                 certified.1 == Some(ChallengeFilter::Certified)
                     && retained.contains(&certified.0)
-                    && certified.2 != unfiltered.2
                     && without_energy(&certified.2) == without_energy(&unfiltered.2)
                     && unfiltered.3.zip(certified.3).is_some_and(
                         |(unfiltered_cost, certified_cost)| unfiltered_cost < certified_cost,
