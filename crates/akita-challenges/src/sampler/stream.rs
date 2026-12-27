@@ -333,8 +333,7 @@ impl SparseChallengeStream {
     /// Upper bound, in units of `2^-64`, on the probability that an honest
     /// message exhausts its pool at the certified rate: zero for an unfiltered
     /// family, which is never exhausted, and the certificate row's
-    /// pool-exhaustion table entry
-    /// otherwise.
+    /// pool-exhaustion table entry otherwise.
     ///
     /// # Errors
     ///

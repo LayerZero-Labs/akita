@@ -159,8 +159,8 @@ impl FoldSchedule {
                 return Ok(());
             }
             Err(AkitaError::InvalidSetup(format!(
-                "{fold}: a fold attempt loses {loss}·2^-64 to pool exhaustion and image aborts, above \
-                 the margin {}·2^-64 at {} fold levels",
+                "{fold}: a fold attempt loses {loss}·2^-64 to pool exhaustion and image \
+                 aborts, above the margin {}·2^-64 at {} fold levels",
                 margin.0,
                 self.num_fold_levels()
             )))

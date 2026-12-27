@@ -1928,15 +1928,14 @@ Owners of the optional features (Performance):
 | B and D at ring dimension 32 | ring-32 B and D dispatch; shape and wire (Euclidean B and D pricing, the `L2Squared` arm); planner search (the search at 32) |
 | Searched Rice width | terminal encoding (shape, validation and the planner's pricing through `TerminalResponseShape::derive`) |
 
-**Target level** (shape and wire through the prover and planner opt-in, with
-the 16-bit cells and the terminal encoding). Clear; `fp128::Field`; one recursive
-fold of an `fp128_dense` row at fold index 3 or 4 (ring dimension 64, one claim,
-one chunk, one group, raw payload, `ReducedEvaluation`, no integer quotient
-rows), re-planned under the opt-in planner policy; `δ = 1`, route (a): one
-square set on `I_Z`, no planes, no shift and no response-norm sumcheck. Response
-cells are about 8σ ≈ 1.5k (about 11 bits), so the target level is the first
-producer of `I16` cells: its next witness is stored `I16`, with deterministic
-bound `min(β_∞, ⌊√Z_acc⌋) ≤ 2^15 − 1`, and in the target shape it is folded
+**Target level.** Clear; `fp128::Field`; one recursive fold of an `fp128_dense`
+row at fold index 3 or 4 (ring dimension 64, one claim, one chunk, one group,
+raw payload, `ReducedEvaluation`, no integer quotient rows), re-planned under
+the opt-in planner policy; `δ = 1`, route (a): one square set on `I_Z`, no
+planes, no shift and no response-norm sumcheck. Response cells are about
+8σ ≈ 1.5k (about 11 bits), so the target level is the first producer of `I16`
+cells: its next witness is stored `I16`, with deterministic bound
+`min(β_∞, ⌊√Z_acc⌋) ≤ 2^15 − 1`, and in the target shape it is folded
 next by the terminal or by another projected-L2 level, never by a Stage-1
 digit-range prover. This is the target shape. The planner search of `projected_l2_study`
 makes the same choice on this profile: every fp128 schedule with storage

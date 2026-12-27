@@ -787,8 +787,8 @@ impl GrindingRun {
 
     fn append_canonical_bytes(self, out: &mut Vec<u8>) {
         if let Some(group) = self.binary_group {
-            // 17 and 18 are no `GrindingSite` discriminator, so a binary-group
-            // query never encodes as a site's.
+            // No `GrindingSite` encodes with discriminator 17 or 18, so a
+            // binary-group query's encoding never collides with a site's.
             out.push(match self.kind() {
                 GrindingQueryKind::FoldResponse => 17,
                 _ => 18,

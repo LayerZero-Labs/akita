@@ -12,9 +12,9 @@ Book. The native binary path uses this arithmetic.
 
 The implementation supplies reusable computation storage and product-sumcheck
 arithmetic over `BinaryField162`, on top of the scalar `BinaryField162`
-arithmetic. It does
-not add transcript sampling, a sumcheck proof format, field switching, commitment
-ownership, or a production binary PCS profile. Those contracts remain separate.
+arithmetic. It does not add transcript sampling, a sumcheck proof format, field
+switching, commitment ownership, or a production binary PCS profile. Those
+contracts remain separate.
 
 ## Storage and arithmetic contract
 
