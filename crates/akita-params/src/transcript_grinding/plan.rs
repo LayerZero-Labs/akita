@@ -86,7 +86,7 @@ pub fn transcript_grinding_cost_for_planner_edge(
             })?,
             rounds,
             terminal,
-            crate::TerminalSource::reading(params).fold_challenge_rule(),
+            terminal.fold_challenge_rule(crate::TerminalSource::reading(params)),
         )?;
     }
     Ok(sink.accumulator.cost())
