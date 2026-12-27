@@ -118,8 +118,7 @@ pub(super) fn derive_fold_candidate_frontier(
     candidates.extend(projected::projected_level_candidates(
         &request,
         &search,
-        relation_domain,
-        None,
+        UniversalSeeds::Walk(relation_domain),
     )?);
     Ok(candidates)
 }

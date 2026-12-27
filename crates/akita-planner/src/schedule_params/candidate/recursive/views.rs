@@ -186,8 +186,7 @@ pub(crate) fn derive_recursive_candidate_views(
     folds.extend(super::projected::projected_level_candidates(
         &request,
         &search,
-        relation_domain,
-        Some(match request.source_moment {
+        UniversalSeeds::Walked(match request.source_moment {
             Some(_) => &fold_best_universal,
             None => &fold_best_modeled,
         }),

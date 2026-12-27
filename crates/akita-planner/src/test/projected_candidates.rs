@@ -255,3 +255,60 @@ fn every_fold_path_plans_the_same_projected_forms() {
     .unwrap();
     assert_eq!(projected(views.folds), best);
 }
+
+/// A placed level offers no projected-L2 forms when it carries a setup
+/// prefix, which the forms are built without, or opens by coefficient
+/// packing: the refusals that keep the setup-prefixed states and the packed
+/// levels of the frontier fold path without them.
+#[test]
+fn a_placed_level_refuses_a_setup_prefix_and_coefficient_packing() {
+    let Some(policy) = placed_policy(
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
+        2,
+    ) else {
+        return;
+    };
+    let request = level_request(&policy, 2, 494_848, None);
+    let mut cache = SetupPrefixSearchCache::default();
+    let search = prepare_recursive_level_search(
+        &request,
+        RecursiveSetupPrefix::Search {
+            cache: &mut cache,
+            natural_len: 1 << 12,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(search.setup_prefixes.iter().any(Option::is_some));
+    assert_eq!(
+        eligibility(&request, &search).err(),
+        Some(ProjectedLevelRefusal::SetupPrefix)
+    );
+
+    let dimensions = CommitmentRingDims {
+        inner: 256,
+        outer: 128,
+        opening: 64,
+    };
+    let packed = RecursiveCandidateRequest {
+        opening: PlannerOpeningCandidate::coefficient_packing(
+            policy.claim_ext_degree,
+            dimensions,
+            64,
+        )
+        .unwrap()
+        .unwrap(),
+        dimensions,
+        ..request
+    };
+    let search = prepare_recursive_level_search(&packed, RecursiveSetupPrefix::None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        eligibility(&packed, &search).err(),
+        Some(ProjectedLevelRefusal::CoefficientPacking)
+    );
+}
