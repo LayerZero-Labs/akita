@@ -93,18 +93,6 @@ where
         plan.validate_structure()?;
         plan.validate_nonterminal_opening_execution(E::DEGREE)?;
         plan.validate_fold_response_capacity(E::DEGREE, &PROVER_CAPACITY)?;
-        // The commitment stage decomposes `t̂` with no shift; the inner-image
-        // shift has no CPU route.
-        if plan.recursive_folds.iter().any(|fold| {
-            fold.params
-                .projected_l2
-                .as_ref()
-                .is_some_and(|form| form.shifts.inner_image)
-        }) {
-            return Err(AkitaError::UnsupportedSchedule(
-                "the CPU prover does not shift a projected L2 inner image".into(),
-            ));
-        }
         plan.root.params.validate_opening_batch(layout)?;
         let proof = self.owner().begin_proof(plan, layout)?;
         Ok(CpuProofSessionHandle::new(

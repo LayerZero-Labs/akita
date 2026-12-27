@@ -512,6 +512,20 @@ where
         ));
     }
     lp.validate_opening_batch(opening_batch)?;
+    #[cfg(feature = "projected-l2")]
+    let shifts_inner_image = lp
+        .projected_l2
+        .as_ref()
+        .is_some_and(|form| form.shifts.inner_image);
+    #[cfg(feature = "projected-l2")]
+    if shifts_inner_image
+        && (opening_batch.num_groups() != 1
+            || opening_batch.group_layout(0)?.num_polynomials() != 1)
+    {
+        return Err(AkitaError::Internal(
+            "a shifted inner-image segment spans more than one commitment source".into(),
+        ));
+    }
     let mut owned = Vec::with_capacity(groups.len());
     for (group_index, group) in groups.into_iter().enumerate() {
         let group_lp = lp.group_params(opening_batch, group_index)?;
@@ -601,11 +615,23 @@ where
                             }
                             blocks.extend(typed_rows.chunks_exact(group_lp.a_rows_len()));
                         }
-                        decompose_commit_blocks_into::<F, D_G, D_B>(
-                            &blocks,
-                            group_lp.num_digits_outer(),
-                            group_lp.log_basis_outer(),
-                        )
+                        let (depth, log_basis) =
+                            (group_lp.num_digits_outer(), group_lp.log_basis_outer());
+                        #[cfg_attr(not(feature = "projected-l2"), expect(unused_mut))]
+                        let mut t_hat =
+                            decompose_commit_blocks_into::<F, D_G, D_B>(&blocks, depth, log_basis)?;
+                        // The predecessor's B stage committed these rows'
+                        // digits shifted, and sent their `T_T`
+                        // (`crate::arithmetic::outer_digits`).
+                        #[cfg(feature = "projected-l2")]
+                        if shifts_inner_image {
+                            crate::projected_l2::shift_field_planes::<F, D_B>(
+                                t_hat.typed_planes_mut::<D_B>()?,
+                                depth,
+                                log_basis,
+                            )?;
+                        }
+                        Ok(t_hat)
                     }
                 )
             }

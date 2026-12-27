@@ -130,7 +130,10 @@ where
             let shifts = if !shape.has_shift_message() {
                 ProjectedL2Shifts::default()
             } else {
-                backend.recursive_witness_shifts(&committed.witness_handle)?
+                backend.recursive_witness_shifts(
+                    &committed.witness_handle,
+                    &committed.commitment_material_handle,
+                )?
             };
             projected_l2_shifts::<F, _>(replay, level, shape, Some(&shifts))?;
             let seeds = replay.projection_seeds(level, shape.parts().len())?;

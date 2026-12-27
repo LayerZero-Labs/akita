@@ -274,6 +274,13 @@ where
             }
         };
         let mut material = crate::opaque::CpuCommitmentMaterial::from_state(state, &execution, 1)?;
+        #[cfg(feature = "projected-l2")]
+        if let Some(plan) = execution
+            .uncompressed()
+            .filter(|plan| plan.outer().shifts_inner_image())
+        {
+            material.record_inner_image_shift(plan)?;
+        }
         let successor = self.next_level_binding(parent.clone())?;
         material.bind(successor.clone());
         material.bind_commitment(successor.operation_id(), public.clone());
