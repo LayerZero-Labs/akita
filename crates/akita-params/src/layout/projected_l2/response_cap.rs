@@ -4,8 +4,8 @@
 //! shifted envelopes and `T_max`; the honest prover's fold acceptance; and
 //! the energy `E_w` of the witness the level emits
 //! ([`CommittedGroupParams::projected_witness_energy`]), which the level's
-//! checks derive and the acceptance cap of the fold reading that witness
-//! takes as its source energy.
+//! checks derive and from which the fold reading that witness derives its
+//! source energy `E_s` (`E_w` doubled under the tensor subfield projection).
 
 use super::{
     check_level, digit_norm_bound, response_shift_bound, shifted_lower_plane_cap,

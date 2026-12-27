@@ -4,7 +4,11 @@ use super::*;
 /// `None` when the geometry cannot carry one: a multi-chunk last fold level,
 /// an input length that is not a multiple of the A-ring dimension, a fold
 /// that is not a scalar flat fold, or a fixed inner matrix that cannot admit
-/// the directly checked response. Every other refusal is an error.
+/// the directly checked response; or, for a terminal reading a projected-L2
+/// witness, the refusals [`projected_terminal_cost`] names: an L-infinity
+/// guide, a non-production family, no secure Euclidean row at the cap, or a
+/// prover-backend or cell-width refusal (`AkitaError::UnsupportedSchedule`).
+/// Every other refusal is an error.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_terminal_direct_suffix_cost(
     policy: &PlannerPolicy,
@@ -146,8 +150,8 @@ pub(crate) fn try_terminal_direct_suffix_cost(
 /// at that family's collision operator bound over one `Direct` shape. It is
 /// infeasible (`None`) under a guide that fixes an L-infinity route, on
 /// another family, without a secure Euclidean row at that cap, or when the
-/// prover backend refuses its reading of the witness or its response
-/// (`AkitaError::UnsupportedSchedule`).
+/// prover backend refuses its reading of the witness or its response, or the
+/// policy's cells cannot hold its `X_term` (`AkitaError::UnsupportedSchedule`).
 fn projected_terminal_cost(
     policy: &PlannerPolicy,
     input_witness_len: usize,
