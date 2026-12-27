@@ -857,7 +857,6 @@ fn price_terminal_candidate(
         field_bits,
         ctx.key,
         state.level,
-        None,
         state.source_moment,
         state.projected_source(),
         ctx.adaptation_guide.map(|schedule| {

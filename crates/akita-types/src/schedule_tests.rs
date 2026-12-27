@@ -588,8 +588,9 @@ fn terminal_projection_preserves_the_fixed_inner_matrix() {
         );
     let expected_inner = committed.inner().matrix;
 
-    let (terminal, response_cap) =
-        TerminalFoldParams::try_from_expanded_group(committed).expect("terminal projection");
+    let (terminal, response_cap) = TerminalFoldParams::try_from_expanded_group(committed)
+        .expect("terminal projection")
+        .expect("an admissible terminal");
     assert_eq!(terminal.inner.matrix, expected_inner);
     assert_eq!(
         response_cap,
