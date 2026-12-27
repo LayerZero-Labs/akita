@@ -1,5 +1,6 @@
-//! The fold-challenge filter a projected-L2 level stores, and the rule
-//! every level's fold challenges are drawn under.
+//! The fold-challenge filter a projected-L2 level, or a terminal reading its
+//! witness, stores, and the rule every level's fold challenges are drawn
+//! under.
 
 use crate::{CommittedGroupParams, GroupOpenPhaseParams, OpeningMethod};
 #[cfg(feature = "projected-l2")]
@@ -10,14 +11,19 @@ use akita_challenges::{
 use akita_error::AkitaError;
 
 /// The fold-challenge family a projected-L2 level draws at its draw dimension
-/// (`d_A`, or the packing subring's `s`).
+/// (`d_A`, or the packing subring's `s`), and a terminal reading its witness
+/// draws at `d_A`.
 ///
 /// A filtered draw costs prover and verifier more, so a schedule chooses it per
 /// level, only where it lowers the proof size. Both branches of
 /// [`crate::GroupOpenPhaseParams::fold_challenge_family`] read the choice on a
-/// projected-L2 level; any other level keeps the selective-L2 rule. The
-/// choice also fixes the shell, which the group's stored challenge config
-/// must match ([`Self::check_config`]).
+/// projected-L2 level; any other level keeps the selective-L2 rule. A
+/// terminal stores its choice on its response group
+/// ([`crate::TailSegmentLayout::challenge_filter`]), which
+/// [`crate::TerminalFoldParams::fold_challenge_rule`] reads when it reads a
+/// projected-L2 witness. The choice also fixes the shell, which the stored
+/// challenge config must match ([`Self::check_config`],
+/// [`Self::check_draw`]).
 ///
 /// Variants are append-only.
 #[derive(
