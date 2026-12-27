@@ -132,7 +132,7 @@ impl ProjectedShifts {
     }
 
     /// Whether the level shifts `ẑ`, `ê` or `t̂`
-    /// ([`ProjectedL2Shape::shifts_a_segment`]).
+    /// ([`ProjectedL2Shape::shifts_a_segment`](super::ProjectedL2Shape::shifts_a_segment)).
     #[must_use]
     pub const fn shifts_a_segment(&self) -> bool {
         self.response || self.opening || self.inner_image
