@@ -22,7 +22,7 @@ fn policy<Cfg: CommitmentConfig>(
     let mut policy = policy_of::<Cfg>(ChunkedWitnessCfg::default_non_chunked());
     policy.projected_l2 = levels.map(|levels| ProjectedL2Placement {
         levels,
-        outer_opening_ring_dims: PRIOR_OUTER_OPENING_RING_DIMS,
+        outer_opening_ring_dims: GUIDED_OUTER_OPENING_RING_DIMS,
     });
     policy.setup_field_budget = setup_field_budget;
     policy

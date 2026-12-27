@@ -58,10 +58,10 @@ pub use planner::{
 #[cfg(feature = "catalog-gen")]
 pub use planner::{find_schedule_with_objective, SelectedObjective};
 pub use policy::InnerBasisSource;
+pub use projected_l2_priors::GUIDED_OUTER_OPENING_RING_DIMS;
 #[cfg(feature = "catalog-gen")]
 pub use projected_l2_priors::{
     projected_l2_guidance, render_projected_l2_prior, render_projected_l2_priors,
-    PRIOR_OUTER_OPENING_RING_DIMS,
 };
 pub use root_setup::find_schedule_with_root_setup_mode;
 pub use schedule_params::suffix_opening_layout;

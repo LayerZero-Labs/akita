@@ -12,19 +12,19 @@
 
 use akita_error::AkitaError;
 use akita_params::sis::{CommittedSourceClass, CommittedSourceContract};
-use akita_params::{
-    CommittedGroupParams, ProjectedL2Levels, ProjectedResponseDigits, SisModulusProfileId,
-};
+#[cfg(any(test, feature = "catalog-gen"))]
+use akita_params::CommittedGroupParams;
+use akita_params::{ProjectedL2Levels, ProjectedResponseDigits, SisModulusProfileId};
 
 use crate::schedule_params::{GuidedForm, ProjectedSplit, ProjectedSplits};
 use crate::PlannerPolicy;
 
 mod table;
 
-/// The B and D rings of the placement every prior is measured under. A
-/// guided policy at other rings refuses the priors of its field and source
-/// ([`prior_policy_signature`]).
-pub const PRIOR_OUTER_OPENING_RING_DIMS: &[usize] = &[64, 128, 256];
+/// The B and D rings of a guided placement: the rings every prior is
+/// measured under. A guided policy at other rings refuses the priors of its
+/// field and source ([`prior_policy_signature`]).
+pub const GUIDED_OUTER_OPENING_RING_DIMS: &[usize] = &[64, 128, 256];
 
 /// The response digits the generic rule and the neighbour rule add beside a
 /// prior's own: the most frequent among the priors they read.
@@ -148,9 +148,8 @@ pub(crate) fn prior_policy_signature(policy: &PlannerPolicy) -> Result<String, A
 
 /// The response digits of the projected-L2 level `params` plans; `None` on
 /// a level without the projected L2 norm check.
-pub(crate) fn placed_response_digits(
-    params: &CommittedGroupParams,
-) -> Option<ProjectedResponseDigits> {
+#[cfg(any(test, feature = "catalog-gen"))]
+fn placed_response_digits(params: &CommittedGroupParams) -> Option<ProjectedResponseDigits> {
     let digits = params.projected_response_digits()?;
     Some(match digits.num_digits {
         1 => ProjectedResponseDigits::Direct,

@@ -35,7 +35,7 @@ use akita_params::{
 };
 use akita_planner::{
     find_schedule_with_objective, projected_l2_guidance, render_projected_l2_prior,
-    render_projected_l2_priors, PlannerPolicy, PRIOR_OUTER_OPENING_RING_DIMS,
+    render_projected_l2_priors, PlannerPolicy, GUIDED_OUTER_OPENING_RING_DIMS,
 };
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -140,7 +140,7 @@ fn plan<Cfg: CommitmentConfig>(
     if let Some(levels) = levels {
         let placement = ProjectedL2Placement {
             levels,
-            outer_opening_ring_dims: PRIOR_OUTER_OPENING_RING_DIMS,
+            outer_opening_ring_dims: GUIDED_OUTER_OPENING_RING_DIMS,
         };
         placement
             .validate(policy.sis_modulus_profile, policy.sis_table_digest)

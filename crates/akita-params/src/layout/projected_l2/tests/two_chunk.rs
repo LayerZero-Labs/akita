@@ -101,10 +101,9 @@ fn a_two_chunk_level_bounds_its_witness_energy_over_every_chunk() {
     let mut fixture = two_chunk_fixture(1, 2);
     fixture.lp.successor_block_len = Some(1024);
     assert_eq!(
-        fixture
-            .lp
-            .projected_witness_energy(&fixture.opening, 1, FoldPredecessor::Root)
-            .unwrap(),
+        CheckedFoldLevel::new(&fixture.lp, &fixture.opening, 1, FoldPredecessor::Root)
+            .unwrap()
+            .projected_witness_energy(),
         Some(TWO_CHUNK_WITNESS_ENERGY)
     );
 }

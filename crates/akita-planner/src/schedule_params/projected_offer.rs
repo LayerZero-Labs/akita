@@ -1,9 +1,10 @@
 //! Extension seam: projected L2 norm check (#538). The projected-L2 forms one
 //! schedule search offers, resolved from the policy's placement.
 
+#[cfg(any(test, feature = "catalog-gen"))]
+use akita_params::CommittedGroupParams;
 use akita_params::{
-    CommitmentRingDims, CommittedGroupParams, ProjectedL2Levels, ProjectedResponseDigits,
-    RingRelationMode,
+    CommitmentRingDims, ProjectedL2Levels, ProjectedResponseDigits, RingRelationMode,
 };
 
 /// One split of a projected-L2 level: its opening radix, ring dimensions,
@@ -18,6 +19,7 @@ pub(crate) struct ProjectedSplit {
 
 impl ProjectedSplit {
     /// The split of the level `params` plans.
+    #[cfg(any(test, feature = "catalog-gen"))]
     pub(crate) fn of(params: &CommittedGroupParams) -> Self {
         Self {
             log_basis_open: params.open().digits.log_basis,
