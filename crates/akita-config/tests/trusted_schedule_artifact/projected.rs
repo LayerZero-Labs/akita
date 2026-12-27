@@ -1,4 +1,6 @@
 use super::support::checked_in_catalog;
+#[cfg(feature = "projected-l2")]
+use akita_challenges::FoldChallengeSymmetry;
 use akita_challenges::{FoldChallengeDistribution, D64_SELECTIVE_L2_CHALLENGE_CONFIG};
 use akita_config::proof_optimized::fp128;
 #[cfg(feature = "projected-l2")]
@@ -45,6 +47,18 @@ impl Level {
     /// Response coefficients `|z|`: A's width times `d_A`.
     const fn response_cells(&self) -> usize {
         self.a_width * self.ring
+    }
+
+    /// The ring dimension the fold challenge is drawn at: the packed
+    /// subring's, or `d_A`'s.
+    #[cfg(feature = "projected-l2")]
+    const fn challenge_ring(&self) -> usize {
+        match self.opening_method {
+            OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension,
+            } => challenge_subring_dimension,
+            _ => self.ring,
+        }
     }
 
     /// Whether `lp` is a level of one group and one chunk with this geometry.
@@ -110,6 +124,25 @@ const P128: Level = Level {
     open_rank_growth: 0,
 };
 
+/// An Fp128 one-hot row's fold-1 level, packed at `s = d_A = 128`: width
+/// 4096 with four base-8 fold digits, given response digits of radix 4. No
+/// checked-in level past fold 1 packs at 128: its A ring would need
+/// `d_A ≥ k·128`.
+#[cfg(feature = "projected-l2")]
+const FOLD1_D128: Level = Level {
+    ring: 128,
+    a_width: 4096,
+    opening_method: OpeningMethod::SubringCoefficientPacking {
+        challenge_subring_dimension: 128,
+    },
+    open_log_basis: 3,
+    fold_digits: 4,
+    response_log_basis: 2,
+    certified_shell: None,
+    outer_rank_growth: 0,
+    open_rank_growth: 0,
+};
+
 /// An Fp128 one-hot row's root, packed at `s = 128`: width 64 at ring
 /// dimension 256 with two base-8 fold digits, given response digits of
 /// radix 16. B and D are at ring dimension 64, where their Euclidean ranks
@@ -156,8 +189,9 @@ const D64_UNFILTERED: ResponseCaps = ResponseCaps {
 /// At [`D64`], `Z_acc = (2^19)²`: the top plane caps at
 /// `((2^19 + 21,504)/64)² = 8528²` exactly, and
 /// `cap_Z2 = (21,504 + 64·8528)² = 567296²`. Under the D64 certificate's
-/// `Γ = 18`, `64·18²·cap_Z2 ≈ 2^52.57` prices A at bucket `2^53`; at its
-/// shell's `κ₁ = 53`, `≈ 2^55.68` would price it at `2^56`.
+/// `Γ = 18`, `64·18²·cap_Z2 ≈ 2^52.57` prices A at bucket `2^53`, at the
+/// row's rank 6; at its shell's `κ₁ = 53`, `≈ 2^55.68` would price it at
+/// `2^56`.
 #[cfg(feature = "projected-l2")]
 const D64_CERTIFIED: ResponseCaps = ResponseCaps {
     acceptance: 1 << 38,
@@ -196,6 +230,23 @@ const P128_UNFILTERED: ResponseCaps = ResponseCaps {
     low_plane: 1 << 19,
     top_plane: 18_779_984,
     cap_z2: 292_601 * 292_601,
+};
+
+/// At [`FOLD1_D128`], with `B = 4`, four fold digits, `M = 64` and `H_low = 42`,
+/// a lower plane of `2^19` cells caps at `2^19·2² = 2^21`, whose root rounds
+/// up to 1449. `Z_acc = 2^34`: the top plane caps at
+/// `⌈((2^17 + √2^19·42)/64)²⌉ = ⌈6,366,415.90…⌉`, whose root rounds up to
+/// 2524, and `cap_Z2 = (21·1449 + 64·2524)² = 191965²`. Under the D128
+/// certificate's `Γ = 13`, `64·13²·cap_Z2 ≈ 2^48.50` prices A at bucket
+/// `2^49`, at the row's rank 3; at the production family's `κ₁ = 31`,
+/// `≈ 2^51.01` would price it at `2^52`. Computed independently at 60
+/// significant digits.
+#[cfg(feature = "projected-l2")]
+const FOLD1_D128_CERTIFIED: ResponseCaps = ResponseCaps {
+    acceptance: 1 << 34,
+    low_plane: 1 << 21,
+    top_plane: 6_366_416,
+    cap_z2: 191_965 * 191_965,
 };
 
 /// At [`ROOT_D256`], with `B = 16`, two fold digits, `M = 16` and
@@ -663,43 +714,130 @@ fn a_certified_projected_level_prices_a_at_its_certificate() {
     // under the D64 certificate's `Γ = 18`. At 128 it is the production shell,
     // whose `κ₁` is 31, and only the operator bound changes, to the D128
     // certificate's `Γ = 13`.
-    prices_a_at_its_certificate::<fp128::Dense>(&D64, &D64_CERTIFIED, 18, 53);
-    prices_a_at_its_certificate::<fp64::Dense>(&D128, &D128_CERTIFIED, 13, 31);
+    let d64 = certified_fold_two_row::<fp128::Dense>(&D64, &D64_CERTIFIED);
+    prices_a_at_its_certificate::<fp128::Dense>(d64, &D64, &D64_CERTIFIED, 18, 53, 1 << 53, 6);
+    let d128 = certified_fold_two_row::<fp64::Dense>(&D128, &D128_CERTIFIED);
+    prices_a_at_its_certificate::<fp64::Dense>(d128, &D128, &D128_CERTIFIED, 13, 31, 1 << 46, 4);
 }
 
-/// A certified projected-L2 level of `level` draws a family of operator bound
-/// `gamma` and loads with A priced there. Priced at its shell's `kappa_1`
-/// instead, with B as wide as A's rank there makes it, or left at `gamma`
-/// after the level turns unfiltered on the production family, A is refused.
+/// A checked-in row whose fold-2 level is made a certified projected-L2
+/// level of `level` at `caps` ([`make_projected`]).
 #[cfg(feature = "projected-l2")]
-fn prices_a_at_its_certificate<Cfg: CommitmentConfig>(
+fn certified_fold_two_row<Cfg: CommitmentConfig>(
     level: &Level,
     caps: &ResponseCaps,
-    gamma: u128,
-    kappa_1: u128,
-) {
-    let policy = policy::<Cfg>();
+) -> (CommittedGroupBatchProfile, FoldSchedule) {
     let (profiles, mut schedule) = row_with_a_fold_two_level::<Cfg>(level);
     make_projected(
         &mut schedule,
-        &policy,
+        &policy::<Cfg>(),
         level,
         ChallengeFilter::Certified,
         caps,
     );
-    let lp = &schedule.recursive_folds[1].params;
+    (profiles, schedule)
+}
+
+/// A certified packed level draws the production family at its subring,
+/// filtered by that ring's certificate and symmetrized, and A is priced at the
+/// certificate's operator bound.
+#[cfg(feature = "projected-l2")]
+#[test]
+fn a_filtered_packed_level_prices_a_at_its_certificate() {
+    let policy = policy::<fp128::OneHot>();
+    let catalog = checked_in_catalog::<fp128::OneHot>(ChunkedWitnessCfg::default_non_chunked());
+    let row = catalog
+        .rows()
+        .find(|row| {
+            let folds = &row.schedule().recursive_folds;
+            folds.len() > 1 && FOLD1_D128.matches(&folds[0].params)
+        })
+        .expect("a fold-1 level of the pinned geometry");
+    let (profiles, mut schedule) = (row.profiles().clone(), row.schedule().clone());
+    let lp = &mut schedule.recursive_folds[0].params;
+    // A certified filter on a packed group draws only on an L2 A route.
+    lp.own_group_mut().profile.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
+        l2_key(&policy, FOLD1_D128.ring, 1 << 49),
+        FOLD1_D128.a_width,
+        FOLD1_D128_CERTIFIED.cap_z2,
+        PhysicalL2NormProofShape::Direct {
+            physical_response_len: FOLD1_D128.response_cells(),
+        },
+    )
+    .unwrap();
+    project_level(
+        lp,
+        &policy,
+        &FOLD1_D128,
+        ChallengeFilter::Certified,
+        &FOLD1_D128_CERTIFIED,
+    );
+    carry_output(&mut schedule, &policy, 1, 1);
+    let lp = &schedule.recursive_folds[0].params;
+    let family = lp
+        .own_group()
+        .fold_challenge_family(lp.fold_challenge_rule())
+        .unwrap();
+    assert_eq!(family.symmetry(), FoldChallengeSymmetry::SignedAutomorphism);
+    prices_a_at_its_certificate::<fp128::OneHot>(
+        (profiles, schedule),
+        &FOLD1_D128,
+        &FOLD1_D128_CERTIFIED,
+        13,
+        31,
+        1 << 49,
+        3,
+    );
+}
+
+/// The certified projected-L2 level of `level` in `row` draws a family of
+/// operator bound `gamma` and loads with A on the Euclidean table bucket
+/// `bucket` at rank `rank`. A is refused when priced at the unfiltered
+/// draw's `kappa_1` instead, when one rank above `rank` on `bucket`, each
+/// with B as wide as A's rank makes it, and when left at `gamma` after the
+/// level turns unfiltered on the production family.
+#[cfg(feature = "projected-l2")]
+fn prices_a_at_its_certificate<Cfg: CommitmentConfig>(
+    (profiles, schedule): (CommittedGroupBatchProfile, FoldSchedule),
+    level: &Level,
+    caps: &ResponseCaps,
+    gamma: u128,
+    kappa_1: u128,
+    bucket: u128,
+    rank: usize,
+) {
+    let policy = policy::<Cfg>();
+    let fold = schedule
+        .recursive_folds
+        .iter()
+        .position(|fold| fold.params.projected_l2.is_some())
+        .unwrap();
+    let lp = &schedule.recursive_folds[fold].params;
     let family = lp
         .own_group()
         .fold_challenge_family(lp.fold_challenge_rule())
         .unwrap();
     assert_eq!(family.collision_operator_bound(), gamma);
+    let InnerCommitSecurityRoute::L2 { table_key, .. } = lp.inner().matrix.security_route() else {
+        panic!("a projected-L2 level on an L2 A route");
+    };
+    assert_eq!(table_key.collision_l2_sq, bucket);
+    assert_eq!(lp.inner().matrix.output_rank(), rank);
     admit::<Cfg>((profiles.clone(), schedule.clone())).expect("a certified level at its Γ");
     let rejection = |lp_edit: &dyn Fn(&mut CommittedGroupParams)| {
         let mut schedule = schedule.clone();
-        lp_edit(&mut schedule.recursive_folds[1].params);
+        lp_edit(&mut schedule.recursive_folds[fold].params);
         admit::<Cfg>((profiles.clone(), schedule))
             .expect_err("a level priced off its drawn family")
             .to_string()
+    };
+    let fit_b = |lp: &mut CommittedGroupParams| {
+        let profile = &mut lp.own_group_mut().profile;
+        let outer_width = profile
+            .derive_slice_geometry()
+            .unwrap()
+            .physical_input_width();
+        profile.outer.matrix = profile.outer.matrix.with_input_width(outer_width);
     };
 
     let error = rejection(&|lp| {
@@ -718,18 +856,22 @@ fn prices_a_at_its_certificate<Cfg: CommitmentConfig>(
                 },
             )
             .unwrap();
-        let profile = &mut lp.own_group_mut().profile;
-        let outer_width = profile
-            .derive_slice_geometry()
-            .unwrap()
-            .physical_input_width();
-        profile.outer.matrix = profile.outer.matrix.with_input_width(outer_width);
+        fit_b(lp);
+    });
+    assert!(error.contains("L2 A matrix disagrees"), "{error}");
+
+    let error = rejection(&|lp| {
+        let mut matrix = serde_json::to_value(lp.inner().matrix).unwrap();
+        matrix["output_rank"] = (rank + 1).into();
+        lp.own_group_mut().profile.inner.matrix = serde_json::from_value(matrix).unwrap();
+        lp.inner().matrix.validate().unwrap();
+        fit_b(lp);
     });
     assert!(error.contains("L2 A matrix disagrees"), "{error}");
 
     let error = rejection(&|lp| {
         lp.own_group_mut().opening.fold_challenge_config =
-            FoldChallengeDistribution::production_for_ring_dim(level.ring).unwrap();
+            FoldChallengeDistribution::production_for_ring_dim(level.challenge_ring()).unwrap();
         lp.projected_l2.as_mut().unwrap().challenge_filter = ChallengeFilter::Unfiltered;
     });
     assert!(error.contains("L2 A matrix disagrees"), "{error}");
