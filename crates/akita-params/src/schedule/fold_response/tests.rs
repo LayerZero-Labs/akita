@@ -4,7 +4,7 @@ use super::*;
 use crate::test_fixtures::{sample_level_params, ProjectedL2Fixture};
 use crate::{
     FoldParams, PolynomialGroupLayout, ProjectedCellBounds, ProjectedPiece, SisModulusProfileId,
-    TerminalFoldParams, TerminalSource,
+    TerminalFoldParams, TerminalSource, TERMINAL_I32_CELL_LIMIT,
 };
 
 const I32_CAPACITY: u128 = i32::MAX as u128;
@@ -80,6 +80,30 @@ fn an_i16_terminal_refuses_a_projected_l2_witness_whose_responses_leave_its_cell
         width(TerminalSource::ProjectedL2, narrow).unwrap(),
         TerminalCoeffWidth::I16
     );
+}
+
+/// `⌊√cap⌋` and `β_∞` both past the `I32` cell limit, so `X_term` is too.
+#[test]
+fn an_i32_terminal_refuses_a_projected_l2_witness_whose_responses_leave_its_cells() {
+    let past_limit = TERMINAL_I32_CELL_LIMIT + 1;
+    let terminal = TerminalFoldParams::from_expanded_group(
+        ProjectedL2Fixture::new(1)
+            .with_a_cap(past_limit * past_limit)
+            .lp,
+    );
+    let witness_abs = 1 << 30;
+    assert!(terminal.response_beta_inf(1, witness_abs).unwrap() > TERMINAL_I32_CELL_LIMIT);
+    let width = terminal.coeff_width(
+        TerminalResponsePolicyId::I32CellsSearchedRiceV1,
+        TerminalSource::ProjectedL2,
+        1,
+        witness_abs,
+    );
+    if cfg!(feature = "projected-l2") {
+        assert!(matches!(width, Err(AkitaError::UnsupportedSchedule(_))));
+    } else {
+        assert!(matches!(width, Err(AkitaError::InvalidSetup(_))));
+    }
 }
 
 #[test]

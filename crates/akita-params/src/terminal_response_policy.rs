@@ -45,14 +45,14 @@ impl TerminalCoeffWidth {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when `x_term` exceeds
-    /// [`TERMINAL_I32_CELL_LIMIT`].
+    /// Returns [`AkitaError::UnsupportedSchedule`] when `x_term` exceeds
+    /// [`TERMINAL_I32_CELL_LIMIT`]: no cell width holds it.
     pub fn of_coefficient_bound(x_term: u128) -> Result<Self, AkitaError> {
         if x_term <= TERMINAL_RESPONSE_WIRE_LINF_LIMIT {
             return Ok(Self::I16);
         }
         if x_term > TERMINAL_I32_CELL_LIMIT {
-            return Err(AkitaError::InvalidSetup(
+            return Err(AkitaError::UnsupportedSchedule(
                 "terminal coefficient bound exceeds the i32 cell limit".into(),
             ));
         }
@@ -214,8 +214,8 @@ impl TerminalResponsePolicyId {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when this build does not admit the
-    /// policy or `X_term` exceeds [`TERMINAL_I32_CELL_LIMIT`], and the error of
-    /// `response_beta_inf`.
+    /// policy, [`AkitaError::UnsupportedSchedule`] when `X_term` exceeds
+    /// [`TERMINAL_I32_CELL_LIMIT`], and the error of `response_beta_inf`.
     pub fn l2_route_coeff_width(
         self,
         response_l2_sq_cap: u128,
@@ -251,7 +251,10 @@ mod tests {
                 x_term: I16_LIMIT + 1
             }
         );
-        assert!(TerminalCoeffWidth::of_coefficient_bound(TERMINAL_I32_CELL_LIMIT + 1).is_err());
+        assert!(matches!(
+            TerminalCoeffWidth::of_coefficient_bound(TERMINAL_I32_CELL_LIMIT + 1),
+            Err(AkitaError::UnsupportedSchedule(_))
+        ));
         let policy = TerminalResponsePolicyId::I32CellsSearchedRiceV1.validate();
         if cfg!(feature = "projected-l2") {
             wide.validate().unwrap();

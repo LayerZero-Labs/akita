@@ -563,11 +563,13 @@ impl TerminalFoldParams {
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`TerminalResponsePolicyId::l2_route_coeff_width`]
-    /// and [`Self::response_beta_inf`], and
-    /// [`AkitaError::UnsupportedSchedule`] for an `I16` terminal reading a
-    /// projected-L2 witness whose `X_term` exceeds
-    /// [`TERMINAL_RESPONSE_WIRE_LINF_LIMIT`].
+    /// Returns [`AkitaError::UnsupportedSchedule`] when the policy's cells
+    /// cannot hold `X_term`: past [`crate::TERMINAL_I32_CELL_LIMIT`] under
+    /// `I32CellsSearchedRiceV1`, and, for a terminal reading a projected-L2
+    /// witness, past [`TERMINAL_RESPONSE_WIRE_LINF_LIMIT`] under a policy that
+    /// fixes `I16`. Returns the other errors of
+    /// [`TerminalResponsePolicyId::l2_route_coeff_width`] and
+    /// [`Self::response_beta_inf`].
     pub fn coeff_width(
         &self,
         policy: TerminalResponsePolicyId,
