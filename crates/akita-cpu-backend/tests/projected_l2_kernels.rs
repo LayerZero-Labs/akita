@@ -12,14 +12,14 @@ use akita_cpu_backend::projected_l2::{
 use akita_error::AkitaError;
 use akita_params::test_fixtures::{projected_l2_relation_geometry, ProjectedL2Fixture};
 use akita_params::{
-    FoldPredecessor, FoldProofShape, ProjectedCells, ProjectedL2Shape, ProjectedSquareSet,
-    SquareSetCells, WitnessCoeffBound,
+    choose_response_shift, FoldPredecessor, FoldProofShape, GadgetDigits, ProjectedCells,
+    ProjectedL2Shape, ProjectedSquareSet, SquareSetCells, WitnessCoeffBound,
 };
 use akita_projection::transpose::PreparedTranspose;
 use akita_projection::{eval_transpose_at_point, eval_transpose_slab, Projection};
 use akita_types::{ProjectedL2Message, ProjectedL2Terms};
 use jolt_field::{Field, Prime128Offset6A23801F as F, Ring};
-use levels::{level, odd_parts_level, plane_parts_level, Level};
+use levels::{derive, level, odd_parts_level, plane_parts_level, Level};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::ops::Range;
@@ -152,6 +152,7 @@ fn images_and_square_sums_match_their_definitions() {
                 &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits.clone())),
                 shape,
                 &projections,
+                None,
             )
             .unwrap()
             .expect("an honest image passes its plan");
@@ -210,6 +211,7 @@ fn an_i16_store_projects_at_the_cell_extremes() {
         &WitnessCoeffs::from_i16_cells(cells.clone()),
         &level.shape,
         &projections(&level.shape),
+        None,
     )
     .unwrap()
     .expect("an honest image passes its plan");
@@ -220,6 +222,81 @@ fn an_i16_store_projects_at_the_cell_extremes() {
         &message,
         &mut StdRng::seed_from_u64(5),
         "at the i16 extremes",
+    );
+}
+
+/// On a shifted level the message carries each response plane's digit sum
+/// and passes the shifted checks, and the projection refuses a shift that
+/// differs from the level's.
+#[test]
+fn a_shifted_level_sends_each_planes_digit_sum() {
+    // Two fold digits, each plane one square set at its shifted cap.
+    let shifted = derive(ProjectedL2Fixture::with_form(4, 2, |fixture| {
+        fixture.stored_shifted_planes()
+    }));
+    let shape = &shifted.shape;
+    let radix = 1i64 << ProjectedL2Fixture::RESPONSE_LOG_BASIS;
+    // Responses across `[−200, 200]`, within the level's response bound.
+    let z: Vec<i64> = (0..512).map(|j| (j * 37 % 401) - 200).collect();
+    let shift = choose_response_shift(
+        &z,
+        GadgetDigits::new(ProjectedL2Fixture::RESPONSE_LOG_BASIS, 2),
+    )
+    .unwrap();
+    assert_ne!(shift, 0);
+    // Balanced digits of `z + T`: the low digit in `[−B/2, B/2)` and the
+    // carry on top.
+    let planes: Vec<[i16; 2]> = z
+        .iter()
+        .map(|&c| {
+            let c = c + i64::try_from(shift).unwrap();
+            let low = (c + radix / 2).rem_euclid(radix) - radix / 2;
+            [low, (c - low) / radix].map(|digit| i16::try_from(digit).unwrap())
+        })
+        .collect();
+    let mut cells = vec![0i16; shifted.witness_len];
+    let mut expected = [0i128; 2];
+    for set in shape.square_sets() {
+        let ProjectedCells::ResponsePlane { plane } = set.cells() else {
+            continue;
+        };
+        let plane = plane as usize;
+        let span = set.span().filter(|&i| contains(&shifted, set, i));
+        for (i, digits) in span.zip(&planes) {
+            cells[i] = digits[plane];
+            expected[plane] += i128::from(digits[plane]);
+        }
+    }
+    let coeffs = WitnessCoeffs::from_i16_cells(cells.clone());
+    let message = project_segments(&coeffs, shape, &projections(shape), Some(shift))
+        .unwrap()
+        .expect("an honest image passes its plan");
+    assert_eq!(message.linear_sums, expected);
+    let cells: Vec<i32> = cells.into_iter().map(i32::from).collect();
+    assert_message_matches_its_definitions(
+        &shifted,
+        &cells,
+        &message,
+        &mut StdRng::seed_from_u64(9),
+        "on a shifted level",
+    );
+
+    let unshifted = project_segments(&coeffs, shape, &projections(shape), None);
+    assert!(
+        matches!(&unshifted, Err(AkitaError::InvalidInput(message)) if message.contains("shift")),
+        "{unshifted:?}"
+    );
+    let plain = level(4, 2);
+    let digits = witness(&plain, &mut StdRng::seed_from_u64(4), true);
+    let refused = project_segments(
+        &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits)),
+        &plain.shape,
+        &projections(&plain.shape),
+        Some(0),
+    );
+    assert!(
+        matches!(&refused, Err(AkitaError::InvalidInput(message)) if message.contains("shift")),
+        "{refused:?}"
     );
 }
 
@@ -238,6 +315,7 @@ fn a_square_sum_above_its_cap_is_rejected() {
         &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits)),
         &level.shape,
         &projections(&level.shape),
+        None,
     );
     assert!(
         matches!(&result, Err(AkitaError::InvalidInput(message)) if message.contains("above its cap")),
@@ -318,13 +396,15 @@ fn stage2_rounds_match_the_verifier_terms() {
             &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits.clone())),
             shape,
             &projections,
+            None,
         )
         .unwrap()
         .expect("an honest image passes its plan");
         let lambda = random_field(&mut rng, shape.image_challenges());
         let batching = random_field(&mut rng, shape.stage2_batching_coefficients());
         let seeds = vec![SEED; shape.parts().len()];
-        let terms = ProjectedL2Terms::new(shape, &seeds, &message, &lambda, &batching).unwrap();
+        let terms =
+            ProjectedL2Terms::new(shape, &seeds, &message, None, &lambda, &batching).unwrap();
         let terms = terms.norm_check::<F>();
 
         let (square_batching, projection_batching) = batching.split_at(shape.square_sets().len());

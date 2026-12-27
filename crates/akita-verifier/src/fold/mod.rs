@@ -238,6 +238,7 @@ where
         opening: opening_semantics,
         response_norm,
         compression,
+        response_shift_scale: norm_check.response_shift_scale(),
     };
     let stage2_rounds = replay_stage2::<F, E, _>(
         grinding,

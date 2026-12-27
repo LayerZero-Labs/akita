@@ -6,7 +6,9 @@
 //! fixes the seeds, so one attempt commits the response, builds and binds the
 //! successor witness, squeezes the seeds and projects; an attempt whose image
 //! check fails continues at the next nonce from the state before it
-//! ([`ProverGrinding::attempt`]). The accepted attempt ends with the level's
+//! ([`ProverGrinding::attempt`]). On a level that shifts its response the
+//! successor witness's digits fix the shift, which the attempt sends between
+//! the binding and the seeds. The accepted attempt ends with the level's
 //! message, after which the prover draws `λ`, runs the ring switch, and draws
 //! the Stage 2 batching coefficients.
 
@@ -23,8 +25,8 @@ use akita_projection::Projection;
 use akita_serialization::AkitaSerialize;
 use akita_transcript::{ChallengeCodec, PrivateProofChannel, ProverChannel};
 use akita_types::{
-    projected_l2_message, FpExtEncoding, GrindingReplay, ProjectedL2Message, ProjectedL2Terms,
-    ProverGrinding, ProverGrindingChannel, RingRelationInstance,
+    projected_l2_message, projected_l2_shift, FpExtEncoding, GrindingReplay, ProjectedL2Message,
+    ProjectedL2Terms, ProverGrinding, ProverGrindingChannel, RingRelationInstance,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring, Unreduced};
 
@@ -41,9 +43,10 @@ where
 }
 
 /// What a projected-L2 level's accepted attempt bound after its successor
-/// witness: one seed per part, the projections sampled from them, and the
-/// level's message.
+/// witness: its response shift, one seed per part, the projections sampled
+/// from them, and the level's message.
 pub(super) struct ProjectedL2Front {
+    shift: Option<i128>,
     seeds: Vec<[u8; 32]>,
     projections: Vec<Projection>,
     message: ProjectedL2Message,
@@ -111,6 +114,11 @@ where
                 next_witness_binding,
                 witness_handle,
             )?;
+            let shift = match shape.response_shift() {
+                Some(_) => backend.recursive_witness_response_shift(&committed.witness_handle)?,
+                None => None,
+            };
+            projected_l2_shift::<F, _>(replay, level, shape, shift)?;
             let seeds = replay.projection_seeds(level, shape.parts().len())?;
             let projections = seeds
                 .iter()
@@ -126,11 +134,12 @@ where
                 tracing::info!(level, nonce, "projected L2 image check failed");
                 return Ok(None);
             };
-            projected_l2_message::<F, _>(replay, level, shape, Some(&message))?;
+            projected_l2_message::<F, _>(replay, level, shape, shift, Some(&message))?;
             Ok::<_, FoldResponseError>(Some(ProjectedFold {
                 instance,
                 committed,
                 front: ProjectedL2Front {
+                    shift,
                     seeds,
                     projections,
                     message,
@@ -168,9 +177,10 @@ impl ProjectedL2Front {
 }
 
 impl<E: Field> ProjectedL2Challenged<E> {
-    /// Draw `ρ_σ` for every square set and then `ρ_{Π,j}` for every part at
-    /// the level's `Stage2Batch` site, after the compression check's
-    /// coefficient, and form the level's terms.
+    /// Draw `ρ_σ` for every square set, then `ρ_{Π,j}` for every part, then
+    /// on a shifted level `ρ_{L,k}` for every plane, at the level's
+    /// `Stage2Batch` site, after the compression check's coefficient, and
+    /// form the level's terms.
     pub(super) fn terms<F, C>(
         self,
         grinding: &mut ProverGrinding<'_, C>,
@@ -187,11 +197,12 @@ impl<E: Field> ProjectedL2Challenged<E> {
             shape.stage2_batching_coefficients(),
         )?;
         let ProjectedL2Front {
+            shift,
             seeds,
             projections,
             message,
         } = self.front;
-        let terms = ProjectedL2Terms::new(shape, &seeds, &message, &self.lambda, &batching)?;
+        let terms = ProjectedL2Terms::new(shape, &seeds, &message, shift, &self.lambda, &batching)?;
         Ok(ProjectedL2Proof { projections, terms })
     }
 }

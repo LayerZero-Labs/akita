@@ -397,6 +397,14 @@ where
         self.hooks
             .project_recursive_witness(&self.inner, witness, shape, projections)
     }
+
+    #[cfg(feature = "projected-l2")]
+    fn recursive_witness_response_shift(
+        &self,
+        witness: &Self::WitnessHandle,
+    ) -> Result<Option<i128>, AkitaError> {
+        self.inner.recursive_witness_response_shift(witness)
+    }
 }
 
 impl<B, H, F, E> OpaqueWitnessCommitKernel<F, E> for Forwarding<B, H>

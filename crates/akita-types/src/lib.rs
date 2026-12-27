@@ -54,7 +54,7 @@ pub use ntt_cache::{
     ProtocolCrtNttParams, PREPARED_VERIFIER_NTT_CACHE_MAX_BYTES,
 };
 #[cfg(feature = "projected-l2")]
-pub use projected_l2_sites::{projected_l2_message, ProjectedL2Message};
+pub use projected_l2_sites::{projected_l2_message, projected_l2_shift, ProjectedL2Message};
 pub use proof::{
     assemble_compressed_relation_rhs, assemble_relation_rhs, build_compression_relation_weights,
     build_reduced_compression_relation_weights, build_terminal_response_from_payload,
@@ -98,7 +98,7 @@ pub(crate) use proof::{
     TerminalLevelProof,
 };
 #[cfg(feature = "projected-l2")]
-pub use proof::{ProjectedL2Terms, ProjectedSquareTerm, ProjectionTerm};
+pub use proof::{LinearSumTerm, ProjectedL2Terms, ProjectedSquareTerm, ProjectionTerm};
 #[cfg(feature = "binary")]
 pub use relation_bridge::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};
 #[cfg(feature = "binary")]

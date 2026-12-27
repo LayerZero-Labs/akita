@@ -138,6 +138,16 @@ where
                 .map(|(level, _)| *level);
             let opening = self.plan_opening(selection, &claims, basis, batch_level)?;
             let schedule = opening.schedule;
+            // A shifted level's `ω₀` reads the `A` role's setup share, which a
+            // deferred setup contribution leaves to an external claim.
+            if matches!(setup_policy, SetupPolicy::Defer(_))
+                && schedule.shifts_a_projected_response()
+            {
+                return Err(AkitaError::UnsupportedSchedule(
+                    "a deferred setup contribution cannot check a shifted projected L2 response"
+                        .into(),
+                ));
+            }
             akita_transcript::bind_instance(state, &opening.descriptor_bytes)?;
             let mut grinding = akita_types::VerifierGrinding::new(state, &opening.grinding_plan);
             if let Some((level, batch)) = setup_policy.accumulator().and_then(|a| a.batch.as_ref())
