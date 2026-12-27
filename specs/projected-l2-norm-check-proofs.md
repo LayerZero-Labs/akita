@@ -162,12 +162,15 @@ satisfies the projected exact branch relation of `ξ` if:
   for every `σ ∈ Σ`; **(Z)** `‖z‖² ≤ cap_Z2` for `z = Σ_k B^k ẑ_k − T·1` read
   from `w`, and on a multi-chunk level `(Σ_i ‖z^{(i)}‖)² ≤ cap_Z2`.
 
-Here `cap_Z2` is the cap schedule validation derives from the caps of the
-square sets on `I_Z`, and A's stored response cap must equal it. Under route
-(a) (`δ = 1`) the square sets on `I_Z` are `I_Z` or pieces of it, one per chunk
-and per part, each with cap `Z_acc`, and `cap_Z2` is `Z_acc` on one chunk and
-`⌈(√(C·Z_acc) + C)²⌉` on `C` chunks. Under route (b) (`δ ≥ 2`) it follows
-from the plane caps as the response-norm check combines them. (L) follows from
+Here `cap_Z2` is the cap schedule validation derives (the spec's
+derived-response-cap check), and A's stored response cap must equal it. Under
+route (a) (`δ = 1`) the square sets on `I_Z` are `I_Z` or pieces of it, one per
+chunk and per part, each with cap `Z_acc`. On one chunk `cap_Z2` is `Z_acc`
+under route (a), and under route (b) (`δ ≥ 2`) it follows from the plane caps
+as the response-norm check combines them. On `C ≥ 2` chunks, under either
+route, it is the chunked cap the check derives from `Z_acc`:
+`⌈(√(C·Z_acc) + C)²⌉` under route (a), and under route (b) the spec's
+`⌈(√(C·Z_acc) + C·ε)²⌉` rounded up by at most 2. (L) follows from
 (S): the parts lie in square-set-partitioned `L2Squared` segments, so
 `‖w_j‖² ≤ Σ_{σ⊆P_j} cap_σ = H_j < Q_j` by Theorem 4's lift slack. Lemma 5
 tests (L) first all the same, because its square-sum argument needs every (L)
@@ -381,7 +384,7 @@ Premises of §2:
 | the table `w` is fixed before the seed | the spec's order invariant |
 | `ε_{Π,j}` | Theorem 4 |
 | `cap_σ ≤ H_j < Q_j < q` | the definition of `H_j`; Theorem 4's lift slack; `certify`'s integer-lift check |
-| `cap_Z2` derived from the square-set caps on `I_Z` and equal to A's stored cap; route (a) has no shift; `ν ≤ 26`; no integer-quotient rows; the level opens no precommitted or setup-prefix group; every key's norm kind matches its segment's bound, A included (`FoldProofShape::derive`'s norm-kind check, in the spec's Architecture section); square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
+| `cap_Z2` derived by the derived-response-cap check and equal to A's stored cap; route (a) has no shift; `ν ≤ 26`; no integer-quotient rows; the level opens no precommitted or setup-prefix group; every key's norm kind matches its segment's bound, A included (`FoldProofShape::derive`'s norm-kind check, in the spec's Architecture section); square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
 | the setup-claim statement is bound before `SetupBatch`'s coefficients, one independent coefficient per claim | `specs/external-setup-accumulation.md` (Protocol); `prepare_outer_setup` (`crates/akita-verifier/src/setup_batch/outer.rs`) and `batch_coefficients` (`crates/akita-types/src/setup_claims/transcript.rs`) |
 | the image, square-sum, linear-sum, shift and response-norm checks reject in release builds | the spec's typed-rejection invariant |
 | seeds | read from the random oracle, their ChaCha12 expansion modeled as ideal |
