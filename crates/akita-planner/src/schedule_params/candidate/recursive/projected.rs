@@ -4,11 +4,14 @@
 
 use super::*;
 use akita_challenges::FoldChallengeDistribution;
-use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq, SisL2TableKey};
+use akita_params::sis::{
+    collision_bound, sis_l2_table_key_for_collision_sq, CommittedSourceContract, SisL2TableKey,
+};
 use akita_params::{
     projected_acceptance_cap, AttemptMargin, ChallengeFilter, FoldPredecessor, FoldProofShape,
-    OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params,
-    ProjectedL2Placement, ScheduleLookupKey, ScheduleSisBound, WitnessCoeffBound,
+    HonestSource, OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells,
+    ProjectedL2Params, ProjectedL2Placement, ScheduleLookupKey, ScheduleSisBound,
+    WitnessCoeffBound,
 };
 use akita_schedules::planner_support::l2_inner_matrix;
 
@@ -65,8 +68,9 @@ fn radius_key(policy: &PlannerPolicy, ring_dimension: usize, cap: u128) -> Optio
     )
 }
 
-/// One projected-L2 level under construction: the placement and the witness
-/// it reads, the root's committed source at the root. Its opening batch is
+/// One projected-L2 level under construction: the placement, the witness it
+/// reads and that witness's honest source, the root's committed source at the
+/// root. Its opening batch is
 /// `opening_layout_for_final_group` of its own group, as the suffix search
 /// prices its edges (`suffix_dp::search`), so the level checks read one
 /// layout at generation and at each edge.
@@ -74,6 +78,7 @@ struct ProjectedLevel<'a> {
     policy: &'a PlannerPolicy,
     placement: ProjectedL2Placement,
     predecessor: FoldPredecessor,
+    source: HonestSource,
 }
 
 impl ProjectedLevel<'_> {
@@ -91,7 +96,7 @@ impl ProjectedLevel<'_> {
         if filter.check_config(params.own_group()).is_err() {
             return Ok(None);
         }
-        let energy = params.honest_source_energy(self.predecessor.witness_coeff_abs()?)?;
+        let energy = params.honest_source_energy(self.source)?;
         let Some(acceptance_cap) = projected_acceptance_cap(config.challenge_l2_sq_max(), energy)
         else {
             return Ok(None);
@@ -430,6 +435,7 @@ pub(super) fn projected_level_candidates(
         policy,
         placement: eligible.placement,
         predecessor: FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(predecessor_coeff_abs)),
+        source: HonestSource::Coefficients(predecessor_coeff_abs),
     };
     let delta_commit = request
         .source
@@ -473,10 +479,10 @@ pub(super) fn projected_level_candidates(
 }
 
 /// The projected-L2 forms of the root's digit-range candidates `linf`, which
-/// open `key` by `opening`, when the policy's placement names the root: each
-/// with the placement's response digits, under every draw and A matrix
-/// [`ProjectedLevel::inner_routes`] offers, with the length of the witness it
-/// emits. The root offers none when it opens precommitted groups, which the
+/// open `key` by `opening` over a source of `source_contract`, when the
+/// policy's placement names the root: each with the placement's response
+/// digits, under every draw and A matrix [`ProjectedLevel::inner_routes`]
+/// offers, with the length of the witness it emits. The root offers none when it opens precommitted groups, which the
 /// level checks refuse, or when it is `guided`, as a recursive level that
 /// follows a layout guide offers none.
 ///
@@ -487,6 +493,7 @@ pub(crate) fn projected_root_candidates(
     policy: &PlannerPolicy,
     key: &ScheduleLookupKey,
     opening: PlannerOpeningCandidate,
+    source_contract: CommittedSourceContract,
     guided: bool,
     linf: &[(CommittedGroupParams, usize)],
 ) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
@@ -503,6 +510,7 @@ pub(crate) fn projected_root_candidates(
         policy,
         placement,
         predecessor: FoldPredecessor::Root,
+        source: HonestSource::Root(source_contract),
     };
     let opening_layout = key.opening_layout()?;
     let mut candidates = Vec::new();

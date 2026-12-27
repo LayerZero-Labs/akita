@@ -14,14 +14,12 @@
 //! quotient-lift relations. The schedule ending at the level, with the level
 //! opening at radix `2^10`, proves its opening digits in 16-bit planes.
 //! Checked-in one-hot schedules whose fold 1 packs, on one chunk and on two,
-//! prove and verify with that fold made a projected-L2 level. The planner's own W2R3 schedule with a `Direct` level
-//! at its compressed, two-chunk packed fold 1, drawing certified challenges
-//! at the packing subring, proves and verifies with a packed fold 2 reading
-//! the level's wide witness. W2R3's checked-in nv16 schedule with every
-//! recursive fold made projected-L2, each after the first reading its
-//! predecessor's projected witness, and an `I32` terminal reading the last,
-//! proves and verifies. Each submodule under `projected_l2_e2e/` holds the
-//! rows of one feature.
+//! prove and verify with that fold made a projected-L2 level. The planner's
+//! own W2R3 schedule with a `Direct` level at its compressed, two-chunk
+//! packed fold 1, drawing certified challenges at the packing subring,
+//! proves and verifies with a packed fold 2 reading the level's wide
+//! witness. Each submodule under `projected_l2_e2e/` holds the rows of one
+//! feature.
 
 #![allow(missing_docs)]
 
@@ -45,7 +43,7 @@ use akita_params::{
     lagrange_weights, padded_boolean_opening_vars, projected_acceptance_cap, suffix_opening_layout,
     BasisMode, BlockGeometry, ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode,
     CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldParams,
-    FoldSchedule, FoldSuccessor, GroupCommitPhaseParams, MultiChunkProfileId,
+    FoldSchedule, FoldSuccessor, GroupCommitPhaseParams, HonestSource, MultiChunkProfileId,
     OpenCommitMatrixParams, OpeningMethod, OpeningScheduleSelection, OuterCommitMatrixParams,
     PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells, ProjectedL2Params,
     ProjectedL2Placement, ProjectedL2Shape, ProjectedResponseDigits, RelationQuotientPlan,
@@ -225,6 +223,8 @@ w2r3_projected_config!(
 // Declared after the config macros, which these modules invoke.
 #[path = "projected_l2_e2e/direct.rs"]
 mod direct;
+#[path = "projected_l2_e2e/every_recursive_fold.rs"]
+mod every_recursive_fold;
 #[path = "projected_l2_e2e/image_check_retry.rs"]
 mod image_check_retry;
 
@@ -274,10 +274,6 @@ const GOLDEN_PACKED_TWO_CHUNK: &str = "fp128_onehot_w2r3_packed_projected final=
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the planned two-chunk schedule whose packed fold 1 is projected.
 const GOLDEN_PLANNED_PACKED: &str = "fp128_onehot_w2r3_planned_projected final=16:1 commitments=2bcb30da993a1889b406176ae9bd030f6574fbf093ed85a67b19f8e43c6933c0 proof_len=73001 proof=a8764d63181d69ae4425131219892b2af39f0984430b306e960a4f6edbbe83dc";
-
-/// Commitment digest, proof length and proof digest of the one-hot opening on
-/// the two-chunk checked-in schedule with every recursive fold projected.
-const GOLDEN_W2R3_EVERY_RECURSIVE_FOLD: &str = "fp128_onehot_w2r3_every_recursive_fold_projected final=16:1 commitments=a5ad8d85c307bb34b43589b417fa33d48ad48d220f8befff3471889f46647b9e proof_len=117389 proof=43669664a8856ad68047d8deedd79ee2a19ba5b45badad91bfe69b22a96d60aa";
 
 /// What a test changes on the schedule's planned projected level.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -814,14 +810,14 @@ type Draw = (FoldChallengeDistribution, ChallengeFilter);
 
 /// `lp` as a projected-L2 level of one part drawing `config` under `filter`
 /// ([`ProjectedL2Params::whole_segments`]): response digits of radix
-/// `2^log_basis`, the acceptance cap `⌈t·κ₂²·E_s⌉` over its sources' honest
-/// energy at `predecessor_abs`, and its keys priced under that form
+/// `2^log_basis`, the acceptance cap `⌈t·κ₂²·E_s⌉` at the source energy
+/// `energy`, and its keys priced under that form
 /// ([`price_projected_keys`]). The `Γ` of a packed certified draw reads A's
 /// route, so no row makes one.
 fn projected_draw(
     lp: &CommittedGroupParams,
     policy: &PlannerPolicy,
-    predecessor_abs: u64,
+    energy: u128,
     log_basis: u32,
     (config, filter): Draw,
 ) -> CommittedGroupParams {
@@ -831,7 +827,6 @@ fn projected_draw(
             || lp.opening_method() == OpeningMethod::EvaluationTrace
     );
     lp.own_group_mut().opening.fold_challenge_config = config;
-    let energy = lp.honest_source_energy(Some(predecessor_abs)).unwrap();
     let acceptance_cap = projected_acceptance_cap(config.challenge_l2_sq_max(), energy).unwrap();
     attach_stored_form(&mut lp, policy, acceptance_cap, log_basis, filter);
     price_projected_keys(&mut lp, policy);
@@ -929,8 +924,9 @@ fn price_projected_keys(lp: &mut CommittedGroupParams, policy: &PlannerPolicy) {
 }
 
 /// Makes `schedule.recursive_folds[fold]` a projected-L2 level of one part
-/// under `draw` ([`projected_draw`]) and carries its output into its
-/// successor ([`carry_output`]).
+/// under `draw` ([`projected_draw`]), at the energy of its honest source
+/// ([`honest_source`]), and carries its output into its successor
+/// ([`carry_output`]).
 fn project_fold(
     schedule: &mut FoldSchedule,
     policy: &PlannerPolicy,
@@ -938,10 +934,41 @@ fn project_fold(
     log_basis: u32,
     draw: Draw,
 ) {
-    let predecessor_abs = schedule.witness_coeff_abs(fold).unwrap().abs();
+    let source = honest_source(schedule, policy, fold);
     let lp = &mut schedule.recursive_folds[fold].params;
-    *lp = projected_draw(lp, policy, predecessor_abs, log_basis, draw);
+    let energy = lp.honest_source_energy(source).unwrap();
+    *lp = projected_draw(lp, policy, energy, log_basis, draw);
     carry_output(schedule, policy, fold);
+}
+
+/// The honest source `schedule.recursive_folds[fold]` commits: its
+/// predecessor's honest witness energy when that predecessor is a
+/// projected-L2 fold, its predecessor's witness bound otherwise.
+fn honest_source(schedule: &FoldSchedule, policy: &PlannerPolicy, fold: usize) -> HonestSource {
+    match fold.checked_sub(1) {
+        Some(index)
+            if schedule.recursive_folds[index]
+                .params
+                .projected_l2
+                .is_some() =>
+        {
+            let predecessor = &schedule.recursive_folds[index].params;
+            let opening = predecessor
+                .opening_layout_for_final_group(predecessor.group())
+                .unwrap();
+            HonestSource::ProjectedL2 {
+                honest_witness_energy: predecessor
+                    .projected_honest_witness_energy(
+                        &opening,
+                        policy.claim_ext_degree,
+                        schedule.fold_predecessor(fold).unwrap(),
+                    )
+                    .unwrap()
+                    .unwrap(),
+            }
+        }
+        _ => HonestSource::Coefficients(schedule.witness_coeff_abs(fold).unwrap().abs()),
+    }
 }
 
 /// Makes the projected-L2 level of `schedule`, which its terminal reads,
@@ -1118,60 +1145,6 @@ fn packed_projected_catalog<Cfg: CommitmentConfig>(
     })
 }
 
-/// A recursive fold of a checked-in schedule, by its opening method, chunk
-/// count and payload mode, and the draw it makes as a projected-L2 level.
-#[derive(Clone, Copy)]
-struct ProjectedFold {
-    opening_method: OpeningMethod,
-    num_chunks: usize,
-    payload_mode: CommitmentPayloadMode,
-    draw: Draw,
-}
-
-/// The checked-in `Base` catalog's schedule for a group of `layout`, whose
-/// recursive folds have the shapes of `folds`, as a `Cfg` catalog with each
-/// fold made a projected-L2 level at its opening radix under its draw
-/// ([`project_fold`]), each but the first reading its predecessor's projected
-/// witness, and the terminal re-priced to read the last drawing the production
-/// family unfiltered ([`reprice_terminal`]).
-fn every_recursive_fold_catalog<Base: CommitmentConfig, Cfg: CommitmentConfig>(
-    chunking: ChunkedWitnessCfg,
-    layout: PolynomialGroupLayout,
-    folds: &[ProjectedFold],
-) -> TrustedScheduleCatalog<Cfg> {
-    edited_catalog::<Base, Cfg>(chunking, layout, |schedule, policy| {
-        let shape = |fold: &FoldParams| {
-            (
-                fold.params.opening_method(),
-                fold.params.witness_chunk.num_chunks,
-                fold.params.payload_mode,
-            )
-        };
-        assert_eq!(
-            schedule
-                .recursive_folds
-                .iter()
-                .map(shape)
-                .collect::<Vec<_>>(),
-            folds
-                .iter()
-                .map(|fold| (fold.opening_method, fold.num_chunks, fold.payload_mode))
-                .collect::<Vec<_>>()
-        );
-        for (index, fold) in folds.iter().enumerate() {
-            let log_basis = schedule.recursive_folds[index]
-                .params
-                .open()
-                .digits
-                .log_basis;
-            project_fold(schedule, policy, index, log_basis, fold.draw);
-        }
-        schedule.terminal.fold_challenge_config =
-            FoldChallengeDistribution::production_for_ring_dim(64).unwrap();
-        reprice_terminal(schedule, policy);
-    })
-}
-
 /// Commits a group of `layout` one-hot polynomials under `catalog`, proves
 /// their openings at one point matching the schedule's byte model, verifies
 /// them, rejects a wrong claim, and returns the golden line of the commitment
@@ -1317,77 +1290,5 @@ fn a_planned_packed_projected_level_proves_and_verifies() {
         let actual =
             prove_and_verify_one_hot(catalog, "fp128_onehot_w2r3_planned_projected", layout);
         assert_golden(&actual, GOLDEN_PLANNED_PACKED);
-    });
-}
-
-/// The two-chunk one-hot checked-in schedule with every recursive fold a
-/// projected-L2 level drawing the production family at 64 unfiltered:
-/// packed folds 1 and 2 at `s = 64` on two chunks, compressed then raw, then
-/// two evaluation-trace folds, where the certified `(31, 11)` shell leaves A's
-/// rank unchanged at a larger acceptance cap. Each fold after the first reads
-/// its predecessor's `Closed` bound, and the terminal reads the last.
-#[test]
-fn every_recursive_fold_of_a_packed_schedule_projected_proves_and_verifies() {
-    common::run_on_large_stack(|| {
-        let chunking = MultiChunkProfileId::W2R3.cfg();
-        let layout = PolynomialGroupLayout::singleton(16);
-        let draw = (
-            FoldChallengeDistribution::production_for_ring_dim(64).unwrap(),
-            ChallengeFilter::Unfiltered,
-        );
-        let packed = |payload_mode| ProjectedFold {
-            opening_method: OpeningMethod::SubringCoefficientPacking {
-                challenge_subring_dimension: 64,
-            },
-            num_chunks: 2,
-            payload_mode,
-            draw,
-        };
-        let evaluation_trace = ProjectedFold {
-            opening_method: OpeningMethod::EvaluationTrace,
-            num_chunks: 1,
-            payload_mode: CommitmentPayloadMode::Raw,
-            draw,
-        };
-        let folds = [
-            packed(CommitmentPayloadMode::Compressed),
-            packed(CommitmentPayloadMode::Raw),
-            evaluation_trace,
-            evaluation_trace,
-        ];
-        let catalog = every_recursive_fold_catalog::<W2R3, Fp128OneHotW2R3ProjectedI32Terminal>(
-            chunking, layout, &folds,
-        );
-        let schedule = catalog
-            .resolve_key(&ScheduleLookupKey::single(layout))
-            .unwrap()
-            .schedule()
-            .clone();
-        assert_eq!(schedule.recursive_folds.len(), folds.len());
-        for (fold, expected) in schedule.recursive_folds.iter().zip(&folds) {
-            assert_eq!(
-                (
-                    fold.params.fold_challenge_config(),
-                    fold.params
-                        .projected_l2
-                        .as_ref()
-                        .map(|stored| stored.challenge_filter)
-                ),
-                (expected.draw.0, Some(expected.draw.1))
-            );
-        }
-        for level in 1..=folds.len() {
-            assert!(matches!(
-                schedule.witness_coeff_abs(level).unwrap(),
-                WitnessCoeffBound::Closed(_)
-            ));
-        }
-        assert_eq!(schedule.terminal_source(), TerminalSource::ProjectedL2);
-        let actual = prove_and_verify_one_hot(
-            catalog,
-            "fp128_onehot_w2r3_every_recursive_fold_projected",
-            layout,
-        );
-        assert_golden(&actual, GOLDEN_W2R3_EVERY_RECURSIVE_FOLD);
     });
 }

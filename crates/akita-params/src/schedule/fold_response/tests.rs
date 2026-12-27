@@ -112,16 +112,61 @@ fn root_response_is_digit_bound_times_blocks_polynomials_and_challenge_l1() {
     assert_eq!(own_worst_response(&params, None), 32_768 * 2048 * 31 * 3);
 }
 
+fn source_contract(class: CommittedSourceClass) -> CommittedSourceContract {
+    CommittedSourceContract::try_new(
+        class,
+        crate::DecompositionParams {
+            log_basis: 3,
+            log_commit_bound: 1,
+            log_open_bound: Some(128),
+        },
+    )
+    .unwrap()
+}
+
 #[test]
 fn honest_source_energy_needs_a_signed_digit_kernel_for_the_inner_basis() {
+    let root = HonestSource::Root(source_contract(CommittedSourceClass::BalancedSignedDigit));
     let mut params = sample_level_params();
     params.own_group_mut().profile.inner.digits.log_basis = 16;
-    assert!(params.honest_source_energy(None).is_ok());
+    assert!(params.honest_source_energy(root).is_ok());
     params.own_group_mut().profile.inner.digits.log_basis = 17;
     assert!(matches!(
-        params.honest_source_energy(None),
+        params.honest_source_energy(root),
         Err(AkitaError::InvalidSetup(_))
     ));
+}
+
+/// A one-hot root commits one hot cell per source chunk: `3·2^10/16`.
+#[test]
+fn a_one_hot_root_source_holds_one_unit_per_source_chunk() {
+    let mut params = sample_level_params().with_decomp(4, 3, 1, 2, 2).unwrap();
+    params.own_group_mut().profile.group = PolynomialGroupLayout::new(10, 3);
+    let one_hot = source_contract(CommittedSourceClass::UnitOneHot {
+        source_chunk_size: 16,
+    });
+    assert_eq!(
+        params
+            .honest_source_energy(HonestSource::Root(one_hot))
+            .unwrap(),
+        192
+    );
+}
+
+/// A fold reading a projected-L2 witness commits its honest energy, doubled
+/// under the tensor subfield projection, whatever its own block count.
+#[test]
+fn a_projected_source_carries_its_predecessor_honest_energy() {
+    let source = HonestSource::ProjectedL2 {
+        honest_witness_energy: 1_000_003,
+    };
+    let mut params = sample_level_params();
+    params.source_encoding = CommittedSourceEncoding::CanonicalCoefficientTable;
+    assert_eq!(params.honest_source_energy(source).unwrap(), 1_000_003);
+    params.source_encoding = CommittedSourceEncoding::TensorSubfieldProjection {
+        extension_degree: 2,
+    };
+    assert_eq!(params.honest_source_energy(source).unwrap(), 2_000_006);
 }
 
 #[test]

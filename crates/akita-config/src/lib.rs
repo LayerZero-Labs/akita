@@ -186,7 +186,7 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
             &policy,
             Cfg::ring_challenge_config,
         )?;
-        Ok(Self::from_validated(catalog))
+        Self::from_validated(catalog)
     }
 
     /// Decode a catalog using caller-selected chunking from trusted preprocessing.
@@ -209,7 +209,7 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
             &policy,
             Cfg::ring_challenge_config,
         )?;
-        Ok(Self::from_validated(catalog))
+        Self::from_validated(catalog)
     }
 
     /// Load a selected-row verifier view (see
@@ -236,7 +236,7 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
             &policy,
             Cfg::ring_challenge_config,
         )?;
-        Ok(Self::from_validated(catalog))
+        Self::from_validated(catalog)
     }
 
     /// The config-free validated catalog used for row lookup and artifact I/O.
@@ -320,11 +320,15 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
         Ok(rows)
     }
 
-    fn from_validated(catalog: ValidatedScheduleCatalog) -> Self {
-        Self {
+    /// Binds `catalog` to `Cfg` once its projected-L2 roots carry the honest
+    /// acceptance cap of `Cfg`'s committed source
+    /// ([`ValidatedScheduleCatalog::validate_source_contract`]).
+    fn from_validated(catalog: ValidatedScheduleCatalog) -> Result<Self, AkitaError> {
+        catalog.validate_source_contract(Cfg::committed_source_contract()?)?;
+        Ok(Self {
             catalog: Arc::new(catalog),
             _cfg: PhantomData,
-        }
+        })
     }
 }
 

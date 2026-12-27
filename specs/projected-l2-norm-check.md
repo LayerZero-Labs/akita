@@ -187,7 +187,10 @@ their digits.
   Through `ResolvedScheduleRow::try_new`, the planned dense schedule with a
   fold-2 `Direct` level loads, and is refused with one fold digit removed from
   the fold reading that level's witness, below its response floor (response
-  floor).
+  floor). The honest source energy has closed-form unit tests at a one-hot
+  root, one unit per source chunk, and after a projected-L2 fold, `E_h` and
+  twice `E_h` under the tensor subfield projection; `E_h` has one at a
+  two-chunk level, by cell class (Envelopes).
 - **Algebraic properties:** prover tables against the verifier evaluators at a
   random point, the plane indicator also on a chunk whose response starts off a
   multiple of `δ·a`; image-only codec round trip; Lemma L's interval checks at
@@ -288,13 +291,16 @@ their digits.
   one compressed and one raw, then two evaluation-trace folds, where the
   certified `(31, 11)` shell leaves A's rank unchanged at a larger acceptance
   cap; each fold after the first reads its predecessor's projected witness at
-  the bound that predecessor accepts, and an `I32` terminal reads the last,
-  drawing the production family unfiltered, where the certified shell also
-  leaves its A rank of 7 unchanged and costs 5 bytes.
-  B and D are re-keyed and the successor's blocks, group and chunk ends follow
-  each output. The row asserts the base schedule's shape and the admitted
-  draws and bounds, matches the byte model, rejects a wrong claim and is pinned
-  by a golden line.
+  the bound that predecessor accepts, its acceptance cap at that witness's
+  honest energy `E_h` (Completeness: fold attempt), and an `I32` terminal
+  reads the last, drawing the production family unfiltered, where the
+  certified shell also leaves its A rank of 5 unchanged and costs 66 more
+  bytes in the planner's estimate. B and D are re-keyed and the successor's
+  blocks, group and chunk ends follow each output. The row asserts the base
+  schedule's shape and the admitted draws and bounds, matches the byte model,
+  rejects a wrong claim and is pinned by a golden line. With its last fold
+  drawn at half its honest source energy, the audit refuses the schedule
+  (honest acceptance cap).
 - **Planner:** artifact drift for the new artifacts; every artifact passes the
   audit (Audit rule). At a placed packed level the planner's forms draw at the
   packing subring, open every chunk, agree between the fold policies, and
@@ -1008,12 +1014,29 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
 - **Fold attempt.** The honest prover accepts attempt `n` iff (i)
   `‖z‖² ≤ Z_acc := ⌈t·κ₂²·E_s⌉` with Markov factor `t = 40/39`, (ii) every
   image passes the image check, and (iii) the challenge sampler's pool is not
-  exhausted. `E_s` bounds `Σ_b‖s_b‖²` for every honest source: the envelopes
-  (below) and, for unprojected cells, the producer's coefficient bound
-  `CommittedGroupParams::witness_coeff_abs()`; both hold for the honest prover
-  whether or not the verifier enforces them. At fold 0, `E_s` is the worst case
-  of the root source's encoding (digit range and length), so it is deterministic
-  and no response model enters. A multi-chunk fold applies (i) to
+  exhausted. `E_s` bounds `Σ_b‖s_b‖²` for every honest source, and one
+  function computes it, `CommittedGroupParams::honest_source_energy`, from
+  the source the level commits (`HonestSource`):
+  - At fold 0, the committed source contract: a unit one-hot source's nonzero
+    cells, one per source chunk (`CommittedSourceContract::source_norms`),
+    and otherwise every cell at the balanced bound of the inner digits. The
+    commit path refuses a source that is not one-hot under a one-hot contract
+    (`ensure_sources_match_declared_class`), so the honest source is one-hot;
+    a prover that commits anything else only loses completeness.
+  - After a fold without the check, every cell at that fold's coefficient
+    bound `CommittedGroupParams::witness_coeff_abs()`.
+  - After a projected-L2 fold, that fold's honest witness energy `E_h`
+    (`CommittedGroupParams::projected_honest_witness_energy`), doubled under
+    the tensor subfield projection: the caps its square sets store, which are
+    the envelopes (below), and the honest bounds of its other cells. A
+    shifted segment's square sets store its shifted envelopes, `N·u_B` per
+    lower plane with `u_B = (B² + 2)/12` (Protocol: shifts and flip bits),
+    which the prover's greedy shift meets for every input, so no expectation
+    over the shift enters. Relation-quotient digits take no shift.
+
+  Each bound holds for the honest prover whether or not the verifier enforces
+  it, so `E_s` is deterministic and no response model enters. A multi-chunk
+  fold applies (i) to
   `Σ_i ‖z^{(i)}‖²`, whose mean is the same `κ₂²·Σ_b‖s_b‖²` because the chunks
   partition the blocks. No enforced cap exists for ring-switch quotient digits
   or alignment cells.
@@ -1092,13 +1115,11 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   `R² ≥ ⌈κ₂²·E_s/n⌉` with `R` the positive reach of the digits, `n` the
   response coefficients over every chunk and `E_s` the source energy from the
   level's honest witness energy `E_h`
-  (`CommittedGroupParams::carries_projected_source_response`). `E_h` is `E_w`
-  with each cell outside the square sets at the balanced digit bound of the
-  level's witness basis instead of `X`
-  (`CommittedGroupParams::projected_honest_witness_energy`): the honest
-  prover's quotient digits, compression digits and alignment stay within it,
-  and the verifier enforces it on none of them, so `E_h` sizes only this
-  floor. The planner's suffix search drops a candidate below it and the audit
+  (`CommittedGroupParams::carries_projected_source_response`). `E_h`
+  (`CommittedGroupParams::projected_honest_witness_energy`) is the envelopes
+  of the level's square sets plus the honest bounds of its other cells
+  (Envelopes, below). The planner's suffix search drops a candidate below it
+  and the audit
   refuses a schedule below it. It is a floor, not a completeness bound: above
   it, completeness rests on the model. A projected-L2 fold reading the
   witness has no digit range and no floor.
@@ -1112,9 +1133,16 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   | `ê`, `t̂` (`n` field scalars, radix `b`, `δ'` digits) | `n·((δ' − 1)(b/2)² + max(d_min², d_max²))`, `[d_min, d_max]` the top-digit range over centered representatives |
   | `ê`, `t̂`, top-carry shift | `n·((δ' − 1)·u_b + max((d_min − 1)², (d_max + 1)²))` |
   | `ê`, `t̂`, carry-plane shift | `n·(δ'·u_b + 1)`, carry plane included |
-  | compression digits | number of cells; `⌊|I_C|/2⌋` with a flip bit |
-  | ring-switch and packing-consistency quotient digits, alignment | not projected; `witness_coeff_abs()` only |
+  | compression digits | number of cells |
+  | ring-switch and packing-consistency quotient digits | not projected; per cell, the squared balanced digit bound of the witness basis, which holds the balanced digits of the opening radix the prover writes |
+  | alignment | not projected; zero, which the canonical prover writes |
+  | any other live cell | not projected; `witness_coeff_abs()²` per cell |
 
+  `E_h` sums these rows; the terminal's acceptance cap reads `E_w`
+  (`CommittedGroupParams::projected_witness_energy`), which bounds every
+  cell outside the square sets by `witness_coeff_abs()` instead. The rows
+  outside the square sets hold only for the honest prover: the verifier
+  enforces `{−1, 0}` on compression digits and no bound on the other cells.
   Tensor-packed coordinates count twice. With a `ẑ` shift, the bounds of the
   shift section replace the `ẑ` rows. Each `ê` and `t̂` envelope is also the cap
   the square-sum check enforces on that segment's square sets, so B and D are
@@ -1303,11 +1331,11 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   score, then proof bytes) picks between them. At fold `L ≥ 1` the level reads
   a digit-range fold's witness, whose balanced digits bound its cells
   (`FoldPredecessor::Level`). At fold 0 the root reads the committed source
-  (`FoldPredecessor::Root`): coefficient-packed field elements or one-hot
-  cells, which the balanced digits of its inner radix bound, so `E_s` is that
-  encoding's worst case (Completeness: fold attempt); the root's `t̂` is fixed
-  by the public root commitment before any challenge, and its shifts are
-  refused (Protocol: shifts and flip bits). Every check reads schedule
+  (`FoldPredecessor::Root`): coefficient-packed field elements, whose `E_s`
+  counts every cell at the balanced bound of its inner digits, or one-hot
+  cells, whose `E_s` counts their nonzero cells (Completeness: fold attempt);
+  the root's `t̂` is fixed by the public root commitment before any
+  challenge, and its shifts are refused (Protocol: shifts and flip bits). Every check reads schedule
   constants, not that bound (`specs/projected-l2-norm-check-proofs.md`, §2.2),
   so the soundness argument is the same at every fold level.
   - One construction (`ProjectedLevel` in
@@ -1515,10 +1543,18 @@ rejects with a typed error in release builds.
   - The check rejects the level unless A's stored `response_l2_sq_cap` equals
     the derived `cap_Z2`.
 
-  No check derives `Z_acc` from `E_s`: `Z_acc` bounds only completeness, which
-  the planner computes (Completeness: failure target), while soundness rests on
-  the enforced caps, at which A, B and D are priced (Security: A collision; B,
-  D collision). A's stored `norm_proof_shape` is
+  The audit refuses a level whose `Z_acc` is below `⌈t·κ₂²·E_s⌉` at its
+  honest source (`audit_projected_acceptance_cap`). At a recursive level it
+  runs with the schedule audit. A row does not store the root's committed
+  source contract, so the root's check runs when a catalog is bound to a
+  config, at that config's contract
+  (`ValidatedScheduleCatalog::validate_source_contract`, from
+  `TrustedScheduleCatalog`'s constructors). The check is for completeness
+  only: `Z_acc` bounds only completeness (Completeness: failure target), while
+  soundness rests on the enforced caps, A's `cap_Z2` and the `ẑ` plane caps
+  derived from it and the `ê` and `t̂` envelopes of the level's geometry, at
+  which A, B and D are priced (Security: A collision; B, D collision). A's
+  stored `norm_proof_shape` is
   `Direct { physical_response_len }` at the length
   `validate_l2_response_shape` already requires (A's input width times `d_A`),
   and nothing else; the planner stores the same value for the terminal's L2
@@ -1732,6 +1768,7 @@ elsewhere" means the check runs as it does on other levels.
 | Digit range of the fold pair (`log_basis_open`, `num_digits_fold`) | `audit_digit_ranges` | instead, `ẑ`'s radix with `δ`, checked before the shape derivation reads them: `δ` digits of the radix fit the field decomposition, `log₂ B ≥ 1` and `δ ≥ 1`, and the radix's balanced digits, at most `B/2` in magnitude, are within `2^31 − 1`, the size limits' bound on `X_j` (level checks), in place of the `2^16` kernel cap; no storage width enters this check (Invariant 9), and the prover admission stays with the planner and the prover |
 | Level checks of `FoldProofShape::derive` | `audit_resolved_schedule` | also run: the audit derives each level's shape, so those checks hold at load as when proving and verifying |
 | Pool-exhaustion limit | `audit_resolved_schedule` | also run, at each projected-L2 level and at the terminal |
+| Honest acceptance cap | `audit_projected_acceptance_cap`, from `audit_resolved_schedule` at recursive levels and from `ValidatedScheduleCatalog::validate_source_contract` at the root | also run: `Z_acc ≥ ⌈t·κ₂²·E_s⌉` at the level's honest source (Completeness: fold attempt) |
 | Response floor of the recursive fold reading a projected-L2 witness | `audit_projected_successors`, from `audit_resolved_schedule` | also run, at that fold when it is a digit-range fold: its fold digits reach `R² ≥ ⌈κ₂²·E_s/n⌉` at the witness's `E_h` (Completeness: fold after a projected-L2 level) |
 | Precommitted and setup-prefix groups | `audit_frozen_group`; the setup-prefix packing check of `validate_nonterminal_opening_execution` | not reached (precommit exclusion) |
 | The root rejects an L2 A route | `audit_resolved_schedule` | fold 0: admits it; otherwise not reached |
@@ -2135,11 +2172,6 @@ cases within ±2%.
   Cauchy–Schwarz step over the `C` chunks costs up to a factor `C` in squared
   norm, which chunks of equal energy reach, and each chunk adds the route's
   slack `ε`.
-- **One-hot root energy.** A projected-L2 root takes `E_s` from the balanced
-  digits of its inner radix (Completeness: fold attempt), so a one-hot root's
-  `E_s` counts up to `(b/2)²` per cell where its unit cells carry at most 1:
-  sound, but its `Z_acc`, and with it A's key, can be larger than the source
-  needs.
 - **Excluded levels.** Levels outside `10 ≤ ν ≤ 30`, other moduli, small-modulus
   groups, integer quotient rows, and levels that open precommitted or
   setup-prefix groups stay on the digit-range proof.

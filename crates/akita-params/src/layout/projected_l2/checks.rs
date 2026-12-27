@@ -19,6 +19,7 @@ use super::{
     ResponseShift,
 };
 use crate::layout::digit_math::isqrt_ceil;
+use crate::signed_digit::balanced_digit_abs;
 use crate::sis::decomposition_digits::checked_digit_series;
 use crate::sis::SisKey;
 use crate::{
@@ -181,8 +182,7 @@ pub(crate) struct CheckedLevel {
     modulus: u128,
     live_coeff_len: usize,
     witness_energy: u128,
-    square_set_caps: u128,
-    unprojected_cells: u128,
+    honest_witness_energy: u128,
     parts: Vec<PartPlanInputs>,
     square_sets: Vec<ProjectedSquareSet>,
     planes: ResponsePlanes,
@@ -192,6 +192,43 @@ pub(crate) struct CheckedLevel {
     compression_flip: bool,
     opening_shift: Option<FieldSegmentShift>,
     inner_image_shift: Option<FieldSegmentShift>,
+}
+
+/// The live cells of a level outside its square sets, by what an honest
+/// prover writes there.
+#[derive(Clone, Copy)]
+struct OtherCells {
+    /// Relation-quotient digits, balanced digits of an opening radix.
+    quotient_digits: u128,
+    /// Compression digits, in `{−1, 0}`.
+    compression_digits: u128,
+    /// Every other live cell but the compression alignment, which the
+    /// prover writes as zero.
+    rest: u128,
+}
+
+impl OtherCells {
+    /// `quotient_digit_abs²` for each quotient digit, one for each
+    /// compression digit and `witness_abs²` for each of the rest. `None` on
+    /// overflow.
+    fn honest_energy(self, quotient_digit_abs: u128, witness_abs: u128) -> Option<u128> {
+        quotient_digit_abs
+            .checked_mul(quotient_digit_abs)?
+            .checked_mul(self.quotient_digits)?
+            .checked_add(self.compression_digits)?
+            .checked_add(
+                witness_abs
+                    .checked_mul(witness_abs)?
+                    .checked_mul(self.rest)?,
+            )
+    }
+}
+
+/// The number of cells in `ranges`. `None` on overflow.
+fn cells_in(ranges: impl IntoIterator<Item = Range<usize>>) -> Option<u128> {
+    ranges
+        .into_iter()
+        .try_fold(0u128, |sum, range| sum.checked_add(range.len() as u128))
 }
 
 /// The inputs of one part's projection plan other than the round count `ν`.
@@ -426,16 +463,43 @@ pub(crate) fn check_level(
     let witness_abs = u128::from(lp.witness_coeff_abs(predecessor_coeff_abs)?.abs());
     let overflow = || reject("the witness energy overflows");
     let square_set_caps = pieces_cap(stored.pieces.iter()).ok_or_else(overflow)?;
-    let unprojected_cells = u128::try_from(unprojected).map_err(|_| overflow())?;
-    let witness_energy =
-        energy_with_other_cells_at(square_set_caps, unprojected_cells, witness_abs)
-            .ok_or_else(overflow)?;
+    let quotient_digits = cells_in(layout.r_rows().iter().map(|row| row.range()));
+    let compression_digits = cells_in(layout.negative_binary_support_intervals());
+    let alignment = cells_in(layout.compression_alignment_ranges().iter().cloned());
+    let unprojected = u128::try_from(unprojected).map_err(|_| overflow())?;
+    let other_cells = quotient_digits
+        .zip(compression_digits)
+        .zip(alignment)
+        .and_then(|((quotient_digits, compression_digits), alignment)| {
+            let rest = unprojected
+                .checked_sub(quotient_digits)?
+                .checked_sub(compression_digits)?
+                .checked_sub(alignment)?;
+            Some(OtherCells {
+                quotient_digits,
+                compression_digits,
+                rest,
+            })
+        })
+        .ok_or_else(|| {
+            AkitaError::Internal(
+                "the quotient and compression cells exceed the live witness".into(),
+            )
+        })?;
+    let witness_energy = witness_abs
+        .checked_mul(witness_abs)
+        .and_then(|square| square.checked_mul(unprojected))
+        .and_then(|other| other.checked_add(square_set_caps))
+        .ok_or_else(overflow)?;
+    let honest_witness_energy = balanced_digit_abs(lp.witness_log_basis())
+        .and_then(|quotient_digit_abs| other_cells.honest_energy(quotient_digit_abs, witness_abs))
+        .and_then(|other| other.checked_add(square_set_caps))
+        .ok_or_else(overflow)?;
     Ok(CheckedLevel {
         modulus,
         live_coeff_len: layout.live_coeff_len(),
         witness_energy,
-        square_set_caps,
-        unprojected_cells,
+        honest_witness_energy,
         parts,
         square_sets,
         planes,
@@ -667,10 +731,13 @@ impl CheckedLevel {
         self.witness_energy
     }
 
-    /// The caps of the level's square sets plus `other_cell_abs²` for each
-    /// other live cell: [`Self::witness_energy`] at `other_cell_abs = X`.
-    pub(crate) fn energy_with_other_cells_at(&self, other_cell_abs: u128) -> Option<u128> {
-        energy_with_other_cells_at(self.square_set_caps, self.unprojected_cells, other_cell_abs)
+    /// `E_h`: the caps of the level's square sets, the squared balanced
+    /// digit bound of the witness basis for each relation-quotient digit, one
+    /// for each compression digit, nothing for alignment and the squared
+    /// witness bound for each other live cell
+    /// ([`CommittedGroupParams::projected_honest_witness_energy`]).
+    pub(crate) fn honest_witness_energy(&self) -> u128 {
+        self.honest_witness_energy
     }
 
     /// The level's shape at the Stage-2 round count `domain_vars`: the
@@ -974,19 +1041,6 @@ fn check_partition(
 
 fn pieces_cap<'a>(mut pieces: impl Iterator<Item = &'a ProjectedPiece>) -> Option<u128> {
     pieces.try_fold(0u128, |sum, piece| sum.checked_add(piece.cap))
-}
-
-/// `square_set_caps + unprojected_cells·other_cell_abs²`. `None` on
-/// overflow.
-fn energy_with_other_cells_at(
-    square_set_caps: u128,
-    unprojected_cells: u128,
-    other_cell_abs: u128,
-) -> Option<u128> {
-    other_cell_abs
-        .checked_mul(other_cell_abs)?
-        .checked_mul(unprojected_cells)?
-        .checked_add(square_set_caps)
 }
 
 /// `N·cap_σ` and `N·cap_Z2` stay below 2^127, with `N` a chunk's response

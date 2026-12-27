@@ -344,10 +344,10 @@ pub(super) fn process_candidate_batch(
                     source.abs,
                 )),
                 ctx.policy.claim_ext_degree,
-            )? || !candidate.params.carries_projected_source_response(
-                ctx.policy.claim_ext_degree,
-                source.honest_energy,
-            )? {
+            )? || !candidate
+                .params
+                .carries_projected_source_response(source.honest_energy)?
+            {
                 continue;
             }
         }
