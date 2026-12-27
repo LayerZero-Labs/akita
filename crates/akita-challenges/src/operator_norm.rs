@@ -102,8 +102,9 @@ impl OperatorNormRejection {
 pub(crate) enum OperatorNormSelection {
     /// Every fold on the selective-L2 route at the row's ring dimension.
     SelectiveL2,
-    /// Only a family built with the row's rejection. No schedule builds one
-    /// yet; the projected L2 norm check will.
+    /// Only a family built with the row's rejection: the family a
+    /// projected-L2 level draws under its challenge filter
+    /// ([`crate::FoldChallengeDistribution::projected_l2_operator_norm_rejection`]).
     #[cfg(feature = "projected-l2")]
     ProjectedL2,
 }
@@ -178,7 +179,7 @@ impl RunOutTable {
     /// # Errors
     ///
     /// [`AkitaError::UnsupportedSchedule`] when `count` is past the table, and
-    /// [`AkitaError::InvalidSetup`] when the table's pool is not `pool`.
+    /// [`AkitaError::Internal`] when the table's pool is not `pool`.
     pub(crate) fn bound(self, count: usize, pool: usize) -> Result<u64, AkitaError> {
         let (table_pool, bound) = count
             .checked_sub(1)
@@ -191,7 +192,7 @@ impl RunOutTable {
                 ))
             })?;
         if usize::try_from(table_pool).ok() != Some(pool) {
-            return Err(AkitaError::InvalidSetup(
+            return Err(AkitaError::Internal(
                 "the run-out table's pool disagrees with the sampler's".into(),
             ));
         }
@@ -371,6 +372,16 @@ mod tests {
                 Err(AkitaError::UnsupportedSchedule(_))
             ));
         }
+    }
+
+    #[cfg(feature = "projected-l2")]
+    #[test]
+    fn a_run_out_pool_other_than_the_samplers_is_internal() {
+        assert_eq!(RunOutTable(&[(4, 1)]).bound(1, 4), Ok(1));
+        assert!(matches!(
+            RunOutTable(&[(4, 1)]).bound(1, 5),
+            Err(AkitaError::Internal(_))
+        ));
     }
 
     #[test]

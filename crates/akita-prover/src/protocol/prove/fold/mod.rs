@@ -470,13 +470,13 @@ impl<E: Field> NormCheckProof<E> {
             expect(unused_variables, reason = "only projected-L2 terms read the shape")
         )]
         fold_shape: &'a FoldProofShape,
-    ) -> Result<crate::backend::Stage2NormCheck<'a, E>, AkitaError> {
+    ) -> Result<crate::backend::NormCheckInputs<'a, E>, AkitaError> {
         match self {
             Self::DigitRange {
                 point,
                 range_image_evaluation,
                 batching,
-            } => Ok(crate::backend::Stage2NormCheck::RangeImage {
+            } => Ok(crate::backend::NormCheckInputs::RangeImage {
                 point,
                 range_image_evaluation: *range_image_evaluation,
                 batching: *batching,

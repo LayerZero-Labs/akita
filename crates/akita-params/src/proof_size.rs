@@ -139,9 +139,9 @@ impl FoldProofShape {
 
     /// Whether the projection plans `lp`'s projected-L2 level at the Stage-2
     /// round count `relation_geometry` fixes, once the level passes
-    /// [`Self::check_projected_l2_level`]: `false` exactly when
-    /// [`Self::derive`] would refuse the level with
-    /// [`AkitaError::UnsupportedSchedule`] at that round count.
+    /// [`Self::check_projected_l2_level`]: `false` exactly when the projection
+    /// has no plan at that round count, a domain outside its range or a part
+    /// with no lift budget or only a fallback topology there.
     ///
     /// # Errors
     ///

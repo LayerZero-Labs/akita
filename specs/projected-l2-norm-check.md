@@ -2011,23 +2011,26 @@ rows), re-planned under the opt-in planner policy; `δ = 1`, route (a): one
 square set on `I_Z`, no planes, no shift and no response-norm sumcheck. Response
 cells are about 8σ ≈ 1.5k (about 11 bits), so the first slice is the first
 producer of `I16` cells: its next witness is stored `I16`, with deterministic
-bound `min(β_∞, ⌊√Z_acc⌋) ≤ 2^15 − 1`, and is folded next by the terminal or by
-another projected-L2 level, never by a Stage-1 digit-range prover (prover
-admission). This is the target shape. A terminal that reads a projected-L2
-witness is not supported: `FoldSchedule::validate_structure` refuses such a
-schedule with `UnsupportedSchedule` in every build, before its other checks,
-and the planner ends no schedule after a projected-L2 level. The planner search of `projected_l2_study` makes the same choice on
-this profile: every fp128 schedule with storage decoupled from completeness
-folds its first raw-payload level (ring dimension 64 or 128) at `δ = 1`, with
-deterministic cell bounds from 12,567 to 23,400 on the provisional Storage to
-Shifts schedules, and nearly every compressed level at `δ ≥ 2` (route (b)). The
-schedule ends in a terminal under the terminal route-and-width and Rice-width
-checks whose bound `X_term` is far above `i16` after a `δ = 1` level (269,427
-and 274,001 on the provisional dense and one-hot Terminal-width schedules, whose
-last level is a 128-bit raw-payload `δ = 1` level at ring dimension 64), so the
-`δ = 1` row needs the `I32` terminal. The second end-to-end row runs route (b)
-at `δ = 2` on the same level, with `Packed` cells; its terminal width is the one
-the terminal route-and-width check derives. A keeps
+bound `min(β_∞, ⌊√Z_acc⌋) ≤ 2^15 − 1`, and in the target shape it is folded
+next by the terminal or by another projected-L2 level, never by a Stage-1
+digit-range prover. This is the target shape. The planner search of `projected_l2_study`
+makes the same choice on this profile: every fp128 schedule with storage
+decoupled from completeness folds its first raw-payload level (ring dimension 64
+or 128) at `δ = 1`, with deterministic cell bounds from 12,567 to 23,400 on the
+provisional Storage to Shifts schedules, and nearly every compressed level at
+`δ ≥ 2` (route (b)). The schedule ends in a terminal under the terminal
+route-and-width and Rice-width checks whose bound `X_term` is far above `i16`
+after a `δ = 1` level (269,427 and 274,001 on the provisional dense and one-hot
+Terminal-width schedules, whose last level is a 128-bit raw-payload `δ = 1`
+level at ring dimension 64), so the `δ = 1` row needs the `I32` terminal. This
+build has none, so it refuses a terminal at the level that reads a projected-L2
+witness: `FoldSchedule::validate_structure` returns `UnsupportedSchedule` in
+every build, before its other checks. The planner plans a recursive digit-range
+fold at that level instead. That fold commits the witness as its source, and its
+Stage-1 range proof covers only the witness it emits, so prover admission allows
+it. The refusal lifts with the `I32` terminal. The second end-to-end row runs
+route (b) at `δ = 2` on the same level, with `Packed` cells; its terminal width
+is the one the terminal route-and-width check derives. A keeps
 `InnerCommitSecurityRoute::L2`, and the level draws the (31, 11) filter,
 symmetrized, where the filter choice's byte comparison selects it, as at every
 evaluation-trace level at 64 of the fp128 dense Filters schedule. Beyond the

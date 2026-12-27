@@ -36,7 +36,7 @@ use akita_error::AkitaError;
 use akita_params::{ProjectedL2Shape, SquareSetCells};
 use akita_projection::transpose::PreparedTranspose;
 use akita_projection::Projection;
-use akita_prover::backend::ProjectedL2Stage2;
+use akita_prover::backend::ProjectedL2NormCheckInputs;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{Field, Fold, Ring, Unreduced};
 use jolt_poly::UnivariatePoly;
@@ -117,7 +117,7 @@ where
         domain_len: usize,
         weights: CompiledStage2Weights<E>,
         opening: PreparedProverLinearTerms<E>,
-        projected: ProjectedL2Stage2<'_, E>,
+        projected: ProjectedL2NormCheckInputs<'_, E>,
         input_claim: E,
     ) -> Result<Self, AkitaError> {
         let shape = projected.shape;
@@ -419,7 +419,7 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
         recomposed_et: Option<Vec<E>>,
         opening: PreparedProverLinearTerms<E>,
         sparse: Stage2Sparse<E>,
-        projected: ProjectedL2Stage2<'_, E>,
+        projected: ProjectedL2NormCheckInputs<'_, E>,
     ) -> Result<Self, AkitaError> {
         let terms = projected.terms;
         if projected.projections.len() != terms.projections().len()

@@ -433,6 +433,42 @@ const TOPOLOGY_2L_1X_512_512: CertifiedTopology = CertifiedTopology {
 
 mod certificate;
 
+/// The topologies `select_for_modulus` tries, in order, for `nu_z` below
+/// [`THREE_LAYER_MIN_NU_Z`]; each after the first only at modulus `Q64`.
+const TOPOLOGIES_BELOW_THREE_LAYER_MIN_NU_Z: [&CertifiedTopology; 5] = [
+    &TOPOLOGY_2L_4X_43_40,
+    &TOPOLOGY_2L_4X_64_64,
+    &TOPOLOGY_2L_2X_128_128,
+    &TOPOLOGY_2L_1X_384_384,
+    &TOPOLOGY_2L_1X_512_512,
+];
+
+/// The topologies `select_for_modulus` tries, in order, from
+/// [`THREE_LAYER_MIN_NU_Z`]; each after the first only at modulus `Q64`.
+const TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z: [&CertifiedTopology; 6] = [
+    &TOPOLOGY_3L_4X_43_43_40,
+    &TOPOLOGY_3L_4X_56_56_56,
+    &TOPOLOGY_2L_4X_64_64,
+    &TOPOLOGY_2L_2X_128_128,
+    &TOPOLOGY_2L_1X_384_384,
+    &TOPOLOGY_2L_1X_512_512,
+];
+
+// `select_for_modulus` certifies only the topologies of these two lists, so
+// their certificates are checked once, here, at compile time.
+const _: () = {
+    let mut rest: &[&CertifiedTopology] = &TOPOLOGIES_BELOW_THREE_LAYER_MIN_NU_Z;
+    while let [topology, tail @ ..] = rest {
+        assert!(certificate::holds(topology));
+        rest = tail;
+    }
+    let mut rest: &[&CertifiedTopology] = &TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z;
+    while let [topology, tail @ ..] = rest {
+        assert!(certificate::holds(topology));
+        rest = tail;
+    }
+};
+
 impl CertifiedTopology {
     /// Active layer widths (`&self.widths[..self.num_layers]`).
     #[inline]
@@ -532,6 +568,44 @@ impl ProjectionPlan {
         Self::select_for_modulus(Q128_MODULUS, nu_z, h_z_bound, z_abs_cap, honest_abort_bits)
     }
 
+    /// Check the inputs of [`Self::select_for_modulus`] other than the domain
+    /// exponent `nu_z`. Inputs that pass leave `select_for_modulus` only the
+    /// domain range and the plan search to refuse.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for an unsupported modulus, a
+    /// bound `h_z_bound` outside `1..modulus`, a cap `z_abs_cap` above `2^31`,
+    /// or `honest_abort_bits` outside `1..=MAX_HONEST_ABORT_BITS`.
+    pub fn check_inputs(
+        modulus: u128,
+        h_z_bound: u128,
+        z_abs_cap: u64,
+        honest_abort_bits: u32,
+    ) -> Result<(), AkitaError> {
+        if !matches!(modulus, Q64_MODULUS | Q128_MODULUS) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "unsupported projection modulus {modulus}"
+            )));
+        }
+        if h_z_bound == 0 || h_z_bound >= modulus {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projection h_z_bound {h_z_bound} must lie in 1..{modulus}"
+            )));
+        }
+        if z_abs_cap > (1u64 << 31) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projection z_abs_cap {z_abs_cap} exceeds i32 magnitude ceiling 2^31"
+            )));
+        }
+        if !(1..=MAX_HONEST_ABORT_BITS).contains(&honest_abort_bits) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projection honest_abort_bits {honest_abort_bits} is outside 1..={MAX_HONEST_ABORT_BITS}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Select and certify a plan for [`Q64_MODULUS`] or [`Q128_MODULUS`].
     ///
     /// Q128 keeps the original radices and uses either `(43, 40)` or
@@ -551,54 +625,19 @@ impl ProjectionPlan {
         z_abs_cap: u64,
         honest_abort_bits: u32,
     ) -> Result<Self, AkitaError> {
-        if !matches!(modulus, Q64_MODULUS | Q128_MODULUS) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "unsupported projection modulus {modulus}"
-            )));
-        }
+        Self::check_inputs(modulus, h_z_bound, z_abs_cap, honest_abort_bits)?;
         if !(MIN_NU_Z..=MAX_NU_Z).contains(&nu_z) {
             return Err(AkitaError::InvalidSetup(format!(
                 "projection nu_z {nu_z} is outside supported range {MIN_NU_Z}..={MAX_NU_Z}"
             )));
         }
-        if h_z_bound == 0 || h_z_bound >= modulus {
-            return Err(AkitaError::InvalidSetup(format!(
-                "projection h_z_bound {h_z_bound} must lie in 1..{modulus}"
-            )));
-        }
-        if z_abs_cap > (1u64 << 31) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "projection z_abs_cap {z_abs_cap} exceeds i32 magnitude ceiling 2^31"
-            )));
-        }
-
-        if !(1..=MAX_HONEST_ABORT_BITS).contains(&honest_abort_bits) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "projection honest_abort_bits {honest_abort_bits} is outside 1..={MAX_HONEST_ABORT_BITS}"
-            )));
-        }
 
         let (primary, fallbacks): (_, &[_]) = if nu_z < THREE_LAYER_MIN_NU_Z {
-            (
-                &TOPOLOGY_2L_4X_43_40,
-                &[
-                    &TOPOLOGY_2L_4X_64_64,
-                    &TOPOLOGY_2L_2X_128_128,
-                    &TOPOLOGY_2L_1X_384_384,
-                    &TOPOLOGY_2L_1X_512_512,
-                ],
-            )
+            let [primary, fallbacks @ ..] = &TOPOLOGIES_BELOW_THREE_LAYER_MIN_NU_Z;
+            (*primary, fallbacks)
         } else {
-            (
-                &TOPOLOGY_3L_4X_43_43_40,
-                &[
-                    &TOPOLOGY_3L_4X_56_56_56,
-                    &TOPOLOGY_2L_4X_64_64,
-                    &TOPOLOGY_2L_2X_128_128,
-                    &TOPOLOGY_2L_1X_384_384,
-                    &TOPOLOGY_2L_1X_512_512,
-                ],
-            )
+            let [primary, fallbacks @ ..] = &TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z;
+            (*primary, fallbacks)
         };
 
         let certify = |topology| {
@@ -631,7 +670,6 @@ impl ProjectionPlan {
         z_abs_cap: u64,
         honest_abort_bits: u32,
     ) -> Result<Self, AkitaError> {
-        certificate::validate(topology)?;
         let tier = topology.honest_tier(honest_abort_bits).ok_or_else(|| {
             AkitaError::InvalidSetup(format!(
                 "projection honest_abort_bits {honest_abort_bits} is outside 1..={MAX_HONEST_ABORT_BITS}"

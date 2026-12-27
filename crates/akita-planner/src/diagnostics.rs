@@ -39,17 +39,6 @@ const fn reduced_rejection_index(reason: ReducedTransitionRejection) -> usize {
     }
 }
 
-/// Extension seam: projected L2 norm check (#538). Why the search drops a
-/// projected-L2 candidate the policy's placement offers.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum ProjectedL2Refusal {
-    /// The level checks that do not read the successor refuse the form.
-    LevelChecks,
-    /// The projection has no plan for the level at the round count `ν` one
-    /// successor gives it.
-    NoPlanAtSuccessor,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SelectedFoldDiagnostics {
     pub(crate) dimensions: CommitmentRingDims,
@@ -116,10 +105,10 @@ pub(crate) struct PlannerDiagnosticsSnapshot {
     pub(crate) setup_prefix_cache_hits: usize,
     pub(crate) setup_prefix_cache_misses: usize,
     pub(crate) guided_direct_edge_prunes: usize,
-    /// Extension seam: projected L2 norm check (#538). Projected-L2 forms the
-    /// level checks refuse at generation, and projected-L2 edges refused for
-    /// lack of a projection plan at their successor's round count `ν`.
-    pub(crate) projected_l2_refusals: [usize; 2],
+    /// Extension seam: projected L2 norm check (#538). Projected-L2 edges
+    /// child pricing drops for want of a projection plan at their successor's
+    /// round count `ν`.
+    pub(crate) projected_l2_edges_without_plan: usize,
     pub(crate) setup_budget_passes: Vec<SetupBudgetPass>,
     selected: Option<SelectedScheduleDiagnostics>,
 }
@@ -200,9 +189,8 @@ impl fmt::Display for PlannerDiagnosticsSnapshot {
         )?;
         write!(
             formatter,
-            " projected_l2_refusals={{level_checks:{},no_plan_at_successor:{}}}",
-            self.projected_l2_refusals[ProjectedL2Refusal::LevelChecks as usize],
-            self.projected_l2_refusals[ProjectedL2Refusal::NoPlanAtSuccessor as usize],
+            " projected_l2_edges_without_plan={}",
+            self.projected_l2_edges_without_plan,
         )?;
         write!(
             formatter,
@@ -294,7 +282,7 @@ pub(crate) struct PlannerDiagnostics {
     setup_prefix_cache_hits: Cell<usize>,
     setup_prefix_cache_misses: Cell<usize>,
     guided_direct_edge_prunes: Cell<usize>,
-    projected_l2_refusals: [Cell<usize>; 2],
+    projected_l2_edges_without_plan: Cell<usize>,
     setup_budget_passes: RefCell<Vec<SetupBudgetPass>>,
     selected: RefCell<Option<SelectedScheduleDiagnostics>>,
 }
@@ -398,9 +386,9 @@ impl PlannerDiagnostics {
     }
 
     /// Extension seam: projected L2 norm check (#538).
-    pub(crate) fn record_projected_l2_refusal(&self, refusal: ProjectedL2Refusal) {
-        let counter = &self.projected_l2_refusals[refusal as usize];
-        counter.set(counter.get().saturating_add(1));
+    pub(crate) fn record_projected_l2_edge_without_plan(&self) {
+        self.projected_l2_edges_without_plan
+            .set(self.projected_l2_edges_without_plan.get().saturating_add(1));
     }
 
     /// Candidates generated and descriptors built so far.
@@ -474,7 +462,7 @@ impl PlannerDiagnostics {
             setup_prefix_cache_hits: self.setup_prefix_cache_hits.get(),
             setup_prefix_cache_misses: self.setup_prefix_cache_misses.get(),
             guided_direct_edge_prunes: self.guided_direct_edge_prunes.get(),
-            projected_l2_refusals: self.projected_l2_refusals.each_ref().map(Cell::get),
+            projected_l2_edges_without_plan: self.projected_l2_edges_without_plan.get(),
             setup_budget_passes: self.setup_budget_passes.borrow().clone(),
             selected: self.selected.borrow().clone(),
         }

@@ -12,6 +12,7 @@
 
 use super::{response_top_plane, top_plane_scale, TopPlaneScale};
 use crate::layout::digit_math::isqrt_ceil;
+use crate::signed_digit::balanced_digit_abs;
 use crate::sis::decomposition_digits::checked_digit_series;
 use crate::GadgetDigits;
 use akita_error::AkitaError;
@@ -218,7 +219,9 @@ pub fn choose_response_shift<C: Copy + Into<i128>>(
     }
     let scale = PlaneScale::of(digits).ok_or_else(|| invalid("not a digit-norm response"))?;
     let radix = i128::try_from(scale.radix).map_err(|_| invalid("the radix leaves i128"))?;
-    let half = radix / 2;
+    let half = balanced_digit_abs(digits.log_basis)
+        .and_then(|half| i128::try_from(half).ok())
+        .ok_or_else(|| invalid("not a digit-norm response"))?;
     let count = i128::try_from(z.len()).map_err(|_| invalid("too many coefficients"))?;
     if count == 0 {
         return Err(invalid("no coefficient"));

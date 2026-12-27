@@ -64,15 +64,15 @@ impl TerminalCoeffWidth {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] for `I32` without the
-    /// `projected-l2` feature, or with `x_term` at most `i16::MAX` or above
-    /// [`TERMINAL_I32_CELL_LIMIT`].
+    /// Returns [`AkitaError::UnsupportedSchedule`] for `I32` without the
+    /// `projected-l2` feature, and [`AkitaError::InvalidSetup`] for `I32`
+    /// with `x_term` at most `i16::MAX` or above [`TERMINAL_I32_CELL_LIMIT`].
     pub fn validate(self) -> Result<(), AkitaError> {
         let Self::I32 { x_term } = self else {
             return Ok(());
         };
         if !cfg!(feature = "projected-l2") {
-            return Err(AkitaError::InvalidSetup(
+            return Err(AkitaError::UnsupportedSchedule(
                 "terminal i32 cells require the projected-l2 feature".into(),
             ));
         }
@@ -257,7 +257,10 @@ mod tests {
             wide.validate().unwrap();
             policy.unwrap();
         } else {
-            assert!(matches!(wide.validate(), Err(AkitaError::InvalidSetup(_))));
+            assert!(matches!(
+                wide.validate(),
+                Err(AkitaError::UnsupportedSchedule(_))
+            ));
             assert!(matches!(policy, Err(AkitaError::InvalidSetup(_))));
         }
         for x_term in [I16_LIMIT, TERMINAL_I32_CELL_LIMIT + 1] {

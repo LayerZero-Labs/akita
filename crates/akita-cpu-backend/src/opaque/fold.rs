@@ -984,7 +984,7 @@ mod tests {
         if group.coeff_width.validate().is_ok() {
             assert_eq!(decoded.unwrap(), wide);
         } else {
-            assert!(matches!(decoded, Err(AkitaError::InvalidSetup(_))));
+            assert!(matches!(decoded, Err(AkitaError::UnsupportedSchedule(_))));
         }
         assert!(admit([65_536, 0, 0, 0]).is_none());
         assert!(admit([0, 0, 0, -65_536]).is_none());
