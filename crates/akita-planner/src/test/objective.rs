@@ -231,8 +231,11 @@ fn complete_candidate(
     )
     .expect("terminal response shape");
     let terminal = akita_schedules::planner_support::CandidateTerminalResponse {
-        fold_cost: akita_params::FoldChallengeCost::terminal(&terminal_params)
-            .expect("terminal fold cost"),
+        fold_cost: akita_params::FoldChallengeCost::terminal(
+            &terminal_params,
+            akita_params::FoldChallengeRule::SelectiveL2,
+        )
+        .expect("terminal fold cost"),
         params: terminal_params,
         input_witness_len: output_witness_len,
         estimated_direct_payload_bytes: 0,

@@ -209,6 +209,7 @@ where
                 commitment_material,
             },
             &request.schedule.terminal,
+            request.schedule.terminal_fold_challenge_rule(),
             session
                 .as_ref()
                 .ok_or_else(|| {

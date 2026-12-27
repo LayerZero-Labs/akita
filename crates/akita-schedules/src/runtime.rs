@@ -706,6 +706,11 @@ pub(crate) struct NonterminalWalk {
     /// Relation-point rounds of the last nonterminal fold, which the terminal
     /// fold opens.
     pub(crate) last_rounds: usize,
+    /// Extension seam: projected L2 norm check (#538). `E_w` of the last
+    /// nonterminal fold at the opening layout of this walk
+    /// ([`CommittedGroupParams::projected_witness_energy`]), when it is a
+    /// projected-L2 level.
+    pub(crate) last_witness_energy: Option<u128>,
 }
 
 /// Derive and price every nonterminal fold of `schedule` in order, from the
@@ -720,6 +725,7 @@ pub(crate) fn walk_nonterminal_levels(
     let mut payload_bytes = 0usize;
     let mut opening_layout = root_layout;
     let mut last_rounds = None;
+    let mut last_witness_energy = None;
     for level in 0..=schedule.recursive_folds.len() {
         let (params, output_witness_len) = match level.checked_sub(1) {
             None => (&schedule.root.params, schedule.root.output_witness_len),
@@ -738,14 +744,22 @@ pub(crate) fn walk_nonterminal_levels(
             || FoldSuccessor::Terminal(&schedule.terminal),
             |fold| FoldSuccessor::Recursive(&fold.params),
         );
+        let predecessor = schedule.fold_predecessor(level)?;
         let payload = nonterminal_level_payload_bytes(
             policy,
             params,
-            schedule.fold_predecessor(level)?,
+            predecessor,
             &opening_layout,
             successor,
             output_witness_len,
         )?;
+        if level == schedule.recursive_folds.len() {
+            last_witness_energy = params.projected_witness_energy(
+                &opening_layout,
+                policy.claim_ext_degree,
+                predecessor,
+            )?;
+        }
         last_rounds = Some(payload.relation_geometry.relation_point_variable_count());
         payload_bytes = payload_bytes
             .checked_add(payload.direct)
@@ -759,6 +773,7 @@ pub(crate) fn walk_nonterminal_levels(
                 "terminal proof is missing predecessor relation geometry".into(),
             )
         })?,
+        last_witness_energy,
     })
 }
 

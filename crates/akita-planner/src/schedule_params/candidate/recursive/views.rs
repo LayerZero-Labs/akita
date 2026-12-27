@@ -53,6 +53,7 @@ pub(crate) fn derive_recursive_candidate_views(
     let mut folds = Vec::new();
     let mut terminal_best_modeled = Vec::new();
     let mut fold_best_modeled = Vec::new();
+    let mut fold_best_universal = Vec::new();
     let search_domain = relation_domain.including_terminal_quotient();
 
     for (source_index, candidate_source_moment) in
@@ -152,6 +153,8 @@ pub(crate) fn derive_recursive_candidate_views(
         {
             if source_index == 0 {
                 fold_best_modeled.push((split, candidate.clone(), next));
+            } else {
+                fold_best_universal.push((split, candidate.clone(), next));
             }
             if !retain_split_frontier
                 && !folds.iter().any(|(existing, existing_next)| {
@@ -177,15 +180,21 @@ pub(crate) fn derive_recursive_candidate_views(
         &search,
         SuccessorPolicy::RequireContraction,
     )?;
+    // The pass without a source moment keeps the universal fold frontier,
+    // the frontier `best_linf_candidates_for` returns at the contracting
+    // successor policy: the first pass when the request carries no moment.
     if let Some(placed) = super::projected::placed_level(&request, &search)? {
         let context = RecursiveCandidateContext {
             source_moment: None,
             successor_policy: SuccessorPolicy::RequireContraction,
             ..base_context
         };
-        let seeds = super::best_linf_candidates_for(&context, relation_domain)?;
+        let seeds = match request.source_moment {
+            Some(_) => &fold_best_universal,
+            None => &fold_best_modeled,
+        };
         folds.extend(super::projected::projected_level_candidates(
-            &context, placed, &seeds,
+            &context, placed, seeds,
         )?);
     }
     Ok(RecursiveCandidateViews {
