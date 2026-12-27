@@ -468,9 +468,12 @@ impl CommittedGroupParams {
     /// A group's accepted response is within both its worst case and the
     /// range the fold acceptance check enforces on each chunk response. A
     /// chunked fold also carries the sum of its chunk responses. The own
-    /// group of a projected-L2 fold accepts on `‖z‖² ≤ Z_acc` instead, with
-    /// no digit range: its response is within
-    /// [`ProjectedCellBounds::response`], `min(β_∞, ⌊√Z_acc⌋)`.
+    /// group of a projected-L2 fold accepts on `Σ_i ‖z^{(i)}‖² ≤ Z_acc`
+    /// instead, with no digit range: the sum of its `C` chunk responses is
+    /// within `min(β_∞, ⌊√(C·Z_acc)⌋)`
+    /// ([`ProjectedL2Params::accepted_response_coeff_abs`]).
+    ///
+    /// [`ProjectedL2Params::accepted_response_coeff_abs`]: crate::ProjectedL2Params::accepted_response_coeff_abs
     fn accepted_fold_response_abs(
         &self,
         predecessor_coeff_abs: Option<u64>,
@@ -483,13 +486,22 @@ impl CommittedGroupParams {
                     .min(negative.max(positive).saturating_mul(num_chunks)),
             )
         };
-        let Some(bounds) = self.projected_cell_bounds(predecessor_coeff_abs)? else {
+        let Some(stored) = &self.projected_l2 else {
             return self.max_over_groups(predecessor_coeff_abs, digit_range_abs);
         };
-        self.preceding_group_iter()
-            .try_fold(bounds.response, |max, group| {
-                Ok(max.max(digit_range_abs(group, inner_digit_abs(group)?)?))
-            })
+        let own = self.own_group();
+        let accepted_sum = stored
+            .accepted_response_coeff_abs(self.witness_chunk.num_chunks)
+            .ok_or_else(overflow)?;
+        let own_abs = group_response_abs(
+            own,
+            own.num_live_blocks(),
+            self.own_source_abs(predecessor_coeff_abs)?,
+        )?
+        .min(accepted_sum);
+        self.preceding_group_iter().try_fold(own_abs, |max, group| {
+            Ok(max.max(digit_range_abs(group, inner_digit_abs(group)?)?))
+        })
     }
 
     /// The deterministic bounds on the honest cells of this fold, or `None`
@@ -528,12 +540,13 @@ impl CommittedGroupParams {
             return Ok(None);
         };
         let own = self.own_group();
+        // A cell holds one chunk's response.
         let response = group_response_abs(
             own,
             own.num_live_blocks(),
             self.own_source_abs(predecessor_coeff_abs)?,
         )?
-        .min(stored.accepted_response_coeff_abs());
+        .min(stored.accepted_response_coeff_abs(1).ok_or_else(overflow)?);
         let planes = digits.num_digits;
         let top_plane = response_top_plane(digits)?;
         let low = projected_digit_abs(digits.log_basis)?;
@@ -1002,6 +1015,23 @@ mod tests {
             lp.accepted_fold_response_abs(Some(1 << 14)).unwrap(),
             1 << 15
         );
+    }
+
+    #[test]
+    fn a_chunked_projected_level_bounds_the_sum_of_its_chunk_responses() {
+        let (_, mut lp) = projected(1);
+        lp.projected_l2.as_mut().unwrap().response_acceptance_cap = 1 << 61;
+        // `β_∞ = 51·2^26` is above `2^31`, so the acceptance cap binds.
+        let predecessor = Some(1 << 26);
+        // One chunk's response is at most `⌊√2^61⌋`, within `i32`.
+        let one_chunk = lp.accepted_fold_response_abs(predecessor).unwrap();
+        assert_eq!(one_chunk, 1_518_500_249);
+        assert!(one_chunk <= PROVER_CAPACITY.response_abs);
+        // The sum of two chunk responses reaches `⌊√2^62⌋ = 2^31`, past it.
+        lp.witness_chunk.num_chunks = 2;
+        let two_chunks = lp.accepted_fold_response_abs(predecessor).unwrap();
+        assert_eq!(two_chunks, 1 << 31);
+        assert!(two_chunks > PROVER_CAPACITY.response_abs);
     }
 
     #[test]

@@ -572,26 +572,32 @@ const FOUR_DIGIT_TOP_PLANE_CAP: u128 = 5_915;
 /// Square sums of `z`'s cells on each square set of `shape`: the whole
 /// response, or its planes in balanced digits of radix 8 below the top one
 /// and the carry in the top digit. Every other set is empty.
-fn response_square_sums(shape: &ProjectedL2Shape, planes: usize, z: &[i64]) -> Vec<u128> {
-    let mut plane_sums = vec![0u128; planes];
-    for &c in z {
-        let mut rest = c;
-        for (plane, sum) in plane_sums.iter_mut().enumerate() {
-            let digit = if plane + 1 == planes {
-                rest
-            } else {
-                (rest + 4).rem_euclid(8) - 4
-            };
-            *sum += (digit * digit) as u128;
-            rest = (rest - digit) / 8;
-        }
-    }
+fn response_square_sums(shape: &ProjectedL2Shape, planes: usize, chunks: &[&[i64]]) -> Vec<u128> {
+    let plane_sums = chunks
+        .iter()
+        .map(|z| {
+            let mut plane_sums = vec![0u128; planes];
+            for &c in *z {
+                let mut rest = c;
+                for (plane, sum) in plane_sums.iter_mut().enumerate() {
+                    let digit = if plane + 1 == planes {
+                        rest
+                    } else {
+                        (rest + 4).rem_euclid(8) - 4
+                    };
+                    *sum += (digit * digit) as u128;
+                    rest = (rest - digit) / 8;
+                }
+            }
+            plane_sums
+        })
+        .collect::<Vec<_>>();
     shape
         .square_sets()
         .iter()
         .map(|set| match set.cells() {
-            ProjectedCells::Response => z.iter().map(|c| (c * c) as u128).sum(),
-            ProjectedCells::ResponsePlane { plane } => plane_sums[plane as usize],
+            ProjectedCells::Response => chunks[set.chunk].iter().map(|c| (c * c) as u128).sum(),
+            ProjectedCells::ResponsePlane { plane } => plane_sums[set.chunk][plane as usize],
             ProjectedCells::Opening | ProjectedCells::InnerImage => 0,
         })
         .collect()
@@ -651,7 +657,7 @@ fn an_accepted_response_passes_the_response_norm_check() {
                 z.iter().map(|c| (c * c) as u128).sum::<u128>(),
                 RESPONSE_CAP
             );
-            let sums = response_square_sums(shape, digits, &z);
+            let sums = response_square_sums(shape, digits, &[&z]);
             for (set, &sum) in shape.square_sets().iter().zip(&sums) {
                 assert!(
                     sum <= set.cap(),
@@ -914,7 +920,7 @@ fn a_greedily_shifted_accepted_response_passes_the_shifted_checks() {
         assert!(norm <= RESPONSE_CAP, "{norm}");
         let shift = choose_response_shift(&z, digits).unwrap();
         let shifted: Vec<i64> = z.iter().map(|&c| c + shift as i64).collect();
-        let sums = response_square_sums(&shape, 2, &shifted);
+        let sums = response_square_sums(&shape, 2, &[&shifted]);
         let mut linear = [0i128; 2];
         for &c in &shifted {
             let low = (c + 4).rem_euclid(8) - 4;
@@ -988,6 +994,11 @@ const TWO_CHUNK_DIRECT_CAP_Z2: u128 = 2_147_669_016;
 /// digit-norm route's `cap_Z2` over two chunks of 256 cells per plane, at two
 /// fold digits of radix 8, where `B(M − 1)/(B − 1) = 8` and `Σ_k B^k = 9`.
 const TWO_CHUNK_DIGIT_NORMS_CEIL: u128 = 2_172_953_565;
+/// The digit-norm route's `cap_Z2` over those two chunks, its square
+/// expanded with each cross term rounded up:
+/// `2^31 + 65,536 + 324 + ⌈√2^49⌉ + ⌈√(81·2^35)⌉ + √(9²·2^20)
+/// = 2^31 + 65,536 + 324 + 23,726,567 + 1,668,275 + 9,216`.
+const TWO_CHUNK_DIGIT_NORMS_CAP_Z2: u128 = 2_172_953_566;
 
 #[test]
 fn a_two_chunk_level_caps_its_response_at_the_chunked_cap() {
@@ -998,7 +1009,7 @@ fn a_two_chunk_level_caps_its_response_at_the_chunked_cap() {
     let chunks = projected
         .square_sets()
         .iter()
-        .map(ProjectedSquareSet::chunk)
+        .map(|set| set.chunk)
         .collect::<Vec<_>>();
     assert_eq!(chunks, [0, 0, 0, 1, 1, 1]);
 
@@ -1010,15 +1021,68 @@ fn a_two_chunk_level_caps_its_response_at_the_chunked_cap() {
         "{}",
         projected.cap_z2()
     );
+    assert_eq!(projected.cap_z2(), TWO_CHUNK_DIGIT_NORMS_CAP_Z2);
     // Chunk 1's response starts off the plane stride `2·64`, and its top
     // plane caps at `⌈((√2^30 + √256·4)/8)²⌉ = 4104²`, from the whole `Z_acc`.
     let top = &projected.square_sets()[5];
     assert_eq!(
-        (top.cells(), top.chunk()),
+        (top.cells(), top.chunk),
         (ProjectedCells::ResponsePlane { plane: 1 }, 1)
     );
     assert_ne!(top.span().start % (2 * RING), 0);
     assert_eq!(top.cap(), 4104 * 4104);
+}
+
+/// Acceptance at `Σ_i ‖z^{(i)}‖² ≤ Z_acc` implies the verifier's response
+/// checks on two chunks of 256 coefficients, under both routes: responses
+/// whose chunk energies sum to `Z_acc` exactly, split evenly where the
+/// Cauchy–Schwarz step over the chunks is tight, keep every response square
+/// set within its cap and pass the response-norm check. At two digits every
+/// low digit is `−4`, the lower plane's cap exactly.
+#[test]
+fn an_accepted_two_chunk_response_passes_the_response_norm_check() {
+    let direct = two_chunk_fixture(1, 2);
+    let planes = two_chunk_fixture(2, 1);
+    let worst = [vec![1_204; 151], vec![1_260; 104], vec![12_364]].concat();
+    let negated = worst.iter().map(|c| -c).collect::<Vec<_>>();
+    let levels = [
+        (
+            &direct,
+            1,
+            vec![
+                [vec![1 << 15], vec![]],
+                [vec![1 << 14; 2], vec![-(1 << 14); 2]],
+            ],
+        ),
+        (&planes, 2, vec![[worst, negated]]),
+    ];
+    for (fixture, digits, responses) in levels {
+        let shape = fixture.derive_level(&fixture.lp).unwrap();
+        let shape = shape.projected_l2().unwrap();
+        assert_eq!(shape.square_sets()[0].span().len(), 256 * digits);
+        for [mut first, mut second] in responses {
+            first.resize(256, 0);
+            second.resize(256, 0);
+            assert_eq!(
+                first
+                    .iter()
+                    .chain(&second)
+                    .map(|c| (c * c) as u128)
+                    .sum::<u128>(),
+                RESPONSE_CAP
+            );
+            let sums = response_square_sums(shape, digits, &[&first, &second]);
+            for (set, &sum) in shape.square_sets().iter().zip(&sums) {
+                assert!(
+                    sum <= set.cap(),
+                    "{:?}: {sum} above {}",
+                    set.cells(),
+                    set.cap()
+                );
+            }
+            shape.check_response_norm(&sums, None).unwrap();
+        }
+    }
 }
 
 #[test]

@@ -94,12 +94,6 @@ impl ProjectedSquareSet {
         self.span.clone()
     }
 
-    /// Index of the witness chunk the set lies in.
-    #[must_use]
-    pub const fn chunk(&self) -> usize {
-        self.chunk
-    }
-
     /// Index of the part the set lies in.
     #[must_use]
     pub const fn part(&self) -> usize {

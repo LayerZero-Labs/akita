@@ -410,11 +410,17 @@ impl ProjectedL2Params {
         Ok(())
     }
 
-    /// `⌊√Z_acc⌋`: no coefficient of a response whose `‖z‖²` the acceptance
-    /// cap `Z_acc` admits exceeds it in magnitude.
+    /// `⌊√(C·Z_acc)⌋` for `C = num_chunks`: no coefficient of the sum
+    /// `Σ_i z^{(i)}` of `C` chunk responses whose `Σ_i ‖z^{(i)}‖²` the
+    /// acceptance cap `Z_acc` admits exceeds it in magnitude, since
+    /// `|Σ_i z^{(i)}_j|² ≤ C·Σ_i (z^{(i)}_j)²`. At `C = 1` it bounds every
+    /// chunk response. `None` when `C·Z_acc` overflows `u128`.
     #[must_use]
-    pub const fn accepted_response_coeff_abs(&self) -> u128 {
-        self.response_acceptance_cap.isqrt()
+    pub fn accepted_response_coeff_abs(&self, num_chunks: usize) -> Option<u128> {
+        u128::try_from(num_chunks)
+            .ok()?
+            .checked_mul(self.response_acceptance_cap)
+            .map(u128::isqrt)
     }
 
     /// The bound the verifier enforces on the square sets of `cells`: the sum

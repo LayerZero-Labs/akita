@@ -154,6 +154,12 @@ fn plane_automaton_indicator<E: Field>(
     let (start, len) = (span.start, span.end - span.start);
     let low = planes.width().trailing_zeros() as usize;
     let middle = low..low + planes.count().trailing_zeros() as usize;
+    if middle.end > point.len() {
+        return Err(AkitaError::InvalidSize {
+            expected: middle.end,
+            actual: point.len(),
+        });
+    }
     let bit = |value: usize, t: usize| {
         u32::try_from(t)
             .ok()
@@ -330,6 +336,22 @@ mod tests {
                 assert_eq!(covered, members, "{cells:?} {window:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_point_without_the_plane_bits_is_refused() {
+        let cells = SquareSetCells::Plane {
+            span: 1..3,
+            plane: 1,
+            planes: ResponsePlanes::new(GadgetDigits::new(3, 2), 4).unwrap(),
+        };
+        assert!(matches!(
+            cells.indicator_at(&[F::from_u64(5), F::from_u64(7)]),
+            Err(AkitaError::InvalidSize {
+                expected: 3,
+                actual: 2
+            })
+        ));
     }
 
     #[test]

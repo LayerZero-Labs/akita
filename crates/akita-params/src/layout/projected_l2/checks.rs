@@ -99,16 +99,28 @@ impl Segments {
             .of(piece.cells)
             .get(chunk)
             .ok_or_else(|| AkitaError::Internal("a located piece has no chunk".into()))?;
-        let offsets = piece.start - base..piece.end.saturating_sub(base);
-        if offsets.start >= offsets.end || offsets.end > range.len() {
-            return Err(reject(format!(
+        let leaves = || {
+            reject(format!(
                 "piece {piece:?} does not lie in one chunk's segment"
-            )));
-        }
+            ))
+        };
+        let offsets = piece
+            .start
+            .checked_sub(base)
+            .zip(piece.end.checked_sub(base))
+            .map(|(start, end)| start..end)
+            .filter(|offsets| offsets.start < offsets.end && offsets.end <= range.len())
+            .ok_or_else(leaves)?;
+        let span = range
+            .start
+            .checked_add(offsets.start)
+            .zip(range.start.checked_add(offsets.end))
+            .map(|(start, end)| start..end)
+            .ok_or_else(leaves)?;
         Ok(Located {
             chunk,
-            span: range.start + offsets.start..range.start + offsets.end,
             offsets,
+            span,
         })
     }
 }

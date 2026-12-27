@@ -337,7 +337,15 @@ impl NttExecutionRequirements {
             RingRelationMode::QuotientLift => {
                 // A projected-L2 response has no digit range.
                 let folded_abs = match &params.projected_l2 {
-                    Some(stored) => stored.accepted_response_coeff_abs(),
+                    Some(stored) => {
+                        stored
+                            .accepted_response_coeff_abs(num_chunks)
+                            .ok_or_else(|| {
+                                AkitaError::InvalidSetup(
+                                    "projected L2 accepted response bound overflows u128".into(),
+                                )
+                            })?
+                    }
                     None => digit_range_folded_abs(
                         params.open().digits.log_basis,
                         params.num_digits_fold(),
