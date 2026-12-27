@@ -130,6 +130,67 @@ dense_projected_config!(
     TerminalResponsePolicyId::I32CellsSearchedRiceV1
 );
 
+/// [`fp128::OneHotMultiChunkW2R3`] with a `Direct` projected-L2 level at its
+/// fold 1, which packs on two chunks.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fp128OneHotW2R3Projected;
+
+type W2R3 = fp128::OneHotMultiChunkW2R3;
+
+impl CommitmentConfig for Fp128OneHotW2R3Projected {
+    type Field = <W2R3 as CommitmentConfig>::Field;
+    type ExtField = <W2R3 as CommitmentConfig>::ExtField;
+
+    const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
+        <W2R3 as CommitmentConfig>::RING_DIMENSION_SCHEDULE;
+    const ROOT_ROW_BATCHING: akita_config::RootRowBatching =
+        <W2R3 as CommitmentConfig>::ROOT_ROW_BATCHING;
+    const EXT_DEGREE: usize = <W2R3 as CommitmentConfig>::EXT_DEGREE;
+    const IS_ZK: bool = <W2R3 as CommitmentConfig>::IS_ZK;
+    const ZK_SCHEDULE_FAMILY_NAME: Option<&'static str> =
+        <W2R3 as CommitmentConfig>::ZK_SCHEDULE_FAMILY_NAME;
+
+    fn decomposition() -> akita_params::DecompositionParams {
+        W2R3::decomposition()
+    }
+    fn ring_challenge_config(
+        d: usize,
+    ) -> Result<akita_challenges::FoldChallengeDistribution, AkitaError> {
+        W2R3::ring_challenge_config(d)
+    }
+    fn sis_modulus_profile() -> SisModulusProfileId {
+        W2R3::sis_modulus_profile()
+    }
+    fn opening_basis_range() -> (u32, u32) {
+        W2R3::opening_basis_range()
+    }
+    fn inner_basis_range() -> (u32, u32) {
+        W2R3::inner_basis_range()
+    }
+    fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
+        W2R3::committed_source_class()
+    }
+    fn recursive_setup_planning() -> bool {
+        W2R3::recursive_setup_planning()
+    }
+    fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
+        W2R3::selective_l2_response_model()
+    }
+    fn terminal_response_policy() -> TerminalResponsePolicyId {
+        W2R3::terminal_response_policy()
+    }
+    fn projected_l2_placement() -> Option<ProjectedL2Placement> {
+        Some(ProjectedL2Placement {
+            fold_level: 1,
+            response_digits: ProjectedResponseDigits::Direct,
+            outer_opening_ring_dims: &[64],
+        })
+    }
+    fn schedule_family_name() -> &'static str {
+        "test_fp128_onehot_w2r3_projected_l2"
+    }
+}
+
 type F = <fp128::Dense as CommitmentConfig>::Field;
 type E = <fp128::Dense as CommitmentConfig>::ExtField;
 type NativeBackend = CpuBackend<F, E>;
@@ -170,6 +231,8 @@ const GOLDEN_PACKED: &str = "fp128_onehot_packed_projected final=15:4 commitment
 const GOLDEN_PACKED_TWO_CHUNK: &str = "fp128_onehot_w2r3_packed_projected final=16:1 commitments=a5ad8d85c307bb34b43589b417fa33d48ad48d220f8befff3471889f46647b9e proof_len=77286 proof=9d6c8463fbef2b28411c08e0e1bff4638968f9b47fc850098557a76c136f46c1";
 
 /// What the schedule's projected level shifts.
+const GOLDEN_PLANNED_PACKED: &str = "fp128_onehot_w2r3_planned_projected final=16:1 commitments=69cbde024c833c9514d4aafdc370cece5e22db544f5acf6ca8305dacec768ff2 proof_len=73396 proof=87cb52c7fb7e092cbb3790a6ef558e43793ba91a77612e1f34b249b8ee7ac2e3";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shift {
     Nothing,
@@ -998,6 +1061,55 @@ fn a_packed_two_chunk_projected_fold_proves_and_verifies() {
             prove_and_verify_one_hot(catalog, "fp128_onehot_w2r3_packed_projected", layout);
         if golden_applies() {
             assert_eq!(actual, GOLDEN_PACKED_TWO_CHUNK, "actual:\n{actual}");
+        }
+    });
+}
+
+/// The planner's schedule for [`Fp128OneHotW2R3Projected`]: its compressed,
+/// two-chunk packed fold 1 is a `Direct` projected-L2 level, whose witness
+/// outgrows the packed cells, and its packed fold 2 reads that witness.
+#[test]
+fn a_planned_packed_projected_level_proves_and_verifies() {
+    common::run_on_large_stack(|| {
+        let chunking = MultiChunkProfileId::W2R3.cfg();
+        validate_config_policy::<Fp128OneHotW2R3Projected>(chunking).unwrap();
+        let layout = PolynomialGroupLayout::singleton(NV);
+        let key = ScheduleLookupKey::single(layout);
+        let policy = policy_of::<Fp128OneHotW2R3Projected>(chunking);
+        let schedule = akita_planner::find_schedule_with_required_projected_l2_level(
+            &key,
+            Fp128OneHotW2R3Projected::committed_source_contract().unwrap(),
+            &[],
+            &policy,
+            Fp128OneHotW2R3Projected::ring_challenge_config,
+            ProjectedL2Suffix::Searched,
+            TestRelationModeFilter::All,
+        )
+        .unwrap()
+        .schedule;
+        assert!(schedule.recursive_folds[0].params.projected_l2.is_some());
+        assert!(!schedule.witness_coeff_abs(1).unwrap().fits_packed());
+        let profiles = CommittedGroupBatchProfile {
+            final_group: GroupCommitPhaseParams::try_from_params(
+                key.final_group,
+                &schedule.root.params,
+            )
+            .unwrap(),
+            precommitteds: vec![],
+        };
+        let validated = ValidatedScheduleCatalog::try_new(
+            Fp128OneHotW2R3Projected::schedule_family_name(),
+            [(profiles, schedule)],
+            &policy,
+            Fp128OneHotW2R3Projected::ring_challenge_config,
+        )
+        .unwrap();
+        let catalog: TrustedScheduleCatalog<Fp128OneHotW2R3Projected> =
+            TrustedScheduleCatalog::new(validated, chunking).unwrap();
+        let actual =
+            prove_and_verify_one_hot(catalog, "fp128_onehot_w2r3_planned_projected", layout);
+        if golden_applies() {
+            assert_eq!(actual, GOLDEN_PLANNED_PACKED, "actual:\n{actual}");
         }
     });
 }
