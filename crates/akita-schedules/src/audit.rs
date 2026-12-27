@@ -16,7 +16,7 @@ use akita_params::{
 };
 
 use crate::candidate::{l2_inner_matrix, selective_l2_inner_matrix, SelectiveL2CandidateGeometry};
-use crate::runtime::{validate_policy, walk_nonterminal_levels};
+use crate::runtime::{validate_policy, walk_nonterminal_levels, NonterminalWalk};
 use crate::traversal::{visit_schedule_groups, ScheduleGroup, ScheduleGroupPosition};
 use crate::PlannerPolicy;
 
@@ -815,24 +815,27 @@ pub(crate) fn audit_resolved_schedule(
     // A terminal reading a projected-L2 witness is priced at the energy of
     // that witness, which the walk derives at the layout it is opened with.
     let terminal_rule = schedule.terminal_fold_challenge_rule();
-    let terminal_acceptance_cap = match terminal_rule {
+    let terminal_walk = match terminal_rule {
         FoldChallengeRule::SelectiveL2 => None,
-        FoldChallengeRule::ProjectedL2(_) => {
-            let witness_energy =
-                walk_nonterminal_levels(schedule, policy, profiles.opening_layout()?)?
-                    .last_witness_energy
-                    .ok_or_else(|| {
-                        AkitaError::Internal(
-                            "a terminal reading a projected-L2 witness without its energy".into(),
-                        )
-                    })?;
-            Some(
-                schedule
-                    .terminal
-                    .projected_acceptance_cap(policy.claim_ext_degree, witness_energy)?,
-            )
-        }
+        FoldChallengeRule::ProjectedL2(_) => Some(walk_nonterminal_levels(
+            schedule,
+            policy,
+            profiles.opening_layout()?,
+        )?),
     };
+    let terminal_acceptance_cap = terminal_walk
+        .as_ref()
+        .map(|walk| {
+            let witness_energy = walk.last_witness_energy.ok_or_else(|| {
+                AkitaError::Internal(
+                    "a terminal reading a projected-L2 witness without its energy".into(),
+                )
+            })?;
+            schedule
+                .terminal
+                .projected_acceptance_cap(policy.claim_ext_degree, witness_energy)
+        })
+        .transpose()?;
 
     visit_schedule_groups(schedule, |group| {
         let label = group.position().to_string();
@@ -882,8 +885,47 @@ pub(crate) fn audit_resolved_schedule(
             }
         }
     })?;
-    if projected && terminal_acceptance_cap.is_none() {
-        walk_nonterminal_levels(schedule, policy, profiles.opening_layout()?)?;
+    let walk = match terminal_walk {
+        Some(walk) => Some(walk),
+        None if projected => Some(walk_nonterminal_levels(
+            schedule,
+            policy,
+            profiles.opening_layout()?,
+        )?),
+        None => None,
+    };
+    if let Some(walk) = walk {
+        audit_projected_successors(schedule, policy, &walk)?;
+    }
+    Ok(())
+}
+
+/// Refuse a recursive fold whose fold digits cannot carry its response to
+/// the projected-L2 witness it reads
+/// ([`CommittedGroupParams::carries_projected_source_response`]).
+fn audit_projected_successors(
+    schedule: &FoldSchedule,
+    policy: &PlannerPolicy,
+    walk: &NonterminalWalk,
+) -> Result<(), AkitaError> {
+    for (index, (successor, honest_witness_energy)) in schedule
+        .recursive_folds
+        .iter()
+        .zip(&walk.honest_witness_energies)
+        .enumerate()
+    {
+        let Some(honest_witness_energy) = *honest_witness_energy else {
+            continue;
+        };
+        if !successor
+            .params
+            .carries_projected_source_response(policy.claim_ext_degree, honest_witness_energy)?
+        {
+            return Err(invalid(
+                &ScheduleGroupPosition::RecursiveFinal(index).to_string(),
+                "fold digits fall below the response floor of the projected-L2 witness it reads",
+            ));
+        }
     }
     Ok(())
 }

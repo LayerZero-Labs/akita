@@ -320,7 +320,7 @@ pub(super) fn process_candidate_batch(
         .map(|placement| placement.fold_level);
     let terminal_follows_placement = required_level.is_some_and(|level| state.level > level)
         && ctx.projected_l2_route.requires_terminal_after_placement();
-    let projected_source_abs = state.projected_source_abs();
+    let projected_source = state.projected_source();
     let terminal = if required_level.is_some_and(|level| state.level <= level) {
         Vec::new()
     } else {
@@ -336,14 +336,17 @@ pub(super) fn process_candidate_batch(
         {
             continue;
         }
-        if let Some(source_abs) = projected_source_abs {
+        if let Some(source) = projected_source {
             if !crate::schedule_params::prover_admits_fold_reading(
                 state.level,
                 &candidate.params,
                 akita_params::FoldPredecessor::Level(akita_params::WitnessCoeffBound::Closed(
-                    source_abs,
+                    source.abs,
                 )),
                 ctx.policy.claim_ext_degree,
+            )? || !candidate.params.carries_projected_source_response(
+                ctx.policy.claim_ext_degree,
+                source.honest_energy,
             )? {
                 continue;
             }

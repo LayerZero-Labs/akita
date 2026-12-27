@@ -28,7 +28,7 @@ const GOLDEN_ROOT: &str = "fp128_dense_projected_root final=16:1 commitments=b46
 
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the planned schedule whose root is projected.
-const GOLDEN_ONE_HOT_ROOT: &str = "fp128_onehot_projected_root final=16:1 commitments=257bf2dc101e8af491d0786afcdaf5567c800260152869c771681119537a357c proof_len=64924 proof=c6fde5474e35cb7aab78a1afac43113e0315c243e1233e1ec5ad7bb6152b36ed";
+const GOLDEN_ONE_HOT_ROOT: &str = "fp128_onehot_projected_root final=16:1 commitments=257bf2dc101e8af491d0786afcdaf5567c800260152869c771681119537a357c proof_len=64956 proof=ca7e5275db12b30d839e3826f9aff7dedecf3ba2fa574121e70dd185d755f943";
 
 /// A config with every parameter of the fp128 preset `$preset` but its ring
 /// dimension schedule `$rings` and the projected-L2 placement `$placement`.

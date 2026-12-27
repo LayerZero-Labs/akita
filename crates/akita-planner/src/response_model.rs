@@ -361,7 +361,7 @@ fn normal_cdf(value: f64) -> f64 {
     0.5 * (1.0 + libm::erf(value / core::f64::consts::SQRT_2))
 }
 
-type GaussianDigitMomentKey = (u128, usize, u128, u32, usize);
+type GaussianDigitMomentKey = (u128, usize, u128, u32, usize, DigitPlane);
 type GaussianDigitMoment = (u128, u128);
 type FieldDigitShapeKey = (u32, u32, usize);
 type FieldDigitShape = (f64, u128);
@@ -431,8 +431,23 @@ fn whole_response_normal_quantile(count: usize) -> Option<f64> {
     }))
 }
 
-/// Expected squared centered residue of a rounded normal integer.
-fn rounded_normal_digit_second_moment(sigma: f64, basis: i64) -> f64 {
+/// What a digit plane of a decomposed response holds. Every plane below the
+/// top holds a balanced residue of the radix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DigitPlane {
+    /// A balanced residue of the radix: the top plane of a digit-range fold,
+    /// which accepts only responses its digits represent.
+    Residue,
+    /// The whole quotient above the lower planes: the top plane of a
+    /// projected-L2 level, whose norm check, not its digits, bounds its
+    /// response, so a `Direct` level's one plane is the response itself.
+    Quotient,
+}
+
+/// Expected squared plane digit of a rounded normal integer: its centered
+/// residue of `basis` on a [`DigitPlane::Residue`] plane, the integer itself
+/// on a [`DigitPlane::Quotient`] plane.
+fn rounded_normal_digit_second_moment(sigma: f64, basis: i64, plane: DigitPlane) -> f64 {
     if sigma <= f64::EPSILON {
         return 0.0;
     }
@@ -441,9 +456,15 @@ fn rounded_normal_digit_second_moment(sigma: f64, basis: i64) -> f64 {
     // nonconstant Fourier coefficient of the wrapped normal is at most
     // exp(-2*pi^2), below 3e-9. Rounding contributes only still-smaller alias
     // terms for the supported bases. This is negligible beside the 3% source
-    // envelope and bounds planner work at early, high-variance levels.
-    if sigma >= basis as f64 {
-        return centered_uniform_digit_second_moment(basis as u128).unwrap_or(0.0);
+    // envelope and bounds planner work at early, high-variance levels. The
+    // same bound gives Sheppard's correction `σ² + 1/12` for the unreduced
+    // integer once `σ ≥ 1`.
+    match plane {
+        DigitPlane::Residue if sigma >= basis as f64 => {
+            return centered_uniform_digit_second_moment(basis as u128).unwrap_or(0.0);
+        }
+        DigitPlane::Quotient if sigma >= 1.0 => return sigma * sigma + 1.0 / 12.0,
+        DigitPlane::Residue | DigitPlane::Quotient => {}
     }
 
     let radius = (8.0 * sigma + 0.5).ceil() as i64;
@@ -457,23 +478,37 @@ fn rounded_normal_digit_second_moment(sigma: f64, basis: i64) -> f64 {
     for value in 1..=radius {
         let upper_tail = libm::erfc((value as f64 + 0.5) / tail_scale);
         let probability = lower_tail - upper_tail;
-        let digit = centered_residue(value, basis) as f64;
+        let digit = match plane {
+            DigitPlane::Residue => centered_residue(value, basis),
+            DigitPlane::Quotient => value,
+        } as f64;
         moment += probability * digit * digit;
         lower_tail = upper_tail;
     }
     moment
 }
 
+/// Plane `index` of `digit_count` planes whose top plane is `top`.
+fn response_plane(index: usize, digit_count: usize, top: DigitPlane) -> DigitPlane {
+    if index + 1 == digit_count {
+        top
+    } else {
+        DigitPlane::Residue
+    }
+}
+
 /// Expected energy after balanced-decomposing an approximately Gaussian
 /// folded response.
 ///
 /// `response_l2_sq` is the total response-energy mean before decomposition;
-/// `response_coeff_count` is its physical scalar coefficient count.
+/// `response_coeff_count` is its physical scalar coefficient count; `top`
+/// is what its top plane holds.
 pub(crate) fn gaussian_response_digit_energy(
     response_l2_sq: u128,
     response_coeff_count: usize,
     log_basis: u32,
     digit_count: usize,
+    top: DigitPlane,
 ) -> Result<u128, AkitaError> {
     if response_l2_sq == 0 || response_coeff_count == 0 || log_basis == 0 || digit_count == 0 {
         return Err(AkitaError::InvalidSetup(
@@ -486,8 +521,12 @@ pub(crate) fn gaussian_response_digit_energy(
     let sigma = ((response_l2_sq as f64) / response_coeff_count as f64).sqrt();
     let mut per_response_coefficient = 0.0;
     let mut plane_sigma = sigma;
-    for _ in 0..digit_count {
-        per_response_coefficient += rounded_normal_digit_second_moment(plane_sigma, basis);
+    for index in 0..digit_count {
+        per_response_coefficient += rounded_normal_digit_second_moment(
+            plane_sigma,
+            basis,
+            response_plane(index, digit_count, top),
+        );
         plane_sigma /= basis as f64;
     }
     checked_ceil_f64(
@@ -502,20 +541,26 @@ fn compute_gaussian_response_digit_moments(
     peak_response_second_moment_ppm: u128,
     log_basis: u32,
     digit_count: usize,
+    top: DigitPlane,
 ) -> Result<(u128, u128), AkitaError> {
     let energy = gaussian_response_digit_energy(
         response_l2_sq,
         response_coeff_count,
         log_basis,
         digit_count,
+        top,
     )?;
     let basis = 1i64
         .checked_shl(log_basis)
         .ok_or_else(|| AkitaError::InvalidSetup("Gaussian digit basis overflow".into()))?;
     let mut sigma = ((peak_response_second_moment_ppm as f64) / MOMENT_PPM as f64).sqrt();
     let mut peak = 0.0f64;
-    for _ in 0..digit_count {
-        peak = peak.max(rounded_normal_digit_second_moment(sigma, basis));
+    for index in 0..digit_count {
+        peak = peak.max(rounded_normal_digit_second_moment(
+            sigma,
+            basis,
+            response_plane(index, digit_count, top),
+        ));
         sigma /= basis as f64;
     }
     Ok((energy, moment_to_ppm(peak, "Gaussian digit peak moment")?))
@@ -527,6 +572,7 @@ fn gaussian_response_digit_moments(
     peak_response_second_moment_ppm: u128,
     log_basis: u32,
     digit_count: usize,
+    top: DigitPlane,
 ) -> Result<(u128, u128), AkitaError> {
     let key = (
         response_l2_sq,
@@ -534,6 +580,7 @@ fn gaussian_response_digit_moments(
         peak_response_second_moment_ppm,
         log_basis,
         digit_count,
+        top,
     );
     if let Some(moments) =
         GAUSSIAN_RESPONSE_DIGIT_MOMENTS.with(|cache| cache.borrow().get(&key).copied())
@@ -546,6 +593,7 @@ fn gaussian_response_digit_moments(
         peak_response_second_moment_ppm,
         log_basis,
         digit_count,
+        top,
     )?;
     GAUSSIAN_RESPONSE_DIGIT_MOMENTS.with(|cache| {
         cache.borrow_mut().insert(key, moments);
@@ -719,6 +767,11 @@ pub(crate) fn next_source_moment(
     )?;
     let mut logical_components = [SourceMomentComponent::default(); SOURCE_COMPONENT_COUNT];
     let final_group_index = opening_layout.root_final_group_index()?;
+    let top_plane = if params.projected_response_digits().is_some() {
+        DigitPlane::Quotient
+    } else {
+        DigitPlane::Residue
+    };
 
     for unit in layout.units() {
         let group_index = unit.group_index();
@@ -773,6 +826,7 @@ pub(crate) fn next_source_moment(
                 peak_response_second_moment_ppm,
                 fold_digits.log_basis,
                 fold_digits.num_digits,
+                top_plane,
             )?;
             checked_add_component(&mut logical_components, Z_COMPONENT, energy, peak)?;
         }
