@@ -31,7 +31,8 @@ fn sample_schedule() -> FoldSchedule {
     );
     let (terminal_witness, admission_cap) =
         TerminalFoldParams::try_from_expanded_group(committed.clone())
-            .expect("terminal response bounds");
+            .expect("terminal response bounds")
+            .expect("an admissible terminal");
     let response_shape = TerminalResponseShape::derive(
         &terminal_witness,
         admission_cap,

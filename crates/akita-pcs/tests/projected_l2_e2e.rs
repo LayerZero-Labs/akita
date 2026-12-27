@@ -8,8 +8,10 @@
 //! response bound needs. Each proof's length matches the schedule's byte
 //! model, and its commitment and proof bytes are pinned by a golden line. A
 //! backend that fails the first image check drives the level through a
-//! second fold attempt. The first schedule with the level's response
-//! shifted proves and verifies under its own golden line.
+//! second fold attempt. Each schedule with the level's response shifted, and
+//! the first with its opening digits shifted, proves and verifies under its
+//! own golden line; the one ending at the level with its response shifted is
+//! planned over quotient-lift relations.
 
 #![allow(missing_docs)]
 
@@ -24,17 +26,19 @@ use akita_config::{
 use akita_cpu_backend::{AkitaProverSetup, CommitmentHandle, CpuBackend, DensePoly, GroupContext};
 use akita_error::AkitaError;
 use akita_params::{
-    lagrange_weights, BasisMode, ChunkedWitnessCfg, CommittedGroupBatchProfile,
-    GroupCommitPhaseParams, OpeningScheduleSelection, PolynomialGroupLayout, ProjectedL2Placement,
-    ProjectedL2Shape, ProjectedResponseDigits, ScheduleLookupKey, SisModulusProfileId,
-    TerminalResponsePolicyId,
+    lagrange_weights, BasisMode, ChunkedWitnessCfg, CommittedGroupBatchProfile, FoldSchedule,
+    GroupCommitPhaseParams, OpeningScheduleSelection, PolynomialGroupLayout, ProjectedCells,
+    ProjectedL2Placement, ProjectedL2Shape, ProjectedResponseDigits, ScheduleLookupKey,
+    SisModulusProfileId, TerminalResponsePolicyId, TerminalResponseShape,
 };
 use akita_pcs::AkitaCommitmentScheme;
-use akita_planner::ProjectedL2Suffix;
+use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
 use akita_projection::Projection;
 use akita_prover::backend::{OpaqueRecursiveWitnessBuildKernel, ProverHandleFamily};
 use akita_prover::{BackendRegistry, FixedFoldRoute, SelectedProverOpeningData};
+use akita_schedules::PlannerPolicy;
 use akita_serialization::AkitaSerialize;
+use akita_transcript::{ProtocolSiteId, SITE_FAMILY_PROJECTED_L2};
 use akita_types::setup_claims::SetupPolynomialId;
 use akita_types::{
     CommittedGroup, GroupBatchStatement, OpeningClaims, PolynomialGroupClaims, ProjectedL2Message,
@@ -42,7 +46,7 @@ use akita_types::{
 use akita_verifier::{SetupClaimAccumulator, SetupPolicy};
 use common::proof_size::prove_matching_byte_model;
 use forwarding_backend::{Forwarding, Hooks};
-use jolt_field::{One, Ring};
+use jolt_field::{CanonicalBytes, CanonicalEncoding, One, Ring};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -136,23 +140,62 @@ const GOLDEN: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4d
 /// the schedule whose projected level shifts its response.
 const GOLDEN_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73955 proof=c5a24f48ce8f1e55d9b830a65b4e90d7e4da36e453c06db6562d5ee68427aebb";
 
+/// Commitment digest, proof length and proof digest of the opening below on
+/// the schedule whose projected level shifts its opening digits.
+const GOLDEN_OPENING_SHIFTED: &str =
+    "fp128_dense_projected_opening_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=74035 proof=58c9c795a85da1be2a697bba7ea4821ca61020f938c30a518985c30ab1703fa0";
+
 /// [`GOLDEN`] for the schedule whose terminal reads the projected-L2
 /// witness.
 const GOLDEN_TERMINAL_AFTER_PROJECTED: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=91291 proof=f24af2cd72be0eb95a62dc3aed9056e96e0984c329c6d3b590607372695bbf86";
 
+/// [`GOLDEN_SHIFTED`] for the schedule whose terminal reads the shifted
+/// projected-L2 witness.
+const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=91307 proof=82d87cae1df11c8670adf65c515a9a8acac140396e49bfd09eff693562bd23fb";
+
+/// What the schedule's projected level shifts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shift {
+    Nothing,
+    /// The response ([`akita_params::ProjectedL2Params::shift_response`]).
+    Response,
+    /// The opening digits `ê`
+    /// ([`akita_params::ProjectedL2Params::shift_field_segment`]).
+    Opening,
+}
+
+impl Shift {
+    /// The golden-line label of a schedule that shifts `self`.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Nothing => "fp128_dense_projected",
+            Self::Response => "fp128_dense_projected_shifted",
+            Self::Opening => "fp128_dense_projected_opening_shifted",
+        }
+    }
+}
+
 /// Plans the single-group schedule of `Cfg` with `suffix` after its
 /// projected-L2 level and returns the trusted catalog holding it, after
 /// checking that its fold-2 level, and only that one, is projected, and
-/// that under [`ProjectedL2Suffix::Terminal`] the terminal reads it; with
-/// `shifted`, that level shifts its response
-/// ([`akita_params::ProjectedL2Params::shift_response`]).
+/// that under [`ProjectedL2Suffix::Terminal`] the terminal reads it, and
+/// shifts that level as `shift` says. A response shift needs a quotient-lift
+/// relation at the level, which the cheapest schedule ending at the level
+/// does not give it, so that schedule is planned over quotient-lift
+/// relations alone.
 fn planned_catalog<Cfg: CommitmentConfig>(
     suffix: ProjectedL2Suffix,
-    shifted: bool,
+    shift: Shift,
 ) -> TrustedScheduleCatalog<Cfg> {
     validate_config_policy::<Cfg>(CHUNKING).unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(NV));
     let policy = policy_of::<Cfg>(CHUNKING);
+    let relation_mode_filter = if shift == Shift::Response && suffix == ProjectedL2Suffix::Terminal
+    {
+        TestRelationModeFilter::QuotientOnly
+    } else {
+        TestRelationModeFilter::All
+    };
     let mut planned = akita_planner::find_schedule_with_required_projected_l2_level(
         &key,
         Cfg::committed_source_contract().unwrap(),
@@ -160,6 +203,7 @@ fn planned_catalog<Cfg: CommitmentConfig>(
         &policy,
         Cfg::ring_challenge_config,
         suffix,
+        relation_mode_filter,
     )
     .unwrap();
     let projected: Vec<_> = std::iter::once(&planned.schedule.root)
@@ -183,8 +227,19 @@ fn planned_catalog<Cfg: CommitmentConfig>(
         },
         PLACEMENT.response_digits
     );
-    if shifted {
-        let params = &mut planned.schedule.recursive_folds[PLACEMENT.fold_level - 1].params;
+    let params = &mut planned.schedule.recursive_folds[PLACEMENT.fold_level - 1].params;
+    if shift == Shift::Opening {
+        // D is priced at the opening digits' segment bound, which the shift
+        // lowers, so the planned D still covers it.
+        let digits = params.open().digits;
+        params
+            .projected_l2
+            .as_mut()
+            .unwrap()
+            .shift_field_segment(ProjectedCells::Opening, digits)
+            .unwrap();
+    }
+    if shift == Shift::Response {
         params
             .projected_l2
             .as_mut()
@@ -210,11 +265,11 @@ fn planned_catalog<Cfg: CommitmentConfig>(
         )
         .unwrap()
         .unwrap();
-        assert_eq!(
-            (repriced.output_rank(), repriced.input_width()),
-            (a.output_rank(), a.input_width())
-        );
+        assert_eq!(repriced.output_rank(), a.output_rank());
         params.own_group_mut().profile.inner.matrix = repriced;
+        if suffix == ProjectedL2Suffix::Terminal {
+            reprice_terminal(&mut planned.schedule, &policy);
+        }
     }
     let profiles = CommittedGroupBatchProfile {
         final_group: GroupCommitPhaseParams::try_from_params(
@@ -234,6 +289,61 @@ fn planned_catalog<Cfg: CommitmentConfig>(
     TrustedScheduleCatalog::new(validated, CHUNKING).unwrap()
 }
 
+/// Re-price the terminal of `schedule`, which reads its projected-L2 level,
+/// at the acceptance cap of that level's witness energy: A at the cap, and
+/// the response shape at `X_term = min(⌊√cap⌋, β_∞)` in the cells the policy
+/// fixes for it. The re-priced A keeps its rank, so the schedule's geometry
+/// stands.
+fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
+    let level = &schedule.recursive_folds[PLACEMENT.fold_level - 1].params;
+    let energy = level
+        .projected_witness_energy(
+            &level.opening_layout_for_final_group(level.group()).unwrap(),
+            policy.claim_ext_degree,
+            schedule.fold_predecessor(PLACEMENT.fold_level).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    let witness_abs = schedule
+        .witness_coeff_abs(PLACEMENT.fold_level)
+        .unwrap()
+        .abs();
+    let rule = schedule.terminal_fold_challenge_rule();
+    let terminal = &mut schedule.terminal;
+    let cap = terminal
+        .projected_acceptance_cap(policy.claim_ext_degree, energy)
+        .unwrap();
+    let a = terminal.inner.matrix;
+    let repriced = akita_schedules::planner_support::l2_inner_matrix(
+        policy,
+        a.ring_dimension(),
+        a.input_width(),
+        terminal
+            .fold_challenge_family(rule)
+            .unwrap()
+            .collision_operator_bound(),
+        cap,
+        akita_params::PhysicalL2NormProofShape::Direct {
+            physical_response_len: a.input_width() * a.ring_dimension(),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(repriced.output_rank(), a.output_rank());
+    terminal.inner.matrix = repriced;
+    let encoding_scale = cap.isqrt().min(
+        terminal
+            .response_beta_inf(policy.claim_ext_degree, witness_abs)
+            .unwrap(),
+    );
+    terminal.response_shape =
+        TerminalResponseShape::derive(terminal, encoding_scale, policy.terminal_response_policy)
+            .unwrap();
+    schedule
+        .fix_terminal_coeff_width(policy.terminal_response_policy, policy.claim_ext_degree)
+        .unwrap();
+}
+
 const SHA3_256_EMPTY: [u8; 32] = [
     0xa7, 0xff, 0xc6, 0xf8, 0xbf, 0x1e, 0xd7, 0x66, 0x51, 0xc1, 0x47, 0x56, 0xa0, 0x61, 0xd6, 0x62,
     0xf5, 0x80, 0xff, 0x4d, 0xe4, 0x3b, 0x49, 0xfa, 0x82, 0xd8, 0x0a, 0x4b, 0x80, 0xf8, 0x43, 0x4a,
@@ -251,8 +361,8 @@ struct Fixture<Cfg: CommitmentConfig> {
 }
 
 impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
-    fn new(suffix: ProjectedL2Suffix, shifted: bool) -> Self {
-        let scheme = AkitaCommitmentScheme::<Cfg>::new(planned_catalog(suffix, shifted));
+    fn new(suffix: ProjectedL2Suffix, shift: Shift) -> Self {
+        let scheme = AkitaCommitmentScheme::<Cfg>::new(planned_catalog(suffix, shift));
         let setup = scheme.setup_prover(NV, 1).unwrap();
         let backend = Arc::new(CpuBackend::new(setup.expanded.clone()).unwrap());
         Self {
@@ -314,25 +424,30 @@ impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
 
     /// Commits the fixture polynomial and proves its opening with `prove`,
     /// checks the proof against the schedule's byte model, verifies it and
-    /// rejects a wrong claim, and returns the commitment and proof bytes.
+    /// rejects a wrong claim and every proof `tamper` makes from it, and
+    /// returns the commitment and proof bytes.
     fn prove_and_verify(
         &self,
         prove: impl FnOnce(OpeningData<'_>) -> Result<Vec<u8>, AkitaError>,
+        tamper: impl FnOnce(&[u8]) -> Vec<Vec<u8>>,
     ) -> (Vec<u8>, Vec<u8>) {
         let (commitment, point, opening, prover_data) = self.commit();
         let selection = prover_data.selection();
         let proof =
             prove_matching_byte_model(self.scheme.schedules(), selection, || prove(prover_data));
-        let verify = |claimed| {
+        let verify = |proof: &[u8], claimed| {
             self.verify(
-                &proof,
+                proof,
                 selection,
                 (&commitment, &point, claimed),
                 SetupPolicy::Check(None),
             )
         };
-        verify(opening).unwrap();
-        assert!(verify(opening + F::one()).is_err());
+        verify(&proof, opening).unwrap();
+        assert!(verify(&proof, opening + F::one()).is_err());
+        for tampered in tamper(&proof) {
+            assert!(verify(&tampered, opening).is_err());
+        }
 
         let mut commitment_bytes = Vec::new();
         commitment
@@ -375,16 +490,17 @@ impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
     }
 }
 
-/// A verifier set up to check its setup obligations, replaying the shifted
-/// level under a deferred setup policy, refuses the schedule before it reads
-/// a proof byte: the level's `ω₀` reads the `A` role's setup share, which a
-/// deferred contribution leaves to an external claim. The unshifted
-/// schedule reaches the empty proof instead.
+/// A verifier set up to check its setup obligations, replaying a level with
+/// its response or opening digits shifted under a deferred setup policy,
+/// refuses the schedule before it reads a proof byte: the level's `ω₀` reads
+/// the relation's setup share, which a deferred contribution leaves to an
+/// external claim. The unshifted schedule reaches the empty proof instead.
 #[test]
 fn a_deferred_setup_policy_refuses_a_shifted_level_before_reading_the_proof() {
     common::run_on_large_stack(|| {
-        for shifted in [false, true] {
-            let fixture = Fixture::<Fp128DenseProjected>::new(ProjectedL2Suffix::Searched, shifted);
+        for shift in [Shift::Nothing, Shift::Response, Shift::Opening] {
+            let shifted = shift != Shift::Nothing;
+            let fixture = Fixture::<Fp128DenseProjected>::new(ProjectedL2Suffix::Searched, shift);
             let (commitment, point, opening, prover_data) = fixture.commit();
             let polynomial = SetupPolynomialId::new::<F, E>(&fixture.setup.expanded, 32).unwrap();
             let mut accumulator = SetupClaimAccumulator::new(polynomial);
@@ -416,31 +532,31 @@ fn golden_applies() -> bool {
 }
 
 /// Proves and verifies the planned opening of `Cfg` with `suffix` after its
-/// projected-L2 level, shifted when `shifted`, and checks its bytes against
-/// `golden`.
+/// projected-L2 level, shifted as `shift` says, rejects every proof `tamper`
+/// makes from it, and checks its bytes against `golden`.
 fn assert_keeps_its_bytes<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
     suffix: ProjectedL2Suffix,
-    shifted: bool,
+    shift: Shift,
     golden: &'static str,
+    tamper: impl FnOnce(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
 ) {
     common::run_on_large_stack(move || {
-        let fixture = Fixture::<Cfg>::new(suffix, shifted);
-        let (commitment, proof) = fixture.prove_and_verify(|data| {
-            fixture.scheme.batched_prove(
-                &fixture.setup,
-                data,
-                &fixture.backend,
-                SESSION,
-                BasisMode::Lagrange,
-            )
-        });
-        let label = if shifted {
-            "fp128_dense_projected_shifted"
-        } else {
-            "fp128_dense_projected"
-        };
+        let fixture = Fixture::<Cfg>::new(suffix, shift);
+        let (commitment, proof) = fixture.prove_and_verify(
+            |data| {
+                fixture.scheme.batched_prove(
+                    &fixture.setup,
+                    data,
+                    &fixture.backend,
+                    SESSION,
+                    BasisMode::Lagrange,
+                )
+            },
+            tamper,
+        );
         let actual = format!(
-            "{label} final={NV}:1 commitments={} proof_len={} proof={}",
+            "{} final={NV}:1 commitments={} proof_len={} proof={}",
+            shift.label(),
             hex(&akita_params::digest_descriptor_bytes(&commitment)),
             proof.len(),
             hex(&akita_params::digest_descriptor_bytes(&proof)),
@@ -453,7 +569,12 @@ fn assert_keeps_its_bytes<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
 
 #[test]
 fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
-    assert_keeps_its_bytes::<Fp128DenseProjected>(ProjectedL2Suffix::Searched, false, GOLDEN);
+    assert_keeps_its_bytes::<Fp128DenseProjected>(
+        ProjectedL2Suffix::Searched,
+        Shift::Nothing,
+        GOLDEN,
+        |_| Vec::new(),
+    );
 }
 
 /// The level's response shift costs the shift message and one linear sum per
@@ -463,8 +584,39 @@ fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
 fn a_shifted_projected_level_proves_verifies_and_keeps_its_bytes() {
     assert_keeps_its_bytes::<Fp128DenseProjected>(
         ProjectedL2Suffix::Searched,
-        true,
+        Shift::Response,
         GOLDEN_SHIFTED,
+        |_| Vec::new(),
+    );
+}
+
+/// The level's opening shift `T_E` costs one canonical field element after
+/// its opening payload, which the byte model prices. The proof verifies, and
+/// a wrong claim and the proof with `T_E + 1` in its place are rejected.
+#[test]
+fn a_projected_level_with_its_opening_shifted_proves_verifies_and_keeps_its_bytes() {
+    assert_keeps_its_bytes::<Fp128DenseProjected>(
+        ProjectedL2Suffix::Searched,
+        Shift::Opening,
+        GOLDEN_OPENING_SHIFTED,
+        |proof| {
+            // `T_E` is the level's first projected-L2 message: it follows the
+            // opening payload, and the level shifts nothing else.
+            let opening_shift = akita_transcript::thread_proof_ranges()
+                .into_iter()
+                .find(|range| {
+                    let site = ProtocolSiteId::from_bytes(range.context.site_id);
+                    site.family == SITE_FAMILY_PROJECTED_L2
+                        && site.level as usize == PLACEMENT.fold_level
+                })
+                .unwrap();
+            let bytes = opening_shift.start..opening_shift.start + opening_shift.len;
+            assert_eq!(bytes.len(), F::NUM_BYTES);
+            let shift = F::from_bytes_le_checked(&proof[bytes.clone()]).unwrap();
+            let mut tampered = proof.to_vec();
+            tampered[bytes].copy_from_slice(&(shift + F::one()).to_bytes_le_vec());
+            vec![tampered]
+        },
     );
 }
 
@@ -472,8 +624,21 @@ fn a_shifted_projected_level_proves_verifies_and_keeps_its_bytes() {
 fn a_terminal_reading_a_projected_witness_proves_verifies_and_keeps_its_bytes() {
     assert_keeps_its_bytes::<Fp128DenseProjectedI32Terminal>(
         ProjectedL2Suffix::Terminal,
-        false,
+        Shift::Nothing,
         GOLDEN_TERMINAL_AFTER_PROJECTED,
+        |_| Vec::new(),
+    );
+}
+
+/// The terminal reads the shifted level's witness at the acceptance cap of
+/// its shifted envelopes, which the audit derives, and the proof verifies.
+#[test]
+fn a_terminal_reading_a_shifted_projected_witness_proves_verifies_and_keeps_its_bytes() {
+    assert_keeps_its_bytes::<Fp128DenseProjectedI32Terminal>(
+        ProjectedL2Suffix::Terminal,
+        Shift::Response,
+        GOLDEN_TERMINAL_AFTER_SHIFTED,
+        |_| Vec::new(),
     );
 }
 
@@ -525,12 +690,13 @@ fn assert_a_failed_image_check_retries<Cfg: CommitmentConfig<Field = F, ExtField
     golden: &'static str,
 ) {
     common::run_on_large_stack(move || {
-        let fixture = Fixture::<Cfg>::new(suffix, false);
+        let fixture = Fixture::<Cfg>::new(suffix, Shift::Nothing);
         let backend = Forwarding {
             inner: Arc::clone(&fixture.backend),
             hooks: FirstImageCheckFails::default(),
         };
-        let (_, proof) = fixture.prove_and_verify(|data| fixture.prove_on(&backend, data));
+        let (_, proof) =
+            fixture.prove_and_verify(|data| fixture.prove_on(&backend, data), |_| Vec::new());
         assert_eq!(backend.hooks.projections.load(Ordering::SeqCst), 2);
         assert_eq!(backend.hooks.forks.load(Ordering::SeqCst), 2);
         if golden_applies() {

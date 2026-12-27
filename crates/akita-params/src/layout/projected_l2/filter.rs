@@ -102,17 +102,13 @@ impl ChallengeFilter {
         config: &FoldChallengeDistribution,
         draw_dimension: usize,
     ) -> Result<(), AkitaError> {
-        let config = *config;
-        if self == Self::Unfiltered
-            && FoldChallengeDistribution::production_for_ring_dim(draw_dimension).as_ref()
-                != Some(&config)
-        {
+        if self == Self::Unfiltered && !config.is_production_for_ring_dim(draw_dimension) {
             return Err(AkitaError::InvalidSetup(format!(
                 "an unfiltered draw of {config:?}, not the production family at ring \
                  dimension {draw_dimension}"
             )));
         }
-        self.rejection(&config, draw_dimension).map(|_| ())
+        self.rejection(config, draw_dimension).map(|_| ())
     }
 }
 

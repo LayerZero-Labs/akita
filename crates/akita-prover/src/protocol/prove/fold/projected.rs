@@ -8,7 +8,8 @@
 //! check fails continues at the next nonce from the state before it
 //! ([`ProverGrinding::attempt`]). On a level that shifts its response the
 //! successor witness's digits fix the shift, which the attempt sends between
-//! the binding and the seeds. The accepted attempt ends with the level's
+//! the binding and the seeds, with the successor's inner-image shift that the
+//! binding's digits fix. The accepted attempt ends with the level's
 //! message, after which the prover draws `λ`, runs the ring switch, and draws
 //! the Stage 2 batching coefficients.
 
@@ -25,8 +26,9 @@ use akita_projection::Projection;
 use akita_serialization::AkitaSerialize;
 use akita_transcript::{ChallengeCodec, PrivateProofChannel, ProverChannel};
 use akita_types::{
-    projected_l2_message, projected_l2_shift, FpExtEncoding, GrindingReplay, ProjectedL2Message,
-    ProjectedL2Terms, ProverGrinding, ProverGrindingChannel, RingRelationInstance,
+    projected_l2_message, projected_l2_shifts, FpExtEncoding, GrindingReplay,
+    ProjectedL2LevelShifts, ProjectedL2Message, ProjectedL2Shifts, ProjectedL2Terms,
+    ProverGrinding, ProverGrindingChannel, RingRelationInstance,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring, Unreduced};
 
@@ -39,22 +41,32 @@ where
 {
     pub(super) instance: RingRelationInstance<F>,
     pub(super) committed: CommittedNextWitness<F, B::WitnessHandle, B::CommitmentMaterialHandle>,
-    pub(super) front: ProjectedL2Front,
+    pub(super) front: ProjectedL2Front<F>,
+}
+
+/// The top-carry shifts of a level's own segments, sent before its shift message:
+/// `T_E` after its opening payload, `T_T` in its predecessor's shift
+/// message.
+#[derive(Clone, Copy)]
+pub(super) struct SegmentShifts<F> {
+    pub(super) opening: Option<F>,
+    pub(super) inner_image: Option<F>,
 }
 
 /// What a projected-L2 level's accepted attempt bound after its successor
-/// witness: its response shift, one seed per part, the projections sampled
-/// from them, and the level's message.
-pub(super) struct ProjectedL2Front {
-    shift: Option<i128>,
+/// witness: its shift message, one seed per part, the projections sampled
+/// from them, and the level's message, with the shifts of its own segments.
+pub(super) struct ProjectedL2Front<F> {
+    shifts: ProjectedL2Shifts<F>,
+    segment_shifts: SegmentShifts<F>,
     seeds: Vec<[u8; 32]>,
     projections: Vec<Projection>,
     message: ProjectedL2Message,
 }
 
 /// A projected-L2 level's front with its image challenges `λ`.
-pub(super) struct ProjectedL2Challenged<E> {
-    front: ProjectedL2Front,
+pub(super) struct ProjectedL2Challenged<F, E> {
+    front: ProjectedL2Front<F>,
     lambda: Vec<E>,
 }
 
@@ -84,6 +96,7 @@ pub(super) fn attempt_fold<F, E, B, C>(
     next_params: FoldSuccessorParams<'_>,
     expected_output_witness_len: usize,
     next_witness_binding: NextWitnessBindingPolicy,
+    segment_shifts: SegmentShifts<F>,
 ) -> Result<ProjectedFold<F, E, B>, FoldResponseError>
 where
     C: ProverGrindingChannel,
@@ -102,7 +115,14 @@ where
                     instance,
                     witness_handle,
                 },
-            ) = pending.fold_attempt(ctx, groups, replay, level, start)?;
+            ) = pending.fold_attempt(
+                ctx,
+                groups,
+                replay,
+                level,
+                start,
+                segment_shifts.inner_image,
+            )?;
             // A nonce lies below `FOLD_RESPONSE_ATTEMPTS`.
             start = nonce + 1;
             let committed = commit_next_witness::<F, E, B, ProverChannel>(
@@ -114,11 +134,15 @@ where
                 next_witness_binding,
                 witness_handle,
             )?;
-            let shift = match shape.response_shift() {
-                Some(_) => backend.recursive_witness_response_shift(&committed.witness_handle)?,
-                None => None,
+            let shifts = if !shape.has_shift_message() {
+                ProjectedL2Shifts::default()
+            } else {
+                backend.recursive_witness_shifts(
+                    &committed.witness_handle,
+                    &committed.commitment_material_handle,
+                )?
             };
-            projected_l2_shift::<F, _>(replay, level, shape, shift)?;
+            projected_l2_shifts::<F, _>(replay, level, shape, Some(&shifts))?;
             let seeds = replay.projection_seeds(level, shape.parts().len())?;
             let projections = seeds
                 .iter()
@@ -134,12 +158,13 @@ where
                 tracing::info!(level, nonce, "projected L2 image check failed");
                 return Ok(None);
             };
-            projected_l2_message::<F, _>(replay, level, shape, shift, Some(&message))?;
+            projected_l2_message::<F, _>(replay, level, shape, shifts.response, Some(&message))?;
             Ok::<_, FoldResponseError>(Some(ProjectedFold {
                 instance,
                 committed,
                 front: ProjectedL2Front {
-                    shift,
+                    shifts,
+                    segment_shifts,
                     seeds,
                     projections,
                     message,
@@ -152,17 +177,21 @@ where
     }
 }
 
-impl ProjectedL2Front {
+impl<F: Field + CanonicalEncoding> ProjectedL2Front<F> {
+    /// `T_T` of the successor, which this level's shift message carries.
+    pub(super) const fn successor_inner_image_shift(&self) -> Option<F> {
+        self.shifts.successor_inner_image
+    }
+
     /// Draw the level's image challenges `λ`, after its message.
-    pub(super) fn draw_lambda<F, E, C>(
+    pub(super) fn draw_lambda<E, C>(
         self,
         grinding: &mut ProverGrinding<'_, C>,
         level: u32,
         shape: &ProjectedL2Shape,
-    ) -> Result<ProjectedL2Challenged<E>, AkitaError>
+    ) -> Result<ProjectedL2Challenged<F, E>, AkitaError>
     where
         C: ProverGrindingChannel + PrivateProofChannel<F>,
-        F: Field + CanonicalEncoding,
         E: ExtField<F> + ChallengeCodec,
     {
         let lambda = grinding.grinded_ext_challenges::<E>(
@@ -176,12 +205,12 @@ impl ProjectedL2Front {
     }
 }
 
-impl<E: Field> ProjectedL2Challenged<E> {
+impl<F: Field + CanonicalEncoding, E: Field> ProjectedL2Challenged<F, E> {
     /// Draw `ρ_σ` for every square set, then `ρ_{Π,j}` for every part, then
     /// on a shifted level `ρ_{L,k}` for every plane, at the level's
     /// `Stage2Batch` site, after the compression check's coefficient, and
     /// form the level's terms.
-    pub(super) fn terms<F, C>(
+    pub(super) fn terms<C>(
         self,
         grinding: &mut ProverGrinding<'_, C>,
         level: u32,
@@ -189,7 +218,6 @@ impl<E: Field> ProjectedL2Challenged<E> {
     ) -> Result<ProjectedL2Proof<E>, AkitaError>
     where
         C: ProverGrindingChannel + PrivateProofChannel<F>,
-        F: Field + CanonicalEncoding,
         E: ExtField<F> + ChallengeCodec,
     {
         let batching = grinding.grinded_ext_challenges::<E>(
@@ -197,12 +225,25 @@ impl<E: Field> ProjectedL2Challenged<E> {
             shape.stage2_batching_coefficients(),
         )?;
         let ProjectedL2Front {
-            shift,
+            shifts,
+            segment_shifts,
             seeds,
             projections,
             message,
         } = self.front;
-        let terms = ProjectedL2Terms::new(shape, &seeds, &message, shift, &self.lambda, &batching)?;
+        let terms = ProjectedL2Terms::new(
+            shape,
+            &seeds,
+            &message,
+            &ProjectedL2LevelShifts {
+                response: shifts.response,
+                opening: segment_shifts.opening.map(E::lift_base),
+                inner_image: segment_shifts.inner_image.map(E::lift_base),
+                compression_flip: shifts.compression_flip,
+            },
+            &self.lambda,
+            &batching,
+        )?;
         Ok(ProjectedL2Proof { projections, terms })
     }
 }

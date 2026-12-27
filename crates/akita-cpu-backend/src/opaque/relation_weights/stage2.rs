@@ -13,6 +13,17 @@ pub struct CompiledStage2Weights<E: Field> {
     pub(crate) response_norm: Option<ResponseNormFactors<E>>,
     pub(crate) ordinary: RelationWeightDescription<E>,
     pub(crate) linear: Vec<(usize, E)>,
+    /// Sparse `ω₀` weights by increasing cell: `−ω_C` under a projected-L2
+    /// flip bit `f = 1`, empty otherwise.
+    pub(crate) public: Vec<(usize, E)>,
+    /// The recomposed `ê` and `t̂` lanes under the factored relation's common
+    /// alpha factor ([`RelationLaneWeights::take_recomposed_et`]), on a
+    /// projected-L2 level that shifts either.
+    #[cfg_attr(
+        not(feature = "projected-l2"),
+        expect(dead_code, reason = "only the projected-L2 Stage 2 reads the lanes")
+    )]
+    pub(crate) recomposed_et: Option<Vec<E>>,
     /// Present exactly on compressed folds.
     pub(crate) binary: Option<NegativeBinaryTerm<E>>,
 }
@@ -58,6 +69,11 @@ impl<E: Field + Ring> CompiledStage2Weights<E> {
         witness_len: usize,
         domain_len: usize,
     ) -> Result<Option<AdditionalRelationTerms<E>>, AkitaError> {
+        if !self.public.is_empty() {
+            return Err(AkitaError::Internal(
+                "public Stage 2 weights outside a projected L2 level".into(),
+            ));
+        }
         if self.linear.is_empty()
             && self
                 .binary
@@ -249,9 +265,10 @@ where
                 "Stage 2 geometry differs from its relation".into(),
             ));
         }
+        let mut recomposed_et = None;
         let ordinary = match parameters.ring_relation_mode {
             akita_params::RingRelationMode::QuotientLift => {
-                let weights = build_relation_lane_weights(RelationLaneWeightInputs {
+                let mut weights = build_relation_lane_weights(RelationLaneWeightInputs {
                     setup: RelationSetupSource::Matrix(setup),
                     instance,
                     alpha: request.alpha,
@@ -268,6 +285,7 @@ where
                         Stage2OpeningDescription::EvaluationTrace { .. } => None,
                     },
                 })?;
+                recomposed_et = weights.take_recomposed_et();
                 RelationWeightDescription::QuotientFactored(weights.into_factorization()?)
             }
             akita_params::RingRelationMode::ReducedEvaluation => {
@@ -290,7 +308,8 @@ where
                 )?
             }
         };
-        let linear = if parameters.payload_mode.is_compressed()
+        let flipped = terms.compression_flipped();
+        let (linear, public) = if parameters.payload_mode.is_compressed()
             && parameters.ring_relation_mode == akita_params::RingRelationMode::QuotientLift
         {
             let weights = akita_types::build_compression_relation_weights(
@@ -303,9 +322,17 @@ where
                 request.opening_ring_dimension,
                 domain_len,
             )?;
-            weights.into_sparse_entries()?
+            if flipped {
+                weights.into_flipped_sparse_entries()?
+            } else {
+                (weights.into_sparse_entries()?, Vec::new())
+            }
+        } else if flipped {
+            return Err(AkitaError::Internal(
+                "a flip bit without quotient-lift compression weights".into(),
+            ));
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let binary = match (
             terms.compression_binary(),
@@ -329,6 +356,8 @@ where
             response_norm: None,
             ordinary,
             linear,
+            public,
+            recomposed_et,
             binary,
         };
         if let Some(norm) = terms.response_norm() {
@@ -507,6 +536,8 @@ mod tests {
                 live_len: 6,
             },
             linear: Vec::new(),
+            public: Vec::new(),
+            recomposed_et: None,
             binary: None,
         };
         compiled
@@ -544,6 +575,8 @@ mod tests {
             response_norm: None,
             ordinary: RelationWeightDescription::QuotientFactored(factorization),
             linear: prior,
+            public: Vec::new(),
+            recomposed_et: None,
             binary: None,
         };
         compiled
@@ -564,6 +597,8 @@ mod tests {
                 .expect("valid factorization"),
             ),
             linear: Vec::new(),
+            public: Vec::new(),
+            recomposed_et: None,
             binary: None,
         };
         let response_norm = vec![extension(5), E::zero(), extension(6), extension(7)];
@@ -593,6 +628,8 @@ mod tests {
                 live_len: 2,
             },
             linear: Vec::new(),
+            public: Vec::new(),
+            recomposed_et: None,
             binary: None,
         };
         assert!(matches!(

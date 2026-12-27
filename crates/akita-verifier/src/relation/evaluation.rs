@@ -14,7 +14,7 @@ use super::{
     PreparedRelationGroups, QuotientRelationMultipliers, ReducedRelationMultipliers,
     RelationMatrixEvaluator, RelationMatrixGroupEvaluator,
 };
-use crate::setup_contribution::{evaluate_structured_group, DirectScan};
+use crate::setup_contribution::{evaluate_structured_group, DirectScan, StructuredSegmentWeights};
 use akita_algebra::offset_eq::OffsetEqWindow;
 use akita_error::AkitaError;
 use akita_params::{
@@ -22,7 +22,8 @@ use akita_params::{
     RelationRowFamily, RelationWitnessGeometry,
 };
 use akita_types::{
-    AkitaExpandedSetup, FpExtEncoding, PreparedRelationAddress, SetupContributionPlan,
+    AkitaExpandedSetup, FpExtEncoding, PreparedRelationAddress, SegmentShiftScales,
+    SetupContributionPlan,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
 
@@ -49,20 +50,26 @@ impl<E: Field> RelationMatrixEvaluator<E> {
         Ok(prepared.evaluate_relation_weight::<F>()? + prepared.evaluate_setup::<F>(setup)?)
     }
 
-    /// [`Self::eval_flat_at_point`] with its share on the response cells,
-    /// `ω_Z^rec(point)`: the `A` rows' and the consistency rows' weights on
-    /// `ẑ`, which a shifted projected-L2 level's public weight reads
+    /// [`Self::eval_flat_at_point`] with the public weight of a projected-L2
+    /// level's shifted segments, `Σ_g s_g·ω_g^rec(point)` over the segments
+    /// `g` that `scales` gives a scale `s_g = −T_g·μ_g`. `ω_g^rec` is the
+    /// relation weight's share on the cells of `g` that read them
+    /// recomposed: on `ẑ` the consistency rows' and the `A` rows' weights, on
+    /// `ê` the consistency rows', on `t̂` the inner rows'
     /// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
+    /// The `D` and `B` rows read the digits of `ê` and `t̂`, and the quotient
+    /// tail reads `I_R`.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::UnsupportedSchedule`] under reduced evaluation,
     /// and the errors of [`Self::eval_flat_at_point`].
-    pub fn eval_flat_at_point_with_response<F>(
+    pub fn eval_flat_at_point_with_shifts<F>(
         &self,
         point: &[E],
         setup: &AkitaExpandedSetup<F>,
         alpha: E,
+        scales: &SegmentShiftScales<E>,
     ) -> Result<(E, E), AkitaError>
     where
         F: Field + CanonicalEncoding,
@@ -73,9 +80,7 @@ impl<E: Field> RelationMatrixEvaluator<E> {
                 tracing::info_span!("relation_coefficient_functional_preparation").entered();
             PreparedDirectRelation::prepare::<F>(self, point, alpha)?
         };
-        let weight =
-            prepared.evaluate_relation_weight::<F>()? + prepared.evaluate_setup::<F>(setup)?;
-        Ok((weight, prepared.evaluate_response::<F>(setup)?))
+        prepared.evaluate_with_shifts::<F>(setup, scales)
     }
 
     /// Evaluate quotient-lift relation weights using an authenticated deferred
@@ -425,13 +430,10 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
         E: FpExtEncoding<F> + Ring + ExtField<F>,
     {
         match self {
-            Self::Quotient { relation, scan } => relation.evaluate_structured(|group| {
-                scan.evaluate_structured_group_cached::<F>(
-                    group.group_id,
-                    &group.multipliers.c_alphas,
-                    &group.multipliers.opening_a_evals,
-                )
-            }),
+            Self::Quotient { relation, scan } => {
+                Self::quotient_structured_segments::<F>(relation, scan)
+                    .map(StructuredSegmentWeights::total)
+            }
             Self::Reduced { relation, scan } => {
                 let _span = tracing::info_span!("relation_structured_groups").entered();
                 relation.groups.iter().try_fold(E::zero(), |sum, group| {
@@ -457,34 +459,70 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
         }
     }
 
-    /// The relation weight's share on the response cells: the consistency
-    /// rows' structured weight on `ẑ` and the `A` role's setup share. The
-    /// quotient tail reads `I_R`, and the other structured and setup terms
-    /// read `ê` and `t̂`.
-    fn evaluate_response<F>(&self, setup: &AkitaExpandedSetup<F>) -> Result<E, AkitaError>
+    /// Every group's structured terms by segment, with the common alpha
+    /// factor applied.
+    fn quotient_structured_segments<F>(
+        relation: &QuotientRelation<'a, E>,
+        scan: &DirectScan<E>,
+    ) -> Result<StructuredSegmentWeights<E>, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: ExtField<F>,
+    {
+        let _span = tracing::info_span!("relation_structured_groups").entered();
+        let segments = relation.groups.iter().try_fold(
+            StructuredSegmentWeights::default(),
+            |sum, group| {
+                Ok::<_, AkitaError>(
+                    sum + scan.evaluate_structured_segments_cached::<F>(
+                        group.group_id,
+                        &group.multipliers.c_alphas,
+                        &group.multipliers.opening_a_evals,
+                    )?,
+                )
+            },
+        )?;
+        Ok(segments.scale(relation.point.common_alpha_evaluation()))
+    }
+
+    /// The relation weight and the public weight of the shifted segments
+    /// ([`RelationMatrixEvaluator::eval_flat_at_point_with_shifts`]).
+    fn evaluate_with_shifts<F>(
+        &self,
+        setup: &AkitaExpandedSetup<F>,
+        scales: &SegmentShiftScales<E>,
+    ) -> Result<(E, E), AkitaError>
     where
         F: Field + CanonicalEncoding,
         E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F>,
     {
-        let _span = tracing::info_span!("relation_response_weight").entered();
-        match self {
-            Self::Quotient { relation, scan } => {
-                let structured = relation.groups.iter().try_fold(E::zero(), |sum, group| {
-                    Ok::<_, AkitaError>(
-                        sum + scan.evaluate_structured_response_cached::<F>(
-                            group.group_id,
-                            &group.multipliers.c_alphas,
-                            &group.multipliers.opening_a_evals,
-                        )?,
-                    )
-                })?;
-                Ok(relation.point.common_alpha_evaluation()
-                    * (structured + scan.evaluate_direct_a_role::<F>(setup)?))
-            }
-            Self::Reduced { .. } => Err(AkitaError::UnsupportedSchedule(
-                "the response cells' relation weight under reduced evaluation".into(),
-            )),
-        }
+        let Self::Quotient { relation, scan } = self else {
+            return Err(AkitaError::UnsupportedSchedule(
+                "a shifted segment's relation weight under reduced evaluation".into(),
+            ));
+        };
+        let segments = Self::quotient_structured_segments::<F>(relation, scan)?;
+        let weight = segments.total()
+            + self.evaluate_quotient_tail::<F>()?
+            + self.evaluate_setup::<F>(setup)?;
+        let response = scales
+            .response
+            .map(|scale| {
+                let _span = tracing::info_span!("relation_response_weight").entered();
+                let a_role = relation.point.common_alpha_evaluation()
+                    * scan.evaluate_direct_a_role::<F>(setup)?;
+                Ok::<_, AkitaError>(scale * (segments.response + a_role))
+            })
+            .transpose()?;
+        let shifts = [
+            response,
+            scales.opening.map(|scale| scale * segments.opening),
+            scales.inner_image.map(|scale| scale * segments.inner_image),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(E::zero(), |sum, term| sum + term);
+        Ok((weight, shifts))
     }
 
     pub(crate) fn evaluate_relation_weight<F>(&self) -> Result<E, AkitaError>

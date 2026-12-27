@@ -223,7 +223,8 @@ fn complete_candidate(
     assert_eq!(params.open().digits.log_basis, 3);
     let (terminal_params, linf_cap) =
         akita_params::TerminalFoldParams::try_from_expanded_group(params.clone())
-            .expect("terminal parameters");
+            .expect("terminal parameters")
+            .expect("an admissible terminal");
     let response_shape = akita_params::TerminalResponseShape::derive(
         &terminal_params,
         linf_cap,

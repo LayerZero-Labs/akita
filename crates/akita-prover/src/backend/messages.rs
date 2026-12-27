@@ -88,6 +88,7 @@ pub struct RecursiveWitnessBuildStart<F: Field, E: Field, BuildHandle> {
     public_groups: Vec<crate::backend::PreparedRelationGroupPublic<F, E>>,
     opening_payload: akita_types::RingVec<F>,
     opening_payload_ring_dimension: usize,
+    opening_shift: Option<F>,
     build_handle: BuildHandle,
 }
 
@@ -97,14 +98,22 @@ impl<F: Field, E: Field, BuildHandle> RecursiveWitnessBuildStart<F, E, BuildHand
         public_groups: Vec<crate::backend::PreparedRelationGroupPublic<F, E>>,
         opening_payload: akita_types::RingVec<F>,
         opening_payload_ring_dimension: usize,
+        opening_shift: Option<F>,
         build_handle: BuildHandle,
     ) -> Self {
         Self {
             public_groups,
             opening_payload,
             opening_payload_ring_dimension,
+            opening_shift,
             build_handle,
         }
+    }
+
+    /// `T_E`, whose `x̄ + T_E·1` the opening digits behind the payload
+    /// decompose, on a projected-L2 level that shifts them.
+    pub const fn opening_shift(&self) -> Option<F> {
+        self.opening_shift
     }
 
     /// Public relation-group descriptions.

@@ -115,8 +115,9 @@ where
 ///   Those matrices are keyed apart from the shared matrix and are not part
 ///   of its capacity.
 /// - Under [`akita_params::SetupMode::Defer`] the schedule shifts no
-///   projected-L2 response: a shifted level's verifier evaluates the `A`
-///   role's setup share itself ([`FoldSchedule::shifts_a_projected_response`]).
+///   projected-L2 segment: a shifted level's verifier evaluates its relation
+///   weight from its own setup scan
+///   ([`FoldSchedule::shifts_a_projected_segment`]).
 ///
 /// # Errors
 ///
@@ -128,7 +129,7 @@ pub fn verifier_schedule_fits_setup(
     layout: &OpeningClaimsLayout,
     mode: akita_params::SetupMode,
 ) -> Result<bool, AkitaError> {
-    if mode == akita_params::SetupMode::Defer && schedule.shifts_a_projected_response() {
+    if mode == akita_params::SetupMode::Defer && schedule.shifts_a_projected_segment() {
         return Ok(false);
     }
     let required = verifier_setup_matrix_capacity_for_schedule(schedule, layout, mode)?;

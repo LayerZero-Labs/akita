@@ -19,6 +19,10 @@ pub(crate) struct OuterCommitPlan {
     log_basis_outer: u32,
     /// Canonical slicing and padding geometry.
     geometry: CommitmentSliceGeometry,
+    /// Whether the digits `t̂` committed here decompose `x̄ + T_T·1`, for a
+    /// successor projected-L2 level that shifts its inner image.
+    #[cfg(feature = "projected-l2")]
+    shifts_inner_image: bool,
 }
 
 impl OuterCommitPlan {
@@ -50,6 +54,8 @@ impl OuterCommitPlan {
             num_digits_outer,
             log_basis_outer,
             geometry,
+            #[cfg(feature = "projected-l2")]
+            shifts_inner_image: false,
         })
     }
 
@@ -86,6 +92,13 @@ impl OuterCommitPlan {
     /// Canonical source slicing and padding geometry.
     pub(crate) const fn geometry(&self) -> &CommitmentSliceGeometry {
         &self.geometry
+    }
+
+    /// Whether the committed digits `t̂` decompose `x̄ + T_T·1`
+    /// ([`OuterCommitOutput`](crate::commitment::OuterCommitOutput)).
+    #[cfg(feature = "projected-l2")]
+    pub(crate) const fn shifts_inner_image(&self) -> bool {
+        self.shifts_inner_image
     }
 }
 
@@ -198,12 +211,24 @@ impl CommitmentExecutionPlan {
             .checked_add(1)
             .ok_or_else(|| AkitaError::InvalidSetup("fold level overflow".into()))?;
         params.validate_commitment_request(logical_fold_level, num_polynomials)?;
-        Self::from_profile(
+        let plan = Self::from_profile(
             owner_fold_level,
             &params.own_group().profile,
             params.payload_mode,
             params.ring_relation_mode,
-        )
+        )?;
+        #[cfg(feature = "projected-l2")]
+        let plan = {
+            let mut plan = plan;
+            if let Some(uncompressed) = plan.uncompressed.as_mut() {
+                uncompressed.outer.shifts_inner_image = params
+                    .projected_l2
+                    .as_ref()
+                    .is_some_and(|form| form.shifts.inner_image);
+            }
+            plan
+        };
+        Ok(plan)
     }
 
     /// Build a terminal A-only plan for the predecessor fold whose stack

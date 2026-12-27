@@ -9,6 +9,8 @@ use crate::stages::opening_claims::{
     finalize_claims, prepare_single_field_suffix_groups, verify_coefficient_packing_suffix_prefix,
     verify_extension_claim_suffix_prefix, FoldClaimMaterial, PreparedFoldOpeningPoint,
 };
+#[cfg(feature = "projected-l2")]
+use crate::stages::projected_l2::SegmentShifts;
 use akita_error::AkitaError;
 use akita_params::{
     BasisMode, CommittedGroupParams, FoldParams, FoldPredecessor, FoldProofShape, FoldSchedule,
@@ -16,6 +18,8 @@ use akita_params::{
 };
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
+#[cfg(feature = "projected-l2")]
+use akita_types::projected_l2_opening_shift;
 use akita_types::{
     AkitaVerifierSetup, FpExtEncoding, OpeningClaims, PolynomialGroupClaims, RingVec,
 };
@@ -28,18 +32,23 @@ pub(super) struct SuffixVerifierState<F: Field, E: Field, V = E> {
     pub basis: BasisMode,
     pub witness_len: usize,
     pub setup_prefix_opening: Option<SetupPrefixOpening<E>>,
+    /// `T_T` of this level's `t̂`, from the predecessor's shift message.
+    #[cfg(feature = "projected-l2")]
+    pub inner_image_shift: Option<F>,
 }
 
 impl<F: Field, E: Field, V> SuffixVerifierState<F, E, V> {
-    /// The continuation the root fold hands the first recursive fold.
-    pub(super) fn from_root(root: super::FoldVerifyOutput<F, E, V>, witness_len: usize) -> Self {
+    /// The continuation `output` hands the next recursive fold.
+    pub(super) fn from_fold(output: super::FoldVerifyOutput<F, E, V>, witness_len: usize) -> Self {
         Self {
-            opening_point: root.challenges,
-            opening: root.opening,
-            witness: root.next_witness,
+            opening_point: output.challenges,
+            opening: output.opening,
+            witness: output.next_witness,
             basis: BasisMode::Lagrange,
             witness_len,
-            setup_prefix_opening: root.setup_prefix_opening,
+            setup_prefix_opening: output.setup_prefix_opening,
+            #[cfg(feature = "projected-l2")]
+            inner_image_shift: output.successor_inner_image_shift,
         }
     }
 }
@@ -281,6 +290,22 @@ where
         level,
         &fold_shape.opening_payload_geometry(),
     )?;
+    #[cfg(feature = "projected-l2")]
+    let segment_shifts = SegmentShifts {
+        opening: fold_shape
+            .projected_l2()
+            .map(|shape| {
+                projected_l2_opening_shift::<F, _>(
+                    grinding,
+                    level,
+                    shape.opening_shift().is_some(),
+                    None,
+                )
+            })
+            .transpose()?
+            .flatten(),
+        inner_image: current_state.inner_image_shift,
+    };
     let prefix = finalize_claims::<F, E, _>(&opening_batch, material, grinding, level)?;
     let commitment_payloads =
         suffix_commitment_payloads::<F, E>(setup, lp, &opening_batch, witness)?;
@@ -298,6 +323,8 @@ where
         next_opening_source_len,
         stage3,
         evaluation_trace_basis: current_state.basis,
+        #[cfg(feature = "projected-l2")]
+        segment_shifts,
     })
 }
 
@@ -345,14 +372,10 @@ where
         &schedule.terminal,
     )?;
     let output = verify_fold(setup, grinding, prepared, setup_policy)?;
-    Ok(SuffixVerifierState {
-        opening_point: output.challenges,
-        opening: output.opening,
-        witness: output.next_witness,
-        basis: BasisMode::Lagrange,
-        witness_len: step.output_witness_len,
-        setup_prefix_opening: output.setup_prefix_opening,
-    })
+    Ok(SuffixVerifierState::from_fold(
+        output,
+        step.output_witness_len,
+    ))
 }
 
 pub(super) fn verify_suffix<F, E>(

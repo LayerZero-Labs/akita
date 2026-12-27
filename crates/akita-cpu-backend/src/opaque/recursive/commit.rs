@@ -51,6 +51,7 @@ impl CpuWitnessHandle {
             logical: inner,
             committed: None,
             response_shift: None,
+            compression_flip: None,
         })
     }
 
@@ -77,6 +78,7 @@ impl CpuWitnessHandle {
                 .map(|witness| witness.align_for_commitment_ring_dim(ring_dim))
                 .transpose()?,
             response_shift: self.response_shift,
+            compression_flip: self.compression_flip,
         })
     }
 
@@ -256,22 +258,31 @@ where
         )?;
         let source = witness.commitment_source();
         let sources: [&dyn crate::commitment::CommitmentSource<F>; 1] = [&source];
-        let (public, state) = match execution.mode() {
+        let output = match execution.mode() {
             crate::commitment::CommitmentExecutionMode::Full => {
-                let (public, state) = executor.execute_full(&execution, &sources)?.into_parts();
-                (Some(public), state)
+                Some(executor.execute_full(&execution, &sources)?)
             }
             crate::commitment::CommitmentExecutionMode::Uncompressed => {
-                let (public, state) = executor
-                    .execute_uncompressed(&execution, &sources)?
-                    .into_parts();
+                Some(executor.execute_uncompressed(&execution, &sources)?)
+            }
+            crate::commitment::CommitmentExecutionMode::InnerOnly => None,
+        };
+        #[cfg(feature = "projected-l2")]
+        let inner_image_shift = output
+            .as_ref()
+            .and_then(crate::commitment::CommitmentExecutionOutput::inner_image_shift);
+        let (public, state) = match output {
+            Some(output) => {
+                let (public, state) = output.into_parts();
                 (Some(public), state)
             }
-            crate::commitment::CommitmentExecutionMode::InnerOnly => {
-                (None, executor.execute_inner(&execution, &sources)?)
-            }
+            None => (None, executor.execute_inner(&execution, &sources)?),
         };
         let mut material = crate::opaque::CpuCommitmentMaterial::from_state(state, &execution, 1)?;
+        #[cfg(feature = "projected-l2")]
+        {
+            material.inner_image_shift = inner_image_shift;
+        }
         let successor = self.next_level_binding(parent.clone())?;
         material.bind(successor.clone());
         material.bind_commitment(successor.operation_id(), public.clone());

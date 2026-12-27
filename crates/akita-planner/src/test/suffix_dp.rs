@@ -329,7 +329,8 @@ fn query_prefix_checks_cached_suffix_against_the_complete_root_path() {
     let successor_params = params.clone().with_decomp(4, 4096, 2, 2, 2).unwrap();
     let (terminal_params, linf_cap) =
         akita_params::TerminalFoldParams::try_from_expanded_group(params.clone())
-            .expect("terminal parameters");
+            .expect("terminal parameters")
+            .expect("an admissible terminal");
     let response_shape = akita_params::TerminalResponseShape::derive(
         &terminal_params,
         linf_cap,

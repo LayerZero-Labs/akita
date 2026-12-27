@@ -1,8 +1,14 @@
 use super::*;
 
-/// Like [`terminal_direct_suffix_cost`], but returns `None` when the fold at
-/// `terminal_fold_level` is multi-chunk. The suffix DP uses this to skip the
-/// fold-then-direct branch without aborting fold-then-fold exploration.
+/// The terminal-direct response of `terminal_lp` and its estimated bytes, or
+/// `None` when the geometry cannot carry one: a multi-chunk last fold level,
+/// an input length that is not a multiple of the A-ring dimension, a fold
+/// that is not a scalar flat fold, or a fixed inner matrix that cannot admit
+/// the directly checked response; or, for a terminal reading a projected-L2
+/// witness, the refusals [`projected_terminal_cost`] names: an L-infinity
+/// guide, a non-production family, no secure Euclidean row at the cap, or a
+/// prover-backend or cell-width refusal (`AkitaError::UnsupportedSchedule`).
+/// Every other refusal is an error.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_terminal_direct_suffix_cost(
     policy: &PlannerPolicy,
@@ -11,49 +17,10 @@ pub(crate) fn try_terminal_direct_suffix_cost(
     field_bits: u32,
     key: PolynomialGroupLayout,
     terminal_fold_level: usize,
-    opening_layout: Option<&OpeningClaimsLayout>,
     source_moment: Option<crate::response_model::SourceMomentEstimate>,
     projected_source: Option<ProjectedSource>,
     route_guide: Option<CandidateInnerRoute>,
 ) -> Result<Option<(CandidateTerminalResponse, usize)>, AkitaError> {
-    if terminal_lp.witness_chunk.num_chunks > 1 {
-        return Ok(None);
-    }
-    let result = terminal_direct_suffix_cost(
-        policy,
-        input_witness_len,
-        terminal_lp,
-        field_bits,
-        key,
-        terminal_fold_level,
-        opening_layout,
-        source_moment,
-        projected_source,
-        route_guide,
-    );
-    match result {
-        Ok(candidate) => Ok(Some(candidate)),
-        // Candidate construction is an optimization search. A geometry whose
-        // fixed inner matrix cannot admit the directly checked terminal response is
-        // infeasible, not a fatal planner error.
-        Err(AkitaError::InvalidSetup(_)) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn terminal_direct_suffix_cost(
-    policy: &PlannerPolicy,
-    input_witness_len: usize,
-    terminal_lp: &CommittedGroupParams,
-    field_bits: u32,
-    key: PolynomialGroupLayout,
-    terminal_fold_level: usize,
-    opening_layout: Option<&OpeningClaimsLayout>,
-    source_moment: Option<crate::response_model::SourceMomentEstimate>,
-    projected_source: Option<ProjectedSource>,
-    route_guide: Option<CandidateInnerRoute>,
-) -> Result<(CandidateTerminalResponse, usize), AkitaError> {
     // Scalar same-point root fold: polynomial count at the root, 1 recursively.
     let num_polynomials = if terminal_fold_level == 0 {
         key.num_polynomials()
@@ -62,23 +29,14 @@ pub(crate) fn terminal_direct_suffix_cost(
     };
     // The terminal-direct (cleartext) witness is single-chunk by construction:
     // the prover emits the global folded response and one shared `r̂` tail, so
-    // chunking the cleartext tail is unsupported. The last fold level must be
-    // single-chunk (only the leading activated levels are chunked). Reject here
-    // to match `resolve.rs` and avoid a cryptic prover-side layout mismatch.
-    if terminal_lp.witness_chunk.num_chunks > 1 {
-        return Err(AkitaError::InvalidSetup(
-            "terminal-direct witness does not support a multi-chunk last fold level".to_string(),
-        ));
-    }
-    if !input_witness_len.is_multiple_of(terminal_lp.d_a()) {
-        return Err(AkitaError::InvalidSetup(
-            "terminal-direct input length must be divisible by its A-ring dimension".to_string(),
-        ));
-    }
-    if opening_layout.is_some() || num_polynomials != 1 || terminal_lp.has_preceding_groups() {
-        return Err(AkitaError::InvalidSetup(
-            "terminal direct response must be a scalar flat fold".to_string(),
-        ));
+    // chunking the cleartext tail is unsupported. Only the leading activated
+    // levels are chunked, as `resolve.rs` requires.
+    if terminal_lp.witness_chunk.num_chunks > 1
+        || !input_witness_len.is_multiple_of(terminal_lp.d_a())
+        || num_polynomials != 1
+        || terminal_lp.has_preceding_groups()
+    {
+        return Ok(None);
     }
     if let Some(source) = projected_source {
         return projected_terminal_cost(
@@ -92,8 +50,11 @@ pub(crate) fn terminal_direct_suffix_cost(
         );
     }
     let rule = akita_params::TerminalSource::DigitRange.fold_challenge_rule();
-    let (mut terminal_params, certified_linf_cap) =
-        akita_params::TerminalFoldParams::try_from_expanded_group(terminal_lp.clone())?;
+    let Some((mut terminal_params, certified_linf_cap)) =
+        akita_params::TerminalFoldParams::try_from_expanded_group(terminal_lp.clone())?
+    else {
+        return Ok(None);
+    };
     if route_guide != Some(CandidateInnerRoute::Linf) {
         if let Some(l2_challenge) =
             akita_challenges::selective_l2_challenge_config(terminal_params.d_a())
@@ -179,17 +140,18 @@ pub(crate) fn terminal_direct_suffix_cost(
         response_shape: witness_shape,
         estimated_payload_bytes: estimated_terminal_bytes,
     };
-    Ok((direct, estimated_terminal_bytes))
+    Ok(Some((direct, estimated_terminal_bytes)))
 }
 
 /// Extension seam: projected L2 norm check (#538). A terminal reading the
 /// witness `source` of a projected-L2 fold: it draws the production family
 /// unfiltered, and its A route is L2 at the fold attempt's acceptance cap
 /// ([`akita_params::TerminalFoldParams::projected_acceptance_cap`]), priced
-/// at that family's collision operator bound over one `Direct` shape. A
-/// terminal whose cells or response carrier cannot hold its honest response,
-/// or whose reading of the witness the prover backend refuses, is
-/// infeasible.
+/// at that family's collision operator bound over one `Direct` shape. It is
+/// infeasible (`None`) under a guide that fixes an L-infinity route, on
+/// another family, without a secure Euclidean row at that cap, or when the
+/// prover backend refuses its reading of the witness or its response, or the
+/// policy's cells cannot hold its `X_term` (`AkitaError::UnsupportedSchedule`).
 fn projected_terminal_cost(
     policy: &PlannerPolicy,
     input_witness_len: usize,
@@ -198,25 +160,26 @@ fn projected_terminal_cost(
     terminal_fold_level: usize,
     source: ProjectedSource,
     route_guide: Option<CandidateInnerRoute>,
-) -> Result<(CandidateTerminalResponse, usize), AkitaError> {
-    let infeasible = |reason: &str| {
-        AkitaError::InvalidSetup(format!(
-            "a terminal reading a projected-L2 witness: {reason}"
-        ))
-    };
+) -> Result<Option<(CandidateTerminalResponse, usize)>, AkitaError> {
     if route_guide == Some(CandidateInnerRoute::Linf) {
-        return Err(infeasible("the guide fixes an L-infinity route"));
+        return Ok(None);
     }
     let rule = akita_params::TerminalSource::ProjectedL2.fold_challenge_rule();
     let mut terminal_params =
         akita_params::TerminalFoldParams::from_expanded_group(terminal_lp.clone());
+    if !terminal_params
+        .fold_challenge_config
+        .is_production_for_ring_dim(terminal_params.d_a())
+    {
+        return Ok(None);
+    }
     let family = terminal_params.fold_challenge_family(rule)?;
     let cap = terminal_params.projected_acceptance_cap(policy.claim_ext_degree, source.energy)?;
     let physical_response_len = terminal_params
         .inner_width()
         .checked_mul(terminal_params.d_a())
         .ok_or_else(|| AkitaError::InvalidSetup("terminal response length overflow".into()))?;
-    terminal_params.inner.matrix = akita_schedules::planner_support::l2_inner_matrix(
+    let Some(matrix) = akita_schedules::planner_support::l2_inner_matrix(
         policy,
         terminal_params.d_a(),
         terminal_params.inner_width(),
@@ -226,7 +189,10 @@ fn projected_terminal_cost(
             physical_response_len,
         },
     )?
-    .ok_or_else(|| infeasible("no secure Euclidean row at its acceptance cap"))?;
+    else {
+        return Ok(None);
+    };
+    terminal_params.inner.matrix = matrix;
     let producer = terminal_fold_level.checked_sub(1).ok_or_else(|| {
         AkitaError::Internal("a terminal reading a projected-L2 witness at the root".into())
     })?;
@@ -251,7 +217,7 @@ fn projected_terminal_cost(
         });
     match admitted {
         Ok(_) => {}
-        Err(AkitaError::UnsupportedSchedule(reason)) => return Err(infeasible(&reason)),
+        Err(AkitaError::UnsupportedSchedule(_)) => return Ok(None),
         Err(error) => return Err(error),
     }
     // Every honest accepted response has coefficients within
@@ -278,7 +244,7 @@ fn projected_terminal_cost(
         response_shape: witness_shape,
         estimated_payload_bytes: estimated_terminal_bytes,
     };
-    Ok((direct, estimated_terminal_bytes))
+    Ok(Some((direct, estimated_terminal_bytes)))
 }
 
 #[cfg(test)]
@@ -301,7 +267,7 @@ mod tests {
             2,
             challenge,
         );
-        let error = terminal_direct_suffix_cost(
+        let terminal = try_terminal_direct_suffix_cost(
             &policy,
             257,
             &params,
@@ -311,12 +277,9 @@ mod tests {
             None,
             None,
             None,
-            None,
         )
-        .expect_err("nondivisible terminal input");
-        assert!(
-            matches!(error, AkitaError::InvalidSetup(message) if message.contains("divisible"))
-        );
+        .expect("terminal pricing");
+        assert!(terminal.is_none());
     }
 
     #[test]
@@ -351,19 +314,20 @@ mod tests {
             .expect("terminal candidates")
             .into_iter()
             .find(|candidate| {
-                terminal_direct_suffix_cost(
+                try_terminal_direct_suffix_cost(
                     &policy,
                     request.current_witness_len,
                     candidate,
                     policy.decomposition.field_bits(),
                     PolynomialGroupLayout::singleton(1),
                     request.fold_level,
-                    None,
                     source_moment,
                     None,
                     None,
                 )
-                .is_ok_and(|(terminal, _)| {
+                .ok()
+                .flatten()
+                .is_some_and(|(terminal, _)| {
                     matches!(
                         terminal.params.inner.matrix.security_route(),
                         InnerCommitSecurityRoute::L2 { .. }
@@ -372,18 +336,18 @@ mod tests {
             })
             .expect("fixture where unguided terminal pricing prefers L2");
 
-        let (guided, _) = terminal_direct_suffix_cost(
+        let (guided, _) = try_terminal_direct_suffix_cost(
             &policy,
             request.current_witness_len,
             &candidate,
             policy.decomposition.field_bits(),
             PolynomialGroupLayout::singleton(1),
             request.fold_level,
-            None,
             source_moment,
             None,
             Some(CandidateInnerRoute::Linf),
         )
+        .expect("terminal pricing")
         .expect("the frozen Linf terminal remains feasible");
         assert!(matches!(
             guided.params.inner.matrix.security_route(),
@@ -398,32 +362,30 @@ mod tests {
             .expect("terminal candidates")
             .into_iter()
             .find_map(|candidate| {
-                let (unguided, _) = terminal_direct_suffix_cost(
+                let (unguided, _) = try_terminal_direct_suffix_cost(
                     &policy,
                     request.current_witness_len,
                     &candidate,
                     policy.decomposition.field_bits(),
                     PolynomialGroupLayout::singleton(1),
                     request.fold_level,
-                    None,
                     source_moment,
                     None,
                     None,
                 )
-                .ok()?;
-                let (guided, _) = terminal_direct_suffix_cost(
+                .ok()??;
+                let (guided, _) = try_terminal_direct_suffix_cost(
                     &policy,
                     request.current_witness_len,
                     &candidate,
                     policy.decomposition.field_bits(),
                     PolynomialGroupLayout::singleton(1),
                     request.fold_level,
-                    None,
                     source_moment,
                     None,
                     Some(CandidateInnerRoute::L2),
                 )
-                .ok()?;
+                .ok()??;
                 (matches!(
                     unguided.params.inner.matrix.security_route(),
                     InnerCommitSecurityRoute::Linf(_)

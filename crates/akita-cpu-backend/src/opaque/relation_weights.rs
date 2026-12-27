@@ -293,6 +293,13 @@ where
         physical_field_len,
         setup_is_deferred,
     )?;
+    if lp
+        .projected_l2
+        .as_ref()
+        .is_some_and(|form| form.shifts.opening || form.shifts.inner_image)
+    {
+        weights.track_recomposed_et();
+    }
     let lane_alpha_powers = weights.lane_alpha_powers();
     let packing_a_ring_dims = pack_relation_events::<F, E>(
         &mut weights,
@@ -395,6 +402,18 @@ where
             d_setup_accs.as_ref(),
             b_setup_accs.as_ref(),
         )?;
+        if let Some(recomposed) = weights.recomposed_et_mut() {
+            scatter_et(
+                group_plan,
+                &compilation.witness_layout,
+                recomposed,
+                relation_coefficient_block_len,
+                &challenge_lanes,
+                &lane_alpha_powers,
+                None,
+                None,
+            )?;
+        }
         let slice_geometry = &group_plan.witness.slice_geometry;
         let blinding_cols = slice_geometry.blinding_cols();
         if blinding_cols != 0 {

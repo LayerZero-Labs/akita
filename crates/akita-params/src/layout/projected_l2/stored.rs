@@ -3,7 +3,9 @@
 
 use super::response_cap::digit_range_cap;
 #[cfg(any(test, feature = "test-support"))]
-use super::response_cap::{shifted_plane_cap, shifted_plane_cells};
+use super::response_cap::{shifted_envelope_overflow, shifted_plane_cap, shifted_plane_cells};
+#[cfg(any(test, feature = "test-support"))]
+use super::shift::shifted_field_segment_cap;
 use super::{response_plane_envelope, ChallengeFilter};
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
 use crate::{CommittedGroupParams, GadgetDigits, SegmentBound};
@@ -86,25 +88,141 @@ pub struct ProjectedPart {
     pub honest_abort_bits: u32,
 }
 
-/// The shifts the prover of a projected-L2 level sends
+/// The shifts and flip bit the prover of a projected-L2 level sends
 /// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
 /// Without one the level's messages, transcript and stored encodings are
 /// those of an unshifted level.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
-#[serde(deny_unknown_fields)]
+///
+/// Text formats store the fields that are set; binary formats and the level
+/// descriptor store one byte of flags ([`Self::flags`]). A form that shifts
+/// only its response is `{"response":true}` in text and the byte `1`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ProjectedShifts {
     /// Whether the response digits `ẑ` decompose `z + T·1` for a public shift
     /// `T` the prover sends; the digit-norm route alone admits it.
     pub response: bool,
+    /// Whether the committed compression digits `y'` stand for
+    /// `y = (1 − 2f)·y' − f` for a public flip bit `f` the prover sends.
+    pub compression_flip: bool,
+    /// Whether the opening digits `ê` decompose `x̄ + T_E·1` for a public
+    /// shift `T_E ∈ F_q` the prover sends with the level's opening payload
+    /// (top-carry shift); a level after the root alone admits it.
+    pub opening: bool,
+    /// Whether the inner-image digits `t̂` decompose `x̄ + T_T·1` for a public
+    /// shift `T_T ∈ F_q` the predecessor's prover sends in its shift message,
+    /// after the binding that fixes `t̂` (top-carry shift); a projected-L2
+    /// predecessor alone admits it.
+    pub inner_image: bool,
 }
+
+/// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::response`].
+const RESPONSE_SHIFT_FLAG: u8 = 1;
+/// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::compression_flip`].
+const COMPRESSION_FLIP_FLAG: u8 = 1 << 1;
+/// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::opening`].
+const OPENING_SHIFT_FLAG: u8 = 1 << 2;
+/// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::inner_image`].
+const INNER_IMAGE_SHIFT_FLAG: u8 = 1 << 3;
 
 impl ProjectedShifts {
     /// Whether the level shifts nothing.
     #[must_use]
     pub const fn is_none(&self) -> bool {
-        !self.response
+        self.flags() == 0
+    }
+
+    /// Whether the level shifts `ẑ`, `ê` or `t̂`
+    /// ([`ProjectedL2Shape::shifts_a_segment`](super::ProjectedL2Shape::shifts_a_segment)).
+    #[must_use]
+    pub const fn shifts_a_segment(&self) -> bool {
+        self.response || self.opening || self.inner_image
+    }
+
+    /// One bit per field: bit 0 the response shift, bit 1 the compression
+    /// flip bit, bit 2 the opening shift, bit 3 the inner-image shift.
+    #[must_use]
+    pub const fn flags(&self) -> u8 {
+        let mut flags = 0;
+        if self.response {
+            flags |= RESPONSE_SHIFT_FLAG;
+        }
+        if self.compression_flip {
+            flags |= COMPRESSION_FLIP_FLAG;
+        }
+        if self.opening {
+            flags |= OPENING_SHIFT_FLAG;
+        }
+        if self.inner_image {
+            flags |= INNER_IMAGE_SHIFT_FLAG;
+        }
+        flags
+    }
+
+    /// The shifts of `flags`; `None` when a bit names no field.
+    #[must_use]
+    pub const fn from_flags(flags: u8) -> Option<Self> {
+        if flags
+            & !(RESPONSE_SHIFT_FLAG
+                | COMPRESSION_FLIP_FLAG
+                | OPENING_SHIFT_FLAG
+                | INNER_IMAGE_SHIFT_FLAG)
+            != 0
+        {
+            return None;
+        }
+        Some(Self {
+            response: flags & RESPONSE_SHIFT_FLAG != 0,
+            compression_flip: flags & COMPRESSION_FLIP_FLAG != 0,
+            opening: flags & OPENING_SHIFT_FLAG != 0,
+            inner_image: flags & INNER_IMAGE_SHIFT_FLAG != 0,
+        })
+    }
+}
+
+/// [`ProjectedShifts`]' text form: the fields that are set.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "ProjectedShifts", deny_unknown_fields)]
+struct TextShifts {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    response: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    compression_flip: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    opening: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    inner_image: bool,
+}
+
+impl serde::Serialize for ProjectedShifts {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            TextShifts {
+                response: self.response,
+                compression_flip: self.compression_flip,
+                opening: self.opening,
+                inner_image: self.inner_image,
+            }
+            .serialize(serializer)
+        } else {
+            serializer.serialize_u8(self.flags())
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectedShifts {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            let text = TextShifts::deserialize(deserializer)?;
+            return Ok(Self {
+                response: text.response,
+                compression_flip: text.compression_flip,
+                opening: text.opening,
+                inner_image: text.inner_image,
+            });
+        }
+        let flags = u8::deserialize(deserializer)?;
+        Self::from_flags(flags)
+            .ok_or_else(|| serde::de::Error::custom("projected L2 shift flags name no shift"))
     }
 }
 
@@ -376,6 +494,45 @@ impl ProjectedL2Params {
         })
     }
 
+    /// Shift the field segment `cells`, the opening or inner-image digits
+    /// over `digits`, whose one square set is the whole segment: set its
+    /// flag and hold the set at the top-carry envelope of the segment's scalars.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for any other cells, a segment
+    /// of several square sets, or an envelope that overflows.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shift_field_segment(
+        &mut self,
+        cells: ProjectedCells,
+        digits: GadgetDigits,
+    ) -> Result<(), AkitaError> {
+        let shifted = match cells {
+            ProjectedCells::Opening => &mut self.shifts.opening,
+            ProjectedCells::InnerImage => &mut self.shifts.inner_image,
+            _ => {
+                return Err(AkitaError::InvalidSetup(
+                    "only the opening and inner-image digits take a top-carry shift".into(),
+                ))
+            }
+        };
+        *shifted = true;
+        let mut pieces = self.pieces.iter_mut().filter(|piece| piece.cells == cells);
+        let (Some(piece), None) = (pieces.next(), pieces.next()) else {
+            return Err(AkitaError::InvalidSetup(
+                "a shifted field segment has one square set".into(),
+            ));
+        };
+        let scalars = (piece.end - piece.start)
+            .checked_div(digits.num_digits)
+            .and_then(|scalars| u128::try_from(scalars).ok());
+        piece.cap = scalars
+            .and_then(|scalars| shifted_field_segment_cap(digits, scalars))
+            .ok_or_else(shifted_envelope_overflow)?;
+        Ok(())
+    }
+
     /// Shift the response of a level whose response digits are `digits` and
     /// whose square sets split the response into whole planes: select the
     /// shift and hold each plane at its shifted envelope.
@@ -441,7 +598,7 @@ impl ProjectedL2Params {
             bytes.push(filter);
         } else {
             bytes.push(SHIFTS_PRESENT_OFFSET + filter);
-            bytes.push(u8::from(self.shifts.response));
+            bytes.push(self.shifts.flags());
         }
     }
 }

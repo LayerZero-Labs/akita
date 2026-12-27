@@ -235,11 +235,21 @@ impl TerminalFoldParams {
         }
     }
 
-    /// Project an ordinary scalar group into terminal parameters and validate
-    /// the directly checked response bound against its fixed inner matrix.
+    /// Project an ordinary scalar group into terminal parameters and the
+    /// response cap its fixed inner matrix certifies, or `None` when that
+    /// matrix cannot admit the directly checked response: a route other
+    /// than coefficient L-infinity over the field, or a certified cap below
+    /// the [`TERMINAL_RESPONSE_MIN_TARGET_RETAIN_NUM`] fraction of the
+    /// unconstrained target.
     pub fn try_from_expanded_group(
         params: CommittedGroupParams,
-    ) -> Result<(Self, u128), AkitaError> {
+    ) -> Result<Option<(Self, u128)>, AkitaError> {
+        if !matches!(
+            params.inner().matrix.security_route(),
+            crate::sis::InnerCommitSecurityRoute::Linf(_)
+        ) {
+            return Ok(None);
+        }
         let sparse = params.fold_challenge_config();
         let num_fold_coeffs = usize::try_from(params.num_fold_coeffs()).map_err(|_| {
             AkitaError::InvalidSetup("terminal fold coefficient count exceeds usize".into())
@@ -263,13 +273,9 @@ impl TerminalFoldParams {
             .ok_or_else(|| AkitaError::InvalidSetup("terminal target ratio overflow".into()))?
             .div_ceil(TERMINAL_RESPONSE_MIN_TARGET_RETAIN_DEN);
         if admission_cap < minimum_usable_cap {
-            return Err(AkitaError::InvalidSetup(format!(
-                "terminal response capacity {admission_cap} retains less than \
-                 {TERMINAL_RESPONSE_MIN_TARGET_RETAIN_NUM}/\
-                 {TERMINAL_RESPONSE_MIN_TARGET_RETAIN_DEN} of target {unconstrained_target}"
-            )));
+            return Ok(None);
         }
-        Ok((terminal, admission_cap))
+        Ok(Some((terminal, admission_cap)))
     }
 
     #[inline]
@@ -604,15 +610,16 @@ impl FoldSchedule {
                 .any(|fold| fold.params.projected_l2.is_some())
     }
 
-    /// Whether a nonterminal fold of the schedule shifts its projected-L2
-    /// response, whose verifier evaluates the `A` role's setup share itself
-    /// (`specs/projected-l2-norm-check.md`, shift rules).
+    /// Whether a nonterminal fold of the schedule shifts a projected-L2
+    /// segment, `ẑ`, `ê` or `t̂`, whose verifier evaluates its relation weight
+    /// from its own setup scan (`specs/projected-l2-norm-check.md`, shift
+    /// rules).
     #[must_use]
-    pub fn shifts_a_projected_response(&self) -> bool {
+    pub fn shifts_a_projected_segment(&self) -> bool {
         std::iter::once(&self.root)
             .chain(&self.recursive_folds)
             .filter_map(|fold| fold.params.projected_l2.as_ref())
-            .any(|stored| stored.shifts.response)
+            .any(|stored| stored.shifts.shifts_a_segment())
     }
 
     /// The predecessor of fold `level`, counting the root as level 0 and the

@@ -30,7 +30,14 @@ fn a_stored_form_appends_its_frozen_descriptor_to_the_level_descriptor() {
     };
     let fixture = ProjectedL2Fixture::new(1);
     let plain = fixture.lp.canonical_descriptor_bytes();
-    let shifted = ProjectedShifts { response: true };
+    let shifted = ProjectedShifts {
+        response: true,
+        ..ProjectedShifts::default()
+    };
+    let flipped = ProjectedShifts {
+        compression_flip: true,
+        ..ProjectedShifts::default()
+    };
     for (filter, shifts, tail) in [
         (
             ChallengeFilter::Unfiltered,
@@ -40,6 +47,16 @@ fn a_stored_form_appends_its_frozen_descriptor_to_the_level_descriptor() {
         (ChallengeFilter::Certified, ProjectedShifts::default(), "01"),
         (ChallengeFilter::Unfiltered, shifted, "0201"),
         (ChallengeFilter::Certified, shifted, "0301"),
+        (ChallengeFilter::Unfiltered, flipped, "0202"),
+        (
+            ChallengeFilter::Certified,
+            ProjectedShifts {
+                response: true,
+                compression_flip: true,
+                ..ProjectedShifts::default()
+            },
+            "0303",
+        ),
     ] {
         form.challenge_filter = filter;
         form.shifts = shifts;

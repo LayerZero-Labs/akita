@@ -199,11 +199,11 @@ their digits.
   lifted to `i64`; a projected-L2 producer's bound admits `±X` and rejects
   `X + 1`.
 - **Shifts:** greedy plane energy at most `n·u_b` per lower plane and the
-  top-digit bound, for F-A and F-B, on adversarial residue histograms (uniform
+  top-digit bound, for the top-carry and carry-plane shifts, on adversarial residue histograms (uniform
   residues, clusters, half-integers); prover tables with `ω₀` against the
   verifier evaluators; rejection of `T` above `T_max`, of a flip byte other than
   `0` or `1`, and of an altered `T_E`, `T_T` or `f` (fails Stage 2); a trusted
-  load of a level with an F-B segment of `t̂` and one of `ê` (Audit rule).
+  load of a level with a carry-plane segment of `t̂` and one of `ê` (Audit rule).
 - **Terminal encoding (unit level):** on a crafted `TerminalResponseShape` with
   `coeff_width = I32`, the encoding round trip; the width-generic decoder, which
   rejects a value above `X_term`, a quotient above its bound and a payload above
@@ -286,10 +286,10 @@ the byte comparison at evaluation-trace 64. The symmetry adds no proof bytes.
 | Base | This spec without optional features: worst-case envelope caps (Completeness) with the `ẑ` shift, packed A priced at `Γ = κ₁` whatever family is drawn, every cell and accumulator proved to fit the digit-range levels' widths (packed cells of at most 8 bits, `i32` accumulators) at deterministic bounds, the `i16` terminal fit proved |
 | Storage | Storage decoupled from completeness (Prover storage) |
 | Terminal width | Terminal width chosen by the schedule (Protocol: terminal response encoding) |
-| Shifts | F-A shifts of `ê` and `t̂` at levels ≥ 1 and the compression flip bit (Protocol: shifts and flip bits). `projected_l2_study` does not model F-B, whose price is its carry plane (`n` more cells per segment), and it sizes an `ê` or `t̂` shift at the F-A window's `(δ' − 1)·log₂ b + 1` bits, not as the canonical `F_q` element sent, a few bytes per level |
+| Shifts | Top-carry shifts of `ê` and `t̂` at levels ≥ 1 and the compression flip bit (Protocol: shifts and flip bits). `projected_l2_study` does not model the carry-plane shift, whose price is its carry plane (`n` more cells per segment), and it sizes an `ê` or `t̂` shift at the top-carry window's `(δ' − 1)·log₂ b + 1` bits, not as the canonical `F_q` element sent, a few bytes per level |
 | Filters | Packed A priced at the drawn family's `Γ`, with the rank test deciding packed filters, and the evaluation-trace filters at 256 and 512 offered; packed draws at `s = 64` stay unfiltered (Alternatives Considered) |
 | Ring-32 B and D | B and D at ring dimension 32 (Parameters: B and D at ring dimension 32) |
-| Rice width | Searched terminal Rice width (the terminal Rice-width check); this column has every optional feature `projected_l2_study` prices (F-B shifts are not priced) and is the recommended configuration |
+| Rice width | Searched terminal Rice width (the terminal Rice-width check); this column has every optional feature `projected_l2_study` prices (carry-plane shifts are not priced) and is the recommended configuration |
 
 The Base to Shifts values below are provisional: they rest on a cell bound that
 is a tail over the challenge signs, which this spec does not admit (`X_j` is
@@ -624,8 +624,8 @@ digit consumers (B, D, the projection, square sums) read `d_g` unchanged.
 | Segment | Levels | Form | Sent | Encoding |
 |---|---|---|---|---|
 | `ẑ` | route (b) | `T` (below) | step 2 of the level | signed, fixed width; shift check |
-| `ê` | ≥ 1 | F-A, or F-B | with the level's opening payload, before the fold challenges | canonical `F_q` element |
-| `t̂` | ≥ 1 | F-A, or F-B | step 2 of the previous level, after the binding that fixes `t̂` | canonical `F_q` element |
+| `ê` | ≥ 1 | top-carry or carry-plane shift | with the level's opening payload, before the fold challenges | canonical `F_q` element |
+| `t̂` | ≥ 1 | top-carry or carry-plane shift | step 2 of the previous level, after the binding that fixes `t̂` | canonical `F_q` element |
 | compression digits | compressed | flip bit `f` | step 2 of the level | one byte, `0` or `1` |
 
 Level 0's `ê` and the root's `t̂` are not shifted: the root `t̂` is fixed by
@@ -691,27 +691,43 @@ both proved for every input as for `ẑ` (each plane's energy averages
 `n·u_b` over a full residue window; greedy with carries attains it plane by
 plane):
 
-- **F-A.** `T ∈ [−H', M' − 1 − H']` with `M' = b^{δ'−1}` and
+- **Top-carry shift.** `T ∈ [−H', M' − 1 − H']` with `M' = b^{δ'−1}` and
   `H' = (b/2)(M' − 1)/(b − 1)`; greedy with carries on the `δ' − 1` lower planes
   gives `‖d_k‖² ≤ n·u_b` for each, and the top digit moves by at most one, so
   `‖d_{δ'−1}‖² ≤ n·max((d_min − 1)², (d_max + 1)²)`, with `[d_min, d_max]` the
-  unshifted top-digit range of the envelopes (Completeness).
-- **F-B**, only where `log₂ b` divides `⌈log₂ q⌉`. All `δ'` planes are
+  unshifted top-digit range of the envelopes (Completeness). The CPU
+  prover's D and B kernels read balanced digits in `[−b/2, b/2)`, so prover
+  admission (`ProverCapacity::admit_fold`, through
+  `field_segment_shift_stays_balanced`) takes a top-carry segment only where
+  every shifted digit stays balanced for every input: `T` spans the lower
+  planes' reach, so this holds exactly when every centered value `x` lies in
+  the top digit's own reach, `−(b/2)·M' ≤ x ≤ (b/2 − 1)·M'`. Elsewhere the
+  schedule is `UnsupportedSchedule`. At `q = 2^128 − 1,780,711,455` and
+  `b = 2^4` this needs `δ' ≥ 33`: at `δ' = 32` the decomposition centers at
+  `7·(2^128 − 1)/15 > 7·16^31`. The verifier does not read this rule.
+- **Carry-plane shift**, only where `log₂ b` divides `⌈log₂ q⌉`. All `δ'` planes are
   shifted and one carry plane is added, with entries in `{−1, 0, 1}` and plane
   weight `b^{δ'} mod q`: `‖d_k‖² ≤ n·u_b` for every `k < δ'` and at most `n`
   for the carry plane, at the price of `n` more cells. The carry plane is
-  stored as the segment's last digit plane, digit `δ'`, so an F-B segment has
+  stored as the segment's last digit plane, digit `δ'`, so a carry-plane segment has
   `δ' + 1` digits, one more than the canonical depth, and its level's next
   witness holds the `n` more cells.
 
 The bounds hold per whole plane, not per sub-interval, so a shifted segment's
 square sets are unions of whole planes (shift rules). Envelope over uniform per
-scalar, F-A / F-B: 1.087 / 1.0015 at `q ≈ 2^128`, `b = 2^4`; 1.173 / 1.0029 at
+scalar, top-carry / carry-plane: 1.087 / 1.0015 at `q ≈ 2^128`, `b = 2^4`; 1.173 / 1.0029 at
 `q = 2^64 − 59`, `b = 2^4`; unshifted, about 3.
 
 **Compression digits.** The committed cells `y' ∈ {−1, 0}` stand for
-`y := (1 − 2f)·y' − f`. The prover sets `f` so that at most `⌊|I_C|/2⌋` cells
-of `y'` are `−1`. The zero-check at `τ_C` stays on `y'`.
+`y := (1 − 2f)·y' − f`. `I_C` is the support of the zero-check at `τ_C`: every
+cell of every compression span, a map's padding through its final ring row
+included. The prover sets `f = 1` exactly when more than `⌊|I_C|/2⌋` cells of
+`y` are `−1`, and then commits `y' = −y − 1` on every cell of `I_C`, padding
+included, so at most `⌊|I_C|/2⌋` cells of `y'` are `−1`. The zero-check at
+`τ_C` stays on `y'`. The compression rows' quotient digits lie outside `I_C`
+and keep their meaning. A flip bit requires a compressed payload
+(`InvalidSetup` otherwise) under quotient lift (`UnsupportedSchedule` under
+reduced evaluation).
 
 **Stage-2 correction.** For a shifted segment `g` let
 `μ_g := (Σ_k w_{g,k})^{-1} mod q`, which the shift rules require to exist; for
@@ -724,7 +740,20 @@ adds the public term `−T_g·μ_g·ω_g^{rec}` to `ω₀` (relation-sumcheck te
 flip bit replaces the compression-relation weight `ω_C` by `(1 − 2f)·ω_C` in
 `ω₁` and adds `−f·ω_C` to `ω₀`. The verifier needs only `ω_g^{rec}(r)` and
 `ω_C(r)`, which `weights_at` returns as separate components of `ω₁(r)`, and no
-sum `⟨ℓ_g, 1⟩` over the hypercube.
+sum `⟨ℓ_g, 1⟩` over the hypercube. `ω_Z^{rec}` is the consistency rows' and
+the `A` rows' weight on `ẑ`; `ω_E^{rec}` the consistency rows' and the
+evaluation-trace opening's weight on `ê`; `ω_T^{rec}` the inner rows' weight
+on `t̂`. D's weight on `ê` and B's on `t̂` read digits and stay out. Only
+`ω_Z^{rec}` reads the setup. `ProjectedL2Terms::shift_scales` (`akita-types`)
+owns each `−T_g·μ_g`, which the prover's Stage 2 tables and the verifier's
+`eval_flat_at_point_with_shifts` both read; the verifier's cached structured
+evaluator returns the three recomposed shares apart
+(`StructuredSegmentWeights`), and the CPU prover scatters the same `ê` and
+`t̂` consumers without setup into a separate lane table. `ω_C` is the compression rows' weight on
+the cells of `I_C` alone; their weight on their quotient digits stays in `ω₁`
+unchanged. `CompressionRelationWeights` holds the two apart (its quotient
+events), and the prover's flipped sparse entries and the verifier's
+`evaluate_quotients_at_point` read that one table.
 
 ### Protocol: terminal response encoding
 
@@ -990,8 +1019,8 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   | `ẑ_k`, `k < δ − 1` | `N·(B/2)²` |
   | `ẑ_{δ−1}` | `⌈((√Z_acc + √N·H_low)/M)²⌉` |
   | `ê`, `t̂` (`n` field scalars, radix `b`, `δ'` digits) | `n·((δ' − 1)(b/2)² + max(d_min², d_max²))`, `[d_min, d_max]` the top-digit range over centered representatives |
-  | `ê`, `t̂`, F-A shift | `n·((δ' − 1)·u_b + max((d_min − 1)², (d_max + 1)²))` |
-  | `ê`, `t̂`, F-B shift | `n·(δ'·u_b + 1)`, carry plane included |
+  | `ê`, `t̂`, top-carry shift | `n·((δ' − 1)·u_b + max((d_min − 1)², (d_max + 1)²))` |
+  | `ê`, `t̂`, carry-plane shift | `n·(δ'·u_b + 1)`, carry plane included |
   | compression digits | number of cells; `⌊|I_C|/2⌋` with a flip bit |
   | ring-switch and packing-consistency quotient digits, alignment | not projected; `witness_coeff_abs()` only |
 
@@ -1251,7 +1280,7 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 |---|---|---|
 | `FoldProofShape` | `akita-params` | derived once per level by `FoldProofShape::derive` from the level's `CommittedGroupParams`, its `OpeningClaimsLayout`, its relation geometry, its predecessor and its successor's payload; read by proof-size accounting, the grinding plan (`append_nonterminal`), the prover and the verifier, which derive the payload grammar from it rather than cross-checking it at run time |
 | `NormCheck::{DigitRange { alphabet, route }, ProjectedL2(ProjectedL2Shape)}` | `akita-params` | one variant per legal combination |
-| `ProjectedL2Shape` | `akita-params` | parts (segments, `H_j`, `X_j`, `a_j`), the response planes (`ResponsePlanes`: `δ`, `ẑ`'s radix from `ProjectedL2Params::response_log_basis`, and the ring width), square sets with their caps (an `I_E` or `I_T` set's as stored, a response set's held to its envelope from the stored `Z_acc`, `ProjectedL2Params::response_acceptance_cap`), `cap_Z2` derived from `Z_acc`, the route that `δ` fixes, optional shifts (`ẑ` with `T_max`; F-A or F-B per field segment, an F-B segment with its carry plane as its last digit plane), optional flip bit, compression point |
+| `ProjectedL2Shape` | `akita-params` | parts (segments, `H_j`, `X_j`, `a_j`), the response planes (`ResponsePlanes`: `δ`, `ẑ`'s radix from `ProjectedL2Params::response_log_basis`, and the ring width), square sets with their caps (an `I_E` or `I_T` set's as stored, a response set's held to its envelope from the stored `Z_acc`, `ProjectedL2Params::response_acceptance_cap`), `cap_Z2` derived from `Z_acc`, the route that `δ` fixes, optional shifts (`ẑ` with `T_max`; a top-carry or carry-plane shift per field segment, a carry-plane segment with its carry plane as its last digit plane), optional flip bit, compression point |
 | `ChallengeFilter::{Unfiltered, Certified}` | `akita-params` | the stored filter choice of a projected-L2 level (`ProjectedL2Params::challenge_filter`) and of a terminal that reads a projected-L2 witness, omitted when `Unfiltered`; read by both `fold_challenge_family` methods and by catalog admission (`validate_schedule_challenge_hooks`, `audit_resolved_schedule`) (Parameters: filter choice); checked by the filter-certificate check |
 | `SegmentBound::{DigitRange(..), L2Squared { cap }, NegativeBinary, Unbounded}` | `akita-params` | total map over `ResponseDigits`, `OpeningDigits`, `InnerImageDigits`, `QuotientDigits`, `CompressionDigits` |
 | `CommittedGroupParams::witness_coeff_abs`, the deterministic-bound function, the prover-admission comparison, `validate_fold_response_capacity` | `akita-params` | the deterministic coefficient bound of a producer's witness (sizes the import check), every deterministic cell and response bound of a level, and the prover admission against a declared capacity; no storage-width decision (Prover storage) |
@@ -1350,16 +1379,18 @@ rejects with a typed error in release builds.
   `ẑ^{(i)}`, `ê^{(i)}` and `t̂^{(i)}` segments lie inside the projected parts,
   the response-norm check's multi-chunk form prices `cap_Z2`, and there is no
   `ẑ` shift;
-- **Shift rules:** every shifted segment has `Σ_k w_{g,k} ≢ 0 (mod q)`; F-B
-  appears only where `log₂ b` divides `⌈log₂ q⌉`; level 0 shifts no `ê` and no
+- **Shift rules:** every shifted segment has `Σ_k w_{g,k} ≢ 0 (mod q)`; a
+  carry-plane shift appears only where `log₂ b` divides `⌈log₂ q⌉`; level 0 shifts no `ê` and no
   level shifts the root's `t̂`; the `t̂` segment of level `L + 1` is shifted
   only when level `L` is a projected-L2 level, whose step 2 carries `T_T`; the
-  square sets of a shifted segment are unions of whole planes; and a shifted
-  `ẑ` lies on a quotient-lift level with evaluation-trace openings, whose
-  verifier evaluates the `A` role's setup share of `ω_Z^{rec}` itself: its
-  successor consumes no setup prefix (`FoldProofShape::derive` refuses one),
-  and its setup contribution is neither offloaded nor deferred (Known
-  Limitations: shifted responses and deferred setup);
+  square sets of a shifted segment are unions of whole planes, which for `ê`
+  and `t̂`, whose digits interleave by scalar, makes one square set the whole
+  segment; and a level with a shifted segment is a quotient-lift level with
+  evaluation-trace openings whose verifier evaluates `ω_g^{rec}(r)` from its
+  own setup scan: its successor consumes no setup prefix
+  (`FoldProofShape::derive` refuses one), and its setup contribution is
+  neither offloaded nor deferred (Known Limitations: shifted segments and
+  deferred setup);
 - **Filter certificate:** a `Certified` challenge-filter choice has a
   certificate row for the family the level draws:
   `projected_l2_operator_norm_rejection` returns one for the stored
@@ -1530,7 +1561,7 @@ elsewhere" means the check runs as it does on other levels.
 | Packing requires an L∞ A route | `validate_level_opening_execution` | packed: accepts an L2 route (Packing rule); evaluation trace: not reached |
 | Policy; ordered profiles against the row | `audit_resolved_schedule` | as elsewhere; `validate_policy` also pins the `sis_l2_table_digest` of a policy with the projected-L2 fields to `SisL2TableDigest::CURRENT` |
 | Frozen profile of the root's final group | `CommittedGroupBatchProfile::validate` | fold 0: as elsewhere, through the `SisKey::L2` arm of `CommitMatrix::validate` for B; otherwise not reached |
-| Digit ranges of A, B (`t̂`) and the opening (`ê`) | `audit_digit_ranges` | as elsewhere, except an F-B segment (shifted level, below) |
+| Digit ranges of A, B (`t̂`) and the opening (`ê`) | `audit_digit_ranges` | as elsewhere, except a carry-plane segment (shifted level, below) |
 | Digit range of the fold pair (`log_basis_open`, `num_digits_fold`) | `audit_digit_ranges` | instead, `ẑ`'s radix with `δ`, checked before the shape derivation reads them: `δ` digits of the radix fit the field decomposition, `log₂ B ≥ 1` and `δ ≥ 1`, and the radix's balanced digits, at most `B/2` in magnitude, are within `2^31 − 1`, the size limits' bound on `X_j` (level checks), in place of the `2^16` kernel cap; no storage width enters this check (Invariant 9), and the prover admission stays with the planner and the prover |
 | Level checks of `FoldProofShape::derive` | `audit_resolved_schedule` | also run: the audit derives each level's shape, so those checks hold at load as when proving and verifying |
 | Pool-exhaustion limit | `audit_resolved_schedule` | also run, at each projected-L2 level and at the terminal |
@@ -1540,14 +1571,14 @@ elsewhere" means the check runs as it does on other levels.
 | A's key against `sis_l2_table_digest`, the security policy and the modulus profile; A's rank floor | `audit_inner_matrix`, `InnerCommitMatrixParams::validate` | as elsewhere |
 | B and D keys are `SisKey::Linf`, against `sis_table_digest` | `audit_commit_matrix` | instead, B's and D's `SisKey::L2` keys against `sis_l2_table_digest` |
 | Small-modulus outer depth | `audit_committed_params` | not reached (small-modulus exclusion) |
-| Canonical A, B and D digit depths; A, B and D widths | `audit_committed_params` | as elsewhere, except the canonical depth of an F-B segment (shifted level, below); the widths read the stored depth |
+| Canonical A, B and D digit depths; A, B and D widths | `audit_committed_params` | as elsewhere, except the canonical depth of a carry-plane segment (shifted level, below); the widths read the stored depth |
 | L∞ A bound (`rounded_up_role_a_inf_norm`) | `audit_committed_params` | not reached: A's route is L2 (norm kinds) |
 | L2 A matrix equals `selective_l2_inner_matrix` | `audit_committed_params` | instead, the A rebuild |
 | B priced at `DigitRange { log_basis_open }`, D at `DigitRange { shared_d_digit_log_basis(..) }` | `audit_price` | instead, the B and D prices |
 | Ring dimensions of the roles and keys | `validate_schedule_ring_dims` | as elsewhere; B and D at 32 are admitted behind `projected-l2` (Parameters: B and D at ring dimension 32) |
-| Witness lengths, inherited chunk ownership | `validate_canonical_transition_lengths` | as elsewhere, at the stored depths: they read digit counts, chunk geometry and `ê`'s radix (the quotient-lift depth), and a projected-L2 level changes none of them except an F-B segment's depth, which they read as stored (shifted level, below) |
+| Witness lengths, inherited chunk ownership | `validate_canonical_transition_lengths` | as elsewhere, at the stored depths: they read digit counts, chunk geometry and `ê`'s radix (the quotient-lift depth), and a projected-L2 level changes none of them except a carry-plane segment's depth, which they read as stored (shifted level, below) |
 | Native rows: the native root's small-modulus groups, lengths, chunk ends, setup prefix and witness basis; the first successor's input length, single chunk, single A digit in the root's basis, adopted groups and setup prefix | `audit_native_root`, from `validate_canonical_transition_lengths` | also run: rejects a native root whose `NormCheck` is `ProjectedL2`; otherwise as elsewhere: a projected-L2 successor changes none of the fields these checks read |
-| Shifted level: the digit range and canonical depth of an F-B segment of `t̂` or `ê` | `audit_digit_ranges`, `audit_committed_params` | instead, `δ' + 1` digits, stored as the segment's depth (`profile.outer.digits.num_digits` for `t̂`, `opening.num_digits_open` for `ê`), its carry plane the last digit plane (Protocol: shifts and flip bits). B's and D's widths and the witness lengths read that depth and run as elsewhere. F-A segments, the `ẑ` shift and the flip bit leave every depth canonical |
+| Shifted level: the digit range and canonical depth of a carry-plane segment of `t̂` or `ê` | `audit_digit_ranges`, `audit_committed_params` | instead, `δ' + 1` digits, stored as the segment's depth (`profile.outer.digits.num_digits` for `t̂`, `opening.num_digits_open` for `ê`), its carry plane the last digit plane (Protocol: shifts and flip bits). B's and D's widths and the witness lengths read that depth and run as elsewhere. Top-carry segments, the `ẑ` shift and the flip bit leave every depth canonical |
 | Fold-challenge config against the trusted hook | `validate_schedule_challenge_hooks` | evaluation trace: instead, the stored choice's config (Parameters: filter choice); packed: as elsewhere, because the production subring config it expects is the one the filter choice requires under either choice |
 
 | Check | Code | Terminal that reads a projected-L2 witness |
@@ -1922,17 +1953,20 @@ cases within ±2%.
   groups, integer quotient rows, and levels that open precommitted or
   setup-prefix groups stay on the digit-range proof.
 - **SIS table.** Euclidean collision² above 2^84 is not priced.
-- **Shifted responses and deferred setup.** A shifted `ẑ`'s `ω₀` component
+- **Shifted segments and deferred setup.** A shifted `ẑ`'s `ω₀` component
   reads `ω_Z^{rec}(r)`, whose `A` rows weigh `ẑ` through the setup, so the
   verifier evaluates the `A` role's setup share at the Stage 2 point itself.
   A Stage 3 setup claim, an offloaded setup batch and a deferred setup
-  contribution each speak of the whole setup term. Therefore a shifted level
-  precedes no successor that consumes a setup prefix (shift rules), a verifier
-  provisioned for `SetupMode::Defer` admits no schedule with a shifted
-  response (`verifier_schedule_fits_setup`), and a replay under
+  contribution each speak of the whole setup term. Therefore a level with a
+  shifted segment precedes no successor that consumes a setup prefix (shift
+  rules), a verifier provisioned for `SetupMode::Defer` admits no schedule
+  with a shifted segment (`verifier_schedule_fits_setup`), and a replay under
   `SetupPolicy::Defer` refuses such a schedule with `UnsupportedSchedule`
   before it reads the proof. A deferred setup claim split into the `A` role's
-  share and the rest would admit them.
+  share and the rest would admit a shifted `ẑ`. `ω_E^{rec}` and `ω_T^{rec}`
+  read no setup, but the verifier separates them only in its setup-scan
+  evaluation; a closed-form structured evaluation split by segment would
+  admit shifted `ê` and `t̂` under every setup mode.
 - **Root envelopes.** The root's source and `t̂` digits, and level 0's `ê`, keep
   worst-case envelopes (Protocol: shifts and flip bits). A shift of level 0's
   `ê` lives in the proof, not the root commitment, so it changes no commitment
@@ -2002,8 +2036,8 @@ Extension steps, base `dev`, feature `projected-l2`:
 | 16-bit cells | `WitnessCoeffs::I16`, the promoting writer, `I16` kernels (the direct first bind, `project_segments` and the square sums), the `I16` slab's `CoeffSlab` implementation, block access included, through which the consumers generic over `CoeffSlab` (commitment, the fold, opening and evaluation view, and the Stage-2 input) read an `I16` store, `SuccessorEncoding::SignedI16`, `witness_coeff_abs()` for projected-L2 producers, the prover admission with its declared capacity; built with the prover and planner opt-in, because the target level is its first producer | Storage tests; code-size numbers | coefficient store, exact fold-response accumulation, shape and wire |
 | Planner search | Radices, route choice, splitting; the search over B and D ring dimensions, 32 included, pricing Euclidean keys through the `L2Squared` arm of `rounded_up_collision_bound` that shape and wire fills (Parameters: B and D at ring dimension 32); the filter choice at every other projected-L2 level and terminal (the rank test for unpacked same-shell filters at 128, 256 and 512, and the byte comparison at evaluation-trace 64 beyond the target level); the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); the projected-L2 schedule set, its configs and set argument, its CI drift job and the sync-procedure step (Architecture: schedule artifacts) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | prover and planner opt-in, 16-bit cells, packing levels, terminal encoding, shifts and flip bits, certificate table, ring-32 B and D dispatch |
 | Packing levels | `validate_level_opening_execution` and the audit's root check accept an L2 A route on a packed group only on a projected-L2 level, in a `projected-l2` build; without the feature, the opening validator and `fold_challenge_family` refuse a projected-L2 level's packed group on an L2 A route as unsupported; the audit rebuilds A at the drawn family's `Γ` on every single-chunk packed projected-L2 level and refuses a multi-chunk projected-L2 level as unsupported (Audit rule). To build: the audit's rebuild of A on multi-chunk folds; the planner's rank test for packed same-shell filters; the multi-chunk-layout check and the response-norm check's multi-chunk form; the plane-indicator automaton for chunks whose response starts off a multiple of `δ·a` (Plane indicators); the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from the prover admission's list of consumers without an `I16` kernel; packed folds in the planner; optionally, per-level pools (Known Limitations) | rejection of an L2 A route at a packing fold or root that is not projected-L2, and of a packed projected-L2 level in a build without `projected-l2`; trusted loads of single-chunk packed levels at fold 2, at `s = d_A = 64` and at `s = 64` below `d_A = 128`, where A is priced at the drawn family's `Γ = 51`, and the second is refused with A at the `d_A` family's `κ₁ = 31`; a trusted load of a packed projected-L2 root, refused without its stored form. To build: end-to-end at a packed fold 1 (one chunk), at a two-chunk packed fold and with a wide fold-0 witness; a trusted load of a filtered packed level at fold 2 (`s = 128`); `I16` packing partials at the `i16` extremes; `coefficient_packing` benchmark | prover and planner opt-in, filtered packing draws |
-| Terminal encoding | `TerminalCoeffWidth` on `TailSegmentGroupLayout`, appended to the self-describing stored form and omitted when `I16`, carried in the binary form's `z_linf_cap` position as `I32Cells(x_term)`, with `TERMINAL_I32_CELL_LIMIT`; `TerminalResponsePolicyId::I32CellsSearchedRiceV1`, under which `l2_route_rice_encoding` fixes the searched Rice width and budget, which `TerminalResponseShape::derive` stores and the planner prices, and `l2_route_coeff_width` fixes the width at `X_term = min(⌊√cap_term⌋, β_∞)`, with `β_∞` from `FoldSchedule::terminal_response_beta_inf`, which `FoldSchedule::fix_terminal_coeff_width` stores at every planner site that assembles a schedule; `audit_terminal` checks all three against `FoldSchedule::terminal_coeff_width` and `l2_route_rice_encoding`, and `validate_terminal_coeff_width` bounds `x_term` by `⌊√cap_term⌋` per proof; the width-generic decoder (`decode_terminal_z_golomb_payload`) and the two-limb `i32` product (`akita-verifier/src/terminal/cells.rs`), dispatched on the schedule's width; prover terminal acceptance at the scheduled width. To build: the rest of the terminal route-and-width check (an L2 A route at `cap_term`, the fold attempt's `Z_acc`); the terminal's challenge-filter choice, read by `TerminalFoldParams::fold_challenge_family`, which symmetrizes a `Certified` draw, by `validate_schedule_challenge_hooks` and by the audit's L2-terminal requirement; and the audit's terminal rebuild at any fold level (Audit rule) | Terminal encoding unit tests; existing terminal bytes identical | shape and wire |
-| Shifts and flip bits | The `ẑ` shift (`ProjectedShifts::response`): its linear sums (linear-sum and shift checks), the step-2 shift message, `ω₀`'s `ẑ` component `−T·μ_Z·ω_Z^rec(r)` (the consistency rows' structured weight and the `A` role's setup share), the shifted plane envelopes, `T_max` and the shifted `cap_Z2` from the stored `Z_acc`, the `ẑ` shift rules with the deferred-setup refusals (Known Limitations), the CPU prover's greedy choice of `T` and its digits of `z + T·1`. F-A and F-B on `ê` and `t̂` at levels ≥ 1, F-B's carry plane as its segment's last digit plane, with the audit's shifted-level checks of digit ranges and canonical depths (Audit rule), the compression flip bit, the `ê`, `t̂` and flip components of `ω₀` in `weights_at`, and the shifted envelopes in the planner search, are still to build | Shift tests | prover and planner opt-in |
+| Terminal encoding | `TerminalCoeffWidth` on `TailSegmentGroupLayout`, appended to the self-describing stored form and omitted when `I16`, carried in the binary form's `z_linf_cap` position as `I32Cells(x_term)`, with `TERMINAL_I32_CELL_LIMIT`; `TerminalResponsePolicyId::I32CellsSearchedRiceV1`, under which `l2_route_rice_encoding` fixes the searched Rice width and budget, which `TerminalResponseShape::derive` stores and the planner prices, and `l2_route_coeff_width` fixes the width at `X_term = min(⌊√cap_term⌋, β_∞)`, with `β_∞` from `FoldSchedule::terminal_response_beta_inf`, which `FoldSchedule::fix_terminal_coeff_width` stores at every planner site that assembles a schedule; `audit_terminal` checks all three against `FoldSchedule::terminal_coeff_width` and `l2_route_rice_encoding`, and `validate_terminal_coeff_width` bounds `x_term` by `⌊√cap_term⌋` per proof; the width-generic decoder (`decode_terminal_z_golomb_payload`) and the two-limb `i32` product (`akita-verifier/src/terminal/cells.rs`), dispatched on the schedule's width; prover terminal acceptance at the scheduled width; the terminal route-and-width check, in which `FoldSchedule::validate_structure` requires a terminal that reads a projected-L2 witness to take an L2 route with no `z_linf_cap`, and `audit_terminal` requires its stored cap to be `cap_term`, the fold attempt's `Z_acc`; and that terminal's A rebuild in `audit_terminal` at any fold level, through `l2_inner_matrix` at its draw's collision operator bound, from `cap_term`, over its one `Direct` shape (Audit rule). To build: the terminal's challenge-filter choice, read by `TerminalFoldParams::fold_challenge_family`, which symmetrizes a `Certified` draw, by `validate_schedule_challenge_hooks` and by the audit's L2-terminal requirement | Terminal encoding unit tests; existing terminal bytes identical | shape and wire |
+| Shifts and flip bits | The `ẑ` shift (`ProjectedShifts::response`): its linear sums (linear-sum and shift checks), the step-2 shift message, `ω₀`'s `ẑ` component `−T·μ_Z·ω_Z^rec(r)` (the consistency rows' structured weight and the `A` role's setup share), the shifted plane envelopes, `T_max` and the shifted `cap_Z2` from the stored `Z_acc`, the `ẑ` shift rules with the deferred-setup refusals (Known Limitations), the CPU prover's greedy choice of `T` and its digits of `z + T·1`. The compression flip bit (`ProjectedShifts::compression_flip`): its byte in the step-2 shift message after `T`, the flip component of `ω₀` and `ω₁` in `weights_at`, the CPU prover's choice of `f` and its flipped digits, and the refusal of a flip bit by compression witness patches. The top-carry shifts of `ê` and `t̂` at levels ≥ 1 (`ProjectedShifts::{opening, inner_image}`): the segment's envelope and its top digit's cell bound `b/2 + 1`, `T_E` absorbed after the opening payload, `T_T` in the previous level's shift message after `T`, the `ê` and `t̂` components of `ω₀` in `weights_at`, the shift rules with the setup-scan refusals (Known Limitations), the CPU prover's greedy plane shift of `ê` at witness build, and of `t̂` in the B stage of the predecessor's commitment, whose `T_T` goes into the shift message, and again in the consuming witness build from the same rows, checked against the sent `T_T`, with their recomposed lanes in Stage 2, and the prover admission that keeps every shifted digit in the balanced range the CPU's B and D kernels read. The carry-plane shifts of `ê` and `t̂`, their carry plane as the segment's last digit plane, with the audit's shifted-level checks of digit ranges and canonical depths (Audit rule), and the shifted envelopes in the planner search, are still to build | Shift tests | prover and planner opt-in |
 | 32-bit cells | `I32` cells with an `i64` fold path, `SuccessorEncoding::SignedI32`; the prover admission's cell bound raised to `2^31 − 1` | Storage tests at `I32` | 16-bit cells; only for a schedule whose deterministic cell bound exceeds `2^15 − 1` |
 
 Owners of the optional features (Performance):

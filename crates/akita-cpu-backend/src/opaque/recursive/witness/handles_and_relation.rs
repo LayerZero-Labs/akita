@@ -213,6 +213,9 @@ pub struct CpuWitnessHandle {
     /// The shift `T` whose `z + T·1` the response digits decompose, on a
     /// projected-L2 level that shifts its response.
     pub(in crate::opaque) response_shift: Option<i128>,
+    /// The flip bit `f` whose compression digits `y'` stand for
+    /// `y = (1 − 2f)·y' − f`, on a projected-L2 level with a flip bit.
+    pub(in crate::opaque) compression_flip: Option<bool>,
 }
 
 pub(crate) type OpaqueRecursiveWitness = CpuWitnessHandle;
@@ -227,6 +230,7 @@ impl CpuWitnessHandle {
             logical: self.logical.clone(),
             committed: self.committed.clone(),
             response_shift: self.response_shift,
+            compression_flip: self.compression_flip,
         }
     }
 

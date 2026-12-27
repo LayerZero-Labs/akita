@@ -433,6 +433,7 @@ where
         })?;
     let mut linear = CompressionRelationWeights {
         events: Vec::new(),
+        quotient_events: Vec::new(),
         alpha_powers: scalar_powers(alpha, maximum_dimension),
         coefficient_block_len,
         physical_field_len,
@@ -703,6 +704,7 @@ mod tests {
         let program_for = |span: &CompressionWitnessSpan| ReducedCompressionRelationWeights {
             linear: CompressionRelationWeights {
                 events: Vec::new(),
+                quotient_events: Vec::new(),
                 alpha_powers: Vec::new(),
                 coefficient_block_len: 1,
                 physical_field_len: 2048,

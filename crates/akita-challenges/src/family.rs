@@ -70,6 +70,11 @@ impl FoldChallengeDistribution {
         SparseChallengeConfig::production_for_ring_dim(ring_d).map(Self::SignedSparse)
     }
 
+    /// Whether this is the ordinary production family for a ring dimension.
+    pub fn is_production_for_ring_dim(&self, ring_d: usize) -> bool {
+        Self::production_for_ring_dim(ring_d).as_ref() == Some(self)
+    }
+
     /// Inspect a signed-sparse family at a boundary requiring that distribution.
     pub const fn signed_sparse(&self) -> Option<&SparseChallengeConfig> {
         match self {
