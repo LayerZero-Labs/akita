@@ -1,5 +1,5 @@
 use super::*;
-use akita_config::proof_optimized::fp128::{Dense, OneHotMultiChunkW2R3};
+use akita_config::proof_optimized::fp128::{Dense, OneHot, OneHotMultiChunkW2R3};
 use akita_config::{policy_of, CommitmentConfig};
 use akita_params::{
     ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode, CommittedGroupBatchProfile,
@@ -290,4 +290,62 @@ fn a_wide_witness_needs_a_wide_coefficient_packing_kernel() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The one-hot schedule with a `Direct` projected-L2 root required plans
+/// that root on a compressed payload as its one projected-L2 level, with B
+/// and D searched down to ring dimension 32, passes the schedule audit, and
+/// passes the prover admission the planner runs on the root's witness.
+#[test]
+fn a_required_projected_root_is_admitted_and_fits_the_prover() {
+    if !crate::projected_l2_build() {
+        return;
+    }
+    let mut policy = policy_of::<OneHot>(ChunkedWitnessCfg::default_non_chunked());
+    let rings = &mut policy.ring_dimension_schedule;
+    rings.potential_b_dimensions = &[32, 64, 128];
+    rings.potential_d_dimensions = &[32, 64, 128];
+    policy.sis_table_digest = rings.sis_table_digest();
+    let placement = ProjectedL2Placement {
+        fold_level: 0,
+        response_digits: ProjectedResponseDigits::Direct,
+        outer_opening_ring_dims: &[32],
+    };
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
+    policy.projected_l2 = Some(placement);
+    let schedule = find_schedule_in_relation_order(
+        &dense_key(16),
+        OneHot::committed_source_contract().unwrap(),
+        &[],
+        &policy,
+        OneHot::ring_challenge_config,
+        ScheduleSearchOptions {
+            projected_l2_route: ProjectedL2Route::Required(
+                crate::schedule_params::ProjectedL2Suffix::Searched,
+            ),
+            ..ScheduleSearchOptions::canonical()
+        },
+    )
+    .unwrap()
+    .schedule;
+    let root = &schedule.root.params;
+    assert_eq!(root.payload_mode, CommitmentPayloadMode::Compressed);
+    assert_eq!(
+        root.projected_response_digits(),
+        Some(GadgetDigits {
+            log_basis: root.open().digits.log_basis,
+            num_digits: 1,
+        })
+    );
+    assert!(schedule
+        .recursive_folds
+        .iter()
+        .all(|fold| fold.params.projected_l2.is_none()));
+    let profiles = CommittedGroupBatchProfile {
+        final_group: root.own_group().profile,
+        precommitteds: vec![],
+    };
+    ResolvedScheduleRow::try_new(profiles, schedule, &policy).unwrap();
 }

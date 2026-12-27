@@ -26,6 +26,8 @@
 mod common;
 #[path = "common/forwarding_backend.rs"]
 mod forwarding_backend;
+#[path = "projected_l2_e2e/root.rs"]
+mod root;
 
 use akita_challenges::FoldChallengeDistribution;
 use akita_config::{
@@ -411,22 +413,32 @@ fn planned_catalog<Cfg: CommitmentConfig>(
         assert_eq!(suffix, ProjectedL2Suffix::Terminal);
         open_projected_level_at(&mut planned.schedule, &policy, WIDE_OPENING_LOG_BASIS);
     }
+    planned_trusted_catalog(&key, planned.schedule, &policy, CHUNKING)
+}
+
+/// The trusted catalog of `schedule` for `key` under `policy`, loaded through the audit.
+fn planned_trusted_catalog<Cfg: CommitmentConfig>(
+    key: &ScheduleLookupKey,
+    schedule: FoldSchedule,
+    policy: &PlannerPolicy,
+    chunking: ChunkedWitnessCfg,
+) -> TrustedScheduleCatalog<Cfg> {
     let profiles = CommittedGroupBatchProfile {
         final_group: GroupCommitPhaseParams::try_from_params(
             key.final_group,
-            &planned.schedule.root.params,
+            &schedule.root.params,
         )
         .unwrap(),
         precommitteds: key.precommitteds.clone(),
     };
     let validated = ValidatedScheduleCatalog::try_new(
         Cfg::schedule_family_name(),
-        [(profiles, planned.schedule)],
-        &policy,
+        [(profiles, schedule)],
+        policy,
         Cfg::ring_challenge_config,
     )
     .unwrap();
-    TrustedScheduleCatalog::new(validated, CHUNKING).unwrap()
+    TrustedScheduleCatalog::new(validated, chunking).unwrap()
 }
 
 /// Re-price the terminal of `schedule`, which reads its last fold, a
@@ -500,8 +512,8 @@ struct Fixture<Cfg: CommitmentConfig> {
 }
 
 impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
-    fn new(suffix: ProjectedL2Suffix, edit: LevelEdit) -> Self {
-        let scheme = AkitaCommitmentScheme::<Cfg>::new(planned_catalog(suffix, edit));
+    fn new(catalog: TrustedScheduleCatalog<Cfg>) -> Self {
+        let scheme = AkitaCommitmentScheme::<Cfg>::new(catalog);
         let setup = scheme.setup_prover(NV, 1).unwrap();
         let backend = Arc::new(CpuBackend::new(setup.expanded.clone()).unwrap());
         Self {
@@ -606,7 +618,8 @@ fn a_deferred_setup_policy_refuses_a_shifted_level_before_reading_the_proof() {
     common::run_on_large_stack(|| {
         for edit in [LevelEdit::Nothing, LevelEdit::Response, LevelEdit::Opening] {
             let shifted = edit != LevelEdit::Nothing;
-            let fixture = Fixture::<Fp128DenseProjected>::new(ProjectedL2Suffix::Raw, edit);
+            let fixture =
+                Fixture::<Fp128DenseProjected>::new(planned_catalog(ProjectedL2Suffix::Raw, edit));
             let (commitment, point, opening, prover_data) = fixture.commit();
             let polynomial = SetupPolynomialId::new::<F, E>(&fixture.setup.expanded, 32).unwrap();
             let mut accumulator = SetupClaimAccumulator::new(polynomial);
@@ -647,7 +660,7 @@ fn assert_keeps_its_bytes<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
     tamper: impl FnOnce(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
 ) {
     common::run_on_large_stack(move || {
-        let fixture = Fixture::<Cfg>::new(suffix, edit);
+        let fixture = Fixture::<Cfg>::new(planned_catalog(suffix, edit));
         let (commitment, proof) = fixture.prove_and_verify(
             |data| {
                 fixture.scheme.batched_prove(
@@ -1272,23 +1285,8 @@ fn a_planned_packed_projected_level_proves_and_verifies() {
             ChallengeFilter::Certified
         );
         assert!(!schedule.witness_coeff_abs(1).unwrap().fits_packed());
-        let profiles = CommittedGroupBatchProfile {
-            final_group: GroupCommitPhaseParams::try_from_params(
-                key.final_group,
-                &schedule.root.params,
-            )
-            .unwrap(),
-            precommitteds: vec![],
-        };
-        let validated = ValidatedScheduleCatalog::try_new(
-            Fp128OneHotW2R3Projected::schedule_family_name(),
-            [(profiles, schedule)],
-            &policy,
-            Fp128OneHotW2R3Projected::ring_challenge_config,
-        )
-        .unwrap();
         let catalog: TrustedScheduleCatalog<Fp128OneHotW2R3Projected> =
-            TrustedScheduleCatalog::new(validated, chunking).unwrap();
+            planned_trusted_catalog(&key, schedule, &policy, chunking);
         let actual =
             prove_and_verify_one_hot(catalog, "fp128_onehot_w2r3_planned_projected", layout);
         assert_golden(&actual, GOLDEN_PLANNED_PACKED);

@@ -340,7 +340,9 @@ pub(super) fn process_candidate_batch(
             if !crate::schedule_params::prover_admits_fold_reading(
                 state.level,
                 &candidate.params,
-                akita_params::WitnessCoeffBound::Closed(source.abs),
+                akita_params::FoldPredecessor::Level(akita_params::WitnessCoeffBound::Closed(
+                    source.abs,
+                )),
                 ctx.policy.claim_ext_degree,
             )? || !candidate
                 .params

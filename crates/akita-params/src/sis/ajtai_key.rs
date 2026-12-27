@@ -578,9 +578,9 @@ pub trait MatrixRole: sealed::Sealed {
 /// Consumers that rebuild, re-rank, compare or report a B or D matrix go
 /// through [`Self::priced_bound`] and the [`CommitMatrix`] accessors.
 /// [`CommitMatrix::sis_table_key`] stays fallible for the readers that need a
-/// coefficient-`L∞` key: the setup-prefix and precommitted-profile wire
-/// codecs, whose formats carry only that kind, refuse a Euclidean key with a
-/// typed error.
+/// coefficient-`L∞` key: the setup-prefix wire codec, and the
+/// precommitted-profile codec outside its `projected-l2` Euclidean form,
+/// refuse a Euclidean key with a typed error.
 ///
 /// Variants are append-only: the serde form names each kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

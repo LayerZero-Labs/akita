@@ -57,7 +57,7 @@ fn assert_a_failed_image_check_retries<Cfg: CommitmentConfig<Field = F, ExtField
     golden: &'static str,
 ) {
     common::run_on_large_stack(move || {
-        let fixture = Fixture::<Cfg>::new(suffix, LevelEdit::Nothing);
+        let fixture = Fixture::<Cfg>::new(planned_catalog(suffix, LevelEdit::Nothing));
         let backend = Forwarding {
             inner: Arc::clone(&fixture.backend),
             hooks: FirstImageCheckFails::default(),
