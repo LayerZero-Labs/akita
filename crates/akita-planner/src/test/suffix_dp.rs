@@ -718,7 +718,9 @@ fn offloaded_contraction_includes_full_field_setup_prefix() {
 /// The witness a projected-L2 level emits reaches its closed bound `X`, past
 /// the balanced digits of the basis its successor commits it in; the
 /// successor's fold accepts responses of an `X`-bounded source, and the
-/// modeled witness carries the response planes' radix-256 low digits.
+/// modeled witness carries the response planes' radix-256 low digits. The
+/// level is planned on a raw payload, where `X` crosses a fold-digit step of
+/// the successor; on the cheaper compressed payload it does not.
 #[test]
 fn a_projected_successor_is_priced_at_the_producer_bound() {
     use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
@@ -748,7 +750,7 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
         Dense::ring_challenge_config,
         crate::planner::ScheduleSearchOptions {
             projected_l2_route: crate::schedule_params::ProjectedL2Route::Required(
-                crate::schedule_params::ProjectedL2Suffix::Searched,
+                crate::schedule_params::ProjectedL2Suffix::Raw,
             ),
             ..crate::planner::ScheduleSearchOptions::canonical()
         },

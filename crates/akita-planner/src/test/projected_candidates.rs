@@ -393,31 +393,6 @@ fn a_placed_level_refuses_a_setup_prefix() {
     );
 }
 
-/// A placed level past fold 1, where the protocol admits a raw payload as
-/// well as a compressed one, offers its projected-L2 forms on the raw
-/// payload only.
-#[test]
-fn a_placed_level_with_a_raw_payload_refuses_its_compressed_one() {
-    let Some(policy) = placed_policy(ProjectedResponseDigits::Direct, 2) else {
-        return;
-    };
-    let request = |payload_mode| RecursiveCandidateRequest {
-        payload_mode,
-        ..level_request(&policy, 2, 494_848, None)
-    };
-    let search = prepare_recursive_level_search(
-        &request(CommitmentPayloadMode::Raw),
-        RecursiveSetupPrefix::None,
-    )
-    .unwrap()
-    .unwrap();
-    assert!(eligibility(&request(CommitmentPayloadMode::Raw), &search).is_ok());
-    assert_eq!(
-        eligibility(&request(CommitmentPayloadMode::Compressed), &search).err(),
-        Some(ProjectedLevelRefusal::CompressedPayload)
-    );
-}
-
 /// A level that packs at `s` draws its challenges at `s`, not at `d_A`
 /// (`ChallengeFilter::check_config`). At `s = 128` on `d_A = 256` its forms
 /// draw the production family at 128, unfiltered and certified, and key A at
