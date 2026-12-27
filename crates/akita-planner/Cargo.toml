@@ -80,6 +80,11 @@ path = "examples/projected_l2_priors.rs"
 required-features = ["catalog-gen"]
 
 [[example]]
+name = "projected_l2_replay"
+path = "examples/projected_l2_replay.rs"
+required-features = ["catalog-gen"]
+
+[[example]]
 name = "catalog_security"
 path = "examples/catalog_security.rs"
 required-features = ["catalog-security"]

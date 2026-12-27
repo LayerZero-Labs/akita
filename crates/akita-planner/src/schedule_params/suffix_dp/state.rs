@@ -449,6 +449,9 @@ pub(crate) struct SuffixCtx<'a> {
     /// Extension seam: projected L2 norm check (#538). The projected-L2
     /// forms the search offers; `None` without a placement.
     pub(crate) projected_l2_offer: Option<super::super::ProjectedL2Offer<'a>>,
+    /// Extension seam: projected L2 norm check (#538). The schedule the
+    /// search replays, whose forms alone each level takes.
+    pub(crate) projected_l2_replay: Option<&'a super::super::ProjectedL2Replay<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -478,7 +481,9 @@ pub(crate) struct ProjectedAncestor {
     /// ([`akita_params::AttemptMargin::horizon`] of
     /// [`CommittedGroupParams::projected_attempt_loss`]). The levels after it
     /// read the loss only through this count, so states whose losses share
-    /// it share one memo entry. The level prune still compares projected-L2
+    /// it share one memo entry. A count past `MAX_RECURSION_DEPTH + 1`, the
+    /// most fold levels a search plans, admits the same suffixes, so the
+    /// count is capped there. The level prune still compares projected-L2
     /// forms at their exact loss (`prune::level_candidates`).
     pub(crate) horizon: usize,
 }
@@ -691,7 +696,8 @@ impl SuffixState<'_> {
                 .map_or(usize::MAX, |ancestor| ancestor.horizon)
                 .min(akita_params::AttemptMargin::horizon(
                     params.projected_attempt_loss()?,
-                )),
+                ))
+                .min(MAX_RECURSION_DEPTH + 1),
         }))
     }
 

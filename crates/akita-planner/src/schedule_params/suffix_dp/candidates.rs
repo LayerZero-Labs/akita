@@ -1032,6 +1032,7 @@ mod tests {
             projected_l2_offer: policy.projected_l2.and_then(|placement| {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
+            projected_l2_replay: None,
         };
         for level in [0, 1, 2, 3] {
             for relation_phase in [

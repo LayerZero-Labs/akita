@@ -91,7 +91,6 @@ impl ProjectedLevel<'_> {
         if filter.check_config(params.own_group()).is_err() {
             return Ok(None);
         }
-        // A source energy or an envelope beyond `u128` fits no level.
         let predecessor_abs = match self.predecessor {
             FoldPredecessor::Level(bound) => Some(bound.abs()),
             FoldPredecessor::Root => None,
@@ -111,6 +110,8 @@ impl ProjectedLevel<'_> {
             return Ok(None);
         };
         let opening_layout = params.opening_layout_for_final_group(params.group())?;
+        // A source energy, an envelope or a projection domain beyond what
+        // the projection plans fits no level.
         params.projected_l2 = match ProjectedL2Params::whole_segments(
             params,
             &opening_layout,
@@ -122,7 +123,9 @@ impl ProjectedLevel<'_> {
             HONEST_ABORT_BITS,
         ) {
             Ok(stored) => Some(stored),
-            Err(AkitaError::InvalidSetup(_)) => return Ok(None),
+            Err(AkitaError::InvalidSetup(_) | AkitaError::UnsupportedSchedule(_)) => {
+                return Ok(None)
+            }
             Err(error) => return Err(error),
         };
         Ok(Some(()))

@@ -1,11 +1,47 @@
 //! Extension seam: projected L2 norm check (#538). The projected-L2 forms one
 //! schedule search offers, resolved from the policy's placement.
 
-#[cfg(any(test, feature = "catalog-gen"))]
-use akita_params::CommittedGroupParams;
 use akita_params::{
-    CommitmentRingDims, ProjectedL2Levels, ProjectedResponseDigits, RingRelationMode,
+    ChallengeFilter, CommitmentPayloadMode, CommitmentRingDims, CommittedGroupParams,
+    OpeningMethod, ProjectedL2Levels, ProjectedResponseDigits, RingRelationMode,
 };
+
+/// The response digits an every-level search offers at each level: the
+/// direct route, and splits around those of the projected-L2 study's
+/// recommended schedules for the dense fp128 and fp64 and the one-hot fp128
+/// shapes, whose recursive levels store `δ = 2` digits of radix `2^5` or
+/// `2^6`, whose roots store `δ = 4` digits of radix `2^6`, and whose fp64
+/// shape stores one level in `δ = 4` digits of radix `2^2`. Offering every
+/// split of [`ProjectedResponseDigits::full_search`] at every level is
+/// exact but not tractable: its search states multiply with each level's
+/// witness bounds.
+const EVERY_LEVEL_RESPONSE_DIGITS: [ProjectedResponseDigits; 7] = [
+    ProjectedResponseDigits::Direct,
+    ProjectedResponseDigits::DigitNorm {
+        fold_digits: 2,
+        log_basis: 4,
+    },
+    ProjectedResponseDigits::DigitNorm {
+        fold_digits: 2,
+        log_basis: 5,
+    },
+    ProjectedResponseDigits::DigitNorm {
+        fold_digits: 2,
+        log_basis: 6,
+    },
+    ProjectedResponseDigits::DigitNorm {
+        fold_digits: 4,
+        log_basis: 2,
+    },
+    ProjectedResponseDigits::DigitNorm {
+        fold_digits: 4,
+        log_basis: 5,
+    },
+    ProjectedResponseDigits::DigitNorm {
+        fold_digits: 4,
+        log_basis: 6,
+    },
+];
 
 /// One split of a projected-L2 level: its opening radix, ring dimensions,
 /// positions per block and relation mode.
@@ -67,10 +103,10 @@ pub(crate) enum ProjectedL2Offer<'a> {
     /// [`ProjectedL2Levels::Guided`]: the forms the planner's priors give
     /// the shape.
     Guided(&'a [GuidedForm]),
-    /// [`ProjectedL2Levels::Every`]: every response digits of
-    /// [`Self::Full`] from the splits of each level's best L∞ forms, at every
-    /// fold level, the root included, at any number of levels of a
-    /// schedule.
+    /// [`ProjectedL2Levels::Every`]: the response digits of
+    /// [`EVERY_LEVEL_RESPONSE_DIGITS`] from the splits of each level's best
+    /// L∞ forms, at every fold level, the root included, at any number of
+    /// levels of a schedule.
     Every,
 }
 
@@ -137,14 +173,129 @@ impl ProjectedL2Offer<'_> {
             Self::Full => ProjectedResponseDigits::full_search()
                 .map(|response_digits| (response_digits, ProjectedSplits::Every))
                 .collect(),
-            Self::Every => ProjectedResponseDigits::full_search()
-                .map(|response_digits| (response_digits, ProjectedSplits::BestLinf))
+            Self::Every => EVERY_LEVEL_RESPONSE_DIGITS
+                .iter()
+                .map(|&response_digits| (response_digits, ProjectedSplits::BestLinf))
                 .collect(),
             Self::Guided(forms) => forms
                 .iter()
                 .filter(|form| form.fold_level == fold_level)
                 .map(|form| (form.response_digits, form.splits))
                 .collect(),
+        }
+    }
+}
+
+/// Extension seam: projected L2 norm check (#538). The opening a replayed
+/// level takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayOpening {
+    EvaluationTrace,
+    /// Coefficient packing over a challenge subring of this dimension.
+    CoefficientPacking(usize),
+    /// Any opening the level offers.
+    Any,
+}
+
+/// Extension seam: projected L2 norm check (#538). One level of a schedule
+/// an every-level search replays: the projected-L2 form the level must take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplayLevel {
+    pub log_basis_open: u32,
+    /// The inner radix, when the replay names one.
+    pub log_basis_inner: Option<u32>,
+    pub response_digits: ProjectedResponseDigits,
+    pub dimensions: CommitmentRingDims,
+    pub opening: ReplayOpening,
+    pub challenge_filter: ChallengeFilter,
+    pub payload_mode: CommitmentPayloadMode,
+}
+
+impl ReplayLevel {
+    fn admits(&self, params: &CommittedGroupParams) -> bool {
+        let Some(stored) = params.projected_l2.as_ref() else {
+            return false;
+        };
+        let response_digits = match self.response_digits {
+            ProjectedResponseDigits::Direct => params.num_digits_fold() == 1,
+            ProjectedResponseDigits::DigitNorm {
+                fold_digits,
+                log_basis,
+            } => params.num_digits_fold() == fold_digits && stored.response_log_basis == log_basis,
+        };
+        response_digits
+            && stored.challenge_filter == self.challenge_filter
+            && self.admits_geometry(params)
+    }
+
+    /// Whether `params` commits and opens as this level does, whatever its
+    /// norm check.
+    fn admits_geometry(&self, params: &CommittedGroupParams) -> bool {
+        let opening = match (self.opening, params.opening_method()) {
+            (ReplayOpening::Any, _)
+            | (ReplayOpening::EvaluationTrace, OpeningMethod::EvaluationTrace) => true,
+            (
+                ReplayOpening::CoefficientPacking(dimension),
+                OpeningMethod::SubringCoefficientPacking {
+                    challenge_subring_dimension,
+                },
+            ) => dimension == challenge_subring_dimension,
+            _ => false,
+        };
+        opening
+            && params.open().digits.log_basis == self.log_basis_open
+            && self
+                .log_basis_inner
+                .is_none_or(|log_basis| params.inner().digits.log_basis == log_basis)
+            && params.role_dims() == self.dimensions
+            && params.payload_mode == self.payload_mode
+    }
+}
+
+/// Extension seam: projected L2 norm check (#538). The root of a replayed
+/// schedule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayRoot {
+    /// The root takes the replay's first level.
+    Replayed,
+    /// The root takes the replay's first level's rings, radices, opening
+    /// and payload under the L∞ norm check.
+    Linf,
+}
+
+/// Extension seam: projected L2 norm check (#538). A schedule an every-level
+/// search replays, level by level from the root. With a terminal ring
+/// dimension, the terminal follows the last replayed level on that A ring;
+/// without one, the levels after them are searched.
+#[derive(Clone, Copy, Debug)]
+pub struct ProjectedL2Replay<'a> {
+    pub root: ReplayRoot,
+    pub levels: &'a [ReplayLevel],
+    pub terminal_ring_dimension: Option<usize>,
+}
+
+impl ProjectedL2Replay<'_> {
+    /// Whether fold level `level` may take the fold `params`.
+    pub(crate) fn admits_fold(&self, level: usize, params: &CommittedGroupParams) -> bool {
+        if level == 0 && self.root == ReplayRoot::Linf {
+            return params.projected_l2.is_none()
+                && self
+                    .levels
+                    .first()
+                    .is_some_and(|root| root.admits_geometry(params));
+        }
+        self.levels
+            .get(level)
+            .map_or(self.terminal_ring_dimension.is_none(), |replayed| {
+                replayed.admits(params)
+            })
+    }
+
+    /// Whether fold level `level` may take the terminal `params`.
+    pub(crate) fn admits_terminal(&self, level: usize, params: &CommittedGroupParams) -> bool {
+        match self.terminal_ring_dimension {
+            Some(dimension) => level == self.levels.len() && params.d_a() == dimension,
+            None => level >= self.levels.len(),
         }
     }
 }

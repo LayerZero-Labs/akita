@@ -98,6 +98,7 @@ fn selected_cutover_is_invariant_under_relation_traversal_order() {
             adaptation_guide: None,
             root_setup_mode: None,
             query_prefix_count: 0,
+            projected_l2_replay: None,
         },
     )
     .unwrap();
@@ -115,6 +116,7 @@ fn selected_cutover_is_invariant_under_relation_traversal_order() {
             adaptation_guide: None,
             root_setup_mode: None,
             query_prefix_count: 0,
+            projected_l2_replay: None,
         },
     )
     .unwrap();

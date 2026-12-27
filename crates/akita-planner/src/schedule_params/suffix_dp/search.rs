@@ -330,13 +330,22 @@ pub(super) fn process_candidate_batch(
     let terminal_follows_placement = required_level.is_some_and(|level| state.level > level)
         && ctx.projected_l2_route.requires_terminal_after_placement();
     let projected_source_abs = state.projected_source_abs();
-    let terminal = if required_level.is_some_and(|level| state.level <= level) {
+    let mut terminal = if required_level.is_some_and(|level| state.level <= level) {
         Vec::new()
     } else {
         generated.terminal
     };
+    if let Some(replay) = ctx.projected_l2_replay {
+        terminal.retain(|candidate| replay.admits_terminal(state.level, candidate));
+    }
     let mut generated_folds = Vec::new();
     for candidate in generated.folds {
+        if ctx
+            .projected_l2_replay
+            .is_some_and(|replay| !replay.admits_fold(state.level, &candidate.params))
+        {
+            continue;
+        }
         if terminal_follows_placement
             || (required_level == Some(state.level)
                 && (candidate.params.projected_l2.is_none()

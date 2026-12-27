@@ -78,6 +78,7 @@ pub(crate) use candidate::{
 };
 pub(crate) use objective::{select_complete_candidate, CompleteObjectiveBound};
 pub(crate) use projected_offer::{GuidedForm, ProjectedL2Offer, ProjectedSplit, ProjectedSplits};
+pub use projected_offer::{ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
 #[cfg(feature = "test-support")]
 pub use relation_transition::TestRelationModeFilter;
 pub(crate) use relation_transition::{

@@ -695,7 +695,7 @@ fn direct_edge_lower_bound(
     opening_layout: &OpeningClaimsLayout,
     output_witness_len: usize,
     natural_setup_field_len: usize,
-) -> Result<CompleteObjectiveBound, AkitaError> {
+) -> Result<Option<CompleteObjectiveBound>, AkitaError> {
     // Before a child is selected, price the smallest valid power-of-two
     // successor relation and omit its next payload. Every concrete successor
     // is at least this expensive, so the guide remains a conservative bound.
@@ -705,21 +705,32 @@ fn direct_edge_lower_bound(
         1,
         output_witness_len,
     )?;
-    let proof_bytes = checked_level
-        .proof_shape(relation_geometry, None)?
-        .encoded_len(
-            policy.decomposition.field_bits(),
-            policy.challenge_field_bits()?,
-        )?;
+    // Extension seam: projected L2 norm check (#538). A wider successor only
+    // raises a projected-L2 level's `ν` (`edge_payload_bytes`), so a level
+    // the projection cannot plan at the smallest successor has no edge.
+    let shape = match checked_level.proof_shape(relation_geometry, None) {
+        Ok(shape) => shape,
+        Err(error @ AkitaError::UnsupportedSchedule(_)) if params.projected_l2.is_some() => {
+            if checked_level.projected_l2_plans_at(relation_geometry)? {
+                return Err(error);
+            }
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let proof_bytes = shape.encoded_len(
+        policy.decomposition.field_bits(),
+        policy.challenge_field_bits()?,
+    )?;
     let lower_bound_cost = ProofCost::new(proof_bytes, 0, 0, output_witness_len as u128)?;
-    Ok(CompleteObjectiveBound::for_direct_edge(
+    Ok(Some(CompleteObjectiveBound::for_direct_edge(
         policy,
         SetupPrefixCapacity::for_natural_len(natural_setup_field_len).field_elements(),
         output_witness_len,
         lower_bound_cost.exact_score(),
         proof_bytes,
         level_setup_field_elements(params)?,
-    ))
+    )))
 }
 
 fn complete_root_bound_is_strictly_worse(
@@ -778,20 +789,26 @@ fn candidate_traversal(
     }
     let mut guided = candidates
         .into_iter()
-        .map(|candidate| {
-            let natural_len = active_setup_field_len(&candidate.params, opening_layout)?;
-            let lower_bound = direct_edge_lower_bound(
+        .filter_map(|candidate| {
+            let natural_len = match active_setup_field_len(&candidate.params, opening_layout) {
+                Ok(natural_len) => natural_len,
+                Err(error) => return Some(Err(error)),
+            };
+            direct_edge_lower_bound(
                 policy,
                 &candidate.params,
                 &candidate.checked_level,
                 opening_layout,
                 candidate.next_witness_len,
                 natural_len,
-            )?;
-            Ok(GuidedLevelCandidate {
-                lower_bound,
-                natural_len,
-                candidate,
+            )
+            .transpose()
+            .map(|lower_bound| {
+                lower_bound.map(|lower_bound| GuidedLevelCandidate {
+                    lower_bound,
+                    natural_len,
+                    candidate,
+                })
             })
         })
         .collect::<Result<Vec<_>, AkitaError>>()?;

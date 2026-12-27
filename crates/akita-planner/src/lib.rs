@@ -56,7 +56,7 @@ pub use planner::{
     find_schedule_for_test_relation_mode, find_schedule_with_required_projected_l2_level,
 };
 #[cfg(feature = "catalog-gen")]
-pub use planner::{find_schedule_with_objective, SelectedObjective};
+pub use planner::{find_schedule_replaying, find_schedule_with_objective, SelectedObjective};
 pub use policy::InnerBasisSource;
 pub use projected_l2_priors::GUIDED_OUTER_OPENING_RING_DIMS;
 #[cfg(feature = "catalog-gen")]
@@ -69,6 +69,7 @@ pub use schedule_params::suffix_opening_layout;
 pub use schedule_params::ProjectedL2Suffix;
 #[cfg(feature = "test-support")]
 pub use schedule_params::TestRelationModeFilter;
+pub use schedule_params::{ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
 
 /// Whether the build carries `akita-params/projected-l2`, which the
 /// projected-L2 tests need and the planner has no feature of its own for:
