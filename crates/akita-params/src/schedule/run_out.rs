@@ -113,7 +113,7 @@ impl CommittedGroupParams {
 impl TerminalFoldParams {
     /// The per-attempt loss of the terminal fold, in units of `2^-64`: the
     /// run-out bound of its draw under `rule`
-    /// ([`FoldSchedule::terminal_fold_challenge_rule`]) over its live blocks.
+    /// ([`crate::FoldSchedule::terminal_fold_challenge_rule`]) over its live blocks.
     ///
     /// # Errors
     ///
