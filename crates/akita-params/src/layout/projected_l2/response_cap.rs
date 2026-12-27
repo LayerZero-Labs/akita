@@ -95,10 +95,12 @@ impl CommittedGroupParams {
     /// plane's `N` is the cells of its pieces, which partition it.
     ///
     /// A shifted response (digit-norm route only) bounds whole planes: each
-    /// plane is one piece, a lower plane caps at `⌈N·u_B⌉`, the top plane at
-    /// `⌈((√Z_acc + Λ)/M)² + N/4⌉`, and `cap_Z2 = ⌈(√Z_acc + 2Λ + Σ_k
-    /// B^k/√N)²⌉`, with `u_B = (B² + 2)/12` and `Λ = √(N·u_B)·(M − 1)/(B −
-    /// 1)`, each root rounded up.
+    /// plane is one piece, a lower plane caps at `N·u_B`, the top plane at
+    /// `((√Z_acc + Λ)/M)² + N/4`, and `cap_Z2` at `(√Z_acc + 2Λ + Σ_k
+    /// B^k/√N)²`, with `u_B = (B² + 2)/12` and `Λ = √(N·u_B)·(M − 1)/(B −
+    /// 1)`. Each is evaluated in integers in the order the spec's
+    /// "Protocol: shifts and flip bits" gives, which is at least its real
+    /// value.
     ///
     /// # Errors
     ///

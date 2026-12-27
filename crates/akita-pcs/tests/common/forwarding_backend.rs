@@ -36,11 +36,11 @@ use akita_prover::backend::{
     ValidatedTerminalFoldProbePlan, ValidatedTerminalZEncodingPlan, WitnessCommitmentOutput,
 };
 use akita_types::setup_claims::SetupBatchStatement;
-#[cfg(feature = "projected-l2")]
-use akita_types::ProjectedL2Message;
 #[cfg(feature = "binary")]
 use akita_types::{native_root_relation::NativeRootWeights, NormCheckTerms};
 use akita_types::{AkitaSetupDescriptor, Commitment, RingRelationInstance, RingVec};
+#[cfg(feature = "projected-l2")]
+use akita_types::{ProjectedL2Message, ProjectedL2Shifts};
 use jolt_field::{CanonicalEncoding, Field};
 use jolt_poly::UnivariatePoly;
 
@@ -396,6 +396,15 @@ where
     ) -> Result<Option<ProjectedL2Message>, AkitaError> {
         self.hooks
             .project_recursive_witness(&self.inner, witness, shape, projections)
+    }
+
+    #[cfg(feature = "projected-l2")]
+    fn recursive_witness_shifts(
+        &self,
+        witness: &Self::WitnessHandle,
+        material: &Self::CommitmentMaterialHandle,
+    ) -> Result<ProjectedL2Shifts<F>, AkitaError> {
+        self.inner.recursive_witness_shifts(witness, material)
     }
 }
 

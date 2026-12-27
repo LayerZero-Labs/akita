@@ -21,7 +21,7 @@ use std::ops::{Add, AddAssign};
 /// (`ω₂`) multiplies `w(w+1)`.
 ///
 /// Only a projected-L2 level's response shift adds to `public`
-/// ([`crate::ProjectedL2Terms::response_shift_scale`]).
+/// (`ProjectedL2Terms::response_shift_scale`, with the `projected-l2` feature).
 ///
 /// Extension seam: projected L2 norm check (#538). Shifts of `ê` and `t̂`
 /// and the compression flip bit would add their corrections to `public`.
