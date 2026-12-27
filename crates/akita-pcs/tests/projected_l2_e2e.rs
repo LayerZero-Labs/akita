@@ -29,13 +29,12 @@ use akita_cpu_backend::{
 use akita_error::AkitaError;
 use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq};
 use akita_params::{
-    lagrange_weights, BasisMode, ChallengeFilter, ChunkedWitnessCfg, CommittedGroupBatchProfile,
-    FoldSchedule, GroupCommitPhaseParams, MultiChunkProfileId, OpenCommitMatrixParams,
-    OpeningMethod, OpeningScheduleSelection, OuterCommitMatrixParams, PhysicalL2NormProofShape,
-    PolynomialGroupLayout, ProjectedCells, ProjectedL2Params, ProjectedL2Placement,
-    ProjectedL2Shape, ProjectedResponseDigits, ScheduleLookupKey, ScheduleSisBound, SegmentBound,
-    SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId,
-    RESPONSE_MEAN_MULTIPLIER_DENOMINATOR, RESPONSE_MEAN_MULTIPLIER_NUMERATOR,
+    lagrange_weights, projected_acceptance_cap, BasisMode, ChallengeFilter, ChunkedWitnessCfg,
+    CommittedGroupBatchProfile, FoldSchedule, GroupCommitPhaseParams, MultiChunkProfileId,
+    OpenCommitMatrixParams, OpeningMethod, OpeningScheduleSelection, OuterCommitMatrixParams,
+    PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells, ProjectedL2Params,
+    ProjectedL2Placement, ProjectedL2Shape, ProjectedResponseDigits, ScheduleLookupKey,
+    ScheduleSisBound, SegmentBound, SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::ProjectedL2Suffix;
@@ -610,8 +609,7 @@ fn project_fold(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize
         .opening
         .fold_challenge_config
         .challenge_l2_sq_max();
-    let acceptance_cap = (challenge_l2_sq * energy * RESPONSE_MEAN_MULTIPLIER_NUMERATOR)
-        .div_ceil(RESPONSE_MEAN_MULTIPLIER_DENOMINATOR);
+    let acceptance_cap = projected_acceptance_cap(challenge_l2_sq, energy).unwrap();
     let opening = lp.opening_layout_for_final_group(lp.group()).unwrap();
     let stored = ProjectedL2Params::whole_segments(
         lp,
