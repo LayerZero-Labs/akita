@@ -1,19 +1,29 @@
-//! The fold-challenge filter a projected-L2 level stores, and the rule
-//! every level's fold challenges are drawn under.
+//! The fold-challenge filter a projected-L2 level, or a terminal reading its
+//! witness, stores, and the rule every level's fold challenges are drawn
+//! under.
 
 use crate::{CommittedGroupParams, GroupOpenPhaseParams, OpeningMethod};
-use akita_challenges::{FoldChallengeDistribution, OperatorNormRejection};
+#[cfg(feature = "projected-l2")]
+use akita_challenges::FoldChallengeSymmetry;
+use akita_challenges::{
+    FoldChallengeDistribution, FoldChallengeDrawDomain, FoldChallengeFamily, OperatorNormRejection,
+};
 use akita_error::AkitaError;
 
 /// The fold-challenge family a projected-L2 level draws at its draw dimension
-/// (`d_A`, or the packing subring's `s`).
+/// (`d_A`, or the packing subring's `s`), and a terminal reading its witness
+/// draws at `d_A`.
 ///
 /// A filtered draw costs prover and verifier more, so a schedule chooses it per
 /// level, only where it lowers the proof size. Both branches of
 /// [`crate::GroupOpenPhaseParams::fold_challenge_family`] read the choice on a
-/// projected-L2 level; any other level keeps the selective-L2 rule. The
-/// choice also fixes the shell, which the group's stored challenge config
-/// must match ([`Self::check_config`]).
+/// projected-L2 level; any other level keeps the selective-L2 rule. A
+/// terminal stores its choice on its response group
+/// ([`crate::TailSegmentLayout::challenge_filter`]), which
+/// [`crate::TerminalFoldParams::fold_challenge_rule`] reads when it reads a
+/// projected-L2 witness. The choice also fixes the shell, which the stored
+/// challenge config must match ([`Self::check_config`],
+/// [`Self::check_draw`]).
 ///
 /// Variants are append-only.
 #[derive(
@@ -31,8 +41,16 @@ pub enum ChallengeFilter {
 }
 
 impl ChallengeFilter {
-    pub(super) fn is_unfiltered(&self) -> bool {
+    pub(crate) fn is_unfiltered(&self) -> bool {
         *self == Self::Unfiltered
+    }
+
+    /// The choice's byte in a schedule descriptor.
+    pub(crate) const fn descriptor_byte(self) -> u8 {
+        match self {
+            Self::Unfiltered => 0,
+            Self::Certified => 1,
+        }
     }
 
     /// The operator-norm rejection a draw of `config` at `ring_d` applies
@@ -70,6 +88,34 @@ impl ChallengeFilter {
                 "certified challenge filter requires the projected-l2 feature".into(),
             )),
         }
+    }
+
+    /// The evaluation-trace family a projected-L2 level, or a terminal reading
+    /// its witness, draws of `config` at `ring_d` under this choice: filtered
+    /// by its certificate row ([`Self::rejection`]) and then symmetrized by
+    /// signed automorphisms (`FoldChallengeSymmetry::SignedAutomorphism`) for
+    /// the norm check's response mean, or unfiltered.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::rejection`], and [`FoldChallengeFamily::new`]'s.
+    pub(crate) fn evaluation_trace_family(
+        self,
+        config: FoldChallengeDistribution,
+        ring_d: usize,
+    ) -> Result<FoldChallengeFamily, AkitaError> {
+        let rejection = self.rejection(&config, ring_d)?;
+        let family = FoldChallengeFamily::new(
+            FoldChallengeDrawDomain::EvaluationTrace,
+            ring_d,
+            config,
+            rejection,
+        )?;
+        #[cfg(feature = "projected-l2")]
+        if rejection.is_some() {
+            return family.with_symmetry(FoldChallengeSymmetry::SignedAutomorphism);
+        }
+        Ok(family)
     }
 
     /// Check that `group`'s stored challenge config is the shell this choice
@@ -145,20 +191,6 @@ impl TerminalSource {
         match producer.projected_l2 {
             Some(_) => Self::ProjectedL2,
             None => Self::DigitRange,
-        }
-    }
-
-    /// The rule the terminal draws its fold challenges under. A terminal
-    /// reading digits keeps the selective-L2 rule. A terminal reading a
-    /// projected-L2 witness draws the production family unfiltered: its A
-    /// route is L2 at the fold attempt's acceptance cap
-    /// ([`crate::TerminalFoldParams::projected_acceptance_cap`]), and the
-    /// mean identity holds for an unfiltered draw.
-    #[must_use]
-    pub const fn fold_challenge_rule(self) -> FoldChallengeRule {
-        match self {
-            Self::DigitRange => FoldChallengeRule::SelectiveL2,
-            Self::ProjectedL2 => FoldChallengeRule::ProjectedL2(ChallengeFilter::Unfiltered),
         }
     }
 }

@@ -1240,6 +1240,49 @@ mod tests {
         };
         assert!(refusal(audit(&at_selective_gamma, RESPONSE_CAP)).contains("L2 A matrix disagrees"));
 
+        // Under a certified choice the terminal draws the (31, 11) shell, and
+        // A is priced at its `Γ`.
+        let certified_rule =
+            FoldChallengeRule::ProjectedL2(akita_params::ChallengeFilter::Certified);
+        let mut certified = TerminalFoldParams {
+            fold_challenge_config: akita_challenges::FoldChallengeDistribution::SignedSparse(
+                akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG,
+            ),
+            ..at_selective_gamma.clone()
+        };
+        certified.response_shape = TerminalResponseShape::derive(
+            &certified,
+            RESPONSE_CAP.isqrt(),
+            policy.terminal_response_policy,
+        )
+        .expect("valid terminal response shape")
+        .with_challenge_filter(akita_params::ChallengeFilter::Certified)
+        .expect("one response group");
+        let audit_certified = |terminal: &TerminalFoldParams| {
+            audit_terminal(
+                terminal,
+                TerminalL2ModelState {
+                    fold_level: FOLD_LEVEL,
+                    rule: certified_rule,
+                    acceptance_cap: Some(RESPONSE_CAP),
+                },
+                &policy,
+                TerminalCoeffWidth::I16,
+            )
+        };
+        match certified.fold_challenge_family(certified_rule) {
+            Ok(family) => {
+                assert_eq!(family.collision_operator_bound(), SELECTIVE_GAMMA);
+                audit_certified(&certified).expect("A priced at the certified Γ");
+                let at_kappa_1 = TerminalFoldParams {
+                    inner: terminal.inner,
+                    ..certified
+                };
+                assert!(refusal(audit_certified(&at_kappa_1)).contains("L2 A matrix disagrees"));
+            }
+            Err(error) => assert!(matches!(error, AkitaError::UnsupportedSchedule(_))),
+        }
+
         let linf = InnerCommitMatrixParams::try_new(
             policy.sis_security_policy,
             policy.sis_table_digest,

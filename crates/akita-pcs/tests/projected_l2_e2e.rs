@@ -251,15 +251,15 @@ const GOLDEN_OPENING_SHIFTED: &str =
 
 /// [`GOLDEN`] for the schedule whose terminal reads the projected-L2
 /// witness.
-const GOLDEN_TERMINAL_AFTER_PROJECTED: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=91291 proof=f24af2cd72be0eb95a62dc3aed9056e96e0984c329c6d3b590607372695bbf86";
+const GOLDEN_TERMINAL_AFTER_PROJECTED: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=87236 proof=b8ade1128c713dabcdbd17512902c875d03db08dd30a27308e6157c83c24f888";
 
 /// [`GOLDEN_TERMINAL_AFTER_PROJECTED`] for the schedule whose projected level
 /// opens at radix 2^10 ([`LevelEdit::WideOpening`]).
-const GOLDEN_WIDE_OPENING: &str = "fp128_dense_projected_wide_opening final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=96362 proof=8a48d2f1e10fb9754bfa6aadc9422958abde02aab588ed1b5ecef3c9bc0bb9fa";
+const GOLDEN_WIDE_OPENING: &str = "fp128_dense_projected_wide_opening final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=96383 proof=1a2fc073ecaf852d3ce8e50712f729d89c6875011c1dc67955ddadbcd0c20684";
 
 /// [`GOLDEN_SHIFTED`] for the schedule whose terminal reads the shifted
 /// projected-L2 witness.
-const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=91307 proof=82d87cae1df11c8670adf65c515a9a8acac140396e49bfd09eff693562bd23fb";
+const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=87248 proof=358381edfc14dafb9ebeaa397a4fb4a86c4fa9465902c6906b9a6378bc414817";
 
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the schedule whose packed fold 1 is projected.
@@ -351,6 +351,8 @@ fn planned_catalog<Cfg: CommitmentConfig>(
     assert_eq!(projected.iter().flatten().count(), 1, "{projected:?}");
     if suffix == ProjectedL2Suffix::Terminal {
         assert_eq!(projected.len(), placement.fold_level + 1, "{projected:?}");
+        let layout = &planned.schedule.terminal.response_shape.layout;
+        assert_eq!(layout.challenge_filter(), ChallengeFilter::Certified);
     }
     let digits = projected[placement.fold_level].unwrap();
     let params = &mut planned.schedule.recursive_folds[placement.fold_level - 1].params;
@@ -427,12 +429,10 @@ fn planned_catalog<Cfg: CommitmentConfig>(
     TrustedScheduleCatalog::new(validated, CHUNKING).unwrap()
 }
 
-/// Re-price the terminal of `schedule`, which reads its last nonterminal
-/// fold, a projected-L2 level, at the acceptance cap of that level's witness
-/// energy: the production family drawn unfiltered
-/// (`TerminalSource::fold_challenge_rule`), A at the cap, and the response
-/// shape, over A's rank and the terminal's blocks, at
-/// `X_term = min(⌊√cap⌋, β_∞)` in the cells the policy fixes for it.
+/// Re-price the terminal of `schedule`, which reads its last fold, a
+/// projected-L2 level, at the acceptance cap of that level's witness energy
+/// under the terminal's draw and filter: A at the cap, and the response shape
+/// at `X_term = min(⌊√cap⌋, β_∞)` in the cells the policy fixes for it.
 fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
     let producer = schedule.recursive_folds.len();
     let level = &schedule.recursive_folds.last().unwrap().params;
@@ -447,9 +447,6 @@ fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
     let witness_abs = schedule.witness_coeff_abs(producer).unwrap().abs();
     let rule = schedule.terminal_fold_challenge_rule();
     let terminal = &mut schedule.terminal;
-    terminal.fold_challenge_config =
-        FoldChallengeDistribution::production_for_ring_dim(terminal.inner.matrix.ring_dimension())
-            .unwrap();
     let cap = terminal
         .projected_acceptance_cap(policy.claim_ext_degree, energy)
         .unwrap();
@@ -475,8 +472,11 @@ fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
             .response_beta_inf(policy.claim_ext_degree, witness_abs)
             .unwrap(),
     );
+    let filter = terminal.response_shape.layout.challenge_filter();
     terminal.response_shape =
         TerminalResponseShape::derive(terminal, encoding_scale, policy.terminal_response_policy)
+            .unwrap()
+            .with_challenge_filter(filter)
             .unwrap();
     schedule
         .fix_terminal_coeff_width(policy.terminal_response_policy, policy.claim_ext_degree)

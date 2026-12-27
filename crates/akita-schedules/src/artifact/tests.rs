@@ -355,6 +355,7 @@ fn a_view_takes_version_3_for_either_third_slot_state() {
         z_rice_low_bits: 4,
         z_payload_bytes: 64,
         coeff_width: TerminalCoeffWidth::I16,
+        challenge_filter: ChallengeFilter::Unfiltered,
     };
     schedule.terminal.response_shape.layout.groups = vec![group];
     assert!(!verifier_view::needs_version_3(&schedule));
@@ -396,12 +397,14 @@ fn a_terminal_reading_a_projected_l2_witness_on_an_linf_route_is_invalid() {
 }
 
 /// The terminal draws by the witness it reads, on an L2 A route. After a
-/// projected-L2 fold it draws the production (31, 10) family at 64
-/// unfiltered, priced at `κ₁ = 51` and `κ₂² = 71`; after a digit-range
-/// fold, the selective-L2 (31, 11) shell, `κ₁ = 53` and `κ₂² = 75`, under
-/// its `Γ = 18` rejection (`specs/projected-l2-norm-check.md`, Notation).
-/// Each draw is refused, by the trusted hook and by the family the
-/// prover and verifier derive, after the other fold.
+/// projected-L2 fold it draws under its stored filter choice: the production
+/// (31, 10) family at 64 unfiltered, priced at `κ₁ = 51` and `κ₂² = 71`, or
+/// certified, the (31, 11) shell under its `Γ = 18` rejection, symmetrized.
+/// After a digit-range fold it draws that shell under the selective-L2 rule,
+/// `κ₁ = 53` and `κ₂² = 75` (`specs/projected-l2-norm-check.md`, Notation),
+/// and stores no certified choice. Each draw is refused, by the trusted hook
+/// and by the family the prover and verifier derive, where it does not
+/// belong.
 #[test]
 fn the_terminal_draws_by_the_witness_it_reads() {
     use akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG;
@@ -411,7 +414,7 @@ fn the_terminal_draws_by_the_witness_it_reads() {
     };
     use akita_params::{
         ChallengeFilter, InnerCommitMatrixParams, PhysicalL2NormProofShape, ProjectedL2Params,
-        ProjectedShifts,
+        ProjectedShifts, TerminalResponsePolicyId, TerminalResponseShape,
     };
     let hook = |d: usize| {
         FoldChallengeDistribution::production_for_ring_dim(d)
@@ -419,7 +422,7 @@ fn the_terminal_draws_by_the_witness_it_reads() {
     };
     let production = FoldChallengeDistribution::production_for_ring_dim(64).unwrap();
     let shell = FoldChallengeDistribution::SignedSparse(D64_SELECTIVE_L2_CHALLENGE_CONFIG);
-    let schedule = |projected: bool, config: FoldChallengeDistribution| {
+    let schedule = |projected: bool, config: FoldChallengeDistribution, filter| {
         let mut schedule = one_recursive_fold_schedule();
         if projected {
             schedule.recursive_folds[0].params.projected_l2 = Some(ProjectedL2Params {
@@ -451,6 +454,14 @@ fn the_terminal_draws_by_the_witness_it_reads() {
         )
         .unwrap();
         terminal.fold_challenge_config = config;
+        terminal.response_shape = TerminalResponseShape::derive(
+            terminal,
+            1 << 10,
+            TerminalResponsePolicyId::I16CellsScaleRiceV1,
+        )
+        .unwrap()
+        .with_challenge_filter(filter)
+        .unwrap();
         schedule
     };
     let family = |schedule: &FoldSchedule| {
@@ -459,25 +470,47 @@ fn the_terminal_draws_by_the_witness_it_reads() {
             .fold_challenge_family(schedule.terminal_fold_challenge_rule())
     };
 
-    let after_projected = schedule(true, production);
+    let after_projected = schedule(true, production, ChallengeFilter::Unfiltered);
     validate_schedule_challenge_hooks(&after_projected, &hook).unwrap();
     let unfiltered = family(&after_projected).unwrap();
     assert_eq!(unfiltered.rejection(), None);
     assert_eq!(unfiltered.collision_operator_bound(), 51);
     assert_eq!(unfiltered.distribution().challenge_l2_sq_max(), 71);
-    let selective_after_projected = schedule(true, shell);
+    let selective_after_projected = schedule(true, shell, ChallengeFilter::Unfiltered);
     assert!(validate_schedule_challenge_hooks(&selective_after_projected, &hook).is_err());
     assert!(family(&selective_after_projected).is_err());
+    // The production (31, 10) family at 64 has no certificate row; a build
+    // without the projected-l2 feature refuses any certified draw.
+    let certified_production = schedule(true, production, ChallengeFilter::Certified);
+    assert!(validate_schedule_challenge_hooks(&certified_production, &hook).is_err());
+    assert!(family(&certified_production).is_err());
+    let certified_after_projected = schedule(true, shell, ChallengeFilter::Certified);
+    match family(&certified_after_projected) {
+        Ok(certified) => {
+            validate_schedule_challenge_hooks(&certified_after_projected, &hook).unwrap();
+            assert!(certified.rejection().is_some());
+            assert_eq!(certified.collision_operator_bound(), 18);
+            assert_ne!(
+                certified.symmetry(),
+                akita_challenges::FoldChallengeSymmetry::Identity
+            );
+        }
+        Err(error) => assert!(matches!(error, AkitaError::UnsupportedSchedule(_))),
+    }
 
-    let after_digits = schedule(false, shell);
+    let after_digits = schedule(false, shell, ChallengeFilter::Unfiltered);
     validate_schedule_challenge_hooks(&after_digits, &hook).unwrap();
     let selective = family(&after_digits).unwrap();
     assert_eq!(selective.collision_operator_bound(), 18);
     assert_eq!(selective.distribution().l1_norm(), 53);
     assert_eq!(selective.distribution().challenge_l2_sq_max(), 75);
-    let unfiltered_after_digits = schedule(false, production);
+    let unfiltered_after_digits = schedule(false, production, ChallengeFilter::Unfiltered);
     assert!(validate_schedule_challenge_hooks(&unfiltered_after_digits, &hook).is_err());
     assert!(family(&unfiltered_after_digits).is_err());
+    assert!(matches!(
+        schedule(false, shell, ChallengeFilter::Certified).validate_structure(),
+        Err(AkitaError::InvalidSetup(message)) if message.contains("certified challenge filter")
+    ));
 }
 
 #[test]

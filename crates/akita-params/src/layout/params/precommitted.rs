@@ -582,28 +582,19 @@ impl GroupOpenPhaseParams {
         let d_a = matrix.ring_dimension();
         let config = self.fold_challenge_config();
         match self.opening_method() {
-            OpeningMethod::EvaluationTrace => {
-                let rejection = match rule {
-                    FoldChallengeRule::ProjectedL2(filter) => filter.rejection(&config, d_a)?,
-                    FoldChallengeRule::SelectiveL2 => {
-                        matches!(matrix.security_route(), InnerCommitSecurityRoute::L2 { .. })
-                            .then(|| config.operator_norm_rejection(d_a))
-                            .flatten()
-                    }
-                };
-                let family = FoldChallengeFamily::new(
+            OpeningMethod::EvaluationTrace => match rule {
+                FoldChallengeRule::ProjectedL2(filter) => {
+                    filter.evaluation_trace_family(config, d_a)
+                }
+                FoldChallengeRule::SelectiveL2 => FoldChallengeFamily::new(
                     FoldChallengeDrawDomain::EvaluationTrace,
                     d_a,
                     config,
-                    rejection,
-                )?;
-                #[cfg(feature = "projected-l2")]
-                if matches!(rule, FoldChallengeRule::ProjectedL2(_)) && family.rejection().is_some()
-                {
-                    return family.with_symmetry(FoldChallengeSymmetry::SignedAutomorphism);
-                }
-                Ok(family)
-            }
+                    matches!(matrix.security_route(), InnerCommitSecurityRoute::L2 { .. })
+                        .then(|| config.operator_norm_rejection(d_a))
+                        .flatten(),
+                ),
+            },
             OpeningMethod::SubringCoefficientPacking {
                 challenge_subring_dimension,
             } => {

@@ -609,10 +609,7 @@ impl ProjectedL2Params {
             push_u32(bytes, piece.part);
             push_u128(bytes, piece.cap);
         }
-        let filter = match self.challenge_filter {
-            ChallengeFilter::Unfiltered => 0,
-            ChallengeFilter::Certified => 1,
-        };
+        let filter = self.challenge_filter.descriptor_byte();
         if self.shifts.is_none() {
             bytes.push(filter);
         } else {

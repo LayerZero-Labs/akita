@@ -922,12 +922,7 @@ pub(crate) fn validate_schedule_challenge_hooks(
         } => match params.fold_challenge_rule() {
             FoldChallengeRule::ProjectedL2(filter) => filter
                 .check_config(params.own_group())
-                .map_err(|error| match error {
-                    AkitaError::InvalidSetup(message) => {
-                        AkitaError::InvalidSetup(format!("{position}: {message}"))
-                    }
-                    error => error,
-                }),
+                .map_err(|error| at_position(position, error)),
             FoldChallengeRule::SelectiveL2 => validate(
                 params.fold_challenge_config(),
                 params.opening_method(),
@@ -941,22 +936,32 @@ pub(crate) fn validate_schedule_challenge_hooks(
         },
         ScheduleGroup::Terminal {
             position, params, ..
-        } => validate(
-            params.fold_challenge_config,
-            akita_params::OpeningMethod::EvaluationTrace,
-            params.d_a(),
-            // A terminal reading a projected-L2 witness draws the production
-            // family of its ring dimension unfiltered.
-            match schedule.terminal_fold_challenge_rule() {
-                FoldChallengeRule::ProjectedL2(_) => false,
-                FoldChallengeRule::SelectiveL2 => matches!(
+        } => match schedule.terminal_fold_challenge_rule() {
+            FoldChallengeRule::ProjectedL2(filter) => filter
+                .check_draw(&params.fold_challenge_config, params.d_a())
+                .map_err(|error| at_position(position, error)),
+            FoldChallengeRule::SelectiveL2 => validate(
+                params.fold_challenge_config,
+                akita_params::OpeningMethod::EvaluationTrace,
+                params.d_a(),
+                matches!(
                     params.inner.matrix.security_route(),
                     akita_params::InnerCommitSecurityRoute::L2 { .. }
                 ),
-            },
-            position,
-        ),
+                position,
+            ),
+        },
     })
+}
+
+/// `error`, an [`AkitaError::InvalidSetup`] naming the group at `position`.
+fn at_position(position: ScheduleGroupPosition, error: AkitaError) -> AkitaError {
+    match error {
+        AkitaError::InvalidSetup(message) => {
+            AkitaError::InvalidSetup(format!("{position}: {message}"))
+        }
+        error => error,
+    }
 }
 
 #[cfg(test)]

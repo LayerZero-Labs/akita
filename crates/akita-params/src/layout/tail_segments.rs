@@ -9,7 +9,8 @@ use crate::tail_golomb_rice_low_bits::{
 };
 use crate::wire_limits::{checked_shape_len, checked_shape_sequence_len};
 use crate::{
-    TerminalCoeffWidth, TerminalFoldParams, TerminalResponsePolicyId, TerminalRiceEncoding,
+    ChallengeFilter, TerminalCoeffWidth, TerminalFoldParams, TerminalResponsePolicyId,
+    TerminalRiceEncoding,
 };
 
 /// Digest bytes each terminal group sends in place of the last live block of
@@ -63,8 +64,9 @@ pub struct TailSegmentLayout {
 
 /// Per-group terminal segment geometry.
 ///
-/// A group with `I16` cells keeps the six-field stored form; `stored_form`
-/// describes where each format carries an `I32` width.
+/// A group with `I16` cells and the unfiltered draw keeps the six-field
+/// stored form; `stored_form` describes where each format carries an `I32`
+/// width and a certified filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TailSegmentGroupLayout {
     pub z_coords: usize,
@@ -89,6 +91,13 @@ pub struct TailSegmentGroupLayout {
     /// fixes `I32` cells for an L2-route terminal
     /// ([`crate::FoldSchedule::fix_terminal_coeff_width`]).
     pub coeff_width: TerminalCoeffWidth,
+    /// Extension seam: projected L2 norm check (#538). The filter choice of
+    /// the terminal fold's draw when it reads a projected-L2 witness
+    /// ([`crate::FoldSchedule::terminal_fold_challenge_rule`]). A certified
+    /// choice belongs to a layout's only group, which has no Linf cap
+    /// (`TailSegmentLayout::check_challenge_filter`); a terminal reading
+    /// digits stores `Unfiltered` ([`crate::FoldSchedule::validate_structure`]).
+    pub challenge_filter: ChallengeFilter,
 }
 
 impl TailSegmentGroupLayout {
@@ -133,6 +142,47 @@ impl TailSegmentLayout {
                 group.coeff_width.append_descriptor_bytes(bytes);
             }
         }
+        // A certified group is a layout's only group, so its one byte follows
+        // a fixed-length prefix.
+        if let [group] = self.groups.as_slice() {
+            if !group.challenge_filter.is_unfiltered() {
+                bytes.push(group.challenge_filter.descriptor_byte());
+            }
+        }
+    }
+
+    /// The filter choice its groups store
+    /// ([`TailSegmentGroupLayout::challenge_filter`]): a certified choice
+    /// belongs to a layout's only group (`check_challenge_filter`),
+    /// so any other layout is unfiltered.
+    #[must_use]
+    pub fn challenge_filter(&self) -> ChallengeFilter {
+        match self.groups.as_slice() {
+            [group] => group.challenge_filter,
+            _ => ChallengeFilter::Unfiltered,
+        }
+    }
+
+    /// Check that a certified filter choice is a layout's only group's, on a
+    /// group without a Linf cap.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for a certified group beside
+    /// another or with a Linf cap.
+    pub(crate) fn check_challenge_filter(&self) -> Result<(), AkitaError> {
+        let certified = self
+            .groups
+            .iter()
+            .any(|group| !group.challenge_filter.is_unfiltered());
+        if certified && !matches!(self.groups.as_slice(), [group] if group.z_linf_cap.is_none()) {
+            return Err(AkitaError::InvalidSetup(
+                "a certified terminal challenge filter outside a one-group layout without a \
+                 Linf cap"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -220,7 +270,8 @@ impl Valid for TailSegmentLayout {
         checked_shape_len(e_field_elems)?;
         checked_shape_len(t_field_elems)?;
         checked_shape_len(z_payload_bytes)?;
-        Ok(())
+        self.check_challenge_filter()
+            .map_err(|error| SerializationError::InvalidData(error.to_string()))
     }
 }
 
@@ -299,6 +350,7 @@ impl TerminalResponseShape {
                     z_rice_low_bits: encoding.z_rice_low_bits,
                     z_payload_bytes: encoding.z_payload_bytes,
                     coeff_width: TerminalCoeffWidth::I16,
+                    challenge_filter: ChallengeFilter::Unfiltered,
                 }],
                 logical_num_elems,
             },
@@ -308,6 +360,23 @@ impl TerminalResponseShape {
     /// Append canonical Fiat-Shamir descriptor bytes (fixed little-endian).
     pub(crate) fn append_descriptor_bytes(&self, bytes: &mut Vec<u8>) {
         self.layout.append_descriptor_bytes(bytes);
+    }
+
+    /// `self` with its one group storing the terminal draw's `filter`
+    /// ([`TailSegmentGroupLayout::challenge_filter`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the layout has another group
+    /// count.
+    pub fn with_challenge_filter(mut self, filter: ChallengeFilter) -> Result<Self, AkitaError> {
+        let [group] = self.layout.groups.as_mut_slice() else {
+            return Err(AkitaError::InvalidSetup(
+                "a terminal filter choice needs a response layout of one group".into(),
+            ));
+        };
+        group.challenge_filter = filter;
+        Ok(self)
     }
 }
 

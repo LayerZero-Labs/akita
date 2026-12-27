@@ -73,6 +73,7 @@ fn typed_schedule_accepts_root_dimension_independent_of_flat_setup() {
                         z_payload_bytes: 1,
                         z_rice_low_bits: 0,
                         coeff_width: akita_params::TerminalCoeffWidth::I16,
+                        challenge_filter: akita_params::ChallengeFilter::Unfiltered,
                     }],
                     logical_num_elems: 192,
                 },

@@ -24,8 +24,8 @@ struct ProjectedFold {
 /// recursive folds have the shapes of `folds`, as a `Cfg` catalog with each
 /// fold made a projected-L2 level at its opening radix under its draw
 /// ([`project_fold`]), each but the first reading its predecessor's projected
-/// witness, and the terminal re-priced to read the last
-/// ([`reprice_terminal`]).
+/// witness, and the terminal re-priced to read the last drawing the production
+/// family unfiltered ([`project_every_recursive_fold`]).
 fn every_recursive_fold_catalog<Base: CommitmentConfig, Cfg: CommitmentConfig>(
     chunking: ChunkedWitnessCfg,
     layout: PolynomialGroupLayout,
@@ -38,8 +38,8 @@ fn every_recursive_fold_catalog<Base: CommitmentConfig, Cfg: CommitmentConfig>(
 
 /// Makes each recursive fold of `schedule`, of the shape of its entry in
 /// `folds`, a projected-L2 level at its opening radix under that entry's draw
-/// ([`project_fold`]), and re-prices the terminal to read the last
-/// ([`reprice_terminal`]).
+/// ([`project_fold`]), and re-prices the terminal to read the last, drawing
+/// the production family at 64 unfiltered ([`reprice_terminal`]).
 fn project_every_recursive_fold(
     schedule: &mut FoldSchedule,
     policy: &PlannerPolicy,
@@ -71,6 +71,8 @@ fn project_every_recursive_fold(
             .log_basis;
         project_fold(schedule, policy, index, log_basis, fold.draw);
     }
+    schedule.terminal.fold_challenge_config =
+        FoldChallengeDistribution::production_for_ring_dim(64).unwrap();
     reprice_terminal(schedule, policy);
 }
 

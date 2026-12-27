@@ -289,6 +289,7 @@ mod tests {
                     z_rice_low_bits: 9,
                     z_payload_bytes: 4_096,
                     coeff_width: crate::TerminalCoeffWidth::I16,
+                    challenge_filter: crate::ChallengeFilter::Unfiltered,
                 }],
                 logical_num_elems: 1_216,
             },

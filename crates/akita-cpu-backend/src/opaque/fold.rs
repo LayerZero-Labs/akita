@@ -927,7 +927,7 @@ impl From<AcceptedFoldManifest> for AcceptedFoldMetadata {
 mod tests {
     use super::*;
     use akita_challenges::{Challenges, SparseChallenge};
-    use akita_params::{TailSegmentGroupLayout, TerminalCoeffWidth};
+    use akita_params::{ChallengeFilter, TailSegmentGroupLayout, TerminalCoeffWidth};
     use akita_types::decode_terminal_z_golomb_payload;
 
     type F = jolt_field::Prime128Offset275;
@@ -944,6 +944,7 @@ mod tests {
             z_rice_low_bits: 14,
             z_payload_bytes: 16,
             coeff_width: TerminalCoeffWidth::I32 { x_term },
+            challenge_filter: ChallengeFilter::Unfiltered,
         };
         let challenges = Challenges::from_sparse(
             vec![SparseChallenge {

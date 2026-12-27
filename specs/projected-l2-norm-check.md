@@ -287,12 +287,14 @@ their digits.
   cap; each fold after the first reads its predecessor's projected witness at
   the bound that predecessor accepts, its acceptance cap at that witness's
   honest energy `E_h` (Completeness: fold attempt), and an `I32` terminal
-  reads the last. B and D are re-keyed and the successor's blocks, group and
-  chunk ends follow each output. The row asserts the base schedule's shape
-  and the admitted draws and bounds, matches the byte model, rejects a wrong
-  claim and is pinned by a golden line. With its last fold drawn at half its
-  honest source energy, the audit refuses the schedule (honest acceptance
-  cap).
+  reads the last, drawing the production family unfiltered, where the
+  certified shell also leaves its A rank of 5 unchanged and costs 66 more
+  bytes in the planner's estimate. B and D are re-keyed and the successor's
+  blocks, group and chunk ends follow each output. The row asserts the base
+  schedule's shape and the admitted draws and bounds, matches the byte model,
+  rejects a wrong claim and is pinned by a golden line. With its last fold
+  drawn at half its honest source energy, the audit refuses the schedule
+  (honest acceptance cap).
 - **Planner:** artifact drift for the new artifacts; every artifact passes the
   audit (Audit rule). At a placed packed level the planner's forms draw at the
   packing subring, open every chunk, agree between the fold policies, and
@@ -836,7 +838,14 @@ so it carries an `I32` width in the `z_linf_cap` position instead, as a third
 variant `I32Cells(x_term)` after the two that encode exactly as `None` and
 `Some` of an `Option<u128>`. An `I32` group has no `z_linf_cap`, `I16` groups
 keep their bytes in both forms, and a group with both an `I32` width and a
-`z_linf_cap` does not encode.
+`z_linf_cap` does not encode. The terminal's filter choice
+(`TailSegmentGroupLayout::challenge_filter`, Parameters: filter choice)
+follows the width in the self-describing form, omitted when `Unfiltered`, and
+takes the same binary slot: `CertifiedI16Cells` and `CertifiedI32Cells(x_term)`
+are its fourth and fifth variants, and a certified group with a `z_linf_cap`
+does not encode. The schedule descriptor appends the choice's byte after the
+width block only when the layout's one group is `Certified`, so every
+unfiltered terminal keeps its descriptor bytes.
 
 A view is written at the oldest version that carries every one of its rows.
 Version 3 (`AKSCVFY3`) carries the binary states a version-2 reader cannot
@@ -844,7 +853,9 @@ decode, each the third state of a slot whose first two encode as an `Option`: a
 level that runs the projected L2 norm check, whose stored form takes the
 `successor_block_len` slot and whose Euclidean B and D keys are bare Euclidean
 table keys, told apart from coefficient-`L∞` keys by the table digest; and a
-terminal group with `I32` cells, which take the `z_linf_cap` slot. Every other
+terminal group with `I32` cells or a certified filter, which take the
+`z_linf_cap` slot; a certified terminal reads a projected-L2 witness, so its
+schedule has such a level. Every other
 view is version 2, and a version-2 reader rejects a version-3 view with the
 version error. The binary key form's discriminator is the build's current
 Euclidean table digest, so a new Euclidean table comes with a new view version.
@@ -1328,13 +1339,18 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   for an unfiltered draw. The choice is `ProjectedL2Params::challenge_filter`, a
   `ChallengeFilter::{Unfiltered, Certified}` appended to the level's stored form
   and omitted when `Unfiltered`; the terminal stores the same field with its
-  encoding constants (Protocol: terminal response encoding), and absent means
-  `Unfiltered` there too: `FoldSchedule::terminal_fold_challenge_rule`, the
-  one owner of the terminal's rule, returns
-  `FoldChallengeRule::ProjectedL2(ChallengeFilter::Unfiltered)` when the fold
-  before the terminal is projected-L2 and `FoldChallengeRule::SelectiveL2`
+  encoding constants, as `TailSegmentGroupLayout::challenge_filter` on its one
+  response group (Protocol: terminal response encoding), and absent means
+  `Unfiltered` there too. `TerminalFoldParams::fold_challenge_rule`, which
+  `FoldSchedule::terminal_fold_challenge_rule` calls with the schedule's
+  `terminal_source`, is the one owner of the terminal's rule: it returns
+  `FoldChallengeRule::ProjectedL2` of the stored choice when the fold before
+  the terminal is projected-L2 and `FoldChallengeRule::SelectiveL2`
   otherwise, and the terminal's draw, prover, verifier, transcript-grinding
-  plan, pool-exhaustion limit, hooks and audit read that rule. On these levels
+  plan, pool-exhaustion limit, hooks, audit and planner read that rule. A
+  terminal that reads digits and stores `Certified` is a schedule rejection
+  (`validate_structure`, `InvalidSetup`), as is a certified group beside
+  another or with a Linf cap (`TailSegmentLayout::check_challenge_filter`). On these levels
   both branches of `GroupOpenPhaseParams::fold_challenge_family`,
   evaluation-trace and packed, and `TerminalFoldParams::fold_challenge_family`
   read it. `Certified` resolves through `projected_l2_operator_norm_rejection`
@@ -2070,11 +2086,6 @@ cases within ±2%.
   no encoding; the terminal route-and-width check keeps `X_term` at most that.
   Schedules without a projected-L2 level keep the `i16` wire
   (`TERMINAL_RESPONSE_WIRE_LINF_LIMIT`).
-  A terminal that reads a projected-L2 witness stores no filter choice, so it
-  draws the production family unfiltered
-  (`FoldSchedule::terminal_fold_challenge_rule`), and
-  `TerminalFoldParams::fold_challenge_family` refuses a certified draw there
-  (`UnsupportedSchedule`).
 - **Packing levels.** Packed folds at `s = 64` price A with `Γ = κ₁ = 51`:
   neither the (31, 11) shell nor a certificate for (31, 10) is worth its cost
   (Alternatives Considered). Filtered packed folds use 13 at `s = 128` and 11 at
@@ -2171,7 +2182,7 @@ Extension steps, base `dev`, feature `projected-l2`:
 | 16-bit opening digits | Projected-L2 levels under a reduced-evaluation relation open at radices up to `2^15`: the prover admission's `ê` rule (Prover storage), `ê` in `i16` planes (`OpeningDigits`), D's exact 16-bit product, the promoting writer's `i16` sink, typed refusals on the readers of `i8` planes. To build: `i16` opening digits under the quotient-lift relation and coefficient packing, which a projected-L2 root needs, and planner search over opening radices past `2^8` | Opening digits past `2^8` and the end-to-end row at radix `2^10` (Testing Strategy) | 16-bit cells |
 | Planner search | Radices, route choice, splitting; the search over B and D ring dimensions, 32 included, pricing Euclidean keys through the `L2Squared` arm of `rounded_up_collision_bound` that shape and wire fills (Parameters: B and D at ring dimension 32); the filter choice at every other projected-L2 level and terminal (the rank test for unpacked same-shell filters at 128, 256 and 512, and the byte comparison at evaluation-trace 64 beyond the target level); the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); the projected-L2 schedule set, its configs and set argument, its CI drift job and the sync-procedure step (Architecture: schedule artifacts) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | prover and planner opt-in, 16-bit cells, packing levels, terminal encoding, shifts and flip bits, certificate table, ring-32 B and D dispatch |
 | Packing levels | `validate_level_opening_execution` and the audit's root check accept an L2 A route on a packed group only on a projected-L2 level, in a `projected-l2` build; without the feature, the opening validator and `fold_challenge_family` refuse a projected-L2 level's packed group on an L2 A route as unsupported; the audit rebuilds A at the drawn family's `Γ` on every packed projected-L2 level, at the multi-chunk `cap_Z2` on a multi-chunk one (Audit rule); the multi-chunk-layout check, with its refusal of a shifted `ẑ`, `ê` or `t̂` on several chunks, and the response-norm check's multi-chunk form; the plane-indicator automaton for chunks whose response starts off a multiple of `δ·a` (Plane indicators); the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffView`), so the prover admission keeps only the digit-range prover to packed cells; packed folds in the planner: a placed packed level, on one chunk or several, offers projected-L2 forms that draw the production family at the packing subring `s`, unfiltered and, where it has a certificate row, certified, with A on the Euclidean key of the level's `cap_Z2` at the drawn family's `Γ`, B and D re-keyed on their square-sum caps, and a form refused where its re-keyed B or D image exceeds the compression ladder's input (`compression_sources_supported`); a placed level plans on a raw or a compressed payload. To build: the planner's rank test for packed same-shell filters; optionally, per-level pools (Known Limitations) | rejection of an L2 A route at a packing fold or root that is not projected-L2, and of a packed projected-L2 level in a build without `projected-l2`; trusted loads of single-chunk packed levels at fold 2, at `s = d_A = 64` and at `s = 64` below `d_A = 128`, where A is priced at the drawn family's `Γ = 51`, and the second is refused with A at the `d_A` family's `κ₁ = 31`; a trusted load of a packed projected-L2 root, refused without its stored form; two-chunk levels under both routes: the multi-chunk `cap_Z2`, plane pieces of a chunk whose response starts off the plane period, accepted responses within every square-set cap and passing the response-norm check's multi-chunk form, its rejection of chunk sums whose roots overflow `cap_Z2`, and the rejection of a piece across two chunks and of a shifted two-chunk response, `ê` or `t̂`; a trusted load of a packed two-chunk level at fold 2, with A at the multi-chunk `cap_Z2` and refused at `Z_acc`; the accepted-response bound of a two-chunk level, `⌊√(2·Z_acc)⌋`, past the response carrier where one chunk's `⌊√Z_acc⌋` is within it; the plane indicator's automaton against the extension of its table, refusing a point without the plane bits; a trusted load of a certified packed level at fold 1 (`s = d_A = 128`), whose symmetrized draw prices A at the D128 certificate's `Γ = 13`, with A's table bucket and rank pinned, refused with A at the unfiltered `κ₁ = 31`, one rank above, or left at 13 on an unfiltered draw; end to end, a checked-in one-hot schedule's packed fold 1 made projected-L2 at its honest acceptance cap, on one chunk (`s = 128` on `d_A = 256`, four polynomials) and on two (`s = d_A = 64`), each matching its byte model, rejecting a wrong claim and pinned by a golden line; `I16` coefficient-packing partials equal to the packed store's at `i16::MIN` and `i16::MAX`, with whole and partial final rings; the `coefficient_packing` benchmark's `I16` row; planner forms at a compressed fold 1 that packs at `s = 128` on `d_A = 256`, drawn at 128 under both filters with A at the drawn family's `Γ`, and at `s = 64` unfiltered only; two-chunk forms with one response square set per chunk and A at the multi-chunk `cap_Z2`, the same under both fold policies; the refusal of the forms whose re-keyed B, eight slices at rank two, outgrows the compression ladder where the L∞ forms slice B eight ways at rank one; W2R3 planned with a `Direct` level at its compressed two-chunk packed fold 1, drawing the certified family at `s = 256`, whose wide witness its packed fold 2 reads, passing the audit, and refused by a prover whose coefficient-packing kernel takes packed cells only; end to end, that planned schedule proving a symmetrized packed draw, matching its byte model, rejecting a wrong claim and pinned by a golden line | prover and planner opt-in, filtered packing draws |
-| Terminal encoding | `TerminalCoeffWidth` on `TailSegmentGroupLayout`, appended to the self-describing stored form and omitted when `I16`, carried in the binary form's `z_linf_cap` position as `I32Cells(x_term)`, with `TERMINAL_I32_CELL_LIMIT`; `TerminalResponsePolicyId::I32CellsSearchedRiceV1`, under which `l2_route_rice_encoding` fixes the searched Rice width and budget, which `TerminalResponseShape::derive` stores and the planner prices, and `l2_route_coeff_width` fixes the width at `X_term = min(⌊√cap_term⌋, β_∞)`, with `β_∞` from `FoldSchedule::terminal_response_beta_inf`, which `FoldSchedule::fix_terminal_coeff_width` stores at every planner site that assembles a schedule; `audit_terminal` checks all three against `FoldSchedule::terminal_coeff_width` and `l2_route_rice_encoding`, and `validate_terminal_coeff_width` bounds `x_term` by `⌊√cap_term⌋` per proof; the width-generic decoder (`decode_terminal_z_golomb_payload`) and the two-limb `i32` product (`akita-verifier/src/terminal/cells.rs`), dispatched on the schedule's width; prover terminal acceptance at the scheduled width; the terminal route-and-width check, in which `FoldSchedule::validate_structure` requires a terminal that reads a projected-L2 witness to take an L2 route with no `z_linf_cap`, and `audit_terminal` requires its stored cap to be `cap_term`, the fold attempt's `Z_acc`; and that terminal's A rebuild in `audit_terminal` at any fold level, through `l2_inner_matrix` at its draw's collision operator bound, from `cap_term`, over its one `Direct` shape (Audit rule). To build: the terminal's challenge-filter choice, read by `TerminalFoldParams::fold_challenge_family`, which symmetrizes a `Certified` draw, by `validate_schedule_challenge_hooks` and by the audit's L2-terminal requirement | Terminal encoding unit tests; existing terminal bytes identical | shape and wire |
+| Terminal encoding | `TerminalCoeffWidth` on `TailSegmentGroupLayout`, appended to the self-describing stored form and omitted when `I16`, carried in the binary form's `z_linf_cap` position as `I32Cells(x_term)`, with `TERMINAL_I32_CELL_LIMIT`; `TerminalResponsePolicyId::I32CellsSearchedRiceV1`, under which `l2_route_rice_encoding` fixes the searched Rice width and budget, which `TerminalResponseShape::derive` stores and the planner prices, and `l2_route_coeff_width` fixes the width at `X_term = min(⌊√cap_term⌋, β_∞)`, with `β_∞` from `FoldSchedule::terminal_response_beta_inf`, which `FoldSchedule::fix_terminal_coeff_width` stores at every planner site that assembles a schedule; `audit_terminal` checks all three against `FoldSchedule::terminal_coeff_width` and `l2_route_rice_encoding`, and `validate_terminal_coeff_width` bounds `x_term` by `⌊√cap_term⌋` per proof; the width-generic decoder (`decode_terminal_z_golomb_payload`) and the two-limb `i32` product (`akita-verifier/src/terminal/cells.rs`), dispatched on the schedule's width; prover terminal acceptance at the scheduled width; the terminal route-and-width check, in which `FoldSchedule::validate_structure` requires a terminal that reads a projected-L2 witness to take an L2 route with no `z_linf_cap`, and `audit_terminal` requires its stored cap to be `cap_term`, the fold attempt's `Z_acc`; and that terminal's A rebuild in `audit_terminal` at any fold level, through `l2_inner_matrix` at its draw's collision operator bound, from `cap_term`, over its one `Direct` shape (Audit rule). The terminal's challenge-filter choice on its one response group, in both stored forms and the descriptor, read through `TerminalFoldParams::fold_challenge_rule` by `TerminalFoldParams::fold_challenge_family`, which symmetrizes a `Certified` draw, by `validate_schedule_challenge_hooks`, by the audit's L2-terminal requirement at the drawn family's `Γ`, and by the planner, which offers the draws a projected-L2 level would at the terminal's ring dimension and keeps the cheaper | Terminal encoding unit tests; existing terminal bytes identical | shape and wire |
 | Shifts and flip bits | The `ẑ` shift (`ProjectedShifts::response`): its linear sums (linear-sum and shift checks), the step-2 shift message, `ω₀`'s `ẑ` component `−T·μ_Z·ω_Z^rec(r)` (the consistency rows' structured weight and the `A` role's setup share), the shifted plane envelopes, `T_max` and the shifted `cap_Z2` from the stored `Z_acc`, the `ẑ` shift rules with the deferred-setup refusals (Known Limitations), the CPU prover's greedy choice of `T` and its digits of `z + T·1`. The compression flip bit (`ProjectedShifts::compression_flip`): its byte in the step-2 shift message after `T`, the flip component of `ω₀` and `ω₁` in `weights_at`, the CPU prover's choice of `f` and its flipped digits, and the refusal of a flip bit by compression witness patches. The top-carry shifts of `ê` and `t̂` at levels ≥ 1 (`ProjectedShifts::{opening, inner_image}`): the segment's envelope and its top digit's cell bound `b/2 + 1`, `T_E` absorbed after the opening payload, `T_T` in the previous level's shift message after `T`, the `ê` and `t̂` components of `ω₀` in `weights_at`, the shift rules with the setup-scan refusals (Known Limitations), the CPU prover's greedy plane shift of `ê` at witness build, and of `t̂` in the B stage of the predecessor's commitment, whose `T_T` goes into the shift message, and again in the consuming witness build from the same rows, checked against the sent `T_T`, with their recomposed lanes in Stage 2, and the prover admission that keeps every shifted digit in the balanced range the CPU's B and D kernels read. The carry-plane shifts of `ê` and `t̂`, their carry plane as the segment's last digit plane, with the audit's shifted-level checks of digit ranges and canonical depths (Audit rule), and the shifted envelopes in the planner search, are still to build | Shift tests | prover and planner opt-in |
 | 32-bit cells | `I32` cells with an `i64` fold path, `SuccessorEncoding::SignedI32`; the prover admission's cell bound raised to `2^31 − 1` | Storage tests at `I32` | 16-bit cells; only for a schedule whose deterministic cell bound exceeds `2^15 − 1` |
 

@@ -218,6 +218,7 @@ fn recursive_schedule(
                         z_payload_bytes: 1,
                         z_rice_low_bits: 0,
                         coeff_width: akita_params::TerminalCoeffWidth::I16,
+                        challenge_filter: akita_params::ChallengeFilter::Unfiltered,
                     }],
                     logical_num_elems: terminal_response_len,
                 },
