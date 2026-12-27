@@ -14,6 +14,7 @@ struct OpeningSearch<'a> {
 struct ChildPlan<'a> {
     chunk_shape: Option<akita_params::WitnessChunkShape>,
     params: &'a CommittedGroupParams,
+    checked_level: &'a Arc<CheckedFoldLevel>,
     fold_cost: akita_params::FoldChallengeCost,
     next_witness_len: usize,
     next_source_moment: Option<crate::response_model::SourceMomentEstimate>,
@@ -56,6 +57,7 @@ fn plan_candidate_children(
         state,
         search.opening_layout,
         plan.params,
+        plan.checked_level,
         plan.fold_cost,
     )?
     else {
@@ -164,6 +166,7 @@ fn price_planned_fold_candidate(
     let PlannedFoldCandidate {
         chunk_shape,
         params,
+        checked_level,
         fold_cost,
         next_witness_len,
         opening_reduction_bytes: _,
@@ -247,6 +250,7 @@ fn price_planned_fold_candidate(
         ChildPlan {
             chunk_shape,
             params: &params,
+            checked_level: &checked_level,
             fold_cost,
             next_witness_len,
             next_source_moment,
@@ -263,6 +267,7 @@ fn price_planned_fold_candidate(
         search.opening_layout,
         LevelCandidateEdge {
             params: &params,
+            checked_level: &checked_level,
             fold_cost,
             natural_setup_field_len: natural_len,
             offloaded_setup_field_len,
@@ -313,11 +318,7 @@ pub(super) fn process_candidate_batch(
         .terminal
         .len()
         .saturating_add(generated.folds.len());
-    let required_level = ctx
-        .policy
-        .projected_l2
-        .filter(|_| ctx.projected_l2_route.requires_placement())
-        .map(|placement| placement.fold_level);
+    let required_level = ctx.projected_l2_route.required_level(ctx.policy);
     let terminal_follows_placement = required_level.is_some_and(|level| state.level > level)
         && ctx.projected_l2_route.requires_terminal_after_placement();
     let projected_source_abs = state.projected_source_abs();
@@ -387,13 +388,7 @@ pub(super) fn process_candidate_batch(
     }
     let incoming_setup_prefix = state.topology.incoming_setup_prefix();
     let guide_scope = GuideScope::for_state(is_root_level, incoming_setup_prefix);
-    let traversal = candidate_traversal(
-        ctx.policy,
-        state.predecessor(ctx.level_zero_is_root),
-        guide_scope,
-        opening_layout,
-        candidates,
-    )?;
+    let traversal = candidate_traversal(ctx.policy, guide_scope, opening_layout, candidates)?;
     for (guide, candidate) in traversal {
         let opening_layout = candidate
             .params

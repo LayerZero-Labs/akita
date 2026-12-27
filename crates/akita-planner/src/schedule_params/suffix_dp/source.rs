@@ -4,15 +4,16 @@ pub(super) fn attach_source_moments(
     ctx: &SuffixCtx<'_>,
     state: SuffixState<'_>,
     is_root_level: bool,
-    candidates: Vec<candidates::RawFoldCandidate>,
+    candidates: Vec<FoldCandidate>,
 ) -> Result<Vec<PlannedFoldCandidate>, AkitaError> {
     let policy = ctx.policy;
     let incoming_setup_prefix = state.topology.incoming_setup_prefix();
     let mut candidates_with_source = Vec::with_capacity(candidates.len());
     for candidate in candidates {
-        let candidates::RawFoldCandidate {
+        let FoldCandidate {
             params,
             next_witness_len,
+            checked_level,
         } = candidate;
         let opening_layout = params.opening_layout_for_final_group(params.group())?;
         // A fold that cannot be priced, such as one whose challenge message
@@ -95,15 +96,29 @@ pub(super) fn attach_source_moments(
         } else {
             None
         };
-        let next_projected = state.successor_projected(
-            ctx.level_zero_is_root,
-            &params,
-            current_opening_layout,
-            policy.claim_ext_degree,
-        )?;
+        let check = || {
+            akita_params::CheckedFoldLevel::new(
+                &params,
+                current_opening_layout,
+                policy.claim_ext_degree,
+                state.predecessor(ctx.level_zero_is_root),
+            )
+        };
+        let checked_level = match checked_level {
+            // The generator checked the level at the balanced-digit bound of
+            // the request's source, which is this state's predecessor.
+            Some(checked_level) => {
+                debug_assert_eq!(check().as_ref(), Ok(&checked_level));
+                checked_level
+            }
+            None => check()?,
+        };
+        let next_projected =
+            state.successor_projected(ctx.level_zero_is_root, &params, &checked_level)?;
         candidates_with_source.push(PlannedFoldCandidate {
             chunk_shape,
             params,
+            checked_level: Arc::new(checked_level),
             fold_cost,
             next_witness_len,
             opening_reduction_bytes,

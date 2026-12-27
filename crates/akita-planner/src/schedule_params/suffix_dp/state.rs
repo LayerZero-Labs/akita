@@ -405,6 +405,9 @@ pub(crate) struct SuffixCtx<'a> {
     pub(crate) relation_traversal_order: RelationTraversalOrder,
     pub(crate) relation_mode_filter: RelationModeFilter,
     pub(crate) projected_l2_route: super::super::ProjectedL2Route,
+    /// Extension seam: projected L2 norm check (#538). The projected-L2
+    /// forms the search offers; `None` without a placement.
+    pub(crate) projected_l2_offer: Option<super::super::ProjectedL2Offer<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -584,15 +587,14 @@ impl SuffixState<'_> {
 
     /// Extension seam: projected L2 norm check (#538). The projected-L2
     /// ancestor of the level after a fold planned from this state at
-    /// `params`, opened at `opening_layout`: `params` itself when it is a
+    /// `params`, checked as `checked_level`: `params` itself when it is a
     /// projected-L2 level, with the witness it emits; otherwise this state's
     /// ancestor, whose witness the next level no longer reads.
     pub(super) fn successor_projected(
         self,
         level_zero_is_root: bool,
         params: &CommittedGroupParams,
-        opening_layout: &OpeningClaimsLayout,
-        extension_degree: usize,
+        checked_level: &akita_params::CheckedFoldLevel,
     ) -> Result<Option<ProjectedAncestor>, AkitaError> {
         if params.projected_l2.is_none() {
             return Ok(self.projected.map(|ancestor| ProjectedAncestor {
@@ -610,11 +612,9 @@ impl SuffixState<'_> {
                 ))
             }
         };
-        let energy = params
-            .projected_witness_energy(opening_layout, extension_degree, predecessor)?
-            .ok_or_else(|| {
-                AkitaError::Internal("a projected-L2 fold without its witness energy".into())
-            })?;
+        let energy = checked_level.projected_witness_energy().ok_or_else(|| {
+            AkitaError::Internal("a projected-L2 fold without its witness energy".into())
+        })?;
         Ok(Some(ProjectedAncestor {
             source: Some(ProjectedSource {
                 abs: params.witness_coeff_abs(predecessor_abs)?.abs(),

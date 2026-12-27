@@ -1,13 +1,13 @@
 //! Extension seam: projected L2 norm check (#538). The projected-L2 forms of
-//! the level a policy's placement names ([`akita_params::ProjectedL2Placement`]).
+//! the levels a policy's placement offers ([`akita_params::ProjectedL2Placement`]).
 
 use super::*;
 use akita_challenges::FoldChallengeDistribution;
 use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq, SisL2TableKey};
 use akita_params::{
-    projected_acceptance_cap, AttemptMargin, ChallengeFilter, FoldPredecessor, FoldProofShape,
+    projected_acceptance_cap, AttemptMargin, ChallengeFilter, CheckedFoldLevel, FoldPredecessor,
     OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params,
-    ProjectedL2Placement, ScheduleSisBound, WitnessCoeffBound,
+    ProjectedResponseDigits, ScheduleSisBound, WitnessCoeffBound,
 };
 use akita_schedules::planner_support::l2_inner_matrix;
 
@@ -55,14 +55,15 @@ fn radius_key(policy: &PlannerPolicy, ring_dimension: usize, cap: u128) -> Optio
     )
 }
 
-/// One projected-L2 level under construction: the placement and the witness
-/// bound it reads. Its opening batch is `opening_layout_for_final_group` of
+/// One projected-L2 level under construction: its fold level, its response
+/// digits and the witness bound it reads. Its opening batch is `opening_layout_for_final_group` of
 /// its own group, as the suffix search prices its edges
 /// (`suffix_dp::search`), so the level checks read one layout at generation
 /// and at each edge.
 struct ProjectedLevel<'a> {
     policy: &'a PlannerPolicy,
-    placement: ProjectedL2Placement,
+    fold_level: usize,
+    response_digits: ProjectedResponseDigits,
     predecessor_coeff_abs: u64,
 }
 
@@ -91,8 +92,7 @@ impl ProjectedLevel<'_> {
             &opening_layout,
             self.policy.claim_ext_degree,
             acceptance_cap,
-            self.placement
-                .response_digits
+            self.response_digits
                 .log_basis(params.open().digits.log_basis),
             filter,
             HONEST_ABORT_BITS,
@@ -103,12 +103,12 @@ impl ProjectedLevel<'_> {
     /// Re-key B and D on the Euclidean keys their square-sum caps price, at
     /// their least secure ranks, and admit the level against the level checks
     /// that do not read its successor, the prover's capacity and the
-    /// pool-exhaustion limit. `None` when no key or rank serves, or the level
-    /// fails one.
+    /// pool-exhaustion limit. Returns the level with its check. `None` when no
+    /// key or rank serves, or the level fails one.
     fn finish(
         &self,
         mut params: CommittedGroupParams,
-    ) -> Result<Option<CommittedGroupParams>, AkitaError> {
+    ) -> Result<Option<(CommittedGroupParams, CheckedFoldLevel)>, AkitaError> {
         let Some(stored) = params.projected_l2.as_ref() else {
             return Err(AkitaError::Internal(
                 "a projected-L2 candidate without its stored form".into(),
@@ -148,21 +148,21 @@ impl ProjectedLevel<'_> {
         let predecessor = WitnessCoeffBound::HalfOpen(self.predecessor_coeff_abs);
         // The checks on the round count `ν` run at each successor
         // (`suffix_dp::edge_payload_bytes`).
-        match FoldProofShape::check_projected_l2_level(
+        let checked_level = match CheckedFoldLevel::new(
             &params,
             &params.opening_layout_for_final_group(params.group())?,
             self.policy.claim_ext_degree,
             FoldPredecessor::Level(predecessor),
         ) {
-            Ok(()) => {}
+            Ok(checked_level) => checked_level,
             Err(AkitaError::InvalidSetup(_) | AkitaError::UnsupportedSchedule(_)) => {
                 return Ok(None);
             }
             Err(error) => return Err(error),
-        }
+        };
         // The fold reading this level's witness is admitted with the
         // successor's candidates (`suffix_dp::search`).
-        let level = self.placement.fold_level;
+        let level = self.fold_level;
         if !prover_admits_fold_reading(level, &params, predecessor, self.policy.claim_ext_degree)? {
             return Ok(None);
         }
@@ -176,23 +176,23 @@ impl ProjectedLevel<'_> {
         if AttemptMargin::horizon(loss) < level + 2 {
             return Ok(None);
         }
-        Ok(Some(params))
+        Ok(Some((params, checked_level)))
     }
 }
 
 impl RecursiveCandidateContext<'_, '_> {
     /// The projected-L2 forms of `core`'s candidates, under every draw
     /// [`projected_draws`] offers: A on the Euclidean key of `cap_Z2`, the
-    /// response in the placement's digits.
+    /// response in `level`'s digits.
     fn projected_l2_candidates(
         &self,
         level: &ProjectedLevel<'_>,
         mut core: RecursiveCandidateCore,
         relation_domain: RelationSearchDomain,
-    ) -> Result<Vec<CommittedGroupParams>, AkitaError> {
+    ) -> Result<Vec<(CommittedGroupParams, CheckedFoldLevel)>, AkitaError> {
         let policy = self.request.policy;
         let d_a = self.request.dimensions.d_a();
-        core.num_digits_fold = level.placement.response_digits.fold_digits();
+        core.num_digits_fold = level.response_digits.fold_digits();
         let response_cells = checked::product([core.inner_commit_matrix.input_width(), d_a])
             .ok_or_else(|| AkitaError::InvalidSetup("response width overflow".into()))?;
         let mut projected = Vec::new();
@@ -243,8 +243,8 @@ impl RecursiveCandidateContext<'_, '_> {
                 {
                     continue;
                 }
-                if let Some(params) = level.finish(params)? {
-                    projected.push(params);
+                if let Some(checked) = level.finish(params)? {
+                    projected.push(checked);
                 }
             }
         }
@@ -258,6 +258,8 @@ impl RecursiveCandidateContext<'_, '_> {
 enum ProjectedLevelRefusal {
     /// The policy places no projected-L2 level here.
     NotPlaced,
+    /// The level reads a projected-L2 level's witness.
+    FollowsProjectedLevel,
     /// The level's witness is not balanced digits, so its predecessor bound
     /// has no signed-digit form.
     UnbalancedSource,
@@ -268,7 +270,7 @@ enum ProjectedLevelRefusal {
     /// The level's payload is compressed.
     CompressedPayload,
     /// The level follows a layout guide.
-    Guided,
+    LayoutGuide,
     /// The level carries a setup prefix. [`projected_level_candidates`]
     /// builds its forms without one, so admitting this level means attaching
     /// the prefix to each form (`attach_recursive_setup_prefix`, as
@@ -278,15 +280,17 @@ enum ProjectedLevelRefusal {
 
 /// A level that may carry projected-L2 forms ([`eligibility`]).
 struct EligibleLevel {
-    placement: ProjectedL2Placement,
+    /// The response digits and splits the search offers at the level.
+    forms: Vec<(ProjectedResponseDigits, ProjectedSplits)>,
     /// The log basis of the balanced digits the level reads.
     source_log_basis: u32,
 }
 
-/// The level `request` plans, when it may carry projected-L2 forms: the
-/// level the policy's placement names, opening by evaluation trace a witness
-/// of one chunk of balanced digits, with a raw payload and no setup prefix or
-/// layout guide.
+/// The level `request` plans, when it may carry projected-L2 forms: a level
+/// the search offers forms at, at the opening radix and ring dimensions of a
+/// form that names one split, opening by evaluation trace a witness of one
+/// chunk of balanced digits, with a raw payload and no setup prefix or layout
+/// guide, and no projected-L2 level before it.
 ///
 /// # Errors
 ///
@@ -295,13 +299,25 @@ fn eligibility(
     request: &RecursiveCandidateRequest<'_>,
     search: &RecursiveLevelSearch,
 ) -> Result<EligibleLevel, ProjectedLevelRefusal> {
-    let Some(placement) = request
-        .policy
-        .projected_l2
-        .filter(|placement| placement.fold_level == request.fold_level)
-    else {
+    let forms: Vec<_> = request
+        .projected_l2_offer
+        .map(|offer| offer.forms_at(request.fold_level))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, splits)| match splits {
+            ProjectedSplits::Only(split) => {
+                split.log_basis_open == request.log_basis_open
+                    && split.dimensions == request.dimensions
+            }
+            ProjectedSplits::BestLinf | ProjectedSplits::Every => true,
+        })
+        .collect();
+    if forms.is_empty() {
         return Err(ProjectedLevelRefusal::NotPlaced);
-    };
+    }
+    if request.follows_projected_l2_level {
+        return Err(ProjectedLevelRefusal::FollowsProjectedLevel);
+    }
     let crate::InnerBasisSource::BalancedDigits { log_basis } = request.source else {
         return Err(ProjectedLevelRefusal::UnbalancedSource);
     };
@@ -315,110 +331,163 @@ fn eligibility(
         return Err(ProjectedLevelRefusal::CompressedPayload);
     }
     if request.guide.is_some() {
-        return Err(ProjectedLevelRefusal::Guided);
+        return Err(ProjectedLevelRefusal::LayoutGuide);
     }
     if search.setup_prefixes.iter().any(Option::is_some) {
         return Err(ProjectedLevelRefusal::SetupPrefix);
     }
     Ok(EligibleLevel {
-        placement,
+        forms,
         source_log_basis: log_basis,
     })
 }
 
-/// The best L∞ forms without a source moment that seed a level's
-/// projected-L2 forms ([`projected_level_candidates`]).
-pub(super) enum UniversalSeeds<'a> {
-    /// The forms, as the caller walked them.
-    Walked(&'a [BestLinfCandidate]),
-    /// The domain to walk them in, once the level is eligible.
-    Walk(RelationSearchDomain),
-}
-
 /// The projected-L2 fold candidates of the level `request` plans when it is
 /// eligible ([`eligibility`]), offered beside its digit-range candidates at
-/// the request's ring dimensions, the same in every fold path. Each of the
-/// level's `seeds`, its best L∞ forms without a source moment, which a
-/// level's projected-L2 forms do not read, contributes its split and relation
-/// mode, as for the selective-L2 candidates.
+/// the request's ring dimensions, in each response digits the search offers
+/// there, the same in every fold path. Each L∞ form of a form's splits in
+/// `relation_domain` contributes its split and relation mode, as for the
+/// selective-L2 candidates: the level's best L∞ forms without a source
+/// moment, which a level's projected-L2 forms do not read, or every L∞ form
+/// of the level, or those at one split. `walked_best` passes the best forms
+/// when the caller has walked them.
 ///
 /// # Errors
 ///
 /// Returns [`AkitaError::InvalidSetup`] when the balanced digits the level
-/// reads have no signed-digit bound, and the errors of the walk and the level
-/// checks.
+/// reads have no signed-digit bound, and the errors of the walks and the
+/// level checks.
 pub(super) fn projected_level_candidates(
     request: &RecursiveCandidateRequest<'_>,
     search: &RecursiveLevelSearch,
-    seeds: UniversalSeeds<'_>,
-) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
-    let Ok(eligible) = eligibility(request, search) else {
+    relation_domain: RelationSearchDomain,
+    walked_best: Option<&[BestLinfCandidate]>,
+) -> Result<Vec<FoldCandidate>, AkitaError> {
+    let Ok(level) = eligibility(request, search) else {
         return Ok(Vec::new());
     };
     let predecessor_coeff_abs =
-        akita_params::balanced_signed_digit_abs_bound(eligible.source_log_basis).ok_or_else(
-            || AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into()),
-        )?;
+        akita_params::balanced_signed_digit_abs_bound(level.source_log_basis).ok_or_else(|| {
+            AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
+        })?;
     let context = RecursiveCandidateContext {
         request,
         search,
         source_moment: None,
         successor_policy: SuccessorPolicy::RequireContraction,
     };
-    let walked;
-    let seeds = match seeds {
-        UniversalSeeds::Walked(best) => best,
-        UniversalSeeds::Walk(relation_domain) => {
-            walked = best_linf_candidates_for(&context, relation_domain)?;
-            &walked
-        }
-    };
-    let policy = request.policy;
+    let (best_forms, every_forms): (Vec<_>, Vec<_>) = level
+        .forms
+        .iter()
+        .partition(|(_, splits)| *splits == ProjectedSplits::BestLinf);
     let mut candidates = Vec::new();
-    let level = ProjectedLevel {
-        policy,
-        placement: eligible.placement,
-        predecessor_coeff_abs,
-    };
-    let delta_commit = request
-        .source
-        .num_digits_inner(policy.decomposition, request.log_basis_inner)?;
-    let delta_open = num_digits_open(DecompositionParams {
-        log_basis: request.log_basis_open,
-        ..policy.decomposition
-    });
-    let mut seen = Vec::new();
-    for (block_index_bits, seed, _) in seeds {
-        let relation_transition = seed.ring_relation_mode;
-        if seen.contains(&(*block_index_bits, relation_transition)) {
-            continue;
-        }
-        seen.push((*block_index_bits, relation_transition));
-        let Some(core) = context.candidate_core(
-            *block_index_bits,
-            search.num_chunks,
-            delta_commit,
-            delta_open,
-        )?
-        else {
-            continue;
+    if !best_forms.is_empty() {
+        let walked;
+        let seeds = match walked_best {
+            Some(best) => best,
+            None => {
+                walked = best_linf_candidates_for(&context, relation_domain)?;
+                &walked
+            }
         };
-        let seed_domain = RelationSearchDomain::for_mode(relation_transition);
-        for params in context.projected_l2_candidates(&level, core, seed_domain)? {
-            let Some((_, params, next_witness_len)) =
-                finalize_recursive_level_candidate(policy, search, params)?
+        context.append_projected_forms(
+            &mut candidates,
+            seeds,
+            &best_forms,
+            predecessor_coeff_abs,
+        )?;
+    }
+    if !every_forms.is_empty() {
+        let seeds = all_linf_candidates_for(&context, relation_domain)?;
+        context.append_projected_forms(
+            &mut candidates,
+            &seeds,
+            &every_forms,
+            predecessor_coeff_abs,
+        )?;
+    }
+    Ok(candidates)
+}
+
+impl RecursiveCandidateContext<'_, '_> {
+    /// Append to `candidates` the projected-L2 forms of `forms` that each
+    /// distinct split and relation mode of `seeds` takes.
+    fn append_projected_forms(
+        &self,
+        candidates: &mut Vec<FoldCandidate>,
+        seeds: &[BestLinfCandidate],
+        forms: &[&(ProjectedResponseDigits, ProjectedSplits)],
+        predecessor_coeff_abs: u64,
+    ) -> Result<(), AkitaError> {
+        let request = self.request;
+        let policy = request.policy;
+        let delta_commit = request
+            .source
+            .num_digits_inner(policy.decomposition, request.log_basis_inner)?;
+        let delta_open = num_digits_open(DecompositionParams {
+            log_basis: request.log_basis_open,
+            ..policy.decomposition
+        });
+        let mut seen = Vec::new();
+        for (block_index_bits, seed, _) in seeds {
+            let relation_transition = seed.ring_relation_mode;
+            if seen.contains(&(*block_index_bits, relation_transition)) {
+                continue;
+            }
+            seen.push((*block_index_bits, relation_transition));
+            let takes = |splits: ProjectedSplits| match splits {
+                ProjectedSplits::Only(split) => {
+                    split.positions_per_block == seed.blocks().positions_per_block
+                        && split.relation_mode == relation_transition
+                }
+                ProjectedSplits::BestLinf | ProjectedSplits::Every => true,
+            };
+            if !forms.iter().any(|(_, splits)| takes(*splits)) {
+                continue;
+            }
+            let Some(core) = self.candidate_core(
+                *block_index_bits,
+                self.search.num_chunks,
+                delta_commit,
+                delta_open,
+            )?
             else {
                 continue;
             };
-            if context
-                .successor_policy
-                .admits(search.current_witness_len, next_witness_len)
-            {
-                candidates.push((params, next_witness_len));
+            let seed_domain = RelationSearchDomain::for_mode(relation_transition);
+            for &&(response_digits, splits) in forms {
+                if !takes(splits) {
+                    continue;
+                }
+                let projected = ProjectedLevel {
+                    policy,
+                    fold_level: request.fold_level,
+                    response_digits,
+                    predecessor_coeff_abs,
+                };
+                for (params, checked_level) in
+                    self.projected_l2_candidates(&projected, core.clone(), seed_domain)?
+                {
+                    let Some((_, params, next_witness_len)) =
+                        finalize_recursive_level_candidate(policy, self.search, params)?
+                    else {
+                        continue;
+                    };
+                    if self
+                        .successor_policy
+                        .admits(self.search.current_witness_len, next_witness_len)
+                    {
+                        candidates.push(FoldCandidate {
+                            params,
+                            next_witness_len,
+                            checked_level: Some(checked_level),
+                        });
+                    }
+                }
             }
         }
+        Ok(())
     }
-    Ok(candidates)
 }
 
 #[cfg(test)]

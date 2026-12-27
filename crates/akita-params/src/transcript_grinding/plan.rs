@@ -6,11 +6,11 @@ use crate::transcript_grinding::{
 };
 use crate::{
     independent_batch_loss_factor, multilinear_point_loss_factor, polynomial_identity_loss_factor,
-    powers_batch_loss_factor, ring_switch_alpha_loss_factor, ChallengeFieldOrder,
-    CommittedGroupParams, FoldChallengeCost, FoldPredecessor, FoldProofShape, FoldSchedule,
-    FoldSuccessor, GrindingPlan, GrindingRun, GrindingSite, OpeningClaimsLayout,
-    PolynomialGroupLayout, ProjectedL2Shape, RelationAddressGeometry, SumcheckProtocol,
-    TranscriptGrindingCost, MAX_SETUP_BATCH_CLAIMS,
+    powers_batch_loss_factor, ring_switch_alpha_loss_factor, ChallengeFieldOrder, CheckedFoldLevel,
+    CommittedGroupParams, FoldChallengeCost, FoldPredecessor, FoldSchedule, FoldSuccessor,
+    GrindingPlan, GrindingRun, GrindingSite, OpeningClaimsLayout, PolynomialGroupLayout,
+    ProjectedL2Shape, RelationAddressGeometry, SumcheckProtocol, TranscriptGrindingCost,
+    MAX_SETUP_BATCH_CLAIMS,
 };
 use akita_error::{
     narrowing::{usize_to_u32, usize_to_u64},
@@ -28,8 +28,9 @@ fn validate_claim_extension_degree(extension_degree: usize) -> Result<(), AkitaE
         .map_err(|_| AkitaError::InvalidSetup("grinding extension degree exceeds u32".into()))
 }
 
-/// Price one planner edge using the canonical query builders. `predecessor`
-/// is the witness `params` folds, `fold` is the
+/// Price one planner edge using the canonical query builders. `checked_level`
+/// is `params` checked as a level under `layout` ([`CheckedFoldLevel::new`]),
+/// `fold` is the
 /// [`FoldChallengeCost`] of `params` under `layout`, and `terminal_fold` is
 /// [`FoldChallengeCost::terminal`] of a terminal `successor`, which the
 /// planner prices once per candidate.
@@ -42,7 +43,7 @@ fn validate_claim_extension_degree(extension_degree: usize) -> Result<(), AkitaE
 #[allow(clippy::too_many_arguments)]
 pub fn transcript_grinding_cost_for_planner_edge(
     params: &CommittedGroupParams,
-    predecessor: FoldPredecessor,
+    checked_level: &CheckedFoldLevel,
     fold: FoldChallengeCost,
     relation_geometry: RelationAddressGeometry,
     layout: &OpeningClaimsLayout,
@@ -70,7 +71,7 @@ pub fn transcript_grinding_cost_for_planner_edge(
         claim_extension_degree,
         level,
         params,
-        predecessor,
+        checked_level,
         relation_geometry,
         layout,
         successor,
@@ -137,7 +138,12 @@ pub fn derive_transcript_grinding_plan_from_public_shape(
         claim_extension_degree,
         0,
         &schedule.root.params,
-        FoldPredecessor::Root,
+        &CheckedFoldLevel::new(
+            &schedule.root.params,
+            root_layout,
+            claim_extension_degree,
+            FoldPredecessor::Root,
+        )?,
         root_relation_geometry,
         root_layout,
         root_successor,
@@ -167,7 +173,12 @@ pub fn derive_transcript_grinding_plan_from_public_shape(
             claim_extension_degree,
             level,
             &fold.params,
-            schedule.fold_predecessor(index + 1)?,
+            &CheckedFoldLevel::new(
+                &fold.params,
+                &layout,
+                claim_extension_degree,
+                schedule.fold_predecessor(index + 1)?,
+            )?,
             relation_geometry,
             &layout,
             successor,
@@ -197,7 +208,7 @@ fn append_nonterminal(
     extension_degree: usize,
     level: u32,
     params: &CommittedGroupParams,
-    predecessor: FoldPredecessor,
+    checked_level: &CheckedFoldLevel,
     relation_geometry: RelationAddressGeometry,
     layout: &OpeningClaimsLayout,
     successor: FoldSuccessor<'_>,
@@ -225,12 +236,8 @@ fn append_nonterminal(
             "grinding Stage 2 point exceeds successor opening width".into(),
         ));
     }
-    let shape = FoldProofShape::derive(
-        params,
-        layout,
-        extension_degree,
+    let shape = checked_level.proof_shape(
         relation_geometry,
-        predecessor,
         match successor {
             FoldSuccessor::Recursive(next) => Some(next),
             FoldSuccessor::Terminal(_) => None,
@@ -640,7 +647,8 @@ mod tests {
                         1,
                         0,
                         &current,
-                        FoldPredecessor::Root,
+                        &CheckedFoldLevel::new(&current, &layout, 1, FoldPredecessor::Root)
+                            .unwrap(),
                         relation_geometry,
                         &layout,
                         FoldSuccessor::Recursive(&successor),
@@ -682,7 +690,7 @@ mod tests {
             1,
             2,
             &lp,
-            FoldPredecessor::Root,
+            &CheckedFoldLevel::new(&lp, &fixture.opening, 1, FoldPredecessor::Root).unwrap(),
             geometry,
             &fixture.opening,
             FoldSuccessor::Recursive(&successor),
@@ -793,7 +801,7 @@ mod tests {
             1,
             0,
             &current,
-            FoldPredecessor::Root,
+            &CheckedFoldLevel::new(&current, &layout, 1, FoldPredecessor::Root).unwrap(),
             relation_geometry,
             &layout,
             FoldSuccessor::Recursive(&successor),
@@ -922,7 +930,8 @@ mod tests {
                             1,
                             2,
                             &current,
-                            FoldPredecessor::Root,
+                            &CheckedFoldLevel::new(&current, &layout, 1, FoldPredecessor::Root)
+                                .unwrap(),
                             relation_geometry,
                             &layout,
                             FoldSuccessor::Recursive(&successor),
@@ -936,7 +945,8 @@ mod tests {
                             1,
                             2,
                             &current,
-                            FoldPredecessor::Root,
+                            &CheckedFoldLevel::new(&current, &layout, 1, FoldPredecessor::Root)
+                                .unwrap(),
                             relation_geometry,
                             &layout,
                             FoldSuccessor::Recursive(&successor),
@@ -1172,7 +1182,7 @@ mod tests {
                 1,
                 0,
                 &current,
-                FoldPredecessor::Root,
+                &CheckedFoldLevel::new(&current, &layout, 1, FoldPredecessor::Root).unwrap(),
                 relation_geometry,
                 &layout,
                 FoldSuccessor::Recursive(&successor),

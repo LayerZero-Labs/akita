@@ -341,6 +341,16 @@ fn native_root_suffix_candidates(
     // Re-audit the seed against the chosen policy before retaining its profile.
     ResolvedScheduleRow::try_new(seed.profiles().clone(), seed.schedule().clone(), policy)?;
     let setup_field_budget = policy.setup_field_budget.map(SetupFieldBudget::new);
+    let projected_l2_offer = policy
+        .projected_l2
+        .map(|placement| {
+            crate::schedule_params::ProjectedL2Offer::placed(placement.levels).ok_or_else(|| {
+                AkitaError::UnsupportedSchedule(
+                    "native-root suffix planning under a guided projected-L2 placement".into(),
+                )
+            })
+        })
+        .transpose()?;
     let ctx = SuffixCtx {
         policy,
         challenge_order: policy.transcript_grinding_order()?,
@@ -358,6 +368,7 @@ fn native_root_suffix_candidates(
         relation_traversal_order: RelationTraversalOrder::Canonical,
         relation_mode_filter: RelationModeFilter::All,
         projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
+        projected_l2_offer,
     };
     let state = SuffixState {
         level: 1,

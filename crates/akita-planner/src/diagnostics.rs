@@ -6,6 +6,7 @@ use std::time::Duration;
 use akita_params::{CommitmentRingDims, RingRelationMode};
 
 use crate::{
+    projected_l2_priors::GuidedRule,
     schedule_params::{
         CandidateMetrics, ReducedTransitionRejection, RelationSearchDomain, RingRelationPhase,
     },
@@ -109,11 +110,27 @@ pub(crate) struct PlannerDiagnosticsSnapshot {
     /// child pricing drops for want of a projection plan at their successor's
     /// round count `ν`.
     pub(crate) projected_l2_edges_without_plan: usize,
+    /// Extension seam: projected L2 norm check (#538). The rule that gave a
+    /// guided search its forms.
+    pub(crate) projected_l2_guidance: Option<GuidedRule>,
     pub(crate) setup_budget_passes: Vec<SetupBudgetPass>,
     selected: Option<SelectedScheduleDiagnostics>,
 }
 
 impl PlannerDiagnosticsSnapshot {
+    /// The objective coordinates of the selected schedule.
+    #[cfg(feature = "catalog-gen")]
+    pub(crate) fn selected_objective_coordinates(&self) -> Option<crate::SelectedObjective> {
+        self.selected
+            .as_ref()
+            .map(|selected| crate::SelectedObjective {
+                first_direct_setup_capacity: selected.first_direct_setup_capacity,
+                setup_field_elements: selected.setup_field_elements,
+                exact_score: selected.exact_score,
+                proof_bytes: selected.proof_bytes,
+            })
+    }
+
     /// The numeric objective of the selected schedule under `policy`.
     #[cfg(test)]
     pub(crate) fn selected_objective(
@@ -192,6 +209,9 @@ impl fmt::Display for PlannerDiagnosticsSnapshot {
             " projected_l2_edges_without_plan={}",
             self.projected_l2_edges_without_plan,
         )?;
+        if let Some(rule) = self.projected_l2_guidance {
+            write!(formatter, " projected_l2_guidance={rule}")?;
+        }
         write!(
             formatter,
             " setup_budget_passes={}[",
@@ -283,6 +303,7 @@ pub(crate) struct PlannerDiagnostics {
     setup_prefix_cache_misses: Cell<usize>,
     guided_direct_edge_prunes: Cell<usize>,
     projected_l2_edges_without_plan: Cell<usize>,
+    projected_l2_guidance: Cell<Option<GuidedRule>>,
     setup_budget_passes: RefCell<Vec<SetupBudgetPass>>,
     selected: RefCell<Option<SelectedScheduleDiagnostics>>,
 }
@@ -391,6 +412,11 @@ impl PlannerDiagnostics {
             .set(self.projected_l2_edges_without_plan.get().saturating_add(1));
     }
 
+    /// Extension seam: projected L2 norm check (#538).
+    pub(crate) fn record_projected_l2_guidance(&self, rule: GuidedRule) {
+        self.projected_l2_guidance.set(Some(rule));
+    }
+
     /// Candidates generated and descriptors built so far.
     pub(crate) fn search_work(&self) -> [usize; 2] {
         [
@@ -463,6 +489,7 @@ impl PlannerDiagnostics {
             setup_prefix_cache_misses: self.setup_prefix_cache_misses.get(),
             guided_direct_edge_prunes: self.guided_direct_edge_prunes.get(),
             projected_l2_edges_without_plan: self.projected_l2_edges_without_plan.get(),
+            projected_l2_guidance: self.projected_l2_guidance.get(),
             setup_budget_passes: self.setup_budget_passes.borrow().clone(),
             selected: self.selected.borrow().clone(),
         }

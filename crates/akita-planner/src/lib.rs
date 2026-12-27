@@ -40,6 +40,7 @@ mod policy;
 /// Extension seam: opt-in binary plane pricing; <https://github.com/LayerZero-Labs/akita/issues/285>.
 #[cfg(feature = "binary")]
 pub mod prime_planes;
+mod projected_l2_priors;
 mod response_model;
 mod root_setup;
 pub mod schedule_params;
@@ -54,7 +55,14 @@ pub use planner::{find_adapted_schedule, find_schedule};
 pub use planner::{
     find_schedule_for_test_relation_mode, find_schedule_with_required_projected_l2_level,
 };
+#[cfg(feature = "catalog-gen")]
+pub use planner::{find_schedule_with_objective, SelectedObjective};
 pub use policy::InnerBasisSource;
+#[cfg(feature = "catalog-gen")]
+pub use projected_l2_priors::{
+    projected_l2_guidance, render_projected_l2_prior, render_projected_l2_priors,
+    PRIOR_OUTER_OPENING_RING_DIMS,
+};
 pub use root_setup::find_schedule_with_root_setup_mode;
 pub use schedule_params::suffix_opening_layout;
 #[cfg(feature = "test-support")]

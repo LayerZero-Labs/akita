@@ -31,13 +31,13 @@ use akita_cpu_backend::{
 use akita_error::AkitaError;
 use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq};
 use akita_params::{
-    lagrange_weights, projected_acceptance_cap, BasisMode, ChallengeFilter, ChunkedWitnessCfg,
-    CommittedGroupBatchProfile, FoldSchedule, GroupCommitPhaseParams, MultiChunkProfileId,
-    OpenCommitMatrixParams, OpeningMethod, OpeningScheduleSelection, OuterCommitMatrixParams,
-    PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells, ProjectedL2Params,
-    ProjectedL2Placement, ProjectedL2Shape, ProjectedResponseDigits, ScheduleLookupKey,
-    ScheduleSisBound, SegmentBound, SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId,
-    TerminalResponseShape,
+    lagrange_weights, projected_acceptance_cap, BasisMode, ChallengeFilter, CheckedFoldLevel,
+    ChunkedWitnessCfg, CommittedGroupBatchProfile, FoldSchedule, GroupCommitPhaseParams,
+    MultiChunkProfileId, OpenCommitMatrixParams, OpeningMethod, OpeningScheduleSelection,
+    OuterCommitMatrixParams, PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells,
+    ProjectedL2Levels, ProjectedL2Params, ProjectedL2Placement, ProjectedL2Shape,
+    ProjectedResponseDigits, ScheduleLookupKey, ScheduleSisBound, SegmentBound, SisL2TableKey,
+    SisModulusProfileId, TerminalResponsePolicyId, TerminalResponseShape,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
@@ -58,11 +58,17 @@ use jolt_field::{CanonicalBytes, CanonicalEncoding, One, Ring};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+const FOLD_LEVEL: usize = 2;
+
+const RESPONSE_DIGITS: ProjectedResponseDigits = ProjectedResponseDigits::DigitNorm {
+    fold_digits: 2,
+    log_basis: 8,
+};
+
 const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
-    fold_level: 2,
-    response_digits: ProjectedResponseDigits::DigitNorm {
-        fold_digits: 2,
-        log_basis: 8,
+    levels: ProjectedL2Levels::At {
+        fold_level: FOLD_LEVEL,
+        response_digits: RESPONSE_DIGITS,
     },
     outer_opening_ring_dims: &[64, 128, 256],
 };
@@ -228,22 +234,22 @@ fn planned_catalog<Cfg: CommitmentConfig>(
         .collect();
     assert_eq!(
         projected.iter().position(Option::is_some),
-        Some(PLACEMENT.fold_level),
+        Some(FOLD_LEVEL),
         "{projected:?}"
     );
     assert_eq!(projected.iter().flatten().count(), 1, "{projected:?}");
     if suffix == ProjectedL2Suffix::Terminal {
-        assert_eq!(projected.len(), PLACEMENT.fold_level + 1, "{projected:?}");
+        assert_eq!(projected.len(), FOLD_LEVEL + 1, "{projected:?}");
     }
-    let digits = projected[PLACEMENT.fold_level].unwrap();
+    let digits = projected[FOLD_LEVEL].unwrap();
     assert_eq!(
         ProjectedResponseDigits::DigitNorm {
             fold_digits: digits.num_digits,
             log_basis: digits.log_basis,
         },
-        PLACEMENT.response_digits
+        RESPONSE_DIGITS
     );
-    let params = &mut planned.schedule.recursive_folds[PLACEMENT.fold_level - 1].params;
+    let params = &mut planned.schedule.recursive_folds[FOLD_LEVEL - 1].params;
     if shift == Shift::Opening {
         // D is priced at the opening digits' segment bound, which the shift
         // lowers, so the planned D still covers it.
@@ -311,19 +317,17 @@ fn planned_catalog<Cfg: CommitmentConfig>(
 /// fixes for it. The re-priced A keeps its rank, so the schedule's geometry
 /// stands.
 fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
-    let level = &schedule.recursive_folds[PLACEMENT.fold_level - 1].params;
-    let energy = level
-        .projected_witness_energy(
-            &level.opening_layout_for_final_group(level.group()).unwrap(),
-            policy.claim_ext_degree,
-            schedule.fold_predecessor(PLACEMENT.fold_level).unwrap(),
-        )
-        .unwrap()
-        .unwrap();
-    let witness_abs = schedule
-        .witness_coeff_abs(PLACEMENT.fold_level)
-        .unwrap()
-        .abs();
+    let level = &schedule.recursive_folds[FOLD_LEVEL - 1].params;
+    let energy = CheckedFoldLevel::new(
+        level,
+        &level.opening_layout_for_final_group(level.group()).unwrap(),
+        policy.claim_ext_degree,
+        schedule.fold_predecessor(FOLD_LEVEL).unwrap(),
+    )
+    .unwrap()
+    .projected_witness_energy()
+    .unwrap();
+    let witness_abs = schedule.witness_coeff_abs(FOLD_LEVEL).unwrap().abs();
     let rule = schedule.terminal_fold_challenge_rule();
     let terminal = &mut schedule.terminal;
     let cap = terminal
@@ -622,8 +626,7 @@ fn a_projected_level_with_its_opening_shifted_proves_verifies_and_keeps_its_byte
                 .into_iter()
                 .find(|range| {
                     let site = ProtocolSiteId::from_bytes(range.context.site_id);
-                    site.family == SITE_FAMILY_PROJECTED_L2
-                        && site.level as usize == PLACEMENT.fold_level
+                    site.family == SITE_FAMILY_PROJECTED_L2 && site.level as usize == FOLD_LEVEL
                 })
                 .unwrap();
             let bytes = opening_shift.start..opening_shift.start + opening_shift.len;

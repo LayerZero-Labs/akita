@@ -1,0 +1,111 @@
+//! Extension seam: projected L2 norm check (#538). The projected-L2 forms one
+//! schedule search offers, resolved from the policy's placement.
+
+use akita_params::{
+    CommitmentRingDims, CommittedGroupParams, ProjectedL2Levels, ProjectedResponseDigits,
+    RingRelationMode,
+};
+
+/// One split of a projected-L2 level: its opening radix, ring dimensions,
+/// positions per block and relation mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProjectedSplit {
+    pub(crate) log_basis_open: u32,
+    pub(crate) dimensions: CommitmentRingDims,
+    pub(crate) positions_per_block: usize,
+    pub(crate) relation_mode: RingRelationMode,
+}
+
+impl ProjectedSplit {
+    /// The split of the level `params` plans.
+    pub(crate) fn of(params: &CommittedGroupParams) -> Self {
+        Self {
+            log_basis_open: params.open().digits.log_basis,
+            dimensions: params.role_dims(),
+            positions_per_block: params.blocks().positions_per_block,
+            relation_mode: params.ring_relation_mode,
+        }
+    }
+}
+
+/// The splits a level's projected-L2 forms take, each from an L∞ form of the
+/// level that contributes its split and relation mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectedSplits {
+    /// The level's best L∞ forms without a source moment.
+    BestLinf,
+    /// Every L∞ form of the level.
+    Every,
+    /// The L∞ forms of the level at one split.
+    Only(ProjectedSplit),
+}
+
+/// One projected-L2 form a guided search offers: a fold level, the response
+/// digits at it and the splits it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GuidedForm {
+    pub(crate) fold_level: usize,
+    pub(crate) response_digits: ProjectedResponseDigits,
+    pub(crate) splits: ProjectedSplits,
+}
+
+/// The projected-L2 forms one schedule search offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectedL2Offer<'a> {
+    /// [`ProjectedL2Levels::At`]: one level, in one response digits, from
+    /// the level's best L∞ forms.
+    At {
+        fold_level: usize,
+        response_digits: ProjectedResponseDigits,
+    },
+    /// [`ProjectedL2Levels::Full`]: every fold level but the root, in every
+    /// response digits of [`ProjectedResponseDigits::full_search`], from
+    /// every L∞ form.
+    Full,
+    /// [`ProjectedL2Levels::Guided`]: the forms the planner's priors give
+    /// the shape.
+    Guided(&'a [GuidedForm]),
+}
+
+impl ProjectedL2Offer<'static> {
+    /// The offer of a placement at one level or at every level; `None` for a
+    /// guided placement, whose forms the planner resolves for each shape.
+    pub(crate) const fn placed(levels: ProjectedL2Levels) -> Option<Self> {
+        match levels {
+            ProjectedL2Levels::At {
+                fold_level,
+                response_digits,
+            } => Some(Self::At {
+                fold_level,
+                response_digits,
+            }),
+            ProjectedL2Levels::Full => Some(Self::Full),
+            ProjectedL2Levels::Guided => None,
+        }
+    }
+}
+
+impl ProjectedL2Offer<'_> {
+    /// The response digits and splits offered at `fold_level`.
+    pub(crate) fn forms_at(
+        self,
+        fold_level: usize,
+    ) -> Vec<(ProjectedResponseDigits, ProjectedSplits)> {
+        match self {
+            Self::At {
+                fold_level: placed,
+                response_digits,
+            } if placed == fold_level => vec![(response_digits, ProjectedSplits::BestLinf)],
+            Self::At { .. } => Vec::new(),
+            Self::Full if fold_level == 0 => Vec::new(),
+            Self::Full => ProjectedResponseDigits::full_search()
+                .map(|response_digits| (response_digits, ProjectedSplits::Every))
+                .collect(),
+            Self::Guided(forms) => forms
+                .iter()
+                .filter(|form| form.fold_level == fold_level)
+                .map(|form| (form.response_digits, form.splits))
+                .collect(),
+        }
+    }
+}

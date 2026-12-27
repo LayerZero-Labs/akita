@@ -18,7 +18,6 @@ use level_search::{
 pub(crate) use oracle::{
     derive_unpruned_fold_candidates_for_oracle, derive_unpruned_terminal_candidates_for_oracle,
 };
-use projected::UniversalSeeds;
 pub(crate) use split::recursive_split_search_domain;
 use split::recursive_witness_body_lower_bound;
 use split::{fold_nonce_bytes, SplitFrontier};
@@ -26,6 +25,28 @@ pub(super) use split::{
     recursive_candidate_order_key, recursive_split_lower_bound, RecursiveSplitLowerBoundInput,
 };
 pub(crate) use views::derive_recursive_candidate_views;
+
+/// A fold candidate of one level and the length of the witness it emits.
+/// A projected-L2 form carries the level check its generator ran
+/// ([`akita_params::CheckedFoldLevel`]), which the suffix search reuses for
+/// its witness energy and at every edge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FoldCandidate {
+    pub(crate) params: CommittedGroupParams,
+    pub(crate) next_witness_len: usize,
+    pub(crate) checked_level: Option<akita_params::CheckedFoldLevel>,
+}
+
+impl FoldCandidate {
+    /// A candidate whose level the suffix search checks itself.
+    pub(crate) const fn unchecked(params: CommittedGroupParams, next_witness_len: usize) -> Self {
+        Self {
+            params,
+            next_witness_len,
+            checked_level: None,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct RecursiveCandidateRequest<'a> {
@@ -41,6 +62,13 @@ pub(crate) struct RecursiveCandidateRequest<'a> {
     pub(crate) fold_level: usize,
     pub(crate) source_moment: Option<crate::response_model::SourceMomentEstimate>,
     pub(crate) relation_traversal_order: RelationTraversalOrder,
+    /// Extension seam: projected L2 norm check (#538). Whether a projected-L2
+    /// level precedes this one. A schedule has at most one, so such a level
+    /// is offered no projected-L2 form.
+    pub(crate) follows_projected_l2_level: bool,
+    /// Extension seam: projected L2 norm check (#538). The projected-L2
+    /// forms the search offers; `None` without a placement.
+    pub(crate) projected_l2_offer: Option<crate::schedule_params::ProjectedL2Offer<'a>>,
     /// Optional structural replay constraint. Current lengths and security
     /// ranks are still derived; only the approved split and slicing remain.
     pub(crate) guide: Option<CandidateLayoutGuide>,
@@ -804,7 +832,7 @@ fn derive_best_fold_candidates(
     request: RecursiveCandidateRequest<'_>,
     setup_prefix: RecursiveSetupPrefix<'_>,
     relation_domain: RelationSearchDomain,
-) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
+) -> Result<Vec<FoldCandidate>, AkitaError> {
     let Some(search) = prepare_recursive_level_search(&request, setup_prefix)? else {
         return Ok(Vec::new());
     };
@@ -829,7 +857,8 @@ fn derive_best_fold_candidates(
     let projected_forms = projected::projected_level_candidates(
         &request,
         &search,
-        UniversalSeeds::Walked(modeled_universal.as_deref().unwrap_or(&best_modeled)),
+        relation_domain,
+        Some(modeled_universal.as_deref().unwrap_or(&best_modeled)),
     )?;
     let mut candidates: Vec<_> = best_modeled
         .iter()
@@ -852,8 +881,11 @@ fn derive_best_fold_candidates(
             SuccessorPolicy::RequireContraction,
         )?;
     }
-    candidates.extend(projected_forms);
-    Ok(candidates)
+    Ok(candidates
+        .into_iter()
+        .map(|(params, next_witness_len)| FoldCandidate::unchecked(params, next_witness_len))
+        .chain(projected_forms)
+        .collect())
 }
 
 /// Derive EvaluationTrace parameters used only to certify a direct terminal
@@ -924,7 +956,7 @@ pub(crate) fn derive_fold_candidates(
     request: RecursiveCandidateRequest<'_>,
     work: RecursiveFoldWork<'_>,
     policy: FoldCandidatePolicy,
-) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
+) -> Result<Vec<FoldCandidate>, AkitaError> {
     let (setup_prefix, relation_domain) = work.into_search_parts();
     match policy {
         FoldCandidatePolicy::Best => {

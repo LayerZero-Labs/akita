@@ -16,9 +16,9 @@ use crate::{
 use super::{
     derive_fold_candidates, derive_recursive_candidate_views, derive_terminal_candidates,
     dimension_candidates, precommit_openings::packing_precommit_opening_products,
-    suffix_opening_layout, CandidateInnerRoute, CandidateLayoutGuide, FoldCandidatePolicy,
-    RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
-    SplitBoundPolicy, SuffixCtx, SuffixState,
+    suffix_opening_layout, CandidateInnerRoute, CandidateLayoutGuide, FoldCandidate,
+    FoldCandidatePolicy, RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide,
+    SetupPrefixSearchCache, SplitBoundPolicy, SuffixCtx, SuffixState,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,14 +59,9 @@ struct OpeningWork {
     purpose: OpeningPurpose,
 }
 
-pub(super) struct RawFoldCandidate {
-    pub(super) params: CommittedGroupParams,
-    pub(super) next_witness_len: usize,
-}
-
 pub(super) struct GeneratedCandidates {
     pub(super) terminal: Vec<CommittedGroupParams>,
-    pub(super) folds: Vec<RawFoldCandidate>,
+    pub(super) folds: Vec<FoldCandidate>,
 }
 
 pub(super) struct CandidateDomain<'a> {
@@ -657,6 +652,8 @@ impl<'a> CandidateDomain<'a> {
                         fold_level: state.level,
                         source_moment: state.source_moment,
                         relation_traversal_order: ctx.relation_traversal_order,
+                        follows_projected_l2_level: state.projected.is_some(),
+                        projected_l2_offer: ctx.projected_l2_offer,
                         guide,
                     };
                     let relation_domain = state
@@ -681,8 +678,8 @@ impl<'a> CandidateDomain<'a> {
                                 }))
                             .then_some(params)
                         }));
-                        for (candidate, next_witness_len) in views.folds {
-                            if !relation_domain.admits(candidate.ring_relation_mode) {
+                        for candidate in views.folds {
+                            if !relation_domain.admits(candidate.params.ring_relation_mode) {
                                 return Err(AkitaError::InvalidSetup(
                                     "combined recursive view emitted a fold outside its relation domain"
                                         .into(),
@@ -690,15 +687,12 @@ impl<'a> CandidateDomain<'a> {
                             }
                             if self.adaptation_guided
                                 && !self.guide_fold.is_some_and(|guide| {
-                                    recursive_candidate_matches_guide(&candidate, guide)
+                                    recursive_candidate_matches_guide(&candidate.params, guide)
                                 })
                             {
                                 continue;
                             }
-                            folds.push(RawFoldCandidate {
-                                params: candidate,
-                                next_witness_len,
-                            });
+                            folds.push(candidate);
                         }
                         continue;
                     }
@@ -725,18 +719,15 @@ impl<'a> CandidateDomain<'a> {
                     };
                     let level_candidates =
                         derive_fold_candidates(request, fold_work, self.fold_policy)?;
-                    for (candidate, next_witness_len) in level_candidates {
+                    for candidate in level_candidates {
                         if self.adaptation_guided
                             && !self.guide_fold.is_some_and(|guide| {
-                                recursive_candidate_matches_guide(&candidate, guide)
+                                recursive_candidate_matches_guide(&candidate.params, guide)
                             })
                         {
                             continue;
                         }
-                        folds.push(RawFoldCandidate {
-                            params: candidate,
-                            next_witness_len,
-                        });
+                        folds.push(candidate);
                     }
                 }
             }
@@ -825,10 +816,7 @@ impl<'a> CandidateDomain<'a> {
                     if (!self.adaptation_guided || self.guide_fold.is_some())
                         && work.purpose.allows_fold()
                     {
-                        folds.push(RawFoldCandidate {
-                            params,
-                            next_witness_len,
-                        });
+                        folds.push(FoldCandidate::unchecked(params, next_witness_len));
                     }
                 }
                 if !terminal.is_empty() || !folds.is_empty() {
@@ -884,6 +872,9 @@ mod tests {
             relation_traversal_order: super::super::RelationTraversalOrder::Canonical,
             relation_mode_filter: super::super::RelationModeFilter::All,
             projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
+            projected_l2_offer: policy.projected_l2.and_then(|placement| {
+                crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
+            }),
         };
         for level in [0, 1, 2, 3] {
             for relation_phase in [

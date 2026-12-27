@@ -1,17 +1,22 @@
 use super::*;
 use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
 use akita_params::{
-    ChunkedWitnessCfg, CommittedGroupBatchProfile, ProjectedL2Placement, ProjectedResponseDigits,
+    ChunkedWitnessCfg, CommittedGroupBatchProfile, ProjectedL2Levels, ProjectedL2Placement,
+    ProjectedResponseDigits,
 };
 use akita_schedules::ResolvedScheduleRow;
 
 use crate::schedule_params::ProjectedL2Route;
 
+const FOLD_LEVEL: usize = 2;
+
 const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
-    fold_level: 2,
-    response_digits: ProjectedResponseDigits::DigitNorm {
-        fold_digits: 2,
-        log_basis: 8,
+    levels: ProjectedL2Levels::At {
+        fold_level: FOLD_LEVEL,
+        response_digits: ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
     },
     outer_opening_ring_dims: &[64, 128, 256],
 };
@@ -67,7 +72,7 @@ fn a_required_projected_level_is_admitted_and_fits_the_prover() {
         .collect();
     assert_eq!(
         levels.iter().position(|&projected| projected),
-        Some(PLACEMENT.fold_level),
+        Some(FOLD_LEVEL),
         "{levels:?}"
     );
     assert_eq!(levels.iter().filter(|&&projected| projected).count(), 1);

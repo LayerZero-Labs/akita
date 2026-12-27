@@ -1,16 +1,11 @@
 //! The acceptance cap `Z_acc` of a projected-L2 level and the response caps
 //! derived from it: [`projected_acceptance_cap`], which defines `Z_acc` from
 //! the draw and the source energy; the plane envelopes, `cap_Z2`, the
-//! shifted envelopes and `T_max`; the honest prover's fold acceptance; and
-//! the energy `E_w` of the witness the level emits
-//! ([`CommittedGroupParams::projected_witness_energy`]), which the level's
-//! checks derive and from which the fold reading that witness derives its
-//! source energy `E_s` (`E_w` doubled under the tensor subfield projection).
+//! shifted envelopes and `T_max`; and the honest prover's fold acceptance.
 
 use super::{
-    check_level, digit_norm_bound, response_shift_bound, shifted_lower_plane_cap,
-    shifted_response_norm_cap, shifted_top_plane_cap, ProjectedCells, ProjectedL2Params,
-    ProjectedPiece,
+    digit_norm_bound, response_shift_bound, shifted_lower_plane_cap, shifted_response_norm_cap,
+    shifted_top_plane_cap, ProjectedCells, ProjectedL2Params, ProjectedPiece,
 };
 use crate::layout::digit_math::isqrt_ceil;
 use crate::signed_digit::balanced_digit_abs;
@@ -447,49 +442,6 @@ pub fn projected_acceptance_cap(challenge_l2_sq: u128, source_energy: u128) -> O
 }
 
 impl CommittedGroupParams {
-    /// `E_w`, a bound on the squared norm of the witness this projected-L2
-    /// level emits, for every honest accepted attempt: the caps of its square
-    /// sets, which the verifier enforces and which partition `I_Z`, `I_E` and
-    /// `I_T`, plus `X²` for each other live cell at the level's witness bound
-    /// `X` ([`Self::witness_coeff_abs`]). `None` for a level without the
-    /// check. The level must pass the checks
-    /// [`crate::FoldProofShape::check_projected_l2_level`] runs at
-    /// `opening_batch`, `extension_degree` and `predecessor`.
-    ///
-    /// # Errors
-    ///
-    /// The refusals of those checks, and [`AkitaError::InvalidSetup`] when the
-    /// bound overflows `u128`.
-    pub fn projected_witness_energy(
-        &self,
-        opening_batch: &crate::OpeningClaimsLayout,
-        extension_degree: usize,
-        predecessor: crate::FoldPredecessor,
-    ) -> Result<Option<u128>, AkitaError> {
-        let Some(stored) = &self.projected_l2 else {
-            return Ok(None);
-        };
-        let predecessor_coeff_abs = predecessor.witness_coeff_abs()?;
-        #[cfg(feature = "projected-l2")]
-        return check_level(
-            self,
-            stored,
-            opening_batch,
-            extension_degree,
-            predecessor_coeff_abs,
-        )
-        .map(|checked| Some(checked.witness_energy()));
-        #[cfg(not(feature = "projected-l2"))]
-        check_level(
-            self,
-            stored,
-            opening_batch,
-            extension_degree,
-            predecessor_coeff_abs,
-        )
-        .map(|()| None)
-    }
-
     /// The fold acceptance check on the response of `group`, a group this
     /// level opens.
     ///

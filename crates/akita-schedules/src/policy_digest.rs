@@ -1,6 +1,8 @@
 //! Stable policy identity shared by trusted artifacts and offline generation.
 
-use akita_params::{digest_descriptor_bytes, ProjectedResponseDigits, TerminalResponsePolicyId};
+use akita_params::{
+    digest_descriptor_bytes, ProjectedL2Levels, ProjectedResponseDigits, TerminalResponsePolicyId,
+};
 
 use crate::{PlannerPolicy, RingDimensionSchedule};
 
@@ -61,19 +63,33 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
     // Extension seam: projected L2 norm check (#538). A policy without a
     // placement writes nothing, so it adds nothing to the identity.
     if let Some(placement) = projected_l2 {
-        bytes.extend_from_slice(b"projected-l2-placement");
-        write_u64(&mut bytes, placement.fold_level as u64);
-        // The route's tag says whether a digit count and a radix follow.
-        match placement.response_digits {
-            ProjectedResponseDigits::Direct => write_u64(&mut bytes, 0),
-            ProjectedResponseDigits::DigitNorm {
-                fold_digits,
-                log_basis,
+        match placement.levels {
+            ProjectedL2Levels::At {
+                fold_level,
+                response_digits,
             } => {
-                write_u64(&mut bytes, 1);
-                write_u64(&mut bytes, fold_digits as u64);
-                write_u64(&mut bytes, u64::from(log_basis));
+                bytes.extend_from_slice(b"projected-l2-placement");
+                write_u64(&mut bytes, fold_level as u64);
+                // The route's tag says whether a digit count and a radix follow.
+                match response_digits {
+                    ProjectedResponseDigits::Direct => write_u64(&mut bytes, 0),
+                    ProjectedResponseDigits::DigitNorm {
+                        fold_digits,
+                        log_basis,
+                    } => {
+                        write_u64(&mut bytes, 1);
+                        write_u64(&mut bytes, fold_digits as u64);
+                        write_u64(&mut bytes, u64::from(log_basis));
+                    }
+                }
             }
+            // The tag names the search space of `ProjectedResponseDigits::full_search`;
+            // a change to that space takes a new tag.
+            ProjectedL2Levels::Full => bytes.extend_from_slice(b"projected-l2-full-search-v1"),
+            // The tag names the planner's guided candidate rule; a change to
+            // that rule takes a new tag. The priors table the rule reads is
+            // planner data, which the catalog check regenerates against.
+            ProjectedL2Levels::Guided => bytes.extend_from_slice(b"projected-l2-guided-v1"),
         }
         write_u64(&mut bytes, placement.outer_opening_ring_dims.len() as u64);
         for &ring in placement.outer_opening_ring_dims {
@@ -147,11 +163,14 @@ fn write_u64(bytes: &mut Vec<u8>, value: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{policy_digest, ProjectedResponseDigits, TerminalResponsePolicyId};
+    use super::{
+        policy_digest, ProjectedL2Levels, ProjectedResponseDigits, TerminalResponsePolicyId,
+    };
     use crate::{
         PlannerCostModelId, PlannerPolicy, RecursiveSetupSearchPolicy, RecursiveSplitSearchPolicy,
         RingDimensionSchedule, SelectionPolicyId, SelectiveL2ResponseModelId,
     };
+    use akita_params::ProjectedL2Placement;
 
     fn policy_with(selective_l2_response_model: SelectiveL2ResponseModelId) -> PlannerPolicy {
         PlannerPolicy {
@@ -209,43 +228,33 @@ mod tests {
             fold_digits,
             log_basis,
         };
-        let base = akita_params::ProjectedL2Placement {
-            fold_level: 2,
-            response_digits: digit_norm(2, 8),
-            outer_opening_ring_dims: &[64],
+        let at = |fold_level, response_digits, outer_opening_ring_dims| ProjectedL2Placement {
+            levels: ProjectedL2Levels::At {
+                fold_level,
+                response_digits,
+            },
+            outer_opening_ring_dims,
+        };
+        let full = |outer_opening_ring_dims| ProjectedL2Placement {
+            levels: ProjectedL2Levels::Full,
+            outer_opening_ring_dims,
         };
         let placed = [
-            base,
-            akita_params::ProjectedL2Placement {
-                outer_opening_ring_dims: &[64, 128],
-                ..base
-            },
-            akita_params::ProjectedL2Placement {
-                fold_level: 3,
-                ..base
-            },
-            akita_params::ProjectedL2Placement {
-                response_digits: ProjectedResponseDigits::Direct,
-                ..base
-            },
-            akita_params::ProjectedL2Placement {
-                response_digits: digit_norm(4, 8),
-                ..base
-            },
-            akita_params::ProjectedL2Placement {
-                response_digits: digit_norm(2, 9),
-                ..base
-            },
+            at(2, digit_norm(2, 8), &[64]),
+            at(2, digit_norm(2, 8), &[64, 128]),
+            at(3, digit_norm(2, 8), &[64]),
+            at(2, ProjectedResponseDigits::Direct, &[64]),
+            at(2, digit_norm(4, 8), &[64]),
+            at(2, digit_norm(2, 9), &[64]),
             // Without the route's tag these two invalid placements would
             // encode alike.
-            akita_params::ProjectedL2Placement {
-                response_digits: ProjectedResponseDigits::Direct,
-                outer_opening_ring_dims: &[1, 64],
-                ..base
-            },
-            akita_params::ProjectedL2Placement {
-                response_digits: digit_norm(1, 2),
-                ..base
+            at(2, ProjectedResponseDigits::Direct, &[1, 64]),
+            at(2, digit_norm(1, 2), &[64]),
+            full(&[64]),
+            full(&[64, 128]),
+            ProjectedL2Placement {
+                levels: ProjectedL2Levels::Guided,
+                outer_opening_ring_dims: &[64],
             },
         ]
         .map(|placement| {
@@ -258,6 +267,47 @@ mod tests {
             assert!(!digests.contains(digest));
             assert!(!placed[..index].contains(digest));
         }
+    }
+
+    /// Trusted artifacts are keyed by the policy digest, so a placement's
+    /// encoding is frozen.
+    #[test]
+    fn placement_digests_are_frozen() {
+        let hex = |levels| {
+            policy_digest(&PlannerPolicy {
+                projected_l2: Some(ProjectedL2Placement {
+                    levels,
+                    outer_opening_ring_dims: &[64],
+                }),
+                ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
+            })
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+        };
+        let at = |response_digits| ProjectedL2Levels::At {
+            fold_level: 2,
+            response_digits,
+        };
+        assert_eq!(
+            hex(at(ProjectedResponseDigits::DigitNorm {
+                fold_digits: 2,
+                log_basis: 8,
+            })),
+            "5a6a396cfe1e8b222633984e2e55776233049fc5a67aed9bab970570b20450a3"
+        );
+        assert_eq!(
+            hex(at(ProjectedResponseDigits::Direct)),
+            "8af1a241d63e9f0744c904c89b4daf17909be4d401b6ffd5339b344e8c626612"
+        );
+        assert_eq!(
+            hex(ProjectedL2Levels::Full),
+            "19dca663a5e0cb4c7f25bdfa3a068ecc280072b61e0daab7ce389101e852d902"
+        );
+        assert_eq!(
+            hex(ProjectedL2Levels::Guided),
+            "7309e7e81f5eb43b414cf375d0724fd4eb31413db284b343643ac25fb60df720"
+        );
     }
 
     #[test]

@@ -299,7 +299,12 @@ pub(in crate::schedule_params) fn prepend_fold(
     )?;
     let edge_grinding_cost = akita_params::transcript_grinding_cost_for_planner_edge(
         params,
-        akita_params::FoldPredecessor::Unplanned,
+        &akita_params::CheckedFoldLevel::new(
+            params,
+            &opening_layout,
+            policy.claim_ext_degree,
+            akita_params::FoldPredecessor::Unplanned,
+        )?,
         akita_params::FoldChallengeCost::new(params, &opening_layout)?,
         relation_geometry,
         &opening_layout,
@@ -395,7 +400,12 @@ pub(in crate::schedule_params) fn prepend_root(
     )?;
     let root_grinding_cost = akita_params::transcript_grinding_cost_for_planner_edge(
         root_params,
-        akita_params::FoldPredecessor::Root,
+        &akita_params::CheckedFoldLevel::new(
+            root_params,
+            &opening_layout,
+            policy.claim_ext_degree,
+            akita_params::FoldPredecessor::Root,
+        )?,
         akita_params::FoldChallengeCost::new(root_params, &opening_layout)?,
         relation_geometry,
         &opening_layout,

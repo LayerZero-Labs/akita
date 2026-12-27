@@ -38,6 +38,8 @@ use akita_params::sis::{
     HonestFoldSizingQuery, InnerCommitMatrixParams, OpenCommitMatrixParams,
     OuterCommitMatrixParams, ScheduleSisBound,
 };
+#[cfg(any(test, feature = "test-support"))]
+use akita_params::ProjectedL2Levels;
 use akita_params::{
     active_setup_field_len, padded_setup_prefix_len, CommitmentRingDims, CommittedGroupParams,
     DecompositionParams, GroupCommitPhaseParams, GroupOpenPhaseParams, OpeningClaimsLayout,
@@ -51,6 +53,7 @@ use crate::{InnerBasisSource, PlannerPolicy};
 mod candidate;
 mod objective;
 mod pareto;
+mod projected_offer;
 mod relation_transition;
 mod setup_score;
 mod suffix_dp;
@@ -65,15 +68,16 @@ pub(crate) use akita_schedules::planner_support::{
 pub(crate) use candidate::{
     derive_ab_commitment_candidate, derive_fold_candidates, derive_recursive_candidate_views,
     derive_terminal_candidates, recursive_split_search_domain, AbCommitmentCandidateRequest,
-    CandidateInnerRoute, CandidateLayoutGuide, FoldCandidatePolicy, PlannerOpeningCandidate,
-    RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
-    SplitBoundPolicy,
+    CandidateInnerRoute, CandidateLayoutGuide, FoldCandidate, FoldCandidatePolicy,
+    PlannerOpeningCandidate, RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide,
+    SetupPrefixSearchCache, SplitBoundPolicy,
 };
 #[cfg(all(test, feature = "catalog-gen"))]
 pub(crate) use candidate::{
     derive_unpruned_fold_candidates_for_oracle, derive_unpruned_terminal_candidates_for_oracle,
 };
 pub(crate) use objective::{select_complete_candidate, CompleteObjectiveBound};
+pub(crate) use projected_offer::{GuidedForm, ProjectedL2Offer, ProjectedSplit, ProjectedSplits};
 #[cfg(feature = "test-support")]
 pub use relation_transition::TestRelationModeFilter;
 pub(crate) use relation_transition::{
@@ -106,13 +110,18 @@ pub enum ProjectedL2Suffix {
 }
 
 impl ProjectedL2Route {
-    /// Whether the search requires the placed level's projected-L2 form,
-    /// ending no schedule before it.
-    pub(crate) const fn requires_placement(self) -> bool {
-        match self {
-            Self::Offered => false,
+    /// The level whose projected-L2 form the search requires, ending no
+    /// schedule before it: the level of the policy's placement at one level
+    /// (`ProjectedL2Levels::At`). A required route under any
+    /// other placement is refused before the search
+    /// ([`crate::find_schedule_with_required_projected_l2_level`]).
+    pub(crate) fn required_level(self, policy: &PlannerPolicy) -> Option<usize> {
+        match (self, policy.projected_l2?.levels) {
+            (Self::Offered, _) => None,
             #[cfg(any(test, feature = "test-support"))]
-            Self::Required(_) => true,
+            (Self::Required(_), ProjectedL2Levels::At { fold_level, .. }) => Some(fold_level),
+            #[cfg(any(test, feature = "test-support"))]
+            (Self::Required(_), ProjectedL2Levels::Full | ProjectedL2Levels::Guided) => None,
         }
     }
 

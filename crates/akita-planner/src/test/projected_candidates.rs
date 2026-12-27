@@ -3,8 +3,8 @@ use crate::response_model::SourceMomentEstimate;
 use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
 use akita_params::sis::InnerCommitSecurityRoute;
 use akita_params::{
-    ChunkedWitnessCfg, CommitmentPayloadMode, FoldPredecessor, FoldProofShape,
-    ProjectedResponseDigits, WitnessCoeffBound,
+    ChunkedWitnessCfg, CommitmentPayloadMode, FoldPredecessor, FoldProofShape, ProjectedL2Levels,
+    ProjectedL2Placement, ProjectedResponseDigits, WitnessCoeffBound,
 };
 
 const PREDECESSOR_LOG_BASIS: u32 = 3;
@@ -16,8 +16,10 @@ fn placed_policy(
     fold_level: usize,
 ) -> Option<PlannerPolicy> {
     let placement = ProjectedL2Placement {
-        fold_level,
-        response_digits,
+        levels: ProjectedL2Levels::At {
+            fold_level,
+            response_digits,
+        },
         outer_opening_ring_dims: &[64],
     };
     if !crate::projected_l2_build() {
@@ -56,12 +58,16 @@ fn level_request(
         fold_level,
         source_moment,
         relation_traversal_order: RelationTraversalOrder::Canonical,
+        follows_projected_l2_level: false,
+        projected_l2_offer: policy.projected_l2.and_then(|placement| {
+            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
+        }),
         guide: None,
     }
 }
 
 /// The fold candidates the suffix search plans for `request`.
-fn planned_folds(request: RecursiveCandidateRequest<'_>) -> Vec<(CommittedGroupParams, usize)> {
+fn planned_folds(request: RecursiveCandidateRequest<'_>) -> Vec<FoldCandidate> {
     derive_recursive_candidate_views(
         request,
         FoldCandidatePolicy::Best,
@@ -72,20 +78,20 @@ fn planned_folds(request: RecursiveCandidateRequest<'_>) -> Vec<(CommittedGroupP
 }
 
 /// The projected-L2 forms among `folds`.
-fn projected(folds: Vec<(CommittedGroupParams, usize)>) -> Vec<(CommittedGroupParams, usize)> {
+fn projected(folds: Vec<FoldCandidate>) -> Vec<FoldCandidate> {
     folds
         .into_iter()
-        .filter(|(params, _)| params.projected_l2.is_some())
+        .filter(|fold| fold.params.projected_l2.is_some())
         .collect()
 }
 
 /// The projected-L2 forms the search plans at fold `fold_level` of the dense
-/// fp128 plan at `2^16` under a placement of `response_digits` there, each
-/// with its next witness length; `None` when the build refuses the placement.
+/// fp128 plan at `2^16` under a placement of `response_digits` there; `None`
+/// when the build refuses the placement.
 fn projected_forms(
     response_digits: ProjectedResponseDigits,
     fold_level: usize,
-) -> Option<Vec<(CommittedGroupParams, usize)>> {
+) -> Option<Vec<FoldCandidate>> {
     let policy = placed_policy(response_digits, fold_level)?;
     Some(projected(planned_folds(level_request(
         &policy, fold_level, 494_848, None,
@@ -95,7 +101,9 @@ fn projected_forms(
 /// A response digit of radix `2^15` fits the prover's `i16` cells and one of
 /// radix `2^16` does not (`ProverCapacity::admit_fold`), so radix 8 and radix
 /// 15 have projected-L2 forms and radix 16 none; a one-digit response takes
-/// the opening radix. Every form derives its shape at its predecessor's bound.
+/// the opening radix. Every form derives its shape at its predecessor's bound
+/// and carries the level check that bound gives, which the suffix search
+/// reuses for the form's witness energy and at every edge.
 #[test]
 fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
     let digit_norm = |log_basis| ProjectedResponseDigits::DigitNorm {
@@ -110,23 +118,36 @@ fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
     ));
     let extension_degree =
         policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked()).claim_ext_degree;
-    let derive_all = |forms: Vec<(CommittedGroupParams, usize)>| {
-        for (params, next_witness_len) in &forms {
+    let derive_all = |forms: Vec<FoldCandidate>| {
+        for fold in &forms {
+            let params = &fold.params;
             let opening_layout = params
                 .opening_layout_for_final_group(params.group())
                 .unwrap();
             let relation_geometry = params
-                .relation_address_geometry(&opening_layout, extension_degree, 1, *next_witness_len)
+                .relation_address_geometry(
+                    &opening_layout,
+                    extension_degree,
+                    1,
+                    fold.next_witness_len,
+                )
                 .unwrap();
-            FoldProofShape::derive(
-                params,
-                &opening_layout,
-                extension_degree,
-                relation_geometry,
-                predecessor,
-                None,
-            )
-            .unwrap();
+            let checked_level =
+                CheckedFoldLevel::new(params, &opening_layout, extension_degree, predecessor)
+                    .unwrap();
+            assert_eq!(fold.checked_level.as_ref(), Some(&checked_level));
+            assert_eq!(
+                checked_level.proof_shape(relation_geometry, None).unwrap(),
+                FoldProofShape::derive(
+                    params,
+                    &opening_layout,
+                    extension_degree,
+                    relation_geometry,
+                    predecessor,
+                    None,
+                )
+                .unwrap()
+            );
         }
         forms.len()
     };
@@ -177,7 +198,7 @@ fn projected_forms_do_not_read_the_source_moment() {
     };
     let moment = SourceMomentEstimate::new(256);
     let request = |source_moment| level_request(&policy, 2, 300_000, source_moment);
-    let universal_walks = |plan: &dyn Fn() -> Vec<(CommittedGroupParams, usize)>| {
+    let universal_walks = |plan: &dyn Fn() -> Vec<FoldCandidate>| {
         super::super::UNIVERSAL_SPLIT_WALKS.with(|walks| walks.set(0));
         let folds = plan();
         let walks = super::super::UNIVERSAL_SPLIT_WALKS.with(std::cell::Cell::get);
@@ -202,13 +223,13 @@ fn projected_forms_do_not_read_the_source_moment() {
         assert_eq!(projected(folds), forms);
         assert_eq!(walks, 1);
     }
-    let linf = |folds: Vec<(CommittedGroupParams, usize)>| {
+    let linf = |folds: Vec<FoldCandidate>| {
         folds
             .into_iter()
-            .filter(|(params, _)| {
-                params.projected_l2.is_none()
+            .filter(|fold| {
+                fold.params.projected_l2.is_none()
                     && !matches!(
-                        params.inner().matrix.security_route(),
+                        fold.params.inner().matrix.security_route(),
                         InnerCommitSecurityRoute::L2 { .. }
                     )
             })

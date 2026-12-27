@@ -2,7 +2,7 @@ use super::*;
 
 pub(crate) struct RecursiveCandidateViews {
     pub(crate) terminal: Vec<CommittedGroupParams>,
-    pub(crate) folds: Vec<(CommittedGroupParams, usize)>,
+    pub(crate) folds: Vec<FoldCandidate>,
 }
 
 /// Derive the terminal and fold views of one EvaluationTrace search together.
@@ -180,13 +180,18 @@ pub(crate) fn derive_recursive_candidate_views(
         &search,
         SuccessorPolicy::RequireContraction,
     )?;
+    let mut folds: Vec<_> = folds
+        .into_iter()
+        .map(|(params, next_witness_len)| FoldCandidate::unchecked(params, next_witness_len))
+        .collect();
     // The pass without a source moment keeps the universal fold frontier,
     // the frontier `best_linf_candidates_for` returns at the contracting
     // successor policy: the first pass when the request carries no moment.
     folds.extend(super::projected::projected_level_candidates(
         &request,
         &search,
-        UniversalSeeds::Walked(match request.source_moment {
+        relation_domain,
+        Some(match request.source_moment {
             Some(_) => &fold_best_universal,
             None => &fold_best_modeled,
         }),
