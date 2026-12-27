@@ -3,7 +3,8 @@
 use super::poly::DensePoly;
 use super::views::{DenseBatchView, DenseView};
 use crate::arithmetic::coefficient_packing::{
-    coefficient_packing_partials_from_position_source, FusedPackingWeights,
+    coefficient_packing_partials_from_position_source, try_i16_coefficient_packing_partials,
+    FusedPackingWeights,
 };
 use crate::opaque::DecomposeFoldWitness;
 use crate::opaque::{
@@ -222,13 +223,24 @@ pub(crate) fn seam_packing_partials<F, E, S, const D: usize>(
     fused_weights: &FusedPackingWeights<'_, E>,
 ) -> Result<Vec<F>, AkitaError>
 where
-    F: Field,
+    F: Field + CanonicalEncoding,
     E: ExtField<F> + akita_types::FpExtEncoding<F> + MulBaseUnreduced<F>,
     S: RingValueSource<F, D>,
 {
     let full_len = checked::product([source.num_rings(), D]).ok_or_else(|| {
         AkitaError::InvalidInput("coefficient-packing source extent overflow".into())
     })?;
+    if S::Values::HAS_I16_COEFFS {
+        if let Some(result) = try_i16_coefficient_packing_partials::<F, E, S, D>(
+            source,
+            live_coeff_len,
+            full_len,
+            source_num_vars,
+            fused_weights,
+        ) {
+            return result;
+        }
+    }
     if live_coeff_len == full_len {
         coefficient_packing_partials_from_position_source::<F, E, _, D>(
             fused_weights,

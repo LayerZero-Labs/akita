@@ -6,9 +6,13 @@ use akita_params::FoldSchedule;
 
 impl<F: jolt_field::Field + jolt_field::CanonicalEncoding, E> CpuBackend<F, E> {
     /// Prepare the CPU cache union for a complete commit-and-prove workload.
-    pub fn prewarm(&self, schedule: &FoldSchedule) -> Result<(), AkitaError> {
+    pub fn prewarm(&self, schedule: &FoldSchedule) -> Result<(), AkitaError>
+    where
+        E: jolt_field::ExtField<F>,
+    {
         let prepared = self.prepared()?;
-        let planned = NttExecutionRequirements::from_commit_and_prove_schedule(schedule)?;
+        let planned =
+            NttExecutionRequirements::from_commit_and_prove_schedule(schedule, E::DEGREE)?;
         super::requirements::warm_joined_ntt_requirements(self, prepared, &planned)
     }
 

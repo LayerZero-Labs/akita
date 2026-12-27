@@ -106,7 +106,7 @@ impl<F: Field + CanonicalEncoding + AkitaSerialize> RecursiveWitnessCommitBenchm
     }
 }
 
-/// Execute and retain the result of the packed recursive coefficient benchmark.
+/// Execute and retain the result of the recursive coefficient-packing benchmark.
 pub fn recursive_witness_coefficient_packing_partials<F, E, const D: usize>(
     witness: &RecursiveWitnessBenchmark,
     tables: &akita_types::SubringCoefficientPackingTables<E>,
@@ -122,6 +122,21 @@ where
             &weights,
         )?,
     );
+    Ok(())
+}
+
+/// Pack an opaque recursive witness into the canonical tensor extension
+/// ring-subfield layout.
+pub fn recursive_witness_tensor_pack<F, E, const D: usize>(
+    witness: &RecursiveWitnessBenchmark,
+) -> Result<(), akita_error::AkitaError>
+where
+    F: Field,
+    E: ExtField<F>,
+{
+    std::hint::black_box(crate::arithmetic::tensor_pack_recursive_witness::<F, E, D>(
+        &witness.witness,
+    )?);
     Ok(())
 }
 /// Execute the dense coefficient-packing benchmark using canonical arithmetic.

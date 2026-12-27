@@ -409,11 +409,130 @@ fn several_inner_digits_represent_every_witness_cell() {
 }
 
 #[test]
-fn a_wide_witness_reaches_no_reader_without_a_wide_kernel() {
+fn tensor_projection_checks_expanded_balanced_digit_reach() {
     let (_, projected) = projected(1);
+    let mut wide = schedule(sample_level_params(), vec![projected]);
+    assert_eq!(wide.terminal.inner.digits.log_basis, 3);
+    // Three balanced radix-8 digits reach -292..=219; Closed(204) expands to 408.
+    wide.terminal.inner.digits.num_digits = 3;
+    admit(&wide, 1).unwrap();
+    assert!(matches!(
+        admit(&wide, 2),
+        Err(AkitaError::UnsupportedSchedule(m))
+            if m == "terminal fold: its 3 inner digits of radix 2^3 leave witness cells up to \
+                408 unrepresented"
+    ));
+    let mut recursive = sample_level_params();
+    recursive.source_encoding = CommittedSourceEncoding::TensorSubfieldProjection {
+        extension_degree: 2,
+    };
+    recursive.own_group_mut().profile.inner.digits = GadgetDigits::new(3, 3);
+    assert!(matches!(
+        PROVER_CAPACITY.admit_witness_reader(
+            0,
+            WitnessCoeffBound::Closed(204),
+            FoldSuccessor::Recursive(&recursive),
+            2,
+        ),
+        Err(AkitaError::UnsupportedSchedule(m))
+            if m == "recursive fold 0: its 3 inner digits of radix 2^3 leave witness cells up \
+                to 408 unrepresented"
+    ));
+    wide.terminal.inner.digits.num_digits = 4;
+    admit(&wide, 2).unwrap();
+}
+
+#[test]
+fn tensor_projection_checks_expanded_store_and_exact_product_bounds() {
+    use WitnessCoeffBound::{Closed, HalfOpen};
+    let mut recursive = sample_level_params();
+    assert_eq!(recursive.d_a(), 64);
+    let positions = recursive.blocks().positions_per_block;
+    one_inner_digit(&mut recursive.own_group_mut().profile.inner, positions);
+    recursive.source_encoding = CommittedSourceEncoding::TensorSubfieldProjection {
+        extension_degree: 2,
+    };
+    let mut terminal = TerminalFoldParams::from_expanded_group(sample_level_params());
+    one_inner_digit(&mut terminal.inner, terminal.blocks.positions_per_block);
+
+    let check = |b, s, k| PROVER_CAPACITY.admit_witness_reader(0, b, s, k);
+    let (rec, term) = (
+        FoldSuccessor::Recursive(&recursive),
+        FoldSuccessor::Terminal(&terminal),
+    );
+    // Closed(20_000) fits i16 before projection, but expands to Closed(40_000).
+    check(Closed(20_000), term, 1).unwrap();
+    assert!(matches!(
+        check(Closed(20_000), rec, 2),
+        Err(AkitaError::UnsupportedSchedule(m))
+            if m.starts_with("recursive fold 0: a committed source cell can reach 40000 ")
+    ));
+    assert!(matches!(
+        check(Closed(20_000), term, 2),
+        Err(AkitaError::UnsupportedSchedule(m))
+            if m.starts_with("terminal fold: a committed source cell can reach 40000 ")
+    ));
+    // Closed vs HalfOpen store boundaries under doubling into [-32_768, 32_768).
+    for (bound, ok) in [
+        (Closed(16_383), true),
+        (Closed(16_384), false),
+        (HalfOpen(16_384), true),
+        (HalfOpen(16_385), false),
+    ] {
+        assert_eq!(check(bound, rec, 2).is_ok(), ok, "{bound:?}");
+    }
+
+    // Closed(100) fits packed before projection, then expands to Closed(200)
+    // and enters the raw 16-bit exact product at one inner digit.
+    const LIMIT: usize = 2_147_237_898;
+    let matrix = terminal.inner.matrix;
+    let key = matrix.sis_table_key().unwrap();
+    let at_width = |width| {
+        let mut t = terminal.clone();
+        t.inner.digits = GadgetDigits::new(3, 1);
+        t.inner.matrix = InnerCommitMatrixParams::new_unchecked(
+            key.policy,
+            key.table_digest,
+            SisModulusProfileId::Q64Offset59,
+            matrix.output_rank(),
+            width,
+            key.coeff_linf_bound,
+            32,
+        );
+        t
+    };
+    let (at_limit, over) = (at_width(LIMIT), at_width(LIMIT + 1));
+    check(Closed(100), FoldSuccessor::Terminal(&over), 1).unwrap();
+    check(Closed(100), FoldSuccessor::Terminal(&at_limit), 2).unwrap();
+    assert!(matches!(
+        check(Closed(100), FoldSuccessor::Terminal(&over), 2),
+        Err(AkitaError::UnsupportedSchedule(m))
+            if m.starts_with(
+                "terminal fold: its inner commitment multiplies values up to 32768 exactly"
+            )
+    ));
+}
+
+#[test]
+fn a_wide_witness_reaches_no_reader_without_a_wide_kernel() {
+    assert_eq!(
+        PROVER_CAPACITY.packed_only_consumers,
+        &[WitnessConsumer::DigitRange]
+    );
+    let (_, projected) = projected(1);
+    let all_packed_only = ProverCapacity {
+        packed_only_consumers: &[
+            WitnessConsumer::DigitRange,
+            WitnessConsumer::TensorPacking,
+            WitnessConsumer::CoefficientPacking,
+        ],
+        ..PROVER_CAPACITY
+    };
     let refused_by =
-        |schedule: &FoldSchedule, extension_degree| match admit(schedule, extension_degree) {
-            Err(AkitaError::UnsupportedSchedule(message)) => PROVER_CAPACITY
+        |capacity: &ProverCapacity, schedule: &FoldSchedule, extension_degree| match schedule
+            .validate_fold_response_capacity(extension_degree, capacity)
+        {
+            Err(AkitaError::UnsupportedSchedule(message)) => capacity
                 .packed_only_consumers
                 .iter()
                 .copied()
@@ -428,34 +547,40 @@ fn a_wide_witness_reaches_no_reader_without_a_wide_kernel() {
         crate::OpeningMethod::SubringCoefficientPacking {
             challenge_subring_dimension: 8,
         };
+    let packing_schedule = schedule(sample_level_params(), vec![projected.clone(), packing]);
+    admit(&packing_schedule, 1).unwrap();
     assert_eq!(
-        refused_by(
-            &schedule(sample_level_params(), vec![projected.clone(), packing]),
-            1
-        ),
+        refused_by(&all_packed_only, &packing_schedule, 1),
         WitnessConsumer::CoefficientPacking
     );
     let mut tensor = projected.clone();
     tensor.source_encoding = CommittedSourceEncoding::TensorSubfieldProjection {
         extension_degree: 2,
     };
+    let tensor_schedule = schedule(sample_level_params(), vec![projected.clone(), tensor]);
+    admit(&tensor_schedule, 1).unwrap();
     assert_eq!(
-        refused_by(
-            &schedule(sample_level_params(), vec![projected.clone(), tensor]),
-            1
-        ),
+        refused_by(&all_packed_only, &tensor_schedule, 1),
         WitnessConsumer::TensorPacking
     );
     // The terminal reads its producer through the projection over an
     // extension field.
     let last = schedule(sample_level_params(), vec![projected.clone()]);
     admit(&last, 1).unwrap();
-    assert_eq!(refused_by(&last, 2), WitnessConsumer::TensorPacking);
+    admit(&last, 2).unwrap();
+    assert_eq!(
+        refused_by(&all_packed_only, &last, 2),
+        WitnessConsumer::TensorPacking
+    );
     // A digit-range witness past the packed range reaches its Stage 1.
     let mut wide_digits = sample_level_params();
     wide_digits.own_group_mut().opening.log_basis_open = 9;
     assert_eq!(
-        refused_by(&schedule(sample_level_params(), vec![wide_digits]), 1),
+        refused_by(
+            &PROVER_CAPACITY,
+            &schedule(sample_level_params(), vec![wide_digits]),
+            1
+        ),
         WitnessConsumer::DigitRange
     );
 }
