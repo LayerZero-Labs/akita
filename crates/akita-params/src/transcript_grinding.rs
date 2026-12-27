@@ -868,15 +868,19 @@ impl FoldChallengeCost {
         Self::from_runs(work, groups)
     }
 
-    /// Price the terminal fold's challenge queries.
+    /// Price the terminal fold's challenge queries, drawn under `rule`
+    /// ([`crate::FoldSchedule::terminal_fold_challenge_rule`]).
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the terminal challenge
     /// family is invalid or its message exceeds the message limit.
-    pub fn terminal(terminal: &crate::TerminalFoldParams) -> Result<Self, AkitaError> {
+    pub fn terminal(
+        terminal: &crate::TerminalFoldParams,
+        rule: crate::FoldChallengeRule,
+    ) -> Result<Self, AkitaError> {
         let (work, group) =
-            crate::transcript_grinding_plan::terminal_fold_challenge_runs(0, terminal)?;
+            crate::transcript_grinding_plan::terminal_fold_challenge_runs(0, terminal, rule)?;
         Self::from_runs(work, [group])
     }
 

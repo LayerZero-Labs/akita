@@ -169,10 +169,11 @@ pub(crate) fn derive_shape(
 }
 
 /// A level that passes every check [`check_level`] runs, with what
-/// [`Self::resolve`] reads.
+/// [`Self::resolve`] reads and its witness energy.
 pub(crate) struct CheckedLevel {
     modulus: u128,
     live_coeff_len: usize,
+    witness_energy: u128,
     parts: Vec<PartPlanInputs>,
     square_sets: Vec<ProjectedSquareSet>,
     planes: ResponsePlanes,
@@ -352,9 +353,31 @@ pub(crate) fn check_level(
             cap: piece.cap,
         })
         .collect();
+    // The square sets partition `I_Z`, `I_E` and `I_T`; every other live cell
+    // is bounded by the witness bound alone.
+    let unprojected = [
+        ProjectedCells::Response,
+        ProjectedCells::Opening,
+        ProjectedCells::InnerImage,
+    ]
+    .into_iter()
+    .try_fold(layout.live_coeff_len(), |rest, cells| {
+        rest.checked_sub(segments.len(cells))
+    })
+    .ok_or_else(|| AkitaError::Internal("the projected segments exceed the live witness".into()))?;
+    let witness_abs = u128::from(lp.witness_coeff_abs(predecessor_coeff_abs)?.abs());
+    let witness_energy = pieces_cap(stored.pieces.iter())
+        .zip(witness_abs.checked_mul(witness_abs))
+        .and_then(|(caps, square)| {
+            square
+                .checked_mul(u128::try_from(unprojected).ok()?)?
+                .checked_add(caps)
+        })
+        .ok_or_else(|| reject("the witness energy overflows"))?;
     Ok(CheckedLevel {
         modulus,
         live_coeff_len: layout.live_coeff_len(),
+        witness_energy,
         parts,
         square_sets,
         planes,
@@ -485,6 +508,13 @@ pub(crate) fn has_plan(
 }
 
 impl CheckedLevel {
+    /// `E_w`: the caps of the level's square sets, which partition `I_Z`,
+    /// `I_E` and `I_T`, plus the squared witness bound for each other live
+    /// cell ([`CommittedGroupParams::projected_witness_energy`]).
+    pub(crate) fn witness_energy(&self) -> u128 {
+        self.witness_energy
+    }
+
     /// The level's shape at the Stage-2 round count `domain_vars`: the
     /// projection domain holds the witness, and each part has a plan on a
     /// primary topology.

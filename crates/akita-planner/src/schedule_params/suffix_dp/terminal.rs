@@ -13,6 +13,7 @@ pub(crate) fn try_terminal_direct_suffix_cost(
     terminal_fold_level: usize,
     opening_layout: Option<&OpeningClaimsLayout>,
     source_moment: Option<crate::response_model::SourceMomentEstimate>,
+    projected_source: Option<ProjectedSource>,
     route_guide: Option<CandidateInnerRoute>,
 ) -> Result<Option<(CandidateTerminalResponse, usize)>, AkitaError> {
     if terminal_lp.witness_chunk.num_chunks > 1 {
@@ -27,6 +28,7 @@ pub(crate) fn try_terminal_direct_suffix_cost(
         terminal_fold_level,
         opening_layout,
         source_moment,
+        projected_source,
         route_guide,
     );
     match result {
@@ -49,6 +51,7 @@ pub(crate) fn terminal_direct_suffix_cost(
     terminal_fold_level: usize,
     opening_layout: Option<&OpeningClaimsLayout>,
     source_moment: Option<crate::response_model::SourceMomentEstimate>,
+    projected_source: Option<ProjectedSource>,
     route_guide: Option<CandidateInnerRoute>,
 ) -> Result<(CandidateTerminalResponse, usize), AkitaError> {
     // Scalar same-point root fold: polynomial count at the root, 1 recursively.
@@ -77,6 +80,18 @@ pub(crate) fn terminal_direct_suffix_cost(
             "terminal direct response must be a scalar flat fold".to_string(),
         ));
     }
+    if let Some(source) = projected_source {
+        return projected_terminal_cost(
+            policy,
+            input_witness_len,
+            terminal_lp,
+            field_bits,
+            terminal_fold_level,
+            source,
+            route_guide,
+        );
+    }
+    let rule = akita_params::TerminalSource::DigitRange.fold_challenge_rule();
     let (mut terminal_params, certified_linf_cap) =
         akita_params::TerminalFoldParams::try_from_expanded_group(terminal_lp.clone())?;
     if route_guide != Some(CandidateInnerRoute::Linf) {
@@ -157,7 +172,106 @@ pub(crate) fn terminal_direct_suffix_cost(
         terminal_params.response_l2_sq_cap(),
     )?;
     let direct = CandidateTerminalResponse {
-        fold_cost: akita_params::FoldChallengeCost::terminal(&terminal_params)?,
+        fold_cost: akita_params::FoldChallengeCost::terminal(&terminal_params, rule)?,
+        params: terminal_params,
+        input_witness_len,
+        estimated_direct_payload_bytes: 0,
+        response_shape: witness_shape,
+        estimated_payload_bytes: estimated_terminal_bytes,
+    };
+    Ok((direct, estimated_terminal_bytes))
+}
+
+/// Extension seam: projected L2 norm check (#538). A terminal reading the
+/// witness `source` of a projected-L2 fold: it draws the production family
+/// unfiltered, and its A route is L2 at the fold attempt's acceptance cap
+/// ([`akita_params::TerminalFoldParams::projected_acceptance_cap`]), priced
+/// at that family's collision operator bound over one `Direct` shape. A
+/// terminal whose cells or response carrier cannot hold its honest response,
+/// or whose reading of the witness the prover backend refuses, is
+/// infeasible.
+fn projected_terminal_cost(
+    policy: &PlannerPolicy,
+    input_witness_len: usize,
+    terminal_lp: &CommittedGroupParams,
+    field_bits: u32,
+    terminal_fold_level: usize,
+    source: ProjectedSource,
+    route_guide: Option<CandidateInnerRoute>,
+) -> Result<(CandidateTerminalResponse, usize), AkitaError> {
+    let infeasible = |reason: &str| {
+        AkitaError::InvalidSetup(format!(
+            "a terminal reading a projected-L2 witness: {reason}"
+        ))
+    };
+    if route_guide == Some(CandidateInnerRoute::Linf) {
+        return Err(infeasible("the guide fixes an L-infinity route"));
+    }
+    let rule = akita_params::TerminalSource::ProjectedL2.fold_challenge_rule();
+    let mut terminal_params =
+        akita_params::TerminalFoldParams::from_expanded_group(terminal_lp.clone());
+    let family = terminal_params.fold_challenge_family(rule)?;
+    let cap = terminal_params.projected_acceptance_cap(policy.claim_ext_degree, source.energy)?;
+    let physical_response_len = terminal_params
+        .inner_width()
+        .checked_mul(terminal_params.d_a())
+        .ok_or_else(|| AkitaError::InvalidSetup("terminal response length overflow".into()))?;
+    terminal_params.inner.matrix = akita_schedules::planner_support::l2_inner_matrix(
+        policy,
+        terminal_params.d_a(),
+        terminal_params.inner_width(),
+        family.collision_operator_bound(),
+        cap,
+        akita_params::PhysicalL2NormProofShape::Direct {
+            physical_response_len,
+        },
+    )?
+    .ok_or_else(|| infeasible("no secure Euclidean row at its acceptance cap"))?;
+    let producer = terminal_fold_level.checked_sub(1).ok_or_else(|| {
+        AkitaError::Internal("a terminal reading a projected-L2 witness at the root".into())
+    })?;
+    let capacity = &akita_params::PROVER_CAPACITY;
+    let admitted = capacity
+        .admit_witness_reader(
+            producer,
+            akita_params::WitnessCoeffBound::Closed(source.abs),
+            akita_params::FoldSuccessor::Terminal(&terminal_params),
+            policy.claim_ext_degree,
+        )
+        .and_then(|()| {
+            capacity.admit_terminal_response(&terminal_params, policy.claim_ext_degree, source.abs)
+        })
+        .and_then(|()| {
+            terminal_params.coeff_width(
+                policy.terminal_response_policy,
+                akita_params::TerminalSource::ProjectedL2,
+                policy.claim_ext_degree,
+                source.abs,
+            )
+        });
+    match admitted {
+        Ok(_) => {}
+        Err(AkitaError::UnsupportedSchedule(reason)) => return Err(infeasible(&reason)),
+        Err(error) => return Err(error),
+    }
+    // Every honest accepted response has coefficients within
+    // `X_term = min(⌊√cap⌋, β_∞)`, which sizes the payload when the policy
+    // leaves the encoding to the scale.
+    let encoding_scale = cap
+        .isqrt()
+        .min(terminal_params.response_beta_inf(policy.claim_ext_degree, source.abs)?);
+    let witness_shape = TerminalResponseShape::derive(
+        &terminal_params,
+        encoding_scale,
+        policy.terminal_response_policy,
+    )?;
+    let estimated_terminal_bytes = terminal_response_planner_bytes(
+        field_bits,
+        &witness_shape,
+        terminal_params.response_l2_sq_cap(),
+    )?;
+    let direct = CandidateTerminalResponse {
+        fold_cost: akita_params::FoldChallengeCost::terminal(&terminal_params, rule)?,
         params: terminal_params,
         input_witness_len,
         estimated_direct_payload_bytes: 0,
@@ -194,6 +308,7 @@ mod tests {
             128,
             PolynomialGroupLayout::new(8, 1),
             1,
+            None,
             None,
             None,
             None,
@@ -246,6 +361,7 @@ mod tests {
                     None,
                     source_moment,
                     None,
+                    None,
                 )
                 .is_ok_and(|(terminal, _)| {
                     matches!(
@@ -265,6 +381,7 @@ mod tests {
             request.fold_level,
             None,
             source_moment,
+            None,
             Some(CandidateInnerRoute::Linf),
         )
         .expect("the frozen Linf terminal remains feasible");
@@ -291,6 +408,7 @@ mod tests {
                     None,
                     source_moment,
                     None,
+                    None,
                 )
                 .ok()?;
                 let (guided, _) = terminal_direct_suffix_cost(
@@ -302,6 +420,7 @@ mod tests {
                     request.fold_level,
                     None,
                     source_moment,
+                    None,
                     Some(CandidateInnerRoute::L2),
                 )
                 .ok()?;

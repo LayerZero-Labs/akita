@@ -12,12 +12,12 @@ use crate::layout::projected_l2::{
 use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{
     balanced_digit_representable_bounds, fold_witness_beta_inf, FoldChallengeNorms,
-    FoldWitnessNorms,
+    FoldWitnessNorms, TERMINAL_RESPONSE_WIRE_LINF_LIMIT,
 };
 use crate::{
     balanced_signed_digit_abs_bound, is_i8_log_basis, CommittedGroupParams, GadgetDigits,
     GroupOpenPhaseParams, InnerCommitMatrixParams, InnerRoleParams, OpeningMethod,
-    ProjectedCellBounds, ProjectedCells, SignedDigitKernel, TerminalCoeffWidth,
+    ProjectedCellBounds, ProjectedCells, SignedDigitKernel, TerminalCoeffWidth, TerminalFoldParams,
     TerminalResponsePolicyId, MAX_I16_LOG_BASIS,
 };
 
@@ -339,6 +339,33 @@ impl ProverCapacity {
         self.exact_commit(&committer, inner, Some(committed))
     }
 
+    /// The admission of the terminal fold's response, one block of which
+    /// must stay within the response carrier at the producer's witness
+    /// bound `witness_abs` ([`FoldSchedule::validate_fold_response_capacity`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::UnsupportedSchedule`] over the carrier, and
+    /// [`AkitaError::InvalidSetup`] when the bound overflows.
+    pub fn admit_terminal_response(
+        &self,
+        terminal: &TerminalFoldParams,
+        extension_degree: usize,
+        witness_abs: u64,
+    ) -> Result<(), AkitaError> {
+        let block = response_abs(
+            1,
+            1,
+            &terminal.fold_challenge_config,
+            terminal.d_a(),
+            terminal.committed_source_abs(extension_degree, witness_abs)?,
+        )?;
+        if block > self.response_abs {
+            return Err(self.over_carrier("terminal fold", BLOCK, block));
+        }
+        Ok(())
+    }
+
     fn over_carrier(&self, fold: &str, bound: &str, abs: u128) -> AkitaError {
         AkitaError::UnsupportedSchedule(format!(
             "{fold}: {bound} can reach {abs} in absolute value, above the prover backend's \
@@ -462,6 +489,136 @@ fn inner_digit_abs(group: &GroupOpenPhaseParams) -> Result<u64, AkitaError> {
     balanced_signed_digit_abs_bound(group.profile.inner.digits.log_basis).ok_or_else(|| {
         AkitaError::InvalidSetup("inner log basis has no signed-digit kernel".into())
     })
+}
+
+/// Energy bound of the committed source a fold reads, given the energy
+/// bound of the witness its predecessor emitted.
+///
+/// The tensor subfield projection writes a pair of witness coefficients
+/// `(a, b)` as `a + b` and `b − a`, whose squares sum to `2a² + 2b²` (see
+/// `akita_types::pack_tensor_base_lift_i8_digits`).
+fn committed_source_energy(
+    encoding: CommittedSourceEncoding,
+    witness_energy: u128,
+) -> Result<u128, AkitaError> {
+    match encoding {
+        CommittedSourceEncoding::CanonicalCoefficientTable => Ok(witness_energy),
+        CommittedSourceEncoding::TensorSubfieldProjection { .. } => witness_energy
+            .checked_mul(2)
+            .ok_or_else(|| AkitaError::InvalidSetup("committed source energy overflows".into())),
+    }
+}
+
+impl TerminalFoldParams {
+    /// Coefficient bound of the source the terminal fold commits from a
+    /// witness of bound `witness_abs`, under the encoding `extension_degree`
+    /// selects ([`WitnessCoeffBound::committed_source`]).
+    fn committed_source_abs(
+        &self,
+        extension_degree: usize,
+        witness_abs: u64,
+    ) -> Result<u64, AkitaError> {
+        WitnessCoeffBound::Closed(witness_abs)
+            .committed_source(
+                FoldSuccessor::Terminal(self).committed_source_encoding(extension_degree),
+            )
+            .map(WitnessCoeffBound::abs)
+    }
+
+    /// `β_∞` of the terminal fold: the largest absolute coefficient of an
+    /// honest terminal response, by the envelope `sis::fold_witness_beta_inf`
+    /// over the terminal's live blocks at the coefficient bound of the source
+    /// it commits, the producer's witness bound `witness_abs` doubled under
+    /// the tensor subfield projection that `extension_degree` selects.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the terminal has no live
+    /// block or the bound overflows.
+    pub fn response_beta_inf(
+        &self,
+        extension_degree: usize,
+        witness_abs: u64,
+    ) -> Result<u128, AkitaError> {
+        response_abs(
+            self.blocks.live_blocks,
+            1,
+            &self.fold_challenge_config,
+            self.d_a(),
+            self.committed_source_abs(extension_degree, witness_abs)?,
+        )
+    }
+
+    /// Extension seam: projected L2 norm check (#538). The cell width
+    /// `policy` fixes for this terminal reading `source`, a witness of bound
+    /// `witness_abs`: `I16` on a Linf route, and
+    /// [`TerminalResponsePolicyId::l2_route_coeff_width`] at
+    /// [`Self::response_beta_inf`] on an L2 route.
+    ///
+    /// A terminal reading a projected-L2 witness accepts every response
+    /// within its cap, whose coefficients reach `X_term = min(⌊√cap⌋, β_∞)`,
+    /// and its attempt loss ([`Self::attempt_loss`]) counts no decoding
+    /// failure, so its width must hold `X_term`: under a policy that fixes
+    /// `I16`, a larger `X_term` is refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`TerminalResponsePolicyId::l2_route_coeff_width`]
+    /// and [`Self::response_beta_inf`], and
+    /// [`AkitaError::UnsupportedSchedule`] for an `I16` terminal reading a
+    /// projected-L2 witness whose `X_term` exceeds
+    /// [`TERMINAL_RESPONSE_WIRE_LINF_LIMIT`].
+    pub fn coeff_width(
+        &self,
+        policy: TerminalResponsePolicyId,
+        source: crate::TerminalSource,
+        extension_degree: usize,
+        witness_abs: u64,
+    ) -> Result<TerminalCoeffWidth, AkitaError> {
+        let Some(cap) = self.response_l2_sq_cap() else {
+            return Ok(TerminalCoeffWidth::I16);
+        };
+        let beta_inf = || self.response_beta_inf(extension_degree, witness_abs);
+        let width = policy.l2_route_coeff_width(cap, beta_inf)?;
+        if source == crate::TerminalSource::ProjectedL2
+            && width == TerminalCoeffWidth::I16
+            && cap.isqrt().min(beta_inf()?) > TERMINAL_RESPONSE_WIRE_LINF_LIMIT
+        {
+            return Err(AkitaError::UnsupportedSchedule(
+                "a terminal reading a projected-L2 witness whose responses leave its i16 cells"
+                    .into(),
+            ));
+        }
+        Ok(width)
+    }
+
+    /// Extension seam: projected L2 norm check (#538). `cap_term`, the
+    /// response cap of a terminal reading the witness of a projected-L2 fold
+    /// whose witness energy is `witness_energy`
+    /// ([`CommittedGroupParams::projected_witness_energy`]): the fold
+    /// attempt's [`crate::projected_acceptance_cap`] at the squared norm of
+    /// the terminal's challenges and the energy `E_s` of the source it
+    /// commits, `E_w` doubled under the tensor subfield projection that
+    /// `extension_degree` selects.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the cap overflows `u128`.
+    pub fn projected_acceptance_cap(
+        &self,
+        extension_degree: usize,
+        witness_energy: u128,
+    ) -> Result<u128, AkitaError> {
+        let source_energy = committed_source_energy(
+            FoldSuccessor::Terminal(self).committed_source_encoding(extension_degree),
+            witness_energy,
+        )?;
+        crate::projected_acceptance_cap(
+            self.fold_challenge_config.challenge_l2_sq_max(),
+            source_energy,
+        )
+        .ok_or_else(|| AkitaError::InvalidSetup("terminal acceptance cap overflows".into()))
+    }
 }
 
 impl CommittedGroupParams {
@@ -735,59 +892,42 @@ impl FoldSchedule {
         Ok(bound)
     }
 
-    /// Coefficient bound of the source the terminal fold commits: its
-    /// producer's [`Self::witness_coeff_abs`], doubled under the tensor
-    /// subfield projection that `extension_degree` selects.
-    fn terminal_source_abs(&self, extension_degree: usize) -> Result<u64, AkitaError> {
-        self.witness_coeff_abs(self.recursive_folds.len())?
-            .committed_source(
-                FoldSuccessor::Terminal(&self.terminal).committed_source_encoding(extension_degree),
-            )
-            .map(WitnessCoeffBound::abs)
-    }
-
-    /// `β_∞` of the terminal fold: the largest absolute coefficient of an
-    /// honest terminal response, by the envelope `sis::fold_witness_beta_inf`
-    /// over the terminal's live blocks at the coefficient bound of the source
-    /// it commits.
+    /// `β_∞` of the terminal fold ([`TerminalFoldParams::response_beta_inf`])
+    /// at its producer's [`Self::witness_coeff_abs`].
     ///
     /// `extension_degree` selects the source encoding of the terminal fold,
     /// which the schedule does not store.
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when the producer's witness basis
-    /// has no signed-digit kernel, the terminal has no live block, or the
-    /// bound overflows.
+    /// The errors of [`TerminalFoldParams::response_beta_inf`] and
+    /// [`Self::witness_coeff_abs`].
     pub fn terminal_response_beta_inf(&self, extension_degree: usize) -> Result<u128, AkitaError> {
-        response_abs(
-            self.terminal.blocks.live_blocks,
-            1,
-            &self.terminal.fold_challenge_config,
-            self.terminal.d_a(),
-            self.terminal_source_abs(extension_degree)?,
+        self.terminal.response_beta_inf(
+            extension_degree,
+            self.witness_coeff_abs(self.recursive_folds.len())?.abs(),
         )
     }
 
     /// Extension seam: projected L2 norm check (#538). The terminal cell
-    /// width `policy` fixes for this schedule: `I16` on a Linf route, and
-    /// [`TerminalResponsePolicyId::l2_route_coeff_width`] at
-    /// [`Self::terminal_response_beta_inf`] on an L2 route.
+    /// width `policy` fixes for this schedule
+    /// ([`TerminalFoldParams::coeff_width`]).
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`TerminalResponsePolicyId::l2_route_coeff_width`]
-    /// and [`Self::terminal_response_beta_inf`].
+    /// The errors of [`TerminalFoldParams::coeff_width`] and
+    /// [`Self::witness_coeff_abs`].
     pub fn terminal_coeff_width(
         &self,
         policy: TerminalResponsePolicyId,
         extension_degree: usize,
     ) -> Result<TerminalCoeffWidth, AkitaError> {
-        match self.terminal.response_l2_sq_cap() {
-            Some(cap) => policy
-                .l2_route_coeff_width(cap, || self.terminal_response_beta_inf(extension_degree)),
-            None => Ok(TerminalCoeffWidth::I16),
-        }
+        self.terminal.coeff_width(
+            policy,
+            self.terminal_source(),
+            extension_degree,
+            self.witness_coeff_abs(self.recursive_folds.len())?.abs(),
+        )
     }
 
     /// Extension seam: projected L2 norm check (#538). Store
@@ -900,17 +1040,11 @@ impl FoldSchedule {
             };
             capacity.admit_witness_reader(level, witness, successor, extension_degree)?;
         }
-        let terminal = response_abs(
-            1,
-            1,
-            &self.terminal.fold_challenge_config,
-            self.terminal.d_a(),
-            self.terminal_source_abs(extension_degree)?,
-        )?;
-        if terminal > capacity.response_abs {
-            return Err(capacity.over_carrier("terminal fold", BLOCK, terminal));
-        }
-        Ok(())
+        capacity.admit_terminal_response(
+            &self.terminal,
+            extension_degree,
+            self.witness_coeff_abs(self.recursive_folds.len())?.abs(),
+        )
     }
 }
 

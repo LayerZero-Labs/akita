@@ -95,7 +95,12 @@ pub(super) fn attach_source_moments(
         } else {
             None
         };
-        let next_projected = state.successor_projected(ctx.level_zero_is_root, &params)?;
+        let next_projected = state.successor_projected(
+            ctx.level_zero_is_root,
+            &params,
+            current_opening_layout,
+            policy.claim_ext_degree,
+        )?;
         candidates_with_source.push(PlannedFoldCandidate {
             chunk_shape,
             params,

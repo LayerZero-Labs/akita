@@ -139,10 +139,10 @@ their digits.
       projected-L2 is rejected.
 - [ ] The planner computes the schedule's honest-failure bound (Completeness:
       failure target) and it is at most 2^-128: proved terms for projected-L2
-      levels and their schedule's terminal, the existing modelled terms for
-      every other level, reported as modelled.
-- [ ] Every filtered draw of a projected-L2 level and of its schedule's
-      terminal is symmetrized (Completeness: mean identity), and every other
+      levels and a terminal that reads a projected-L2 witness, the existing
+      modelled terms for every other level, reported as modelled.
+- [ ] Every filtered draw of a projected-L2 level and of a terminal that
+      reads a projected-L2 witness is symmetrized (Completeness: mean identity), and every other
       draw reads no trailer and keeps its challenges.
 - [ ] The route-(a) end-to-end row ends in an `I32` terminal with the
       searched Rice width, each row's terminal width being the one the terminal
@@ -224,6 +224,14 @@ their digits.
   route-(a) row folds it at `δ = 1` with `I16` cells and ends in an `I32`
   terminal; the route-(b) row folds it at `δ = 2` with `Packed` cells. Each
   row's terminal width is the one the terminal route-and-width check derives.
+  The planner places the level with
+  `find_schedule_with_required_projected_l2_level`, whose
+  `ProjectedL2Suffix::Terminal` ends the schedule at the terminal reading its
+  witness and `ProjectedL2Suffix::Searched` plans the cheapest suffix; in
+  `crates/akita-pcs/tests/projected_l2_e2e.rs` both suffixes prove and verify
+  a fold-2 level under the digit-norm route, the terminal-reading one under
+  `I32CellsSearchedRiceV1`, each pinned by a golden line and driven through a
+  failed image check.
 - **Packing:** end to end at a packed fold 1 with one chunk and at a two-chunk
   packed fold; A's price at both equals `collision_bound` with the drawn subring
   family's `Γ` (`κ₁` at `s = 64`), and a filtered draw there is symmetrized,
@@ -390,8 +398,8 @@ after the pool decode.
   threshold, or `κ₁` without a certificate). At a packing fold all three are the
   challenge subring family's at its dimension `s`; the embedding
   `ι: Y ↦ X^{d_A/s}` preserves them (Security: A collision). A projected-L2
-  level, and the terminal of a schedule with one, draws filtered only where its
-  stored choice selects a certified filter (Parameters: filter choice).
+  level, and a terminal that reads a projected-L2 witness, draws filtered only
+  where its stored choice selects a certified filter (Parameters: filter choice).
   Certified rows exist for evaluation-trace draws at 64 (the (31, 11) shell,
   `Γ = 18`), at 128 (`Γ = 13`) and at 256 and 512 (`Γ = 11`). The `s = 64`
   packing family (31, 10) has none (Alternatives Considered), so `Γ = κ₁ = 51`
@@ -814,8 +822,15 @@ version that carries its rows.
   `z_rice_low_bits = k*`, the least `k < 64` minimizing `P(k)`, and
   `z_payload_bytes = P(k*)`, where other schedules use `k = ⌊log₂ cap⌋ − 2` with
   a modelled budget.
-- **Cap.** `cap_term` is the fold attempt's `Z_acc` for the terminal fold, with
-  `E_s` from the last fold's enforced caps (Completeness: envelopes).
+- **Cap.** `cap_term` is the fold attempt's `Z_acc` for the terminal fold,
+  `TerminalFoldParams::projected_acceptance_cap`, at the `κ₂²` of the
+  terminal's draw and with `E_s` from the last fold's enforced caps
+  (Completeness: envelopes): `CommittedGroupParams::projected_witness_energy`
+  sums that level's square-set caps and, for every live cell outside its
+  projected segments, the square of `witness_coeff_abs()`, and the tensor
+  subfield projection doubles the sum. One function,
+  `projected_acceptance_cap`, computes `⌈t·κ₂²·E_s⌉` for the planner, schedule
+  validation and the audit, in checked arithmetic.
 
 Soundness is unchanged: the terminal's A route is L2 at `cap_term` (terminal
 route-and-width check), the encoding constants are public and fix one canonical
@@ -863,7 +878,7 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
 
 - **Mean identity (proved).** For sources `s_b` fixed before the draw,
   `E‖Σ_b c_b s_b‖² = κ₂²·Σ_b‖s_b‖²` for every family a projected-L2 level or
-  its schedule's terminal draws. This is stronger than Lemma K.7
+  a terminal that reads a projected-L2 witness draws. This is stronger than Lemma K.7
   (`min{Γ², κ₂²/α}`).
   - Unfiltered prefix families satisfy it by sign independence: their `w` sign
     bits are uniform and independent of the positions and of each other, so
@@ -965,8 +980,8 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   191 at 128 they use under `5·10^-10`, and the run-out limit holds larger draws
   to the margin. For comparison, Markov alone gives `(39/40)^4096 = 2^-149.6`
   per level. Nonces cost no soundness bits. The per-attempt rate is proved on
-  projected-L2 levels and on the terminal of a schedule that has one (Protocol:
-  terminal response encoding) for every family they draw: unfiltered families
+  projected-L2 levels and on a terminal that reads a projected-L2 witness
+  (Protocol: terminal response encoding) for every family they draw: unfiltered families
   by sign independence, filtered ones because they are symmetrized (mean
   identity). The other levels of a schedule
   contribute their existing modelled rates: digit-range L∞ levels the Gaussian
@@ -1011,8 +1026,8 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
 Heuristic or modelled: `δ_pool` past the certified range (Known Limitations);
 the typical attempt count (about 1.6); the random-oracle premise for the seeds'
 ChaCha12 expansion; and every non-projected level's per-attempt rate (failure
-target). Everything else on projected-L2 levels and their schedule's terminal
-is proved.
+target). Everything else on projected-L2 levels and on a terminal that reads a
+projected-L2 witness is proved.
 
 ### Prover storage
 
@@ -1160,7 +1175,8 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   and map, and a run-out term (run-out limit). So a filter is a
   per-level choice, as in the selective-L2 rule, which filters an
   evaluation-trace draw only on the L2 route. Every projected-L2 level, packed
-  or not, stores the choice, and so does the terminal of a schedule with one.
+  or not, stores the choice, and so does a terminal that reads a projected-L2
+  witness.
   The planner selects a filter only where it strictly lowers proof bytes and the
   run-out limit passes; a tie draws unfiltered.
   - Same-shell filters, at 128, 256 and 512, packed or not: the filter keeps
@@ -1182,7 +1198,13 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   for an unfiltered draw. The choice is `ProjectedL2Params::challenge_filter`, a
   `ChallengeFilter::{Unfiltered, Certified}` appended to the level's stored form
   and omitted when `Unfiltered`; the terminal stores the same field with its
-  encoding constants (Protocol: terminal response encoding). On these levels
+  encoding constants (Protocol: terminal response encoding), and absent means
+  `Unfiltered` there too: `FoldSchedule::terminal_fold_challenge_rule`, the
+  one owner of the terminal's rule, returns
+  `FoldChallengeRule::ProjectedL2(ChallengeFilter::Unfiltered)` when the fold
+  before the terminal is projected-L2 and `FoldChallengeRule::SelectiveL2`
+  otherwise, and the terminal's draw, prover, verifier, transcript-grinding
+  plan, run-out limit, hooks and audit read that rule. On these levels
   both branches of `GroupOpenPhaseParams::fold_challenge_family`,
   evaluation-trace and packed, and `TerminalFoldParams::fold_challenge_family`
   read it. `Certified` resolves through `projected_l2_operator_norm_rejection`
@@ -1190,12 +1212,13 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   symmetrized (`FoldChallengeFamily::with_symmetry` with
   `FoldChallengeSymmetry::SignedAutomorphism`, Notation). Catalog admission
   reads it too, in `ValidatedScheduleCatalog::try_new` on every trusted load. On
-  these levels and their terminal, `validate_schedule_challenge_hooks`
+  these levels and the terminal that reads their witness,
+  `validate_schedule_challenge_hooks`
   (`crates/akita-schedules/src/artifact.rs`) expects the certificate row's
   config for `Certified` ((31, 11) at 64, the production config at 128, 256 and
   512) and the production config for `Unfiltered`. `audit_resolved_schedule`
   (`crates/akita-schedules/src/audit.rs`) rebuilds A's L2 route on these levels
-  and their terminal at the `Γ` of the stored choice, requiring a certificate
+  and that terminal at the `Γ` of the stored choice, requiring a certificate
   row only for `Certified` (Audit rule). A config that disagrees with the
   choice is a typed rejection (filter-certificate check). Levels that are not
   projected-L2 keep the selective-L2 rule, in these paths as in the draw: a
@@ -1203,14 +1226,15 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   selective-L2 row for its family (evaluation trace, terminal and packed
   alike, so packed draws on those levels, whose A route is L∞, never filter),
   and no draw is symmetrized, so their challenge messages and challenges are
-  those of the selective-L2 route.
+  those of the selective-L2 route; so does a terminal that reads their
+  witness.
   The run-out limit caps every filtered draw at 64 to 130 challenges, at any
   `n_L` the planner places; the evaluation-trace draws at 64 of the
   Performance schedules have at most 32.
 - **Shape constants.** `t`, `a_j` and `T_max` are shape constants; `t` and
   `a_j` are chosen against the failure target. No challenge family carries a
   mean constant: the mean identity is exact for every family a projected-L2
-  level or its terminal draws (Completeness: mean identity).
+  level or the terminal that reads its witness draws (Completeness: mean identity).
 - **Grinding.** The sites only a projected-L2 level draws use the grinding
   plan's loss-factor rules: `ProjectionLambda` prices the independent `λ_j` as
   a random linear combination, and `ProjectionSeeds` has no proof of work. Two
@@ -1241,7 +1265,7 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 | `FoldProofShape` | `akita-params` | derived once per level by `FoldProofShape::derive` from the level's `CommittedGroupParams`, its `OpeningClaimsLayout`, its relation geometry, its predecessor and its successor's payload; read by proof-size accounting, the grinding plan (`append_nonterminal`), the prover and the verifier, which derive the payload grammar from it rather than cross-checking it at run time |
 | `NormCheck::{DigitRange { alphabet, route }, ProjectedL2(ProjectedL2Shape)}` | `akita-params` | one variant per legal combination |
 | `ProjectedL2Shape` | `akita-params` | parts (segments, `H_j`, `X_j`, `a_j`), the response planes (`ResponsePlanes`: `δ`, `ẑ`'s radix from `ProjectedL2Params::response_log_basis`, and the ring width), square sets with their caps (an `I_E` or `I_T` set's as stored, a response set's held to its envelope from the stored `Z_acc`, `ProjectedL2Params::response_acceptance_cap`), `cap_Z2` derived from `Z_acc`, the route that `δ` fixes, optional shifts (`ẑ` with `T_max`; F-A or F-B per field segment, an F-B segment with its carry plane as its last digit plane), optional flip bit, compression point |
-| `ChallengeFilter::{Unfiltered, Certified}` | `akita-params` | the stored filter choice of a projected-L2 level (`ProjectedL2Params::challenge_filter`) and of its schedule's terminal, omitted when `Unfiltered`; read by both `fold_challenge_family` methods and by catalog admission (`validate_schedule_challenge_hooks`, `audit_resolved_schedule`) (Parameters: filter choice); checked by the filter-certificate check |
+| `ChallengeFilter::{Unfiltered, Certified}` | `akita-params` | the stored filter choice of a projected-L2 level (`ProjectedL2Params::challenge_filter`) and of a terminal that reads a projected-L2 witness, omitted when `Unfiltered`; read by both `fold_challenge_family` methods and by catalog admission (`validate_schedule_challenge_hooks`, `audit_resolved_schedule`) (Parameters: filter choice); checked by the filter-certificate check |
 | `SegmentBound::{DigitRange(..), L2Squared { cap }, NegativeBinary, Unbounded}` | `akita-params` | total map over `ResponseDigits`, `OpeningDigits`, `InnerImageDigits`, `QuotientDigits`, `CompressionDigits` |
 | `CommittedGroupParams::witness_coeff_abs`, the deterministic-bound function, the prover-admission comparison, `validate_fold_response_capacity` | `akita-params` | the deterministic coefficient bound of a producer's witness (sizes the import check), every deterministic cell and response bound of a level, and the prover admission against a declared capacity; no storage-width decision (Prover storage) |
 | `SisKey::{Linf, L2(SisL2TableKey)}`, `CommitMatrix<R: MatrixRole>`, `collision_bound` | `akita-params` | one bound-to-price map over a comparison class, used by planner, estimator, audit and the SIS occurrence inventory (`schedule/sis_occurrences.rs`) |
@@ -1384,14 +1408,20 @@ the precommit exclusion keeps those groups out of the mode.
 On a schedule with a projected-L2 level, `TerminalResponseShape::derive` and
 schedule validation reject a terminal unless:
 
-- **Terminal route and width:** its A route is `InnerCommitSecurityRoute::L2`
-  with stored `response_l2_sq_cap = cap_term` and no `z_linf_cap` (as the
-  derived-response-cap check requires of a nonterminal level), its `cap_term` is
-  the fold attempt's `Z_acc` from the last fold's caps, and `coeff_width`
-  equals `FoldSchedule::terminal_coeff_width(policy, claim_ext_degree)`, which
+- **Terminal route and width:** a terminal that reads a projected-L2 witness
+  has the A route `InnerCommitSecurityRoute::L2` with stored
+  `response_l2_sq_cap = cap_term` and no `z_linf_cap` (as the
+  derived-response-cap check requires of a nonterminal level), and its
+  `cap_term` is the fold attempt's `Z_acc` from the last fold's caps; a
+  terminal that reads a digit-range witness keeps the selective-L2 rules for
+  its route. Every terminal's `coeff_width` equals
+  `FoldSchedule::terminal_coeff_width(policy, claim_ext_degree)`, which
   `audit_terminal` recomputes: `I16` exactly when
   `X_term = min(⌊√cap_term⌋, β_∞) ≤ 2^15 − 1`, and otherwise `I32 { x_term }`
-  with `x_term = X_term ≤ 2^31 − 2^15 − 1`. The verifier's per-proof check,
+  with `x_term = X_term ≤ 2^31 − 2^15 − 1`. Under `I16CellsScaleRiceV1` the
+  width is `I16`, so `terminal_coeff_width` refuses a terminal that reads a
+  projected-L2 witness when its `X_term` exceeds `2^15 − 1`
+  (`UnsupportedSchedule`): its honest response would not decode. The verifier's per-proof check,
   `TerminalFoldParams::validate_terminal_coeff_width`, sees the terminal alone:
   `I32` cells need the `projected-l2` feature, an L2 route with no
   `z_linf_cap`, and `2^15 − 1 < x_term ≤ min(⌊√cap_term⌋, 2^31 − 2^15 − 1)`,
@@ -1507,14 +1537,15 @@ case it can take: fold 0 (packed, an ordinary root); an evaluation-trace level,
 at fold 2 or later on one chunk (`ResolvedScheduleRow::try_new` requires
 packing at folds 0 and 1 and on multi-chunk folds) and `d_A` 64, 128, 256 or
 512; a packed level at fold 1, at a later fold on one chunk, or on a
-multi-chunk fold ("packed" covers all four packed cases); and the terminal of a
-schedule with a projected-L2 level. "As elsewhere" means the check runs as it
-does on other levels.
+multi-chunk fold ("packed" covers all four packed cases); and a terminal that
+reads a projected-L2 witness. A terminal that reads a digit-range witness runs
+every check as elsewhere, under its policy's `terminal_response_policy`. "As
+elsewhere" means the check runs as it does on other levels.
 
 | Check | Code | On a projected-L2 level |
 |---|---|---|
 | Envelope, canonical re-encoding, family name, row count, duplicate keys and identities, row digest | `artifact.rs`, `resolve.rs` | as elsewhere; appended stored forms are omitted when absent, so the re-encoding stays canonical |
-| Structure: topology, commitment requests, payload and ring-relation phases, witness lengths, Stage-2 successor capacity | `validate_structure` | as elsewhere; first, a terminal that reads a projected-L2 witness is refused with `UnsupportedSchedule` in every build |
+| Structure: topology, commitment requests, payload and ring-relation phases, witness lengths, Stage-2 successor capacity | `validate_structure` | as elsewhere; a terminal that reads a projected-L2 witness also needs an L2 A route and no `z_linf_cap` (`InvalidSetup`), and its draw under `FoldSchedule::terminal_fold_challenge_rule` (Parameters: filter choice) |
 | Extension degree and root input length are powers of two | `validate_nonterminal_opening_execution` | as elsewhere |
 | Opening method: packing at folds 0 and 1 and on multi-chunk folds, one method family per fold, source encoding, the production subring family, packing geometry | `validate_level_opening_execution` | as elsewhere; the production-family check keeps packed draws at `s = 64` on (31, 10) (Parameters: filter choice) |
 | Packing requires an L∞ A route | `validate_level_opening_execution` | packed: accepts an L2 route (Packing rule); evaluation trace: not reached |
@@ -1540,11 +1571,11 @@ does on other levels.
 | Shifted level: the digit range and canonical depth of an F-B segment of `t̂` or `ê` | `audit_digit_ranges`, `audit_committed_params` | instead, `δ' + 1` digits, stored as the segment's depth (`profile.outer.digits.num_digits` for `t̂`, `opening.num_digits_open` for `ê`), its carry plane the last digit plane (Protocol: shifts and flip bits). B's and D's widths and the witness lengths read that depth and run as elsewhere. F-A segments, the `ẑ` shift and the flip bit leave every depth canonical |
 | Fold-challenge config against the trusted hook | `validate_schedule_challenge_hooks` | evaluation trace: instead, the stored choice's config (Parameters: filter choice); packed: as elsewhere, because the production subring config it expects is the one the filter choice requires under either choice |
 
-| Check | Code | Terminal of a schedule with a projected-L2 level |
+| Check | Code | Terminal that reads a projected-L2 witness |
 |---|---|---|
 | One chunk at the terminal's level; A's key; fold-challenge config for `d_A`; block geometry; canonical digits and A width; response layout | `audit_terminal` | as elsewhere |
 | An L2 route requires a selective-L2 certificate row ("terminal L2 challenge is not certified") | `audit_terminal` | instead, a certificate row (`projected_l2_operator_norm_rejection`) for `Certified` only (Parameters: filter choice) |
-| L2 A matrix equals `selective_l2_inner_matrix` | `audit_terminal` | instead, the A rebuild, from the stored `cap_term` (terminal route and width), at any fold level |
+| L2 A matrix equals `selective_l2_inner_matrix` | `audit_terminal` | instead, the A rebuild at the `Γ` of its draw, from the stored `cap_term` (terminal route and width), at any fold level |
 | No independent L∞ cap; Rice width below 64; nonzero payload | `validate_terminal_linf_cap`, `audit_terminal` | as elsewhere |
 | `z` encoding: an `I32` `coeff_width` only on an L2 route without `z_linf_cap`, with `x_term ≤ ⌊√cap⌋` (`validate_terminal_coeff_width`); `coeff_width` equal to the width `FoldSchedule::terminal_coeff_width` fixes under the policy's `terminal_response_policy` (`I16` on an L∞ route and under `I16CellsScaleRiceV1`); `z_rice_low_bits` and `z_payload_bytes` equal to the encoding `l2_route_rice_encoding` fixes, where it fixes one | `audit_terminal`, `audit_resolved_schedule` | as elsewhere, under `I32CellsSearchedRiceV1`: the terminal Rice-width check and the width part of the terminal route-and-width check, whose coefficient bound is `X_term = min(⌊√cap_term⌋, β_∞)` (Protocol: terminal response encoding) |
 | The rest of the terminal route-and-width check: an L2 A route whose stored cap is `cap_term`, the fold attempt's `Z_acc` | `audit_terminal` | also run |
@@ -1580,8 +1611,8 @@ On a projected-L2 level the audit:
   because B's key carries its class price (Security: B, D collision), which the
   class-price check enforces.
 
-`audit_terminal` gives the terminal of a schedule with a projected-L2 level
-the same A rebuild, from the terminal's stored cap, at any fold level, and
+`audit_terminal` gives a terminal that reads a projected-L2 witness the same A
+rebuild, from the terminal's stored cap, at any fold level, and
 requires a certificate row only for `Certified` (Parameters: filter choice).
 Every other group and terminal keeps the selective-L2 audit and the
 digit-range B and D prices. The class checks (class price, Euclidean A class,
@@ -1894,6 +1925,11 @@ cases within ±2%.
   no encoding; the terminal route-and-width check keeps `X_term` at most that.
   Schedules without a projected-L2 level keep the `i16` wire
   (`TERMINAL_RESPONSE_WIRE_LINF_LIMIT`).
+  A terminal that reads a projected-L2 witness stores no filter choice, so it
+  draws the production family unfiltered
+  (`FoldSchedule::terminal_fold_challenge_rule`), and
+  `TerminalFoldParams::fold_challenge_family` refuses a certified draw there
+  (`UnsupportedSchedule`).
 - **Packing levels.** Packed folds at `s = 64` price A with `Γ = κ₁ = 51`:
   neither the (31, 11) shell nor a certificate for (31, 10) is worth its cost
   (Alternatives Considered). Filtered packed folds use 13 at `s = 128` and 11 at
@@ -2020,13 +2056,15 @@ provisional Storage to Shifts schedules, and nearly every compressed level at
 route-and-width and Rice-width checks whose bound `X_term` is far above `i16`
 after a `δ = 1` level (269,427 and 274,001 on the provisional dense and one-hot
 Terminal-width schedules, whose last level is a 128-bit raw-payload `δ = 1`
-level at ring dimension 64), so the `δ = 1` row needs the `I32` terminal. This
-build has none, so it refuses a terminal at the level that reads a projected-L2
-witness: `FoldSchedule::validate_structure` returns `UnsupportedSchedule` in
-every build, before its other checks. The planner plans a recursive digit-range
-fold at that level instead. That fold commits the witness as its source, and its
-Stage-1 range proof covers only the witness it emits, so prover admission allows
-it. The refusal lifts with the `I32` terminal. The second end-to-end row runs
+level at ring dimension 64), so the `δ = 1` row needs the `I32` terminal. A
+terminal at the level that reads a projected-L2 witness draws the production
+family unfiltered at `cap_term`, the fold attempt's `Z_acc` from the
+projected-L2 level's caps (Protocol: terminal response encoding); under
+`I16CellsScaleRiceV1` the terminal route-and-width check refuses it when its
+`X_term` exceeds `2^15 − 1`. The planner prices it against a recursive
+digit-range fold at that level and keeps the cheaper suffix. That fold commits
+the witness as its source, and its Stage-1 range proof covers only the witness
+it emits, so prover admission allows it. The second end-to-end row runs
 route (b) at `δ = 2` on the same level, with `Packed` cells; its terminal width
 is the one the terminal route-and-width check derives. A keeps
 `InnerCommitSecurityRoute::L2`, and the level draws the (31, 11) filter,

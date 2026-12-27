@@ -58,4 +58,18 @@ pub use policy::InnerBasisSource;
 pub use root_setup::find_schedule_with_root_setup_mode;
 pub use schedule_params::suffix_opening_layout;
 #[cfg(feature = "test-support")]
+pub use schedule_params::ProjectedL2Suffix;
+#[cfg(feature = "test-support")]
 pub use schedule_params::TestRelationModeFilter;
+
+/// Whether the build carries `akita-params/projected-l2`, which the
+/// projected-L2 tests need and the planner has no feature of its own for:
+/// [`akita_params::TerminalResponsePolicyId::validate`] refuses the `I32`
+/// policy exactly without it. A test that probes this way still fails when
+/// the build plans projected-L2 levels but refuses its placement.
+#[cfg(test)]
+fn projected_l2_build() -> bool {
+    akita_params::TerminalResponsePolicyId::I32CellsSearchedRiceV1
+        .validate()
+        .is_ok()
+}

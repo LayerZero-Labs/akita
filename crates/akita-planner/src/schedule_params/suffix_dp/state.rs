@@ -425,12 +425,10 @@ pub(crate) struct SuffixState<'a> {
 /// level of a schedule leaves the levels after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ProjectedAncestor {
-    /// The closed bound of this level's witness cells when the fold before
-    /// it is the projected-L2 level ([`CommittedGroupParams::witness_coeff_abs`]),
-    /// which can exceed the balanced range of `current_lb`, the basis the
-    /// level commits it in as one digit; `None` further on, where the witness
-    /// is balanced digits of `current_lb`.
-    pub(crate) source_abs: Option<u64>,
+    /// The witness this level reads when the fold before it is the
+    /// projected-L2 level; `None` further on, where the witness is balanced
+    /// digits of `current_lb`.
+    pub(crate) source: Option<ProjectedSource>,
     /// The largest fold-level count whose run-out margin admits the
     /// projected-L2 level's per-attempt loss
     /// ([`akita_params::AttemptMargin::horizon`] of
@@ -439,6 +437,33 @@ pub(crate) struct ProjectedAncestor {
     /// it share one memo entry. The level prune still compares projected-L2
     /// forms at their exact loss (`prune::level_candidates`).
     pub(crate) horizon: usize,
+}
+
+/// Extension seam: projected L2 norm check (#538). The witness a
+/// projected-L2 level emits, as the level after it reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ProjectedSource {
+    /// The closed bound of its cells ([`CommittedGroupParams::witness_coeff_abs`]),
+    /// which can exceed the balanced range of `current_lb`, the basis the
+    /// level commits it in as one digit.
+    pub(crate) abs: u64,
+    /// `E_w`, the bound on its squared norm
+    /// ([`CommittedGroupParams::projected_witness_energy`]), which prices a
+    /// terminal reading it.
+    pub(crate) energy: u128,
+}
+
+/// Extension seam: projected L2 norm check (#538). The witness a terminal
+/// reads after a state whose projected-L2 source is `source`, as
+/// [`akita_params::FoldSchedule::terminal_source`] derives it from the
+/// schedule.
+pub(super) const fn terminal_source(
+    source: Option<ProjectedSource>,
+) -> akita_params::TerminalSource {
+    match source {
+        Some(_) => akita_params::TerminalSource::ProjectedL2,
+        None => akita_params::TerminalSource::DigitRange,
+    }
 }
 
 /// Complete suffix topology. Prefix-bearing states cannot also carry raw
@@ -544,30 +569,39 @@ impl SuffixState<'_> {
             })
     }
 
+    /// Extension seam: projected L2 norm check (#538). The witness this
+    /// level reads when the fold before it is a projected-L2 level
+    /// ([`ProjectedAncestor::source`]).
+    pub(super) fn projected_source(self) -> Option<ProjectedSource> {
+        self.projected.and_then(|ancestor| ancestor.source)
+    }
+
     /// Extension seam: projected L2 norm check (#538). The closed bound of
-    /// this level's witness cells when the fold before it is a projected-L2
-    /// level ([`ProjectedAncestor::source_abs`]).
+    /// [`Self::projected_source`]'s cells.
     pub(super) fn projected_source_abs(self) -> Option<u64> {
-        self.projected.and_then(|ancestor| ancestor.source_abs)
+        self.projected_source().map(|source| source.abs)
     }
 
     /// Extension seam: projected L2 norm check (#538). The projected-L2
     /// ancestor of the level after a fold planned from this state at
-    /// `params`: `params` itself when it is a projected-L2 level, at the
-    /// bound of the witness it emits; otherwise this state's ancestor, whose
-    /// witness the next level no longer reads.
+    /// `params`, opened at `opening_layout`: `params` itself when it is a
+    /// projected-L2 level, with the witness it emits; otherwise this state's
+    /// ancestor, whose witness the next level no longer reads.
     pub(super) fn successor_projected(
         self,
         level_zero_is_root: bool,
         params: &CommittedGroupParams,
+        opening_layout: &OpeningClaimsLayout,
+        extension_degree: usize,
     ) -> Result<Option<ProjectedAncestor>, AkitaError> {
         if params.projected_l2.is_none() {
             return Ok(self.projected.map(|ancestor| ProjectedAncestor {
-                source_abs: None,
+                source: None,
                 ..ancestor
             }));
         }
-        let predecessor_abs = match self.predecessor(level_zero_is_root) {
+        let predecessor = self.predecessor(level_zero_is_root);
+        let predecessor_abs = match predecessor {
             FoldPredecessor::Root => None,
             FoldPredecessor::Level(bound) => Some(bound.abs()),
             FoldPredecessor::Unplanned => {
@@ -576,8 +610,16 @@ impl SuffixState<'_> {
                 ))
             }
         };
+        let energy = params
+            .projected_witness_energy(opening_layout, extension_degree, predecessor)?
+            .ok_or_else(|| {
+                AkitaError::Internal("a projected-L2 fold without its witness energy".into())
+            })?;
         Ok(Some(ProjectedAncestor {
-            source_abs: Some(params.witness_coeff_abs(predecessor_abs)?.abs()),
+            source: Some(ProjectedSource {
+                abs: params.witness_coeff_abs(predecessor_abs)?.abs(),
+                energy,
+            }),
             horizon: akita_params::AttemptMargin::horizon(params.projected_attempt_loss()?),
         }))
     }

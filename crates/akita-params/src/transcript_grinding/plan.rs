@@ -86,6 +86,7 @@ pub fn transcript_grinding_cost_for_planner_edge(
             })?,
             rounds,
             terminal,
+            crate::TerminalSource::reading(params).fold_challenge_rule(),
         )?;
     }
     Ok(sink.accumulator.cost())
@@ -184,6 +185,7 @@ pub fn derive_transcript_grinding_plan_from_public_shape(
         )?,
         predecessor_rounds,
         &schedule.terminal,
+        schedule.terminal_fold_challenge_rule(),
     )?;
     GrindingPlan::new(runs, challenge_order)
 }
@@ -426,23 +428,25 @@ fn append_terminal(
     level: u32,
     predecessor_rounds: usize,
     terminal: &crate::TerminalFoldParams,
+    rule: crate::FoldChallengeRule,
 ) -> Result<(), AkitaError> {
     let layout = OpeningClaimsLayout::new(predecessor_rounds, 1)?;
     if extension_degree > 1 {
         append_eor(sink, challenge_order, extension_degree, level, &layout)?;
     }
     sink.push(GrindingRun::fold_response(level))?;
-    sink.terminal_fold_queries(level, terminal)
+    sink.terminal_fold_queries(level, terminal, rule)
 }
 
 /// The terminal fold's proof of work at `level` and its challenge-message
-/// run, in plan order.
+/// run, in plan order, drawn under `rule`.
 pub(crate) fn terminal_fold_challenge_runs(
     level: u32,
     terminal: &crate::TerminalFoldParams,
+    rule: crate::FoldChallengeRule,
 ) -> Result<(GrindingRun, GrindingRun), AkitaError> {
     let live_blocks = terminal.blocks.live_blocks;
-    let family = terminal.fold_challenge_family()?;
+    let family = terminal.fold_challenge_family(rule)?;
     // The set size does not depend on the count, but the message must fit.
     family.message_len(live_blocks)?;
     let challenges = usize_to_u64(live_blocks, "terminal fold coordinates")?;
@@ -835,6 +839,7 @@ mod tests {
             1,
             rounds,
             &terminal,
+            crate::FoldChallengeRule::SelectiveL2,
         )
         .expect("terminal grinding runs");
         assert_eq!(
@@ -1222,6 +1227,7 @@ mod tests {
                 1,
                 7,
                 &terminal,
+                crate::FoldChallengeRule::SelectiveL2,
             )
             .unwrap();
             append_terminal(
@@ -1231,6 +1237,7 @@ mod tests {
                 1,
                 7,
                 &terminal,
+                crate::FoldChallengeRule::SelectiveL2,
             )
             .unwrap();
             let plan = GrindingPlan::new(runs, challenge_order).unwrap();

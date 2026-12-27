@@ -4,7 +4,7 @@ use super::*;
 use crate::test_fixtures::{sample_level_params, ProjectedL2Fixture};
 use crate::{
     FoldParams, PolynomialGroupLayout, ProjectedCellBounds, ProjectedPiece, SisModulusProfileId,
-    TerminalFoldParams,
+    TerminalFoldParams, TerminalSource,
 };
 
 const I32_CAPACITY: u128 = i32::MAX as u128;
@@ -25,6 +25,61 @@ fn own_worst_response(params: &CommittedGroupParams, predecessor: Option<u64>) -
     let own = params.own_group();
     let source_abs = params.own_source_abs(predecessor).unwrap();
     group_response_abs(own, own.num_live_blocks(), source_abs).unwrap()
+}
+
+/// `cap_term = ⌈t·κ₂²·E_s⌉` at `t = 40/39`: the production family at 64
+/// has `κ₂² = 71`, and the tensor subfield projection of a degree-2
+/// extension doubles the witness energy.
+#[test]
+fn a_terminal_reading_a_projected_l2_witness_caps_its_response_at_the_attempt_mean() {
+    let production = FoldChallengeDistribution::production_for_ring_dim(64).unwrap();
+    let terminal = TerminalFoldParams::from_expanded_group(CommittedGroupParams::params_only(
+        SisModulusProfileId::Q128Offset6A23801F,
+        64,
+        3,
+        2,
+        2,
+        2,
+        production,
+    ));
+    assert_eq!(terminal.projected_acceptance_cap(1, 39).unwrap(), 40 * 71);
+    assert_eq!(
+        terminal.projected_acceptance_cap(2, 39).unwrap(),
+        2 * 40 * 71
+    );
+    assert_eq!(terminal.projected_acceptance_cap(1, 40).unwrap(), 2913);
+}
+
+/// `E_w = 2^24` gives `cap = ⌈(40/39)·71·2^24⌉ = 1,221,725,473`, whose
+/// `⌊√cap⌋ = 34,953` is past `i16::MAX`.
+#[test]
+fn an_i16_terminal_refuses_a_projected_l2_witness_whose_responses_leave_its_cells() {
+    let terminal = TerminalFoldParams::from_expanded_group(
+        ProjectedL2Fixture::new(1).with_a_cap(1_221_725_473).lp,
+    );
+    let width = |source, witness_abs| {
+        terminal.coeff_width(
+            TerminalResponsePolicyId::I16CellsScaleRiceV1,
+            source,
+            1,
+            witness_abs,
+        )
+    };
+    let (wide, narrow) = (1 << 12, 1);
+    assert!(terminal.response_beta_inf(1, wide).unwrap() > 32_767);
+    assert!(terminal.response_beta_inf(1, narrow).unwrap() <= 32_767);
+    assert!(matches!(
+        width(TerminalSource::ProjectedL2, wide),
+        Err(AkitaError::UnsupportedSchedule(_))
+    ));
+    assert_eq!(
+        width(TerminalSource::DigitRange, wide).unwrap(),
+        TerminalCoeffWidth::I16
+    );
+    assert_eq!(
+        width(TerminalSource::ProjectedL2, narrow).unwrap(),
+        TerminalCoeffWidth::I16
+    );
 }
 
 #[test]

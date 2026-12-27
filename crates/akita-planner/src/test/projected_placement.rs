@@ -27,12 +27,17 @@ fn dense_key(num_vars: usize) -> ScheduleLookupKey {
 }
 
 /// Whether this build plans a projected-L2 level; without the
-/// `projected-l2` feature the planner refuses a placement.
+/// `projected-l2` feature the planner refuses a placement. With it,
+/// [`PLACEMENT`] must validate.
 fn plans_projected_levels() -> bool {
+    if !crate::projected_l2_build() {
+        return false;
+    }
     let policy = dense_policy(None);
     PLACEMENT
         .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .is_ok()
+        .unwrap();
+    true
 }
 
 #[test]
@@ -45,7 +50,9 @@ fn a_required_projected_level_is_admitted_and_fits_the_prover() {
         &policy,
         Dense::ring_challenge_config,
         ScheduleSearchOptions {
-            projected_l2_route: ProjectedL2Route::Required,
+            projected_l2_route: ProjectedL2Route::Required(
+                crate::schedule_params::ProjectedL2Suffix::Searched,
+            ),
             ..ScheduleSearchOptions::canonical()
         },
     );
@@ -103,7 +110,10 @@ fn opting_in_to_a_projected_level_never_worsens_the_objective() {
     };
     let (_, opted_out) = plan(None, ProjectedL2Route::Offered);
     let (_, opted_in) = plan(Some(PLACEMENT), ProjectedL2Route::Offered);
-    let (projected, required) = plan(Some(PLACEMENT), ProjectedL2Route::Required);
+    let (projected, required) = plan(
+        Some(PLACEMENT),
+        ProjectedL2Route::Required(crate::schedule_params::ProjectedL2Suffix::Searched),
+    );
     assert!(projected);
     assert!(opted_in <= opted_out, "{opted_in:?} > {opted_out:?}");
     assert!(opted_in <= required, "{opted_in:?} > {required:?}");
