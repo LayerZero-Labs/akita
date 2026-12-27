@@ -136,7 +136,7 @@ fn scheduled_i32_group_decodes_wide_values_within_x_term_only() {
     let scheduled = group(wide.len(), payload.len());
     let decoded = decode_terminal_z_golomb_payload::<i32>(&payload, &scheduled);
     if scheduled.coeff_width.validate().is_err() {
-        assert!(matches!(decoded, Err(AkitaError::InvalidSetup(_))));
+        assert!(matches!(decoded, Err(AkitaError::UnsupportedSchedule(_))));
         return;
     }
     assert_eq!(decoded.unwrap(), wide.map(|value| value as i32));
