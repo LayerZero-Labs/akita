@@ -397,10 +397,10 @@ fn rejects_an_outer_or_opening_key_off_the_euclidean_table() {
 
 #[test]
 fn rejects_a_projection_domain_out_of_range() {
-    for vars in [9, 27] {
+    for vars in [9, 31] {
         let error = check_domain(vars, 0).unwrap_err();
         assert!(
-            matches!(&error, AkitaError::UnsupportedSchedule(message) if message.contains("10..=26")),
+            matches!(&error, AkitaError::UnsupportedSchedule(message) if message.contains("10..=30")),
             "{error:?}"
         );
     }

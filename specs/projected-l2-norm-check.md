@@ -4,7 +4,7 @@
 |---------------|-------|
 | Author(s)     | @quangvdao, Claude |
 | Created       | 2026-12-25 |
-| Revised       | 2026-12-26 |
+| Revised       | 2026-12-27 |
 | Status        | active |
 | PR            | #542 |
 | Supersedes    | On projected-L2 levels only, the L∞ A-route rule of `specs/subring-coefficient-packing.md` (Decision; Linf security route and the preserved L2 identity) |
@@ -372,7 +372,10 @@ Next-witness cells summed over levels (prover memory proxy):
 Prove and verify times await measured runs of the end-to-end rows and the
 planner search (Known Limitations). Each projected part costs the verifier one
 transpose evaluation (measured 0.26–0.87 ms per evaluation for domains
-2^12–2^22 on a 4-core x86 machine at the 128-bit field) and the proof one
+2^12–2^22 on a 4-core x86 machine at the 128-bit field, and 2.2, 6.9 and
+26.6 ms at 2^26, 2^28 and 2^30, where the plan's first radix `2^(ν − 12)`
+dominates; 1.6, 2.6 and 4.6 ms at the 64-bit field, whose radices are
+balanced) and the proof one
 packed image (403–909 bytes over the same domains). A symmetrized draw of `W`
 challenges squeezes `W·(log₂ d + 1)` more bits before the message is rounded
 up to 64-bit words (`specs/sparse-challenge-stream.md`): 7 to 80 bytes of
@@ -1220,7 +1223,7 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 
 - **Radices.** Each segment has its own power-of-two radix: `ẑ` (`B`, `δ`,
   including `δ = 1`), `ê`, `t̂`. They replace the shared "log basis". Each
-  candidate satisfies: the lift budget; `10 ≤ ν ≤ 26`; `B/2 ≤ 2^31 − 1` (the
+  candidate satisfies: the lift budget; `10 ≤ ν ≤ 30`; `B/2 ≤ 2^31 − 1` (the
   audit's fold-pair range); the prover admission;
   `q ∈ {2^64 − 59, 2^128 − 0x6A23801F}` with a topology that
   `select_for_modulus` returns (Notation); collision norms inside the Euclidean
@@ -1366,7 +1369,7 @@ rejects with a typed error in release builds.
   `q = 2^64 − 59`, a fallback, each pinned in
   `crates/akita-projection/src/plan.rs` with `ε_Π ≤ 2^-136` (Security: Lemma L);
 - **One part per square set:** every square set lies in one part;
-- **Size limits:** `10 ≤ ν ≤ 26`, `X_j ≤ 2^31 − 1`, `n_P ≤ 2^8`;
+- **Size limits:** `10 ≤ ν ≤ 30`, `X_j ≤ 2^31 − 1`, `n_P ≤ 2^8`;
 - **Plane alignment:** `δ` is a power of two, and every square set on a plane
   starts and ends at a multiple of `δ·a` from its unit's response start (Plane
   indicators);
@@ -1978,8 +1981,9 @@ cases within ±2%.
   `ν ≤ 13`) to `2^60.40` (1×(512,512)); a fallback's image has
   224–512 outputs instead of 160, so levels still trade parts, digits and image
   size. The fallbacks also lift the cell bound: `X_j = 2^31 − 1` is admitted at
-  every `ν ≤ 26`, where the primaries alone stop at `X_j = 2^(52.15 − ν)` for
-  `ν ≥ 22` (`2^30.15` at `ν = 22`, `2^26.15` at `ν = 26`). The base 3×30-bit
+  every `ν ≤ 26` and `X_j = 2^(57 − ν) − 1` (4×(64,64)) past it, where the
+  primaries alone stop at `X_j = 2^(52.15 − ν)` for `ν ≥ 22` (`2^30.15` at
+  `ν = 22`, `2^26.15` at `ν = 26`, `2^22.15` at `ν = 30`). The base 3×30-bit
   CRT profile cannot hold one product term above 2^18 at ring dimension 256
   (2^17 at 512); wide coefficients there need another prime profile or a
   16-bit limb split.
@@ -2019,7 +2023,7 @@ cases within ±2%.
   Cauchy–Schwarz step over the `C` chunks costs up to a factor `C` in squared
   norm, which chunks of equal energy reach, and each chunk adds the route's
   slack `ε`.
-- **Excluded levels.** Levels outside `10 ≤ ν ≤ 26`, other moduli, small-modulus
+- **Excluded levels.** Levels outside `10 ≤ ν ≤ 30`, other moduli, small-modulus
   groups, integer quotient rows, and levels that open precommitted or
   setup-prefix groups stay on the digit-range proof.
 - **SIS table.** Euclidean collision² above 2^84 is not priced.

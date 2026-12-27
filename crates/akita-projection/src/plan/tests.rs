@@ -30,7 +30,7 @@ fn headline_operating_points_certify_cleanly() {
     assert!(p_k2_a80.q_z_upper() < Q128_MODULUS);
     assert!(p_k2_a80.layer_det_abs_bounds()[2] > 0);
 
-    // 4. All small and large domains nu_z in 10..=26 work with reasonable bounds.
+    // 4. All small and large domains nu_z in 10..=30 work with reasonable bounds.
     for nu_z in MIN_NU_Z..=MAX_NU_Z {
         let plan = ProjectionPlan::select(nu_z, 1u128 << 50, 1_000_000, 40).unwrap();
         assert_eq!(plan.domain_len(), 1usize << nu_z);
@@ -52,7 +52,7 @@ fn rejects_invalid_inputs_and_overflow_conditions() {
         Err(AkitaError::InvalidSetup(_))
     ));
     assert!(matches!(
-        ProjectionPlan::select(27, 1 << 40, 1000, 40),
+        ProjectionPlan::select(31, 1 << 40, 1000, 40),
         Err(AkitaError::InvalidSetup(_))
     ));
     // Invalid h_z_bound
@@ -85,6 +85,30 @@ fn rejects_invalid_inputs_and_overflow_conditions() {
         ProjectionPlan::select(24, 1u128 << 70, 350_000_000, 40),
         Err(AkitaError::InvalidSetup(msg)) if msg.contains("deterministic i64")
     ));
+}
+
+#[test]
+fn the_primary_plans_domains_past_2_26_up_to_its_accumulator_cap() {
+    // The largest cell bound whose layer-2 accumulator `X·2^ν·43²` fits i64,
+    // `⌊(2^63 − 1) / (2^ν·43²)⌋ ≈ 2^(52.15 − ν)`.
+    for (nu_z, z_abs_cap) in [
+        (27, 37_165_752),
+        (28, 18_582_876),
+        (29, 9_291_438),
+        (30, 4_645_719),
+    ] {
+        for modulus in [Q64_MODULUS, Q128_MODULUS] {
+            let plan =
+                ProjectionPlan::select_for_modulus(modulus, nu_z, 1 << 33, z_abs_cap, 40).unwrap();
+            assert_eq!(plan.topology(), &TOPOLOGY_3L_4X_43_43_40);
+            assert_eq!(plan.domain_len(), 1 << nu_z);
+            assert_eq!(plan.radices().iter().product::<usize>(), 1 << nu_z);
+        }
+        assert!(matches!(
+            ProjectionPlan::select(nu_z, 1 << 33, z_abs_cap + 1, 40),
+            Err(AkitaError::InvalidSetup(message)) if message.contains("deterministic i64")
+        ));
+    }
 }
 
 #[test]

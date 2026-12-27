@@ -1,7 +1,7 @@
 //! Exact-rational pre-certified projection plans over Akita's Q64 and Q128 primes.
 //!
 //! [`ProjectionPlan::select_for_modulus`] chooses a pre-certified structured ternary
-//! projection topology for any power-of-two domain `2^nu_z` (`nu_z ∈ 10..=26`)
+//! projection topology for any power-of-two domain `2^nu_z` (`nu_z ∈ 10..=30`)
 //! and bounds `(h_z_bound, z_abs_cap, honest_abort_bits)`,
 //! verifying every exact-rational soundness and deterministic `i64`
 //! non-overflow invariant before admitting the plan:
@@ -54,8 +54,8 @@ pub const HALF_Q64: u128 = (Q64_MODULUS - 1) / 2;
 /// Minimum supported log2 domain size (`2^10 = 1,024`).
 pub const MIN_NU_Z: u32 = 10;
 
-/// Maximum supported log2 domain size (`2^26 = 67,108,864`).
-pub const MAX_NU_Z: u32 = 26;
+/// Maximum supported log2 domain size (`2^30 = 1,073,741,824`).
+pub const MAX_NU_Z: u32 = 30;
 
 /// Minimum `nu_z` that uses the primary 3-layer topology `FB 4g × (43, 43, 40)`.
 pub const THREE_LAYER_MIN_NU_Z: u32 = 14;
@@ -178,7 +178,7 @@ const TWO_LAYER_TIERS: &[HonestCapTier] = &[
     },
 ];
 
-/// Primary 3-layer topology `FB 4g × (43, 43, 40)` for `nu_z ∈ 14..=26`.
+/// Primary 3-layer topology `FB 4g × (43, 43, 40)` for `nu_z ∈ 14..=30`.
 ///
 /// Pinned by `fastbool-params certify --groups 4 --widths 43,43,40`:
 /// - `rho_exact = (1/1024)^3 * (33/32)^767 ≈ 16.56756354678`

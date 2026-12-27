@@ -1025,7 +1025,7 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
 
 /// A projected-L2 edge is dropped before a successor only when the
 /// projection has no plan at the round count `ν` that successor gives it:
-/// before a successor reading `2^27` coefficients, `ν = 27` is past
+/// before a successor reading `2^31` coefficients, `ν = 31` is past
 /// `MAX_NU_Z`. Every other refusal of the level propagates. A one-digit and a
 /// two-digit response are each priced, with their grinding cost, before a
 /// successor of their own length.
@@ -1134,15 +1134,15 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
         )
         .unwrap();
         assert!(grinding_cost.is_some());
-        assert!(price(&form, planned, 1 << 27).unwrap().is_none());
+        assert!(price(&form, planned, 1 << 31).unwrap().is_none());
         assert!(matches!(
-            price(&form, FoldPredecessor::Unplanned, 1 << 27),
+            price(&form, FoldPredecessor::Unplanned, 1 << 31),
             Err(AkitaError::UnsupportedSchedule(_))
         ));
         let mut without_parts = form;
         without_parts.projected_l2.as_mut().unwrap().parts.clear();
         assert!(matches!(
-            price(&without_parts, planned, 1 << 27),
+            price(&without_parts, planned, 1 << 31),
             Err(AkitaError::InvalidSetup(_))
         ));
     }
