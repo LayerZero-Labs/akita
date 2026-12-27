@@ -23,6 +23,8 @@ use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits, S
 
 mod i16_cells;
 
+#[cfg(test)]
+pub(crate) use i16_cells::I16CellView;
 pub(crate) use i16_cells::I16Coeffs;
 
 /// The coefficients of one recursive witness, in the narrowest store that
@@ -134,6 +136,13 @@ pub(crate) struct CoeffExtrema {
 }
 
 impl CoeffExtrema {
+    pub(crate) fn from_min_max(min: i16, max: i16) -> Self {
+        Self {
+            negative_abs_max: min.min(0).unsigned_abs(),
+            positive_max: max.max(0).unsigned_abs(),
+        }
+    }
+
     pub(crate) fn negative_abs_max(self) -> u16 {
         self.negative_abs_max
     }
@@ -247,6 +256,15 @@ pub(crate) trait CoeffSlab: Copy + Sync {
         num_rings: usize,
         params: BalancedDecomposePow2Params<F>,
     ) -> Result<impl I8Rows<D> + I16Rows<D>, AkitaError>;
+
+    /// Maps whole 64-coefficient blocks directly in the packed store when the
+    /// slab is packed; returns `None` for other stores.
+    fn try_map_packed_64(
+        self,
+        _transform: impl Fn(&[i8; 64]) -> [i8; 64] + Sync,
+    ) -> Option<Result<WitnessCoeffs, AkitaError>> {
+        None
+    }
 }
 
 /// A computation over one store's coefficients, monomorphized per slab.
@@ -322,6 +340,16 @@ impl CoeffSlab for PackedSignedDigitView<'_> {
             rings: packed_rings::<D>(self, num_rings)?,
             params,
         })
+    }
+
+    fn try_map_packed_64(
+        self,
+        transform: impl Fn(&[i8; 64]) -> [i8; 64] + Sync,
+    ) -> Option<Result<WitnessCoeffs, AkitaError>> {
+        Some(
+            self.map_blocks_with_one_extra_bit(transform)
+                .map(WitnessCoeffs::Packed),
+        )
     }
 }
 
