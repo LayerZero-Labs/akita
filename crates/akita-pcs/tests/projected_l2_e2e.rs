@@ -507,12 +507,12 @@ fn a_failed_image_check_retries_the_projected_level() {
     });
 }
 
-/// `a_j` of a converted level's one part, the planner's.
+/// The honest abort bits `a_j` of a converted level's one part.
 const HONEST_ABORT_BITS: u32 = 40;
 
-/// The Euclidean key that prices a B or D matrix at `ring_dimension` whose
-/// inputs the square-sum check holds to `cap`.
-fn radius_key(policy: &PlannerPolicy, ring_dimension: usize, cap: u128) -> SisL2TableKey {
+/// The Euclidean table key at `ring_dimension` that covers
+/// [`collision_bound`] of a square-sum cap `cap`.
+fn euclidean_key(policy: &PlannerPolicy, ring_dimension: usize, cap: u128) -> SisL2TableKey {
     let Some(ScheduleSisBound::L2Squared(collision)) =
         collision_bound(SegmentBound::L2Squared { cap })
     else {
@@ -528,13 +528,13 @@ fn radius_key(policy: &PlannerPolicy, ring_dimension: usize, cap: u128) -> SisL2
     .expect("a Euclidean table row")
 }
 
-/// Makes `schedule.recursive_folds[fold]` a projected-L2 level as an
-/// opted-in planner stores one: response digits of radix `2^log_basis`, the
-/// unfiltered draw, the acceptance cap `⌈t·κ₂²·E_s⌉` of its honest sources,
-/// A priced at the level's `cap_Z2`, and B and D re-keyed on the Euclidean
-/// keys their square-sum caps price. A keeps its rank and the successor its
-/// block count, so carrying the level's output into the successor is the only
-/// other change.
+/// Makes `schedule.recursive_folds[fold]` a projected-L2 level of one part
+/// ([`ProjectedL2Params::whole_segments`]): response digits of radix
+/// `2^log_basis`, the unfiltered draw, the acceptance cap `⌈t·κ₂²·E_s⌉` over
+/// its sources' honest energy, A priced at the level's `cap_Z2`, and B and D
+/// on the Euclidean keys of their square-sum caps. A keeps its rank and the
+/// successor its block count, so carrying the level's output into the
+/// successor is the only other change.
 fn project_fold(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize, log_basis: u32) {
     let predecessor_abs = schedule.witness_coeff_abs(fold).unwrap().abs();
     let lp = &mut schedule.recursive_folds[fold].params;
@@ -585,7 +585,7 @@ fn project_fold(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize
     };
     let outer = lp.outer().matrix;
     lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::try_new_l2_with_min_rank(
-        radius_key(
+        euclidean_key(
             policy,
             outer.ring_dimension(),
             cap(ProjectedCells::InnerImage),
@@ -594,7 +594,7 @@ fn project_fold(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize
     )
     .unwrap();
     lp.open_matrix = OpenCommitMatrixParams::try_new_l2_with_min_rank(
-        radius_key(
+        euclidean_key(
             policy,
             lp.open_matrix.ring_dimension(),
             cap(ProjectedCells::Opening),
