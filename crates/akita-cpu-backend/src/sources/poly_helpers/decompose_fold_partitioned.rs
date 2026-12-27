@@ -9,6 +9,7 @@ use super::rotated_accum::{accumulate_rotated_digit_plane, should_use_rotated_ch
 use super::shifted_accum::{
     shifted_mul_acc, shifted_mul_acc_i16, shifts_windows, ShiftScratch, ShiftedChallenge,
 };
+use super::wide_shifted_accum::{wide_shifted_mul_acc, WideShiftedChallenge};
 use super::windowed_accum::{gathers_windows, windowed_mul_acc, I8DigitSpan, WindowedChallenge};
 use super::{
     fill_rotated_challenge, sparse_mul_acc, sparse_mul_acc_i16, sparse_mul_acc_i16_pm1,
@@ -36,6 +37,7 @@ pub(crate) struct PreparedPm1Challenge {
 
 pub(crate) enum WidePlan<const D: usize> {
     Rotated(Box<[[i16; D]; D]>),
+    Shifted(Box<WideShiftedChallenge>),
     Pm1(PreparedPm1Challenge),
     Generic,
 }
@@ -63,7 +65,13 @@ struct PreparedChallenge<'a, const D: usize> {
     block_start: usize,
 }
 
-fn prepare_wide_plan<const D: usize>(challenge: &SparseChallenge) -> ChallengePlan<D> {
+fn prepare_wide_plan<const D: usize>(
+    digit_abs_bound: u64,
+    challenge: &SparseChallenge,
+) -> ChallengePlan<D> {
+    if let Some(shifted) = WideShiftedChallenge::new::<D>(challenge, digit_abs_bound) {
+        return ChallengePlan::Wide(WidePlan::Shifted(Box::new(shifted)));
+    }
     let mut positive = Vec::with_capacity(challenge.positions.len());
     let mut negative = Vec::with_capacity(challenge.positions.len());
     for (&position, &coefficient) in challenge.positions.iter().zip(&challenge.coeffs) {
@@ -96,16 +104,16 @@ fn prepare_challenge<const D: usize>(
     for coefficient in &challenge.coeffs {
         let term_mass = u64::from(coefficient.unsigned_abs());
         if term_mass > max_chunk_mass {
-            return prepare_wide_plan(challenge);
+            return prepare_wide_plan(digit_abs_bound, challenge);
         }
         let Some(next_total_mass) = total_mass.checked_add(term_mass) else {
-            return prepare_wide_plan(challenge);
+            return prepare_wide_plan(digit_abs_bound, challenge);
         };
         total_mass = next_total_mass;
     }
 
     let Some(contribution_bound) = digit_abs_bound.checked_mul(total_mass) else {
-        return prepare_wide_plan(challenge);
+        return prepare_wide_plan(digit_abs_bound, challenge);
     };
     if contribution_bound <= i16::MAX as u64 {
         let kernel = window_span
@@ -119,6 +127,10 @@ fn prepare_challenge<const D: usize>(
             })
             .unwrap_or(NarrowKernel::Terms);
         return ChallengePlan::NarrowFull(contribution_bound, kernel);
+    }
+
+    if let Some(shifted) = WideShiftedChallenge::new::<D>(challenge, digit_abs_bound) {
+        return ChallengePlan::Wide(WidePlan::Shifted(Box::new(shifted)));
     }
 
     let mut chunk_mass = 0u64;
@@ -147,9 +159,10 @@ fn partition_thread_count(num_positions_per_block: usize) -> usize {
     num_threads.min(num_positions_per_block.max(1)).max(1)
 }
 
-/// Target byte footprint of one tile's narrow `i16` accumulator so every
-/// worker stays inside L1d (32 positions = 32 KiB at `D = 512`, `num_digits = 1`).
-const NARROW_L1_TILE_BYTES: usize = 32 * 1024;
+/// Target byte footprint of one tile's accumulator so every worker stays
+/// inside L1d (32 positions = 32 KiB at `D = 512`, `num_digits = 1` in `i16`,
+/// or 128 positions = 32 KiB at `D = 64`, `num_digits = 1` in `i32`).
+const L1_TILE_BYTES: usize = 32 * 1024;
 
 fn position_tile_len<const D: usize>(
     num_positions_per_block: usize,
@@ -165,14 +178,16 @@ fn position_tile_len<const D: usize>(
             .div_ceil(actual_threads.saturating_mul(tiles_per_thread))
             .max(1)
     };
-    if !uses_narrow {
-        return base;
-    }
-    let narrow_pos_bytes = num_digits
+    let cell_bytes = if uses_narrow {
+        std::mem::size_of::<i16>()
+    } else {
+        std::mem::size_of::<i32>()
+    };
+    let pos_bytes = num_digits
         .saturating_mul(D)
-        .saturating_mul(std::mem::size_of::<i16>())
+        .saturating_mul(cell_bytes)
         .max(1);
-    let l1_tile = (NARROW_L1_TILE_BYTES / narrow_pos_bytes).max(1);
+    let l1_tile = (L1_TILE_BYTES / pos_bytes).max(1);
     base.min(l1_tile)
 }
 
@@ -188,6 +203,7 @@ impl<const D: usize> DigitPlaneSet<D> for &[i8; D] {
             WidePlan::Rotated(rotated) => {
                 accumulate_rotated_digit_plane(self, rotated.as_ref(), &mut acc[0])
             }
+            WidePlan::Shifted(shifted) => wide_shifted_mul_acc(self, shifted, &mut acc[0]),
             WidePlan::Pm1(pm1) => {
                 sparse_mul_acc_pm1(self, &pm1.positive, &pm1.negative, &mut acc[0])
             }
@@ -231,6 +247,7 @@ impl<const D: usize> DigitPlaneSet<D> for &[i8; D] {
 }
 
 impl<const D: usize> DigitPlaneSet<D> for DigitPlanes<'_, D> {
+    #[inline]
     fn accumulate_wide(
         self,
         acc: &mut [[i32; D]],
@@ -244,6 +261,7 @@ impl<const D: usize> DigitPlaneSet<D> for DigitPlanes<'_, D> {
                         WidePlan::Rotated(rotated) => {
                             accumulate_rotated_digit_plane(plane, rotated.as_ref(), dst)
                         }
+                        WidePlan::Shifted(shifted) => wide_shifted_mul_acc(plane, shifted, dst),
                         WidePlan::Pm1(pm1) => {
                             sparse_mul_acc_pm1(plane, &pm1.positive, &pm1.negative, dst)
                         }
@@ -257,6 +275,7 @@ impl<const D: usize> DigitPlaneSet<D> for DigitPlanes<'_, D> {
                         WidePlan::Rotated(rotated) => {
                             accumulate_rotated_digit_plane(plane, rotated.as_ref(), dst)
                         }
+                        WidePlan::Shifted(shifted) => wide_shifted_mul_acc(plane, shifted, dst),
                         WidePlan::Pm1(pm1) => {
                             sparse_mul_acc_i16_pm1(plane, &pm1.positive, &pm1.negative, dst)
                         }
@@ -358,6 +377,25 @@ enum FoldAccumulator<'a, const D: usize> {
         bound: u64,
         shift: ShiftScratch<D>,
     },
+}
+
+#[inline(never)]
+fn accumulate_wide_range<S: BlockDigits<D>, const D: usize>(
+    source: &S,
+    scratch: &mut S::Scratch,
+    ring_range: Range<usize>,
+    shape: DigitShape,
+    wide: &mut [[i32; D]],
+    challenge: ValidatedSparseChallenge<'_, D>,
+    plan: &WidePlan<D>,
+) -> Result<(), AkitaError> {
+    let num_digits = shape.num_digits;
+    for (local, ring) in ring_range.enumerate() {
+        let planes = source.digit_planes(ring, shape, scratch)?;
+        let base = local * num_digits;
+        planes.accumulate_wide(&mut wide[base..base + num_digits], challenge, plan);
+    }
+    Ok(())
 }
 
 impl<const D: usize> FoldAccumulator<'_, D> {
@@ -466,15 +504,15 @@ impl<const D: usize> FoldAccumulator<'_, D> {
                         &WidePlan::Generic
                     }
                 };
-                for (local, ring) in ring_range.enumerate() {
-                    let planes = source.digit_planes(ring, shape, scratch)?;
-                    let base = local * num_digits;
-                    planes.accumulate_wide(
-                        &mut wide[base..base + num_digits],
-                        prepared.challenge,
-                        plan,
-                    );
-                }
+                accumulate_wide_range(
+                    source,
+                    scratch,
+                    ring_range,
+                    shape,
+                    wide,
+                    prepared.challenge,
+                    plan,
+                )?;
             }
         }
         Ok(())
@@ -1112,5 +1150,183 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn i16_wide_shifted_fold_matches_scalar_reference_and_8bit_path() {
+        use super::super::sparse_mul_acc_i16_scalar;
+        use crate::sources::block_digits::I16Rings;
+        use crate::sources::packed_digits::PackedSignedDigits;
+        use crate::sources::witness_coeffs::CoeffSlab;
+        use rand::{rngs::StdRng, Rng, SeedableRng};
+
+        fn scalar_i16_fold<const D: usize>(
+            cells: &[i16],
+            challenges: &[SparseChallenge],
+            positions: usize,
+        ) -> Vec<[i32; D]> {
+            let num_rings = cells.len().div_ceil(D);
+            let mut out = vec![[0i32; D]; positions];
+            for (block, challenge) in challenges.iter().enumerate() {
+                let block_start = block * positions;
+                if block_start >= num_rings {
+                    break;
+                }
+                let block_end = (block_start + positions).min(num_rings);
+                for (local, ring) in (block_start..block_end).enumerate() {
+                    let mut plane = [0i16; D];
+                    let start = ring * D;
+                    let live = cells.len().saturating_sub(start).min(D);
+                    plane[..live].copy_from_slice(&cells[start..start + live]);
+                    sparse_mul_acc_i16_scalar(&plane, challenge, &mut out[local]);
+                }
+            }
+            out
+        }
+
+        fn make_i16_challenges<const D: usize>(
+            rng: &mut StdRng,
+            count: usize,
+        ) -> Vec<SparseChallenge> {
+            (0..count)
+                .map(|block| match block {
+                    0 => {
+                        // Production-shape 41-term ±1/±2 challenge with boundary positions.
+                        let mut positions = vec![0u32, (D - 1) as u32];
+                        let mut coeffs = vec![-2i8, 2i8];
+                        while positions.len() < 41.min(D) {
+                            positions.push(rng.gen_range(0..D as u32));
+                            coeffs.push(if positions.len() <= 10 {
+                                if rng.gen_bool(0.5) {
+                                    2
+                                } else {
+                                    -2
+                                }
+                            } else if rng.gen_bool(0.5) {
+                                1
+                            } else {
+                                -1
+                            });
+                        }
+                        SparseChallenge {
+                            positions: positions.into(),
+                            coeffs: coeffs.into(),
+                        }
+                    }
+                    1 => SparseChallenge {
+                        positions: vec![0, 1, (D / 2) as u32, (D - 1) as u32].into(),
+                        coeffs: vec![1, -1, 1, -1].into(),
+                    },
+                    2 => SparseChallenge {
+                        positions: vec![0, (D - 1) as u32, 3].into(),
+                        coeffs: vec![-2, 2, -2].into(),
+                    },
+                    3 => SparseChallenge {
+                        positions: vec![0, 5].into(),
+                        coeffs: vec![0, 0].into(),
+                    },
+                    _ => {
+                        let terms = 17.min(D);
+                        let positions = (0..terms).map(|_| rng.gen_range(0..D as u32)).collect();
+                        let coeffs = (0..terms)
+                            .map(|_| [-2i8, -1, 1, 2][rng.gen_range(0..4)])
+                            .collect();
+                        SparseChallenge { positions, coeffs }
+                    }
+                })
+                .collect()
+        }
+
+        fn check_degree<const D: usize>(rng: &mut StdRng) {
+            let shape = DigitShape {
+                num_digits: 1,
+                log_basis: 16,
+            };
+            let (blocks, positions) = (6usize, 7usize);
+            let num_rings = blocks * positions - 1;
+            let live_len = num_rings * D - 5;
+            let challenges = make_i16_challenges::<D>(rng, blocks);
+
+            for (label, min_val, max_val, abs_max) in [
+                ("full_i16", i16::MIN, i16::MAX, 32_768u64),
+                ("symmetric_i16", -i16::MAX, i16::MAX, 32_767u64),
+                ("small_i8_via_wide", -128i16, 127i16, 32_768u64),
+            ] {
+                let mut cells: Vec<i16> = (0..live_len)
+                    .map(|_| rng.gen_range(min_val..=max_val))
+                    .collect();
+                cells[0] = min_val;
+                cells[1] = max_val;
+                cells[D - 1] = min_val;
+                cells[live_len - 1] = max_val;
+
+                let expected = scalar_i16_fold::<D>(&cells, &challenges, positions);
+                assert!(matches!(
+                    prepare_challenge::<D>(abs_max, None, true, &challenges[0]),
+                    ChallengePlan::Wide(WidePlan::Shifted(_))
+                ));
+                let source = I16Rings {
+                    cells: &cells,
+                    num_rings,
+                    abs_max,
+                };
+                let got = element_partitioned_decompose_fold::<_, D>(
+                    &source,
+                    &challenges,
+                    std::slice::from_ref(&(0..blocks)),
+                    positions,
+                    shape,
+                )
+                .unwrap()
+                .pop()
+                .unwrap()
+                .into_narrow()
+                .unwrap()
+                .centered_coeffs_owned::<D>();
+                assert_eq!(got, expected, "D={D} {label}");
+
+                let tiled = element_partitioned_decompose_fold_with_tiling::<_, D>(
+                    &source,
+                    &challenges,
+                    std::slice::from_ref(&(0..blocks)),
+                    positions,
+                    shape,
+                    Some(3),
+                )
+                .unwrap()
+                .pop()
+                .unwrap();
+                assert_eq!(tiled, expected, "D={D} {label} tiled");
+
+                if label == "small_i8_via_wide" {
+                    let packed = PackedSignedDigits::from_i8_digits_auto(
+                        cells.iter().map(|&v| v as i8).collect(),
+                    );
+                    let packed_source = packed.view().block_digits::<D>(num_rings).unwrap();
+                    let packed_got = element_partitioned_decompose_fold::<_, D>(
+                        &packed_source,
+                        &challenges,
+                        std::slice::from_ref(&(0..blocks)),
+                        positions,
+                        DigitShape {
+                            num_digits: 1,
+                            log_basis: 8,
+                        },
+                    )
+                    .unwrap()
+                    .pop()
+                    .unwrap()
+                    .into_narrow()
+                    .unwrap()
+                    .centered_coeffs_owned::<D>();
+                    assert_eq!(got, packed_got, "D={D} i16 vs 8-bit path");
+                }
+            }
+        }
+
+        let mut rng = StdRng::seed_from_u64(0x16f0_1d64);
+        check_degree::<24>(&mut rng);
+        check_degree::<64>(&mut rng);
+        check_degree::<128>(&mut rng);
     }
 }
