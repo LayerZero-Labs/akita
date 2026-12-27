@@ -32,8 +32,8 @@ pub use cells::SquareSetCells;
 pub(crate) use checks::{check_level, derive_shape, has_plan};
 pub use filter::{ChallengeFilter, FoldChallengeRule, TerminalSource};
 pub use placement::{ProjectedL2Placement, ProjectedResponseDigits};
-use planes::digit_norm_bound;
 pub use planes::ResponsePlanes;
+use planes::{digit_norm_bound, response_norm_bound, response_plane_sums};
 pub(crate) use response_cap::{
     field_segment_digit_abs, projected_digit_abs, response_plane_envelope, response_top_plane,
     ResponsePlaneWeights,
