@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Exact projection soundness of every topology pinned in akita-projection.
 
-usage: topology_bound.py [PLAN_RS]     (default crates/akita-projection/src/plan/topologies.rs)
+usage: topology_bound.py [TOPOLOGIES_RS]
+       (default crates/akita-projection/src/plan/topologies.rs)
 
-Statement. For every `CertifiedTopology` constant in PLAN_RS, with g groups, widths
+Statement. For every `CertifiedTopology` constant in TOPOLOGIES_RS, with g groups, widths
 c_1, ..., c_L, grid exponent e, `rho_lb_num` and honest tiers, put
 rho = (1/1024)^L (33/32)^e and eps_F = 1 - prod_i (1 - 2^-c_i). ALL CHECKS PASS proves:
 

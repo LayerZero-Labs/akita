@@ -22,6 +22,48 @@ const DESCRIPTOR_TAG: &[u8] = b"akita-projected-l2-v1";
 /// unshifted form's filter byte is 0 or 1, so the two never encode alike.
 const SHIFTS_PRESENT_OFFSET: u8 = 2;
 
+/// Added to the filter byte when the form names a layout other than
+/// [`ProjectedLayout::FourGroup`]; a byte of the shift flags and the
+/// layout's byte then follow. The filter byte of a form without a layout is
+/// below this, so no two forms encode alike.
+const LAYOUT_PRESENT_OFFSET: u8 = 4;
+
+/// The projection layout every part of a projected-L2 level plans in: the
+/// family of certified topologies its plans may use.
+///
+/// Variants are append-only.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum ProjectedLayout {
+    /// The four-group primaries `4 × (43, 40)` and `4 × (43, 43, 40)`, for
+    /// `ν ≤ 30`.
+    #[default]
+    FourGroup,
+    /// The four-layer primary `4 × (43, 43, 43, 40)`, over the 128-bit
+    /// field for `ν ≤ 34`.
+    FourLayer,
+    /// The twelve-group topologies `12 × (15, …, 14)` of two to six layers,
+    /// for `ν ≤ 30`.
+    TwelveGroup,
+}
+
+impl ProjectedLayout {
+    /// Whether this is the layout of a form that names none.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    const fn descriptor_byte(self) -> u8 {
+        match self {
+            Self::FourGroup => 0,
+            Self::FourLayer => 1,
+            Self::TwelveGroup => 2,
+        }
+    }
+}
+
 /// Committed cells a stored piece covers.
 ///
 /// The level's fold-digit count `δ` fixes how its response is covered: at
@@ -258,12 +300,17 @@ pub struct ProjectedL2Params {
     /// Omitted in text formats when the level shifts nothing, and read as no
     /// shift when absent.
     pub shifts: ProjectedShifts,
+    /// Omitted in text formats when [`ProjectedLayout::FourGroup`], and read
+    /// as it when absent.
+    pub layout: ProjectedLayout,
 }
 
 /// The binary form's tail, in its challenge-filter position.
 /// [`Self::Unfiltered`] and [`Self::Certified`] encode as the
 /// [`ChallengeFilter`] they name; the third state adds the level's shifts, so
-/// an unshifted form encodes as it would without them.
+/// an unshifted form encodes as it would without them; the fourth adds a
+/// layout other than [`ProjectedLayout::FourGroup`], so a form without one
+/// encodes as it would without layouts.
 ///
 /// Variants are append-only.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -275,42 +322,71 @@ enum BinaryFormTail {
         challenge_filter: ChallengeFilter,
         shifts: ProjectedShifts,
     },
+    Laid {
+        challenge_filter: ChallengeFilter,
+        shifts: ProjectedShifts,
+        layout: ProjectedLayout,
+    },
 }
 
+/// A form's challenge filter, shifts and layout.
+type FormTail = (ChallengeFilter, ProjectedShifts, ProjectedLayout);
+
 impl BinaryFormTail {
-    fn new(challenge_filter: ChallengeFilter, shifts: ProjectedShifts) -> Self {
-        match (challenge_filter, shifts.is_none()) {
-            (ChallengeFilter::Unfiltered, true) => Self::Unfiltered,
-            (ChallengeFilter::Certified, true) => Self::Certified,
-            (challenge_filter, false) => Self::Shifted {
+    fn new((challenge_filter, shifts, layout): FormTail) -> Self {
+        match (challenge_filter, shifts.is_none(), layout.is_default()) {
+            (challenge_filter, _, false) => Self::Laid {
+                challenge_filter,
+                shifts,
+                layout,
+            },
+            (ChallengeFilter::Unfiltered, true, true) => Self::Unfiltered,
+            (ChallengeFilter::Certified, true, true) => Self::Certified,
+            (challenge_filter, false, true) => Self::Shifted {
                 challenge_filter,
                 shifts,
             },
         }
     }
 
-    /// `None` for a shifted tail that shifts nothing, which no form encodes.
-    fn split(self) -> Option<(ChallengeFilter, ProjectedShifts)> {
+    /// `None` for a shifted tail that shifts nothing or a laid tail of the
+    /// default layout, which no form encodes.
+    fn split(self) -> Option<FormTail> {
+        let default = ProjectedLayout::default();
         match self {
-            Self::Unfiltered => Some((ChallengeFilter::Unfiltered, ProjectedShifts::default())),
-            Self::Certified => Some((ChallengeFilter::Certified, ProjectedShifts::default())),
+            Self::Unfiltered => Some((
+                ChallengeFilter::Unfiltered,
+                ProjectedShifts::default(),
+                default,
+            )),
+            Self::Certified => Some((
+                ChallengeFilter::Certified,
+                ProjectedShifts::default(),
+                default,
+            )),
             Self::Shifted {
                 challenge_filter,
                 shifts,
-            } => (!shifts.is_none()).then_some((challenge_filter, shifts)),
+            } => (!shifts.is_none()).then_some((challenge_filter, shifts, default)),
+            Self::Laid {
+                challenge_filter,
+                shifts,
+                layout,
+            } => (!layout.is_default()).then_some((challenge_filter, shifts, layout)),
         }
     }
 }
 
-/// Text formats omit an unfiltered challenge filter and absent shifts.
-/// Binary formats are positional, so they always carry the filter, in a tail
-/// that carries the shifts too (`BinaryFormTail`).
+/// Text formats omit an unfiltered challenge filter, absent shifts and the
+/// default layout. Binary formats are positional, so they always carry the
+/// filter, in a tail that carries the shifts and layout too
+/// (`BinaryFormTail`).
 impl serde::Serialize for ProjectedL2Params {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
 
         let text = serializer.is_human_readable();
-        let mut state = serializer.serialize_struct("ProjectedL2Params", 6)?;
+        let mut state = serializer.serialize_struct("ProjectedL2Params", 7)?;
         state.serialize_field("response_acceptance_cap", &self.response_acceptance_cap)?;
         state.serialize_field("response_log_basis", &self.response_log_basis)?;
         state.serialize_field("parts", &self.parts)?;
@@ -318,9 +394,10 @@ impl serde::Serialize for ProjectedL2Params {
         if !text {
             state.serialize_field(
                 "challenge_filter",
-                &BinaryFormTail::new(self.challenge_filter, self.shifts),
+                &BinaryFormTail::new((self.challenge_filter, self.shifts, self.layout)),
             )?;
             state.skip_field("shifts")?;
+            state.skip_field("layout")?;
             return state.end();
         }
         if self.challenge_filter.is_unfiltered() {
@@ -333,15 +410,20 @@ impl serde::Serialize for ProjectedL2Params {
         } else {
             state.serialize_field("shifts", &self.shifts)?;
         }
+        if self.layout.is_default() {
+            state.skip_field("layout")?;
+        } else {
+            state.serialize_field("layout", &self.layout)?;
+        }
         state.end()
     }
 }
 
-/// The stored fields, with `Filter` read in the `challenge_filter` position
-/// and `Shifts` in the `shifts` position.
+/// The stored fields, with `Filter` read in the `challenge_filter` position,
+/// `Shifts` in the `shifts` position and `Layout` in the `layout` position.
 #[derive(serde::Deserialize)]
 #[serde(rename = "ProjectedL2Params", deny_unknown_fields)]
-struct StoredForm<Filter, Shifts> {
+struct StoredForm<Filter, Shifts, Layout> {
     response_acceptance_cap: u128,
     response_log_basis: u32,
     parts: Vec<ProjectedPart>,
@@ -350,18 +432,17 @@ struct StoredForm<Filter, Shifts> {
     challenge_filter: Filter,
     #[serde(default)]
     shifts: Shifts,
+    #[serde(default)]
+    layout: Layout,
 }
 
-/// The binary form's empty `shifts` position, which reads no bytes.
+/// The binary form's empty `shifts` and `layout` positions, which read no
+/// bytes.
 #[derive(Default, serde::Deserialize)]
-struct NoBinaryShifts;
+struct NoBinaryField;
 
-impl<Filter, Shifts> StoredForm<Filter, Shifts> {
-    fn into_params(
-        self,
-        challenge_filter: ChallengeFilter,
-        shifts: ProjectedShifts,
-    ) -> ProjectedL2Params {
+impl<Filter, Shifts, Layout> StoredForm<Filter, Shifts, Layout> {
+    fn into_params(self, (challenge_filter, shifts, layout): FormTail) -> ProjectedL2Params {
         ProjectedL2Params {
             response_acceptance_cap: self.response_acceptance_cap,
             response_log_basis: self.response_log_basis,
@@ -369,6 +450,7 @@ impl<Filter, Shifts> StoredForm<Filter, Shifts> {
             pieces: self.pieces,
             challenge_filter,
             shifts,
+            layout,
         }
     }
 }
@@ -376,15 +458,23 @@ impl<Filter, Shifts> StoredForm<Filter, Shifts> {
 impl<'de> serde::Deserialize<'de> for ProjectedL2Params {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if deserializer.is_human_readable() {
-            let stored = StoredForm::<ChallengeFilter, ProjectedShifts>::deserialize(deserializer)?;
-            let (filter, shifts) = (stored.challenge_filter, stored.shifts);
-            return Ok(stored.into_params(filter, shifts));
+            let stored =
+                StoredForm::<ChallengeFilter, ProjectedShifts, ProjectedLayout>::deserialize(
+                    deserializer,
+                )?;
+            let tail = (stored.challenge_filter, stored.shifts, stored.layout);
+            return Ok(stored.into_params(tail));
         }
-        let mut stored = StoredForm::<BinaryFormTail, NoBinaryShifts>::deserialize(deserializer)?;
-        let (filter, shifts) = std::mem::take(&mut stored.challenge_filter)
+        let mut stored =
+            StoredForm::<BinaryFormTail, NoBinaryField, NoBinaryField>::deserialize(deserializer)?;
+        let tail = std::mem::take(&mut stored.challenge_filter)
             .split()
-            .ok_or_else(|| serde::de::Error::custom("a shifted form tail that shifts nothing"))?;
-        Ok(stored.into_params(filter, shifts))
+            .ok_or_else(|| {
+                serde::de::Error::custom(
+                    "a form tail that shifts nothing or names the default layout",
+                )
+            })?;
+        Ok(stored.into_params(tail))
     }
 }
 
@@ -516,6 +606,7 @@ impl ProjectedL2Params {
             pieces,
             challenge_filter,
             shifts: ProjectedShifts::default(),
+            layout: ProjectedLayout::default(),
         }))
     }
 
@@ -644,7 +735,11 @@ impl ProjectedL2Params {
             push_u128(bytes, piece.cap);
         }
         let filter = self.challenge_filter.descriptor_byte();
-        if self.shifts.is_none() {
+        if !self.layout.is_default() {
+            bytes.push(LAYOUT_PRESENT_OFFSET + filter);
+            bytes.push(self.shifts.flags());
+            bytes.push(self.layout.descriptor_byte());
+        } else if self.shifts.is_none() {
             bytes.push(filter);
         } else {
             bytes.push(SHIFTS_PRESENT_OFFSET + filter);

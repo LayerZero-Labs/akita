@@ -178,9 +178,10 @@ const TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z: [&CertifiedTopology; 6] = [
 ];
 
 /// The topologies [`ProjectionLayout::TwelveGroup`] tries, in order, at
-/// `nu_z` from each bound on: the band's own topology first, then the
-/// four-layer topologies with more lift headroom, so that a band from 14 on
-/// admits every energy the four-layer `12 × (15, 22, 22, 14)` admits.
+/// `nu_z` from each bound on: the band's own topology first, then shallower
+/// ones, whose deterministic `i64` bound admits larger caps and whose lift
+/// admits other energies, so that a band from 14 on admits every energy the
+/// four-layer `12 × (15, 22, 22, 14)` admits.
 const TWELVE_GROUP_TOPOLOGIES: [(u32, &[&CertifiedTopology]); 5] = [
     (MIN_NU_Z, &[&TOPOLOGY_2L_12X_15_14]),
     (
@@ -236,16 +237,13 @@ const _: () = {
 
 /// A family of certified topologies: the projections a plan may use.
 ///
-/// The layout and the plan inputs determine the plan. The default,
-/// [`Self::FourGroup`], is the layout of
-/// [`ProjectionPlan::select_for_modulus`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// The layout and the plan inputs determine the plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProjectionLayout {
     /// The four-group primaries `4 × (43, 40)` and `4 × (43, 43, 40)`; at
     /// modulus `Q64` up to `nu_z = 26`, the wider fallbacks when a primary
     /// admits no plan. [`ProjectionPlan::select_for_modulus`] selects this
     /// layout.
-    #[default]
     FourGroup,
     /// The four-layer primary `4 × (43, 43, 43, 40)` at modulus `Q128`, up
     /// to [`FOUR_LAYER_MAX_NU_Z`].

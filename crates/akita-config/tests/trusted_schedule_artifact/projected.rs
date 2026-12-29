@@ -394,6 +394,7 @@ fn project_level(
         pieces,
         challenge_filter: filter,
         shifts: ProjectedShifts::default(),
+        layout: Default::default(),
     });
 
     let ranks = (
