@@ -326,6 +326,23 @@ fn fixed_residual_rejects_missing_dimension_partial_rows_and_overflow() {
 }
 
 #[test]
+fn fixed_residual_rejects_an_inner_rank_below_the_collision_bound() {
+    // The headline layout needs rank 3 at d = 256. A committed A_res of
+    // rank 2 is a whole number of rows and meets the rank-two minimum, so
+    // only the certification of the ranks rejects it.
+    let input = AkitaZkL2Input {
+        min_inner_rows: 2 * 256,
+        ..fixed_residual_input()
+    };
+    let witness = input.residual_witness_len;
+    let pads = input.pad_cells + input.operand_pad_cells / 64;
+    assert!(matches!(
+        AkitaZkL2Plan::select_for_residual(fixed_residual_config(), &input, witness, pads, 4),
+        Err(AkitaError::InvalidSetup(message)) if message.contains("do not cover")
+    ));
+}
+
+#[test]
 fn fixed_residual_rejects_a_response_outside_the_floor_range() {
     // At the largest witness digit the response cap exceeds the signed
     // 20-bit range that the Q128 floor at D = 7 covers. D = 8 takes its
