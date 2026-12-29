@@ -207,6 +207,18 @@ pub struct ReplayLevel {
     pub opening: ReplayOpening,
     pub challenge_filter: ChallengeFilter,
     pub payload_mode: CommitmentPayloadMode,
+    /// The digits the opening digits `ê` and the inner-image digits `t̂`
+    /// store, when the replay names them: a shifted segment past its
+    /// canonical depth stores a carry plane.
+    pub field_digits: Option<FieldDigits>,
+}
+
+/// Extension seam: projected L2 norm check (#538). The stored depths of a
+/// replayed level's field segments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldDigits {
+    pub opening: usize,
+    pub inner_image: usize,
 }
 
 impl ReplayLevel {
@@ -244,6 +256,10 @@ impl ReplayLevel {
                 .is_none_or(|positions| params.blocks().positions_per_block == positions)
             && stored.challenge_filter == self.challenge_filter
             && params.payload_mode == self.payload_mode
+            && self.field_digits.is_none_or(|digits| {
+                params.open().digits.num_digits == digits.opening
+                    && params.outer().digits.num_digits == digits.inner_image
+            })
     }
 }
 

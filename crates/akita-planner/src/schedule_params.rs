@@ -78,8 +78,8 @@ pub(crate) use candidate::{
     derive_unpruned_fold_candidates_for_oracle, derive_unpruned_terminal_candidates_for_oracle,
 };
 pub(crate) use objective::{select_complete_candidate, CompleteObjectiveBound};
+pub use projected_offer::{FieldDigits, ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
 pub(crate) use projected_offer::{GuidedForm, ProjectedL2Offer, ProjectedSplit, ProjectedSplits};
-pub use projected_offer::{ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
 #[cfg(feature = "test-support")]
 pub use relation_transition::TestRelationModeFilter;
 pub(crate) use relation_transition::{

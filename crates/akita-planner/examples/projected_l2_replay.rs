@@ -4,27 +4,35 @@
 //!
 //! ```text
 //! cargo run --release -p akita-planner --features catalog-gen,akita-params/projected-l2 \
-//!     --example projected_l2_replay -- <study.json> [row] [--linf-root] [--prefix <levels>]
+//!     --example projected_l2_replay -- <study.json> [row] [--linf-root] [--prefix <levels>] \
+//!     [--study-depths] [--free]
 //! ```
 //!
 //! `study.json` is a study output (`fp128-dense-26.json`, `fp128-onehot-30.json`
 //! or `fp64-dense-26.json`); `row` defaults to `recommended`. `--linf-root`
 //! replaces the replayed root with the planner's best L∞ root. `--prefix k`
 //! replays the first `k` levels and searches the rest, which finds the first
-//! level the planner refuses.
+//! level the planner refuses. `--study-depths` makes each replayed level
+//! whose row names its `ê` and `t̂` depths store them, which tells a shifted
+//! segment's carry plane apart from the canonical depth. `--free` plans
+//! under the row's placement without replaying it, the planner's own
+//! schedule to compare against the row. A level whose row gives no
+//! `positions` searches its split. The report gives each level's live blocks
+//! and whether the planned schedule passes the audit.
 #![expect(clippy::print_stdout, reason = "the example prints its report")]
 
 use std::collections::BTreeSet;
 
-use akita_config::{policy_of, proof_optimized, CommitmentConfig};
+use akita_config::{policy_of, proof_optimized, CommitmentConfig, ValidatedScheduleCatalog};
 use akita_params::{
     ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode, CommitmentRingDims,
-    PlannedFoldSchedule, PolynomialGroupLayout, ProjectedL2Levels, ProjectedL2Placement,
-    ProjectedResponseDigits, ScheduleLookupKey, SisTableDigest, TerminalResponsePolicyId,
+    CommittedGroupBatchProfile, GroupCommitPhaseParams, PlannedFoldSchedule, PolynomialGroupLayout,
+    ProjectedL2Levels, ProjectedL2Placement, ProjectedResponseDigits, ScheduleLookupKey,
+    SisTableDigest, TerminalResponsePolicyId,
 };
 use akita_planner::{
-    find_schedule_replaying, PlannerPolicy, ProjectedL2Replay, ReplayLevel, ReplayOpening,
-    ReplayRoot,
+    find_schedule_replaying, find_schedule_with_objective, FieldDigits, PlannerPolicy,
+    ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot,
 };
 use serde_json::{json, Value};
 
@@ -32,6 +40,10 @@ struct Options {
     row: String,
     root: ReplayRoot,
     prefix: Option<usize>,
+    /// Whether each replayed level stores the study's `ê` and `t̂` depths.
+    study_depths: bool,
+    /// Whether to plan freely under the row's placement, without the replay.
+    free: bool,
 }
 
 fn usize_at(value: &Value, path: &[&str]) -> Result<usize, String> {
@@ -57,8 +69,9 @@ fn u32_at(value: &Value, path: &[&str]) -> Result<Option<u32>, String> {
 }
 
 /// The planner's form for one study level, and what of the level it cannot
-/// express.
-fn replay_level(level: &Value) -> Result<(ReplayLevel, Vec<String>), String> {
+/// express. With `study_depths`, the level stores the study's `ê` and `t̂`
+/// depths.
+fn replay_level(level: &Value, study_depths: bool) -> Result<(ReplayLevel, Vec<String>), String> {
     let mut unexpressed = Vec::new();
     if level.get("norm_route").and_then(Value::as_str) != Some("projected-l2") {
         return Err(format!("level route {:?}", level.get("norm_route")));
@@ -108,13 +121,49 @@ fn replay_level(level: &Value) -> Result<(ReplayLevel, Vec<String>), String> {
                 outer: usize_at(level, &["ring_dims", "B"])?,
                 opening: usize_at(level, &["ring_dims", "D"])?,
             },
-            positions_per_block: Some(usize_at(level, &["positions"])?),
+            positions_per_block: usize_at(level, &["positions"]).ok(),
             opening,
             challenge_filter,
             payload_mode,
+            field_digits: match (
+                usize_at(level, &["digits", "e"]),
+                usize_at(level, &["digits", "t"]),
+            ) {
+                (Ok(opening), Ok(inner_image)) if study_depths => Some(FieldDigits {
+                    opening,
+                    inner_image,
+                }),
+                _ => None,
+            },
         },
         unexpressed,
     ))
+}
+
+/// Whether the planned schedule passes the audit a catalog row loads
+/// through, or the audit's refusal.
+fn audit<Cfg: CommitmentConfig>(
+    key: &ScheduleLookupKey,
+    planned: &PlannedFoldSchedule,
+    policy: &PlannerPolicy,
+) -> String {
+    let profiles =
+        GroupCommitPhaseParams::try_from_params(key.final_group, &planned.schedule.root.params)
+            .map(|final_group| CommittedGroupBatchProfile {
+                final_group,
+                precommitteds: key.precommitteds.clone(),
+            });
+    match profiles.and_then(|profiles| {
+        ValidatedScheduleCatalog::try_new(
+            Cfg::schedule_family_name(),
+            [(profiles, planned.schedule.clone())],
+            policy,
+            Cfg::ring_challenge_config,
+        )
+    }) {
+        Ok(_) => "passed".into(),
+        Err(error) => format!("{error:?}"),
+    }
 }
 
 fn level_bytes(planned: &PlannedFoldSchedule) -> Vec<usize> {
@@ -151,6 +200,7 @@ fn planned_levels(planned: &PlannedFoldSchedule) -> Vec<Value> {
                 "filter": format!("{:?}", params.projected_l2.as_ref().map(|p| p.challenge_filter)),
                 "payload": format!("{:?}", params.payload_mode),
                 "positions_per_block": params.blocks().positions_per_block,
+                "live_blocks": params.blocks().live_blocks,
                 "bytes": bytes.get(index),
             })
         })
@@ -168,6 +218,7 @@ fn study_level(level: &Value) -> Value {
         "filtered": level.pointer("/challenge/filtered"),
         "payload": level.get("commitment"),
         "positions": level.get("positions"),
+        "live_blocks": level.get("blocks"),
         "bytes": level.pointer("/bytes/total"),
     })
 }
@@ -184,7 +235,7 @@ fn replay<Cfg: CommitmentConfig>(
     let mut levels = Vec::new();
     let mut unexpressed = Vec::new();
     for (index, level) in study_levels.iter().enumerate() {
-        let (replayed, missing) = replay_level(level)?;
+        let (replayed, missing) = replay_level(level, options.study_depths)?;
         levels.push(replayed);
         unexpressed.extend(
             missing
@@ -241,8 +292,11 @@ fn replay<Cfg: CommitmentConfig>(
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(num_vars));
     let source = Cfg::committed_source_contract().map_err(|error| format!("{error:?}"))?;
     let started = std::time::Instant::now();
-    let planned =
-        find_schedule_replaying(&key, source, &policy, Cfg::ring_challenge_config, &replay);
+    let planned = if options.free {
+        find_schedule_with_objective(&key, source, &[], &policy, Cfg::ring_challenge_config)
+    } else {
+        find_schedule_replaying(&key, source, &policy, Cfg::ring_challenge_config, &replay)
+    };
     let seconds = started.elapsed().as_secs_f64();
     let study: Vec<Value> = study_levels.iter().map(study_level).collect();
     Ok(match planned {
@@ -250,10 +304,16 @@ fn replay<Cfg: CommitmentConfig>(
             let estimate = &planned.estimate;
             json!({
                 "status": "planned",
+                "audit": audit::<Cfg>(&key, &planned, &policy),
                 "seconds": seconds,
                 "unexpressed": unexpressed,
                 "model_bytes": estimate.estimated_proof_payload_bytes().map_err(|error| format!("{error:?}"))?,
                 "objective_bytes": objective.proof_bytes,
+                "objective": {
+                    "first_direct_setup_capacity": objective.first_direct_setup_capacity,
+                    "setup_field_elements": objective.setup_field_elements,
+                    "exact_score": objective.exact_score.to_string(),
+                },
                 "study_bytes": row.get("total_bytes"),
                 "terminal_bytes": estimate.estimated_terminal_direct_payload_bytes
                     + estimate.estimated_terminal_response_payload_bytes,
@@ -277,17 +337,21 @@ fn replay<Cfg: CommitmentConfig>(
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let path = args
-        .next()
-        .ok_or("usage: projected_l2_replay <study.json> [row] [--linf-root] [--prefix k]")?;
+    let path = args.next().ok_or(
+        "usage: projected_l2_replay <study.json> [row] [--linf-root] [--prefix k] [--study-depths] [--free]",
+    )?;
     let mut options = Options {
         row: "recommended".into(),
         root: ReplayRoot::Replayed,
         prefix: None,
+        study_depths: false,
+        free: false,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--linf-root" => options.root = ReplayRoot::Linf,
+            "--study-depths" => options.study_depths = true,
+            "--free" => options.free = true,
             "--prefix" => {
                 options.prefix = Some(
                     args.next()
@@ -319,7 +383,7 @@ fn main() -> Result<(), String> {
     };
     println!(
         "{}",
-        json!({"case": case, "row": options.row, "root": format!("{:?}", options.root), "prefix": options.prefix, "report": report})
+        json!({"case": case, "row": options.row, "root": format!("{:?}", options.root), "prefix": options.prefix, "free": options.free, "report": report})
     );
     Ok(())
 }
