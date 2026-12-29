@@ -5,7 +5,6 @@
 //! [`transport`] computes the Gaussian response width and its caps.
 
 mod hiding;
-mod residual;
 mod schedule;
 pub mod transport;
 
@@ -13,10 +12,7 @@ pub use hiding::{
     blinding_cols_for, eval_blinding_cols, outer_blinding_cols, DigitAlphabet, HiddenImage,
     HiddenRows,
 };
-pub use residual::ResidualGeometry;
-pub use schedule::{
-    witness_group_count, AdmittedZkSchedule, MaskedFoldSizing, ZkOpeningSchedule, MASKED_LOG_BASIS,
-};
+pub use schedule::{witness_group_count, MaskedFoldSizing, ZkOpeningSchedule, MASKED_LOG_BASIS};
 
 use akita_error::AkitaError;
 

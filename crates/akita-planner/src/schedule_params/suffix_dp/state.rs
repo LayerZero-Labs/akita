@@ -410,8 +410,8 @@ pub(crate) struct SuffixCtx<'a> {
 pub(crate) enum RootOffload {
     /// Price both direct and offloaded root edges.
     Priced,
-    /// Require a setup-prefixed successor, including for inherited batches.
-    Forced { required_elements: usize },
+    /// Require a setup-prefixed successor.
+    Forced,
 }
 
 #[derive(Clone, Copy)]

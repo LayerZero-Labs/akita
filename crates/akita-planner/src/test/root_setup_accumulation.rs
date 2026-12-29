@@ -5,36 +5,6 @@ use akita_config::{
 use akita_params::{ChunkedWitnessCfg, CommittedGroupBatchProfile};
 
 #[test]
-fn root_setup_batch_accepts_an_exact_fit_and_rejects_an_impossible_demand() {
-    type Recursive = RecursiveCommitmentConfig<akita_config::proof_optimized::fp32::Dense>;
-    let chunking = ChunkedWitnessCfg::default_non_chunked();
-    let policy = policy_of::<Recursive>(chunking);
-    let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(30));
-    let catalog =
-        akita_config::test_support::workspace_schedule_catalog::<Recursive>(chunking).unwrap();
-    let baseline = catalog.resolve_key(&key).unwrap().schedule();
-    let prefix = baseline.recursive_folds[0].params.setup_prefix().unwrap();
-    let capacity = prefix.n_prefix().unwrap();
-    // The inherited stream fits only because the committed slot is padded.
-    assert!(prefix.setup_natural_len.unwrap() < capacity);
-    let plan = |required_elements| {
-        find_root_setup_batch_schedule(
-            &key,
-            required_elements,
-            Recursive::committed_source_contract().unwrap(),
-            &[],
-            &policy,
-            Recursive::ring_challenge_config,
-        )
-    };
-    assert_eq!(plan(capacity).expect("exact fit").schedule, *baseline);
-    assert!(matches!(
-        plan(usize::MAX),
-        Err(AkitaError::UnsupportedSchedule(_))
-    ));
-}
-
-#[test]
 fn root_accumulation_reuses_the_existing_offloaded_successor_search() {
     type Recursive = RecursiveCommitmentConfig<Dense>;
     let chunking = ChunkedWitnessCfg::default_non_chunked();
