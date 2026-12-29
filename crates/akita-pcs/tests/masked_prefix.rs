@@ -784,14 +784,14 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         );
         assert_eq!(
             relation
-                .first_violation(pads.pads(), &[residual.witness_eval])
+                .first_violation(pads.pads(), &residual.witness_eval[..])
                 .unwrap(),
             None,
             "all lowered stage checks and the cut row hold"
         );
         assert!(
             relation
-                .first_violation(pads.pads(), &[residual.witness_eval + F::one()])
+                .first_violation(pads.pads(), &[residual.witness_eval[0] + F::one()])
                 .unwrap()
                 .is_some(),
             "perturbing Witness(0) must violate the cut row"
@@ -879,7 +879,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 .append_rows(&mut changed_relation)
                 .unwrap();
             assert!(changed_relation
-                .first_violation(pads.pads(), &[residual.witness_eval])
+                .first_violation(pads.pads(), &residual.witness_eval[..])
                 .unwrap()
                 .is_some());
         }
@@ -931,7 +931,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                         .expect("lower mutated prefix rows");
                     assert!(
                         mut_relation
-                            .first_violation(pads.pads(), &[residual.witness_eval])
+                            .first_violation(pads.pads(), &residual.witness_eval[..])
                             .unwrap()
                             .is_some(),
                         "mutated masked wire must violate the residual relation"
@@ -967,7 +967,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                     .unwrap();
                 assert!(
                     relation
-                        .first_violation(pads.pads(), &[residual.witness_eval])
+                        .first_violation(pads.pads(), &residual.witness_eval[..])
                         .unwrap()
                         .is_some(),
                     "other masked evaluations must violate the residual relation"
@@ -1163,7 +1163,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
 
         let direct_mle = evaluate_mle_high_to_low(&residual.w_k, residual.point.as_slice());
         assert_eq!(
-            direct_mle, residual.witness_eval,
+            direct_mle, residual.witness_eval[0],
             "exported residual witness w_k must evaluate to witness_eval at residual.point"
         );
 

@@ -38,13 +38,19 @@ use zeroize::Zeroizing;
 /// The digit alphabets come from the schedule's [`ResidualGeometry`], which
 /// also places the public spans of `w_k` and the opening rows for the
 /// Σ-protocol.
-pub struct ResidualOpening<F, E> {
+///
+/// The fields are public because the residual back end takes this value
+/// apart field by field. Every secret field holds a buffer that wipes on
+/// drop, so a buffer moved out keeps wiping.
+pub struct ResidualOpening<F, E: Copy> {
     /// The last masked level.
     pub cut_level: u32,
     /// The evaluation point ([`akita_types::residual_point`]).
     pub point: Point<HIGH_TO_LOW, E>,
-    /// `w̃_k(point)`, the cut level's witness evaluation.
-    pub witness_eval: E,
+    /// `w̃_k(point)`, the cut level's witness evaluation and the value of the
+    /// residual relation's `Witness(0)`, as one secret value that wipes on
+    /// drop.
+    pub witness_eval: Secret<Vec<E>>,
     /// `u_res`, the raw outer commitment.
     pub residual_commitment: Vec<F>,
     /// `cm(u_res)`, the cut level's message for `u_res`.
@@ -395,7 +401,7 @@ where
             ResidualOpening {
                 cut_level,
                 point: akita_types::residual_point(public.sumcheck_challenges, w_k.len()),
-                witness_eval: public.opening,
+                witness_eval: Secret::new(vec![public.opening], true),
                 residual_commitment: residual_commitment.coeffs().to_vec(),
                 residual_payload,
                 stage2_oracle_weights: oracle_weights
