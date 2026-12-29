@@ -304,105 +304,77 @@ fn zk_catalog_digest_and_encodings_bind_default_root_source_basis() {
     assert_ne!(original.view, alternate.view);
 }
 
-#[test]
-fn catalog_constructor_binds_default_root_source_basis() {
-    let same_policy = &ALT_BASIS_SAME_POLICY.catalog;
-    assert_admission_error(
-        TrustedScheduleCatalog::<TestZkOneHot>::new(same_policy.clone(), CHUNKING)
-            .expect_err("new must reject mismatched ZK root producer contract"),
-    );
+/// The three entry points that load a catalog.
+#[derive(Clone, Copy, Debug)]
+enum Loader {
+    Constructor,
+    Artifact,
+    VerifierView,
+}
 
-    let alt_source = TestZkOneHotAltDefaultBasis::committed_source_contract().unwrap();
-    same_policy
-        .validate_binding_admitting(
-            OneHot::schedule_family_name(),
-            &zk_policy_for::<OneHot>(),
-            OneHot::ring_challenge_config,
-            ScheduleAdmission::ZeroKnowledge(alt_source),
-        )
-        .expect("validate_binding_admitting accepts matching root producer contract");
+impl Loader {
+    fn trusted<Cfg: CommitmentConfig>(
+        self,
+        row: &SingleRowCatalog,
+    ) -> Result<TrustedScheduleCatalog<Cfg>, AkitaError> {
+        match self {
+            Self::Constructor => TrustedScheduleCatalog::new(row.catalog.clone(), CHUNKING),
+            Self::Artifact => TrustedScheduleCatalog::from_artifact_bytes(&row.json, CHUNKING),
+            Self::VerifierView => TrustedScheduleCatalog::from_verifier_view(&row.view, CHUNKING),
+        }
+    }
 
-    let own_policy = &ALT_BASIS_OWN_POLICY.catalog;
-    let bound =
-        TrustedScheduleCatalog::<TestZkOneHotAltDefaultBasis>::new(own_policy.clone(), CHUNKING)
-            .expect("alternate-basis config binds its ZK catalog");
-    assert_eq!(bound.catalog_digest(), own_policy.catalog_digest());
-    assert!(TrustedScheduleCatalog::<TestZkOneHot>::new(own_policy.clone(), CHUNKING).is_err());
+    fn admitting(
+        self,
+        row: &SingleRowCatalog,
+        admission: ScheduleAdmission,
+    ) -> Result<ValidatedScheduleCatalog, AkitaError> {
+        let family = OneHot::schedule_family_name();
+        let policy = zk_policy_for::<OneHot>();
+        let challenges = OneHot::ring_challenge_config;
+        match self {
+            Self::Constructor => row
+                .catalog
+                .validate_binding_admitting(family, &policy, challenges, admission)
+                .map(|()| row.catalog.clone()),
+            Self::Artifact => ValidatedScheduleCatalog::from_artifact_bytes_admitting(
+                &row.json, family, &policy, challenges, admission,
+            ),
+            Self::VerifierView => ValidatedScheduleCatalog::from_verifier_view_admitting(
+                &row.view, family, &policy, challenges, admission,
+            ),
+        }
+    }
 }
 
 #[test]
-fn catalog_artifact_loader_binds_default_root_source_basis() {
+fn every_catalog_loader_binds_default_root_source_basis() {
     let same_policy = &*ALT_BASIS_SAME_POLICY;
-    assert_admission_error(
-        TrustedScheduleCatalog::<TestZkOneHot>::from_artifact_bytes(&same_policy.json, CHUNKING)
-            .expect_err("from_artifact_bytes must reject mismatched ZK root producer contract"),
-    );
-
+    let own_policy = &*ALT_BASIS_OWN_POLICY;
     let alt_source = TestZkOneHotAltDefaultBasis::committed_source_contract().unwrap();
     let admission = ScheduleAdmission::ZeroKnowledge(alt_source);
-    let decoded = ValidatedScheduleCatalog::from_artifact_bytes_admitting(
-        &same_policy.json,
-        OneHot::schedule_family_name(),
-        &zk_policy_for::<OneHot>(),
-        OneHot::ring_challenge_config,
-        admission,
-    )
-    .expect("JSON loader accepts matching root producer contract");
-    assert_eq!(
-        decoded.catalog_digest(),
-        same_policy.catalog.catalog_digest()
-    );
-    assert_eq!(decoded.admission(), admission);
+    for loader in [Loader::Constructor, Loader::Artifact, Loader::VerifierView] {
+        assert_admission_error(
+            loader
+                .trusted::<TestZkOneHot>(same_policy)
+                .expect_err("mismatched ZK root producer contract"),
+        );
 
-    let own_policy = &*ALT_BASIS_OWN_POLICY;
-    let bound = TrustedScheduleCatalog::<TestZkOneHotAltDefaultBasis>::from_artifact_bytes(
-        &own_policy.json,
-        CHUNKING,
-    )
-    .expect("alternate-basis config loads its ZK JSON");
-    assert_eq!(bound.catalog_digest(), own_policy.catalog.catalog_digest());
-    assert!(TrustedScheduleCatalog::<TestZkOneHot>::from_artifact_bytes(
-        &own_policy.json,
-        CHUNKING
-    )
-    .is_err());
-}
+        let decoded = loader
+            .admitting(same_policy, admission)
+            .unwrap_or_else(|err| panic!("{loader:?} rejects the matching contract: {err}"));
+        assert_eq!(
+            decoded.catalog_digest(),
+            same_policy.catalog.catalog_digest()
+        );
+        assert_eq!(decoded.admission(), admission);
 
-#[test]
-fn catalog_verifier_view_loader_binds_default_root_source_basis() {
-    let same_policy = &*ALT_BASIS_SAME_POLICY;
-    assert_admission_error(
-        TrustedScheduleCatalog::<TestZkOneHot>::from_verifier_view(&same_policy.view, CHUNKING)
-            .expect_err("from_verifier_view must reject mismatched ZK root producer contract"),
-    );
-
-    let alt_source = TestZkOneHotAltDefaultBasis::committed_source_contract().unwrap();
-    let admission = ScheduleAdmission::ZeroKnowledge(alt_source);
-    let decoded = ValidatedScheduleCatalog::from_verifier_view_admitting(
-        &same_policy.view,
-        OneHot::schedule_family_name(),
-        &zk_policy_for::<OneHot>(),
-        OneHot::ring_challenge_config,
-        admission,
-    )
-    .expect("AKSCVFY3 loader accepts matching root producer contract");
-    assert_eq!(
-        decoded.catalog_digest(),
-        same_policy.catalog.catalog_digest()
-    );
-    assert_eq!(decoded.admission(), admission);
-
-    let own_policy = &*ALT_BASIS_OWN_POLICY;
-    let bound = TrustedScheduleCatalog::<TestZkOneHotAltDefaultBasis>::from_verifier_view(
-        &own_policy.view,
-        CHUNKING,
-    )
-    .expect("alternate-basis config loads its ZK verifier view");
-    assert_eq!(bound.catalog_digest(), own_policy.catalog.catalog_digest());
-    assert!(
-        TrustedScheduleCatalog::<TestZkOneHot>::from_verifier_view(&own_policy.view, CHUNKING)
-            .is_err()
-    );
+        let bound = loader
+            .trusted::<TestZkOneHotAltDefaultBasis>(own_policy)
+            .unwrap_or_else(|err| panic!("{loader:?} rejects the alternate-basis config: {err}"));
+        assert_eq!(bound.catalog_digest(), own_policy.catalog.catalog_digest());
+        assert!(loader.trusted::<TestZkOneHot>(own_policy).is_err());
+    }
 }
 
 #[test]
