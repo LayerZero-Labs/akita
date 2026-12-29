@@ -23,27 +23,32 @@ pub const PROJECTED_L2_SCHEDULE_ARTIFACT_SET: &str = "schedules-projected-l2";
 pub const PROJECTED_L2_SCHEDULE_CATALOG_SNAPSHOT: &str = "schedule-catalog-projected-l2.tsv";
 
 /// Extension seam: projected L2 norm check (#538). Where the planner places
-/// a projected-L2 level, the response digits it gives that level and the
-/// rings B and D may take in its schedule. A policy without one places none.
+/// projected-L2 levels, the response digits it gives them and the rings B
+/// and D their forms may take. A policy without one places none.
 ///
 /// The planner offers projected-L2 folds beside the digit-range ones at the
-/// levels and in the response digits `levels` names: the root at 0, whose
-/// cells the committed source bounds, and otherwise a level after a
-/// digit-range fold. It ends no schedule at the level that reads a
-/// projected-L2 witness. The placement only adds candidates, so the planned
-/// schedule is never worse under the policy's selection objective (setup,
-/// then exact work score, then proof bytes) than the one planned without it;
-/// its proof bytes do not grow while its setup and score tie.
+/// levels and in the response digits `levels` names. At one level
+/// ([`ProjectedL2Levels::At`]) that is the root at 0, whose cells the
+/// committed source bounds, or a level after a digit-range fold; the
+/// placement only adds candidates there, so the planned schedule is never
+/// worse under the policy's selection objective (setup, then exact work
+/// score, then proof bytes) than the one planned without it. At every level
+/// ([`ProjectedL2Levels::Every`]) a projected-L2 level may also follow
+/// another, and a level reading a projected-L2 witness takes a projected-L2
+/// form or the terminal; the planner plans the schedule without a placement
+/// first and searches the placed forms within its setup, so that schedule
+/// bounds the result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectedL2Placement {
     /// The levels the planner offers projected-L2 forms at, and their
     /// response digits.
     pub levels: ProjectedL2Levels,
-    /// The ring dimensions B and D may take at every level of a schedule
-    /// with a placement, ascending, beside the B and D domains of the
-    /// policy's ring-dimension schedule; the planner offers each one that
-    /// divides the level's `d_A`, fits the role's ceiling and, when narrow,
-    /// has a key in the policy's L∞ table.
+    /// The ring dimensions B and D of a placed level's projected-L2 forms
+    /// may take, ascending, beside the B and D domains of the policy's
+    /// ring-dimension schedule; the planner offers each one that divides the
+    /// level's `d_A` and, when narrow, has a key in the policy's L∞ table,
+    /// above the ring the level before took too. The levels after a form
+    /// that takes one outside the policy's domain may keep it.
     pub outer_opening_ring_dims: &'static [usize],
     /// The opening radices `2^b` a projected-L2 level may take, inclusive,
     /// in place of the policy's opening range, which the level's L∞ forms
@@ -135,10 +140,49 @@ pub enum ProjectedL2Levels {
     /// levels in a schedule: each level takes its cheapest form among its
     /// projected-L2 and L∞ forms, and a projected-L2 level may read a
     /// projected-L2 witness at its closed bound. The planner offers the
-    /// response digits its every-level table names, at every split of each
-    /// level, and searches within the setup field elements of the schedule
-    /// it plans without a placement.
+    /// response digits of [`ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS`],
+    /// which the policy digest writes, at every split of each level, and
+    /// searches within the setup field elements of the schedule it plans
+    /// without a placement.
     Every,
+}
+
+impl ProjectedL2Levels {
+    /// The response digits [`ProjectedL2Levels::Every`] offers at each
+    /// level: the direct route, and splits around those of the projected-L2
+    /// study's recommended schedules for the dense fp128 and fp64 and the
+    /// one-hot fp128 shapes, whose recursive levels store `δ = 2` digits of
+    /// radix `2^5` or `2^6`, whose roots store `δ = 4` digits of radix
+    /// `2^6`, and whose fp64 shape stores one level in `δ = 4` digits of
+    /// radix `2^2`. Each response digits offered multiplies the search
+    /// states of every later level, whose witness bounds it sets.
+    pub const EVERY_LEVEL_RESPONSE_DIGITS: [ProjectedResponseDigits; 7] = [
+        ProjectedResponseDigits::Direct,
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 4,
+        },
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 5,
+        },
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 6,
+        },
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 4,
+            log_basis: 2,
+        },
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 4,
+            log_basis: 5,
+        },
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 4,
+            log_basis: 6,
+        },
+    ];
 }
 
 /// Extension seam: projected L2 norm check (#538). The response digits `ẑ` a

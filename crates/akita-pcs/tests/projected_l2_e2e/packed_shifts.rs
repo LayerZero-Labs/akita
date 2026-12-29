@@ -96,17 +96,17 @@ impl Shifts {
         let modulus = lp.inner().matrix.sis_modulus_profile().modulus();
         let stored = lp.projected_l2.as_mut().unwrap();
         if self.response {
-            stored.shift_response(response).unwrap();
+            assert!(stored.shift_response(response).unwrap());
         }
         if self.opening {
-            stored
+            assert!(stored
                 .shift_field_segment(ProjectedCells::Opening, opening, modulus)
-                .unwrap();
+                .unwrap());
         }
         if self.inner_image {
-            stored
+            assert!(stored
                 .shift_field_segment(ProjectedCells::InnerImage, inner_image, modulus)
-                .unwrap();
+                .unwrap());
         }
         stored.shifts.compression_flip = self.flip;
     }

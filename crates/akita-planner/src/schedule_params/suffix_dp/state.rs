@@ -630,7 +630,11 @@ impl SuffixState<'_> {
                 .projected
                 .map_or(usize::MAX, |ancestor| ancestor.horizon)
                 .min(akita_params::AttemptMargin::horizon(
-                    params.projected_attempt_loss()?,
+                    params.projected_attempt_loss()?.ok_or_else(|| {
+                        AkitaError::Internal(
+                            "a projected-L2 candidate without an attempt loss".into(),
+                        )
+                    })?,
                 ))
                 .min(MAX_RECURSION_DEPTH + 1),
         }))

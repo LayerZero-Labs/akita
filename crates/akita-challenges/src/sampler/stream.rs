@@ -263,6 +263,24 @@ impl SparseChallengeShell {
     /// Returns [`AkitaError::InvalidSetup`] when `count` is zero, the pool
     /// size overflows, or the message exceeds the message limit.
     pub(crate) fn stream(&self, count: usize) -> Result<SparseChallengeStream, AkitaError> {
+        self.fitting_stream(count)?.ok_or_else(|| {
+            AkitaError::InvalidSetup(format!(
+                "sparse challenge message exceeds {MAX_MESSAGE_BYTES} bytes"
+            ))
+        })
+    }
+
+    /// [`Self::stream`], with `None` when the message exceeds the message
+    /// limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when `count` is zero or the pool
+    /// size overflows.
+    pub(crate) fn fitting_stream(
+        &self,
+        count: usize,
+    ) -> Result<Option<SparseChallengeStream>, AkitaError> {
         if count == 0 {
             return Err(AkitaError::InvalidSetup(
                 "a sparse challenge message needs at least one challenge".into(),
@@ -272,22 +290,17 @@ impl SparseChallengeShell {
             None => count,
             Some(certificate) => pool_len(count, &certificate.pool)?,
         };
-        let message_len = candidates
+        Ok(candidates
             .checked_mul(self.candidate_bits)
             .and_then(|pool| checked::mul_add(count, self.symmetry_bits(), pool))
             .map(|bits| bits.div_ceil(WORD_BITS) * WORD_BYTES)
             .filter(|&bytes| bytes <= MAX_MESSAGE_BYTES)
-            .ok_or_else(|| {
-                AkitaError::InvalidSetup(format!(
-                    "sparse challenge message exceeds {MAX_MESSAGE_BYTES} bytes"
-                ))
-            })?;
-        Ok(SparseChallengeStream {
-            shell: *self,
-            count,
-            candidates,
-            message_len,
-        })
+            .map(|message_len| SparseChallengeStream {
+                shell: *self,
+                count,
+                candidates,
+                message_len,
+            }))
     }
 }
 
@@ -333,16 +346,17 @@ impl SparseChallengeStream {
     /// Upper bound, in units of `2^-64`, on the probability that an honest
     /// message exhausts its pool at the certified rate: zero for an unfiltered
     /// family, which is never exhausted, and the certificate row's
-    /// pool-exhaustion table entry otherwise.
+    /// pool-exhaustion table entry otherwise, `None` when the count is past
+    /// the row's table.
     ///
     /// # Errors
     ///
-    /// [`AkitaError::UnsupportedSchedule`] when the count is past the row's
-    /// table.
+    /// [`AkitaError::Internal`] when the row's table disagrees with the
+    /// sampler's pool.
     #[cfg(feature = "projected-l2")]
-    pub fn exhaustion_bound(&self) -> Result<u64, AkitaError> {
+    pub fn exhaustion_bound(&self) -> Result<Option<u64>, AkitaError> {
         match self.shell.certificate {
-            None => Ok(0),
+            None => Ok(Some(0)),
             Some(certificate) => certificate
                 .pool_exhaustion
                 .bound(self.count, self.candidates),

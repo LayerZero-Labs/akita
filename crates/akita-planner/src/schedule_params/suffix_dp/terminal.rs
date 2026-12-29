@@ -256,13 +256,13 @@ fn projected_terminal_draw_cost(
         return Ok(None);
     }
     let rule = akita_params::FoldChallengeRule::ProjectedL2(filter);
-    let (family, loss) = match terminal_params
-        .fold_challenge_family(rule)
-        .and_then(|family| Ok((family, terminal_params.attempt_loss(rule)?)))
-    {
-        Ok(drawn) => drawn,
+    let family = match terminal_params.fold_challenge_family(rule) {
+        Ok(family) => family,
         Err(AkitaError::UnsupportedSchedule(_)) => return Ok(None),
         Err(error) => return Err(error),
+    };
+    let Some(loss) = terminal_params.attempt_loss(rule)? else {
+        return Ok(None);
     };
     let num_fold_levels = terminal_fold_level
         .checked_add(1)

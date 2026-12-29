@@ -151,6 +151,8 @@ impl ProjectedL2Route {
         }
     }
 }
+#[cfg(test)]
+pub(crate) use suffix_dp::ProjectedSource;
 pub(crate) use suffix_dp::{
     derive_selected_suffix_schedule, ProjectedAncestor, QuerySearch, ScheduleMemo,
     SetupFieldBudget, SuffixCtx, SuffixState, SuffixTopology, MAX_PRECOMMIT_OPENING_PRODUCTS,
@@ -256,9 +258,12 @@ pub(crate) fn dimension_candidates(
 
 /// Extension seam: projected L2 norm check (#538). The dimensions of a level
 /// whose B and D also take the rings `placed_rings`: each A dimension the
-/// level's domain admits, with B and D at every ring of `placed_rings` and of
-/// the role's domain that divides `d_A` and fits the role's ceiling (and
-/// `d_A` itself at a suffix level). Every ring of a placement has a key in
+/// level's domain admits, with B and D at every ring of `placed_rings` that
+/// divides `d_A`, above the role's ceiling too, and at every ring of the
+/// role's domain (and `d_A` itself at a suffix level) that divides `d_A` and
+/// fits the role's ceiling. A level that takes a placed ring above its
+/// predecessor's bounds every later level by it
+/// (`SuffixState::dimension_ceiling`). Every ring of a placement has a key in
 /// the policy's L∞ table, which the level and every later level, whose
 /// ceiling the level sets, key B and D in: the policy's own domains fix its
 /// table (`validate_ring_dimension_schedule`), and
@@ -281,12 +286,13 @@ pub(crate) fn placed_dimension_candidates(
         (schedule.potential_a_dimensions, ceiling)
     };
     let rings = |inner: usize, role_domain: &[usize], role_ceiling: usize| {
-        let mut rings: Vec<usize> = placed_rings
+        let mut rings: Vec<usize> = role_domain
             .iter()
-            .chain(role_domain)
             .copied()
             .chain(is_suffix_level.then_some(inner))
-            .filter(|&ring| ring <= role_ceiling && inner.is_multiple_of(ring))
+            .filter(|&ring| ring <= role_ceiling)
+            .chain(placed_rings.iter().copied())
+            .filter(|&ring| inner.is_multiple_of(ring))
             .collect();
         rings.sort_unstable();
         rings.dedup();
