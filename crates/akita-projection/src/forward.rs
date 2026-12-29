@@ -35,7 +35,7 @@
 //!
 //! The other layouts hold more fibers. The four-layer layout reaches 2^19 of
 //! them over `2^34`: on lanes, 352 MiB of lane rows and 688 MiB of widened
-//! rows, about 1.04 GiB at peak; otherwise 688 MiB each for layer zero's
+//! rows, 1,040 MiB at peak; otherwise 688 MiB each for layer zero's
 //! output and its collected tiles. The twelve-group layout reaches 2^17
 //! over `2^30`, on `(8192, 32, 16, 16, 16)`: 96 MiB of lane rows and
 //! 180 MiB of widened rows, 276 MiB at peak; otherwise 180 MiB each for the
