@@ -76,7 +76,7 @@ jobs:
     needs: policy
     if: needs.policy.outputs.run == 'true'
     runs-on: GitHubRunner-Large-Public
-    # The pass takes about 11 minutes. A hung test must not bill the runner up
+    # The pass takes about 13 minutes. A hung test must not bill the runner up
     # to the 6-hour default, every night.
     timeout-minutes: 30
     steps:
@@ -106,6 +106,14 @@ jobs:
             "$start_epoch" "$end_epoch" "$status" \
             > "$artifact_dir/timing-shard-1.json"
           exit "$status"
+      # The full Whiteout HVZK statistical test draws two million attempts.
+      # It is ignored in ordinary runs and reuses the build above.
+      - name: Run the HVZK transport distribution test
+        run: >-
+          cargo nextest run --lib --profile ci --cargo-profile ci-test --no-capture
+          --no-default-features --features parallel,disk-persistence,catalog-gen,transcript-keccak
+          --run-ignored only
+          -E 'package(akita-zk-prover) & test(=gaussian::transport::tests::transport_distribution)'
       - name: Upload test pass artifact
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
