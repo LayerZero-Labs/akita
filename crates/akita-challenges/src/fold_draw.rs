@@ -161,19 +161,23 @@ impl FoldChallengeFamily {
 
     /// Upper bound, in units of `2^-64`, on the probability that one honest
     /// draw of `count` challenges exhausts its pool at the certified rate; zero
-    /// for a family without an operator-norm filter.
+    /// for a family without an operator-norm filter. `None` when no draw of
+    /// `count` challenges fits: its message exceeds the message limit, or a
+    /// filtered `count` is past its certificate row's pool-exhaustion table.
     ///
     /// # Errors
     ///
-    /// [`AkitaError::UnsupportedSchedule`] when a filtered `count` is past its
-    /// certificate row's pool-exhaustion table, and
-    /// [`AkitaError::InvalidSetup`] when `count` is zero.
+    /// [`AkitaError::InvalidSetup`] when `count` is zero or the pool size
+    /// overflows.
     #[cfg(feature = "projected-l2")]
-    pub fn exhaustion_bound(&self, count: usize) -> Result<u64, AkitaError> {
+    pub fn exhaustion_bound(&self, count: usize) -> Result<Option<u64>, AkitaError> {
         match self.shell {
-            FamilyShell::SignedSparse(shell) => shell.stream(count)?.exhaustion_bound(),
+            FamilyShell::SignedSparse(shell) => match shell.fitting_stream(count)? {
+                Some(stream) => stream.exhaustion_bound(),
+                None => Ok(None),
+            },
             #[cfg(feature = "binary")]
-            FamilyShell::BinaryRoot { .. } => Ok(0),
+            FamilyShell::BinaryRoot { .. } => Ok(Some(0)),
         }
     }
 

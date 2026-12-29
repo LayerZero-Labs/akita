@@ -17,6 +17,9 @@ use rayon::prelude::*;
 
 const BATCH_ROWS: usize = 16;
 
+/// Largest selector byte count of an upper layer that streams in one pass.
+const ONE_PASS_BYTES: usize = 64 * 1024;
+
 /// Dot product using a single extension reduction for the Q64 claim field.
 #[inline]
 pub fn dot_product<F: Field + 'static>(a: &[F], b: &[F]) -> F {
@@ -231,10 +234,15 @@ impl<F: Field + 'static> UpperLayer<'_, F> {
     }
 
     /// The contraction from the selectors streamed from `key`, with `luts`
-    /// built over every group's boundary. A unit streams rows of one group
+    /// built over every group's boundary. A layer whose rows fit one tile and
+    /// whose selectors take at most [`ONE_PASS_BYTES`] streams in one pass
+    /// ([`Self::stream_one_pass`]). Otherwise a unit streams rows of one group
     /// ([`unit_rows`]) into one tile and adds its channels' partial sums.
     fn stream(&self, key: &[u8; 32], luts: &SelectorLuts<F>) -> Vec<F> {
         let width = self.width();
+        if width <= TILE && self.groups * self.rows * width <= ONE_PASS_BYTES {
+            return self.stream_one_pass(key, luts);
+        }
         let tiles = width.div_ceil(TILE);
         let unit_rows = unit_rows(self.rows, tiles);
         let splits = self.rows.div_ceil(unit_rows);
@@ -270,6 +278,45 @@ impl<F: Field + 'static> UpperLayer<'_, F> {
                 next
             },
         )
+    }
+
+    /// The contraction from one keystream over every group's selectors,
+    /// decoding each group's rows into one tile. One pass covers whole
+    /// ChaCha blocks, where a pass per row of a narrow layer would discard
+    /// part of a block at each row's ends.
+    fn stream_one_pass(&self, key: &[u8; 32], luts: &SelectorLuts<F>) -> Vec<F> {
+        let width = self.width();
+        let group_bytes = self.rows * width;
+        let mut bytes = vec![0; self.groups * group_bytes];
+        fill_at::<PROJECTION_CHACHA_ROUNDS>(
+            Backend::Portable,
+            key,
+            0,
+            &mut bytes,
+            &mut ChaChaScratch::default(),
+        );
+        let mut sums = [[0; 4]; TILE];
+        let mut values = [F::zero(); TILE];
+        let (sums, values) = (&mut sums[..width], &mut values[..width]);
+        let mut next = Vec::with_capacity(self.groups * self.c_in);
+        for (group, selectors) in bytes.chunks_exact(group_bytes).enumerate() {
+            let first_row = group * self.rows;
+            decode_rows(
+                luts,
+                first_row..first_row + self.rows,
+                selectors,
+                width,
+                (&mut *sums, &mut *values),
+                true,
+            );
+            finish_rows(luts, sums, values);
+            next.extend(
+                values
+                    .chunks_exact(self.radix)
+                    .map(|channel| dot_product(channel, self.eq)),
+            );
+        }
+        next
     }
 }
 
@@ -322,7 +369,8 @@ fn unit_rows(rows: usize, tiles: usize) -> usize {
 
 /// Decode into `values` the sum over `rows` of a row-major selector matrix of
 /// `width` columns, streamed from `key`, of each row's selectors through its
-/// table in `luts`, for the columns from `start`.
+/// table in `luts`, for the columns from `start`. When the columns are whole
+/// rows, one keystream pass covers a batch of rows.
 fn stream_tile<F: Field + 'static>(
     key: &[u8; 32],
     luts: &SelectorLuts<F>,
@@ -332,39 +380,77 @@ fn stream_tile<F: Field + 'static>(
     values: &mut [F],
 ) {
     let columns = values.len();
+    let whole_rows = start == 0 && columns == width;
     let mut bytes = [0; BATCH_ROWS * TILE];
     let mut scratch = ChaChaScratch::default();
     let mut sums = [[0; 4]; TILE];
     let sums = &mut sums[..columns];
     for (index, first) in rows.clone().step_by(BATCH_ROWS).enumerate() {
         let batch = first..rows.end.min(first + BATCH_ROWS);
-        for (row, dst) in batch.clone().zip(bytes.chunks_mut(TILE)) {
+        let stride = if whole_rows {
             fill_at::<PROJECTION_CHACHA_ROUNDS>(
                 Backend::Portable,
                 key,
-                (row * width + start) as u64,
-                &mut dst[..columns],
+                (first * width) as u64,
+                &mut bytes[..batch.len() * width],
                 &mut scratch,
             );
-        }
-        match luts {
-            SelectorLuts::Limbs(luts) => {
-                let luts = &luts[batch];
-                accum_selector_limb_rows(
+            width
+        } else {
+            for (row, dst) in batch.clone().zip(bytes.chunks_mut(TILE)) {
+                fill_at::<PROJECTION_CHACHA_ROUNDS>(
                     Backend::Portable,
-                    sums,
-                    &bytes,
-                    TILE,
-                    0,
-                    luts,
-                    index == 0,
+                    key,
+                    (row * width + start) as u64,
+                    &mut dst[..columns],
+                    &mut scratch,
                 );
             }
-            SelectorLuts::Field(luts) => {
-                accum_selector_field_rows(values, &bytes, TILE, 0, &luts[batch], index == 0);
-            }
+            TILE
+        };
+        decode_rows(
+            luts,
+            batch,
+            &bytes,
+            stride,
+            (&mut *sums, &mut *values),
+            index == 0,
+        );
+    }
+    finish_rows(luts, sums, values);
+}
+
+/// Add each of `rows` of `bytes`, `stride` apart, through its table in
+/// `luts`: into the limb sums `sums` for limb tables, into `values`
+/// otherwise; `first` starts the sums afresh.
+fn decode_rows<F: Field + 'static>(
+    luts: &SelectorLuts<F>,
+    rows: Range<usize>,
+    bytes: &[u8],
+    stride: usize,
+    (sums, values): (&mut [[u64; 4]], &mut [F]),
+    first: bool,
+) {
+    match luts {
+        SelectorLuts::Limbs(luts) => {
+            accum_selector_limb_rows(
+                Backend::Portable,
+                sums,
+                bytes,
+                stride,
+                0,
+                &luts[rows],
+                first,
+            );
+        }
+        SelectorLuts::Field(luts) => {
+            accum_selector_field_rows(values, bytes, stride, 0, &luts[rows], first);
         }
     }
+}
+
+/// Reduce the limb sums of [`decode_rows`] into `values`.
+fn finish_rows<F: Field + 'static>(luts: &SelectorLuts<F>, sums: &[[u64; 4]], values: &mut [F]) {
     if let SelectorLuts::Limbs(_) = luts {
         reduce_limbs(sums, values);
     }

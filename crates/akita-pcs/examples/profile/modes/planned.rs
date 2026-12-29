@@ -31,7 +31,7 @@ use std::time::Instant;
 
 /// The placement of `crates/akita-pcs/tests/projected_l2_e2e.rs`: fold level
 /// 2, two response digits of radix `2^8` on the digit-norm route, and B and D
-/// rings from 64 to 256.
+/// rings 64, 128 and 256 for the level's projected-L2 forms.
 const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
     levels: ProjectedL2Levels::At {
         fold_level: 2,

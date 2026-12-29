@@ -180,7 +180,7 @@ fn the_audit_refuses_a_projected_fold_below_its_honest_acceptance_cap() {
         let source = honest_source(&schedule, &policy, last);
         assert!(matches!(source, HonestSource::ProjectedL2 { .. }));
         let lp = &mut schedule.recursive_folds[last].params;
-        let energy = lp.honest_source_energy(source).unwrap() / 2;
+        let energy = lp.honest_source_energy(source).unwrap().unwrap() / 2;
         let log_basis = lp.open().digits.log_basis;
         *lp = projected_draw(lp, &policy, energy, log_basis, folds[last].draw);
         carry_output(&mut schedule, &policy, last);

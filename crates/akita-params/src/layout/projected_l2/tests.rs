@@ -1210,7 +1210,7 @@ fn shifted_segments(fixture: &Fixture, cells: &[ProjectedCells]) -> ProjectedL2P
             _ => fixture.lp.outer().digits,
         };
         let modulus = fixture.lp.inner().matrix.sis_modulus_profile().modulus();
-        stored.shift_field_segment(cells, digits, modulus).unwrap();
+        assert!(stored.shift_field_segment(cells, digits, modulus).unwrap());
     }
     stored
 }

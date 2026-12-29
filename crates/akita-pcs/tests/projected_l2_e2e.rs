@@ -394,20 +394,20 @@ fn planned_catalog<Cfg: CommitmentConfig>(
         // lowers, so the planned D still covers it.
         let digits = params.open().digits;
         let modulus = params.inner().matrix.sis_modulus_profile().modulus();
-        params
+        assert!(params
             .projected_l2
             .as_mut()
             .unwrap()
             .shift_field_segment(ProjectedCells::Opening, digits, modulus)
-            .unwrap();
+            .unwrap());
     }
     if edit == LevelEdit::Response {
-        params
+        assert!(params
             .projected_l2
             .as_mut()
             .unwrap()
             .shift_response(digits)
-            .unwrap();
+            .unwrap());
         // A is priced at the level's `cap_Z2`, which the shift changes; the
         // re-priced A keeps its rank, so the schedule's geometry stands.
         let rank = params.inner().matrix.output_rank();
@@ -1035,7 +1035,7 @@ fn project_fold(
 ) {
     let source = honest_source(schedule, policy, fold);
     let lp = &mut schedule.recursive_folds[fold].params;
-    let energy = lp.honest_source_energy(source).unwrap();
+    let energy = lp.honest_source_energy(source).unwrap().unwrap();
     *lp = projected_draw(lp, policy, energy, log_basis, draw);
     carry_output(schedule, policy, fold);
 }

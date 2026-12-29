@@ -70,23 +70,20 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
             } => {
                 bytes.extend_from_slice(b"projected-l2-placement");
                 write_u64(&mut bytes, fold_level as u64);
-                // The route's tag says whether a digit count and a radix follow.
-                match response_digits {
-                    ProjectedResponseDigits::Direct => write_u64(&mut bytes, 0),
-                    ProjectedResponseDigits::DigitNorm {
-                        fold_digits,
-                        log_basis,
-                    } => {
-                        write_u64(&mut bytes, 1);
-                        write_u64(&mut bytes, fold_digits as u64);
-                        write_u64(&mut bytes, u64::from(log_basis));
-                    }
+                write_response_digits(&mut bytes, response_digits);
+            }
+            // The tag names the planner's every-level search space beyond its
+            // response digits (chained projected-L2 levels at every split);
+            // a change to that space takes a new tag. The response digits
+            // table follows, so an edit to it changes the identity.
+            ProjectedL2Levels::Every => {
+                bytes.extend_from_slice(b"projected-l2-every-level-v1");
+                let table = ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS;
+                write_u64(&mut bytes, table.len() as u64);
+                for response_digits in table {
+                    write_response_digits(&mut bytes, response_digits);
                 }
             }
-            // The tag names the planner's every-level search space (its
-            // response digits table and chained projected-L2 levels); a
-            // change to that space takes a new tag.
-            ProjectedL2Levels::Every => bytes.extend_from_slice(b"projected-l2-every-level-v1"),
         }
         write_u64(&mut bytes, placement.outer_opening_ring_dims.len() as u64);
         for &ring in placement.outer_opening_ring_dims {
@@ -99,6 +96,21 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
         }
     }
     digest_descriptor_bytes(&bytes)
+}
+
+/// The route's tag says whether a digit count and a radix follow.
+fn write_response_digits(bytes: &mut Vec<u8>, response_digits: ProjectedResponseDigits) {
+    match response_digits {
+        ProjectedResponseDigits::Direct => write_u64(bytes, 0),
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits,
+            log_basis,
+        } => {
+            write_u64(bytes, 1);
+            write_u64(bytes, fold_digits as u64);
+            write_u64(bytes, u64::from(log_basis));
+        }
+    }
 }
 
 fn sis_modulus_profile_tag(family: akita_params::SisModulusProfileId) -> u64 {
@@ -306,7 +318,7 @@ mod tests {
         );
         assert_eq!(
             hex(ProjectedL2Levels::Every),
-            "0457a0bc690ec0abfedcf6845ef4c880c66ac9f1497e998b984474b573588e2a"
+            "55e17701b045166942af5a69808dc0492dee29269c2da84967be59d76884307b"
         );
     }
 
