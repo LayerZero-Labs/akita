@@ -168,7 +168,8 @@ fn check_sigma<
     )
     .expect("sigma prove must succeed");
 
-    assert!(out.attempts_used >= 1);
+    #[cfg(feature = "profiling")]
+    assert!(out.timings.attempts >= 1);
     assert_eq!(out.z.len(), wit_layout.n_z);
     assert_eq!(out.aux.len(), wit_layout.n_aux);
     assert!(out.aux.iter().all(|&d| d == 0 || d == -1));

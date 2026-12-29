@@ -2,9 +2,9 @@ use super::*;
 use akita_constant_time::run_secret;
 use akita_error::checked::ceil_log2;
 use akita_types::zk::ImageCompression;
-use std::time::Instant;
 
 use crate::completion::SharedCompletionCoordinates;
+use crate::profile::Stopwatch;
 
 use crate::gaussian::transport::{accept, start, TransportSampler};
 use crate::gaussian::{SamplerPlan, SecretRng};
@@ -15,9 +15,12 @@ mod secret;
 use crate::secret::{wipe_fields, SecretFields};
 use secret::{SecretRing, SecretRings};
 
-/// Sigma proving subphase timings, summed across attempts in nanoseconds.
+/// Sigma attempt count and subphase timings, summed across attempts in
+/// nanoseconds. The prover records them only with the `profiling` feature.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SigmaTimings {
+    /// Attempts executed before acceptance (`1..=max_attempts`).
+    pub attempts: usize,
     /// ChaCha20 coin generation, summed across sampler workers.
     pub coins_ns: u64,
     /// CDT comparisons, summed across sampler workers.
@@ -114,9 +117,8 @@ pub struct SigmaProverOutput<F: Field + CanonicalEncoding, E: Field = F> {
     pub theta: [E; QUOTIENT_THETA_LEN],
     /// First-message witness `first_msg = (f, e0, e1, e2)`.
     pub first_msg: Vec<F>,
-    /// Number of attempts executed before acceptance (`1..=max_attempts`).
-    pub attempts_used: usize,
-    /// Time spent in each proving phase across all attempts.
+    /// Attempt count and time spent in each proving phase.
+    #[cfg(feature = "profiling")]
     pub timings: SigmaTimings,
 }
 impl<F: Field + CanonicalEncoding, E: Field> Drop for SigmaProverOutput<F, E> {
@@ -374,7 +376,8 @@ where
     drop(s_i8);
     let sampler = SamplerPlan::for_sigma(f64::from(params.sigma()))?;
     let mut timings = SigmaTimings::default();
-    for attempt in 1..=params.max_attempts() {
+    for _ in 0..params.max_attempts() {
+        timings.attempts += 1;
         let mut seed = Zeroizing::new([0u8; 32]);
         rng.fill_bytes(&mut *seed);
         let accepted = run_secret(|| -> Result<_, AkitaZkProverError> {
@@ -405,16 +408,16 @@ where
             let map_ns = &mut timings.map_ns;
             #[cfg_attr(feature = "parallel", allow(unused_mut))]
             let mut linear = || {
-                let start = Instant::now();
+                let start = Stopwatch::start();
                 let out = apply_linear_map_n_i32(y_full, layout, residual_setup, pad_setup)
                     .map(SecretFields::new);
-                *map_ns += start.elapsed().as_nanos() as u64;
+                start.add_to(map_ns);
                 out
             };
             let quadratic_ns = &mut timings.quadratic_ns;
             #[cfg_attr(feature = "parallel", allow(unused_mut))]
             let mut quadratic_terms = || -> Result<_, AkitaError> {
-                let start = Instant::now();
+                let start = Stopwatch::start();
                 let y_blinding =
                     &y_full[layout.pad_offset + pad_setup.params().blinding_digit_offset()..];
                 let l_y_ring = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
@@ -454,7 +457,7 @@ where
                     ys.0.push(y_y.0);
                 }
                 e1.0 += eval_lambda_tot_r64(&quadratic, residual_mle_y.0, &pads_y);
-                *quadratic_ns += start.elapsed().as_nanos() as u64;
+                start.add_to(quadratic_ns);
 
                 Ok((e0, e1, residual_mle_y, xs, ys))
             };
@@ -475,14 +478,14 @@ where
             }
             debug_assert_eq!(first_msg.len(), layout.first_msg_len);
 
-            let start = Instant::now();
+            let start = Stopwatch::start();
             super::ring::encode_negative_binary_bit_major_into(&first_msg, &mut bin_first_msg)?;
-            timings.bin_ns += start.elapsed().as_nanos() as u64;
-            let start = Instant::now();
+            start.add_to(&mut timings.bin_ns);
+            let start = Stopwatch::start();
             apply_sliced_first_message(first_msg_setup, &bin_first_msg, &mut bin_slice, &mut t_fm)?;
             let compressed_fm =
                 PreparedCompression(first_msg_setup.compression()).compress(&t_fm)?;
-            timings.commit_ns += start.elapsed().as_nanos() as u64;
+            start.add_to(&mut timings.commit_ns);
             debug_assert_eq!(compressed_fm.payload.len(), D2);
 
             let mut cm_t_fm = SecretFields::new(compressed_fm.payload);
@@ -492,7 +495,7 @@ where
                 transcript.verifier_message_oracle(),
                 &mut attempt_rng,
             )?;
-            let start = Instant::now();
+            let start = Stopwatch::start();
             let (t, ok) = transport.run_steps(&c0, &dots, &query.label, &mut attempt_rng);
             let (l2, linf) = transport.windows.response_and_norms(&mut z, &t);
             let mut lift = ChallengeLift(core::array::from_fn(|j| c0[j] + t[j]));
@@ -506,7 +509,7 @@ where
             // This is the only sampler decision disclosed by the attempt.
             if !core::hint::black_box(accepted) {
                 lift.0.zeroize();
-                timings.response_ns += start.elapsed().as_nanos() as u64;
+                start.add_to(&mut timings.response_ns);
                 return Ok(None);
             }
 
@@ -583,7 +586,7 @@ where
             aux.extend_from_slice(&compression_witness);
             debug_assert_eq!(aux.len(), layout.n_aux);
 
-            timings.response_ns += start.elapsed().as_nanos() as u64;
+            start.add_to(&mut timings.response_ns);
             let payload = core::mem::take(&mut *cm_t_fm);
             let nonce = core::mem::take(&mut query.nonce);
             Ok(Some((aux, theta, first_msg, z, lift, payload, nonce)))
@@ -617,7 +620,7 @@ where
             aux: aux.into(),
             theta: *theta,
             first_msg: core::mem::take(&mut *first_msg),
-            attempts_used: attempt,
+            #[cfg(feature = "profiling")]
             timings,
         });
     }

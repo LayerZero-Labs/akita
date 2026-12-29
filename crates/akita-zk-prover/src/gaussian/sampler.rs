@@ -3,7 +3,7 @@ use super::cdt_tables::PROPOSALS;
 use super::exp_ct::{ber_exp_fast, ber_exp_packed};
 use super::fixed::{divide_pow2, mul, select, sub, Dyadic, ExactInvTwoSigmaSq, U256};
 use super::*;
-use std::time::Instant;
+use crate::profile::Stopwatch;
 use zeroize::Zeroizing;
 
 /// Smallest supported Gaussian standard deviation.
@@ -149,18 +149,18 @@ impl SamplerPlan {
             {
                 timings.trials += n;
             }
-            let start = Instant::now();
+            let start = Stopwatch::start();
             let coins = &mut scratch.coins[..n * FAST_COIN_BYTES + RESERVE_BYTES];
             rng.fill_bytes(coins);
-            timings.coins_ns += start.elapsed().as_nanos() as u64;
+            start.add_to(&mut timings.coins_ns);
             let (coins, reserve) = coins.split_at(n * FAST_COIN_BYTES);
             let coins = coins.as_chunks::<FAST_COIN_BYTES>().0;
-            let start = Instant::now();
+            let start = Stopwatch::start();
             let magnitudes = &mut scratch.magnitudes[..n];
             self.cdt.sample_many(self.table, coins, magnitudes);
-            timings.cdt_ns += start.elapsed().as_nanos() as u64;
+            start.add_to(&mut timings.cdt_ns);
 
-            let start = Instant::now();
+            let start = Stopwatch::start();
             let mut fallback = FallbackBatch::default();
             let fallback_slots = FALLBACK_SLOTS.min(n);
             let lanes = &mut scratch.lanes[..n];
@@ -180,7 +180,7 @@ impl SamplerPlan {
                 let fast = *flags & 1;
                 *flags = fit & fallback_decision(fast, band, *rank, &decisions);
             }
-            timings.exp_ns += start.elapsed().as_nanos() as u64;
+            start.add_to(&mut timings.exp_ns);
 
             // As in the scalar rejection sampler, declassify only the joint
             // acceptance decision. The overflow bit is never disclosed.

@@ -6,6 +6,7 @@ pub mod completion;
 pub mod error;
 pub mod gaussian;
 pub mod pad_commit;
+mod profile;
 mod secret;
 pub mod sigma;
 #[doc(hidden)]
