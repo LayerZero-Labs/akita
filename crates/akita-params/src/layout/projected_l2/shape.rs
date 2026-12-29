@@ -228,12 +228,6 @@ pub struct ShiftedResponseSums<'a> {
 }
 
 impl ProjectedL2Shape {
-    /// The projection layout every plan of the level is selected in.
-    #[must_use]
-    pub const fn layout(&self) -> ProjectedLayout {
-        self.layout
-    }
-
     /// The field modulus `q` every plan of the level is selected for.
     #[must_use]
     pub const fn modulus(&self) -> u128 {

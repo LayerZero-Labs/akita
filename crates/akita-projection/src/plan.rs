@@ -178,10 +178,11 @@ const TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z: [&CertifiedTopology; 6] = [
 ];
 
 /// The topologies [`ProjectionLayout::TwelveGroup`] tries, in order, at
-/// `nu_z` from each bound on: the band's own topology first, then shallower
-/// ones, whose deterministic `i64` bound admits larger caps and whose lift
-/// admits other energies, so that a band from 14 on admits every energy the
-/// four-layer `12 × (15, 22, 22, 14)` admits.
+/// `nu_z` from each bound on: the band's own topology; then the own
+/// topologies of the earlier bands down to 18's, which are shallower and so
+/// admit larger caps under the deterministic `i64` bound; then
+/// `12 × (15, 22, 22, 14)` from 14 on, for its lift headroom, so that every
+/// band from 14 on admits every energy that topology admits.
 const TWELVE_GROUP_TOPOLOGIES: [(u32, &[&CertifiedTopology]); 5] = [
     (MIN_NU_Z, &[&TOPOLOGY_2L_12X_15_14]),
     (
