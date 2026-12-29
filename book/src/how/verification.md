@@ -283,8 +283,8 @@ Choose `max_bytes` from trusted schedule configuration or an application memory
 budget, independently of the supplied advice length. The bound covers the
 entire tape.
 
-Position advice includes a record for every in-range candidate examined, even
-when the operator-norm predicate rejects it. Its size therefore varies with the
+Position advice includes a record for every candidate examined whose rank word
+is accepted, even when the operator-norm predicate rejects it. Its size therefore varies with the
 transcript. A captured honest proof's size is not a safe general bound; use the
 schedule's full candidate pools and the
 [schedule-derived budget formula](../../../specs/sparse-challenge-stream.md#checked-rank-advice-tape).
