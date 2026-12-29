@@ -243,11 +243,6 @@ impl<
             FirstMessageCommitSetup::from_expanded(Arc::clone(expanded), first_msg_len)?;
         let layout =
             SigmaWitnessLayout::compute(residual_setup.as_ref(), &pad_setup, &first_msg_setup)?;
-        if layout.n_z != sigma_params.n_z() {
-            return Err(AkitaError::InvalidSetup(
-                "Akita ZK witness layout differs from the sized response".into(),
-            ));
-        }
         if let Some(residual) = &mut residual_setup {
             use crate::pad_commit::matrix::PadMatrixImpl as Pad;
             use crate::sigma::residual::matrix::ResidualMatrixImpl as Residual;

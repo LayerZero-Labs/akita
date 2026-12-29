@@ -28,7 +28,7 @@ impl SigmaParams {
         let invalid = || AkitaError::InvalidSetup("invalid Akita ZK response layout".into());
         let mut layout = ResponseLayout {
             radix_digits: pad.nonzero_digit_bound(),
-            n_z: pad.total_digits(),
+            n_z: SigmaWitnessLayout::response_len(residual.map(|(_, d, _)| d), pad)?,
             ..ResponseLayout::default()
         };
         if let Some((geometry, dimensions, w_k_len)) = residual {
@@ -42,10 +42,6 @@ impl SigmaParams {
             layout.radix_digits = layout
                 .radix_digits
                 .checked_add(dimensions.blinding)
-                .ok_or_else(invalid)?;
-            layout.n_z = layout
-                .n_z
-                .checked_add(dimensions.total)
                 .ok_or_else(invalid)?;
         }
         let bounds = ResponseBounds::for_layout(pad.modulus_profile.modulus(), &layout)?;
@@ -219,9 +215,10 @@ impl SigmaWitnessLayout {
         let r_res_offset = t_hat_res_offset + t_hat_res_len;
         let pad_offset = residual.map_or(0, ResidualCommitmentSetup::total_residual_len);
         let pad_len = pad_setup.params().total_digits();
-        let n_z = pad_offset
-            .checked_add(pad_len)
-            .ok_or_else(|| AkitaError::InvalidSetup("response length overflow".into()))?;
+        let n_z = Self::response_len(
+            residual.map(ResidualCommitmentSetup::dimensions),
+            &pad_setup.params(),
+        )?;
         let mut segments = Vec::with_capacity(2);
         if let Some(residual) = residual {
             segments.push((0..pad_offset, residual.ring_dim()));
@@ -230,7 +227,10 @@ impl SigmaWitnessLayout {
 
         let f_pad_len = pad_setup.params().image_len;
         let claim_extension_degree = pad_setup.params().claim_extension_degree();
-        let first_msg_len = Self::compute_first_msg_len(residual, pad_setup);
+        let first_msg_len = Self::required_v_len(
+            residual.map(ResidualCommitmentSetup::geometry),
+            &pad_setup.params(),
+        )?;
         if first_msg_setup.first_msg_len() != first_msg_len {
             return Err(AkitaError::InvalidSetup(format!(
                 "first_msg_setup first_msg_len {} disagrees with layout first_msg_len {first_msg_len}",
@@ -315,22 +315,15 @@ impl SigmaWitnessLayout {
         self.e1_offset() + self.claim_extension_degree * CHALLENGE_RING_DIM
     }
 
-    /// Compute `first_msg_len` directly from `(residual, pad_setup)` before constructing [`FirstMessageCommitSetup`].
-    #[must_use]
-    pub fn compute_first_msg_len<
-        F: Field + CanonicalEncoding,
-        E,
-        const D1: usize,
-        const D2: usize,
-        const N: usize,
-    >(
-        residual: Option<&ResidualCommitmentSetup<F, D1, D2, N>>,
-        pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
-    ) -> usize {
-        let residual_f = residual.map_or(0, |a| a.inner_image_len() + a.outer_image_len());
-        residual_f
-            + pad_setup.params().image_len
-            + 3 * pad_setup.params().claim_extension_degree() * CHALLENGE_RING_DIM
+    /// Response length `N_z`: the residual segment followed by the pad segment.
+    pub(crate) fn response_len(
+        residual: Option<&ResidualDimensions>,
+        pad: &crate::PadCommitmentParams,
+    ) -> Result<usize, AkitaError> {
+        residual
+            .map_or(0, |r| r.total)
+            .checked_add(pad.total_digits())
+            .ok_or_else(|| AkitaError::InvalidSetup("response length overflow".into()))
     }
 
     /// Compute the first-message length before expanding the public matrix.

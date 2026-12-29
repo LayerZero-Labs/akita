@@ -303,6 +303,10 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         self.dimensions.blinding
     }
 
+    pub(crate) const fn dimensions(&self) -> &ResidualDimensions {
+        &self.dimensions
+    }
+
     /// Total scalar length of the residual segment `(w_k || t_hat_res || r_res)`.
     #[inline]
     #[must_use]
