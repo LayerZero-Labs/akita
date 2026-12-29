@@ -1,24 +1,18 @@
 //! Public constants and integer bounds for the four-residue Gaussian transport.
 
-mod tables;
-pub use tables::{DUMMY_TEST_M_NUM, DUMMY_THRESHOLDS, LIFT_COSINES, START_CDT, TRANSPORT_M_NUM};
-
-/// Maximum absolute coefficient of an admissible lift.
-pub const LIFT_MAX_COEFF: u8 = 31;
 /// Maximum modulus at every odd 128th root of unity.
 pub const LIFT_OP_NORM_BOUND: u64 = 192;
 /// Weak-opening collision radius relative to the response radius.
 pub const WEAK_OPENING_FACTOR: u64 = 8 * LIFT_OP_NORM_BOUND;
 /// Maximum payload dimension covered by the precision budget.
 pub const MAX_TRANSPORT_COORDINATES: usize = 1 << 27;
+/// Smallest admissible width. [`gaussian_width`] returns at least this for
+/// every positive squared witness bound, so every response has `σ ≥ 4`.
+pub const MIN_TRANSPORT_SIGMA: u32 = 4;
 /// Largest integral width covered by transport arithmetic.
 pub const MAX_TRANSPORT_SIGMA: u32 = (1 << 20) - 1;
 /// Maximum absolute witness coefficient in the signed rotation windows.
 pub const MAX_WITNESS_COEFF: u32 = 127;
-/// Number of transport attempts per run.
-pub const DEFAULT_MAX_SIGMA_ATTEMPTS: usize = 32;
-/// Number of nonce trials per attempt for the one-bit work gate.
-pub const MAX_ATTEMPT_NONCE_TRIALS: usize = 256;
 
 fn ceil_sqrt_u32(square: u128) -> Option<u32> {
     let floor = square.isqrt();
@@ -61,25 +55,6 @@ pub fn z_linf_bound(sigma: u32, n: usize) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
-
-    #[test]
-    fn transport_constants_match_certified_generator() {
-        let script = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../scripts/transport_constants.py"
-        );
-        let output = Command::new("python3").arg(script).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap(),
-            include_str!("transport/tables.rs")
-        );
-    }
 
     #[test]
     fn coefficient_cap_changes_after_a_power_of_two() {
@@ -94,7 +69,7 @@ mod tests {
 
     #[test]
     fn integer_caps_round_outward() {
-        assert_eq!(gaussian_width(1), Some(4));
+        assert_eq!(gaussian_width(1), Some(MIN_TRANSPORT_SIGMA));
         assert_eq!(gaussian_width(2), Some(6));
         assert_eq!(gaussian_width(0), None);
         assert_eq!(gaussian_width(u128::MAX), None);

@@ -123,7 +123,7 @@ fn catalog_admission_separates_clear_and_zk_and_roundtrips_artifacts() {
     let clear_view_bytes = clear_catalog
         .to_verifier_view(&[clear_selection])
         .expect("encode clear verifier view");
-    assert_eq!(&clear_view_bytes[..8], b"AKSCVFY2");
+    assert_eq!(&clear_view_bytes[..8], b"AKSCVFY3");
     assert!(ValidatedScheduleCatalog::from_verifier_view_admitting(
         &clear_view_bytes,
         "fp128_onehot_clear_test",
@@ -304,105 +304,77 @@ fn zk_catalog_digest_and_encodings_bind_default_root_source_basis() {
     assert_ne!(original.view, alternate.view);
 }
 
-#[test]
-fn catalog_constructor_binds_default_root_source_basis() {
-    let same_policy = &ALT_BASIS_SAME_POLICY.catalog;
-    assert_admission_error(
-        TrustedScheduleCatalog::<TestZkOneHot>::new(same_policy.clone(), CHUNKING)
-            .expect_err("new must reject mismatched ZK root producer contract"),
-    );
+/// The three entry points that load a catalog.
+#[derive(Clone, Copy, Debug)]
+enum Loader {
+    Constructor,
+    Artifact,
+    VerifierView,
+}
 
-    let alt_source = TestZkOneHotAltDefaultBasis::committed_source_contract().unwrap();
-    same_policy
-        .validate_binding_admitting(
-            OneHot::schedule_family_name(),
-            &zk_policy_for::<OneHot>(),
-            OneHot::ring_challenge_config,
-            ScheduleAdmission::ZeroKnowledge(alt_source),
-        )
-        .expect("validate_binding_admitting accepts matching root producer contract");
+impl Loader {
+    fn trusted<Cfg: CommitmentConfig>(
+        self,
+        row: &SingleRowCatalog,
+    ) -> Result<TrustedScheduleCatalog<Cfg>, AkitaError> {
+        match self {
+            Self::Constructor => TrustedScheduleCatalog::new(row.catalog.clone(), CHUNKING),
+            Self::Artifact => TrustedScheduleCatalog::from_artifact_bytes(&row.json, CHUNKING),
+            Self::VerifierView => TrustedScheduleCatalog::from_verifier_view(&row.view, CHUNKING),
+        }
+    }
 
-    let own_policy = &ALT_BASIS_OWN_POLICY.catalog;
-    let bound =
-        TrustedScheduleCatalog::<TestZkOneHotAltDefaultBasis>::new(own_policy.clone(), CHUNKING)
-            .expect("alternate-basis config binds its ZK catalog");
-    assert_eq!(bound.catalog_digest(), own_policy.catalog_digest());
-    assert!(TrustedScheduleCatalog::<TestZkOneHot>::new(own_policy.clone(), CHUNKING).is_err());
+    fn admitting(
+        self,
+        row: &SingleRowCatalog,
+        admission: ScheduleAdmission,
+    ) -> Result<ValidatedScheduleCatalog, AkitaError> {
+        let family = OneHot::schedule_family_name();
+        let policy = zk_policy_for::<OneHot>();
+        let challenges = OneHot::ring_challenge_config;
+        match self {
+            Self::Constructor => row
+                .catalog
+                .validate_binding_admitting(family, &policy, challenges, admission)
+                .map(|()| row.catalog.clone()),
+            Self::Artifact => ValidatedScheduleCatalog::from_artifact_bytes_admitting(
+                &row.json, family, &policy, challenges, admission,
+            ),
+            Self::VerifierView => ValidatedScheduleCatalog::from_verifier_view_admitting(
+                &row.view, family, &policy, challenges, admission,
+            ),
+        }
+    }
 }
 
 #[test]
-fn catalog_artifact_loader_binds_default_root_source_basis() {
+fn every_catalog_loader_binds_default_root_source_basis() {
     let same_policy = &*ALT_BASIS_SAME_POLICY;
-    assert_admission_error(
-        TrustedScheduleCatalog::<TestZkOneHot>::from_artifact_bytes(&same_policy.json, CHUNKING)
-            .expect_err("from_artifact_bytes must reject mismatched ZK root producer contract"),
-    );
-
+    let own_policy = &*ALT_BASIS_OWN_POLICY;
     let alt_source = TestZkOneHotAltDefaultBasis::committed_source_contract().unwrap();
     let admission = ScheduleAdmission::ZeroKnowledge(alt_source);
-    let decoded = ValidatedScheduleCatalog::from_artifact_bytes_admitting(
-        &same_policy.json,
-        OneHot::schedule_family_name(),
-        &zk_policy_for::<OneHot>(),
-        OneHot::ring_challenge_config,
-        admission,
-    )
-    .expect("JSON loader accepts matching root producer contract");
-    assert_eq!(
-        decoded.catalog_digest(),
-        same_policy.catalog.catalog_digest()
-    );
-    assert_eq!(decoded.admission(), admission);
+    for loader in [Loader::Constructor, Loader::Artifact, Loader::VerifierView] {
+        assert_admission_error(
+            loader
+                .trusted::<TestZkOneHot>(same_policy)
+                .expect_err("mismatched ZK root producer contract"),
+        );
 
-    let own_policy = &*ALT_BASIS_OWN_POLICY;
-    let bound = TrustedScheduleCatalog::<TestZkOneHotAltDefaultBasis>::from_artifact_bytes(
-        &own_policy.json,
-        CHUNKING,
-    )
-    .expect("alternate-basis config loads its ZK JSON");
-    assert_eq!(bound.catalog_digest(), own_policy.catalog.catalog_digest());
-    assert!(TrustedScheduleCatalog::<TestZkOneHot>::from_artifact_bytes(
-        &own_policy.json,
-        CHUNKING
-    )
-    .is_err());
-}
+        let decoded = loader
+            .admitting(same_policy, admission)
+            .unwrap_or_else(|err| panic!("{loader:?} rejects the matching contract: {err}"));
+        assert_eq!(
+            decoded.catalog_digest(),
+            same_policy.catalog.catalog_digest()
+        );
+        assert_eq!(decoded.admission(), admission);
 
-#[test]
-fn catalog_verifier_view_loader_binds_default_root_source_basis() {
-    let same_policy = &*ALT_BASIS_SAME_POLICY;
-    assert_admission_error(
-        TrustedScheduleCatalog::<TestZkOneHot>::from_verifier_view(&same_policy.view, CHUNKING)
-            .expect_err("from_verifier_view must reject mismatched ZK root producer contract"),
-    );
-
-    let alt_source = TestZkOneHotAltDefaultBasis::committed_source_contract().unwrap();
-    let admission = ScheduleAdmission::ZeroKnowledge(alt_source);
-    let decoded = ValidatedScheduleCatalog::from_verifier_view_admitting(
-        &same_policy.view,
-        OneHot::schedule_family_name(),
-        &zk_policy_for::<OneHot>(),
-        OneHot::ring_challenge_config,
-        admission,
-    )
-    .expect("AKSCVFY3 loader accepts matching root producer contract");
-    assert_eq!(
-        decoded.catalog_digest(),
-        same_policy.catalog.catalog_digest()
-    );
-    assert_eq!(decoded.admission(), admission);
-
-    let own_policy = &*ALT_BASIS_OWN_POLICY;
-    let bound = TrustedScheduleCatalog::<TestZkOneHotAltDefaultBasis>::from_verifier_view(
-        &own_policy.view,
-        CHUNKING,
-    )
-    .expect("alternate-basis config loads its ZK verifier view");
-    assert_eq!(bound.catalog_digest(), own_policy.catalog.catalog_digest());
-    assert!(
-        TrustedScheduleCatalog::<TestZkOneHot>::from_verifier_view(&own_policy.view, CHUNKING)
-            .is_err()
-    );
+        let bound = loader
+            .trusted::<TestZkOneHotAltDefaultBasis>(own_policy)
+            .unwrap_or_else(|err| panic!("{loader:?} rejects the alternate-basis config: {err}"));
+        assert_eq!(bound.catalog_digest(), own_policy.catalog.catalog_digest());
+        assert!(loader.trusted::<TestZkOneHot>(own_policy).is_err());
+    }
 }
 
 #[test]
@@ -455,50 +427,44 @@ fn zk_catalog_holds_one_row_per_cut_level_for_a_lookup_key() {
         .expect("ZK schedule")
         .schedule
     };
-    let (cut2, cut3) = (plan(2, 7), plan(3, 7));
+    // One row for every supported cut level, 2..=7.
+    let cuts: Vec<u32> = (2..=7).collect();
+    let schedules: Vec<_> = cuts.iter().map(|&cut| plan(cut, 7)).collect();
+    let (cut2, cut3) = (schedules[0].clone(), schedules[1].clone());
     let family = "fp128_onehot_zk_cuts_test";
     let catalog = ValidatedScheduleCatalog::try_new_admitting(
         family,
-        [catalog_row(cut2.clone()), catalog_row(cut3.clone())],
+        schedules.iter().cloned().map(catalog_row),
         &policy,
         OneHot::ring_challenge_config,
         admission,
     )
     .expect("one row per cut level for the same key");
-    assert_eq!(catalog.cut_levels(&key), vec![2, 3]);
     assert!(
         matches!(catalog.resolve_key(&key), Err(AkitaError::UnsupportedSchedule(ref msg)) if msg.contains("cut levels")),
-        "a key with rows at two cut levels needs a cut level"
+        "a key with rows at several cut levels needs a cut level"
     );
-    assert_eq!(
-        catalog.resolve_key_at_cut(&key, 2).unwrap().schedule(),
-        &cut2
-    );
-    assert_eq!(
-        catalog.resolve_key_at_cut(&key, 3).unwrap().schedule(),
-        &cut3
-    );
-    assert!(matches!(
-        catalog.resolve_key_at_cut(&key, 4),
-        Err(AkitaError::UnsupportedSchedule(_))
-    ));
     let profiles = catalog_row(cut3.clone()).0;
-    assert!(catalog.resolve_profiles(&profiles, 0).is_err());
-    assert_eq!(
+    for schedule in &schedules {
+        assert_eq!(catalog_row(schedule.clone()).0, profiles);
+    }
+    let at_cut = |catalog: &ValidatedScheduleCatalog, cut| {
         catalog
-            .resolve_profiles_at_cut(&profiles, 0, Some(3))
-            .unwrap()
-            .schedule(),
-        &cut3
-    );
-    for cut in [None, Some(4)] {
+            .resolve_profiles_at_cut(&profiles, 0, Some(cut))
+            .map(|row| row.schedule().clone())
+    };
+    assert!(catalog.resolve_profiles(&profiles, 0).is_err());
+    for (&cut, schedule) in cuts.iter().zip(&schedules) {
+        assert_eq!(&at_cut(&catalog, cut).unwrap(), schedule);
+    }
+    for cut in [None, Some(1), Some(8)] {
         assert!(matches!(
             catalog.resolve_profiles_at_cut(&profiles, 0, cut),
             Err(AkitaError::UnsupportedSchedule(_))
         ));
     }
 
-    // The JSON artifact and a verifier view keep both rows apart.
+    // The JSON artifact and a verifier view keep every row apart.
     let json = catalog.to_artifact_bytes().unwrap();
     let decoded = ValidatedScheduleCatalog::from_artifact_bytes_admitting(
         &json,
@@ -509,11 +475,15 @@ fn zk_catalog_holds_one_row_per_cut_level_for_a_lookup_key() {
     )
     .unwrap();
     assert_eq!(decoded.catalog_digest(), catalog.catalog_digest());
-    assert_eq!(
-        decoded.resolve_key_at_cut(&key, 2).unwrap().schedule(),
-        &cut2
-    );
-    let selections = [2, 3].map(|cut| catalog.resolve_key_at_cut(&key, cut).unwrap().selection());
+    let selections: Vec<_> = cuts
+        .iter()
+        .map(|&cut| {
+            catalog
+                .resolve_profiles_at_cut(&profiles, 0, Some(cut))
+                .unwrap()
+                .selection()
+        })
+        .collect();
     let view = ValidatedScheduleCatalog::from_verifier_view_admitting(
         &catalog.to_verifier_view(&selections).unwrap(),
         family,
@@ -522,8 +492,11 @@ fn zk_catalog_holds_one_row_per_cut_level_for_a_lookup_key() {
         admission,
     )
     .unwrap();
-    assert_eq!(view.cut_levels(&key), vec![2, 3]);
-    assert_eq!(view.resolve_key_at_cut(&key, 3).unwrap().schedule(), &cut3);
+    assert_eq!(view.catalog_digest(), catalog.catalog_digest());
+    for (&cut, schedule) in cuts.iter().zip(&schedules) {
+        assert_eq!(&at_cut(&decoded, cut).unwrap(), schedule);
+        assert_eq!(&at_cut(&view, cut).unwrap(), schedule);
+    }
 
     // The other row's digest remains in the commitment, but the verifier
     // cannot use a row that the view did not carry.
@@ -538,7 +511,7 @@ fn zk_catalog_holds_one_row_per_cut_level_for_a_lookup_key() {
     assert_eq!(selected.catalog_digest(), catalog.catalog_digest());
     assert_eq!(selected.resolve_key(&key).unwrap().schedule(), &cut2);
     assert!(matches!(
-        selected.resolve_key_at_cut(&key, 3),
+        at_cut(&selected, 3),
         Err(AkitaError::UnsupportedSchedule(_))
     ));
     assert!(matches!(

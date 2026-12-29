@@ -13,7 +13,9 @@ use akita_schedules::{
     expanded_schedule_proof_estimate_bytes, ScheduleAdmission, ValidatedScheduleCatalog,
 };
 
-use crate::{find_zk_schedule, find_zk_schedule_offloading_the_root};
+use crate::find_zk_schedule;
+use crate::planner::find_zk_schedule_with;
+use crate::schedule_params::RootOffload;
 
 use super::fixtures::{catalog_row, zk_policy_for};
 
@@ -22,11 +24,17 @@ fn plans_and_admits_default_and_alternate_akita_zk_configs() {
     let policy = zk_policy_for::<OneHot>();
     let source = OneHot::committed_source_contract().unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
+    // Every cut level in 2..=7 and both response-digit counts. This key has
+    // no schedule with a residual ring dimension of 512.
     let configs = [
         AkitaZkConfig::DEFAULT,
         AkitaZkConfig::new(2, 7, 128).unwrap(),
         AkitaZkConfig::new(2, 8, 256).unwrap(),
         AkitaZkConfig::new(3, 8, 256).unwrap(),
+        AkitaZkConfig::new(4, 7, 256).unwrap(),
+        AkitaZkConfig::new(5, 8, 128).unwrap(),
+        AkitaZkConfig::new(6, 7, 256).unwrap(),
+        AkitaZkConfig::new(7, 7, 128).unwrap(),
     ];
 
     let mut descriptors = Vec::new();
@@ -48,8 +56,7 @@ fn plans_and_admits_default_and_alternate_akita_zk_configs() {
             AdmittedZkSchedule::new(schedule, source, policy.claim_ext_degree).expect("admit ZK");
         assert_eq!(admitted.zk(), zk);
 
-        let residual =
-            ResidualGeometry::new(admitted, policy.decomposition.field_bits()).expect("residual");
+        let residual = ResidualGeometry::new(admitted).expect("residual");
         assert_eq!(residual.config, cfg);
         assert_eq!(residual.cut_level, cfg.cut_level());
         assert_eq!(residual.witness_log_basis, MASKED_LOG_BASIS);
@@ -65,7 +72,18 @@ fn plans_and_admits_default_and_alternate_akita_zk_configs() {
         assert!(residual.commitment_len().unwrap() > 0);
         assert!(residual.public_spans.is_empty());
 
+        // The level after the cut must be a fold, not the terminal.
         let cut = cfg.cut_level() as usize;
+        let mut too_short = schedule.clone();
+        too_short.recursive_folds.truncate(cut);
+        let err = ZkOpeningSchedule::admit(&too_short, source, policy.claim_ext_degree)
+            .expect_err("a cut that reaches the terminal");
+        assert!(
+            matches!(&err, AkitaError::InvalidSetup(msg)
+                if msg.contains(&format!("cut level {cut} reaches the terminal witness"))),
+            "{err:?}"
+        );
+
         let levels = std::iter::once(&schedule.root.params)
             .chain(schedule.recursive_folds.iter().map(|fold| &fold.params));
         for (level, params) in levels.enumerate() {
@@ -79,6 +97,7 @@ fn plans_and_admits_default_and_alternate_akita_zk_configs() {
                 assert_eq!(params.open().digits.log_basis, MASKED_LOG_BASIS);
             } else if level == cut + 1 {
                 assert_eq!(params.payload_mode, CommitmentPayloadMode::Raw);
+                assert_eq!(own.opening.log_basis_open, BLINDING_LOG_BASIS);
                 assert_eq!(own.profile.outer_slice_count, CommitmentSliceCount::ONE);
                 assert_eq!(params.eval_blinding_cols, 0);
                 assert_eq!(own.profile.blinding_cols, outer_blinding_cols(own).unwrap());
@@ -216,13 +235,14 @@ fn forced_root_offload_cannot_fall_back_to_a_direct_root() {
     let policy = zk_policy_for::<OneHot>();
     assert!(!policy.recursive_setup_planning);
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
-    let result = find_zk_schedule_offloading_the_root(
+    let result = find_zk_schedule_with(
         &key,
         OneHot::committed_source_contract().unwrap(),
         &[],
         &policy,
         OneHot::ring_challenge_config,
         ZkOpeningSchedule::DEFAULT,
+        RootOffload::Forced,
     );
     assert!(matches!(result, Err(AkitaError::UnsupportedSchedule(_))));
 }
@@ -234,13 +254,14 @@ fn zk_schedule_with_forced_root_offload_keeps_setup_prefix_unmasked() {
     let source = Recursive::committed_source_contract().unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
 
-    let planned = find_zk_schedule_offloading_the_root(
+    let planned = find_zk_schedule_with(
         &key,
         source,
         &[],
         &policy,
         Recursive::ring_challenge_config,
         ZkOpeningSchedule::DEFAULT,
+        RootOffload::Forced,
     )
     .expect("offloaded ZK schedule");
 
@@ -361,4 +382,29 @@ fn zk_schedule_estimate_matches_bound_grinding_plan_and_expanded_estimator() {
             "cut_level={cut_level}: cached proof bytes must match expanded estimator"
         );
     }
+}
+
+#[test]
+fn zk_planning_rejects_a_multi_chunk_policy_before_the_search() {
+    use akita_config::proof_optimized::fp128::OneHotMultiChunkW8R3;
+
+    let policy = akita_config::policy_of::<OneHotMultiChunkW8R3>(
+        akita_params::MultiChunkProfileId::W8R3.cfg(),
+    );
+    assert!(policy.chunks_at_level(0) > 1);
+    let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
+    let error = find_zk_schedule(
+        &key,
+        OneHot::committed_source_contract().unwrap(),
+        &[],
+        &policy,
+        OneHot::ring_challenge_config,
+        ZkOpeningSchedule::DEFAULT,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::UnsupportedSchedule(message)
+            if message.contains("zero-knowledge level 0 folds")),
+        "{error:?}"
+    );
 }

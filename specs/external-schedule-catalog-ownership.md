@@ -469,7 +469,8 @@ proof type merely to simplify one integration.
 A verifier that checks proofs against a few rows can load a view instead of the
 JSON catalog. `ValidatedScheduleCatalog::to_verifier_view` emits a canonical
 postcard encoding of the magic, protocol epoch, policy digest, family name, the
-complete ordered row-digest list, and the schedules of the selected rows.
+zero-knowledge root source (empty for a clear catalog), the complete ordered
+row-digest list, and the schedules of the selected rows.
 `from_verifier_view` bounds the bytes (the identity list plus one row's budget)
 before decoding, requires a strictly increasing identity list, audits each
 carried row exactly as the JSON loader does, requires each carried row's
@@ -477,9 +478,12 @@ recomputed digest to be in the list, recomputes the catalog digest from the
 list, and rejects any encoding that does not re-encode to the same bytes.
 The magic's last byte is the view format version, and the loader checks it and
 the protocol epoch before decoding any row. Version 2 (`AKSCVFY2`) added the
-root accumulation demand to every carried schedule; a view written by an
-earlier version fails with a version error and must be regenerated with
-`to_verifier_view`.
+root accumulation demand to every carried schedule. Version 3 (`AKSCVFY3`)
+added the zero-knowledge root source and each carried schedule's
+zero-knowledge cut and hiding-randomness widths, which clear catalogs encode
+as empty. A view written by an earlier version fails with a version error and
+must be regenerated with `to_verifier_view`. The loader also checks that the
+view's root source matches the caller's admission mode.
 
 A view is as trusted as its bytes. It reproduces the full catalog's digest, but
 it does not authenticate the omitted identities: an application that needs the
