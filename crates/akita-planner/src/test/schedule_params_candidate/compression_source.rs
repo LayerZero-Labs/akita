@@ -39,7 +39,7 @@ fn raw_candidate_is_not_subject_to_the_compression_source_cap() {
         width_s,
         num_digits_outer: 2,
         modeled_linf_cap: None,
-        masking: LevelMasking::Clear,
+        masking: akita_params::zk::ZkLevel::Clear,
     })
     .unwrap()
     .expect("raw candidate has certified minimum A/B ranks");

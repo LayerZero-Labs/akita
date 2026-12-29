@@ -172,6 +172,7 @@ fn rejects_invalid_dimensions_alphabets_and_overflow() {
             rows: usize::MAX,
             ..image
         },
+        // Overflow while counting the hidden output coefficients.
         HiddenImage {
             rows: 0,
             hidden: HiddenRows::StrideZero(usize::MAX),
@@ -292,7 +293,8 @@ fn q64_ext2_stride_zero_two_hides_128_base_coefficients() {
     let alphabet = DigitAlphabet { log_basis: 4 };
     // The 41,224 bits of required entropy take 41 columns of 1,024 bits.
     assert_eq!(image.hidden.rows(), 2);
-    assert_eq!(image.hidden.coefficients(), 128);
+    assert_eq!(image.hidden.coefficients(), Some(128));
+    assert_eq!(HiddenRows::StrideZero(usize::MAX).coefficients(), None);
     assert_eq!(blinding_cols_for(image, alphabet).unwrap(), 41);
 
     assert!(blinding_cols_for(

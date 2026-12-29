@@ -119,17 +119,11 @@ pub fn policy_of<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> PlannerP
     }
 }
 
-/// Expected schedule admission mode for `Cfg`.
-///
-/// Clear configurations admit only [`akita_schedules::ScheduleAdmission::Clear`].
-/// Zero-knowledge configurations (`Cfg::IS_ZK`) admit only zero-knowledge
-/// catalogs matching `Cfg::committed_source_contract()`.
-///
-/// # Errors
-///
-/// Returns [`AkitaError::InvalidSetup`] when a zero-knowledge configuration's
-/// committed source contract is invalid.
-pub fn schedule_admission_of<Cfg: CommitmentConfig>(
+/// Expected schedule admission mode for `Cfg`: clear rows for a clear
+/// configuration, and zero-knowledge rows matching
+/// `Cfg::committed_source_contract()` when `Cfg::IS_ZK`. Fails when that
+/// contract is invalid.
+fn schedule_admission_of<Cfg: CommitmentConfig>(
 ) -> Result<akita_schedules::ScheduleAdmission, AkitaError> {
     if Cfg::IS_ZK {
         Ok(akita_schedules::ScheduleAdmission::ZeroKnowledge(
@@ -138,25 +132,6 @@ pub fn schedule_admission_of<Cfg: CommitmentConfig>(
     } else {
         Ok(akita_schedules::ScheduleAdmission::Clear)
     }
-}
-
-/// Guard for clear opening entry points on both prover and verifier: a
-/// zero-knowledge configuration opens only through the masked prefix and the
-/// Σ-protocol, since the clear opening would send its private messages
-/// unmasked.
-///
-/// # Errors
-///
-/// [`AkitaError::UnsupportedSchedule`] when `Cfg::IS_ZK`.
-pub fn require_clear_opening<Cfg: CommitmentConfig>() -> Result<(), AkitaError> {
-    if Cfg::IS_ZK {
-        return Err(AkitaError::UnsupportedSchedule(
-            "a zero-knowledge configuration opens only through the masked prefix, never in \
-             the clear"
-                .into(),
-        ));
-    }
-    Ok(())
 }
 
 /// A validated catalog bound to a concrete [`CommitmentConfig`] and chunking policy.
@@ -209,34 +184,6 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
             &policy,
             Cfg::ring_challenge_config,
             admission,
-        )?;
-        Ok(Self::from_validated(catalog))
-    }
-
-    /// Build a catalog of `rows` admitted as `Cfg` admits them
-    /// ([`schedule_admission_of`]): clear rows for a clear configuration, and
-    /// rows that pass [`akita_params::zk::ZkOpeningSchedule::admit`]
-    /// against `Cfg`'s committed-source contract for a zero-knowledge one.
-    ///
-    /// # Errors
-    ///
-    /// Rejects invalid chunking or any row admission refuses.
-    pub fn try_from_rows(
-        rows: impl IntoIterator<
-            Item = (
-                akita_params::CommittedGroupBatchProfile,
-                akita_params::FoldSchedule,
-            ),
-        >,
-        chunking: ChunkedWitnessCfg,
-    ) -> Result<Self, AkitaError> {
-        validate_config_policy::<Cfg>(chunking)?;
-        let catalog = ValidatedScheduleCatalog::try_new_admitting(
-            Cfg::schedule_family_name(),
-            rows,
-            &policy_of::<Cfg>(chunking),
-            Cfg::ring_challenge_config,
-            schedule_admission_of::<Cfg>()?,
         )?;
         Ok(Self::from_validated(catalog))
     }

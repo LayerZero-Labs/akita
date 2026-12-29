@@ -84,7 +84,7 @@ impl IncomingWidthFixture {
             log_basis_inner: 4,
             log_basis_open: 4,
             fold_level: 1,
-            masking: crate::schedule_params::LevelMasking::Clear,
+            masking: akita_params::zk::ZkLevel::Clear,
             source_moment: None,
             relation_traversal_order: RelationTraversalOrder::Canonical,
             guide: None,
