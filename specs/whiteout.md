@@ -159,9 +159,10 @@ prefixes at levels 0, k and k + 1.
 
 Catalog rows may share a lookup key across distinct cuts. Reject duplicate
 key and cut pairs. Set `FoldSchedule.zk` to `None` for clear literals.
-Regenerate raw binary serde caches for the added schedule and blinding
-fields. Check clear JSON omission rules and the separate `AKSCVFY2`
-verifier format independently.
+Regenerate raw binary serde caches and verifier views for the added
+schedule and blinding fields. Check the clear JSON omission rules
+independently: clear JSON rows keep their bytes, while every postcard
+encoding, including the `AKSCVFY3` verifier view, carries the new fields.
 
 ### A10. Private commitments
 

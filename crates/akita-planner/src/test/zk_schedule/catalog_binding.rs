@@ -123,7 +123,7 @@ fn catalog_admission_separates_clear_and_zk_and_roundtrips_artifacts() {
     let clear_view_bytes = clear_catalog
         .to_verifier_view(&[clear_selection])
         .expect("encode clear verifier view");
-    assert_eq!(&clear_view_bytes[..8], b"AKSCVFY2");
+    assert_eq!(&clear_view_bytes[..8], b"AKSCVFY3");
     assert!(ValidatedScheduleCatalog::from_verifier_view_admitting(
         &clear_view_bytes,
         "fp128_onehot_clear_test",

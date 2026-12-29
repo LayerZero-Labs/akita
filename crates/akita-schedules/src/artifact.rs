@@ -374,10 +374,7 @@ impl ValidatedScheduleCatalog {
                 "schedule artifact policy does not match the runtime config".to_string(),
             ));
         }
-        let decoded_admission = match envelope.zk_root_source {
-            None => ScheduleAdmission::Clear,
-            Some(contract) => ScheduleAdmission::ZeroKnowledge(contract),
-        };
+        let decoded_admission = ScheduleAdmission::from_zk_root_source(envelope.zk_root_source);
         if decoded_admission != admission {
             return Err(AkitaError::InvalidSetup(format!(
                 "schedule artifact admission {decoded_admission:?} does not match expected admission {admission:?}"
@@ -417,17 +414,13 @@ impl ValidatedScheduleCatalog {
     /// Encode this validated catalog as the canonical versioned artifact.
     pub fn to_artifact_bytes(&self) -> Result<Vec<u8>, AkitaError> {
         self.validate_complete()?;
-        let zk_root_source = match self.admission {
-            ScheduleAdmission::Clear => None,
-            ScheduleAdmission::ZeroKnowledge(contract) => Some(contract),
-        };
         let artifact = ScheduleCatalogArtifactRefV1 {
             magic: ARTIFACT_MAGIC,
             version: ARTIFACT_VERSION,
             protocol_epoch: AKITA_INSTANCE_DESCRIPTOR_VERSION,
             policy_digest: self.policy_digest,
             family_name: &self.family_name,
-            zk_root_source,
+            zk_root_source: self.admission.zk_root_source(),
             rows: ScheduleCatalogArtifactRowsRef {
                 rows: &self.rows_by_digest,
                 row_byte_limit: MAX_TRUSTED_SCHEDULE_ARTIFACT_ROW_BYTES,
