@@ -5,8 +5,8 @@ use super::*;
 /// planes to `R_D2`. Both profiles produce a 256-byte commitment.
 pub struct TwoLevelBinaryCompression<
     F: Field + CanonicalEncoding,
-    const D1: usize = COMPRESSION_D1,
-    const D2: usize = COMPRESSION_D2,
+    const D1: usize = { <crate::Q128Profile as crate::AkitaZkProfile>::COMPRESSION_D1 },
+    const D2: usize = { <crate::Q128Profile as crate::AkitaZkProfile>::COMPRESSION_D2 },
     const N: usize = Q128_NUM_PRIMES,
 > {
     image_len: usize,
@@ -210,107 +210,6 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
             power += power;
         }
         Ok(out)
-    }
-
-    /// Apply the transpose of `G_1` to `weights` (length `output_len`), returning a
-    /// length `128 * output_len` vector over `F`.
-    pub fn apply_g1_transpose<E: Field>(weights: &[E]) -> Result<Vec<E>, AkitaError> {
-        let field_bits = usize::try_from(F::MODULUS_BITS)
-            .map_err(|_| AkitaError::InvalidSetup("field bit width overflow".into()))?;
-        let out_len = weights
-            .len()
-            .checked_mul(field_bits)
-            .ok_or_else(|| AkitaError::InvalidSetup("gadget transpose length overflow".into()))?;
-        #[cfg(feature = "parallel")]
-        if out_len >= (1 << 15) {
-            use rayon::prelude::*;
-            const PANEL_BITS: usize = 8;
-            let mut out = vec![E::zero(); out_len];
-            let mut powers = Vec::with_capacity(field_bits.div_ceil(PANEL_BITS));
-            let mut power = E::one();
-            let panel_scale = E::from_u64(1 << PANEL_BITS);
-            for _ in (0..field_bits).step_by(PANEL_BITS) {
-                powers.push(power);
-                power *= panel_scale;
-            }
-            out.par_chunks_mut(PANEL_BITS * weights.len())
-                .zip(powers)
-                .for_each(|(panel, scale)| {
-                    let (first, rest) = panel.split_at_mut(weights.len());
-                    for (dst, &weight) in first.iter_mut().zip(weights) {
-                        *dst = weight * scale;
-                    }
-                    let mut prev = first;
-                    for plane in rest.chunks_exact_mut(weights.len()) {
-                        for (dst, &value) in plane.iter_mut().zip(prev.iter()) {
-                            *dst = value + value;
-                        }
-                        prev = plane;
-                    }
-                });
-            return Ok(out);
-        }
-        let mut out = Vec::with_capacity(out_len);
-        if field_bits > 0 {
-            out.extend_from_slice(weights);
-        }
-        for _ in 1..field_bits {
-            let start = out.len() - weights.len();
-            for i in start..out.len() {
-                out.push(out[i] + out[i]);
-            }
-        }
-        Ok(out)
-    }
-
-    /// Add the scaled transpose of `G_1` in bit-major order.
-    pub fn add_g1_transpose<E: Field>(
-        weights: &[E],
-        scale: E,
-        out: &mut [E],
-    ) -> Result<(), AkitaError> {
-        let field_bits = usize::try_from(F::MODULUS_BITS)
-            .map_err(|_| AkitaError::InvalidSetup("field bit width overflow".into()))?;
-        let width = weights.len();
-        let expected = akita_error::checked::product([width, field_bits])
-            .ok_or_else(|| AkitaError::InvalidSetup("gadget transpose length overflow".into()))?;
-        if expected != out.len() {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: out.len(),
-            });
-        }
-        if out.is_empty() {
-            return Ok(());
-        }
-        const PANEL_BITS: usize = 8;
-        let panel_len = PANEL_BITS.min(field_bits) * width;
-        let panel_radix = E::from_u64(1 << PANEL_BITS);
-        let mut powers = Vec::with_capacity(field_bits.div_ceil(PANEL_BITS));
-        let mut power = scale;
-        for _ in (0..field_bits).step_by(PANEL_BITS) {
-            powers.push(power);
-            power *= panel_radix;
-        }
-        let add_panel = |(panel, power): (&mut [E], E)| {
-            for (i, &weight) in weights.iter().enumerate() {
-                let mut value = weight * power;
-                for plane in panel.chunks_exact_mut(width) {
-                    plane[i] += value;
-                    value += value;
-                }
-            }
-        };
-        #[cfg(feature = "parallel")]
-        if out.len() >= 1 << 15 {
-            use rayon::prelude::*;
-            out.par_chunks_mut(panel_len)
-                .zip(powers)
-                .for_each(add_panel);
-            return Ok(());
-        }
-        out.chunks_mut(panel_len).zip(powers).for_each(add_panel);
-        Ok(())
     }
 
     /// Apply the transpose of `K_1` (`1 × w_1` over `R_32`) to 32 field weights,

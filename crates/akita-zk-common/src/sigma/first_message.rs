@@ -14,7 +14,7 @@ const MAX_FIRST_MSG_V_LEN: usize = 1 << 16;
 /// and the 2-level negative-binary Ajtai compressor for their concatenated image.
 pub struct FirstMessageCommitSetup<
     F: Field + CanonicalEncoding,
-    const D: usize = FIRST_MSG_RING_DIM,
+    const D: usize = { <crate::Q128Profile as crate::AkitaZkProfile>::FIRST_MSG_RING_DIM },
     const D1: usize = 32,
     const D2: usize = 16,
     const N: usize = 6,

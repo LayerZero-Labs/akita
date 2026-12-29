@@ -38,15 +38,6 @@ pub const CHALLENGE_RING_DIM: usize = 64;
 /// Balanced radix-16 digits per claim scalar (32 for Q128 or two blocks of 16 for Q64).
 pub const PAD_DIGITS_PER_FIELD_ELEMENT: usize = 32;
 
-/// First-level binary compression ring dimension for `Q128Offset6A23801F`.
-pub const COMPRESSION_D1: usize = 32;
-
-/// Second-level (terminal) binary compression ring dimension for `Q128Offset6A23801F`.
-pub const COMPRESSION_D2: usize = 16;
-
-/// Terminal compressed commitment length in `Fp128` elements (`16 * 16 = 256` bytes).
-pub const COMPRESSED_PAYLOAD_LEN: usize = COMPRESSION_D2;
-
 mod adjoint;
 pub use adjoint::{
     eval_ring_mat_transpose, eval_ring_mat_transpose_mle_le, eval_ring_mat_transpose_ntt,

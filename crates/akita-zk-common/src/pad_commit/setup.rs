@@ -400,7 +400,7 @@ impl<
 {
     /// Deterministically derive the complete pad commitment setup from a public
     /// 32-byte `seed` and [`PadCommitmentParams`] (requires `params.num_operand_pads == 0`;
-    /// use [`Self::for_layout`] or [`Self::from_l2_plan`] when `layout.operand_pads` is nonempty).
+    /// use [`Self::for_layout`] when `layout.operand_pads` is nonempty).
     ///
     /// # Errors
     ///
@@ -513,29 +513,6 @@ impl<
             matrix,
             compression,
         })
-    }
-
-    /// Convenience constructor directly from `seed`, [`AkitaZkL2Plan`], and [`PadLayout`].
-    pub fn from_l2_plan(
-        seed: [u8; 32],
-        plan: &AkitaZkL2Plan,
-        layout: &PadLayout,
-    ) -> Result<Self, AkitaError> {
-        let params = PadCommitmentParams::from_l2_plan(plan, layout)?;
-        Self::new_with_operand_pads(seed, params, layout.operand_pads.clone())
-    }
-
-    /// Borrow the regular setup using the pad geometry in a certified L2 plan.
-    pub fn from_l2_plan_expanded(
-        expanded: Arc<AkitaExpandedSetup<F>>,
-        plan: &AkitaZkL2Plan,
-        layout: &PadLayout,
-    ) -> Result<Self, AkitaError> {
-        Self::from_expanded(
-            expanded,
-            PadCommitmentParams::from_l2_plan(plan, layout)?,
-            layout.operand_pads.clone(),
-        )
     }
 }
 

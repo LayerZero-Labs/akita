@@ -41,7 +41,7 @@ fn shared_matrix_elements(
         .max(first_message_matrix_elements(
             pad.modulus_profile,
             first_msg_len,
-            slices_for_profile(pad.modulus_profile),
+            slices_for_profile(pad.modulus_profile)?,
         )?))
 }
 
@@ -128,7 +128,7 @@ impl<
         if crate::TwoLevelBinaryCompression::<F, D1, D2, N>::profile()? != pad.modulus_profile
             || E::DEGREE != pad.claim_extension_degree()
             || D != pad.modulus_profile.field_bits() as usize
-            || S != slices_for_profile(pad.modulus_profile)
+            || S != slices_for_profile(pad.modulus_profile)?
         {
             return Err(AkitaError::InvalidSetup(
                 "incorrect field or matrix dimensions for the modulus profile".into(),
