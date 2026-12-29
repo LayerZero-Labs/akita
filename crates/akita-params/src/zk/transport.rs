@@ -72,7 +72,14 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../scripts/transport_constants.py"
         );
-        let output = Command::new("python3").arg(script).output().unwrap();
+        let output = match Command::new("python3").arg(script).output() {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping the transport table check: python3 is not on PATH");
+                return;
+            }
+            Err(error) => panic!("cannot run python3: {error}"),
+        };
         assert!(
             output.status.success(),
             "{}",
