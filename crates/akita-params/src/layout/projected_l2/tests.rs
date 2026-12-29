@@ -9,8 +9,8 @@ use crate::test_fixtures::{
     ProjectedL2Fixture,
 };
 use crate::{
-    ChunkedWitnessCfg, CommittedGroupParams, FoldPredecessor, FoldProofShape, GadgetDigits,
-    InnerCommitSecurityRoute, OpeningClaimsLayout, PhysicalL2NormProofShape,
+    CheckedFoldLevel, ChunkedWitnessCfg, CommittedGroupParams, FoldPredecessor, FoldProofShape,
+    GadgetDigits, InnerCommitSecurityRoute, OpeningClaimsLayout, PhysicalL2NormProofShape,
 };
 use akita_challenges::{FoldChallengeDistribution, D64_SELECTIVE_L2_CHALLENGE_CONFIG};
 use akita_error::AkitaError;
@@ -145,8 +145,7 @@ fn a_part_without_lift_budget_has_no_plan() {
     stored.pieces[1].cap = 1 << 117;
     let mut lp = fixture.lp.clone();
     lp.projected_l2 = Some(stored.clone());
-    FoldProofShape::check_projected_l2_level(&lp, &fixture.opening, 1, FoldPredecessor::Root)
-        .unwrap();
+    CheckedFoldLevel::new(&lp, &fixture.opening, 1, FoldPredecessor::Root).unwrap();
     let error = fixture.derive(stored).unwrap_err();
     assert!(
         matches!(&error, AkitaError::UnsupportedSchedule(message) if message.contains("has no lift budget")),
@@ -1212,7 +1211,7 @@ fn shifted_segments(fixture: &Fixture, cells: &[ProjectedCells]) -> ProjectedL2P
             _ => fixture.lp.outer().digits,
         };
         let modulus = fixture.lp.inner().matrix.sis_modulus_profile().modulus();
-        stored.shift_field_segment(cells, digits, modulus).unwrap();
+        assert!(stored.shift_field_segment(cells, digits, modulus).unwrap());
     }
     stored
 }

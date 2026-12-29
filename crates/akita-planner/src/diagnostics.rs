@@ -114,6 +114,19 @@ pub(crate) struct PlannerDiagnosticsSnapshot {
 }
 
 impl PlannerDiagnosticsSnapshot {
+    /// The objective coordinates of the selected schedule.
+    #[cfg(feature = "catalog-gen")]
+    pub(crate) fn selected_objective_coordinates(&self) -> Option<crate::SelectedObjective> {
+        self.selected
+            .as_ref()
+            .map(|selected| crate::SelectedObjective {
+                first_direct_setup_capacity: selected.first_direct_setup_capacity,
+                setup_field_elements: selected.setup_field_elements,
+                exact_score: selected.exact_score,
+                proof_bytes: selected.proof_bytes,
+            })
+    }
+
     /// The numeric objective of the selected schedule under `policy`.
     #[cfg(test)]
     pub(crate) fn selected_objective(

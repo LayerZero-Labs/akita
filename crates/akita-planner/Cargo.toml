@@ -56,6 +56,7 @@ akita-config = { version = "0.1.0", path = "../akita-config", default-features =
 akita-params = { version = "0.1.0", path = "../akita-params", default-features = false, features = [
   "test-support",
 ] }
+serde_json = "1"
 
 [[bin]]
 name = "gen_schedule_artifacts"
@@ -70,6 +71,11 @@ required-features = ["catalog-gen"]
 [[example]]
 name = "compression_schedule_census"
 path = "examples/compression_schedule_census.rs"
+required-features = ["catalog-gen"]
+
+[[example]]
+name = "projected_l2_replay"
+path = "examples/projected_l2_replay.rs"
 required-features = ["catalog-gen"]
 
 [[example]]

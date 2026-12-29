@@ -9,15 +9,17 @@ dense_projected_config!(
     Fp128DenseDirect,
     "test_fp128_dense_direct_projected_l2",
     ProjectedL2Placement {
-        fold_level: 2,
-        response_digits: ProjectedResponseDigits::Direct,
+        levels: ProjectedL2Levels::At {
+            fold_level: 2,
+            response_digits: ProjectedResponseDigits::Direct,
+        },
         ..PLACEMENT
     },
     fp128::Dense::terminal_response_policy()
 );
 
 /// The golden line of the planned [`Fp128DenseDirect`] schedule.
-const GOLDEN_DIRECT: &str = "fp128_dense_direct_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=70660 proof=0ebf098f7296d8e85c97d75eb6575c47c33e9acf0c7dd4e5ed1a30d68616ca14";
+const GOLDEN_DIRECT: &str = "fp128_dense_direct_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=70668 proof=35b034d8d44ccfca8522a09066c9bb467a70bd5816cf43959e573f443d4f0fc6";
 
 /// The fold after a `Direct` level reads response cells that hold whole
 /// response coefficients, so the response model sizes its fold digits from

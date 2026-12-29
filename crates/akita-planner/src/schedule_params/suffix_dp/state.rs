@@ -405,6 +405,12 @@ pub(crate) struct SuffixCtx<'a> {
     pub(crate) relation_traversal_order: RelationTraversalOrder,
     pub(crate) relation_mode_filter: RelationModeFilter,
     pub(crate) projected_l2_route: super::super::ProjectedL2Route,
+    /// Extension seam: projected L2 norm check (#538). The projected-L2
+    /// forms the search offers; `None` without a placement.
+    pub(crate) projected_l2_offer: Option<super::super::ProjectedL2Offer>,
+    /// Extension seam: projected L2 norm check (#538). The schedule the
+    /// search replays, whose forms alone each level takes.
+    pub(crate) projected_l2_replay: Option<&'a super::super::ProjectedL2Replay<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -421,20 +427,22 @@ pub(crate) struct SuffixState<'a> {
     pub(crate) topology: SuffixTopology,
 }
 
-/// Extension seam: projected L2 norm check (#538). What the one projected-L2
-/// level of a schedule leaves the levels after it.
+/// Extension seam: projected L2 norm check (#538). What the projected-L2
+/// levels of a schedule leave the levels after them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ProjectedAncestor {
     /// The witness this level reads when the fold before it is the
     /// projected-L2 level; `None` further on, where the witness is balanced
     /// digits of `current_lb`.
     pub(crate) source: Option<ProjectedSource>,
-    /// The largest fold-level count whose pool-exhaustion margin admits the
-    /// projected-L2 level's per-attempt loss
+    /// The largest fold-level count whose pool-exhaustion margin admits
+    /// every projected-L2 level's per-attempt loss
     /// ([`akita_params::AttemptMargin::horizon`] of
     /// [`CommittedGroupParams::projected_attempt_loss`]). The levels after it
     /// read the loss only through this count, so states whose losses share
-    /// it share one memo entry. The level prune still compares projected-L2
+    /// it share one memo entry. A count past `MAX_RECURSION_DEPTH + 1`, the
+    /// most fold levels a search plans, admits the same suffixes, so the
+    /// count is capped there. The level prune still compares projected-L2
     /// forms at their exact loss (`prune::level_candidates`).
     pub(crate) horizon: usize,
 }
@@ -453,7 +461,8 @@ pub(crate) struct ProjectedSource {
     pub(crate) energy: u128,
     /// `E_h`, a bound on its squared norm on an honest accepted attempt
     /// ([`ProjectedWitnessEnergies::honest`](akita_params::ProjectedWitnessEnergies::honest)),
-    /// which sizes the response floor of a fold reading it.
+    /// which sizes the source energy and response floor of a fold reading
+    /// it.
     pub(crate) honest_energy: u128,
 }
 
@@ -564,8 +573,8 @@ impl SuffixState<'_> {
         if level_zero_is_root && self.level == 0 {
             return FoldPredecessor::Root;
         }
-        if let Some(abs) = self.projected_source_abs() {
-            return FoldPredecessor::Level(akita_params::WitnessCoeffBound::Closed(abs));
+        if let Some(source) = self.projected_source() {
+            return FoldPredecessor::Level(akita_params::WitnessCoeffBound::Closed(source.abs));
         }
         akita_params::balanced_signed_digit_abs_bound(self.current_lb)
             .map_or(FoldPredecessor::Unplanned, |abs| {
@@ -580,23 +589,17 @@ impl SuffixState<'_> {
         self.projected.and_then(|ancestor| ancestor.source)
     }
 
-    /// Extension seam: projected L2 norm check (#538). The closed bound of
-    /// [`Self::projected_source`]'s cells.
-    pub(super) fn projected_source_abs(self) -> Option<u64> {
-        self.projected_source().map(|source| source.abs)
-    }
-
     /// Extension seam: projected L2 norm check (#538). The projected-L2
     /// ancestor of the level after a fold planned from this state at
-    /// `params`, opened at `opening_layout`: `params` itself when it is a
-    /// projected-L2 level, with the witness it emits; otherwise this state's
-    /// ancestor, whose witness the next level no longer reads.
+    /// `params`, checked as `checked_level`: `params` itself when it is a
+    /// projected-L2 level, with the witness it emits and the horizon of every
+    /// projected-L2 level so far; otherwise this state's ancestor, whose
+    /// witness the next level no longer reads.
     pub(super) fn successor_projected(
         self,
         level_zero_is_root: bool,
         params: &CommittedGroupParams,
-        opening_layout: &OpeningClaimsLayout,
-        extension_degree: usize,
+        checked_level: &akita_params::CheckedFoldLevel,
     ) -> Result<Option<ProjectedAncestor>, AkitaError> {
         if params.projected_l2.is_none() {
             return Ok(self.projected.map(|ancestor| ProjectedAncestor {
@@ -614,18 +617,26 @@ impl SuffixState<'_> {
                 ))
             }
         };
-        let energies = params
-            .projected_witness_energies(opening_layout, extension_degree, predecessor)?
-            .ok_or_else(|| {
-                AkitaError::Internal("a projected-L2 fold without its witness energy".into())
-            })?;
+        let energies = checked_level.projected_witness_energies().ok_or_else(|| {
+            AkitaError::Internal("a projected-L2 fold without its witness energy".into())
+        })?;
         Ok(Some(ProjectedAncestor {
             source: Some(ProjectedSource {
                 abs: params.witness_coeff_abs(predecessor_abs)?.abs(),
                 energy: energies.witness,
                 honest_energy: energies.honest,
             }),
-            horizon: akita_params::AttemptMargin::horizon(params.projected_attempt_loss()?),
+            horizon: self
+                .projected
+                .map_or(usize::MAX, |ancestor| ancestor.horizon)
+                .min(akita_params::AttemptMargin::horizon(
+                    params.projected_attempt_loss()?.ok_or_else(|| {
+                        AkitaError::Internal(
+                            "a projected-L2 candidate without an attempt loss".into(),
+                        )
+                    })?,
+                ))
+                .min(MAX_RECURSION_DEPTH + 1),
         }))
     }
 

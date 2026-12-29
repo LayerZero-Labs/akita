@@ -247,6 +247,10 @@ fn response_model_keeps_one_split_per_fold_work_size() {
                 crate::response_model::SourceMomentEstimate::new(1_000_000).unwrap(),
             ),
             relation_traversal_order: RelationTraversalOrder::Canonical,
+            projected_ancestor: None,
+            projected_l2_offer: policy.projected_l2.map(|placement| {
+                crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
+            }),
             guide: None,
         },
         RecursiveFoldWork::direct(RelationSearchDomain::QuotientOnly),
@@ -258,13 +262,14 @@ fn response_model_keeps_one_split_per_fold_work_size() {
     for l2 in [false, true] {
         let nonce_bits = candidates
             .iter()
-            .filter(|(candidate, _)| {
+            .map(|fold| &fold.params)
+            .filter(|candidate| {
                 matches!(
                     candidate.inner().matrix.security_route(),
                     InnerCommitSecurityRoute::L2 { .. }
                 ) == l2
             })
-            .map(|(candidate, _)| {
+            .map(|candidate| {
                 let layout = candidate
                     .opening_layout_for_final_group(candidate.group())
                     .unwrap();
@@ -311,6 +316,10 @@ fn recursive_packing_candidate_uses_exact_geometry_and_linf_route() {
         fold_level: 1,
         source_moment: Some(crate::response_model::SourceMomentEstimate::new(1_000_000).unwrap()),
         relation_traversal_order: RelationTraversalOrder::Canonical,
+        projected_ancestor: None,
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     };
     let candidates = derive_fold_candidates(
@@ -320,8 +329,12 @@ fn recursive_packing_candidate_uses_exact_geometry_and_linf_route() {
     )
     .expect("packing candidates");
     assert!(!candidates.is_empty());
-    for (candidate, next_witness_len) in &candidates {
-        let params = &candidate;
+    for FoldCandidate {
+        params,
+        next_witness_len,
+        ..
+    } in &candidates
+    {
         assert_eq!(
             params.opening_method(),
             OpeningMethod::SubringCoefficientPacking {
@@ -370,8 +383,12 @@ fn recursive_packing_candidate_uses_exact_geometry_and_linf_route() {
     )
     .expect("packing candidates with setup prefix");
     assert!(!with_prefix.is_empty());
-    for (candidate, next_witness_len) in with_prefix {
-        let params = candidate;
+    for FoldCandidate {
+        params,
+        next_witness_len,
+        ..
+    } in with_prefix
+    {
         let prefix = params.setup_prefix().expect("attached setup prefix");
         assert_eq!(
             prefix.opening.opening_method,
@@ -475,6 +492,10 @@ fn packing_split_bounds_preserve_the_exhaustive_candidate_frontier() {
                     crate::response_model::SourceMomentEstimate::new(1_000_000).unwrap(),
                 ),
                 relation_traversal_order: RelationTraversalOrder::Canonical,
+                projected_ancestor: None,
+                projected_l2_offer: policy.projected_l2.map(|placement| {
+                    crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
+                }),
                 guide: None,
             };
             let split_bounds = if without_bounds {
@@ -488,10 +509,15 @@ fn packing_split_bounds_preserve_the_exhaustive_candidate_frontier() {
                 FoldCandidatePolicy::Frontier(split_bounds),
             )
         };
-        let canonical = |candidates: Vec<(CommittedGroupParams, usize)>| {
+        let canonical = |candidates: Vec<FoldCandidate>| {
             candidates
                 .into_iter()
-                .map(|(candidate, next)| (candidate.canonical_descriptor_bytes(), next))
+                .map(|fold| {
+                    (
+                        fold.params.canonical_descriptor_bytes(),
+                        fold.next_witness_len,
+                    )
+                })
                 .collect::<std::collections::BTreeSet<_>>()
         };
         let exhaustive = canonical(derive(true).expect("bounds-disabled frontier"));
@@ -509,7 +535,8 @@ fn packing_split_bounds_preserve_the_exhaustive_candidate_frontier() {
 fn root_packing_candidates_use_adversarial_linf_and_exact_d_width() {
     use akita_config::{policy_of, proof_optimized::fp64::Dense, CommitmentConfig};
     use akita_params::{
-        FoldPredecessor, InnerCommitSecurityRoute, OpeningMethod, ScheduleLookupKey,
+        CheckedFoldLevel, FoldPredecessor, InnerCommitSecurityRoute, OpeningMethod,
+        ScheduleLookupKey,
     };
 
     let policy = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
@@ -543,7 +570,13 @@ fn root_packing_candidates_use_adversarial_linf_and_exact_d_width() {
     let packing_payload = akita_schedules::planner_support::nonterminal_level_payload_bytes(
         &policy,
         first_params,
-        FoldPredecessor::Unplanned,
+        &CheckedFoldLevel::new(
+            first_params,
+            &opening_layout,
+            policy.claim_ext_degree,
+            FoldPredecessor::Unplanned,
+        )
+        .unwrap(),
         &opening_layout,
         akita_params::FoldSuccessor::Terminal(&terminal),
         *first_next_witness_len,
@@ -1177,7 +1210,7 @@ fn setup_prefix_cache_separates_equal_width_opening_methods() {
 #[test]
 fn runtime_eor_pricing_uses_larger_incoming_prefix_arity() {
     use akita_config::{policy_of, proof_optimized::fp128::OneHot};
-    use akita_params::FoldPredecessor;
+    use akita_params::{CheckedFoldLevel, FoldPredecessor};
 
     let mut policy = policy_of::<OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
     policy.claim_ext_degree = 2;
@@ -1247,7 +1280,13 @@ fn runtime_eor_pricing_uses_larger_incoming_prefix_arity() {
     let runtime = akita_schedules::planner_support::nonterminal_level_payload_bytes(
         &policy,
         &params,
-        FoldPredecessor::Unplanned,
+        &CheckedFoldLevel::new(
+            &params,
+            &opening_layout,
+            policy.claim_ext_degree,
+            FoldPredecessor::Unplanned,
+        )
+        .unwrap(),
         &opening_layout,
         akita_params::FoldSuccessor::Terminal(&terminal),
         output_witness_len,

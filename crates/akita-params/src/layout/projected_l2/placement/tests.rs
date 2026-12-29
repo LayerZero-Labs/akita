@@ -1,16 +1,19 @@
-use super::{ProjectedL2Placement, ProjectedResponseDigits};
+use super::{ProjectedL2Levels, ProjectedL2Placement, ProjectedResponseDigits};
 use crate::{SisModulusProfileId, SisTableDigest};
 #[cfg(not(feature = "projected-l2"))]
 use akita_error::AkitaError;
 
 fn placement(outer_opening_ring_dims: &'static [usize]) -> ProjectedL2Placement {
     ProjectedL2Placement {
-        fold_level: 2,
-        response_digits: ProjectedResponseDigits::DigitNorm {
-            fold_digits: 2,
-            log_basis: 8,
+        levels: ProjectedL2Levels::At {
+            fold_level: 2,
+            response_digits: ProjectedResponseDigits::DigitNorm {
+                fold_digits: 2,
+                log_basis: 8,
+            },
         },
         outer_opening_ring_dims,
+        opening_basis_range: (3, 6),
     }
 }
 

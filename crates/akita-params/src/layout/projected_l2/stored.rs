@@ -2,9 +2,7 @@
 //! its descriptor bytes, and its text and binary encodings.
 
 use super::response_cap::{digit_range_cap, projected_digit_abs, response_top_plane};
-#[cfg(any(test, feature = "test-support"))]
-use super::response_cap::{shifted_envelope_overflow, shifted_plane_cap, shifted_plane_cells};
-#[cfg(any(test, feature = "test-support"))]
+use super::response_cap::{shifted_plane_cap, shifted_plane_cells};
 use super::shift::FieldSegmentShiftForm;
 use super::{response_plane_envelope, ChallengeFilter};
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
@@ -618,29 +616,24 @@ impl ProjectedL2Params {
     /// the segment's scalars, whose top plane holds a carry in `{−1, 0, 1}`
     /// where every centered value lies within the top digit's weight and
     /// otherwise moves by at most one. The depth to store is
-    /// [`crate::shifted_field_segment_digits`] of the canonical one.
+    /// [`crate::shifted_field_segment_digits`] of the canonical one. `false`,
+    /// leaving the level unchanged, when the envelope overflows `u128`.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] for any other cells, a segment
-    /// of several square sets, or an envelope that overflows.
-    #[cfg(any(test, feature = "test-support"))]
+    /// of several square sets, or `digits` of no digit.
     pub fn shift_field_segment(
         &mut self,
         cells: ProjectedCells,
         digits: GadgetDigits,
         modulus: u128,
-    ) -> Result<(), AkitaError> {
-        let shifted = match cells {
-            ProjectedCells::Opening => &mut self.shifts.opening,
-            ProjectedCells::InnerImage => &mut self.shifts.inner_image,
-            _ => {
-                return Err(AkitaError::InvalidSetup(
-                    "only the opening and inner-image digits take a field-segment shift".into(),
-                ))
-            }
-        };
-        *shifted = true;
+    ) -> Result<bool, AkitaError> {
+        if !matches!(cells, ProjectedCells::Opening | ProjectedCells::InnerImage) {
+            return Err(AkitaError::InvalidSetup(
+                "only the opening and inner-image digits take a field-segment shift".into(),
+            ));
+        }
         let mut pieces = self.pieces.iter_mut().filter(|piece| piece.cells == cells);
         let (Some(piece), None) = (pieces.next(), pieces.next()) else {
             return Err(AkitaError::InvalidSetup(
@@ -649,33 +642,53 @@ impl ProjectedL2Params {
         };
         let scalars = (piece.end - piece.start)
             .checked_div(digits.num_digits)
-            .and_then(|scalars| u128::try_from(scalars).ok());
-        let form = FieldSegmentShiftForm::of(digits, modulus);
-        piece.cap = scalars
-            .and_then(|scalars| form.segment_cap(digits, scalars))
-            .ok_or_else(shifted_envelope_overflow)?;
-        Ok(())
+            .and_then(|scalars| u128::try_from(scalars).ok())
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("a shifted field segment has no digit".into())
+            })?;
+        let Some(cap) = FieldSegmentShiftForm::of(digits, modulus).segment_cap(digits, scalars)
+        else {
+            return Ok(false);
+        };
+        piece.cap = cap;
+        match cells {
+            ProjectedCells::Opening => self.shifts.opening = true,
+            _ => self.shifts.inner_image = true,
+        }
+        Ok(true)
     }
 
     /// Shift the response of a level whose response digits are `digits` and
     /// whose square sets split the response into whole planes: select the
-    /// shift and hold each plane at its shifted envelope.
+    /// shift and hold each plane at its shifted envelope. `false`, leaving
+    /// the level unchanged, when an envelope overflows `u128`.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the square sets are not
-    /// whole planes, the response has one digit, or an envelope overflows.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn shift_response(&mut self, digits: GadgetDigits) -> Result<(), AkitaError> {
+    /// whole planes or the response has one digit.
+    pub fn shift_response(&mut self, digits: GadgetDigits) -> Result<bool, AkitaError> {
         let cells = shifted_plane_cells(self, digits)?;
-        let acceptance_cap = self.response_acceptance_cap;
-        for piece in &mut self.pieces {
+        let mut caps = Vec::with_capacity(digits.num_digits);
+        for piece in &self.pieces {
             if let ProjectedCells::ResponsePlane { plane } = piece.cells {
-                piece.cap = shifted_plane_cap(acceptance_cap, digits, cells, plane)?;
+                let Some(cap) =
+                    shifted_plane_cap(self.response_acceptance_cap, digits, cells, plane)?
+                else {
+                    return Ok(false);
+                };
+                caps.push(cap);
             }
         }
+        let planes = self
+            .pieces
+            .iter_mut()
+            .filter(|piece| matches!(piece.cells, ProjectedCells::ResponsePlane { .. }));
+        for (piece, cap) in planes.zip(caps) {
+            piece.cap = cap;
+        }
         self.shifts.response = true;
-        Ok(())
+        Ok(true)
     }
 
     /// `⌊√(C·Z_acc)⌋` for `C = num_chunks`: no coefficient of the sum

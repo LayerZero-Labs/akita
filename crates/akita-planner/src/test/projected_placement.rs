@@ -3,21 +3,27 @@ use akita_config::proof_optimized::fp128::{Dense, OneHot, OneHotMultiChunkW2R3};
 use akita_config::{policy_of, CommitmentConfig};
 use akita_params::{
     ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode, CommittedGroupBatchProfile,
-    FoldSchedule, GadgetDigits, MultiChunkProfileId, OpeningMethod, ProjectedL2Placement,
-    ProjectedResponseDigits, ProverCapacity, WitnessConsumer, PROVER_CAPACITY,
+    FoldSchedule, GadgetDigits, MultiChunkProfileId, OpeningMethod, ProjectedL2Levels,
+    ProjectedL2Placement, ProjectedResponseDigits, ProverCapacity, WitnessConsumer,
+    PROVER_CAPACITY,
 };
 use akita_schedules::ResolvedScheduleRow;
 use std::sync::OnceLock;
 
 use crate::schedule_params::ProjectedL2Route;
 
+const FOLD_LEVEL: usize = 2;
+
 const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
-    fold_level: 2,
-    response_digits: ProjectedResponseDigits::DigitNorm {
-        fold_digits: 2,
-        log_basis: 8,
+    levels: ProjectedL2Levels::At {
+        fold_level: FOLD_LEVEL,
+        response_digits: ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
     },
     outer_opening_ring_dims: &[64, 128, 256],
+    opening_basis_range: (3, 6),
 };
 
 fn dense_policy(placement: Option<ProjectedL2Placement>) -> PlannerPolicy {
@@ -74,14 +80,30 @@ fn a_required_projected_level_is_admitted_and_fits_the_prover() {
         .collect();
     assert_eq!(
         levels.iter().position(|&projected| projected),
-        Some(PLACEMENT.fold_level),
+        Some(FOLD_LEVEL),
         "{levels:?}"
     );
     assert_eq!(levels.iter().filter(|&&projected| projected).count(), 1);
+    // A placement's rings widen B and D for the placed level's projected-L2
+    // forms and the levels after one that takes a ring outside the policy's
+    // domain, so every level before the placed one keeps the policy's rings.
+    for (level, fold) in std::iter::once(&schedule.root)
+        .chain(&schedule.recursive_folds)
+        .enumerate()
+    {
+        let dims = fold.params.role_dims();
+        let admits = |domain: &[usize], ring: usize| {
+            domain.contains(&ring)
+                || (level >= FOLD_LEVEL && PLACEMENT.outer_opening_ring_dims.contains(&ring))
+        };
+        assert!(
+            admits(&Dense::B_RING_DIMENSIONS, dims.d_b())
+                && admits(&Dense::D_RING_DIMENSIONS, dims.d_d()),
+            "{level}: {dims:?}"
+        );
+    }
     assert_eq!(
-        schedule.recursive_folds[PLACEMENT.fold_level - 1]
-            .params
-            .payload_mode,
+        schedule.recursive_folds[FOLD_LEVEL - 1].params.payload_mode,
         CommitmentPayloadMode::Compressed
     );
     let profiles = CommittedGroupBatchProfile {
@@ -132,6 +154,49 @@ fn opting_in_to_a_projected_level_never_worsens_the_objective() {
     assert!(opted_in <= required, "{opted_in:?} > {required:?}");
 }
 
+/// An every-level placement searches its forms within the setup field
+/// elements of the schedule planned without a placement, a schedule its
+/// search space holds, so its schedule needs no more setup and is never worse
+/// under the policy's selection objective. At 8 variables, one radix and one
+/// ring keep the every-level search within a few seconds, and it plans a
+/// projected-L2 level.
+#[test]
+fn an_every_level_placement_never_worsens_the_objective() {
+    if !plans_projected_levels() {
+        return;
+    }
+    let plan = |placement| {
+        let policy = dense_policy(placement);
+        let (planned, diagnostics) = crate::diagnostics::capture(true, || {
+            find_schedule_in_relation_order(
+                &dense_key(8),
+                Dense::committed_source_contract().unwrap(),
+                &[],
+                &policy,
+                Dense::ring_challenge_config,
+                ScheduleSearchOptions::canonical(),
+            )
+        });
+        let objective = diagnostics.unwrap().selected_objective(&policy).unwrap();
+        (planned.unwrap(), objective)
+    };
+    let (opted_out, opted_out_objective) = plan(None);
+    let (every, every_objective) = plan(Some(ProjectedL2Placement {
+        levels: ProjectedL2Levels::Every,
+        outer_opening_ring_dims: &[64],
+        opening_basis_range: (4, 4),
+    }));
+    assert!(every.schedule.has_projected_l2_level());
+    assert!(
+        every.estimate.estimated_num_setup_field_elements
+            <= opted_out.estimate.estimated_num_setup_field_elements
+    );
+    assert!(
+        every_objective <= opted_out_objective,
+        "{every_objective:?} > {opted_out_objective:?}"
+    );
+}
+
 /// A `Direct` level's response cells hold whole response coefficients, so
 /// the dense fold after a fold-2 `Direct` level at 16 variables takes three
 /// radix-32 fold digits. The audit refuses the schedule with two: their
@@ -142,8 +207,10 @@ fn the_audit_refuses_a_fold_below_its_projected_source_floor() {
         return;
     }
     let direct = ProjectedL2Placement {
-        fold_level: 2,
-        response_digits: ProjectedResponseDigits::Direct,
+        levels: ProjectedL2Levels::At {
+            fold_level: FOLD_LEVEL,
+            response_digits: ProjectedResponseDigits::Direct,
+        },
         ..PLACEMENT
     };
     let policy = dense_policy(Some(direct));
@@ -166,7 +233,7 @@ fn the_audit_refuses_a_fold_below_its_projected_source_floor() {
         final_group: schedule.root.params.own_group().profile,
         precommitteds: vec![],
     };
-    let successor = &schedule.recursive_folds[direct.fold_level].params;
+    let successor = &schedule.recursive_folds[FOLD_LEVEL].params;
     assert_eq!(
         (
             successor.open().digits.log_basis,
@@ -175,7 +242,7 @@ fn the_audit_refuses_a_fold_below_its_projected_source_floor() {
         (5, 3)
     );
     ResolvedScheduleRow::try_new(profiles.clone(), schedule.clone(), &policy).unwrap();
-    schedule.recursive_folds[direct.fold_level]
+    schedule.recursive_folds[FOLD_LEVEL]
         .params
         .own_group_mut()
         .opening
@@ -189,9 +256,12 @@ fn the_audit_refuses_a_fold_below_its_projected_source_floor() {
 fn w2r3_policy() -> PlannerPolicy {
     let mut policy = policy_of::<OneHotMultiChunkW2R3>(MultiChunkProfileId::W2R3.cfg());
     policy.projected_l2 = Some(ProjectedL2Placement {
-        fold_level: 1,
-        response_digits: ProjectedResponseDigits::Direct,
+        levels: ProjectedL2Levels::At {
+            fold_level: 1,
+            response_digits: ProjectedResponseDigits::Direct,
+        },
         outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 6),
     });
     policy
 }
@@ -242,7 +312,7 @@ fn a_packed_projected_level_hands_a_wide_witness_to_a_packed_fold() {
     );
     assert_eq!(
         level.projected_l2.as_ref().unwrap().challenge_filter,
-        ChallengeFilter::Certified
+        ChallengeFilter::Unfiltered
     );
     assert_eq!(level.witness_chunk.num_chunks, 2);
     assert_eq!(level.payload_mode, CommitmentPayloadMode::Compressed);
@@ -307,9 +377,12 @@ fn a_required_projected_root_is_admitted_and_fits_the_prover() {
     rings.potential_d_dimensions = &[32, 64, 128];
     policy.sis_table_digest = rings.sis_table_digest();
     let placement = ProjectedL2Placement {
-        fold_level: 0,
-        response_digits: ProjectedResponseDigits::Direct,
+        levels: ProjectedL2Levels::At {
+            fold_level: 0,
+            response_digits: ProjectedResponseDigits::Direct,
+        },
         outer_opening_ring_dims: &[32],
+        opening_basis_range: OneHot::opening_basis_range(),
     };
     placement
         .validate(policy.sis_modulus_profile, policy.sis_table_digest)

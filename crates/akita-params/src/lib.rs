@@ -72,13 +72,13 @@ pub use layout::{
     GroupOpenPhaseParams, GroupOpeningPlan, InnerRoleParams, IntegerQuotientBounds,
     IntegerQuotientRows, NttPrefixRequirement, OpenRoleParams, OpeningClaimsLayout, OpeningMethod,
     OuterRoleParams, PolynomialGroupLayout, PrecommittedGroupAdmissionPolicy, ProjectedCellBounds,
-    ProjectedCells, ProjectedL2Params, ProjectedL2Placement, ProjectedL2Shape, ProjectedLayout,
-    ProjectedPart, ProjectedPartShape, ProjectedPiece, ProjectedResponseDigits, ProjectedShifts,
-    ProjectedSquareSet, ProjectedWitnessEnergies, RelationAddressGeometry, RelationGroupRows,
-    RelationPolynomial, RelationPolynomialKind, RelationRhsLayout, RelationRowFamily,
-    RelationRowGeometry, RelationWitnessGeometry, ResponsePlanes, ResponseShift, RingMatrixView,
-    RingOpeningPoint, RingRole, RoleParams, SegmentBound, SetupMatrixCapacity, SetupPrefixSlotId,
-    SetupProjectionGeometry, ShiftedResponseSums, Stage1StageShape,
+    ProjectedCells, ProjectedL2Levels, ProjectedL2Params, ProjectedL2Placement, ProjectedL2Shape,
+    ProjectedLayout, ProjectedPart, ProjectedPartShape, ProjectedPiece, ProjectedResponseDigits,
+    ProjectedShifts, ProjectedSquareSet, ProjectedWitnessEnergies, RelationAddressGeometry,
+    RelationGroupRows, RelationPolynomial, RelationPolynomialKind, RelationRhsLayout,
+    RelationRowFamily, RelationRowGeometry, RelationWitnessGeometry, ResponsePlanes, ResponseShift,
+    RingMatrixView, RingOpeningPoint, RingRole, RoleParams, SegmentBound, SetupMatrixCapacity,
+    SetupPrefixSlotId, SetupProjectionGeometry, ShiftedResponseSums, Stage1StageShape,
     SubringCoefficientPackingGeometry, TailSegmentGroupLayout, TailSegmentLayout,
     TerminalResponseShape, TerminalSource, DEV_PROTOCOL, EXTENSION_OPENING_REDUCTION_DEGREE,
     MAX_FOLD_LEVELS, MIN_A_ROLE_FOLD_CHALLENGE_RING_D, SCHEDULE_ARTIFACT_SET,
@@ -87,7 +87,7 @@ pub use layout::{
 };
 #[cfg(feature = "binary")]
 pub use layout::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};
-pub use proof_size::FoldProofShape;
+pub use proof_size::{CheckedFoldLevel, FoldProofShape};
 pub use ring_relation_mode::{RelationCandidateTopology, RingRelationMode, RingRelationPhase};
 pub use schedule::{
     detect_field_modulus, fold_requires_coefficient_packing, r_decomp_levels,

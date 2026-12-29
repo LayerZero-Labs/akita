@@ -809,9 +809,9 @@ impl ProjectedL2Fixture {
     pub fn stored_shifted_planes(&self) -> ProjectedL2Params {
         let digits = GadgetDigits::new(Self::RESPONSE_LOG_BASIS, self.lp.num_digits_fold());
         let mut stored = self.stored_planes(false);
-        stored
+        assert!(stored
             .shift_response(digits)
-            .expect("whole planes take a shift");
+            .expect("whole planes take a shift"));
         stored
     }
 }

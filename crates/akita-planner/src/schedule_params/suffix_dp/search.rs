@@ -1,5 +1,5 @@
 use super::*;
-use crate::schedule_params::ReducedTransitionRejection;
+use crate::schedule_params::{ProjectedL2Offer, ReducedTransitionRejection};
 
 struct OpeningSearch<'a> {
     state: SuffixState<'a>,
@@ -14,6 +14,7 @@ struct OpeningSearch<'a> {
 struct ChildPlan<'a> {
     chunk_shape: Option<akita_params::WitnessChunkShape>,
     params: &'a CommittedGroupParams,
+    checked_level: &'a Arc<CheckedFoldLevel>,
     fold_cost: akita_params::FoldChallengeCost,
     next_witness_len: usize,
     next_source_moment: Option<crate::response_model::SourceMomentEstimate>,
@@ -56,6 +57,7 @@ fn plan_candidate_children(
         state,
         search.opening_layout,
         plan.params,
+        plan.checked_level,
         plan.fold_cost,
     )?
     else {
@@ -164,6 +166,7 @@ fn price_planned_fold_candidate(
     let PlannedFoldCandidate {
         chunk_shape,
         params,
+        checked_level,
         fold_cost,
         next_witness_len,
         opening_reduction_bytes: _,
@@ -247,6 +250,7 @@ fn price_planned_fold_candidate(
         ChildPlan {
             chunk_shape,
             params: &params,
+            checked_level: &checked_level,
             fold_cost,
             next_witness_len,
             next_source_moment,
@@ -263,6 +267,7 @@ fn price_planned_fold_candidate(
         search.opening_layout,
         LevelCandidateEdge {
             params: &params,
+            checked_level: &checked_level,
             fold_cost,
             natural_setup_field_len: natural_len,
             offloaded_setup_field_len,
@@ -313,27 +318,43 @@ pub(super) fn process_candidate_batch(
         .terminal
         .len()
         .saturating_add(generated.folds.len());
-    let required_level = ctx
-        .policy
-        .projected_l2
-        .filter(|_| ctx.projected_l2_route.requires_placement())
-        .map(|placement| placement.fold_level);
+    let required_level = ctx.projected_l2_route.required_level(ctx.policy);
     let terminal_follows_placement = required_level.is_some_and(|level| state.level > level)
         && ctx.projected_l2_route.requires_terminal_after_placement();
     let projected_source = state.projected_source();
-    let terminal = if required_level.is_some_and(|level| state.level <= level) {
+    let mut terminal = if required_level.is_some_and(|level| state.level <= level) {
         Vec::new()
     } else {
         generated.terminal
     };
+    if let Some(replay) = ctx.projected_l2_replay {
+        terminal.retain(|candidate| replay.admits_terminal(state.level, candidate));
+    }
     let mut generated_folds = Vec::new();
     for candidate in generated.folds {
+        if ctx
+            .projected_l2_replay
+            .is_some_and(|replay| !replay.admits_fold(state.level, &candidate.params))
+        {
+            continue;
+        }
         if terminal_follows_placement
             || (required_level == Some(state.level) && candidate.params.projected_l2.is_none())
         {
             continue;
         }
         if let Some(source) = projected_source {
+            // Under an offer that chains projected-L2 levels, a level reading
+            // a projected-L2 witness takes a projected-L2 form or the
+            // terminal: the response model sizes a digit-range level's fold
+            // digits from balanced response planes
+            // (`response_model::next_source_moment`), which a projected-L2
+            // level's unreduced top plane is not.
+            if candidate.params.projected_l2.is_none()
+                && ctx.projected_l2_offer.is_some_and(ProjectedL2Offer::chains)
+            {
+                continue;
+            }
             if !crate::schedule_params::prover_admits_fold_reading(
                 state.level,
                 &candidate.params,
@@ -392,13 +413,7 @@ pub(super) fn process_candidate_batch(
     }
     let incoming_setup_prefix = state.topology.incoming_setup_prefix();
     let guide_scope = GuideScope::for_state(is_root_level, incoming_setup_prefix);
-    let traversal = candidate_traversal(
-        ctx.policy,
-        state.predecessor(ctx.level_zero_is_root),
-        guide_scope,
-        opening_layout,
-        candidates,
-    )?;
+    let traversal = candidate_traversal(ctx.policy, guide_scope, opening_layout, candidates)?;
     for (guide, candidate) in traversal {
         let opening_layout = candidate
             .params
@@ -470,6 +485,8 @@ pub(crate) fn derive_selected_suffix_schedule(
     if policy.selective_l2_response_model_enabled()
         && !(ctx.level_zero_is_root && state.level == 0)
         && state.source_moment.is_none()
+        && !(state.projected_source().is_some()
+            && ctx.projected_l2_offer.is_some_and(ProjectedL2Offer::chains))
     {
         return Err(AkitaError::InvalidSetup(
             "recursive suffix is missing its response source moment".into(),
@@ -482,28 +499,34 @@ pub(crate) fn derive_selected_suffix_schedule(
     let root_level_key = candidate_domain.root_level_key;
     let opening_layout = &candidate_domain.opening_layout;
     let mut frontiers = StateFrontiers::new();
-    for open_log_basis in candidate_domain.opening_basis_range.clone() {
+    for (open_log_basis, linf_opening) in candidate_domain.opening_bases() {
         if root_level_key.is_some() {
-            candidate_domain.visit_root_batches(ctx, open_log_basis, |generated| {
-                process_candidate_batch(
-                    ctx,
-                    memo,
-                    state,
-                    depth,
-                    open_log_basis,
-                    opening_layout,
-                    true,
-                    candidate_domain.require_child_fold,
-                    generated,
-                    &mut frontiers,
-                    &query_search,
-                )
-            })?;
+            candidate_domain.visit_root_batches(
+                ctx,
+                open_log_basis,
+                linf_opening,
+                |generated| {
+                    process_candidate_batch(
+                        ctx,
+                        memo,
+                        state,
+                        depth,
+                        open_log_basis,
+                        opening_layout,
+                        true,
+                        candidate_domain.require_child_fold,
+                        generated,
+                        &mut frontiers,
+                        &query_search,
+                    )
+                },
+            )?;
         } else {
             let generated = candidate_domain.generate_recursive_for_opening_basis(
                 ctx,
                 state,
                 open_log_basis,
+                linf_opening,
                 &mut memo.setup_prefixes,
             )?;
             process_candidate_batch(

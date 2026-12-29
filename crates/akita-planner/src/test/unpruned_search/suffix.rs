@@ -55,6 +55,10 @@ fn retain_terminal_candidates(
             fold_level: state.level,
             source_moment: state.source_moment,
             relation_traversal_order: RelationTraversalOrder::Canonical,
+            projected_ancestor: None,
+            projected_l2_offer: ctx.policy.projected_l2.map(|placement| {
+                crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
+            }),
             guide: None,
         };
         for params in derive_unpruned_terminal_candidates_for_oracle(request)? {
@@ -128,6 +132,10 @@ fn visit_fold_opening(
                 fold_level: state.level,
                 source_moment: state.source_moment,
                 relation_traversal_order: RelationTraversalOrder::Canonical,
+                projected_ancestor: None,
+                projected_l2_offer: policy.projected_l2.map(|placement| {
+                    crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
+                }),
                 guide: None,
             };
             let fold_candidates = derive_unpruned_fold_candidates_for_oracle(

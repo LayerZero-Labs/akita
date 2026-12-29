@@ -39,6 +39,10 @@ fn combined_terminal_and_fold_views_match_independent_searches() {
             fold_level: 3,
             source_moment,
             relation_traversal_order: RelationTraversalOrder::Canonical,
+            projected_ancestor: None,
+            projected_l2_offer: policy.projected_l2.map(|placement| {
+                crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
+            }),
             guide: None,
         };
         let fold_policy = if retain_split_frontier {
@@ -62,8 +66,8 @@ fn combined_terminal_and_fold_views_match_independent_searches() {
 
         assert_eq!(actual.terminal, expected_terminal);
         assert_eq!(actual.folds, expected_folds);
-        assert!(actual.folds.iter().any(|(candidate, _)| matches!(
-            candidate.inner().matrix.security_route(),
+        assert!(actual.folds.iter().any(|fold| matches!(
+            fold.params.inner().matrix.security_route(),
             InnerCommitSecurityRoute::L2 { .. }
         )));
     }
@@ -92,6 +96,10 @@ fn guided_search_forces_a_split_outside_the_bounded_domain() {
         fold_level: 3,
         source_moment: crate::response_model::SourceMomentEstimate::new(1_000_000),
         relation_traversal_order: RelationTraversalOrder::Canonical,
+        projected_ancestor: None,
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     };
     let search = prepare_recursive_level_search(&base_request, RecursiveSetupPrefix::None)
@@ -182,6 +190,10 @@ fn guided_recursive_l2_survives_the_profitability_filter() {
                 fold_level: 3,
                 source_moment: crate::response_model::SourceMomentEstimate::new(source_bound),
                 relation_traversal_order: RelationTraversalOrder::Canonical,
+                projected_ancestor: None,
+                projected_l2_offer: policy.projected_l2.map(|placement| {
+                    crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
+                }),
                 guide: None,
             };
             let linf_candidates = derive_fold_candidates(
@@ -190,12 +202,16 @@ fn guided_recursive_l2_survives_the_profitability_filter() {
                 FoldCandidatePolicy::Frontier(SplitBoundPolicy::Enabled),
             )
             .expect("unguided recursive candidates");
-            for (linf, _) in linf_candidates.iter().filter(|(candidate, _)| {
-                matches!(
-                    candidate.inner().matrix.security_route(),
-                    InnerCommitSecurityRoute::Linf(_)
-                )
-            }) {
+            for linf in linf_candidates
+                .iter()
+                .map(|fold| &fold.params)
+                .filter(|candidate| {
+                    matches!(
+                        candidate.inner().matrix.security_route(),
+                        InnerCommitSecurityRoute::Linf(_)
+                    )
+                })
+            {
                 let guided_request = RecursiveCandidateRequest {
                     guide: Some(CandidateLayoutGuide {
                         position_index_bits: linf.blocks().position_index_bits(),
@@ -211,20 +227,27 @@ fn guided_recursive_l2_survives_the_profitability_filter() {
                     FoldCandidatePolicy::Best,
                 )
                 .expect("guided recursive candidates");
-                let guided_linf_rank = guided.iter().find_map(|(candidate, _)| {
-                    matches!(
-                        candidate.inner().matrix.security_route(),
-                        InnerCommitSecurityRoute::Linf(_)
-                    )
-                    .then_some(candidate.inner().matrix.output_rank())
-                });
-                let guided_l2_rank = guided.iter().find_map(|(candidate, _)| {
-                    matches!(
-                        candidate.inner().matrix.security_route(),
-                        InnerCommitSecurityRoute::L2 { .. }
-                    )
-                    .then_some(candidate.inner().matrix.output_rank())
-                });
+                let guided_linf_rank =
+                    guided
+                        .iter()
+                        .map(|fold| &fold.params)
+                        .find_map(|candidate| {
+                            matches!(
+                                candidate.inner().matrix.security_route(),
+                                InnerCommitSecurityRoute::Linf(_)
+                            )
+                            .then_some(candidate.inner().matrix.output_rank())
+                        });
+                let guided_l2_rank = guided
+                    .iter()
+                    .map(|fold| &fold.params)
+                    .find_map(|candidate| {
+                        matches!(
+                            candidate.inner().matrix.security_route(),
+                            InnerCommitSecurityRoute::L2 { .. }
+                        )
+                        .then_some(candidate.inner().matrix.output_rank())
+                    });
                 if let (Some(linf_rank), Some(l2_rank)) = (guided_linf_rank, guided_l2_rank) {
                     if l2_rank >= linf_rank {
                         return;
@@ -275,6 +298,10 @@ fn universal_linf_fold_digit_model_sizes_recursive_linf_digits_by_the_universal_
             fold_level: 3,
             source_moment: crate::response_model::SourceMomentEstimate::new(source_bound),
             relation_traversal_order: RelationTraversalOrder::Canonical,
+            projected_ancestor: None,
+            projected_l2_offer: typed_policy.projected_l2.map(|placement| {
+                crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
+            }),
             guide: None,
         };
         let universal_digit_request = RecursiveCandidateRequest {
@@ -377,6 +404,10 @@ fn combined_relation_views_match_mode_specific_searches() {
         fold_level: 3,
         source_moment: crate::response_model::SourceMomentEstimate::new(1_000_000),
         relation_traversal_order: RelationTraversalOrder::Canonical,
+        projected_ancestor: None,
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     };
     let relation_domain = RelationSearchDomain::for_topology(
@@ -397,7 +428,12 @@ fn combined_relation_views_match_mode_specific_searches() {
             )
             .expect("mode-specific fold search")
         })
-        .map(|(candidate, next)| (candidate.canonical_descriptor_bytes(), next))
+        .map(|fold| {
+            (
+                fold.params.canonical_descriptor_bytes(),
+                fold.next_witness_len,
+            )
+        })
         .collect::<std::collections::BTreeSet<_>>();
     let actual =
         derive_recursive_candidate_views(request, FoldCandidatePolicy::Best, relation_domain)
@@ -405,7 +441,12 @@ fn combined_relation_views_match_mode_specific_searches() {
     let actual_folds = actual
         .folds
         .into_iter()
-        .map(|(candidate, next)| (candidate.canonical_descriptor_bytes(), next))
+        .map(|fold| {
+            (
+                fold.params.canonical_descriptor_bytes(),
+                fold.next_witness_len,
+            )
+        })
         .collect::<std::collections::BTreeSet<_>>();
 
     assert_eq!(actual_folds, expected);
@@ -439,6 +480,10 @@ fn reduced_only_views_keep_quotient_terminal_and_exclusively_reduced_folds() {
         fold_level: 3,
         source_moment: crate::response_model::SourceMomentEstimate::new(1_000_000),
         relation_traversal_order: RelationTraversalOrder::Canonical,
+        projected_ancestor: None,
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     };
     let relation_domain = RelationSearchDomain::ReducedOnly;
@@ -454,9 +499,9 @@ fn reduced_only_views_keep_quotient_terminal_and_exclusively_reduced_folds() {
             .iter()
             .all(|params| params.ring_relation_mode == QuotientLift));
         assert!(!views.folds.is_empty());
-        assert!(views.folds.iter().all(|(candidate, _)| {
-            candidate.ring_relation_mode == ReducedEvaluation
-                && relation_domain.admits(candidate.ring_relation_mode)
+        assert!(views.folds.iter().all(|fold| {
+            fold.params.ring_relation_mode == ReducedEvaluation
+                && relation_domain.admits(fold.params.ring_relation_mode)
         }));
     }
 }
@@ -489,6 +534,10 @@ fn combined_views_keep_a_noncontracting_terminal_candidate() {
                 fold_level: 2,
                 source_moment: None,
                 relation_traversal_order: RelationTraversalOrder::Canonical,
+                projected_ancestor: None,
+                projected_l2_offer: policy.projected_l2.map(|placement| {
+                    crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
+                }),
                 guide: None,
             },
             FoldCandidatePolicy::Best,
@@ -529,6 +578,10 @@ fn late_consumer_keeps_setup_prefix_slices_eligible() {
         fold_level: 2,
         source_moment: None,
         relation_traversal_order: RelationTraversalOrder::Canonical,
+        projected_ancestor: None,
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     };
     let search = prepare_recursive_level_search(

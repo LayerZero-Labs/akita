@@ -15,8 +15,8 @@ use akita_error::AkitaError;
 use akita_params::sis::SisKey;
 use akita_params::{
     BasisMode, CommitmentPayloadMode, OuterCommitMatrixParams, PolynomialGroupLayout,
-    ProjectedL2Placement, ProjectedResponseDigits, ScheduleLookupKey, SisL2TableKey,
-    SisModulusProfileId, TerminalResponsePolicyId,
+    ProjectedL2Levels, ProjectedL2Placement, ProjectedResponseDigits, ScheduleLookupKey,
+    SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId,
 };
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
 use akita_types::CommittedGroup;
@@ -24,11 +24,11 @@ use akita_verifier::SetupPolicy;
 
 /// Commitment digest, proof length and proof digest of the fixture opening on
 /// the planned dense schedule whose root is projected.
-const GOLDEN_ROOT: &str = "fp128_dense_projected_root final=16:1 commitments=b46c37dc0764b2b157dd77b88135a0999e082433bb9d62d4f4d3fb928bc1ac02 proof_len=68689 proof=392c9953c2cf37867bb6f59ece8070b65bb81d0cf7eba6869d75f93cb39657e0";
+const GOLDEN_ROOT: &str = "fp128_dense_projected_root final=16:1 commitments=8ae7cc1af24acebcb8a098af80382b2afa9d4ccbde5f7f6651798b2d3c36aa20 proof_len=68761 proof=c8303b70683894bc51b6ce9ad63d37eaff72063f3a7a861ca4439a70a6042fd3";
 
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the planned schedule whose root is projected.
-const GOLDEN_ONE_HOT_ROOT: &str = "fp128_onehot_projected_root final=16:1 commitments=7e76605468fd5d61c8181d425a2c7e26637a1a0cfa82c9a12373527b741177a8 proof_len=64977 proof=dd748fb7d1c11f35ca92ea1ab61f50d228a2714f0d282a606f555d51fab9c031";
+const GOLDEN_ONE_HOT_ROOT: &str = "fp128_onehot_projected_root final=16:1 commitments=dbf306c3cb04d9a74da0aad272e35e622b3cd341db7b1e60d9a173c7b0485b67 proof_len=64910 proof=2577af9dd0b98054d0a12e99a19a263287740c161ea3b2334fe0eaf1395f3e55";
 
 /// A config with every parameter of the fp128 preset `$preset` but its ring
 /// dimension schedule `$rings` and the projected-L2 placement `$placement`.
@@ -85,12 +85,15 @@ projected_root_config!(
     "test_fp128_dense_projected_l2_root",
     fp128::Dense::RING_DIMENSION_SCHEDULE,
     ProjectedL2Placement {
-        fold_level: 0,
-        response_digits: ProjectedResponseDigits::DigitNorm {
-            fold_digits: 4,
-            log_basis: 6,
+        levels: ProjectedL2Levels::At {
+            fold_level: 0,
+            response_digits: ProjectedResponseDigits::DigitNorm {
+                fold_digits: 4,
+                log_basis: 6,
+            },
         },
         outer_opening_ring_dims: &[64, 128],
+        opening_basis_range: <fp128::Dense as CommitmentConfig>::opening_basis_range(),
     }
 );
 projected_root_config!(
@@ -105,9 +108,12 @@ projected_root_config!(
         ..fp128::OneHot::RING_DIMENSION_SCHEDULE
     },
     ProjectedL2Placement {
-        fold_level: 0,
-        response_digits: ProjectedResponseDigits::Direct,
+        levels: ProjectedL2Levels::At {
+            fold_level: 0,
+            response_digits: ProjectedResponseDigits::Direct,
+        },
         outer_opening_ring_dims: &[32],
+        opening_basis_range: <fp128::OneHot as CommitmentConfig>::opening_basis_range(),
     }
 );
 
@@ -135,10 +141,16 @@ fn projected_root_catalog<Cfg: CommitmentConfig>(
     .schedule;
     let root = &schedule.root.params;
     assert!(root.projected_l2.is_some());
-    assert_eq!(
-        root.num_digits_fold(),
-        policy.projected_l2.unwrap().response_digits.fold_digits()
-    );
+    let Some(ProjectedL2Placement {
+        levels: ProjectedL2Levels::At {
+            response_digits, ..
+        },
+        ..
+    }) = policy.projected_l2
+    else {
+        panic!("a projected root config places one level");
+    };
+    assert_eq!(root.num_digits_fold(), response_digits.fold_digits());
     assert_eq!(root.payload_mode, CommitmentPayloadMode::Compressed);
     assert!(schedule
         .recursive_folds

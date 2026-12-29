@@ -2,7 +2,7 @@
 
 use akita_error::AkitaError;
 use akita_params::{
-    ChunkedWitnessCfg, CommittedGroupParams, DecompositionParams, FoldParams, FoldPredecessor,
+    CheckedFoldLevel, ChunkedWitnessCfg, CommittedGroupParams, DecompositionParams, FoldParams,
     FoldSchedule, FoldScheduleEstimate, FoldSuccessor, OpeningClaimsLayout, PlannedFoldSchedule,
     PolynomialGroupLayout, RingRole, SisModulusProfileId, SisSecurityPolicyId, TerminalFoldParams,
     TerminalResponseShape, WitnessLayout, MAX_I16_LOG_BASIS, MAX_I8_LOG_BASIS,
@@ -645,11 +645,14 @@ pub fn nonterminal_level_relation_geometry(
     )
 }
 
+/// The payload of the fold `params`, checked as a level under
+/// `opening_layout` ([`CheckedFoldLevel::new`]) as `checked_level`, before
+/// `successor`.
 #[doc(hidden)]
 pub fn nonterminal_level_payload_bytes(
     policy: &PlannerPolicy,
     params: &CommittedGroupParams,
-    predecessor: FoldPredecessor,
+    checked_level: &CheckedFoldLevel,
     opening_layout: &OpeningClaimsLayout,
     successor: FoldSuccessor<'_>,
     output_witness_len: usize,
@@ -666,15 +669,9 @@ pub fn nonterminal_level_payload_bytes(
         successor,
         output_witness_len,
     )?;
-    let direct = akita_params::FoldProofShape::derive(
-        params,
-        opening_layout,
-        policy.claim_ext_degree,
-        relation_geometry,
-        predecessor,
-        next_outer_payload,
-    )?
-    .encoded_len(policy.decomposition.field_bits(), challenge_field_bits)?;
+    let direct = checked_level
+        .proof_shape(relation_geometry, next_outer_payload)?
+        .encoded_len(policy.decomposition.field_bits(), challenge_field_bits)?;
     let eor = if matches!(
         params.opening_method(),
         akita_params::OpeningMethod::EvaluationTrace
@@ -750,20 +747,21 @@ pub(crate) fn walk_nonterminal_levels(
             || FoldSuccessor::Terminal(&schedule.terminal),
             |fold| FoldSuccessor::Recursive(&fold.params),
         );
-        let predecessor = schedule.fold_predecessor(level)?;
+        let checked_level = CheckedFoldLevel::new(
+            params,
+            &opening_layout,
+            policy.claim_ext_degree,
+            schedule.fold_predecessor(level)?,
+        )?;
         let payload = nonterminal_level_payload_bytes(
             policy,
             params,
-            predecessor,
+            &checked_level,
             &opening_layout,
             successor,
             output_witness_len,
         )?;
-        let energies = params.projected_witness_energies(
-            &opening_layout,
-            policy.claim_ext_degree,
-            predecessor,
-        )?;
+        let energies = checked_level.projected_witness_energies();
         if level == schedule.recursive_folds.len() {
             last_witness_energy = energies.map(|energies| energies.witness);
         }

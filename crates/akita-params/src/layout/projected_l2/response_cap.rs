@@ -8,9 +8,8 @@
 //! source energy `E_s` (`E_w` doubled under the tensor subfield projection).
 
 use super::{
-    check_level, digit_norm_bound, response_shift_bound, shifted_lower_plane_cap,
-    shifted_response_norm_cap, shifted_top_plane_cap, ProjectedCells, ProjectedL2Params,
-    ProjectedPiece,
+    digit_norm_bound, response_shift_bound, shifted_lower_plane_cap, shifted_response_norm_cap,
+    shifted_top_plane_cap, ProjectedCells, ProjectedL2Params, ProjectedPiece,
 };
 use crate::layout::digit_math::isqrt_ceil;
 use crate::signed_digit::balanced_digit_abs;
@@ -177,7 +176,8 @@ impl CommittedGroupParams {
                 };
                 check(
                     piece,
-                    shifted_plane_cap(acceptance_cap, digits, cells, plane)?,
+                    shifted_plane_cap(acceptance_cap, digits, cells, plane)?
+                        .ok_or_else(shifted_envelope_overflow)?,
                 )?;
             }
             return shifted_response_norm_cap(acceptance_cap, digits, cells)
@@ -333,25 +333,24 @@ impl CommittedGroupParams {
     }
 }
 
-pub(super) fn shifted_envelope_overflow() -> AkitaError {
+fn shifted_envelope_overflow() -> AkitaError {
     AkitaError::InvalidSetup("projected L2 level: a shifted envelope overflows".into())
 }
 
 /// The shifted envelope of response plane `plane` of `cells` cells under the
 /// acceptance cap `acceptance_cap`: the top plane's carries the shift, every
-/// lower plane's is a balanced digit's.
+/// lower plane's is a balanced digit's. `None` when it overflows `u128`.
 pub(super) fn shifted_plane_cap(
     acceptance_cap: u128,
     digits: GadgetDigits,
     cells: u128,
     plane: u32,
-) -> Result<u128, AkitaError> {
-    if plane as usize == response_top_plane(digits)? {
+) -> Result<Option<u128>, AkitaError> {
+    Ok(if plane as usize == response_top_plane(digits)? {
         shifted_top_plane_cap(acceptance_cap, digits, cells)
     } else {
         shifted_lower_plane_cap(digits, cells)
-    }
-    .ok_or_else(shifted_envelope_overflow)
+    })
 }
 
 /// `N`, the cells of one plane of a shifted response, whose square sets are
@@ -465,7 +464,7 @@ pub(crate) fn response_mean_coeff_sq(
 }
 
 /// The witness energies of a projected-L2 level
-/// ([`CommittedGroupParams::projected_witness_energies`]).
+/// ([`crate::CheckedFoldLevel::projected_witness_energies`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectedWitnessEnergies {
     /// `E_w`, a bound on the squared norm of the witness the level emits, for
@@ -492,51 +491,6 @@ pub struct ProjectedWitnessEnergies {
 }
 
 impl CommittedGroupParams {
-    /// `E_w` and `E_h` ([`ProjectedWitnessEnergies`]) of this projected-L2
-    /// level, from one run of the level checks; `None` for a level without
-    /// the check. The level must pass the checks
-    /// [`crate::FoldProofShape::check_projected_l2_level`] runs at
-    /// `opening_batch`, `extension_degree` and `predecessor`.
-    ///
-    /// # Errors
-    ///
-    /// The refusals of those checks, and [`AkitaError::InvalidSetup`] when a
-    /// bound overflows `u128`.
-    pub fn projected_witness_energies(
-        &self,
-        opening_batch: &crate::OpeningClaimsLayout,
-        extension_degree: usize,
-        predecessor: crate::FoldPredecessor,
-    ) -> Result<Option<ProjectedWitnessEnergies>, AkitaError> {
-        let Some(stored) = &self.projected_l2 else {
-            return Ok(None);
-        };
-        let predecessor_coeff_abs = predecessor.witness_coeff_abs()?;
-        #[cfg(feature = "projected-l2")]
-        return check_level(
-            self,
-            stored,
-            opening_batch,
-            extension_degree,
-            predecessor_coeff_abs,
-        )
-        .map(|checked| {
-            Some(ProjectedWitnessEnergies {
-                witness: checked.witness_energy(),
-                honest: checked.honest_witness_energy(),
-            })
-        });
-        #[cfg(not(feature = "projected-l2"))]
-        check_level(
-            self,
-            stored,
-            opening_batch,
-            extension_degree,
-            predecessor_coeff_abs,
-        )
-        .map(|()| None)
-    }
-
     /// The fold acceptance check on the response of `group`, a group this
     /// level opens.
     ///
