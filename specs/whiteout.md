@@ -85,8 +85,11 @@ Reject arithmetic overflow.
 **Schedule search.** Before the pad layout is known,
 `residual_sigma_binding_min_rank` uses the following floors for each matrix
 width, with a minimum rank of two. A collision bucket covers every response
-in its range. `AkitaZkConfig::check_residual_response` rejects a response
-outside that range during setup.
+in its range. The floor is only a starting point: setup certifies the
+committed ranks against the actual collision bound (see the response
+planner below). When that certification fails, setup calls
+`AkitaZkConfig::check_residual_response` to report whether the response left
+the range that the floor covers.
 
 | Profile | Source of the floor | Responses covered |
 |---|---|---|
@@ -125,9 +128,10 @@ Require `1 ≤ N ≤ 2^27`, `4 ≤ σ < 2^20`, `H < q` and `β < 2^31`.
 Use the current Euclidean Module-SIS table at squared collision bound
 `(8 × 192)² × H`, where 192 is the lift operator norm bound. Recompute
 blinding columns, dimensions, bounds and ranks until all three ranks
-stabilize. Reject after 16 iterations, on missing table coverage, if the
-response leaves the range that the schedule floor covers, or if the
-residual inner or outer rank would have to change. Select a certified
+stabilize. Reject after 16 iterations, on missing table coverage, or if the
+residual inner or outer rank would have to change. When the residual ranks
+fail, the error names the schedule floor's range if the response is outside
+it. Select a certified
 projection covering N with the default 40-bit honest-abort target.
 The general planner can search dimensions 256 and 512 when unspecified.
 A fixed residual uses its committed dimension.

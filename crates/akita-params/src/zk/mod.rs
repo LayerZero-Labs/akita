@@ -232,9 +232,9 @@ impl AkitaZkConfig {
     ///
     /// Before the pad layout is known, Q64 and Q128 at `D = 7`, `d ∈ {128,
     /// 256}` size the rank for every response in a fixed range (see
-    /// [`Self::check_residual_response`]). Setup must reject a response
-    /// outside that range and certify both ranks for the actual collision
-    /// bound once the pad layout is known.
+    /// [`Self::check_residual_response`]). The floor is a search starting
+    /// point: setup must certify both ranks for the actual collision bound
+    /// once the pad layout is known.
     #[must_use]
     pub fn residual_sigma_binding_min_rank(
         &self,
@@ -263,6 +263,11 @@ impl AkitaZkConfig {
 
     /// Check that a residual response sized at setup lies in the range that
     /// [`Self::residual_sigma_binding_min_rank`] covered for `(profile, d)`.
+    ///
+    /// A response outside the range can still be sound: soundness comes from
+    /// certifying the committed ranks against the actual collision bound.
+    /// Call this when that certification fails, to say whether the response
+    /// outgrew the floor's range.
     ///
     /// Q64 covers a signed 19-bit response with `N ≤ 2^20`. Q128 at `D = 7`
     /// and `d ∈ {128, 256}` covers a signed 20-bit response with
