@@ -23,7 +23,7 @@ pub(crate) enum RelationWeightDescription<E: Field> {
 
 use std::ops::Range;
 
-use akita_algebra::eq_poly::SplitEqEvals;
+use akita_algebra::eq_evals_prefix;
 use akita_algebra::ring::scalar_powers;
 use akita_error::AkitaError;
 use akita_params::{

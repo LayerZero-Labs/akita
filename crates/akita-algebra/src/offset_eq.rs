@@ -453,7 +453,7 @@ where
     let eq_low_table: Option<Vec<F>> = if low_weights.is_empty() {
         None
     } else if low_challenges.len() <= OFFSET_EQ_LOW_BITS_CAP {
-        Some(crate::eq_poly::EqPolynomial::evals(low_challenges)?)
+        Some(crate::eq_evals(low_challenges)?)
     } else {
         None
     };
@@ -946,8 +946,8 @@ where
     let window_bits = window.trailing_zeros() as usize;
     let low_hi = &high_challenges[..window_bits];
     let high_hi = &high_challenges[window_bits..];
-    let eq_low_hi = crate::eq_poly::EqPolynomial::evals(low_hi)?; // length == window
-    let split_high = crate::eq_poly::SplitEqEvals::new(high_hi)?;
+    let eq_low_hi = crate::eq_evals(low_hi)?; // length == window
+    let split_high = crate::tensor_eq_table(high_hi)?;
     let high_domain: usize = if high_hi.len() >= usize::BITS as usize {
         usize::MAX
     } else {
@@ -955,7 +955,9 @@ where
     };
     let eval_high = |block: usize| -> Result<F, AkitaError> {
         if block < high_domain {
-            split_high.eval_at(block)
+            split_high
+                .evaluate_index_in(block, crate::EQ_TABLE_BUDGET)
+                .map_err(crate::eq_table_error)
         } else {
             Ok(F::zero())
         }
@@ -1192,7 +1194,7 @@ impl<F: Field> OffsetEqWindow<F> {
     /// Returns an error if the low equality table cannot be constructed.
     pub fn with_low_bits(challenges: &[F], low_bits_cap: usize) -> Result<Self, AkitaError> {
         let low_bits = Self::split_low_bits(challenges.len(), low_bits_cap);
-        let eq_low = crate::eq_poly::EqPolynomial::evals(&challenges[..low_bits])?;
+        let eq_low = crate::eq_evals(&challenges[..low_bits])?;
         let low_mask = if low_bits == 0 {
             0
         } else {
@@ -1204,7 +1206,7 @@ impl<F: Field> OffsetEqWindow<F> {
         // `O(high_bits)` equality product per address, which dominated the
         // verifier setup-weight builders.
         let eq_high = if high_challenges.len() <= OFFSET_EQ_HIGH_BITS_CAP {
-            Some(crate::eq_poly::EqPolynomial::evals(&high_challenges)?)
+            Some(crate::eq_evals(&high_challenges)?)
         } else {
             None
         };

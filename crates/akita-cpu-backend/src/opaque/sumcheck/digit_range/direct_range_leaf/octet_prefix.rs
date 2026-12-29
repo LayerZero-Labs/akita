@@ -348,13 +348,13 @@ impl<E: Field + Ring + Unreduced> OctetPrefix<E> {
     pub(super) fn new(
         digits: PackedSignedDigits,
         tau: &[E],
-        split_eq: &GruenSplitEq<E>,
+        split_eq: &GruenSplitEqPolynomial<E>,
         basis: usize,
         poly: RangePoly,
     ) -> Result<Self, AkitaError> {
         let width = DigitWidth::new(digits.bit_width())?;
         let class_bits = class_bits(basis);
-        let (e_first, e_second) = split_eq.remaining_eq_tables_after(3).ok_or_else(|| {
+        let (e_first, e_second) = split_eq.remaining_tables_after(3).ok_or_else(|| {
             AkitaError::Internal("octet prefix has fewer than four rounds".into())
         })?;
         let octet_pair_class_weights = octet_pair_class_weights(
@@ -485,7 +485,10 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
             width,
             state,
         } = prefix;
-        self.split_eq.bind(r);
+        self.split_eq
+            .round_mut()
+            .expect("active octet-prefix round")
+            .bind(r);
         let class_bits = class_bits(self.basis);
         let state = match state {
             DirectRangePrefixState::Round0 { cache, weights } => DirectRangePrefixState::Round1 {
@@ -551,7 +554,7 @@ mod histogram_tests {
     #[test]
     fn prefix_constructor_rejects_short_equality_point() {
         let tau = [Prime128Offset275::from_u64(7); 3];
-        let split_eq = GruenSplitEq::new(&tau).unwrap();
+        let split_eq = gruen_split_eq(&tau, None).unwrap();
         assert!(matches!(
             OctetPrefix::new(
                 PackedSignedDigits::from_i8_digits_auto(vec![1; 8]),

@@ -1,6 +1,6 @@
 //! Ring-native opening point for the Akita protocol.
 
-use akita_algebra::{eq_poly::EqPolynomial, CyclotomicRing};
+use akita_algebra::{eq_evals, eq_evals_prefix, CyclotomicRing};
 use akita_error::AkitaError;
 use akita_serialization::DEFAULT_MAX_SEQUENCE_LEN;
 use jolt_field::Field;
@@ -51,7 +51,7 @@ pub struct RingOpeningPoint<F: Field> {
 /// verifier sequence bound.
 pub fn lagrange_weights<F: Field>(point: &[F]) -> Result<Vec<F>, AkitaError> {
     basis_weight_len(point.len())?;
-    EqPolynomial::evals(point)
+    eq_evals(point)
 }
 
 /// Multilinear monomial weights: `⊗ᵢ (1, xᵢ)`.
@@ -98,7 +98,7 @@ pub fn basis_weights_prefix<F: Field>(
         });
     }
     match basis {
-        BasisMode::Lagrange => EqPolynomial::evals_prefix(point, live_len),
+        BasisMode::Lagrange => eq_evals_prefix(point, live_len),
         BasisMode::Monomial => (0..live_len)
             .map(|index| {
                 Ok(point

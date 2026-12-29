@@ -61,7 +61,7 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
         entries_for_tile: impl Fn(Range<usize>) -> W + Sync,
     ) -> TaylorSums<E> {
         debug_assert!(self.rounds_completed < self.num_vars);
-        let (e_first, e_second) = self.split_eq.remaining_eq_tables();
+        let (e_first, e_second) = (self.split_eq.e_in_current(), self.split_eq.e_out_current());
         let block_size = e_first.len().min(live_pairs);
         let tile_pairs = single_row_tile_pairs(block_size);
         let num_coeffs_q = self.range_poly.num_coefficients();
@@ -98,7 +98,7 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
     ) -> (Vec<E>, OmittedConstantPoly<E>) {
         debug_assert!(self.rounds_completed + 1 < self.num_vars);
         let live_pairs = next_live.div_ceil(2);
-        let (e_first, e_second) = self.split_eq.remaining_eq_tables();
+        let (e_first, e_second) = (self.split_eq.e_in_current(), self.split_eq.e_out_current());
         let block_size = e_first.len().min(live_pairs);
         let tile_pairs = single_row_tile_pairs(block_size);
         let precomputation = &self.range_poly;

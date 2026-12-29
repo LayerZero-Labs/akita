@@ -4,7 +4,7 @@
 //! `akita_types::extension_opening_reduction`; these helpers build the
 //! prover's witness, column-partial and equality-factor tables.
 
-use akita_algebra::{EqPolynomial, SplitEqEvals};
+use akita_algebra::{eq_evals, eq_evals_mapped, tensor_eq_table, TensorEqTable};
 use akita_error::{checked, AkitaError};
 use akita_types::tensor_opening_split;
 use jolt_field::{ExtField, Field, MulBaseUnreduced, Unreduced, Zero};
@@ -114,7 +114,7 @@ where
     // as an outer loop over the high tail bits wrapping an inner loop over the low
     // bits, instead of materializing the full `2^tail` equality table.
     let tail_point = &logical_point[split_bits..];
-    let split = SplitEqEvals::new(tail_point)?;
+    let split = tensor_eq_table(tail_point)?;
     let source = FlatColumnSource { evals: base_evals };
     Ok(tensor_column_partials_split_fold::<F, E, _>(
         &split, width, &source,
@@ -182,7 +182,7 @@ impl<F: Field> TensorColumnSource<F> for FlatColumnSource<'_, F> {
 /// `(x_out, x_in)` reordering yields the identical canonical partials as a flat
 /// fold over `tail`.
 pub(crate) fn tensor_column_partials_split_fold<F, E, S>(
-    split: &SplitEqEvals<E>,
+    split: &TensorEqTable<E>,
     width: usize,
     source: &S,
 ) -> Vec<E>
@@ -191,11 +191,11 @@ where
     E: MulBaseUnreduced<F>,
     S: TensorColumnSource<F>,
 {
-    let out_len = split.out_len();
+    let out_len = split.e_out().len();
     #[cfg(feature = "parallel")]
     {
         const PARALLEL_PARTIALS_THRESHOLD: usize = 1 << 14;
-        if out_len.saturating_mul(split.in_len()) >= PARALLEL_PARTIALS_THRESHOLD {
+        if out_len.saturating_mul(split.e_in().len()) >= PARALLEL_PARTIALS_THRESHOLD {
             return (0..out_len)
                 .into_par_iter()
                 .fold(
@@ -229,7 +229,7 @@ where
 /// `mul_base`.
 #[inline]
 fn partials_out_contribution<F, E, S>(
-    split: &SplitEqEvals<E>,
+    split: &TensorEqTable<E>,
     source: &S,
     width: usize,
     x_out: usize,
@@ -239,12 +239,13 @@ fn partials_out_contribution<F, E, S>(
     E: MulBaseUnreduced<F>,
     S: TensorColumnSource<F>,
 {
-    let in_len = split.in_len();
-    let e_out = split.e_out[x_out];
+    let e_in_table = split.e_in();
+    let in_len = e_in_table.len();
+    let e_out = split.e_out()[x_out];
     let row_base = x_out * in_len;
     if E::SUM_IS_EXACT {
         let mut inner = vec![<E as Unreduced>::Product::zero(); width];
-        for (x_in, &e_in) in split.e_in.iter().enumerate().take(in_len) {
+        for (x_in, &e_in) in e_in_table.iter().enumerate() {
             for (slot, coeff) in
                 inner
                     .iter_mut()
@@ -258,7 +259,7 @@ fn partials_out_contribution<F, E, S>(
         }
     } else {
         let mut inner = vec![E::zero(); width];
-        for (x_in, &e_in) in split.e_in.iter().enumerate().take(in_len) {
+        for (x_in, &e_in) in e_in_table.iter().enumerate() {
             for (slot, coeff) in
                 inner
                     .iter_mut()
@@ -320,7 +321,7 @@ where
             actual: eta.len(),
         });
     }
-    let eta_weights = EqPolynomial::evals(eta)?;
+    let eta_weights = eq_evals(eta)?;
     if E::DEGREE != width {
         return Err(AkitaError::InvalidSize {
             expected: width,
@@ -333,7 +334,7 @@ where
             actual: eta_weights.len(),
         });
     }
-    EqPolynomial::evals_mapped(tail_point, |value| {
+    eq_evals_mapped(tail_point, |value| {
         project_tensor_factor_value_unchecked::<F, E>(value, &eta_weights)
     })
 }
@@ -397,7 +398,7 @@ mod tests {
     fn contract_malformed_source(row_len: usize) {
         type F = Prime64Offset59;
         type E = Ext2<F>;
-        let split = SplitEqEvals::<E>::new(&[]).unwrap();
+        let split = tensor_eq_table::<E>(&[]).unwrap();
         let source = MalformedSource { row_len };
         let _ = tensor_column_partials_split_fold::<F, E, _>(&split, 2, &source);
     }

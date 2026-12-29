@@ -116,17 +116,12 @@ where
                 "relation address geometry disagrees with the current ring switch".into(),
             ));
         }
-        let eq_tau1 = SplitEqEvals::new(tau1)?;
-        if eq_tau1.len() < row_families.len() {
-            return Err(AkitaError::Internal(format!(
-                "relation row equality table length: expected {}, actual {}",
-                row_families.len(),
-                eq_tau1.len(),
-            )));
-        }
-        let row_weights = (0..row_families.len())
-            .map(|row| eq_tau1.eval_at(row))
-            .collect::<Result<Vec<_>, _>>()?;
+        let row_weights = eq_evals_prefix(tau1, row_families.len()).map_err(|err| match err {
+            AkitaError::InvalidSize { expected, actual } => AkitaError::Internal(format!(
+                "relation row equality table length: expected {actual}, actual {expected}",
+            )),
+            other => other,
+        })?;
         let plan = RelationWeightCompilationPlan::new::<F>(
             lp,
             opening_batch,

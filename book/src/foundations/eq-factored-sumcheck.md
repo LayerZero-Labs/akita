@@ -122,7 +122,7 @@ update rules.
 
 A direct prover can materialize all
 $2^n$ values $\operatorname{eq}(\tau,x)$ and fold that table in every round.
-Akita uses `GruenSplitEq` instead.
+Akita uses `jolt_poly::GruenSplitEqPolynomial` (constructed via `akita_algebra::gruen_split_eq`) instead.
 
 It divides the unbound coordinates, other than the current one, into two
 halves. For each half it caches equality tables for its remaining suffixes.
@@ -135,7 +135,7 @@ $$
 
 The specialized driver reads the current coordinate $\tau_j$ and the remaining
 tables, then pops one cached table level after binding a challenge.
-`GruenSplitEq` also tracks $\gamma_j$ because other, ordinary sum-check paths
+`GruenSplitEqPolynomial` also tracks $\gamma_j$ because other, ordinary sum-check paths
 use it to reconstruct the full polynomial $l_j(X)q_j(X)$; the normalized
 equality-factored verifier does not multiply its claim by this scalar.
 
@@ -144,7 +144,7 @@ about $2^{n/2}$ entries rather than $2^n$. Including all smaller cached levels
 changes only the constant factor. This is a substantial memory reduction for
 large sum-checks.
 
-`GruenSplitEq` lives in `akita-algebra/src/split_eq.rs`. Its tests compare every
+`GruenSplitEqPolynomial` lives in `jolt-poly/src/split_eq/gruen.rs`, with Akita's little-endian budgeted entry points in `akita-algebra/src/eq.rs`. Its tests compare every
 reconstructed weight and every fold against a fully materialized equality
 table.
 
@@ -170,15 +170,14 @@ matching verifier equation.
 
 | Rule | Implementation |
 | --- | --- |
-| Equality polynomial definition and tables | `akita-algebra/src/eq_poly.rs` |
-| Split equality state and suffix caches | `akita-algebra/src/split_eq.rs` |
+| Equality polynomial definition, tables, and split state | `jolt-poly/src/eq/` and `jolt-poly/src/split_eq/` (Akita entry points in `akita-algebra/src/eq.rs`) |
 | Factored prover interface | `akita-sumcheck/src/traits.rs` |
 | Factored round message and proof encoding | `akita-sumcheck/src/types.rs` |
 | Direct prover/verifier functions and normalized claim update | `akita-sumcheck/src/single.rs` |
 
 For a review, check these facts together:
 
-1. The challenge order used by $\tau$, the data table, and `GruenSplitEq`
+1. The challenge order used by $\tau$, the data table, and `GruenSplitEqPolynomial`
    agrees.
 2. The declared degree bounds apply to the inner polynomial $q_j$, not the
    product $l_jq_j$.

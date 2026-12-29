@@ -12,7 +12,7 @@ pub(super) mod utils;
 
 use crate::opaque::OperationBinding;
 use crate::opaque::{CpuBackend, OpaqueStage3Kernel, Stage3Request};
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals_prefix;
 use akita_algebra::ring::scalar_powers;
 use jolt_poly::UnivariatePoly;
 
@@ -308,7 +308,7 @@ where
     let opening_batch = relation.opening_batch();
     let chunk_layout = relation.segment_layout(lp, None)?;
     let rows = lp.relation_matrix_row_count(opening_batch.num_groups())?;
-    let eq_tau1: Arc<[E]> = EqPolynomial::evals_prefix(tau1, rows)?.into();
+    let eq_tau1: Arc<[E]> = eq_evals_prefix(tau1, rows)?.into();
 
     lp.validate_opening_batch(opening_batch)?;
     let order = opening_batch.root_group_order()?;
