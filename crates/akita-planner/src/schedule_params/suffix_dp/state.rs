@@ -507,31 +507,6 @@ pub(crate) struct ProjectedSource {
     pub(crate) honest_energy: u128,
 }
 
-impl ProjectedSource {
-    /// The source of cell bound `abs`, energy `energy` and honest energy
-    /// `honest_energy`, each rounded up to its grid: four significant bits,
-    /// so within an eighth above the exact value, and a cell bound of the
-    /// form `j·2^e − 1`, whose grid holds every `2^k − 1` a storage width
-    /// admits. A level planned for a looser source admits the exact one at
-    /// the same cost, so sources in one grid cell share one memo entry, as in
-    /// the study's search (`specs/projected-l2-norm-check.md`, Placement).
-    fn at_grid(abs: u64, energy: u128, honest_energy: u128) -> Self {
-        let abs_grid = |value: u64| {
-            let shift = (u64::BITS - (value + 1).leading_zeros()).saturating_sub(4);
-            ((value + 1).div_ceil(1 << shift) << shift) - 1
-        };
-        let energy_grid = |value: u128| {
-            let shift = (u128::BITS - value.leading_zeros()).saturating_sub(4);
-            value.div_ceil(1 << shift).saturating_mul(1 << shift)
-        };
-        Self {
-            abs: abs_grid(abs),
-            energy: energy_grid(energy),
-            honest_energy: energy_grid(honest_energy),
-        }
-    }
-}
-
 /// Extension seam: projected L2 norm check (#538). The witness a terminal
 /// reads after a state whose projected-L2 source is `source`, as
 /// [`akita_params::FoldSchedule::terminal_source`] derives it from the
@@ -692,11 +667,11 @@ impl SuffixState<'_> {
             .projected_honest_witness_energy()
             .ok_or_else(missing)?;
         Ok(Some(ProjectedAncestor {
-            source: Some(ProjectedSource::at_grid(
-                params.witness_coeff_abs(predecessor_abs)?.abs(),
+            source: Some(ProjectedSource {
+                abs: params.witness_coeff_abs(predecessor_abs)?.abs(),
                 energy,
                 honest_energy,
-            )),
+            }),
             horizon: self
                 .projected
                 .map_or(usize::MAX, |ancestor| ancestor.horizon)
