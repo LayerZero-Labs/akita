@@ -66,6 +66,11 @@ impl SecretCheckingBackend {
         self.reject_fold_level.load(Ordering::SeqCst) != u32::MAX
     }
 
+    /// The wrapped CPU backend.
+    pub(super) fn inner(&self) -> &Cpu {
+        &self.inner
+    }
+
     pub(super) fn secret_openings_seen(&self) -> usize {
         self.secret_openings_seen.load(Ordering::SeqCst)
     }
