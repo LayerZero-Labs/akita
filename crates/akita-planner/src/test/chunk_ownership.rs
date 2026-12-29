@@ -75,7 +75,7 @@ impl IncomingWidthFixture {
         );
         let request = RecursiveCandidateRequest {
             policy: &policy,
-            input_chunks: Some(*shape),
+            input_chunks: Some(&shape),
             payload_mode: akita_params::CommitmentPayloadMode::Compressed,
             opening,
             dimensions,

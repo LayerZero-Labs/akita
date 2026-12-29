@@ -642,7 +642,7 @@ pub(crate) fn projected_root_forms(
 /// Why the level a request plans offers no projected-L2 forms
 /// ([`eligibility`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ProjectedLevelRefusal {
+pub(super) enum ProjectedLevelRefusal {
     /// The policy places no projected-L2 level here.
     NotPlaced,
     /// The level's opening radix is outside the placement's range.
@@ -663,29 +663,32 @@ enum ProjectedLevelRefusal {
 }
 
 /// A level that may carry projected-L2 forms ([`eligibility`]).
-struct EligibleLevel {
+pub(super) struct EligibleLevel {
     /// The response digits the search offers at the level.
     response_digits: Vec<ProjectedResponseDigits>,
     /// The bound of the witness the level reads.
     predecessor: WitnessCoeffBound,
     /// That witness's honest energy.
     source: HonestSource,
+    /// The relation modes the level searches.
+    pub(super) relation_domain: RelationSearchDomain,
 }
 
-/// The level `request` plans, when it may carry projected-L2 forms: a level
-/// the search offers forms at, at an opening radix of the placement's range,
-/// reading balanced digits or a projected-L2 witness, with no setup
-/// prefix or layout guide, and with no projected-L2 level before it unless
-/// the offer chains them. It may open by evaluation trace or by coefficient
-/// packing, on one witness chunk or several, with a raw or a compressed
-/// payload.
+/// The level `request` plans under fold work `work`, when it may carry
+/// projected-L2 forms: a level the search offers forms at, at an opening
+/// radix of the placement's range, reading balanced digits or a projected-L2
+/// witness, with no setup prefix or layout guide, and with no projected-L2
+/// level before it unless the offer chains them. It may open by evaluation
+/// trace or by coefficient packing, on one witness chunk or several, with a
+/// raw or a compressed payload. It reads the request and the work alone, so
+/// a search refuses a level before deriving anything for it.
 ///
 /// # Errors
 ///
 /// The [`ProjectedLevelRefusal`] of the first condition the level fails.
-fn eligibility(
+pub(super) fn eligibility(
     request: &RecursiveCandidateRequest<'_>,
-    search: &RecursiveLevelSearch,
+    work: &RecursiveFoldWork<'_>,
 ) -> Result<EligibleLevel, ProjectedLevelRefusal> {
     let response_digits = request
         .projected_l2_offer
@@ -734,23 +737,28 @@ fn eligibility(
     if request.guide.is_some() {
         return Err(ProjectedLevelRefusal::LayoutGuide);
     }
-    if search.setup_prefixes.iter().any(Option::is_some) {
-        return Err(ProjectedLevelRefusal::SetupPrefix);
-    }
+    let relation_domain = match work {
+        RecursiveFoldWork::Direct { relation_domain } => *relation_domain,
+        RecursiveFoldWork::SetupPrefixed { .. } => {
+            return Err(ProjectedLevelRefusal::SetupPrefix);
+        }
+    };
     Ok(EligibleLevel {
         response_digits,
         predecessor,
         source,
+        relation_domain,
     })
 }
 
-/// The projected-L2 fold candidates of the level `request` plans when it is
-/// eligible ([`eligibility`]), offered beside its digit-range candidates at
-/// the request's ring dimensions, in each response digits the search offers
-/// there, the same in every fold path. A form takes each split the level
+/// The projected-L2 fold candidates of the eligible `level` `request` plans
+/// ([`eligibility`]), offered beside its digit-range candidates at the
+/// request's ring dimensions, in each response digits the search offers
+/// there, whose next witness contracts. A form takes each split the level
 /// searches ([`RecursiveCandidateContext::split_domain`]) in each relation
-/// mode of `relation_domain`, over the split's geometry ([`RecursiveCandidateContext::split_geometry`]): it reads no L∞
-/// form of the level.
+/// mode the level searches, over the split's geometry
+/// ([`RecursiveCandidateContext::split_geometry`]): it reads no L∞ form of
+/// the level.
 ///
 /// # Errors
 ///
@@ -758,12 +766,28 @@ fn eligibility(
 pub(super) fn projected_level_candidates(
     request: &RecursiveCandidateRequest<'_>,
     search: &RecursiveLevelSearch,
-    relation_domain: RelationSearchDomain,
+    level: &EligibleLevel,
+) -> Result<Vec<FoldCandidate>, AkitaError> {
+    level_candidates(request, search, level, SuccessorPolicy::RequireContraction)
+}
+
+/// [`projected_level_candidates`] without the contraction requirement, the
+/// exactness test's oracle for the refusals that run before a form is priced.
+#[cfg(test)]
+fn non_contracting_level_candidates(
+    request: &RecursiveCandidateRequest<'_>,
+    search: &RecursiveLevelSearch,
+    level: &EligibleLevel,
+) -> Result<Vec<FoldCandidate>, AkitaError> {
+    level_candidates(request, search, level, SuccessorPolicy::AllowNonContracting)
+}
+
+fn level_candidates(
+    request: &RecursiveCandidateRequest<'_>,
+    search: &RecursiveLevelSearch,
+    level: &EligibleLevel,
     successor_policy: SuccessorPolicy,
 ) -> Result<Vec<FoldCandidate>, AkitaError> {
-    let Ok(level) = eligibility(request, search) else {
-        return Ok(Vec::new());
-    };
     let context = RecursiveCandidateContext {
         request,
         search,
@@ -804,7 +828,7 @@ pub(super) fn projected_level_candidates(
                 source: level.source,
             };
             for candidate in
-                context.projected_l2_candidates(&projected, &geometry, relation_domain)?
+                context.projected_l2_candidates(&projected, &geometry, level.relation_domain)?
             {
                 if witness_body.is_some_and(|bound| bound > candidate.next_witness_len) {
                     return Err(AkitaError::Internal(

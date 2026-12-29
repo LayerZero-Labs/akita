@@ -772,7 +772,7 @@ impl<'a> CandidateDomain<'a> {
                         })
                     });
                     let request = RecursiveCandidateRequest {
-                        input_chunks: state.input_chunks.map(|chunks| **chunks),
+                        input_chunks: state.input_chunks,
                         policy,
                         payload_mode,
                         opening: work.opening,
@@ -843,11 +843,11 @@ impl<'a> CandidateDomain<'a> {
                                 );
                             }
                             if work.purpose.allows_fold() {
-                                let fold_work = if let Some(natural_len) = incoming_setup_prefix {
-                                    RecursiveFoldWork::setup_prefixed(setup_prefixes, natural_len)
-                                } else {
-                                    RecursiveFoldWork::direct(relation_domain)
-                                };
+                                let fold_work = RecursiveFoldWork::of_level(
+                                    incoming_setup_prefix,
+                                    setup_prefixes,
+                                    relation_domain,
+                                );
                                 for candidate in
                                     derive_fold_candidates(request, fold_work, self.fold_policy)?
                                 {
@@ -858,10 +858,13 @@ impl<'a> CandidateDomain<'a> {
                             }
                         }
                     }
-                    // Only a level without a setup prefix has projected-L2
-                    // forms (`derive_projected_forms`).
-                    if work.purpose.allows_fold() && incoming_setup_prefix.is_none() {
-                        for candidate in projected_forms.forms(&request, relation_domain)? {
+                    if work.purpose.allows_fold() {
+                        let fold_work = RecursiveFoldWork::of_level(
+                            incoming_setup_prefix,
+                            setup_prefixes,
+                            relation_domain,
+                        );
+                        for candidate in projected_forms.forms(&request, &fold_work)? {
                             if !guided_out(&candidate) {
                                 folds.push(candidate);
                             }

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use akita_error::checked;
 
@@ -58,7 +60,9 @@ pub(crate) struct RecursiveCandidateRequest<'a> {
     pub(crate) opening: PlannerOpeningCandidate,
     pub(crate) dimensions: CommitmentRingDims,
     pub(crate) current_witness_len: usize,
-    pub(crate) input_chunks: Option<akita_params::WitnessChunkShape>,
+    /// The chunk shape of the witness the level reads, shared with the
+    /// suffix state that plans it (`ScheduleMemoKey::input_chunks`).
+    pub(crate) input_chunks: Option<&'a Arc<akita_params::WitnessChunkShape>>,
     pub(crate) source: crate::InnerBasisSource,
     pub(crate) log_basis_inner: u32,
     pub(crate) log_basis_open: u32,
@@ -138,6 +142,20 @@ impl<'a> RecursiveFoldWork<'a> {
         natural_len: usize,
     ) -> Self {
         Self::SetupPrefixed { cache, natural_len }
+    }
+
+    /// The fold work of a level that carries `incoming_setup_prefix`, the
+    /// natural length of its setup prefix, or none and searches the relation
+    /// modes of `relation_domain`.
+    pub(crate) fn of_level(
+        incoming_setup_prefix: Option<usize>,
+        cache: &'a mut SetupPrefixSearchCache,
+        relation_domain: RelationSearchDomain,
+    ) -> Self {
+        match incoming_setup_prefix {
+            Some(natural_len) => Self::setup_prefixed(cache, natural_len),
+            None => Self::direct(relation_domain),
+        }
     }
 
     fn into_search_parts(self) -> (RecursiveSetupPrefix<'a>, RelationSearchDomain) {
@@ -983,9 +1001,10 @@ fn derive_best_fold_candidates(
 }
 
 /// Extension seam: projected L2 norm check (#538). The projected-L2 forms of
-/// the level `request` plans in the relation modes of `relation_domain`
+/// the eligible `level` `request` plans
 /// ([`projected::projected_level_candidates`]), the same for every fold
-/// candidate policy. Only a level without a setup prefix has any.
+/// candidate policy. The level carries no setup prefix
+/// ([`projected::eligibility`]), so its search is prepared without one.
 ///
 /// # Errors
 ///
@@ -993,17 +1012,12 @@ fn derive_best_fold_candidates(
 /// level checks.
 fn derive_projected_forms(
     request: &RecursiveCandidateRequest<'_>,
-    relation_domain: RelationSearchDomain,
+    level: &projected::EligibleLevel,
 ) -> Result<Vec<FoldCandidate>, AkitaError> {
     let Some(search) = prepare_recursive_level_search(request, RecursiveSetupPrefix::None)? else {
         return Ok(Vec::new());
     };
-    projected::projected_level_candidates(
-        request,
-        &search,
-        relation_domain,
-        SuccessorPolicy::RequireContraction,
-    )
+    projected::projected_level_candidates(request, &search, level)
 }
 
 /// Derive EvaluationTrace parameters used only to certify a direct terminal

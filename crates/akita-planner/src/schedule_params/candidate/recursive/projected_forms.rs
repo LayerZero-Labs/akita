@@ -2,33 +2,39 @@
 //! the levels one schedule search plans, each derived once.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use akita_error::AkitaError;
 use akita_params::{CommitmentPayloadMode, CommitmentRingDims, WitnessChunkShape};
 
+use super::projected::eligibility;
 use super::{
     derive_projected_forms, FoldCandidate, PlannerOpeningCandidate, RecursiveCandidateRequest,
-    RelationSearchDomain, RelationTraversalOrder,
+    RecursiveFoldWork, RelationSearchDomain, RelationTraversalOrder,
 };
 use crate::InnerBasisSource;
 
 /// The most the cache holds, counting each request once and each of its
-/// forms once; past it, the earliest requests' forms are dropped first.
+/// forms once; past it, the earliest requests' forms are dropped first. On
+/// x86-64 a request's key takes 176 bytes, held once behind an `Arc`, and
+/// shares its chunk shape with the suffix memo; a form takes 464 bytes plus
+/// its parameters' heap. The keys of a full cache, with the map's and the
+/// queue's slots, take about 140 MiB.
 const MAX_CACHED_WEIGHT: usize = 1 << 19;
 
-/// What the projected-L2 forms of a level read of its request, and the
-/// relation modes searched. No form reads the request's source moment
+/// What the projected-L2 forms of an eligible level read of its request, and
+/// the relation modes searched. No form reads the request's source moment
 /// (`projected_forms_do_not_read_the_source_moment` pins it), and eligibility
 /// reads only whether a projected-L2 level precedes the level and whether a
 /// layout guide constrains it. The policy and the offer are the search's own,
-/// fixed for one cache.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// fixed for one cache. The chunk shape is the suffix memo's own.
+#[derive(PartialEq, Eq, Hash)]
 struct ProjectedFormsKey {
     payload_mode: CommitmentPayloadMode,
     opening: PlannerOpeningCandidate,
     dimensions: CommitmentRingDims,
     current_witness_len: usize,
-    input_chunks: Option<WitnessChunkShape>,
+    input_chunks: Option<Arc<WitnessChunkShape>>,
     source: InnerBasisSource,
     log_basis_inner: u32,
     log_basis_open: u32,
@@ -63,7 +69,7 @@ impl ProjectedFormsKey {
             opening,
             dimensions,
             current_witness_len,
-            input_chunks,
+            input_chunks: input_chunks.cloned(),
             source,
             log_basis_inner,
             log_basis_open,
@@ -76,13 +82,16 @@ impl ProjectedFormsKey {
     }
 }
 
-/// The projected-L2 forms of each request one schedule search has planned
-/// ([`derive_projected_forms`]), so states that differ only in what the
-/// forms do not read, such as their source moment or topology, share them.
+/// The projected-L2 forms of each eligible request one schedule search has
+/// planned ([`derive_projected_forms`]), so states that differ only in what
+/// the forms do not read, such as their source moment or topology, share
+/// them. A request [`eligibility`] refuses is never entered, so a search
+/// without a placement leaves the cache empty. Each key is stored once, for
+/// the map and the eviction order.
 #[derive(Default)]
 pub(crate) struct ProjectedFormsCache {
-    entries: HashMap<ProjectedFormsKey, Vec<FoldCandidate>>,
-    insertion_order: VecDeque<ProjectedFormsKey>,
+    entries: HashMap<Arc<ProjectedFormsKey>, Vec<FoldCandidate>>,
+    insertion_order: VecDeque<Arc<ProjectedFormsKey>>,
     weight: usize,
 }
 
@@ -92,8 +101,8 @@ impl ProjectedFormsCache {
         self.entries.len()
     }
 
-    /// The projected-L2 forms of `request` in the relation modes of
-    /// `relation_domain`.
+    /// The projected-L2 forms of `request` under fold work `work`: none for
+    /// a level [`eligibility`] refuses.
     ///
     /// # Errors
     ///
@@ -101,15 +110,19 @@ impl ProjectedFormsCache {
     pub(crate) fn forms(
         &mut self,
         request: &RecursiveCandidateRequest<'_>,
-        relation_domain: RelationSearchDomain,
+        work: &RecursiveFoldWork<'_>,
     ) -> Result<Vec<FoldCandidate>, AkitaError> {
-        let key = ProjectedFormsKey::of(request, relation_domain);
+        let Ok(level) = eligibility(request, work) else {
+            return Ok(Vec::new());
+        };
+        let key = ProjectedFormsKey::of(request, level.relation_domain);
         if let Some(forms) = self.entries.get(&key) {
             return Ok(forms.clone());
         }
-        let forms = derive_projected_forms(request, relation_domain)?;
+        let forms = derive_projected_forms(request, &level)?;
         self.weight += 1 + forms.len();
-        self.entries.insert(key, forms.clone());
+        let key = Arc::new(key);
+        self.entries.insert(Arc::clone(&key), forms.clone());
         self.insertion_order.push_back(key);
         while self.weight > MAX_CACHED_WEIGHT {
             let Some(oldest) = self.insertion_order.pop_front() else {

@@ -1161,7 +1161,10 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
             next_witness_len,
             ..
         } = super::ProjectedFormsCache::default()
-            .forms(&request, super::RelationSearchDomain::QuotientAndReduced)
+            .forms(
+                &request,
+                &super::RecursiveFoldWork::direct(super::RelationSearchDomain::QuotientAndReduced),
+            )
             .unwrap()
             .into_iter()
             .next()
@@ -1339,7 +1342,10 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
     .folds;
     folds.extend(
         super::ProjectedFormsCache::default()
-            .forms(&request, super::RelationSearchDomain::QuotientAndReduced)
+            .forms(
+                &request,
+                &super::RecursiveFoldWork::direct(super::RelationSearchDomain::QuotientAndReduced),
+            )
             .unwrap(),
     );
     let successor = folds.first().unwrap().params.clone();
