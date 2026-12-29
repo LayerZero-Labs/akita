@@ -58,8 +58,8 @@ pub use projected_l2::{
     choose_response_shift, projected_acceptance_cap, signed_value_bytes, ChallengeFilter,
     FieldSegmentShift, FoldAcceptance, FoldChallengeRule, ProjectedCellBounds, ProjectedCells,
     ProjectedL2Params, ProjectedL2Placement, ProjectedL2Shape, ProjectedPart, ProjectedPartShape,
-    ProjectedPiece, ProjectedResponseDigits, ProjectedShifts, ProjectedSquareSet, ResponsePlanes,
-    ResponseShift, ShiftedResponseSums, TerminalSource,
+    ProjectedPiece, ProjectedResponseDigits, ProjectedShifts, ProjectedSquareSet,
+    ProjectedWitnessEnergies, ResponsePlanes, ResponseShift, ShiftedResponseSums, TerminalSource,
 };
 pub use proof_size::{
     extension_opening_reduction_level_bytes, extension_opening_reduction_proof_bytes, field_bytes,

@@ -46,17 +46,19 @@ impl OuterCommitOperation<F> for UnshiftedOuter<'_> {
 }
 
 /// `ProjectedL2Fixture`'s level in `payload_mode`, its stored form shifting
-/// `t̂`. At the field's full depth every shifted digit stays balanced, which
-/// the B stage's 8-bit digit kernel requires.
-fn shifted_level(payload_mode: CommitmentPayloadMode) -> CommittedGroupParams {
+/// `t̂` when `shifted`. At the field's full depth every shifted digit stays
+/// balanced, which the B stage's 8-bit digit kernel requires.
+fn level(payload_mode: CommitmentPayloadMode, shifted: bool) -> CommittedGroupParams {
     let fixture = ProjectedL2Fixture::new(1);
     let field_bits = fixture.lp.inner().matrix.sis_modulus_profile().field_bits();
     let log_basis = fixture.lp.outer().digits.log_basis;
     let fixture = fixture.with_outer_digits(compute_num_digits_field_width(field_bits, log_basis));
     let mut stored = fixture.stored();
-    stored
-        .shift_field_segment(ProjectedCells::InnerImage, fixture.lp.outer().digits)
-        .unwrap();
+    if shifted {
+        stored
+            .shift_field_segment(ProjectedCells::InnerImage, fixture.lp.outer().digits)
+            .unwrap();
+    }
     let mut lp = fixture.lp;
     lp.projected_l2 = Some(stored);
     lp.payload_mode = payload_mode;
@@ -160,14 +162,19 @@ fn the_b_stage_sends_the_projected_relation_inner_image_shift() {
         CommitmentPayloadMode::Raw,
         CommitmentPayloadMode::Compressed,
     ] {
-        let lp = shifted_level(payload_mode);
+        let lp = level(payload_mode, true);
         let plan = CommitmentExecutionPlan::for_recursive(&lp, 0, 1).unwrap();
+        let unshifted_plan =
+            CommitmentExecutionPlan::for_recursive(&level(payload_mode, false), 0, 1).unwrap();
         let num_vars = lp.group().num_vars();
         let setup = AkitaProverSetup::<F>::generate_with_capacity(
             num_vars,
             1,
             SetupMatrixCapacity {
-                num_field_elements: plan.max_setup_field_elements().unwrap(),
+                num_field_elements: plan
+                    .max_setup_field_elements()
+                    .unwrap()
+                    .max(unshifted_plan.max_setup_field_elements().unwrap()),
             },
         )
         .unwrap();
@@ -182,11 +189,12 @@ fn the_b_stage_sends_the_projected_relation_inner_image_shift() {
         )
         .unwrap();
         let sources: [&dyn CommitmentSource<F>; 1] = [&source];
-        let execute = |executor: &CommitmentExecutor<'_, F, PortableStatePolicy>| {
+        let execute = |executor: &CommitmentExecutor<'_, F, PortableStatePolicy>,
+                       plan: &CommitmentExecutionPlan| {
             if payload_mode.is_compressed() {
-                executor.execute_full(&plan, &sources)
+                executor.execute_full(plan, &sources)
             } else {
-                executor.execute_uncompressed(&plan, &sources)
+                executor.execute_uncompressed(plan, &sources)
             }
         };
 
@@ -198,16 +206,16 @@ fn the_b_stage_sends_the_projected_relation_inner_image_shift() {
             PortableStatePolicy,
         )
         .unwrap();
-        let output = execute(&cpu).unwrap();
+        let output = execute(&cpu, &plan).unwrap();
         let sent = output.inner_image_shift();
         let (_, state) = output.into_parts();
         assert_eq!(sent, Some(consumer_shift(&lp, &state)), "{payload_mode:?}");
 
+        let unshifted = unshifted_executor(&backend, &prepared, expanded);
+        let control = execute(&unshifted, &unshifted_plan).unwrap();
+        assert_eq!(control.inner_image_shift(), None, "{payload_mode:?}");
         assert!(
-            matches!(
-                execute(&unshifted_executor(&backend, &prepared, expanded)),
-                Err(AkitaError::Internal(_))
-            ),
+            matches!(execute(&unshifted, &plan), Err(AkitaError::Internal(_))),
             "{payload_mode:?}"
         );
     }

@@ -39,7 +39,7 @@ pub(crate) use response_cap::{
     field_segment_digit_abs, projected_digit_abs, response_plane_envelope, response_top_plane,
     ResponsePlaneWeights,
 };
-pub use response_cap::{projected_acceptance_cap, FoldAcceptance};
+pub use response_cap::{projected_acceptance_cap, FoldAcceptance, ProjectedWitnessEnergies};
 pub use shape::{
     FieldSegmentShift, ProjectedCellBounds, ProjectedL2Shape, ProjectedPartShape,
     ProjectedSquareSet, ResponseShift, ShiftedResponseSums,

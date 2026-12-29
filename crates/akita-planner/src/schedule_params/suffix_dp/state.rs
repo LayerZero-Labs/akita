@@ -448,12 +448,12 @@ pub(crate) struct ProjectedSource {
     /// level commits it in as one digit.
     pub(crate) abs: u64,
     /// `E_w`, the bound on its squared norm
-    /// ([`CommittedGroupParams::projected_witness_energy`]), which prices a
-    /// terminal reading it.
+    /// ([`ProjectedWitnessEnergies::witness`](akita_params::ProjectedWitnessEnergies::witness)),
+    /// which prices a terminal reading it.
     pub(crate) energy: u128,
     /// `E_h`, a bound on its squared norm on an honest accepted attempt
-    /// ([`CommittedGroupParams::projected_honest_witness_energy`]), which
-    /// sizes the response floor of a fold reading it.
+    /// ([`ProjectedWitnessEnergies::honest`](akita_params::ProjectedWitnessEnergies::honest)),
+    /// which sizes the response floor of a fold reading it.
     pub(crate) honest_energy: u128,
 }
 
@@ -614,19 +614,16 @@ impl SuffixState<'_> {
                 ))
             }
         };
-        let missing =
-            || AkitaError::Internal("a projected-L2 fold without its witness energy".into());
-        let energy = params
-            .projected_witness_energy(opening_layout, extension_degree, predecessor)?
-            .ok_or_else(missing)?;
-        let honest_energy = params
-            .projected_honest_witness_energy(opening_layout, extension_degree, predecessor)?
-            .ok_or_else(missing)?;
+        let energies = params
+            .projected_witness_energies(opening_layout, extension_degree, predecessor)?
+            .ok_or_else(|| {
+                AkitaError::Internal("a projected-L2 fold without its witness energy".into())
+            })?;
         Ok(Some(ProjectedAncestor {
             source: Some(ProjectedSource {
                 abs: params.witness_coeff_abs(predecessor_abs)?.abs(),
-                energy,
-                honest_energy,
+                energy: energies.witness,
+                honest_energy: energies.honest,
             }),
             horizon: akita_params::AttemptMargin::horizon(params.projected_attempt_loss()?),
         }))

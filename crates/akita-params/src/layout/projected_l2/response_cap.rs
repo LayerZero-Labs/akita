@@ -3,7 +3,7 @@
 //! the draw and the source energy; the plane envelopes, `cap_Z2`, the
 //! shifted envelopes and `T_max`; the honest prover's fold acceptance; and
 //! the energy `E_w` of the witness the level emits
-//! ([`CommittedGroupParams::projected_witness_energy`]), which the level's
+//! ([`ProjectedWitnessEnergies::witness`]), which the level's
 //! checks derive and from which the fold reading that witness derives its
 //! source energy `E_s` (`E_w` doubled under the tensor subfield projection).
 
@@ -464,26 +464,50 @@ pub(crate) fn response_mean_coeff_sq(
         .map(|mean| mean.div_ceil(coefficients))
 }
 
+/// The witness energies of a projected-L2 level
+/// ([`CommittedGroupParams::projected_witness_energies`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectedWitnessEnergies {
+    /// `E_w`, a bound on the squared norm of the witness the level emits, for
+    /// every honest accepted attempt: the caps of its square sets, which the
+    /// verifier enforces and which partition `I_Z`, `I_E` and `I_T`, plus `X²`
+    /// for each other live cell at the level's witness bound `X`
+    /// ([`CommittedGroupParams::witness_coeff_abs`]). The terminal's
+    /// acceptance cap reads it.
+    pub witness: u128,
+    /// `E_h`, a bound on the squared norm of the witness the level emits on an
+    /// accepted attempt of its honest prover, for completeness only: the caps
+    /// of its square sets; for each relation-quotient digit, the square of the
+    /// balanced digit bound of [`CommittedGroupParams::witness_log_basis`],
+    /// which holds the balanced digits of the opening radix the prover writes
+    /// there; one for each compression digit, in `{−1, 0}`; nothing for
+    /// alignment, which the prover writes as zero; and `X²` for each other
+    /// live cell, `X` the witness bound. The verifier enforces none of the
+    /// bounds outside the square sets except the compression digits'
+    /// `{−1, 0}`, so `E_h` binds no cheating prover. It bounds the energy of
+    /// the source a fold reading this witness commits
+    /// ([`CommittedGroupParams::honest_source_energy`] of
+    /// [`crate::HonestSource::ProjectedL2`]).
+    pub honest: u128,
+}
+
 impl CommittedGroupParams {
-    /// `E_w`, a bound on the squared norm of the witness this projected-L2
-    /// level emits, for every honest accepted attempt: the caps of its square
-    /// sets, which the verifier enforces and which partition `I_Z`, `I_E` and
-    /// `I_T`, plus `X²` for each other live cell at the level's witness bound
-    /// `X` ([`Self::witness_coeff_abs`]). `None` for a level without the
-    /// check. The level must pass the checks
+    /// `E_w` and `E_h` ([`ProjectedWitnessEnergies`]) of this projected-L2
+    /// level, from one run of the level checks; `None` for a level without
+    /// the check. The level must pass the checks
     /// [`crate::FoldProofShape::check_projected_l2_level`] runs at
     /// `opening_batch`, `extension_degree` and `predecessor`.
     ///
     /// # Errors
     ///
-    /// The refusals of those checks, and [`AkitaError::InvalidSetup`] when the
+    /// The refusals of those checks, and [`AkitaError::InvalidSetup`] when a
     /// bound overflows `u128`.
-    pub fn projected_witness_energy(
+    pub fn projected_witness_energies(
         &self,
         opening_batch: &crate::OpeningClaimsLayout,
         extension_degree: usize,
         predecessor: crate::FoldPredecessor,
-    ) -> Result<Option<u128>, AkitaError> {
+    ) -> Result<Option<ProjectedWitnessEnergies>, AkitaError> {
         let Some(stored) = &self.projected_l2 else {
             return Ok(None);
         };
@@ -496,56 +520,12 @@ impl CommittedGroupParams {
             extension_degree,
             predecessor_coeff_abs,
         )
-        .map(|checked| Some(checked.witness_energy()));
-        #[cfg(not(feature = "projected-l2"))]
-        check_level(
-            self,
-            stored,
-            opening_batch,
-            extension_degree,
-            predecessor_coeff_abs,
-        )
-        .map(|()| None)
-    }
-
-    /// `E_h`, a bound on the squared norm of the witness this projected-L2
-    /// level emits on an accepted attempt of its honest prover, for
-    /// completeness only: the caps of its square sets; for each
-    /// relation-quotient digit, the square of the balanced digit bound of
-    /// [`Self::witness_log_basis`], which holds the balanced digits of the
-    /// opening radix the prover writes there; one for each compression
-    /// digit, in `{−1, 0}`; nothing for alignment, which the prover writes as
-    /// zero; and `X²` for each other live cell, `X` the witness bound
-    /// ([`Self::witness_coeff_abs`]). The verifier enforces none of the
-    /// bounds outside the square sets except the compression digits'
-    /// `{−1, 0}`, so `E_h` binds no cheating prover. It bounds the energy of
-    /// the source a fold reading this witness commits
-    /// ([`Self::honest_source_energy`] of [`crate::HonestSource::ProjectedL2`]);
-    /// the terminal's acceptance cap reads [`Self::projected_witness_energy`].
-    /// `None` for a level without the check.
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`Self::projected_witness_energy`].
-    pub fn projected_honest_witness_energy(
-        &self,
-        opening_batch: &crate::OpeningClaimsLayout,
-        extension_degree: usize,
-        predecessor: crate::FoldPredecessor,
-    ) -> Result<Option<u128>, AkitaError> {
-        let Some(stored) = &self.projected_l2 else {
-            return Ok(None);
-        };
-        let predecessor_coeff_abs = predecessor.witness_coeff_abs()?;
-        #[cfg(feature = "projected-l2")]
-        return check_level(
-            self,
-            stored,
-            opening_batch,
-            extension_degree,
-            predecessor_coeff_abs,
-        )
-        .map(|checked| Some(checked.honest_witness_energy()));
+        .map(|checked| {
+            Some(ProjectedWitnessEnergies {
+                witness: checked.witness_energy(),
+                honest: checked.honest_witness_energy(),
+            })
+        });
         #[cfg(not(feature = "projected-l2"))]
         check_level(
             self,

@@ -203,7 +203,9 @@ struct OtherCells {
     /// Compression digits, in `{−1, 0}`.
     compression_digits: u128,
     /// Every other live cell but the compression alignment, which the
-    /// prover writes as zero.
+    /// prover writes as zero. Zero on an admitted level, whose witness
+    /// holds only the square sets and the classes above; a class the layout
+    /// adds later is bounded by the witness bound here.
     rest: u128,
 }
 
@@ -726,7 +728,7 @@ pub(crate) fn has_plan(
 impl CheckedLevel {
     /// `E_w`: the caps of the level's square sets, which partition `I_Z`,
     /// `I_E` and `I_T`, plus the squared witness bound for each other live
-    /// cell ([`CommittedGroupParams::projected_witness_energy`]).
+    /// cell ([`ProjectedWitnessEnergies::witness`](crate::ProjectedWitnessEnergies::witness)).
     pub(crate) fn witness_energy(&self) -> u128 {
         self.witness_energy
     }
@@ -735,7 +737,7 @@ impl CheckedLevel {
     /// digit bound of the witness basis for each relation-quotient digit, one
     /// for each compression digit, nothing for alignment and the squared
     /// witness bound for each other live cell
-    /// ([`CommittedGroupParams::projected_honest_witness_energy`]).
+    /// ([`ProjectedWitnessEnergies::honest`](crate::ProjectedWitnessEnergies::honest)).
     pub(crate) fn honest_witness_energy(&self) -> u128 {
         self.honest_witness_energy
     }
