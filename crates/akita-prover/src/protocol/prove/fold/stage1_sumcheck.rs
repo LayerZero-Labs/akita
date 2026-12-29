@@ -327,7 +327,7 @@ where
         let (point, output_claim) = crate::sumcheck::prove_sumcheck::<F, E, _, _>(
             &mut kernel,
             &mut channel,
-            crate::sumcheck::SumcheckShape::new(rounds, digit_range.leaf_degree() + 1)?,
+            akita_params::SumcheckShape::new(rounds, digit_range.leaf_degree() + 1)?,
             0,
         )?;
         claim = output_claim;
@@ -484,9 +484,8 @@ where
         );
         let (challenges, _output_claim) = crate::sumcheck::prove_eq_factored_sumcheck::<F, E, _, _>(
             &mut kernel,
-            &equality_coordinates,
             &mut channel,
-            crate::sumcheck::SumcheckShape::new(rounds, shape.sumcheck_proof.1)?,
+            akita_params::SumcheckShape::new(rounds, shape.sumcheck_proof.1)?,
             0,
         )?;
         let crate::backend::Stage1PublicTransition::ProductChildClaims(mut child_claims) =
@@ -560,9 +559,8 @@ where
     );
     let (point, output_claim) = crate::sumcheck::prove_eq_factored_sumcheck::<F, E, _, _>(
         &mut kernel,
-        &equality_coordinates,
         &mut channel,
-        crate::sumcheck::SumcheckShape::new(rounds, degree)?,
+        akita_params::SumcheckShape::new(rounds, degree)?,
         0,
     )?;
     let crate::backend::Stage1PublicTransition::Final {

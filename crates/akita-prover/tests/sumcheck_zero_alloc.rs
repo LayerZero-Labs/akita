@@ -1,11 +1,12 @@
 #![allow(missing_docs)]
 
 use akita_error::AkitaError;
+use akita_params::SumcheckShape;
 use akita_prover::sumcheck::{
     prove_eq_factored_sumcheck, prove_sumcheck, EqFactoredSumcheckKernel, SumcheckKernel,
-    SumcheckProverChannel, SumcheckRole, SumcheckShape,
 };
 use akita_transcript::{new_prover_channel, ProtocolSiteId, ProverChannel, SITE_FAMILY_SUMCHECK};
+use akita_types::sumcheck::{SumcheckProverChannel, SumcheckRole};
 use jolt_field::{CanonicalEncoding, ExtField, Field, One, Prime128Offset275 as F, Ring, Zero};
 use jolt_poly::{OmittedConstantPoly, UnivariatePoly};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -273,7 +274,6 @@ fn eq_factored_prover_performs_zero_per_round_driver_allocations() {
     let mut channel = RecordingNoAllocChannel::new(b"zero-alloc-eq", challenges);
     let (point, _) = prove_eq_factored_sumcheck::<F, F, _, _>(
         &mut kernel,
-        &equality,
         &mut channel,
         SumcheckShape::new(4, 3).unwrap(),
         2,
@@ -467,7 +467,6 @@ fn eq_factored_prover_zero_alloc_across_empty_short_and_full_outputs() {
     let mut channel = RecordingNoAllocChannel::new(b"zero-alloc-eq-interleaved", challenges);
     let (point, _) = prove_eq_factored_sumcheck::<F, F, _, _>(
         &mut kernel,
-        &equality,
         &mut channel,
         SumcheckShape::new(6, 3).unwrap(),
         4,

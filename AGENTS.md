@@ -24,12 +24,7 @@ taplo fmt --check
 scripts/test-rust-file-lines.sh
 scripts/check-rust-file-lines.sh --no-baseline
 python3 -m unittest discover -s scripts/tests -p "test_*.py"
-scripts/check-crate-deps.sh akita-verifier
-scripts/check-crate-deps.sh akita-prover
-scripts/check-crate-deps.sh akita-cpu-backend
-scripts/check-crate-deps.sh akita-config
-scripts/check-crate-deps.sh akita-planner
-scripts/check-crate-deps.sh akita-setup
+scripts/check-crate-deps.sh
 scripts/check-shared-field-identity.sh
 scripts/check-external-schedule-artifacts.sh
 cargo machete --with-metadata

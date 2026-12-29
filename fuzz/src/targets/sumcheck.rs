@@ -11,13 +11,14 @@ use crate::input::Reader;
 use crate::{gen, stats};
 use akita_config::proof_optimized::{fp128, fp32, fp64};
 use akita_error::AkitaError;
+use akita_params::SumcheckShape;
 use akita_prover::sumcheck::{prove_sumcheck, InfallibleSumcheck, SumcheckInstanceProver};
 use akita_transcript::{
     ext_challenge, new_prover_channel, new_verifier_channel, ChallengeCodec, ProtocolSiteId,
     ProverChannel as ProverState, VerifierChannel as VerifierState, SITE_FAMILY_SUMCHECK,
 };
 use akita_types::sumcheck::{
-    verify_sumcheck, SumcheckInstanceVerifier, SumcheckProverChannel, SumcheckRole, SumcheckShape,
+    verify_sumcheck, SumcheckInstanceVerifier, SumcheckProverChannel, SumcheckRole,
     SumcheckVerifierChannel,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field};

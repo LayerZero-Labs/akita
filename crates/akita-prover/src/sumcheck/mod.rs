@@ -4,8 +4,8 @@
 //! [`jolt_poly::OmittedConstantPoly`]) and Akita's checked [`SumcheckShape`].
 
 use akita_error::AkitaError;
-use akita_params::SumcheckBuffers;
-pub use akita_types::sumcheck::{SumcheckProverChannel, SumcheckRole, SumcheckShape};
+use akita_params::{SumcheckBuffers, SumcheckShape};
+use akita_types::sumcheck::{SumcheckProverChannel, SumcheckRole};
 use jolt_field::{CanonicalEncoding, ExtField, Field};
 use jolt_poly::{eval_round_wire, OmittedConstantPoly, UnivariatePoly, WireFormat};
 
@@ -204,6 +204,10 @@ fn pad_round_wire<'a, E: Field>(
 ///
 /// `invocation` is the schedule-derived identity of this sumcheck within the
 /// enclosing Akita proof. The channel owns grinding and challenge context.
+///
+/// A round polynomial with no coefficients (`UnivariatePoly::zero()`) is sent
+/// as `degree_bound` zero coefficients, the same bytes as an explicit zero
+/// polynomial of that width.
 // Runs directly over `jolt_poly::eval_round_wire` so full-width kernel buffers
 // are compressed and exchanged in place, short or empty kernel outputs reuse
 // one pre-reserved padding buffer with zero per-round allocations, and channel
@@ -271,6 +275,9 @@ where
 }
 
 /// Prove one equality-factored sumcheck into the argument stream.
+///
+/// Each round reads `tau` from [`EqFactoredSumcheckKernel::current_tau`] before
+/// it asks the kernel for that round's polynomial.
 // Consumes full-width `OmittedConstantPoly` buffers in place and stages short
 // or empty outputs into one pre-reserved reusable padding buffer over
 // `jolt_poly::eval_round_wire` with zero per-round allocations, while
@@ -279,7 +286,6 @@ where
 // can delegate to it directly.
 pub fn prove_eq_factored_sumcheck<F, E, C, P>(
     prover: &mut P,
-    equality_point: &[E],
     channel: &mut C,
     shape: SumcheckShape,
     invocation: u32,
@@ -291,25 +297,24 @@ where
     P: EqFactoredSumcheckKernel<E> + ?Sized,
 {
     shape.validate_instance(prover.num_rounds(), prover.degree_bound())?;
-    shape.validate_eq_factored_len(equality_point.len())?;
+    // Reject a zero-round shape, as the verifier does: the kernel has one
+    // equality coordinate per round.
+    shape.validate_eq_factored_len(prover.num_rounds())?;
     let SumcheckBuffers {
         mut challenges,
         round_wire: mut padding_buf,
     } = shape.try_alloc_buffers::<F, E>()?;
+    let num_rounds = shape.num_rounds();
     let degree_bound = shape.degree_bound();
     let mut claim = prover.input_claim();
     let claim_site = channel.sumcheck_site(invocation, 0, SumcheckRole::Claim);
     channel.bind_input_claim::<F>(claim_site, &claim)?;
 
-    for (round, &tau) in equality_point.iter().enumerate() {
+    for round in 0..num_rounds {
         let round_id = u32::try_from(round).map_err(|_| {
             AkitaError::Internal("equality-factored sumcheck round index does not fit u32".into())
         })?;
-        if prover.current_tau() != tau {
-            return Err(AkitaError::Internal(
-                "equality-factored sumcheck tau disagrees with equality point".into(),
-            ));
-        }
+        let tau = prover.current_tau();
 
         let mut wire = prover.round_polynomial(round, claim)?.into_coefficients();
         if wire.len() > degree_bound {

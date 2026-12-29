@@ -859,7 +859,7 @@ where
         .eq(level_layout.stage1_stages())
         || stage1_norm != level_layout.stage1_norm()
         || level_layout.stage2_sumcheck()
-            != crate::sumcheck::SumcheckShape::new(
+            != akita_params::SumcheckShape::new(
                 relation_geometry.relation_point_variable_count(),
                 3,
             )?

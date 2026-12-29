@@ -150,7 +150,6 @@ fn prover_drivers_preserve_in_place_channel_edits() {
     };
     let (eq_challenges, eq_output) = prove_eq_factored_sumcheck::<F, F, _, _>(
         &mut InfallibleEqFactoredSumcheck(&mut eq_instance),
-        &[tau],
         &mut editing_eq,
         eq_shape,
         51,
@@ -344,7 +343,6 @@ fn prover_drivers_reuse_kernel_wire_buffer_without_reallocation() {
     };
     prove_eq_factored_sumcheck::<F, F, _, _>(
         &mut eq_kernel,
-        &equality,
         &mut eq_spy,
         SumcheckShape::new(3, 2).unwrap(),
         2,
@@ -434,14 +432,9 @@ fn prover_short_output_padding_preserves_in_place_channel_edits() {
         invocation: 61,
         delta,
     };
-    let (eq_challenges, eq_output) = prove_eq_factored_sumcheck::<F, F, _, _>(
-        &mut eq_kernel,
-        &[tau],
-        &mut editing_eq,
-        shape,
-        61,
-    )
-    .unwrap();
+    let (eq_challenges, eq_output) =
+        prove_eq_factored_sumcheck::<F, F, _, _>(&mut eq_kernel, &mut editing_eq, shape, 61)
+            .unwrap();
     let eq_proof = editing_eq.state.narg_string().to_vec();
     let mut eq_verifier = TestVerifierChannel {
         state: new_verifier_channel(b"editing-short-eq", &eq_proof),

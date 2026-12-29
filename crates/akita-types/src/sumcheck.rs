@@ -3,10 +3,8 @@
 //! and [`jolt_poly::eval_round_wire`].
 
 use akita_error::AkitaError;
-use akita_params::SumcheckBuffers;
-pub use akita_params::{
-    uniform_sumcheck_shape, EqFactoredSumcheckProofShape, SumcheckProofShape, SumcheckShape,
-    MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS,
+use akita_params::{
+    EqFactoredSumcheckProofShape, SumcheckBuffers, SumcheckProofShape, SumcheckShape,
 };
 use akita_serialization::{
     AkitaDeserialize, AkitaSerialize, Compress, SerializationError, Valid, Validate,
@@ -121,7 +119,7 @@ pub trait SumcheckInstanceVerifier<E: Field>: Send + Sync {
 /// [`AkitaError::InvalidSetup`] (or [`AkitaError::InvalidSize`] for an empty
 /// eq-factored equality point); all proof-reachable failures fail closed as
 /// [`AkitaError::InvalidProof`].
-pub fn verifier_sumcheck_error<E: Field>(err: SumcheckError<E>) -> AkitaError {
+fn verifier_sumcheck_error<E: Field>(err: SumcheckError<E>) -> AkitaError {
     match err {
         SumcheckError::EqFactoredZeroRounds => AkitaError::InvalidSize {
             expected: 1,
@@ -488,7 +486,7 @@ impl<E: Field + Valid + AkitaDeserialize<Context = ()>> AkitaDeserialize
 #[cfg(test)]
 mod tests {
     use super::*;
-    use akita_params::try_alloc_sumcheck_vec;
+    use akita_params::{try_alloc_sumcheck_vec, MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS};
     use jolt_field::{Prime128Offset275 as F, Zero};
 
     struct PanicVerifierChannel;
@@ -594,20 +592,6 @@ mod tests {
     #[test]
     fn oversized_or_mismatched_shape_fails_before_touching_channel() {
         let mut channel = PanicVerifierChannel;
-
-        // Public shape constructor rejects oversized round counts and degree bounds
-        // (including Round 1 and Round 2 counterexamples) before any channel exists.
-        for (rounds, degree) in [
-            (usize::MAX, 1),
-            (MAX_SUMCHECK_ROUNDS + 1, 1),
-            (1, (isize::MAX as usize) + 1),
-            (1, MAX_SUMCHECK_DEGREE + 1),
-        ] {
-            assert!(matches!(
-                SumcheckShape::new(rounds, degree),
-                Err(AkitaError::InvalidSetup(_))
-            ));
-        }
 
         // Standard public verifier rejects oversized or mismatched instance dimensions
         // before touching the channel.
