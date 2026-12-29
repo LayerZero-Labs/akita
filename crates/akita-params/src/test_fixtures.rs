@@ -747,6 +747,7 @@ impl ProjectedL2Fixture {
             ],
             challenge_filter: ChallengeFilter::Unfiltered,
             shifts: ProjectedShifts::default(),
+            layout: Default::default(),
         }
     }
 
@@ -796,6 +797,7 @@ impl ProjectedL2Fixture {
             pieces,
             challenge_filter: ChallengeFilter::Unfiltered,
             shifts: ProjectedShifts::default(),
+            layout: Default::default(),
         }
     }
 }

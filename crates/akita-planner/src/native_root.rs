@@ -873,6 +873,7 @@ mod tests {
             pieces: Vec::new(),
             challenge_filter: ChallengeFilter::Unfiltered,
             shifts: ProjectedShifts::default(),
+            layout: Default::default(),
         });
         let mut narrow_root = schedule.clone();
         let own = narrow_root.root.params.own_group_mut();
@@ -972,6 +973,7 @@ mod tests {
             pieces: Vec::new(),
             challenge_filter: ChallengeFilter::Unfiltered,
             shifts: ProjectedShifts::default(),
+            layout: Default::default(),
         });
         // The row audit refuses the root's stored form before the native-root
         // condition that `audit_native_root` also states: the form prices B

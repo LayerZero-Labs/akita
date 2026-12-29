@@ -16,6 +16,7 @@ use akita_challenges::{FoldChallengeDistribution, D64_SELECTIVE_L2_CHALLENGE_CON
 use akita_error::AkitaError;
 use akita_projection::{ProjectionPlan, Q64_MODULUS};
 
+mod layouts;
 mod two_chunk;
 
 const RING: usize = ProjectedL2Fixture::RING;
@@ -264,7 +265,7 @@ fn each_route_takes_its_own_response_square_sets() {
 fn rejects_a_fallback_topology() {
     // At this cap the Q64 search leaves the primary topologies.
     let plan = ProjectionPlan::select_for_modulus(Q64_MODULUS, 16, 1 << 56, 1 << 15, 40).unwrap();
-    let error = check_topology(&plan).unwrap_err();
+    let error = check_topology(ProjectedLayout::FourGroup, &plan).unwrap_err();
     assert!(
         matches!(error, AkitaError::UnsupportedSchedule(message) if message.contains("fallback topology"))
     );
@@ -398,14 +399,14 @@ fn rejects_an_outer_or_opening_key_off_the_euclidean_table() {
 #[test]
 fn rejects_a_projection_domain_out_of_range() {
     for vars in [9, 31] {
-        let error = check_domain(vars, 0).unwrap_err();
+        let error = check_domain(ProjectedLayout::FourGroup, vars, 0).unwrap_err();
         assert!(
             matches!(&error, AkitaError::UnsupportedSchedule(message) if message.contains("10..=30")),
             "{error:?}"
         );
     }
-    check_domain(12, 1 << 12).unwrap();
-    let error = check_domain(12, (1 << 12) + 1).unwrap_err();
+    check_domain(ProjectedLayout::FourGroup, 12, 1 << 12).unwrap();
+    let error = check_domain(ProjectedLayout::FourGroup, 12, (1 << 12) + 1).unwrap_err();
     assert!(
         matches!(&error, AkitaError::InvalidSetup(message) if message.contains("exceeds the projection domain")),
         "{error:?}"

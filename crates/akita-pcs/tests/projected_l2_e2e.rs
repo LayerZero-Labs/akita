@@ -18,7 +18,9 @@
 //! own W2R3 schedule with a `Direct` level at its compressed, two-chunk
 //! packed fold 1, drawing certified challenges at the packing subring,
 //! proves and verifies with a packed fold 2 reading the level's wide
-//! witness. Each submodule under `projected_l2_e2e/` holds the rows of one
+//! witness. The first schedule with its level in the twelve-group
+//! projection layout proves and verifies under its own golden line. Each
+//! submodule under `projected_l2_e2e/` holds the rows of one
 //! feature.
 
 #![allow(missing_docs)]
@@ -46,10 +48,10 @@ use akita_params::{
     FoldSchedule, FoldSuccessor, GroupCommitPhaseParams, HonestSource, MultiChunkProfileId,
     OpenCommitMatrixParams, OpeningMethod, OpeningScheduleSelection, OuterCommitMatrixParams,
     PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells, ProjectedL2Params,
-    ProjectedL2Placement, ProjectedL2Shape, ProjectedResponseDigits, RelationQuotientPlan,
-    RelationWitnessGeometry, RingRelationMode, ScheduleLookupKey, ScheduleSisBound, SegmentBound,
-    SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId, TerminalResponseShape,
-    TerminalSource, WitnessCoeffBound, WitnessLayout,
+    ProjectedL2Placement, ProjectedL2Shape, ProjectedLayout, ProjectedResponseDigits,
+    RelationQuotientPlan, RelationWitnessGeometry, RingRelationMode, ScheduleLookupKey,
+    ScheduleSisBound, SegmentBound, SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId,
+    TerminalResponseShape, TerminalSource, WitnessCoeffBound, WitnessLayout,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
@@ -227,6 +229,8 @@ mod direct;
 mod every_recursive_fold;
 #[path = "projected_l2_e2e/image_check_retry.rs"]
 mod image_check_retry;
+#[path = "projected_l2_e2e/layout.rs"]
+mod layout;
 
 type F = <fp128::Dense as CommitmentConfig>::Field;
 type E = <fp128::Dense as CommitmentConfig>::ExtField;
@@ -286,6 +290,8 @@ enum LevelEdit {
     Opening,
     /// Opens at radix [`WIDE_OPENING_LOG_BASIS`] ([`open_projected_level_at`]).
     WideOpening,
+    /// Plans the level's parts in the twelve-group projection layout.
+    TwelveGroup,
 }
 
 impl LevelEdit {
@@ -296,6 +302,7 @@ impl LevelEdit {
             Self::Response => "fp128_dense_projected_shifted",
             Self::Opening => "fp128_dense_projected_opening_shifted",
             Self::WideOpening => "fp128_dense_projected_wide_opening",
+            Self::TwelveGroup => "fp128_dense_projected_twelve_group",
         }
     }
 }
@@ -376,6 +383,9 @@ fn planned_catalog<Cfg: CommitmentConfig>(
             .unwrap()
             .shift_field_segment(ProjectedCells::Opening, digits)
             .unwrap();
+    }
+    if edit == LevelEdit::TwelveGroup {
+        params.projected_l2.as_mut().unwrap().layout = ProjectedLayout::TwelveGroup;
     }
     if edit == LevelEdit::Response {
         params
