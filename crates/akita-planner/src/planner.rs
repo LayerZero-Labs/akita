@@ -636,12 +636,20 @@ pub fn find_schedule_with_required_projected_l2_level(
     suffix: super::schedule_params::ProjectedL2Suffix,
     relation_mode_filter: super::schedule_params::TestRelationModeFilter,
 ) -> Result<PlannedFoldSchedule, AkitaError> {
-    if !matches!(
-        policy.projected_l2.map(|placement| placement.levels),
-        Some(ProjectedL2Levels::At { .. })
-    ) {
+    let Some(ProjectedL2Levels::At { fold_level, .. }) =
+        policy.projected_l2.map(|placement| placement.levels)
+    else {
         return Err(AkitaError::InvalidSetup(
             "a required projected-L2 level needs a placement at one level".into(),
+        ));
+    };
+    if suffix == super::schedule_params::ProjectedL2Suffix::Raw
+        && !akita_params::CommitmentPayloadPhase::CompressedPrefix
+            .candidate_modes(fold_level, false)
+            .contains(&akita_params::CommitmentPayloadMode::Raw)
+    {
+        return Err(AkitaError::UnsupportedSchedule(
+            "the placed projected-L2 level admits no raw payload".into(),
         ));
     }
     find_schedule_in_relation_order(

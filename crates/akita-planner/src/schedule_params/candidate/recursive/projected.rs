@@ -147,9 +147,9 @@ impl ProjectedLevel<'_> {
             return Ok(None);
         };
         let opening_layout = params.opening_layout_for_final_group(params.group())?;
-        // A source energy, an envelope or a projection domain beyond what
-        // the projection plans fits no level.
-        params.projected_l2 = match ProjectedL2Params::whole_segments(
+        // `None` on envelopes past `u128`, which a root's wide inner digits
+        // reach, or a response that does not split into its planes.
+        let Some(stored) = ProjectedL2Params::whole_segments(
             params,
             &opening_layout,
             self.policy.claim_ext_degree,
@@ -158,13 +158,11 @@ impl ProjectedLevel<'_> {
                 .log_basis(params.open().digits.log_basis),
             filter,
             HONEST_ABORT_BITS,
-        ) {
-            Ok(stored) => Some(stored),
-            Err(AkitaError::InvalidSetup(_) | AkitaError::UnsupportedSchedule(_)) => {
-                return Ok(None)
-            }
-            Err(error) => return Err(error),
+        )?
+        else {
+            return Ok(None);
         };
+        params.projected_l2 = Some(stored);
         if shifts == FormShifts::Admitted && !self.shift(params)? {
             return Ok(None);
         }

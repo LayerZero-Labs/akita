@@ -2,6 +2,7 @@
 //! through a second fold attempt.
 
 use super::*;
+use akita_params::ProjectedL2Shape;
 use akita_projection::Projection;
 use akita_prover::backend::{OpaqueRecursiveWitnessBuildKernel, ProverHandleFamily};
 use akita_prover::{BackendRegistry, FixedFoldRoute};
