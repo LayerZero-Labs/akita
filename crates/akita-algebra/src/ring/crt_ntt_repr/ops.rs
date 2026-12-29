@@ -36,6 +36,8 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
             core::ptr::write_volatile(&mut self.limbs, [[MontCoeff::from_raw(W::default()); D]; K]);
         }
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Largest subplane bit-width in `1..=RADIX_SUM_BITS` whose unsigned digit
     /// maximum `2^b - 1` keeps every [`Self::radix_sum_to_ring`] plane below
     /// `P / 4`.
