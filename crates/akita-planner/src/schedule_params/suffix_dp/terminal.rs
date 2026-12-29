@@ -1,13 +1,38 @@
 use super::*;
 
+/// What an adaptation guide's terminal fixes of a priced terminal: the kind
+/// of its A route and, on a terminal reading a projected-L2 witness, its
+/// draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TerminalGuide {
+    pub(crate) route: CandidateInnerRoute,
+    pub(crate) draw: (
+        akita_challenges::FoldChallengeDistribution,
+        akita_params::ChallengeFilter,
+    ),
+}
+
+impl TerminalGuide {
+    pub(crate) fn of(terminal: &akita_params::TerminalFoldParams) -> Self {
+        Self {
+            route: CandidateInnerRoute::of(terminal.inner.matrix.security_route()),
+            draw: (
+                terminal.fold_challenge_config,
+                terminal.response_shape.layout.challenge_filter(),
+            ),
+        }
+    }
+}
+
 /// The terminal-direct response of `terminal_lp` and its estimated bytes, or
 /// `None` when the geometry cannot carry one: a multi-chunk last fold level,
 /// an input length that is not a multiple of the A-ring dimension, a fold
 /// that is not a scalar flat fold, or a fixed inner matrix that cannot admit
 /// the directly checked response; or, for a terminal reading a projected-L2
 /// witness, the refusals [`projected_terminal_cost`] names: an L-infinity
-/// guide, a non-production family, no secure Euclidean row at the cap, or a
-/// prover-backend or cell-width refusal (`AkitaError::UnsupportedSchedule`).
+/// guide, a non-production family, a guide's draw that is infeasible, no
+/// secure Euclidean row at the cap, or a prover-backend or cell-width
+/// refusal (`AkitaError::UnsupportedSchedule`).
 /// Every other refusal is an error.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_terminal_direct_suffix_cost(
@@ -19,7 +44,7 @@ pub(crate) fn try_terminal_direct_suffix_cost(
     terminal_fold_level: usize,
     source_moment: Option<crate::response_model::SourceMomentEstimate>,
     projected_source: Option<ProjectedSource>,
-    route_guide: Option<CandidateInnerRoute>,
+    guide: Option<TerminalGuide>,
 ) -> Result<Option<(CandidateTerminalResponse, usize)>, AkitaError> {
     // Scalar same-point root fold: polynomial count at the root, 1 recursively.
     let num_polynomials = if terminal_fold_level == 0 {
@@ -46,9 +71,10 @@ pub(crate) fn try_terminal_direct_suffix_cost(
             field_bits,
             terminal_fold_level,
             source,
-            route_guide,
+            guide,
         );
     }
+    let route_guide = guide.map(|guide| guide.route);
     let rule = akita_params::FoldChallengeRule::SelectiveL2;
     let Some((mut terminal_params, certified_linf_cap)) =
         akita_params::TerminalFoldParams::try_from_expanded_group(terminal_lp.clone())?
@@ -146,9 +172,10 @@ pub(crate) fn try_terminal_direct_suffix_cost(
 /// Extension seam: projected L2 norm check (#538). A terminal reading the
 /// witness `source` of a projected-L2 fold, under the cheaper of the draws
 /// [`projected_draws`] offers at its ring dimension
-/// ([`projected_terminal_draw_cost`]). It is infeasible (`None`) under a
-/// guide that fixes an L-infinity route, on a terminal group whose family is
-/// not the production one, or when no draw is feasible.
+/// ([`projected_terminal_draw_cost`]), or under the guide's draw alone. It
+/// is infeasible (`None`) under a guide that fixes an L-infinity route, on a
+/// terminal group whose family is not the production one, or when no draw
+/// it may take is feasible.
 fn projected_terminal_cost(
     policy: &PlannerPolicy,
     input_witness_len: usize,
@@ -156,9 +183,9 @@ fn projected_terminal_cost(
     field_bits: u32,
     terminal_fold_level: usize,
     source: ProjectedSource,
-    route_guide: Option<CandidateInnerRoute>,
+    guide: Option<TerminalGuide>,
 ) -> Result<Option<(CandidateTerminalResponse, usize)>, AkitaError> {
-    if route_guide == Some(CandidateInnerRoute::Linf) {
+    if guide.is_some_and(|guide| guide.route == CandidateInnerRoute::Linf) {
         return Ok(None);
     }
     let terminal_params =
@@ -171,7 +198,10 @@ fn projected_terminal_cost(
     for draw in projected_draws(
         PlannerOpeningCandidate::evaluation_trace(production),
         terminal_params.d_a(),
-    ) {
+    )
+    .into_iter()
+    .filter(|draw| guide.is_none_or(|guide| guide.draw == *draw))
+    {
         let Some((candidate, bytes)) = projected_terminal_draw_cost(
             policy,
             input_witness_len,
@@ -358,7 +388,7 @@ mod tests {
         use akita_config::{
             policy_of, proof_optimized::fp128::OneHot, CommitmentConfig, RecursiveCommitmentConfig,
         };
-        use akita_params::InnerCommitSecurityRoute;
+        use akita_params::{ChallengeFilter, InnerCommitSecurityRoute};
 
         type Recursive = RecursiveCommitmentConfig<OneHot>;
         let policy = policy_of::<Recursive>(akita_params::ChunkedWitnessCfg::default_non_chunked());
@@ -415,7 +445,13 @@ mod tests {
             request.fold_level,
             source_moment,
             None,
-            Some(CandidateInnerRoute::Linf),
+            Some(TerminalGuide {
+                route: CandidateInnerRoute::Linf,
+                draw: (
+                    candidate.fold_challenge_config(),
+                    ChallengeFilter::Unfiltered,
+                ),
+            }),
         )
         .expect("terminal pricing")
         .expect("the frozen Linf terminal remains feasible");
@@ -453,7 +489,13 @@ mod tests {
                     request.fold_level,
                     source_moment,
                     None,
-                    Some(CandidateInnerRoute::L2),
+                    Some(TerminalGuide {
+                        route: CandidateInnerRoute::L2,
+                        draw: (
+                            candidate.fold_challenge_config(),
+                            ChallengeFilter::Unfiltered,
+                        ),
+                    }),
                 )
                 .ok()??;
                 (matches!(
@@ -474,8 +516,9 @@ mod tests {
 
     /// A terminal reading a projected-L2 witness at ring dimension 64 is
     /// offered the certified `(31, 11)` shell beside the unfiltered
-    /// production family, and takes it where it is cheaper: its `Γ = 18`
-    /// against `κ₁ = 51` lowers A's rank.
+    /// production family, and takes it exactly where it is cheaper: its
+    /// `Γ = 18` against `κ₁ = 51` lowers A's rank on some candidates and
+    /// leaves the unfiltered draw no dearer on others.
     #[test]
     fn a_terminal_reading_a_projected_witness_takes_the_cheaper_draw() {
         use akita_challenges::{FoldChallengeDistribution, D64_SELECTIVE_L2_CHALLENGE_CONFIG};
@@ -522,35 +565,59 @@ mod tests {
             FoldChallengeDistribution::production_for_ring_dim(64).expect("D64 production"),
             ChallengeFilter::Unfiltered,
         );
-        let (chosen, unfiltered) = derive_terminal_candidates(request)
-            .expect("terminal candidates")
-            .into_iter()
-            .find_map(|candidate| {
-                let (chosen, bytes) = try_terminal_direct_suffix_cost(
+        let certified_draw = (
+            FoldChallengeDistribution::SignedSparse(D64_SELECTIVE_L2_CHALLENGE_CONFIG),
+            ChallengeFilter::Certified,
+        );
+        let mut certified_taken = None;
+        let mut unfiltered_kept = false;
+        for candidate in derive_terminal_candidates(request).expect("terminal candidates") {
+            let Some((chosen, _)) = try_terminal_direct_suffix_cost(
+                &policy,
+                current_witness_len,
+                &candidate,
+                field_bits,
+                PolynomialGroupLayout::singleton(1),
+                request.fold_level,
+                None,
+                Some(source),
+                None,
+            )
+            .expect("terminal pricing") else {
+                continue;
+            };
+            let draw_cost = |draw| {
+                projected_terminal_draw_cost(
                     &policy,
                     current_witness_len,
-                    &candidate,
-                    field_bits,
-                    PolynomialGroupLayout::singleton(1),
-                    request.fold_level,
-                    None,
-                    Some(source),
-                    None,
-                )
-                .expect("terminal pricing")?;
-                let (unfiltered, unfiltered_bytes) = projected_terminal_draw_cost(
-                    &policy,
-                    current_witness_len,
-                    akita_params::TerminalFoldParams::from_expanded_group(candidate),
+                    akita_params::TerminalFoldParams::from_expanded_group(candidate.clone()),
                     field_bits,
                     request.fold_level,
                     source,
-                    unfiltered_draw,
+                    draw,
                 )
-                .expect("unfiltered pricing")?;
-                (bytes < unfiltered_bytes).then_some((chosen, unfiltered))
-            })
-            .expect("a terminal whose certified draw is cheaper");
+                .expect("draw pricing")
+            };
+            let (Some((_, certified_bytes)), Some((unfiltered, unfiltered_bytes))) =
+                (draw_cost(certified_draw), draw_cost(unfiltered_draw))
+            else {
+                continue;
+            };
+            let filter = chosen.response_shape.layout.challenge_filter();
+            if certified_bytes < unfiltered_bytes {
+                assert_eq!(filter, ChallengeFilter::Certified);
+                certified_taken.get_or_insert((chosen, unfiltered));
+            } else {
+                assert_eq!(filter, ChallengeFilter::Unfiltered);
+                unfiltered_kept = true;
+            }
+        }
+        assert!(
+            unfiltered_kept,
+            "a terminal whose unfiltered draw is no dearer"
+        );
+        let (chosen, unfiltered) =
+            certified_taken.expect("a terminal whose certified draw is cheaper");
         assert_eq!(
             (
                 chosen.params.fold_challenge_config,

@@ -566,6 +566,18 @@ pub fn find_schedule_with_required_projected_l2_level(
     suffix: super::schedule_params::ProjectedL2Suffix,
     relation_mode_filter: super::schedule_params::TestRelationModeFilter,
 ) -> Result<PlannedFoldSchedule, AkitaError> {
+    let raw_unadmitted = |placement: akita_params::ProjectedL2Placement| {
+        !akita_params::CommitmentPayloadPhase::CompressedPrefix
+            .candidate_modes(placement.fold_level, false)
+            .contains(&akita_params::CommitmentPayloadMode::Raw)
+    };
+    if suffix == super::schedule_params::ProjectedL2Suffix::Raw
+        && policy.projected_l2.is_some_and(raw_unadmitted)
+    {
+        return Err(AkitaError::UnsupportedSchedule(
+            "the placed projected-L2 level admits no raw payload".into(),
+        ));
+    }
     find_schedule_in_relation_order(
         key,
         final_source_contract,

@@ -10,7 +10,9 @@
 //! segment that needs one.
 
 use super::*;
-use akita_params::{shifted_field_segment_digits, GadgetDigits};
+use akita_params::{
+    shifted_field_segment_digits, CommitmentPayloadMode, FoldParams, GadgetDigits, TerminalSource,
+};
 
 /// Commitment digest, proof length and proof digest of the fixture opening on
 /// the checked-in dense schedule with its packed fold 1 and reduced fold 2

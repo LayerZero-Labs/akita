@@ -80,6 +80,27 @@ fn an_i16_terminal_refuses_a_projected_l2_witness_whose_responses_leave_its_cell
         width(TerminalSource::ProjectedL2, narrow).unwrap(),
         TerminalCoeffWidth::I16
     );
+    // The refusal needs both `⌊√cap⌋` and `β_∞` strictly past `i16::MAX`.
+    for (cap, witness_abs, refused) in [
+        (32_767 * 32_767, wide, false),
+        (1 << 30, wide, true),
+        (u128::from(u64::MAX) + 1, 1 << 26, true),
+    ] {
+        let terminal =
+            TerminalFoldParams::from_expanded_group(ProjectedL2Fixture::new(1).with_a_cap(cap).lp);
+        assert!(terminal.response_beta_inf(1, witness_abs).unwrap() > 32_767);
+        let width = terminal.coeff_width(
+            TerminalResponsePolicyId::I16CellsScaleRiceV1,
+            TerminalSource::ProjectedL2,
+            1,
+            witness_abs,
+        );
+        if refused {
+            assert!(matches!(width, Err(AkitaError::UnsupportedSchedule(_))));
+        } else {
+            assert_eq!(width.unwrap(), TerminalCoeffWidth::I16);
+        }
+    }
 }
 
 /// `⌊√cap⌋` and `β_∞` both past the `I32` cell limit, so `X_term` is too; a

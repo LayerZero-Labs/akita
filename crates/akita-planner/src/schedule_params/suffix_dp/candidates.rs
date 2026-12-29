@@ -618,6 +618,10 @@ impl<'a> CandidateDomain<'a> {
     ) -> Result<GeneratedCandidates, AkitaError> {
         let policy = ctx.policy;
         let incoming_setup_prefix = state.topology.incoming_setup_prefix();
+        let raw_at_placement = ctx.projected_l2_route.requires_raw_payload_at_placement()
+            && policy
+                .projected_l2
+                .is_some_and(|placement| placement.fold_level == state.level);
         let mut terminal = Vec::new();
         let mut folds = Vec::new();
 
@@ -628,9 +632,10 @@ impl<'a> CandidateDomain<'a> {
                     .payload_phase()
                     .candidate_modes(state.level, incoming_setup_prefix.is_some())
                 {
-                    if self
-                        .guide_fold
-                        .is_some_and(|guide| payload_mode != guide.payload_mode)
+                    if (raw_at_placement && payload_mode.is_compressed())
+                        || self
+                            .guide_fold
+                            .is_some_and(|guide| payload_mode != guide.payload_mode)
                     {
                         continue;
                     }
