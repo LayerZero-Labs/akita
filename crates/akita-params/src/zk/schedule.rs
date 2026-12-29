@@ -15,7 +15,8 @@
 //!   prefix is public and carries none.
 //!
 //! [`ZkOpeningSchedule::admit`] checks all of this in release builds. Catalog
-//! admission and the prover both run it.
+//! admission runs it on every zero-knowledge row, and the planner runs it on
+//! every schedule it returns.
 
 use super::{eval_blinding_cols, outer_blinding_cols, AkitaZkConfig, BLINDING_LOG_BASIS};
 use crate::sis::{
@@ -133,9 +134,10 @@ impl ZkOpeningSchedule {
     ///   `cut_level + 1`);
     /// - the residual commitment (the level after the cut) has
     ///   `d_A == d_B == config.residual_ring_dimension()`;
-    /// - every masked level uses the ℓ∞ route, the quotient relation, open
-    ///   basis `b = 8` for every group, one witness chunk, and exactly
-    ///   [`eval_blinding_cols`] for its D image;
+    /// - every group of a masked level, frozen groups included, uses the ℓ∞
+    ///   route and open basis `b = 8`, and the level uses the quotient
+    ///   relation, one witness chunk, and exactly [`eval_blinding_cols`] for
+    ///   its D image;
     /// - every group a masked level folds has at least the fold digits its
     ///   its sizing inputs derive for [`Self::fold_failure_target`], and
     ///   its B slices carry [`outer_blinding_cols`] when carrying witness data
@@ -147,6 +149,22 @@ impl ZkOpeningSchedule {
     ///   (`witness_log_basis`) on the ℓ∞ route, and both `A_res` and `[B_a | B′_a]`
     ///   meet `config.residual_sigma_binding_min_rank(...)` (at least rank 2);
     /// - every group of every later level carries no randomness.
+    ///
+    /// # Preconditions
+    ///
+    /// `admit` adds the zero-knowledge rules to a schedule that already
+    /// passed the catalog audit, and it does not repeat that audit:
+    ///
+    /// - [`FoldSchedule::validate_nonterminal_opening_execution`], which
+    ///   allows precommitted groups only at the root and audits every matrix;
+    /// - the B and D matrix widths, which must include the randomness columns
+    ///   `admit` counts. They also depend on the row's claim count, which the
+    ///   schedule does not record.
+    ///
+    /// Catalog admission runs the audit before `admit`, and the planner
+    /// builds its schedules from audited parameters. Admit a deserialized
+    /// schedule for proving or verification only through a validated catalog
+    /// row.
     ///
     /// # Errors
     ///
@@ -218,10 +236,12 @@ impl ZkOpeningSchedule {
             }
             let own_index = params.groups().len() - 1;
             let expected_d = if zk.masks(level) {
-                if !matches!(
-                    params.inner().matrix.security_route(),
-                    InnerCommitSecurityRoute::Linf(_)
-                ) {
+                if params.groups().iter().any(|group| {
+                    !matches!(
+                        group.profile.inner.matrix.security_route(),
+                        InnerCommitSecurityRoute::Linf(_)
+                    )
+                }) {
                     return Err(invalid("is masked on an L2 route"));
                 }
                 if params.ring_relation_mode.is_reduced_evaluation() {
@@ -757,6 +777,46 @@ mod tests {
         ZkOpeningSchedule::admit(&schedule, source, 1)
             .expect("synthetic ZK schedule must pass admission before mutation");
         (schedule, source)
+    }
+
+    #[test]
+    fn admit_rejects_a_masked_frozen_group_on_an_l2_route() {
+        use crate::sis::{
+            sis_l2_table_key_for_collision_sq, InnerCommitMatrixParams, PhysicalL2NormProofShape,
+            SisL2TableDigest, DEFAULT_SIS_SECURITY_POLICY,
+        };
+
+        let (mut schedule, source) = admissible_synthetic_zk_schedule();
+        let mut frozen = *schedule.root.params.own_group();
+        let inner = frozen.profile.inner.matrix;
+        let table_key = sis_l2_table_key_for_collision_sq(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisL2TableDigest::CURRENT,
+            inner.sis_modulus_profile(),
+            u32::try_from(inner.ring_dimension()).expect("ring dimension fits u32"),
+            1u128 << 50,
+        )
+        .expect("generated L2 key");
+        frozen.profile.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
+            table_key,
+            inner.input_width(),
+            1u128 << 30,
+            PhysicalL2NormProofShape::Direct {
+                physical_response_len: inner.input_width() * inner.ring_dimension(),
+            },
+        )
+        .expect("L2 matrix");
+        schedule
+            .root
+            .params
+            .insert_precommitted_group(frozen)
+            .expect("insert precommitted group");
+        let err = ZkOpeningSchedule::admit(&schedule, source, 1)
+            .expect_err("a masked frozen group must use the ℓ∞ route");
+        assert!(
+            matches!(err, AkitaError::InvalidSetup(ref msg) if msg.contains("level 0 is masked on an L2 route")),
+            "unexpected error: {err:?}"
+        );
     }
 
     #[test]
