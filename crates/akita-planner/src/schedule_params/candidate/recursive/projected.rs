@@ -7,10 +7,10 @@ use akita_params::sis::{
     collision_bound, sis_l2_table_key_for_collision_sq, CommittedSourceContract, SisL2TableKey,
 };
 use akita_params::{
-    projected_acceptance_cap, shifted_field_segment_digits, AttemptMargin, ChallengeFilter,
-    CheckedFoldLevel, FoldPredecessor, GadgetDigits, HonestSource, OuterCommitMatrixParams,
-    PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params, ProjectedResponseDigits,
-    ScheduleSisBound, WitnessCoeffBound,
+    grouped_witness_body_coefficients, projected_acceptance_cap, shifted_field_segment_digits,
+    AttemptMargin, ChallengeFilter, CheckedFoldLevel, FoldPredecessor, GadgetDigits, HonestSource,
+    OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params,
+    ProjectedResponseDigits, ScheduleSisBound, WitnessCoeffBound,
 };
 use akita_schedules::planner_support::l2_inner_matrix;
 
@@ -470,6 +470,9 @@ impl RecursiveCandidateContext<'_, '_> {
             for route in level.inner_routes(&probe, self.request.opening, shifts)? {
                 let core = geometry.clone().into_core(fold_digits, route.inner);
                 for mut params in self.candidates_from_core(&core, relation_domain)? {
+                    if !self.admits_witness_body(&params)? {
+                        continue;
+                    }
                     if level
                         .attach_stored_form(&mut params, route.config, route.filter, shifts)?
                         .is_none()
@@ -483,6 +486,26 @@ impl RecursiveCandidateContext<'_, '_> {
             }
         }
         Ok(projected)
+    }
+
+    /// Whether a form of `params` can pass the successor policy: its next
+    /// witness carries the `[Z | E | T]` body of `params`
+    /// ([`grouped_witness_body_coefficients`], which reads its split, digits,
+    /// A rank, opening and ring dimensions), and its stored form, draw, B and
+    /// D, which [`ProjectedLevel::attach_stored_form`] and
+    /// [`ProjectedLevel::finish`] give it, leave that body as it is.
+    fn admits_witness_body(&self, params: &CommittedGroupParams) -> Result<bool, AkitaError> {
+        let body = grouped_witness_body_coefficients(
+            params.own_group(),
+            params.source_encoding,
+            params.role_dims(),
+            self.request.policy.claim_ext_degree,
+            1,
+            self.search.num_chunks,
+        )?;
+        Ok(self
+            .successor_policy
+            .admits(self.search.current_witness_len, body))
     }
 
     /// `geometry` with its field segments at `depths`, D over the opening
@@ -693,6 +716,7 @@ pub(super) fn projected_level_candidates(
     request: &RecursiveCandidateRequest<'_>,
     search: &RecursiveLevelSearch,
     relation_domain: RelationSearchDomain,
+    successor_policy: SuccessorPolicy,
 ) -> Result<Vec<FoldCandidate>, AkitaError> {
     let Ok(level) = eligibility(request, search) else {
         return Ok(Vec::new());
@@ -701,12 +725,24 @@ pub(super) fn projected_level_candidates(
         request,
         search,
         source_moment: None,
-        successor_policy: SuccessorPolicy::RequireContraction,
+        successor_policy,
     };
     let policy = request.policy;
     let (delta_commit, delta_open) = context.split_digits()?;
+    let opening_width = context.opening_width()?;
     let mut candidates = Vec::new();
     for block_index_bits in context.split_domain(delta_commit, delta_open) {
+        // A form stores its field segments at their canonical depths or
+        // deeper, so the split's body bound bounds each of its forms' next
+        // witness.
+        let witness_body = context
+            .split_bounds(block_index_bits, delta_commit, delta_open, opening_width)
+            .witness_body;
+        if witness_body
+            .is_some_and(|bound| !successor_policy.admits(search.current_witness_len, bound))
+        {
+            continue;
+        }
         let Some(geometry) = context.split_geometry(
             block_index_bits,
             search.num_chunks,
@@ -732,6 +768,11 @@ pub(super) fn projected_level_candidates(
                 else {
                     continue;
                 };
+                if witness_body.is_some_and(|bound| bound > next_witness_len) {
+                    return Err(AkitaError::Internal(
+                        "recursive split lower bound exceeds a projected-L2 form".into(),
+                    ));
+                }
                 if context
                     .successor_policy
                     .admits(search.current_witness_len, next_witness_len)

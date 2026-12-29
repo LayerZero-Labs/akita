@@ -185,6 +185,59 @@ fn packed_forms(request: RecursiveCandidateRequest<'_>) -> Vec<FoldCandidate> {
     derive_projected_forms(&request, RelationSearchDomain::QuotientOnly).unwrap()
 }
 
+/// The request planning fold 2 under `policy` from the witness of the first
+/// projected-L2 form of fold 1 under `every`, of `current_witness_len`
+/// coefficients or, by default, the form's next witness.
+fn projected_successor_request<'p>(
+    every: &PlannerPolicy,
+    policy: &'p PlannerPolicy,
+    current_witness_len: Option<usize>,
+) -> RecursiveCandidateRequest<'p> {
+    let producer = planned_forms(level_request(every, 1, 494_848, None))
+        .into_iter()
+        .next()
+        .unwrap();
+    let energies = producer
+        .checked_level
+        .as_ref()
+        .unwrap()
+        .projected_witness_energies()
+        .unwrap();
+    let source = ProjectedSource {
+        abs: producer
+            .params
+            .witness_coeff_abs(akita_params::balanced_signed_digit_abs_bound(
+                PREDECESSOR_LOG_BASIS,
+            ))
+            .unwrap()
+            .abs(),
+        energy: energies.witness,
+        honest_energy: energies.honest,
+    };
+    let horizon =
+        AttemptMargin::horizon(producer.params.projected_attempt_loss().unwrap().unwrap());
+    let log_basis = producer.params.open().digits.log_basis;
+    RecursiveCandidateRequest {
+        source: crate::InnerBasisSource::ProjectedCells {
+            log_basis,
+            coeff_abs: source.abs,
+            honest_energy: source.honest_energy,
+        },
+        log_basis_inner: log_basis,
+        log_basis_open: log_basis,
+        projected_ancestor: Some(ProjectedAncestor {
+            source: Some(source),
+            horizon,
+        }),
+        ..level_request(
+            policy,
+            2,
+            current_witness_len.unwrap_or(producer.next_witness_len),
+            None,
+        )
+    }
+}
+
 /// The projected-L2 forms the search plans at fold `fold_level` of the dense
 /// fp128 plan at `2^16` under a placement of `response_digits` there; `None`
 /// when the build refuses the placement.
@@ -435,44 +488,8 @@ fn an_every_level_placement_chains_projected_levels() {
     ) else {
         return;
     };
-    let producer = planned_forms(level_request(&every, 1, 494_848, None))
-        .into_iter()
-        .next()
-        .unwrap();
-    let energies = producer
-        .checked_level
-        .as_ref()
-        .unwrap()
-        .projected_witness_energies()
-        .unwrap();
-    let source = ProjectedSource {
-        abs: producer
-            .params
-            .witness_coeff_abs(akita_params::balanced_signed_digit_abs_bound(
-                PREDECESSOR_LOG_BASIS,
-            ))
-            .unwrap()
-            .abs(),
-        energy: energies.witness,
-        honest_energy: energies.honest,
-    };
-    let horizon =
-        AttemptMargin::horizon(producer.params.projected_attempt_loss().unwrap().unwrap());
-    let log_basis = producer.params.open().digits.log_basis;
-    let reading = |policy| RecursiveCandidateRequest {
-        source: crate::InnerBasisSource::ProjectedCells {
-            log_basis,
-            coeff_abs: source.abs,
-            honest_energy: source.honest_energy,
-        },
-        log_basis_inner: log_basis,
-        log_basis_open: log_basis,
-        projected_ancestor: Some(ProjectedAncestor {
-            source: Some(source),
-            horizon,
-        }),
-        ..level_request(policy, 2, producer.next_witness_len, None)
-    };
+    let reading = |policy| projected_successor_request(&every, policy, None);
+    let source = reading(&every).projected_ancestor.unwrap().source.unwrap();
     let chained = planned_forms(reading(&every));
     assert!(chained.iter().any(|fold| fold
         .params
@@ -487,6 +504,53 @@ fn an_every_level_placement_chains_projected_levels() {
         FoldPredecessor::Level(WitnessCoeffBound::Closed(source.abs)),
     );
     assert!(planned_forms(reading(&at_fold_2)).is_empty());
+}
+
+/// The contraction refusals before a form is priced, the split's witness
+/// body bound and each form's `[Z | E | T]` body, drop only forms whose next
+/// witness does not contract: at witness lengths on both sides of where a
+/// level's forms begin to contract, at fold 1 and at a fold reading a
+/// projected-L2 witness, the planned forms are the forms admitted without
+/// the contraction requirement whose next witness contracts.
+#[test]
+fn the_contraction_refusals_drop_only_forms_that_do_not_contract() {
+    let Some(every) = policy_placing(ProjectedL2Levels::Every) else {
+        return;
+    };
+    let domain = RelationSearchDomain::QuotientAndReduced;
+    let forms_under = |request: &RecursiveCandidateRequest<'_>, successor_policy| {
+        let search = prepare_recursive_level_search(request, RecursiveSetupPrefix::None)
+            .unwrap()
+            .unwrap();
+        projected_level_candidates(request, &search, domain, successor_policy).unwrap()
+    };
+    let (mut dropped, mut kept) = (0, 0);
+    let mut check = |request: RecursiveCandidateRequest<'_>| {
+        let admitted = forms_under(&request, SuccessorPolicy::AllowNonContracting);
+        let contracting: Vec<_> = admitted
+            .iter()
+            .filter(|fold| fold.next_witness_len < request.current_witness_len)
+            .cloned()
+            .collect();
+        dropped += admitted.len() - contracting.len();
+        kept += contracting.len();
+        assert_eq!(
+            forms_under(&request, SuccessorPolicy::RequireContraction),
+            contracting
+        );
+    };
+    for current_witness_len in [100_032, 200_000, 300_000, 494_848] {
+        check(level_request(&every, 1, current_witness_len, None));
+    }
+    let next_witness_len = projected_successor_request(&every, &every, None).current_witness_len;
+    for current_witness_len in [next_witness_len / 2, next_witness_len, 2 * next_witness_len] {
+        check(projected_successor_request(
+            &every,
+            &every,
+            Some(current_witness_len),
+        ));
+    }
+    assert!(dropped > 0 && kept > 0, "{dropped} dropped, {kept} kept");
 }
 
 /// A placed level offers no projected-L2 forms when it carries a setup

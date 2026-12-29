@@ -624,6 +624,44 @@ impl RecursiveCandidateContext<'_, '_> {
         )
     }
 
+    /// The coefficient width of one opening row of the level.
+    fn opening_width(&self) -> Result<usize, AkitaError> {
+        let request = self.request;
+        request
+            .opening
+            .method()
+            .physical_coefficient_width(request.policy.claim_ext_degree, request.dimensions.d_a())
+    }
+
+    /// The conservative bounds of every candidate of the split at `r`, over
+    /// `delta_commit` source and `delta_open` opening digits, whose opening
+    /// rows are `opening_width` coefficients wide.
+    fn split_bounds(
+        &self,
+        r: usize,
+        delta_commit: usize,
+        delta_open: usize,
+        opening_width: usize,
+    ) -> RecursiveSplitBounds {
+        let search = self.search;
+        let lower_bound_input = RecursiveSplitLowerBoundInput {
+            num_ring_elems: search.num_ring_elems,
+            ring_dimension: self.request.dimensions.d_a(),
+            opening_width,
+            reduced_vars: search.reduced_vars,
+            r,
+            delta_commit,
+            delta_open,
+            num_chunks: search.num_chunks,
+        };
+        RecursiveSplitBounds {
+            score: recursive_split_lower_bound(lower_bound_input),
+            witness_body: recursive_witness_body_lower_bound(lower_bound_input),
+            live_blocks: checked::pow2(search.reduced_vars - r)
+                .map_or(0, |positions| search.num_ring_elems.div_ceil(positions)),
+        }
+    }
+
     fn walk_splits(
         &self,
         relation_domain: RelationSearchDomain,
@@ -639,27 +677,9 @@ impl RecursiveCandidateContext<'_, '_> {
         let policy = request.policy;
         let search = self.search;
         let (delta_commit, delta_open) = self.split_digits()?;
-        let opening_width = request
-            .opening
-            .method()
-            .physical_coefficient_width(policy.claim_ext_degree, request.dimensions.d_a())?;
+        let opening_width = self.opening_width()?;
         for r in self.split_domain(delta_commit, delta_open) {
-            let lower_bound_input = RecursiveSplitLowerBoundInput {
-                num_ring_elems: search.num_ring_elems,
-                ring_dimension: request.dimensions.d_a(),
-                opening_width,
-                reduced_vars: search.reduced_vars,
-                r,
-                delta_commit,
-                delta_open,
-                num_chunks: search.num_chunks,
-            };
-            let bounds = RecursiveSplitBounds {
-                score: recursive_split_lower_bound(lower_bound_input),
-                witness_body: recursive_witness_body_lower_bound(lower_bound_input),
-                live_blocks: checked::pow2(search.reduced_vars - r)
-                    .map_or(0, |positions| search.num_ring_elems.div_ceil(positions)),
-            };
+            let bounds = self.split_bounds(r, delta_commit, delta_open, opening_width);
             if !admit_split(r, bounds) {
                 continue;
             }
@@ -978,7 +998,12 @@ fn derive_projected_forms(
     let Some(search) = prepare_recursive_level_search(request, RecursiveSetupPrefix::None)? else {
         return Ok(Vec::new());
     };
-    projected::projected_level_candidates(request, &search, relation_domain)
+    projected::projected_level_candidates(
+        request,
+        &search,
+        relation_domain,
+        SuccessorPolicy::RequireContraction,
+    )
 }
 
 /// Derive EvaluationTrace parameters used only to certify a direct terminal
