@@ -37,7 +37,7 @@ pub use placement::{PROJECTED_L2_SCHEDULE_ARTIFACT_SET, PROJECTED_L2_SCHEDULE_CA
 pub use planes::ResponsePlanes;
 use planes::{digit_norm_bound, response_norm_bound, response_plane_sums};
 pub(crate) use response_cap::response_mean_coeff_sq;
-pub use response_cap::{projected_acceptance_cap, FoldAcceptance};
+pub use response_cap::{projected_acceptance_cap, FoldAcceptance, ProjectedWitnessEnergies};
 pub(crate) use response_cap::{
     projected_digit_abs, response_plane_envelope, response_top_plane, ResponsePlaneWeights,
 };

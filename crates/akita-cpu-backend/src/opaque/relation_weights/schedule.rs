@@ -1,5 +1,5 @@
 use super::compiler::RelationWeightGroupPlan;
-use super::lane_weights::{lane_windows_mut, LaneWindow};
+use super::lane_weights::{lane_windows_mut, LaneWindow, RecomposedSegments};
 use akita_error::AkitaError;
 use akita_params::{WitnessLayout, WitnessUnitLayout};
 use jolt_field::Field;
@@ -18,11 +18,14 @@ pub(super) struct EtBlockRange<'a> {
     pub(super) blocks: Range<usize>,
 }
 
-/// One E/T scatter task: a block range with its E and T windows.
+/// One E/T scatter task: a block range with its E and T windows, and their
+/// windows on the recomposed segments they lie on.
 pub(super) struct EtScatterTask<'l, 'w, E> {
     pub(super) range: EtBlockRange<'l>,
     pub(super) e: LaneWindow<'w, E>,
     pub(super) t: LaneWindow<'w, E>,
+    pub(super) recomposed_e: Option<LaneWindow<'w, E>>,
+    pub(super) recomposed_t: Option<LaneWindow<'w, E>>,
 }
 
 pub(super) struct ZScatterTask<'l, 'w, E> {
@@ -205,26 +208,48 @@ impl<E: Field> RelationWeightGroupPlan<E> {
 
     /// E/T scatter tasks over `lanes`, a table of `lane_len`-coefficient
     /// lanes: every range of `ET_BLOCKS_PER_TASK` blocks with the windows over
-    /// its E and T extents.
+    /// its E and T extents, and over those of them on `recomposed`.
     pub(super) fn et_scatter_tasks<'l, 'w>(
         &self,
         witness_layout: &'l WitnessLayout,
         lanes: &'w mut [E],
         lane_len: usize,
+        recomposed: Option<&'w mut RecomposedSegments<E>>,
     ) -> Result<Vec<EtScatterTask<'l, 'w, E>>, AkitaError> {
         let ranges = self.et_block_ranges(witness_layout, ET_BLOCKS_PER_TASK)?;
         let extents = ranges
             .iter()
             .map(|range| self.et_extents(range))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut windows = lane_windows_mut(lanes, extents.as_flattened(), lane_len)?.into_iter();
+        let extents = extents.as_flattened();
+        let mut windows = lane_windows_mut(lanes, extents, lane_len)?.into_iter();
+        let mut recomposed = match recomposed {
+            Some(segments) => segments.windows_mut(extents)?,
+            None => extents.iter().map(|_| None).collect(),
+        }
+        .into_iter();
         ranges
             .into_iter()
-            .map(|range| match (windows.next(), windows.next()) {
-                (Some(e), Some(t)) => Ok(EtScatterTask { range, e, t }),
-                _ => Err(AkitaError::Internal(
-                    "relation scatter task is missing paired E and T windows".into(),
-                )),
+            .map(|range| {
+                match (
+                    windows.next(),
+                    windows.next(),
+                    recomposed.next(),
+                    recomposed.next(),
+                ) {
+                    (Some(e), Some(t), Some(recomposed_e), Some(recomposed_t)) => {
+                        Ok(EtScatterTask {
+                            range,
+                            e,
+                            t,
+                            recomposed_e,
+                            recomposed_t,
+                        })
+                    }
+                    _ => Err(AkitaError::Internal(
+                        "relation scatter task is missing paired E and T windows".into(),
+                    )),
+                }
             })
             .collect()
     }

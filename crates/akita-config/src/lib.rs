@@ -244,9 +244,12 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when the config policy is invalid
-    /// or the view is rejected by [`ValidatedScheduleCatalog::from_verifier_view`],
-    /// and [`AkitaError::UnsupportedSchedule`] when the policy names a terminal
+    /// Returns [`AkitaError::InvalidSetup`] when the config policy is invalid,
+    /// the view is rejected by [`ValidatedScheduleCatalog::from_verifier_view`],
+    /// or a projected-L2 root's acceptance cap is below the honest one for
+    /// `Cfg`'s committed source
+    /// ([`ValidatedScheduleCatalog::validate_source_contract`]), and
+    /// [`AkitaError::UnsupportedSchedule`] when the policy names a terminal
     /// response policy this build does not admit
     /// ([`TerminalResponsePolicyId::validate`](akita_params::TerminalResponsePolicyId::validate)).
     pub fn from_verifier_view(

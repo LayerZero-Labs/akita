@@ -582,6 +582,7 @@ fn method_aware_relation_builder_uses_batch_packing_events_once() {
         opening_ring_dim,
         relation_plan: &fixture.relation_plan,
         packing_semantics: Some(&batch),
+        shifted_segments: &[],
     })
     .unwrap();
 
@@ -658,6 +659,7 @@ fn method_aware_relation_builder_uses_batch_packing_events_once() {
         opening_ring_dim,
         relation_plan: &fixture.relation_plan,
         packing_semantics: Some(&batch),
+        shifted_segments: &[],
     })
     .unwrap();
     // Every packed D column adds one setup term across its opening-ring lanes.
@@ -686,6 +688,7 @@ fn method_aware_relation_builder_uses_batch_packing_events_once() {
         opening_ring_dim,
         relation_plan: &fixture.relation_plan,
         packing_semantics: None,
+        shifted_segments: &[],
     })
     .is_err());
     assert!(
@@ -829,6 +832,7 @@ fn relation_builder_rejects_alpha_that_differs_from_packing_batch() {
             opening_ring_dim,
             relation_plan: &fixture.relation_plan,
             packing_semantics: Some(&batch),
+            shifted_segments: &[],
         }),
         Err(AkitaError::Internal(_))
     ));

@@ -31,6 +31,8 @@ jobs:
         run: RUSTFLAGS="-D warnings -C target-cpu=x86-64" cargo check --release -p akita-verifier --no-default-features --features transcript-keccak
       - name: Run portable projection tests
         run: cargo test --release -p akita-projection --no-default-features --lib
+      - name: Run portable projection tests with the parallel verifier evaluator
+        run: cargo test --release -p akita-projection --no-default-features --features verifier-parallel --lib
       - name: Test binary arithmetic and exact-cache boundary
         run: |
           cargo test --release -p akita-algebra --lib --features binary binary

@@ -42,6 +42,19 @@ pub(super) fn split_disjoint_mut<'a, T>(
     Ok(windows.into_iter().map(Option::unwrap_or_default).collect())
 }
 
+/// Add `scale * values[j]` to lane `j` of one address.
+fn add_scaled_lanes<E: Field>(lanes: &mut [E], values: &[E], scale: E) -> Result<(), AkitaError> {
+    if values.len() != lanes.len() {
+        return Err(AkitaError::Internal(
+            "lifted relation lane values differ from the destination width".into(),
+        ));
+    }
+    for (lane, &value) in lanes.iter_mut().zip(values) {
+        *lane += value * scale;
+    }
+    Ok(())
+}
+
 /// Add `scale * lane_values[j] + native * alpha^(j L)` to lane `j` of one
 /// address, where `lane_alpha_powers[j] = alpha^(j L)`.
 fn add_address_lanes<E: Field>(
@@ -51,14 +64,7 @@ fn add_address_lanes<E: Field>(
     lane_alpha_powers: &[E],
 ) -> Result<(), AkitaError> {
     if let Some((values, scale)) = lane_values {
-        if values.len() != lanes.len() {
-            return Err(AkitaError::Internal(
-                "lifted relation lane values differ from the destination width".into(),
-            ));
-        }
-        for (lane, &value) in lanes.iter_mut().zip(values) {
-            *lane += value * scale;
-        }
+        add_scaled_lanes(lanes, values, scale)?;
     }
     let powers = lane_alpha_powers.get(1..lanes.len()).ok_or_else(|| {
         AkitaError::Internal(
@@ -78,6 +84,10 @@ fn add_address_lanes<E: Field>(
 struct LiftedEtSink<'w, 'a, E: Field> {
     e_lanes: LaneWindow<'w, E>,
     t_lanes: LaneWindow<'w, E>,
+    /// The recomposed `ê` and `t̂` lanes of the task's addresses, on a level
+    /// that shifts them: the challenge terms alone.
+    recomposed_e: Option<LaneWindow<'w, E>>,
+    recomposed_t: Option<LaneWindow<'w, E>>,
     plan: &'a compiler::RelationWeightGroupPlan<E>,
     relation_coefficient_block_len: usize,
     /// `c_k(alpha) alpha^(m L)` for challenge `k` and every lane-aligned
@@ -143,6 +153,9 @@ impl<E: Field> EtWeightSink<E> for LiftedEtSink<'_, '_, E> {
             )),
             OpeningMethod::SubringCoefficientPacking { .. } => None,
         };
+        if let (Some(recomposed), Some((values, scale))) = (&mut self.recomposed_e, challenge) {
+            add_scaled_lanes(recomposed.lanes_mut(physical_start, d_d)?, values, scale)?;
+        }
         add_address_lanes(
             self.e_lanes.lanes_mut(physical_start, d_d)?,
             challenge,
@@ -166,6 +179,13 @@ impl<E: Field> EtWeightSink<E> for LiftedEtSink<'_, '_, E> {
             LiftedEtSetup::Deferred => E::zero(),
         };
         let challenge = self.challenge_lanes(challenge_index, role_subcolumn, d_b)?;
+        if let Some(recomposed) = &mut self.recomposed_t {
+            add_scaled_lanes(
+                recomposed.lanes_mut(physical_start, d_b)?,
+                challenge,
+                constraint_scale,
+            )?;
+        }
         add_address_lanes(
             self.t_lanes.lanes_mut(physical_start, d_b)?,
             Some((challenge, constraint_scale)),
@@ -219,11 +239,14 @@ impl<E: Field> ZWeightSink<E> for LiftedZSink<'_, '_, E> {
     }
 }
 
+/// Scatter a group's E/T weights into `lanes` and, on `recomposed`, their
+/// challenge terms on the shifted segments.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn scatter_et<E: Field>(
     group_plan: &compiler::RelationWeightGroupPlan<E>,
     witness_layout: &akita_params::WitnessLayout,
     lanes: &mut [E],
+    recomposed: Option<&mut RecomposedSegments<E>>,
     relation_coefficient_block_len: usize,
     challenge_lanes: &[E],
     lane_alpha_powers: &[E],
@@ -239,17 +262,25 @@ pub(super) fn scatter_et<E: Field>(
             ));
         }
     };
-    let tasks =
-        group_plan.et_scatter_tasks(witness_layout, lanes, relation_coefficient_block_len)?;
+    let tasks = group_plan.et_scatter_tasks(
+        witness_layout,
+        lanes,
+        relation_coefficient_block_len,
+        recomposed,
+    )?;
     cfg_into_iter!(tasks).try_for_each(
         |schedule::EtScatterTask {
              range,
              e: e_lanes,
              t: t_lanes,
+             recomposed_e,
+             recomposed_t,
          }| {
             let mut sink = LiftedEtSink {
                 e_lanes,
                 t_lanes,
+                recomposed_e,
+                recomposed_t,
                 plan: group_plan,
                 relation_coefficient_block_len,
                 challenge_lanes,

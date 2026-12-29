@@ -412,7 +412,7 @@ where
         self.validate_binding(&material.binding())?;
         Ok(akita_types::ProjectedL2Shifts {
             response: witness.response_shift,
-            successor_inner_image: material.inner_image_shift,
+            successor_inner_image: material.inner_image_shift(),
             compression_flip: witness.compression_flip,
         })
     }

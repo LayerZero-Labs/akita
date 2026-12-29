@@ -16,6 +16,7 @@ fn two_chunk_fixture(fold_digits: usize, open_digits: usize) -> Fixture {
             PART.honest_abort_bits,
         )
         .unwrap()
+        .unwrap()
     };
     let mut fixture = Fixture::with_form(2, fold_digits, |fixture| {
         whole(&fixture.lp, &fixture.opening)
@@ -103,7 +104,8 @@ fn a_two_chunk_level_bounds_its_witness_energy_over_every_chunk() {
     assert_eq!(
         CheckedFoldLevel::new(&fixture.lp, &fixture.opening, 1, FoldPredecessor::Root)
             .unwrap()
-            .projected_witness_energy(),
+            .projected_witness_energies()
+            .map(|energies| energies.witness),
         Some(TWO_CHUNK_WITNESS_ENERGY)
     );
 }
@@ -123,7 +125,8 @@ fn a_two_chunk_level_bounds_its_honest_witness_energy_at_its_digit_radix() {
     assert_eq!(
         CheckedFoldLevel::new(&fixture.lp, &fixture.opening, 1, FoldPredecessor::Root)
             .unwrap()
-            .projected_honest_witness_energy(),
+            .projected_witness_energies()
+            .map(|energies| energies.honest),
         Some(TWO_CHUNK_HONEST_WITNESS_ENERGY)
     );
 }
@@ -144,16 +147,12 @@ fn a_flip_bit_halves_the_honest_energy_of_the_compression_digits() {
         .unwrap()
         .shifts
         .compression_flip = true;
-    let level =
-        CheckedFoldLevel::new(&fixture.lp, &fixture.opening, 1, FoldPredecessor::Root).unwrap();
-    assert_eq!(
-        level.projected_honest_witness_energy(),
-        Some(TWO_CHUNK_HONEST_WITNESS_ENERGY - 12_288)
-    );
-    assert_eq!(
-        level.projected_witness_energy(),
-        Some(TWO_CHUNK_WITNESS_ENERGY)
-    );
+    let energies = CheckedFoldLevel::new(&fixture.lp, &fixture.opening, 1, FoldPredecessor::Root)
+        .unwrap()
+        .projected_witness_energies()
+        .unwrap();
+    assert_eq!(energies.honest, TWO_CHUNK_HONEST_WITNESS_ENERGY - 12_288);
+    assert_eq!(energies.witness, TWO_CHUNK_WITNESS_ENERGY);
 }
 
 /// A projected-L2 fold has no digit range, so it carries a source energy

@@ -360,23 +360,28 @@ fn audit_committed_params(
         .unwrap_or_default();
     let modulus = params.inner().matrix.sis_modulus_profile().modulus();
     let stored_depth = |log_basis: u32, canonical: usize, shifted: bool| {
-        if shifted {
-            shifted_field_segment_digits(GadgetDigits::new(log_basis, canonical), modulus)
-                .map_or(canonical, |digits| digits.num_digits)
-        } else {
-            canonical
+        if !shifted {
+            return Ok(canonical);
         }
+        shifted_field_segment_digits(GadgetDigits::new(log_basis, canonical), modulus)
+            .map(|digits| digits.num_digits)
+            .ok_or_else(|| {
+                invalid(
+                    label,
+                    "a shifted field segment has no balanced stored depth",
+                )
+            })
     };
     let expected_outer_digits = stored_depth(
         params.outer().digits.log_basis,
         expected_outer_digits,
         shifts.inner_image,
-    );
+    )?;
     let expected_open_digits = stored_depth(
         params.open().digits.log_basis,
         expected_open_digits,
         shifts.opening,
-    );
+    )?;
     if params.inner().digits.num_digits != expected_inner_digits
         || params.outer().digits.num_digits != expected_outer_digits
         || params.open().digits.num_digits != expected_open_digits

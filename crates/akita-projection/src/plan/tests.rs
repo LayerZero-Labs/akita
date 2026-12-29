@@ -173,15 +173,15 @@ fn q64_falls_back_from_the_primary_topology_only_up_to_2_26() {
 }
 
 /// The storage bounds of [`crate::transpose`] and [`crate::forward`] read
-/// each layer's point-evaluation accumulator, `c_in · radix` entries, and
-/// its dense expansion, `groups · c_out · c_in · radix` coefficients.
+/// each layer's dense expansion, `groups · c_out · c_in · radix`
+/// coefficients, which sizes its cores.
 #[test]
-fn plans_past_2_26_pin_their_accumulators_and_expansions() {
-    for (nu_z, accumulators, expansions) in [
-        (27, [16_384, 2_752, 5_504], [2_818_048, 473_344, 880_640]),
-        (28, [16_384, 5_504, 5_504], [2_818_048, 946_688, 880_640]),
-        (29, [32_768, 5_504, 5_504], [5_636_096, 946_688, 880_640]),
-        (30, [32_768, 5_504, 11_008], [5_636_096, 946_688, 1_761_280]),
+fn plans_past_2_26_pin_their_expansions() {
+    for (nu_z, expansions) in [
+        (27, [2_818_048, 473_344, 880_640]),
+        (28, [2_818_048, 946_688, 880_640]),
+        (29, [5_636_096, 946_688, 880_640]),
+        (30, [5_636_096, 946_688, 1_761_280]),
     ] {
         for modulus in [Q64_MODULUS, Q128_MODULUS] {
             for (h_z_bound, honest_abort_bits) in [(1 << 20, 129), (1 << 33, 40)] {
@@ -195,10 +195,10 @@ fn plans_past_2_26_pin_their_accumulators_and_expansions() {
                 .unwrap();
                 let projection = Projection::sample(plan, [7; 32]);
                 let cores = projection.cores();
-                let accumulator = |layer: usize| cores[layer].c_in * cores[layer].radix;
-                let expansion =
-                    |layer: usize| cores[layer].groups * cores[layer].c_out * accumulator(layer);
-                assert_eq!([0, 1, 2].map(accumulator), accumulators);
+                let expansion = |layer: usize| {
+                    let core = &cores[layer];
+                    core.groups * core.c_out * core.c_in * core.radix
+                };
                 assert_eq!([0, 1, 2].map(expansion), expansions);
             }
         }

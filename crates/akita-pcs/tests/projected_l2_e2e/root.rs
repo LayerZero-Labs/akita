@@ -24,11 +24,11 @@ use akita_verifier::SetupPolicy;
 
 /// Commitment digest, proof length and proof digest of the fixture opening on
 /// the planned dense schedule whose root is projected.
-const GOLDEN_ROOT: &str = "fp128_dense_projected_root final=16:1 commitments=b46c37dc0764b2b157dd77b88135a0999e082433bb9d62d4f4d3fb928bc1ac02 proof_len=68689 proof=392c9953c2cf37867bb6f59ece8070b65bb81d0cf7eba6869d75f93cb39657e0";
+const GOLDEN_ROOT: &str = "fp128_dense_projected_root final=16:1 commitments=8ae7cc1af24acebcb8a098af80382b2afa9d4ccbde5f7f6651798b2d3c36aa20 proof_len=68761 proof=c8303b70683894bc51b6ce9ad63d37eaff72063f3a7a861ca4439a70a6042fd3";
 
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the planned schedule whose root is projected.
-const GOLDEN_ONE_HOT_ROOT: &str = "fp128_onehot_projected_root final=16:1 commitments=7e76605468fd5d61c8181d425a2c7e26637a1a0cfa82c9a12373527b741177a8 proof_len=64977 proof=dd748fb7d1c11f35ca92ea1ab61f50d228a2714f0d282a606f555d51fab9c031";
+const GOLDEN_ONE_HOT_ROOT: &str = "fp128_onehot_projected_root final=16:1 commitments=dbf306c3cb04d9a74da0aad272e35e622b3cd341db7b1e60d9a173c7b0485b67 proof_len=64910 proof=2577af9dd0b98054d0a12e99a19a263287740c161ea3b2334fe0eaf1395f3e55";
 
 /// A config with every parameter of the fp128 preset `$preset` but its ring
 /// dimension schedule `$rings` and the projected-L2 placement `$placement`.

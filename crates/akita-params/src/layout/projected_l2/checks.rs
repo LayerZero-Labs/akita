@@ -182,7 +182,9 @@ struct OtherCells {
     /// bits, compression digits).
     compression_flip: bool,
     /// Every other live cell but the compression alignment, which the
-    /// prover writes as zero.
+    /// prover writes as zero. Zero on an admitted level, whose witness
+    /// holds only the square sets and the classes above; a class the layout
+    /// adds later is bounded by the witness bound here.
     rest: u128,
 }
 
@@ -636,7 +638,7 @@ fn derive_response_shift(
 impl CheckedLevel {
     /// `E_w`: the caps of the level's square sets, which partition `I_Z`,
     /// `I_E` and `I_T`, plus the squared witness bound for each other live
-    /// cell ([`crate::CheckedFoldLevel::projected_witness_energy`]).
+    /// cell ([`ProjectedWitnessEnergies::witness`](crate::ProjectedWitnessEnergies::witness)).
     pub(crate) fn witness_energy(&self) -> u128 {
         self.witness_energy
     }
@@ -645,7 +647,7 @@ impl CheckedLevel {
     /// digit bound of the witness basis for each relation-quotient digit, one
     /// for each compression digit, or for half of them under a flip bit,
     /// nothing for alignment and the squared witness bound for each other
-    /// live cell ([`crate::CheckedFoldLevel::projected_honest_witness_energy`]).
+    /// live cell ([`ProjectedWitnessEnergies::honest`](crate::ProjectedWitnessEnergies::honest)).
     pub(crate) fn honest_witness_energy(&self) -> u128 {
         self.honest_witness_energy
     }

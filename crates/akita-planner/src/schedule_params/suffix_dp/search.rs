@@ -339,10 +339,7 @@ pub(super) fn process_candidate_batch(
             continue;
         }
         if terminal_follows_placement
-            || (required_level == Some(state.level)
-                && (candidate.params.projected_l2.is_none()
-                    || (ctx.projected_l2_route.requires_raw_payload_at_placement()
-                        && candidate.params.payload_mode.is_compressed())))
+            || (required_level == Some(state.level) && candidate.params.projected_l2.is_none())
         {
             continue;
         }
