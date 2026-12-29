@@ -94,7 +94,7 @@ where
                 "masked message and pad degrees differ".into(),
             ));
         }
-        let mut messages = crate::zk::SecretFieldVec::with_capacity(values.len());
+        let mut messages = crate::zk::Secret::new(Vec::<P>::with_capacity(values.len()), true);
         for &value in values.iter() {
             messages.push(P::from_base_fn(|i| value.base_coefficient(i)));
         }

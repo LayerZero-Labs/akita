@@ -174,13 +174,7 @@ impl RingRelationProver {
         let is_masked = grinding.state_mut().masks();
         let prepared_opening_handles = prepared_group_openings
             .into_iter()
-            .map(|opening| {
-                if is_masked {
-                    opening.into_opening_handle_zeroizing()
-                } else {
-                    opening.into_opening_handle()
-                }
-            })
+            .map(PreparedGroupOpening::into_opening_handle)
             .collect::<Vec<_>>();
         let prepare_span = tracing::info_span!("ring_relation_prepare_inputs").entered();
         validate_i8_setup_log_basis(

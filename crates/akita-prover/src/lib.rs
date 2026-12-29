@@ -31,7 +31,6 @@ mod opening;
 pub mod protocol;
 mod setup;
 
-pub use akita_types::SecretFieldVec;
 pub use backend::{
     AcceptedFoldHandle, CommitmentHandleMetadata, CommitmentMaterialMetadata,
     CommitmentRelationMaterial, NextWitnessBindingMessage, OpaqueEorKernel, OpaqueOpeningKernel,

@@ -58,75 +58,6 @@ struct Stage2ProveOutput<E: Field> {
     witness_evaluation: E,
 }
 
-/// Scratch buffer for fold scalar openings: plain `Vec` on clear folds (zero
-/// wipe overhead) and a wiping `SecretFieldVec` on masked folds.
-enum FoldScalarOpenings<E: Copy> {
-    Clear(Vec<E>),
-    Secret(akita_types::SecretFieldVec<E>),
-}
-
-impl<E: Copy> FoldScalarOpenings<E> {
-    fn with_capacity(capacity: usize, is_masked: bool) -> Self {
-        if is_masked {
-            Self::Secret(akita_types::SecretFieldVec::with_capacity(capacity))
-        } else {
-            Self::Clear(Vec::with_capacity(capacity))
-        }
-    }
-
-    fn extend_from_slice(&mut self, values: &[E]) {
-        match self {
-            Self::Clear(buf) => buf.extend_from_slice(values),
-            Self::Secret(buf) => {
-                for &v in values {
-                    buf.push(v);
-                }
-            }
-        }
-    }
-
-    fn as_slice(&self) -> &[E] {
-        match self {
-            Self::Clear(buf) => buf.as_slice(),
-            Self::Secret(buf) => buf.as_slice(),
-        }
-    }
-}
-
-/// Drop guard that wipes `PreparedGroupOpening::scalar_openings` on error or
-/// unwind when proving on a masked channel.
-struct WipingPreparedOpenings<E: Field, H> {
-    openings: Vec<PreparedGroupOpening<E, H>>,
-    is_masked: bool,
-}
-
-impl<E: Field, H> WipingPreparedOpenings<E, H> {
-    fn new(openings: Vec<PreparedGroupOpening<E, H>>, is_masked: bool) -> Self {
-        Self {
-            openings,
-            is_masked,
-        }
-    }
-
-    fn as_slice(&self) -> &[PreparedGroupOpening<E, H>] {
-        &self.openings
-    }
-
-    fn into_inner(mut self) -> Vec<PreparedGroupOpening<E, H>> {
-        std::mem::take(&mut self.openings)
-    }
-}
-
-impl<E: Field, H> Drop for WipingPreparedOpenings<E, H> {
-    fn drop(&mut self) {
-        if self.is_masked {
-            for opening in &mut self.openings {
-                opening.zeroize_scalar_openings();
-            }
-        }
-    }
-}
-
 pub(in crate::protocol::prove) struct PreparedFold<
     F: Field + CanonicalEncoding,
     E: Field,
@@ -305,18 +236,26 @@ where
         });
     }
     let is_masked = grinding.state_mut().masks();
-    let prepared_group_openings =
-        WipingPreparedOpenings::new(backend.prepare_openings(session, &requests)?, is_masked);
-    if prepared_group_openings.as_slice().len() != requests.len() {
+    let mut prepared_group_openings = backend.prepare_openings(session, &requests)?;
+    // On a masked channel the scalar openings are secret: wipe them on every
+    // exit, including errors and one-shot fold overflows.
+    if is_masked {
+        prepared_group_openings
+            .iter_mut()
+            .for_each(PreparedGroupOpening::mark_secret);
+    }
+    if prepared_group_openings.len() != requests.len() {
         return Err(AkitaError::InvalidSize {
             expected: requests.len(),
-            actual: prepared_group_openings.as_slice().len(),
+            actual: prepared_group_openings.len(),
         }
         .into());
     }
-    let mut scalar_openings =
-        FoldScalarOpenings::with_capacity(opening_batch.num_total_polynomials(), is_masked);
-    for (group_index, prepared) in prepared_group_openings.as_slice().iter().enumerate() {
+    let mut scalar_openings = akita_types::Secret::new(
+        Vec::<E>::with_capacity(opening_batch.num_total_polynomials()),
+        is_masked,
+    );
+    for (group_index, prepared) in prepared_group_openings.iter().enumerate() {
         if prepared.scalar_openings().len()
             != opening_batch.group_layout(group_index)?.num_polynomials()
         {
@@ -363,7 +302,7 @@ where
     if reduction.is_none() {
         // A setup prefix is group 0, with one public evaluation; every other
         // opening is derived from earlier messages.
-        let (prefix, derived) = match (level_params.setup_prefix(), scalar_openings.as_slice()) {
+        let (prefix, derived) = match (level_params.setup_prefix(), &scalar_openings[..]) {
             (Some(_), [prefix, derived @ ..]) => (Some(prefix), derived),
             (Some(_), []) => {
                 return Err(AkitaError::Internal(
@@ -386,14 +325,14 @@ where
         row_coefficients,
     } = RingRelationProver::prepare::<F, E, B, C>(
         opening,
-        prepared_group_openings.into_inner(),
+        prepared_group_openings,
         commitment_material,
         block_claims,
         level_params.clone(),
         grinding,
         level,
         &reduction,
-        scalar_openings.as_slice(),
+        &scalar_openings,
         trace_opening_batch,
         expected_witness_len,
         commitment_ring_dimension,

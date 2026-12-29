@@ -241,8 +241,7 @@ where
                 "masked statement claims differ from the opening layout".into(),
             ));
         }
-        let image_len =
-            ResidualGeometry::new(admitted, Cfg::Field::MODULUS_BITS)?.commitment_len()?;
+        let image_len = ResidualGeometry::new(admitted)?.commitment_len()?;
         let payload_len = compression.payload_len(image_len)?;
         if payload_len > MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS {
             return Err(AkitaError::InvalidSetup(

@@ -18,7 +18,7 @@ use akita_config::TrustedScheduleCatalog;
 use akita_params::zk::{AdmittedZkSchedule, ResidualGeometry};
 use akita_params::OpeningScheduleSelection;
 use akita_transcript::{CommitmentDigest, ProverChannel};
-use akita_types::zk::{ImageCompressor, SecretFieldVec};
+use akita_types::zk::{ImageCompressor, Secret, Wipe};
 use akita_types::{
     check_range_leaf, AkitaSetupDescriptor, MaskedOpeningClaims, MaskedProverChannel,
     ProverGrinding,
@@ -27,7 +27,7 @@ use jolt_field::AdditiveGroup;
 use jolt_poly::{Point, HIGH_TO_LOW};
 use jolt_zk::masking::{CommittedPads, ValuesDomain};
 use std::borrow::Cow;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 /// What the masked prefix hands the residual back end at the cut: the opening
 /// of the residual commitment `u_res`, `[B | B′](t_hat_res, r_res) = u_res` with
@@ -72,6 +72,7 @@ pub struct ResidualOpening<F, E> {
 
 /// Drop guard around `jolt_zk::masking::ValuesDomain` so accumulated secret
 /// auxiliary values wipe on early error and unwind as well as normal drop.
+/// [`Secret`] cannot hold the domain: its claim checks grow the values.
 struct WipingValuesDomain<E: Copy> {
     inner: ValuesDomain<E>,
 }
@@ -86,16 +87,14 @@ impl<E: Copy> WipingValuesDomain<E> {
         Self { inner }
     }
 
-    fn into_secret(mut self) -> SecretFieldVec<E> {
-        let values = std::mem::take(&mut self.inner.auxiliary);
-        SecretFieldVec::from_vec(values)
+    fn into_secret(mut self) -> Secret<Vec<E>> {
+        Secret::new(std::mem::take(&mut self.inner.auxiliary), true)
     }
 }
 
 impl<E: Copy> Drop for WipingValuesDomain<E> {
     fn drop(&mut self) {
-        self.inner.auxiliary.clear();
-        self.inner.auxiliary.spare_capacity_mut().zeroize();
+        self.inner.auxiliary.wipe();
     }
 }
 
@@ -172,7 +171,7 @@ impl<F: Field> SuccessorPayload<F> for CutPayload<'_, F> {
 /// `openings` are the statement claims as affine forms over the pads, in
 /// group order; each must decode under `pads` to the claim in `opening`. The
 /// result is the cut's [`ResidualOpening`] and Akita's auxiliary values in a
-/// wiping [`SecretFieldVec`], in slot order: the Stage-1 leaf check's one
+/// wiping [`Secret`], in slot order: the Stage-1 leaf check's one
 /// auxiliary slot per masked level.
 ///
 /// The cut level sends `u_res` as its compression under `compression`, the
@@ -203,7 +202,7 @@ pub fn prove_masked_prefix<Cfg, B, O>(
 ) -> Result<
     (
         ResidualOpening<Cfg::Field, Cfg::ExtField>,
-        SecretFieldVec<Cfg::ExtField>,
+        Secret<Vec<Cfg::ExtField>>,
     ),
     crate::FoldResponseError,
 >
@@ -245,8 +244,7 @@ where
                 AkitaError::UnsupportedSchedule("a zero-knowledge cut at the root".into()).into(),
             );
         }
-        let geometry =
-            ResidualGeometry::new(admitted, <Cfg::Field as CanonicalEncoding>::MODULUS_BITS)?;
+        let geometry = ResidualGeometry::new(admitted)?;
         let image_len = geometry.commitment_len()?;
         let expected_payload_len = compression.payload_len(image_len)?;
         if expected_payload_len > akita_types::MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS {
@@ -280,7 +278,7 @@ where
                 .into());
             }
         }
-        let mut decoded = SecretFieldVec::with_capacity(openings.len());
+        let mut decoded = Secret::new(Vec::<Cfg::ExtField>::with_capacity(openings.len()), true);
         for form in openings {
             decoded.push(form.evaluate(pads.pads(), &[])?);
         }

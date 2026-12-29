@@ -2,7 +2,7 @@
 //!
 //! Extension seam: zero knowledge (akita#120). The image compression traits
 //! let a zero-knowledge opening send its cut image compressed; implementations
-//! live in downstream crates. Behind the `prover` feature, [`Secret`] is the
+//! live in downstream crates. Behind the `prover` feature, `Secret` is the
 //! one buffer that hiding commitments and secret openings use to wipe prover
 //! values.
 

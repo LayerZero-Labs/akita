@@ -93,17 +93,10 @@ impl<E: Field, OpeningHandle> PreparedGroupOpening<E, OpeningHandle> {
         self.opening_handle
     }
 
-    /// Overwrite and clear the scalar opening evaluations across their full
-    /// capacity.
-    pub(crate) fn zeroize_scalar_openings(&mut self) {
-        self.scalar_openings.zeroize();
-    }
-
-    /// Consume the message after wiping its scalar openings, returning its
-    /// private handle.
-    pub(crate) fn into_opening_handle_zeroizing(mut self) -> OpeningHandle {
-        self.zeroize_scalar_openings();
-        self.opening_handle
+    /// Wipe the scalar openings on drop from now on, even if the backend
+    /// returned them as clear.
+    pub(crate) fn mark_secret(&mut self) {
+        self.scalar_openings.mark_secret();
     }
 }
 

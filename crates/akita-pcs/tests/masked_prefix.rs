@@ -24,7 +24,7 @@ use akita_prover::{
 };
 use akita_transcript::{new_prover_channel, new_verifier_channel, PadSlots, ProtocolSiteId};
 use akita_types::opening_claims::wiped_evaluations;
-use akita_types::zk::{CompressedImage, ImageCompression, ImageCompressor, SecretFieldVec};
+use akita_types::zk::{CompressedImage, ImageCompression, ImageCompressor, Wipe};
 use akita_types::{GroupBatchStatement, MaskedOpeningClaims, OpeningClaims, PolynomialGroupClaims};
 use akita_verifier::{MaskedPrefixLayout, SetupPolicy};
 use jolt_field::{CanonicalEncoding, One, Ring, Zero};
@@ -423,11 +423,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             TestZkOneHot::EXT_DEGREE,
         )
         .unwrap();
-        let geometry = akita_params::zk::ResidualGeometry::new(
-            admitted,
-            <F as akita_pcs::CanonicalEncoding>::MODULUS_BITS,
-        )
-        .unwrap();
+        let geometry = akita_params::zk::ResidualGeometry::new(admitted).unwrap();
         let image_len = geometry.commitment_len().unwrap();
         let compressor = LinearCutStub {
             expected_image_len: image_len,
@@ -741,9 +737,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             struct CheckedValues(ValuesDomain<F>);
             impl Drop for CheckedValues {
                 fn drop(&mut self) {
-                    drop(SecretFieldVec::from_vec(std::mem::take(
-                        &mut self.0.auxiliary,
-                    )));
+                    self.0.auxiliary.wipe();
                 }
             }
             let mut values = CheckedValues(ValuesDomain::default());
@@ -752,7 +746,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 .lower(&mut values.0, |form| form.evaluate(pads.pads(), &[]))
                 .unwrap();
             assert!(
-                values.0.auxiliary.as_slice() == auxiliary.as_slice(),
+                values.0.auxiliary[..] == auxiliary[..],
                 "replayed auxiliary values differ"
             );
         }
