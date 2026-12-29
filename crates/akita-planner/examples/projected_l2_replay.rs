@@ -18,7 +18,8 @@
 //! under the row's placement without replaying it, the planner's own
 //! schedule to compare against the row. A level whose row gives no
 //! `positions` searches its split. The report gives each level's live blocks
-//! and whether the planned schedule passes the audit.
+//! and whether the planned schedule passes the audit, and a replay's
+//! selected objective.
 #![expect(clippy::print_stdout, reason = "the example prints its report")]
 
 use std::collections::BTreeSet;
@@ -31,8 +32,8 @@ use akita_params::{
     SisTableDigest, TerminalResponsePolicyId,
 };
 use akita_planner::{
-    find_schedule_replaying, find_schedule_with_objective, FieldDigits, PlannerPolicy,
-    ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot,
+    find_schedule, find_schedule_replaying, FieldDigits, PlannerPolicy, ProjectedL2Replay,
+    ReplayLevel, ReplayOpening, ReplayRoot,
 };
 use serde_json::{json, Value};
 
@@ -293,9 +294,11 @@ fn replay<Cfg: CommitmentConfig>(
     let source = Cfg::committed_source_contract().map_err(|error| format!("{error:?}"))?;
     let started = std::time::Instant::now();
     let planned = if options.free {
-        find_schedule_with_objective(&key, source, &[], &policy, Cfg::ring_challenge_config)
+        find_schedule(&key, source, &[], &policy, Cfg::ring_challenge_config)
+            .map(|planned| (planned, None))
     } else {
         find_schedule_replaying(&key, source, &policy, Cfg::ring_challenge_config, &replay)
+            .map(|(planned, objective)| (planned, Some(objective)))
     };
     let seconds = started.elapsed().as_secs_f64();
     let study: Vec<Value> = study_levels.iter().map(study_level).collect();
@@ -308,12 +311,12 @@ fn replay<Cfg: CommitmentConfig>(
                 "seconds": seconds,
                 "unexpressed": unexpressed,
                 "model_bytes": estimate.estimated_proof_payload_bytes().map_err(|error| format!("{error:?}"))?,
-                "objective_bytes": objective.proof_bytes,
-                "objective": {
+                "objective": objective.map(|objective| json!({
+                    "proof_bytes": objective.proof_bytes,
                     "first_direct_setup_capacity": objective.first_direct_setup_capacity,
                     "setup_field_elements": objective.setup_field_elements,
                     "exact_score": objective.exact_score.to_string(),
-                },
+                })),
                 "study_bytes": row.get("total_bytes"),
                 "terminal_bytes": estimate.estimated_terminal_direct_payload_bytes
                     + estimate.estimated_terminal_response_payload_bytes,

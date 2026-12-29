@@ -61,6 +61,7 @@ parallel = [
   "akita-params/parallel",
   "akita-algebra/parallel",
   "jolt-field/parallel",
+  "akita-projection?/verifier-parallel",
 ]
 logging-transcript = [
   "akita-params/logging-transcript",

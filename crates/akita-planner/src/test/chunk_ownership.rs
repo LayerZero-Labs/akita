@@ -87,7 +87,7 @@ impl IncomingWidthFixture {
             source_moment: None,
             relation_traversal_order: RelationTraversalOrder::Canonical,
             projected_ancestor: None,
-            projected_l2_offer: policy.projected_l2.and_then(|placement| {
+            projected_l2_offer: policy.projected_l2.map(|placement| {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
             guide: None,
@@ -283,9 +283,9 @@ fn incoming_width_guard_preserves_the_unpruned_complete_winner() {
         relation_traversal_order: RelationTraversalOrder::Canonical,
         relation_mode_filter: RelationModeFilter::All,
         projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         projected_l2_replay: None,
     };
     let state = SuffixState {
@@ -669,7 +669,7 @@ fn contracting_chunk_pruning_preserves_consumer_widths_in_both_orders() {
             relation_traversal_order: RelationTraversalOrder::Canonical,
             relation_mode_filter: RelationModeFilter::All,
             projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
-            projected_l2_offer: policy.projected_l2.and_then(|placement| {
+            projected_l2_offer: policy.projected_l2.map(|placement| {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
             projected_l2_replay: None,

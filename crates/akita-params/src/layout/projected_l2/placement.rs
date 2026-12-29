@@ -117,15 +117,6 @@ pub enum ProjectedL2Levels {
         fold_level: usize,
         response_digits: ProjectedResponseDigits,
     },
-    /// Every fold level but the root, in every response digits of
-    /// [`ProjectedResponseDigits::full_search`], from every split of the
-    /// level: the reference search a guided placement is measured against.
-    Full,
-    /// The forms the planner's measured priors give the shape: the planner
-    /// plans the schedule without a placement, then searches, within that
-    /// schedule's setup field elements, the projected-L2 forms its priors
-    /// table names for the shape's field, source and size.
-    Guided,
     /// Every fold level, the root included, with any number of projected-L2
     /// levels in a schedule: each level takes its cheapest form among its
     /// projected-L2 and L∞ forms, and a projected-L2 level may read a
@@ -135,17 +126,6 @@ pub enum ProjectedL2Levels {
     /// it plans without a placement.
     Every,
 }
-
-/// The widest response radix [`ProjectedResponseDigits::full_search`]
-/// offers: a balanced digit of radix `2^16` fits the `i16` witness cell of
-/// the level that reads it.
-const FULL_SEARCH_MAX_LOG_BASIS: u32 = 16;
-
-/// The largest top-plane weight exponent `b·(δ−1)`
-/// [`ProjectedResponseDigits::full_search`] offers. At `2^32` the lower
-/// `δ−1` planes alone hold every `i32` response coefficient, the prover's
-/// response carrier, so the top plane would be zero.
-const FULL_SEARCH_MAX_TOP_PLANE_LOG_WEIGHT: u32 = 31;
 
 /// Extension seam: projected L2 norm check (#538). The response digits `ẑ` a
 /// placement gives its projected-L2 level. Their count `δ` fixes the level's
@@ -171,29 +151,6 @@ impl ProjectedResponseDigits {
             Self::Direct => 1,
             Self::DigitNorm { fold_digits, .. } => fold_digits,
         }
-    }
-
-    /// The response digits [`ProjectedL2Levels::Full`] offers: the direct
-    /// route, then every split into `δ ≥ 2` digits of radix `2^b` with
-    /// `b ≤ 16` and `b·(δ−1) ≤ 31`. `δ` is a power of two because the plane
-    /// indicators read a plane's cells as fixed bits of their addresses
-    /// (`SquareSetCells::indicator_at`), and the level checks refuse any
-    /// other count. The level checks then prune each split.
-    pub fn full_search() -> impl Iterator<Item = Self> {
-        let splits = (1..u32::BITS)
-            .map(|log_fold_digits| 1u32 << log_fold_digits)
-            .take_while(|fold_digits| fold_digits - 1 <= FULL_SEARCH_MAX_TOP_PLANE_LOG_WEIGHT)
-            .flat_map(|fold_digits| {
-                (1..=FULL_SEARCH_MAX_LOG_BASIS)
-                    .take_while(move |log_basis| {
-                        log_basis * (fold_digits - 1) <= FULL_SEARCH_MAX_TOP_PLANE_LOG_WEIGHT
-                    })
-                    .map(move |log_basis| Self::DigitNorm {
-                        fold_digits: fold_digits as usize,
-                        log_basis,
-                    })
-            });
-        std::iter::once(Self::Direct).chain(splits)
     }
 
     /// The stored response radix ([`ProjectedL2Params::response_log_basis`])

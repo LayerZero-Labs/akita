@@ -10,17 +10,19 @@
 //! segment that needs one.
 
 use super::*;
-use akita_params::{shifted_field_segment_digits, GadgetDigits};
+use akita_params::{
+    shifted_field_segment_digits, CommitmentPayloadMode, FoldParams, GadgetDigits, TerminalSource,
+};
 
 /// Commitment digest, proof length and proof digest of the fixture opening on
 /// the checked-in dense schedule with its packed fold 1 and reduced fold 2
 /// shifted.
-const GOLDEN_PACKED_AND_REDUCED_SHIFTED: &str = "fp128_dense_packed_and_reduced_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=77150 proof=031b3a08fca847f34623c81b08cd4bbb6a9b38412074edac525e82efa1f09239";
+const GOLDEN_PACKED_AND_REDUCED_SHIFTED: &str = "fp128_dense_packed_and_reduced_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=77146 proof=0cb89bb7c98adad9520724a19b6073692a0d483dbc157a9150ab1e26d52df282";
 
 /// Commitment digest, proof length and proof digest of the fixture opening on
 /// the planned dense schedule with its projected root and packed fold 1
 /// shifted.
-const GOLDEN_ROOT_AND_PACKED_SHIFTED: &str = "fp128_dense_root_and_packed_shifted final=16:1 commitments=7eb0f43ee055e30c1a32a4dc60810f1a6c626b54b9cc539a3cb48d5a61a7ff39 proof_len=76328 proof=afc3fd0fbca55ccc605ba77f720738cf76c3a9f9fe36ea6ad1b117933cbed53c";
+const GOLDEN_ROOT_AND_PACKED_SHIFTED: &str = "fp128_dense_root_and_packed_shifted final=16:1 commitments=8ae7cc1af24acebcb8a098af80382b2afa9d4ccbde5f7f6651798b2d3c36aa20 proof_len=82444 proof=624beb1d83a738e0371df9dcf4a54acec89e0a5a74a92da5d1de8f677da08734";
 
 /// Commitment digest, proof length and proof digest of the opening on the
 /// checked-in dense nv14 schedule with its fold-2 `ê` and `t̂` shifted under
@@ -71,16 +73,19 @@ impl Shifts {
     /// Gives each field segment of `lp` that `self` shifts the depth its
     /// shift stores ([`shifted_field_segment_digits`]): one more digit, a
     /// carry plane, where the canonical depth leaves no room above the field.
-    /// B's and D's widths follow when their keys are priced.
+    /// A segment with no stored depth, as at radix `2`, keeps its own for the
+    /// audit to refuse. B's and D's widths follow when their keys are priced.
     fn deepen(self, lp: &mut CommittedGroupParams) {
         let modulus = lp.inner().matrix.sis_modulus_profile().modulus();
         if self.opening {
-            let digits = shifted_field_segment_digits(lp.open().digits, modulus).unwrap();
-            lp.own_group_mut().opening.num_digits_open = digits.num_digits;
+            if let Some(digits) = shifted_field_segment_digits(lp.open().digits, modulus) {
+                lp.own_group_mut().opening.num_digits_open = digits.num_digits;
+            }
         }
         if self.inner_image {
-            let digits = shifted_field_segment_digits(lp.outer().digits, modulus).unwrap();
-            lp.own_group_mut().profile.outer.digits = digits;
+            if let Some(digits) = shifted_field_segment_digits(lp.outer().digits, modulus) {
+                lp.own_group_mut().profile.outer.digits = digits;
+            }
         }
     }
 
@@ -367,7 +372,8 @@ fn carry_plane_segments_prove_and_verify() {
 /// The audit admits a carry plane only on a shifted segment whose canonical
 /// depth needs one: the carry-plane schedule with its fold-2 `ê` shift dropped
 /// stores `ê` past the field decomposition, and that fold with `ê` shifted at
-/// the canonical depth stores one digit too few.
+/// the canonical depth stores one digit too few. A shifted binary `t̂`, whose
+/// balanced digits `{−1, 0}` hold no shift, has no stored depth at all.
 #[test]
 fn the_audit_admits_a_carry_plane_only_where_a_shift_needs_it() {
     common::run_on_large_stack(|| {
@@ -395,5 +401,11 @@ fn the_audit_admits_a_carry_plane_only_where_a_shift_needs_it() {
             stored.unwrap().shifts.opening = true;
         });
         assert!(shallow.contains("noncanonical"), "{shallow}");
+        let binary = refusal(|schedule, policy| {
+            let profile = &mut schedule.recursive_folds[1].params.own_group_mut().profile;
+            profile.outer.digits = GadgetDigits::new(1, 128);
+            carry_plane_edit(schedule, policy);
+        });
+        assert!(binary.contains("no balanced stored depth"), "{binary}");
     });
 }

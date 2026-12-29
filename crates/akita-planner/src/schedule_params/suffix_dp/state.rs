@@ -13,12 +13,6 @@ use super::*;
 pub(crate) struct SuffixResult {
     pub(super) payload_only: BTreeMap<ParentObservableKey, Vec<ScheduleCandidate>>,
     pub(super) setup_and_payload: BTreeMap<ParentObservableKey, frontier::ObjectiveChoices>,
-    /// The largest setup field elements the search of this state and of
-    /// every state below it compared, or would compare, with a setup
-    /// budget, and of every candidate it offers its parent. A search under
-    /// any budget at least this large repeats that search exactly
-    /// ([`ScheduleMemo::reusable_under`]).
-    pub(super) largest_setup_field_elements: usize,
 }
 
 impl SuffixResult {
@@ -270,42 +264,8 @@ impl ScheduleMemo {
         }
     }
 
-    /// The entries of this memo that a search under `setup_field_budget`,
-    /// offering projected-L2 forms at no level past `deepest_offered_level`,
-    /// would repeat exactly, in a fresh memo: those of states without a
-    /// projected-L2 ancestor past that level, whose candidates the offer and
-    /// a placement's rings leave alone, and whose
-    /// [`SuffixResult::largest_setup_field_elements`] fits the budget, so
-    /// that the budget admits every edge this memo's search admitted below
-    /// them and rejects every edge it rejected (this memo's budget being at
-    /// least as large).
-    pub(crate) fn reusable_under(
-        self,
-        setup_field_budget: usize,
-        deepest_offered_level: usize,
-    ) -> Self {
-        let mut entries = self.entries;
-        entries.retain(|key, entry| {
-            key.projected.is_none()
-                && key.level > deepest_offered_level
-                && entry.result.largest_setup_field_elements <= setup_field_budget
-        });
-        let kept = |order: VecDeque<ScheduleMemoKey>| -> VecDeque<ScheduleMemoKey> {
-            order
-                .into_iter()
-                .filter(|key| entries.contains_key(key))
-                .collect()
-        };
-        Self {
-            direct_insertion_order: kept(self.direct_insertion_order),
-            prefixed_insertion_order: kept(self.prefixed_insertion_order),
-            entries,
-            setup_prefixes: SetupPrefixSearchCache::default(),
-        }
-    }
-
     #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
 
@@ -374,7 +334,6 @@ pub(super) fn empty_suffix_result() -> Arc<SuffixResult> {
     Arc::new(SuffixResult {
         payload_only: BTreeMap::new(),
         setup_and_payload: BTreeMap::new(),
-        largest_setup_field_elements: 0,
     })
 }
 
@@ -448,7 +407,7 @@ pub(crate) struct SuffixCtx<'a> {
     pub(crate) projected_l2_route: super::super::ProjectedL2Route,
     /// Extension seam: projected L2 norm check (#538). The projected-L2
     /// forms the search offers; `None` without a placement.
-    pub(crate) projected_l2_offer: Option<super::super::ProjectedL2Offer<'a>>,
+    pub(crate) projected_l2_offer: Option<super::super::ProjectedL2Offer>,
     /// Extension seam: projected L2 norm check (#538). The schedule the
     /// search replays, whose forms alone each level takes.
     pub(crate) projected_l2_replay: Option<&'a super::super::ProjectedL2Replay<'a>>,
@@ -497,42 +456,14 @@ pub(crate) struct ProjectedSource {
     /// level commits it in as one digit.
     pub(crate) abs: u64,
     /// `E_w`, the bound on its squared norm
-    /// ([`akita_params::CheckedFoldLevel::projected_witness_energy`]), which prices a
-    /// terminal reading it.
+    /// ([`ProjectedWitnessEnergies::witness`](akita_params::ProjectedWitnessEnergies::witness)),
+    /// which prices a terminal reading it.
     pub(crate) energy: u128,
     /// `E_h`, a bound on its squared norm on an honest accepted attempt
-    /// ([`akita_params::CheckedFoldLevel::projected_honest_witness_energy`]),
+    /// ([`ProjectedWitnessEnergies::honest`](akita_params::ProjectedWitnessEnergies::honest)),
     /// which sizes the source energy and response floor of a fold reading
     /// it.
     pub(crate) honest_energy: u128,
-}
-
-impl ProjectedSource {
-    /// The source of cell bound `abs`, energy `energy` and honest energy
-    /// `honest_energy`, the bound and the honest energy rounded up to their
-    /// grids: four significant bits, so within an eighth above the exact
-    /// value, and a cell bound of the form `j·2^e − 1`, whose grid holds
-    /// every `2^k − 1` a storage width admits. A level planned for a looser
-    /// source admits the exact one at the same cost, so sources in one grid
-    /// cell share one memo entry, as in the study's search
-    /// (`specs/projected-l2-norm-check.md`, Placement). The energy stays
-    /// exact: a terminal reading the source prices A at the acceptance cap of
-    /// exactly that energy, which the audit recomputes from the schedule.
-    fn at_grid(abs: u64, energy: u128, honest_energy: u128) -> Self {
-        let abs_grid = |value: u64| {
-            let shift = (u64::BITS - (value + 1).leading_zeros()).saturating_sub(4);
-            ((value + 1).div_ceil(1 << shift) << shift) - 1
-        };
-        let energy_grid = |value: u128| {
-            let shift = (u128::BITS - value.leading_zeros()).saturating_sub(4);
-            value.div_ceil(1 << shift).saturating_mul(1 << shift)
-        };
-        Self {
-            abs: abs_grid(abs),
-            energy,
-            honest_energy: energy_grid(honest_energy),
-        }
-    }
 }
 
 /// Extension seam: projected L2 norm check (#538). The witness a terminal
@@ -686,20 +617,15 @@ impl SuffixState<'_> {
                 ))
             }
         };
-        let missing =
-            || AkitaError::Internal("a projected-L2 fold without its witness energy".into());
-        let energy = checked_level
-            .projected_witness_energy()
-            .ok_or_else(missing)?;
-        let honest_energy = checked_level
-            .projected_honest_witness_energy()
-            .ok_or_else(missing)?;
+        let energies = checked_level.projected_witness_energies().ok_or_else(|| {
+            AkitaError::Internal("a projected-L2 fold without its witness energy".into())
+        })?;
         Ok(Some(ProjectedAncestor {
-            source: Some(ProjectedSource::at_grid(
-                params.witness_coeff_abs(predecessor_abs)?.abs(),
-                energy,
-                honest_energy,
-            )),
+            source: Some(ProjectedSource {
+                abs: params.witness_coeff_abs(predecessor_abs)?.abs(),
+                energy: energies.witness,
+                honest_energy: energies.honest,
+            }),
             horizon: self
                 .projected
                 .map_or(usize::MAX, |ancestor| ancestor.horizon)

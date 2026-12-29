@@ -5,6 +5,7 @@
 //! cap, the audit refuses it.
 
 use super::*;
+use akita_params::{CommitmentPayloadMode, FoldParams, TerminalSource, WitnessCoeffBound};
 
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the two-chunk checked-in schedule with every recursive fold projected.

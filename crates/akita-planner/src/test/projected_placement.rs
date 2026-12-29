@@ -186,62 +186,6 @@ fn opting_in_to_a_projected_level_never_worsens_the_objective() {
     assert!(opted_in <= required, "{opted_in:?} > {required:?}");
 }
 
-/// The guided search's second search, started from the memo its opted-out
-/// search left, plans the schedule it plans from a fresh memo, and does
-/// reuse some states.
-#[test]
-fn the_guided_search_reuses_only_states_it_would_repeat() {
-    use crate::schedule_params::{GuidedForm, ProjectedL2Offer, ProjectedSplits, ScheduleMemo};
-    use akita_config::proof_optimized::fp64;
-    if !plans_projected_levels() {
-        return;
-    }
-    fn second_searches<Cfg: CommitmentConfig>(num_vars: usize) -> [String; 2] {
-        let mut policy = policy_of::<Cfg>(ChunkedWitnessCfg::default_non_chunked());
-        let key = dense_key(num_vars);
-        let source = Cfg::committed_source_contract().unwrap();
-        let search = |policy: &PlannerPolicy, offer, memo| {
-            search_schedule(
-                &key,
-                source,
-                &[],
-                policy,
-                &Cfg::ring_challenge_config,
-                ScheduleSearchOptions::canonical(),
-                offer,
-                memo,
-            )
-            .unwrap()
-        };
-        let (opted_out, memo) = search(&policy, None, ScheduleMemo::new());
-        let setup_field_budget = opted_out.estimate.estimated_num_setup_field_elements;
-        policy.projected_l2 = Some(ProjectedL2Placement {
-            levels: ProjectedL2Levels::Guided,
-            outer_opening_ring_dims: &[64, 128, 256],
-            opening_basis_range: (3, 6),
-        });
-        policy.setup_field_budget = Some(setup_field_budget);
-        let forms = [2, 3].map(|fold_level| GuidedForm {
-            fold_level,
-            response_digits: ProjectedResponseDigits::Direct,
-            splits: ProjectedSplits::Every,
-        });
-        let reused_memo = memo.reusable_under(setup_field_budget, 3);
-        assert!(reused_memo.len() > 0);
-        [reused_memo, ScheduleMemo::new()].map(|memo| {
-            let (planned, _) = search(&policy, Some(ProjectedL2Offer::Guided(&forms)), memo);
-            akita_params::digest_descriptor_bytes(&planned.schedule.canonical_descriptor_bytes())
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect()
-        })
-    }
-    let [reused, fresh] = second_searches::<fp64::Dense>(10);
-    assert_eq!(reused, fresh);
-    let [reused, fresh] = second_searches::<Dense>(10);
-    assert_eq!(reused, fresh);
-}
-
 /// A `Direct` level's response cells hold whole response coefficients, so
 /// the dense fold after a fold-2 `Direct` level at 16 variables takes three
 /// radix-32 fold digits. The audit refuses the schedule with two: their
