@@ -1,13 +1,12 @@
 use super::*;
 use crate::relation::RingSwitchReplay;
 use crate::stages::ring_switch::ring_switch_verifier;
-use crate::stages::stage2::CompressionRelation;
 use akita_challenges::{Challenges, SparseChallenge};
 use akita_params::test_fixtures::{projected_l2_relation_geometry, ProjectedL2Fixture};
 use akita_params::{
     ChallengeFieldOrder, CommitmentPayloadMode, CommittedGroupParams, FlatMatrix, FoldPredecessor,
     FoldProofShape, GrindingPlan, GrindingRun, OpeningClaimsLayout, ProjectedCells, ProjectedPiece,
-    RelationWitnessGeometry, RingOpeningPoint, SquareSetCells, WitnessCoeffBound,
+    RelationWitnessGeometry, RingOpeningPoint, RingRelationMode, SquareSetCells, WitnessCoeffBound,
 };
 use akita_projection::ProjectionImage;
 use akita_transcript::{new_prover_channel, new_verifier_channel};
@@ -530,10 +529,19 @@ fn a_response_radix_off_the_opening_radix_recomposes_the_response() {
     });
 }
 
-/// The fixture's two-digit level with a shifted response.
-fn shifted_level() -> RingSwitchLevel {
+/// Both ring relation modes, each of which reads its shifted segments' and
+/// flipped digits' weights apart.
+const RELATION_MODES: [RingRelationMode; 2] = [
+    RingRelationMode::QuotientLift,
+    RingRelationMode::ReducedEvaluation,
+];
+
+/// The fixture's two-digit level with a shifted response under `mode`.
+fn shifted_level(mode: RingRelationMode) -> RingSwitchLevel {
     let fixture = ProjectedL2Fixture::with_form(4, 2, ProjectedL2Fixture::stored_shifted_planes);
-    RingSwitchLevel::new(fixture.lp.clone(), &fixture.opening)
+    let mut lp = fixture.lp.clone();
+    lp.ring_relation_mode = mode;
+    RingSwitchLevel::new(lp, &fixture.opening)
 }
 
 /// A shifted level receives its shift before its seeds: the seeds depend on
@@ -541,7 +549,7 @@ fn shifted_level() -> RingSwitchLevel {
 /// plane.
 #[test]
 fn a_shifted_level_receives_its_shift_before_its_seeds() {
-    let level = shifted_level();
+    let level = shifted_level(RingRelationMode::QuotientLift);
     let proven = level.prove();
     level.verify(&proven, |_, ProjectedL2Replay { terms, .. }| {
         assert_eq!(terms.linear_sums().len(), 2);
@@ -585,7 +593,7 @@ fn a_shifted_level_receives_its_shift_before_its_seeds() {
 /// `U² + Δ²` passes `N·cap_Z2`. `ProjectedL2Received::receive` rejects each.
 #[test]
 fn a_shifted_level_rejects_each_mutation_of_its_shift_messages() {
-    let level = shifted_level();
+    let level = shifted_level(RingRelationMode::QuotientLift);
     let shape = level.shape();
     let proven = level.prove();
     let bound = shape.response_shift().unwrap().bound() as i128;
@@ -620,115 +628,123 @@ fn a_shifted_level_rejects_each_mutation_of_its_shift_messages() {
 /// elsewhere.
 #[test]
 fn the_response_share_is_the_relation_weight_on_the_response_cells() {
-    let level = shifted_level();
-    let proven = level.prove();
-    level.verify(&proven, |rs, _| {
-        let shape = level.shape();
-        let response = shape
-            .square_set_cells()
-            .find_map(|cells| match cells {
-                SquareSetCells::Plane { span, .. } => Some(span),
-                SquareSetCells::Interval(_) => None,
-            })
-            .unwrap();
-        let vars = shape.domain_vars();
-        let vertices = [0, 1, response.start, response.end - 1, response.end]
-            .into_iter()
-            .chain((0..12).map(|step| step * (1 << vars) / 12 + step));
-        let mut inside = 0;
-        for vertex in vertices.filter(|&vertex| vertex < 1 << vars) {
-            let point = (0..vars)
-                .map(|bit| F::from_u64(((vertex >> bit) & 1) as u64))
-                .collect::<Vec<_>>();
-            let (weight, share) = rs
-                .relation_matrix_evaluator
-                .eval_flat_at_point_with_shifts::<F>(
-                    &point,
-                    &level.setup,
-                    rs.alpha,
-                    &SegmentShiftScales {
-                        response: Some(F::one()),
-                        ..SegmentShiftScales::default()
-                    },
-                )
+    for mode in RELATION_MODES {
+        let level = shifted_level(mode);
+        let proven = level.prove();
+        level.verify(&proven, |rs, _| {
+            let shape = level.shape();
+            let response = shape
+                .square_set_cells()
+                .find_map(|cells| match cells {
+                    SquareSetCells::Plane { span, .. } => Some(span),
+                    SquareSetCells::Interval(_) => None,
+                })
                 .unwrap();
-            assert_eq!(
-                weight,
-                rs.relation_matrix_evaluator
-                    .eval_flat_at_point::<F>(&point, &level.setup, rs.alpha)
-                    .unwrap()
-            );
-            if response.contains(&vertex) {
-                inside += usize::from(weight != F::zero());
-                assert_eq!(share, weight, "response cell {vertex}");
-            } else {
-                assert_eq!(share, F::zero(), "cell {vertex}");
+            let vars = shape.domain_vars();
+            let vertices = [0, 1, response.start, response.end - 1, response.end]
+                .into_iter()
+                .chain((0..12).map(|step| step * (1 << vars) / 12 + step));
+            let mut inside = 0;
+            for vertex in vertices.filter(|&vertex| vertex < 1 << vars) {
+                let point = (0..vars)
+                    .map(|bit| F::from_u64(((vertex >> bit) & 1) as u64))
+                    .collect::<Vec<_>>();
+                let (weight, share) = rs
+                    .relation_matrix_evaluator
+                    .eval_flat_at_point_with_shifts::<F>(
+                        &point,
+                        &level.setup,
+                        rs.alpha,
+                        &SegmentShiftScales {
+                            response: Some(F::one()),
+                            ..SegmentShiftScales::default()
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(
+                    weight,
+                    rs.relation_matrix_evaluator
+                        .eval_flat_at_point::<F>(&point, &level.setup, rs.alpha)
+                        .unwrap()
+                );
+                if response.contains(&vertex) {
+                    inside += usize::from(weight != F::zero());
+                    assert_eq!(share, weight, "response cell {vertex}");
+                } else {
+                    assert_eq!(share, F::zero(), "cell {vertex}");
+                }
             }
-        }
-        assert!(inside > 0);
-    });
+            assert!(inside > 0);
+        });
+    }
 }
 
-/// The fixture's shifted level with a flip bit.
-fn flipped_level() -> RingSwitchLevel {
+/// The fixture's shifted level with a flip bit under `mode`.
+fn flipped_level(mode: RingRelationMode) -> RingSwitchLevel {
     let fixture = ProjectedL2Fixture::with_form(4, 2, |fixture| {
         let mut stored = fixture.stored_shifted_planes();
         stored.shifts.compression_flip = true;
         stored
     });
-    RingSwitchLevel::new(fixture.lp.clone(), &fixture.opening)
+    let mut lp = fixture.lp.clone();
+    lp.ring_relation_mode = mode;
+    RingSwitchLevel::new(lp, &fixture.opening)
 }
 
 /// Under `f = 1` the compression digits `y'` stand for `−y' − 1`: at each
 /// vertex of the binary check's support `I_C`, `ω₀` and `ω₁` hold minus the
 /// unflipped compression weight; off it they hold `0` and the unflipped
-/// weight, which keeps the quotient digits' weight. The binary check's
-/// weight is unchanged.
+/// weight, which keeps the quotient digits' weight and is zero under reduced
+/// evaluation, whose compression rows have no quotient digits. The binary
+/// check's weight is unchanged.
 #[test]
 fn a_flip_bit_negates_the_compression_weight_on_its_digits_alone() {
-    let level = flipped_level();
-    let proven = level.prove();
-    level.verify(&proven, |_, ProjectedL2Replay { terms, compression }| {
-        assert_eq!(terms.compression_flip(), Some(true));
-        let flipped = compression.unwrap();
-        assert!(flipped.flipped);
-        let CompressionRelation::QuotientLift(table) = flipped.relation else {
-            panic!("the fixture's level lifts its quotients");
-        };
-        let unflipped = CompressionTerms {
-            relation: CompressionRelation::QuotientLift(table),
-            support: flipped.support,
-            point: flipped.point.clone(),
-            binary_batching: flipped.binary_batching,
-            flipped: false,
-        };
-        let vars = level.shape().domain_vars();
-        let (mut digits, mut quotients) = (0, 0);
-        for vertex in 0..1usize << vars {
-            let point = (0..vars)
-                .map(|bit| F::from_u64(((vertex >> bit) & 1) as u64))
-                .collect::<Vec<_>>();
-            let at = |terms: &CompressionTerms<'_, F>| {
-                terms.weights_at(&level.setup, &point).unwrap().accumulate()
+    for mode in RELATION_MODES {
+        let level = flipped_level(mode);
+        let proven = level.prove();
+        level.verify(&proven, |_, ProjectedL2Replay { terms, compression }| {
+            assert_eq!(terms.compression_flip(), Some(true));
+            let flipped = compression.unwrap();
+            assert!(flipped.flipped);
+            let unflipped = CompressionTerms {
+                relation: flipped.relation,
+                support: flipped.support,
+                point: flipped.point.clone(),
+                binary_batching: flipped.binary_batching,
+                flipped: false,
             };
-            let (plain, flip) = (at(&unflipped), at(&flipped));
-            assert_eq!(flip.quadratic, plain.quadratic, "cell {vertex}");
-            assert_eq!(plain.public, F::zero());
-            let on_digits = flipped
-                .support
-                .intervals()
-                .iter()
-                .any(|cells| cells.contains(&vertex));
-            if on_digits {
-                digits += usize::from(plain.linear != F::zero());
-                assert_eq!((flip.public, flip.linear), (-plain.linear, -plain.linear));
-            } else {
-                quotients += usize::from(plain.linear != F::zero());
-                assert_eq!((flip.public, flip.linear), (F::zero(), plain.linear));
+            let vars = level.shape().domain_vars();
+            let (mut digits, mut quotients) = (0, 0);
+            for vertex in 0..1usize << vars {
+                let point = (0..vars)
+                    .map(|bit| F::from_u64(((vertex >> bit) & 1) as u64))
+                    .collect::<Vec<_>>();
+                let at = |terms: &CompressionTerms<'_, F>| {
+                    terms.weights_at(&level.setup, &point).unwrap().accumulate()
+                };
+                let (plain, flip) = (at(&unflipped), at(&flipped));
+                assert_eq!(flip.quadratic, plain.quadratic, "cell {vertex}");
+                assert_eq!(plain.public, F::zero());
+                let on_digits = flipped
+                    .support
+                    .intervals()
+                    .iter()
+                    .any(|cells| cells.contains(&vertex));
+                if on_digits {
+                    digits += usize::from(plain.linear != F::zero());
+                    assert_eq!((flip.public, flip.linear), (-plain.linear, -plain.linear));
+                } else {
+                    quotients += usize::from(plain.linear != F::zero());
+                    assert_eq!((flip.public, flip.linear), (F::zero(), plain.linear));
+                }
             }
-        }
-        assert!(digits > 0 && quotients > 0, "{digits} {quotients}");
-    });
+            let lifted = mode == RingRelationMode::QuotientLift;
+            assert!(
+                digits > 0 && (quotients > 0) == lifted,
+                "{digits} {quotients}"
+            );
+        });
+    }
 }
 
 /// The flip byte follows the shift and precedes the seeds:
@@ -737,7 +753,7 @@ fn a_flip_bit_negates_the_compression_weight_on_its_digits_alone() {
 /// a byte other than `0` or `1`.
 #[test]
 fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
-    let level = flipped_level();
+    let level = flipped_level(RingRelationMode::QuotientLift);
     let shape = level.shape();
     let proven = level.prove();
     let width = shape.response_shift().unwrap().shift_bytes();
@@ -760,22 +776,32 @@ fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
     }
 }
 
-/// The fixture's shifted level after a level of witness bound 4, with its
-/// opening and inner-image digits shifted too, over a zero setup, under
-/// which the `D` and `B` rows weigh nothing.
-fn segment_shifted_level() -> RingSwitchLevel {
+/// The fixture's shifted level under `mode` after a level of witness bound
+/// 4, with its opening and inner-image digits shifted too, over a zero
+/// setup, under which the `D` and `B` rows weigh nothing.
+fn segment_shifted_level(mode: RingRelationMode) -> RingSwitchLevel {
     let fixture = ProjectedL2Fixture::with_form(4, 2, |fixture| {
         let mut stored = fixture.stored_shifted_planes();
         stored
-            .shift_field_segment(ProjectedCells::Opening, fixture.lp.open().digits)
+            .shift_field_segment(
+                ProjectedCells::Opening,
+                fixture.lp.open().digits,
+                fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
+            )
             .unwrap();
         stored
-            .shift_field_segment(ProjectedCells::InnerImage, fixture.lp.outer().digits)
+            .shift_field_segment(
+                ProjectedCells::InnerImage,
+                fixture.lp.outer().digits,
+                fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
+            )
             .unwrap();
         stored
     });
+    let mut lp = fixture.lp.clone();
+    lp.ring_relation_mode = mode;
     let mut level = RingSwitchLevel::between(
-        fixture.lp.clone(),
+        lp,
         &fixture.opening,
         FoldPredecessor::Level(WitnessCoeffBound::Closed(4)),
         None,
@@ -793,63 +819,65 @@ fn segment_shifted_level() -> RingSwitchLevel {
 /// elsewhere, and a shifted level's public weight sums its scaled shares.
 #[test]
 fn the_opening_and_inner_image_shares_are_the_relation_weight_on_their_cells() {
-    let level = segment_shifted_level();
-    let shape = level.shape();
-    let opening = shape.opening_shift().unwrap().span();
-    let inner_image = shape.inner_image_shift().unwrap().span();
-    let proven = level.prove();
-    level.verify(&proven, |rs, _| {
-        let vars = shape.domain_vars();
-        let share = |point: &[F], scales: SegmentShiftScales<F>| {
-            rs.relation_matrix_evaluator
-                .eval_flat_at_point_with_shifts::<F>(point, &level.setup, rs.alpha, &scales)
-                .unwrap()
-        };
-        let (mut on_opening, mut on_inner_image) = (0, 0);
-        for vertex in 0..1usize << vars {
-            let point = (0..vars)
-                .map(|bit| F::from_u64(((vertex >> bit) & 1) as u64))
-                .collect::<Vec<_>>();
-            let (weight, opening_share) = share(
-                &point,
-                SegmentShiftScales {
-                    opening: Some(F::one()),
-                    ..SegmentShiftScales::default()
-                },
+    for mode in RELATION_MODES {
+        let level = segment_shifted_level(mode);
+        let shape = level.shape();
+        let opening = shape.opening_shift().unwrap().span();
+        let inner_image = shape.inner_image_shift().unwrap().span();
+        let proven = level.prove();
+        level.verify(&proven, |rs, _| {
+            let vars = shape.domain_vars();
+            let share = |point: &[F], scales: SegmentShiftScales<F>| {
+                rs.relation_matrix_evaluator
+                    .eval_flat_at_point_with_shifts::<F>(point, &level.setup, rs.alpha, &scales)
+                    .unwrap()
+            };
+            let (mut on_opening, mut on_inner_image) = (0, 0);
+            for vertex in 0..1usize << vars {
+                let point = (0..vars)
+                    .map(|bit| F::from_u64(((vertex >> bit) & 1) as u64))
+                    .collect::<Vec<_>>();
+                let (weight, opening_share) = share(
+                    &point,
+                    SegmentShiftScales {
+                        opening: Some(F::one()),
+                        ..SegmentShiftScales::default()
+                    },
+                );
+                let (_, inner_image_share) = share(
+                    &point,
+                    SegmentShiftScales {
+                        inner_image: Some(F::one()),
+                        ..SegmentShiftScales::default()
+                    },
+                );
+                let on = |span: &std::ops::Range<usize>| span.contains(&vertex);
+                assert_eq!(opening_share, if on(&opening) { weight } else { F::zero() });
+                assert_eq!(
+                    inner_image_share,
+                    if on(&inner_image) { weight } else { F::zero() }
+                );
+                on_opening += usize::from(on(&opening) && weight != F::zero());
+                on_inner_image += usize::from(on(&inner_image) && weight != F::zero());
+                let (_, both) = share(
+                    &point,
+                    SegmentShiftScales {
+                        opening: Some(F::from_u64(3)),
+                        inner_image: Some(F::from_u64(5)),
+                        ..SegmentShiftScales::default()
+                    },
+                );
+                assert_eq!(
+                    both,
+                    F::from_u64(3) * opening_share + F::from_u64(5) * inner_image_share
+                );
+            }
+            assert!(
+                on_opening > 0 && on_inner_image > 0,
+                "{on_opening} {on_inner_image}"
             );
-            let (_, inner_image_share) = share(
-                &point,
-                SegmentShiftScales {
-                    inner_image: Some(F::one()),
-                    ..SegmentShiftScales::default()
-                },
-            );
-            let on = |span: &std::ops::Range<usize>| span.contains(&vertex);
-            assert_eq!(opening_share, if on(&opening) { weight } else { F::zero() });
-            assert_eq!(
-                inner_image_share,
-                if on(&inner_image) { weight } else { F::zero() }
-            );
-            on_opening += usize::from(on(&opening) && weight != F::zero());
-            on_inner_image += usize::from(on(&inner_image) && weight != F::zero());
-            let (_, both) = share(
-                &point,
-                SegmentShiftScales {
-                    opening: Some(F::from_u64(3)),
-                    inner_image: Some(F::from_u64(5)),
-                    ..SegmentShiftScales::default()
-                },
-            );
-            assert_eq!(
-                both,
-                F::from_u64(3) * opening_share + F::from_u64(5) * inner_image_share
-            );
-        }
-        assert!(
-            on_opening > 0 && on_inner_image > 0,
-            "{on_opening} {on_inner_image}"
-        );
-    });
+        });
+    }
 }
 
 /// The fixture's shifted level before a successor that shifts its
@@ -859,7 +887,11 @@ fn carrying_level() -> RingSwitchLevel {
     let mut successor = fixture.lp.clone();
     let mut successor_form = fixture.lp.projected_l2.clone().unwrap();
     successor_form
-        .shift_field_segment(ProjectedCells::InnerImage, fixture.lp.outer().digits)
+        .shift_field_segment(
+            ProjectedCells::InnerImage,
+            fixture.lp.outer().digits,
+            fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
+        )
         .unwrap();
     successor.projected_l2 = Some(successor_form);
     RingSwitchLevel::between(

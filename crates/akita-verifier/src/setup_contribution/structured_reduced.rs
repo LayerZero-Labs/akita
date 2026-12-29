@@ -73,6 +73,22 @@ impl<E: Field> DirectScan<E> {
         F: Field + CanonicalEncoding,
         E: ExtField<F>,
     {
+        self.evaluate_reduced_structured_segments::<F>(group_id, challenges, opening_multiplier)
+            .map(StructuredSegmentWeights::total)
+    }
+
+    /// [`Self::evaluate_reduced_structured_group`] by the segment whose cells
+    /// each term weighs.
+    pub(crate) fn evaluate_reduced_structured_segments<F>(
+        &self,
+        group_id: usize,
+        challenges: &Challenges,
+        opening_multiplier: &akita_types::PreparedRingMultiplier<E>,
+    ) -> Result<StructuredSegmentWeights<E>, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: ExtField<F>,
+    {
         let plan = &self.plan;
         let DirectScanMode::Reduced {
             alpha,
@@ -106,14 +122,15 @@ impl<E: Field> DirectScan<E> {
     }
 }
 
-/// Canonical reduced structured contraction, independent of setup traversal ownership.
+/// Canonical reduced structured contraction, independent of setup traversal
+/// ownership, by the segment whose cells each term weighs.
 pub(crate) fn evaluate_reduced_structured_group<F, E>(
     group: &SetupContributionGroupPlan<E>,
     weights: &ReducedDirectScanWeights<E>,
     alpha: E,
     challenges: &Challenges,
     opening_multiplier: &akita_types::PreparedRingMultiplier<E>,
-) -> Result<E, AkitaError>
+) -> Result<StructuredSegmentWeights<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: Field + ExtField<F>,
@@ -195,7 +212,7 @@ where
     }
 
     let mut commitment_multipliers = vec![E::zero(); commitment_functionals.len()];
-    let mut et = E::zero();
+    let (mut opening, mut inner_image) = (E::zero(), E::zero());
     for (block_claim, challenge) in challenges.as_slice().iter().enumerate() {
         let challenge = ValidatedSparseChallenge::new(challenge, d_a)?;
         let e_start = block_claim
@@ -255,7 +272,8 @@ where
             }
             t += row_weight * row_evaluation;
         }
-        et += group.consistency_weight() * e + t;
+        opening += group.consistency_weight() * e;
+        inner_image += t;
     }
 
     let mut z = E::zero();
@@ -276,7 +294,11 @@ where
         z += opening_multiplier.evaluate_position_functional(position, a_functional)?
             * digit_evaluation;
     }
-    Ok(et + group.consistency_weight() * z)
+    Ok(StructuredSegmentWeights {
+        opening,
+        inner_image,
+        response: group.consistency_weight() * z,
+    })
 }
 
 #[cfg(test)]

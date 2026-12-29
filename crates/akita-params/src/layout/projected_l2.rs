@@ -35,17 +35,16 @@ pub use placement::{ProjectedL2Placement, ProjectedResponseDigits};
 pub use planes::ResponsePlanes;
 use planes::{digit_norm_bound, response_norm_bound, response_plane_sums};
 pub(crate) use response_cap::response_mean_coeff_sq;
-pub(crate) use response_cap::{
-    field_segment_digit_abs, projected_digit_abs, response_plane_envelope, response_top_plane,
-    ResponsePlaneWeights,
-};
 pub use response_cap::{projected_acceptance_cap, FoldAcceptance, ProjectedWitnessEnergies};
+pub(crate) use response_cap::{
+    projected_digit_abs, response_plane_envelope, response_top_plane, ResponsePlaneWeights,
+};
 pub use shape::{
     FieldSegmentShift, ProjectedCellBounds, ProjectedL2Shape, ProjectedPartShape,
     ProjectedSquareSet, ResponseShift, ShiftedResponseSums,
 };
-pub(crate) use shift::field_segment_shift_stays_balanced;
-pub use shift::{choose_response_shift, signed_value_bytes};
+pub use shift::{choose_response_shift, shifted_field_segment_digits, signed_value_bytes};
+pub(crate) use shift::{field_segment_shift_stays_balanced, FieldSegmentShiftForm};
 use shift::{
     response_shift_bound, shifted_lower_plane_cap, shifted_response_norm_cap, shifted_top_plane_cap,
 };

@@ -30,7 +30,8 @@ fn a_fold_reading_a_direct_projected_witness_proves_verifies_and_keeps_its_bytes
             ProjectedL2Suffix::Searched,
             LevelEdit::Nothing,
         ));
-        let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(NV));
+        let layout = PolynomialGroupLayout::singleton(NV);
+        let key = ScheduleLookupKey::single(layout);
         let row = fixture.scheme.schedules().resolve_key(&key).unwrap();
         let successor = &row.schedule().recursive_folds[2].params;
         assert_eq!(
@@ -53,12 +54,7 @@ fn a_fold_reading_a_direct_projected_witness_proves_verifies_and_keeps_its_bytes
             |_| Vec::new(),
         );
         assert_golden(
-            &golden_line(
-                "fp128_dense_direct_projected",
-                PolynomialGroupLayout::singleton(NV),
-                &commitment,
-                &proof,
-            ),
+            &golden_line("fp128_dense_direct_projected", layout, &commitment, &proof),
             GOLDEN_DIRECT,
         );
     });

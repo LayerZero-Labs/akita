@@ -233,17 +233,28 @@ impl<E: Field> CompressionRelationWeights<E> {
     #[cfg(test)]
     pub(crate) fn materialize_dense(&self) -> Result<Vec<E>, AkitaError> {
         let mut weights = vec![E::zero(); self.physical_field_len];
-        self.accumulate_dense(&mut weights)?;
+        self.accumulate_window(0, &mut weights)?;
         Ok(weights)
     }
 
-    fn accumulate_dense(&self, weights: &mut [E]) -> Result<(), AkitaError> {
-        if weights.len() != self.physical_field_len {
-            return Err(AkitaError::InvalidSize {
-                expected: self.physical_field_len,
-                actual: weights.len(),
-            });
+    /// The hull of the cells the events read, `None` without an event.
+    fn support(&self) -> Result<Option<Range<usize>>, AkitaError> {
+        let mut cells = self.group_support()?;
+        for event in self.events.iter().chain(&self.quotient_events) {
+            let end = event
+                .physical_start
+                .checked_add(event.coefficient_count)
+                .ok_or_else(|| {
+                    AkitaError::Internal("compression event physical span overflows".into())
+                })?;
+            cells = Some(hull(cells, event.physical_start..end));
         }
+        Ok(cells)
+    }
+
+    /// Add the table's weights on the cells from `start`, which hold every
+    /// event, to `weights`.
+    fn accumulate_window(&self, start: usize, weights: &mut [E]) -> Result<(), AkitaError> {
         let expanded = self.expanded_group_events()?;
         for event in self
             .events
@@ -262,8 +273,10 @@ impl<E: Field> CompressionRelationWeights<E> {
                         "compression event alpha span exceeds the power table".into(),
                     )
                 })?;
-            let target = weights
-                .get_mut(event.physical_start..event.physical_start + event.coefficient_count)
+            let target = event
+                .physical_start
+                .checked_sub(start)
+                .and_then(|offset| weights.get_mut(offset..offset + event.coefficient_count))
                 .ok_or_else(|| {
                     AkitaError::Internal(
                         "compression event physical span exceeds the dense weight table".into(),
@@ -457,6 +470,14 @@ impl<E: Field> CompressionRelationWeights<E> {
 
 /// Nonzero physical entries `(cell, weight)`, sorted by cell.
 type SparseEntries<E> = Vec<(usize, E)>;
+
+/// The smallest range holding `cells` and `more`.
+fn hull(cells: Option<Range<usize>>, more: Range<usize>) -> Range<usize> {
+    match cells {
+        Some(cells) => cells.start.min(more.start)..cells.end.max(more.end),
+        None => more,
+    }
+}
 
 /// `events` accumulated into sorted nonzero physical entries.
 ///

@@ -1152,11 +1152,8 @@ fn a_flip_bit_adds_one_byte_to_the_shift_message_of_a_compressed_level() {
     let mut reduced = fixture.lp.clone();
     reduced.ring_relation_mode = crate::RingRelationMode::ReducedEvaluation;
     reduced.projected_l2 = Some(stored);
-    let error = fixture.derive_level(&reduced).unwrap_err();
-    assert!(
-        matches!(&error, AkitaError::UnsupportedSchedule(message) if message.contains("flip")),
-        "{error:?}"
-    );
+    let shape = fixture.derive_level(&reduced).unwrap();
+    assert!(shape.projected_l2().unwrap().compression_flip());
 }
 
 /// A successor that consumes a setup prefix gives the level a Stage 3 setup
@@ -1213,7 +1210,8 @@ fn shifted_segments(fixture: &Fixture, cells: &[ProjectedCells]) -> ProjectedL2P
             ProjectedCells::Opening => fixture.lp.open().digits,
             _ => fixture.lp.outer().digits,
         };
-        stored.shift_field_segment(cells, digits).unwrap();
+        let modulus = fixture.lp.inner().matrix.sis_modulus_profile().modulus();
+        stored.shift_field_segment(cells, digits, modulus).unwrap();
     }
     stored
 }

@@ -19,7 +19,145 @@ pub(crate) struct RelationLaneWeights<E: Field> {
     alpha_powers: Vec<E>,
     relation_coefficient_block_len: usize,
     setup_is_deferred: bool,
-    recomposed_et: Option<Vec<E>>,
+    recomposed_et: Option<RecomposedSegments<E>>,
+}
+
+/// The weights that read a shifted field segment, `ê` or `t̂`, recomposed, in
+/// lanes of `lane_len` coefficients over each shifted segment's cells alone:
+/// the consistency rows' weights on `ê` (the packed E events under
+/// coefficient packing) and the inner rows' weights on `t̂`, without the `D`
+/// and `B` rows' setup weights on their digits.
+pub(crate) struct RecomposedSegments<E> {
+    lane_len: usize,
+    segments: Vec<SegmentLanes<E>>,
+}
+
+/// The lanes of one shifted segment, from lane `first_lane`.
+struct SegmentLanes<E> {
+    first_lane: usize,
+    lanes: Vec<E>,
+}
+
+impl<E: Field> RecomposedSegments<E> {
+    /// Zero lanes over the disjoint `spans`, each a range of whole lanes;
+    /// `None` without a span.
+    pub(crate) fn new(spans: &[Range<usize>], lane_len: usize) -> Result<Option<Self>, AkitaError> {
+        if spans.is_empty() {
+            return Ok(None);
+        }
+        let mut segments = spans
+            .iter()
+            .map(|span| {
+                let lanes = aligned_lane_range(span.start, span.len(), lane_len)
+                    .ok_or_else(unaligned_event)?;
+                Ok(SegmentLanes {
+                    first_lane: lanes.start,
+                    lanes: vec![E::zero(); lanes.len()],
+                })
+            })
+            .collect::<Result<Vec<_>, AkitaError>>()?;
+        segments.sort_unstable_by_key(|segment| segment.first_lane);
+        if segments
+            .windows(2)
+            .any(|pair| pair[0].first_lane + pair[0].lanes.len() > pair[1].first_lane)
+        {
+            return Err(AkitaError::Internal("recomposed segments overlap".into()));
+        }
+        Ok(Some(Self { lane_len, segments }))
+    }
+
+    /// Coefficients per lane.
+    #[cfg_attr(
+        not(feature = "projected-l2"),
+        expect(dead_code, reason = "only the projected-L2 Stage 2 reads the lanes")
+    )]
+    pub(crate) fn lane_len(&self) -> usize {
+        self.lane_len
+    }
+
+    /// The segment holding `lanes`, with the lanes' offset in it; `None` when
+    /// `lanes` meets no segment.
+    fn locate(&self, lanes: &Range<usize>) -> Result<Option<(usize, usize)>, AkitaError> {
+        for (index, segment) in self.segments.iter().enumerate() {
+            let end = segment.first_lane + segment.lanes.len();
+            if lanes.start >= segment.first_lane && lanes.end <= end {
+                return Ok(Some((index, lanes.start - segment.first_lane)));
+            }
+            if lanes.start < end && segment.first_lane < lanes.end {
+                return Err(AkitaError::Internal(
+                    "a relation address straddles a recomposed segment".into(),
+                ));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The lanes of the `coefficient_count` coefficients from
+    /// `physical_start`, `None` outside every segment.
+    fn lanes_mut(
+        &mut self,
+        physical_start: usize,
+        coefficient_count: usize,
+    ) -> Result<Option<&mut [E]>, AkitaError> {
+        let lanes = aligned_lane_range(physical_start, coefficient_count, self.lane_len)
+            .ok_or_else(unaligned_event)?;
+        Ok(match self.locate(&lanes)? {
+            Some((index, offset)) => self.segments[index]
+                .lanes
+                .get_mut(offset..offset + lanes.len()),
+            None => None,
+        })
+    }
+
+    /// Disjoint windows over the aligned physical coefficient `extents`, in
+    /// their order: `None` for an extent outside every segment.
+    pub(super) fn windows_mut(
+        &mut self,
+        extents: &[Range<usize>],
+    ) -> Result<Vec<Option<LaneWindow<'_, E>>>, AkitaError> {
+        let mut placed = vec![Vec::new(); self.segments.len()];
+        for (extent_index, extent) in extents.iter().enumerate() {
+            if extent.is_empty() {
+                continue;
+            }
+            let lanes = aligned_lane_range(extent.start, extent.len(), self.lane_len)
+                .ok_or_else(unaligned_event)?;
+            if let Some((segment, offset)) = self.locate(&lanes)? {
+                placed[segment].push((extent_index, offset..offset + lanes.len()));
+            }
+        }
+        let mut windows: Vec<Option<LaneWindow<'_, E>>> = extents.iter().map(|_| None).collect();
+        let lane_len = self.lane_len;
+        for (segment, placed) in self.segments.iter_mut().zip(placed) {
+            let ranges: Vec<Range<usize>> = placed.iter().map(|(_, range)| range.clone()).collect();
+            let first_lane = segment.first_lane;
+            for ((extent_index, range), lanes) in placed
+                .into_iter()
+                .zip(split_disjoint_mut(&mut segment.lanes, &ranges)?)
+            {
+                windows[extent_index] = Some(LaneWindow {
+                    lanes,
+                    first_lane: first_lane + range.start,
+                    relation_coefficient_block_len: lane_len,
+                });
+            }
+        }
+        Ok(windows)
+    }
+
+    /// The lane of physical coefficient `cell`, `None` outside every segment.
+    #[cfg_attr(
+        not(feature = "projected-l2"),
+        expect(dead_code, reason = "only the projected-L2 Stage 2 reads the lanes")
+    )]
+    pub(crate) fn lane(&self, cell: usize) -> Option<E> {
+        let lane = cell / self.lane_len;
+        self.segments.iter().find_map(|segment| {
+            lane.checked_sub(segment.first_lane)
+                .and_then(|offset| segment.lanes.get(offset))
+                .copied()
+        })
+    }
 }
 
 /// Rank-one response-norm weights in low coefficient and high lane coordinates.
@@ -135,22 +273,23 @@ impl<E: Field> RelationLaneWeights<E> {
         })
     }
 
-    /// Track, beside the relation lanes, the lanes of the weights that read
-    /// `ê` and `t̂` recomposed ([`Self::take_recomposed_et`]).
-    pub(super) fn track_recomposed_et(&mut self) {
-        self.recomposed_et = Some(vec![E::zero(); self.lanes.len()]);
+    /// Track, beside the relation lanes, the recomposed weights on the
+    /// shifted segments' cells `spans` ([`Self::take_recomposed_et`]).
+    pub(super) fn track_recomposed_et(&mut self, spans: &[Range<usize>]) -> Result<(), AkitaError> {
+        self.recomposed_et = RecomposedSegments::new(spans, self.relation_coefficient_block_len)?;
+        Ok(())
     }
 
-    pub(super) fn recomposed_et_mut(&mut self) -> Option<&mut [E]> {
-        self.recomposed_et.as_deref_mut()
+    /// The relation lanes and the recomposed segments, for scatter windows.
+    pub(super) fn lanes_and_recomposed_mut(
+        &mut self,
+    ) -> (&mut [E], Option<&mut RecomposedSegments<E>>) {
+        (&mut self.lanes, self.recomposed_et.as_mut())
     }
 
-    /// The lanes, under the relation's common alpha factor, of the
-    /// consistency rows' weights on `ê` and the inner rows' weights on `t̂`,
-    /// which read those segments recomposed, without the `D` and `B` rows'
-    /// setup weights on their digits; tracked on a level that shifts `ê` or
-    /// `t̂`.
-    pub(crate) fn take_recomposed_et(&mut self) -> Option<Vec<E>> {
+    /// The recomposed weights under the relation's common alpha factor, on a
+    /// level that shifts `ê` or `t̂`.
+    pub(crate) fn take_recomposed_et(&mut self) -> Option<RecomposedSegments<E>> {
         self.recomposed_et.take()
     }
 
@@ -203,8 +342,40 @@ impl<E: Field> RelationLaneWeights<E> {
         scalar: E,
         contribution: RelationWeightContribution,
     ) -> Result<(), AkitaError> {
-        if scalar.is_zero() {
+        let Some(EventLanes {
+            lanes,
+            alpha_exponents,
+        }) = self.event_lanes(
+            physical_start,
+            coefficient_count,
+            alpha_exponent_start,
+            scalar,
+            contribution,
+        )?
+        else {
             return Ok(());
+        };
+        let alpha_powers = self.alpha_powers[alpha_exponents]
+            .iter()
+            .step_by(self.relation_coefficient_block_len);
+        for (lane, &alpha_power) in self.lanes[lanes].iter_mut().zip(alpha_powers) {
+            *lane += scalar * alpha_power;
+        }
+        Ok(())
+    }
+
+    /// The lanes and alpha exponents a contribution adds to, `None` for a
+    /// zero scalar.
+    fn event_lanes(
+        &self,
+        physical_start: usize,
+        coefficient_count: usize,
+        alpha_exponent_start: usize,
+        scalar: E,
+        contribution: RelationWeightContribution,
+    ) -> Result<Option<EventLanes>, AkitaError> {
+        if scalar.is_zero() {
+            return Ok(None);
         }
         let alpha_exponent_end = alpha_exponent_start
             .checked_add(coefficient_count)
@@ -216,14 +387,10 @@ impl<E: Field> RelationLaneWeights<E> {
         {
             return Err(unaligned_event());
         }
-        let range = self.lane_range(physical_start, coefficient_count)?;
-        let alpha_powers = self.alpha_powers[alpha_exponent_start..alpha_exponent_end]
-            .iter()
-            .step_by(self.relation_coefficient_block_len);
-        for (lane, &alpha_power) in self.lanes[range].iter_mut().zip(alpha_powers) {
-            *lane += scalar * alpha_power;
-        }
-        Ok(())
+        Ok(Some(EventLanes {
+            lanes: self.lane_range(physical_start, coefficient_count)?,
+            alpha_exponents: alpha_exponent_start..alpha_exponent_end,
+        }))
     }
 
     pub(super) fn extend_events(
@@ -238,6 +405,50 @@ impl<E: Field> RelationLaneWeights<E> {
                 event.scalar(),
                 event.contribution(),
             )?;
+        }
+        Ok(())
+    }
+
+    /// Add the events among `events` that lie on a shifted segment to the
+    /// recomposed weights, on weights that track them
+    /// ([`Self::track_recomposed_et`]).
+    pub(super) fn extend_recomposed_events<'e>(
+        &mut self,
+        events: impl IntoIterator<Item = &'e RelationWeightEvent<E>>,
+    ) -> Result<(), AkitaError>
+    where
+        E: 'e,
+    {
+        if self.recomposed_et.is_none() {
+            return Ok(());
+        }
+        for event in events {
+            let coefficients = event.physical_coefficients();
+            let Some(EventLanes {
+                alpha_exponents, ..
+            }) = self.event_lanes(
+                coefficients.start,
+                coefficients.len(),
+                event.alpha_exponent_start(),
+                event.scalar(),
+                event.contribution(),
+            )?
+            else {
+                continue;
+            };
+            let alpha_powers = self.alpha_powers[alpha_exponents]
+                .iter()
+                .step_by(self.relation_coefficient_block_len);
+            let recomposed = self
+                .recomposed_et
+                .as_mut()
+                .ok_or_else(|| AkitaError::Internal("recomposed lanes are untracked".into()))?;
+            let Some(lanes) = recomposed.lanes_mut(coefficients.start, coefficients.len())? else {
+                continue;
+            };
+            for (lane, &alpha_power) in lanes.iter_mut().zip(alpha_powers) {
+                *lane += event.scalar() * alpha_power;
+            }
         }
         Ok(())
     }
@@ -334,4 +545,11 @@ fn aligned_lane_range(
 
 fn unaligned_event() -> AkitaError {
     AkitaError::Internal("relation event is unaligned or outside its checked domain".into())
+}
+
+/// The lanes a relation weight event adds to and its coefficients' alpha
+/// exponents.
+struct EventLanes {
+    lanes: Range<usize>,
+    alpha_exponents: Range<usize>,
 }
