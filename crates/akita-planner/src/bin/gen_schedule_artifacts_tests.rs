@@ -1,4 +1,5 @@
 use super::*;
+use akita_planner::generated_families::ALL_GENERATED_FAMILIES;
 
 #[test]
 fn same_revision_drift_is_reported_before_baseline_comparison() {
@@ -12,7 +13,7 @@ fn same_revision_drift_is_reported_before_baseline_comparison() {
 fn positional_family_filters_are_checked_and_ordered() {
     let one = parse_args_from(vec!["generated".into(), "fp32_dense".into()]).expect("known family");
     assert_eq!(
-        selected_families(one.family_filter.as_deref())
+        selected_families(ScheduleArtifactSet::Protocol, one.family_filter.as_deref())
             .iter()
             .map(|family| family.family_name())
             .collect::<Vec<_>>(),
@@ -26,16 +27,23 @@ fn positional_family_filters_are_checked_and_ordered() {
     ])
     .expect("known families");
     assert_eq!(
-        selected_families(multiple.family_filter.as_deref())
-            .iter()
-            .map(|family| family.family_name())
-            .collect::<Vec<_>>(),
+        selected_families(
+            ScheduleArtifactSet::Protocol,
+            multiple.family_filter.as_deref()
+        )
+        .iter()
+        .map(|family| family.family_name())
+        .collect::<Vec<_>>(),
         vec!["fp64_dense", "fp32_dense"],
     );
 
     let all = parse_args_from(vec!["generated".into()]).expect("all families");
     assert!(all.family_filter.is_none());
-    assert_eq!(selected_families(None).len(), ALL_GENERATED_FAMILIES.len());
+    assert_eq!(all.artifact_set, ScheduleArtifactSet::Protocol);
+    assert_eq!(
+        selected_families(ScheduleArtifactSet::Protocol, None).len(),
+        ALL_GENERATED_FAMILIES.len()
+    );
 
     let report = parse_args_from(vec![
         "generated".into(),
@@ -62,14 +70,72 @@ fn positional_family_filters_are_checked_and_ordered() {
 }
 
 #[test]
+fn the_artifact_set_selects_its_family_table() {
+    let unknown = parse_args_from(vec![
+        "generated".into(),
+        "--artifact-set".into(),
+        "not_a_set".into(),
+    ])
+    .err()
+    .expect("an unknown set must reject");
+    assert!(unknown.contains("unknown artifact set"));
+
+    let twice = parse_args_from(vec![
+        "generated".into(),
+        "--artifact-set".into(),
+        "protocol".into(),
+        "--artifact-set".into(),
+        "protocol".into(),
+    ])
+    .err()
+    .expect("a second set must reject");
+    assert!(twice.contains("only once"));
+
+    let projected = parse_args_from(vec![
+        "generated".into(),
+        "fp128_dense_projected_l2".into(),
+        "--artifact-set".into(),
+        "projected-l2".into(),
+    ]);
+    #[cfg(feature = "projected-l2")]
+    {
+        let projected = projected.expect("a projected-L2 family of the projected-L2 set");
+        assert_eq!(projected.artifact_set, ScheduleArtifactSet::ProjectedL2);
+        assert_eq!(
+            selected_families(projected.artifact_set, None).len(),
+            akita_planner::generated_families::PROJECTED_L2_GENERATED_FAMILIES.len()
+        );
+        let protocol_family = parse_args_from(vec![
+            "generated".into(),
+            "--artifact-set".into(),
+            "projected-l2".into(),
+            "fp128_dense".into(),
+        ])
+        .err()
+        .expect("a protocol family is not in the projected-L2 set");
+        assert!(protocol_family.contains("unknown schedule family"));
+    }
+    #[cfg(not(feature = "projected-l2"))]
+    assert!(projected
+        .err()
+        .expect("the projected-L2 set needs its feature")
+        .contains("projected-l2 feature"));
+}
+
+#[test]
 fn explicit_scalar_sweep_replaces_default_catalog_work() {
-    let family = family_by_name("fp128_onehot").expect("known family");
+    let family =
+        family_by_name(ScheduleArtifactSet::Protocol, "fp128_onehot").expect("known family");
     let explicit_rows = ExplicitRows {
-        final_group: Some(parse_explicit_group("fp128_onehot:14:1").expect("explicit group")),
+        final_group: Some(
+            parse_explicit_group(ScheduleArtifactSet::Protocol, "fp128_onehot:14:1")
+                .expect("explicit group"),
+        ),
         precommitted_groups: Vec::new(),
     };
 
     let spec = emit_spec_with_overrides(
+        ScheduleArtifactSet::Protocol,
         family,
         &GenerationPreplans::default(),
         PathBuf::from("generated"),
@@ -98,7 +164,7 @@ fn explicit_rows_accept_adaptive_families() {
 
 #[test]
 fn explicit_group_rejects_source_metadata() {
-    assert!(parse_explicit_group("fp128_onehot:14:1:256").is_err());
+    assert!(parse_explicit_group(ScheduleArtifactSet::Protocol, "fp128_onehot:14:1:256").is_err());
 }
 
 #[test]

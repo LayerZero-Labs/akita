@@ -20,8 +20,30 @@ use std::sync::Arc;
 
 /// Bind a separately named catalog family to the base cryptographic policy.
 /// Geometry is supplied by the catalog's caller, independently of this type.
+///
+/// The long form also names the family's selection objective, terminal
+/// response policy and projected-L2 placement; the short form forwards all
+/// three from the base.
 macro_rules! impl_catalog_family {
     ($cfg:ty, $base:ty, $family:literal) => {
+        impl_catalog_family!(
+            $cfg,
+            $base,
+            $family,
+            selection_policy = <$base as $crate::CommitmentConfig>::selection_policy(),
+            terminal_response_policy =
+                <$base as $crate::CommitmentConfig>::terminal_response_policy(),
+            projected_l2_placement = <$base as $crate::CommitmentConfig>::projected_l2_placement(),
+        );
+    };
+    (
+        $cfg:ty,
+        $base:ty,
+        $family:literal,
+        selection_policy = $selection_policy:expr,
+        terminal_response_policy = $terminal_response_policy:expr,
+        projected_l2_placement = $projected_l2_placement:expr $(,)?
+    ) => {
         impl $crate::CommitmentConfig for $cfg {
             type Field = <$base as $crate::CommitmentConfig>::Field;
             type ExtField = <$base as $crate::CommitmentConfig>::ExtField;
@@ -59,14 +81,17 @@ macro_rules! impl_catalog_family {
             fn recursive_setup_planning() -> bool {
                 <$base as $crate::CommitmentConfig>::recursive_setup_planning()
             }
+            fn selection_policy() -> akita_schedules::SelectionPolicyId {
+                $selection_policy
+            }
             fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
                 <$base as $crate::CommitmentConfig>::selective_l2_response_model()
             }
             fn terminal_response_policy() -> akita_params::TerminalResponsePolicyId {
-                <$base as $crate::CommitmentConfig>::terminal_response_policy()
+                $terminal_response_policy
             }
             fn projected_l2_placement() -> Option<akita_params::ProjectedL2Placement> {
-                <$base as $crate::CommitmentConfig>::projected_l2_placement()
+                $projected_l2_placement
             }
         }
     };

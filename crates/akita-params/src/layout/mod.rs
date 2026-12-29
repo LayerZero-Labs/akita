@@ -62,6 +62,10 @@ pub use projected_l2::{
     ProjectedPartShape, ProjectedPiece, ProjectedResponseDigits, ProjectedShifts,
     ProjectedSquareSet, ResponsePlanes, ResponseShift, ShiftedResponseSums, TerminalSource,
 };
+#[cfg(feature = "projected-l2")]
+pub use projected_l2::{
+    PROJECTED_L2_SCHEDULE_ARTIFACT_SET, PROJECTED_L2_SCHEDULE_CATALOG_SNAPSHOT,
+};
 pub use proof_size::{
     extension_opening_reduction_level_bytes, extension_opening_reduction_proof_bytes, field_bytes,
     padded_boolean_opening_vars, sumcheck_rounds, terminal_response_max_bytes,

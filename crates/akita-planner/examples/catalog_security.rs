@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use akita_planner::emit::bounded_parallel_filter_map;
-use akita_planner::generated_families::{GeneratedFamily, ALL_GENERATED_FAMILIES};
+use akita_planner::generated_families::{GeneratedFamily, ScheduleArtifactSet};
 use akita_schedules::ResolvedScheduleRow;
 use akita_sis_estimator::{
     estimate_schedule_security, ScheduleSisBound, ScheduleSisInstanceEstimate, SisSecurityPolicy,
@@ -27,8 +27,10 @@ const DETAIL_INSTANCE_HEADER: [&str; 10] = [
 
 fn usage() -> &'static str {
     "usage: cargo run --release -p akita-planner --features catalog-security \
-     --example catalog_security -- [--check] [--details] \
-     [--final-group NUM_VARSxNUM_POLYNOMIALS] [--row-digest HEX] [family_name ...]"
+     --example catalog_security -- [--check] [--details] [--artifact-set SET] \
+     [--final-group NUM_VARSxNUM_POLYNOMIALS] [--row-digest HEX] [family_name ...]\n\
+     SET is `protocol` (the default) or `projected-l2`; it selects the family \
+     table and the artifact directory"
 }
 
 fn parse_group(value: &str) -> Result<(usize, usize), String> {
@@ -45,14 +47,17 @@ fn parse_group(value: &str) -> Result<(usize, usize), String> {
     ))
 }
 
-fn selected_families(names: &[String]) -> Result<Vec<&'static GeneratedFamily>, String> {
+fn selected_families(
+    set: ScheduleArtifactSet,
+    names: &[String],
+) -> Result<Vec<&'static GeneratedFamily>, String> {
     if names.is_empty() {
-        return Ok(ALL_GENERATED_FAMILIES.iter().collect());
+        return Ok(set.families().iter().collect());
     }
     names
         .iter()
         .map(|name| {
-            ALL_GENERATED_FAMILIES
+            set.families()
                 .iter()
                 .find(|family| family.family_name() == name)
                 .ok_or_else(|| format!("unknown generated schedule family {name:?}\n{}", usage()))
@@ -103,6 +108,7 @@ fn main() -> Result<(), String> {
     let mut details = false;
     let mut final_group = None;
     let mut row_digest_filter = None;
+    let mut artifact_set = None;
     let mut names = Vec::new();
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -114,6 +120,18 @@ fn main() -> Result<(), String> {
                     .next()
                     .ok_or_else(|| format!("--final-group requires a value\n{}", usage()))?;
                 final_group = Some(parse_group(&value)?);
+            }
+            "--artifact-set" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| format!("--artifact-set requires a value\n{}", usage()))?;
+                if artifact_set.is_some() {
+                    return Err(format!(
+                        "--artifact-set may be supplied only once\n{}",
+                        usage()
+                    ));
+                }
+                artifact_set = Some(ScheduleArtifactSet::parse(&value)?);
             }
             "--row-digest" => {
                 let value = args
@@ -132,12 +150,13 @@ fn main() -> Result<(), String> {
         }
     }
 
+    let artifact_set = artifact_set.unwrap_or(ScheduleArtifactSet::Protocol);
     let mut catalogs = Vec::new();
-    for family in selected_families(&names)? {
+    for family in selected_families(artifact_set, &names)? {
         let policy = (family.policy)();
         let artifact_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../artifacts")
-            .join(akita_params::SCHEDULE_ARTIFACT_SET)
+            .join(artifact_set.directory())
             .join(format!("{}.aks", family.family_name()));
         let bytes = fs::read(&artifact_path)
             .map_err(|error| format!("read {}: {error}", artifact_path.display()))?;

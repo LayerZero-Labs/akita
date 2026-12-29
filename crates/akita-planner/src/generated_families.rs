@@ -22,6 +22,8 @@ use akita_params::sis::CommittedSourceContract;
 use akita_params::{ChunkedWitnessCfg, MultiChunkProfileId, ScheduleLookupKey};
 use akita_params::{FoldSchedule, GroupCommitPhaseParams, PolynomialGroupLayout};
 
+#[cfg(feature = "projected-l2")]
+use akita_config::proof_optimized::projected_l2;
 use akita_config::proof_optimized::{fp128, fp32, fp64};
 use akita_config::{policy_of, CommitmentConfig, RecursiveCommitmentConfig};
 
@@ -284,6 +286,13 @@ const FP64_DENSE_KEYS: &[PolynomialGroupLayout] = &[
 
 const FP64_ONEHOT_KEYS: &[PolynomialGroupLayout] =
     onehot_keys![(28, 1), (30, 1), (32, 1), (34, 1), (35, 1)];
+
+/// The Performance configurations of the projected L2 norm check: 128-bit
+/// dense at `2^26`, 128-bit one-hot at `2^30` and 64-bit dense at `2^26`.
+#[cfg(feature = "projected-l2")]
+const PROJECTED_L2_DENSE_KEYS: &[PolynomialGroupLayout] = &[PolynomialGroupLayout::singleton(26)];
+#[cfg(feature = "projected-l2")]
+const PROJECTED_L2_ONEHOT_KEYS: &[PolynomialGroupLayout] = onehot_keys![(30, 1)];
 
 /// One generated schedule-artifact family.
 ///
@@ -874,6 +883,109 @@ pub const ALL_GENERATED_FAMILIES: &[GeneratedFamily] = &[
         ChunkedWitnessCfg::default_non_chunked()
     ),
 ];
+
+/// Extension seam: projected L2 norm check (#538). Every family whose
+/// schedules may place a projected-L2 level, the families of
+/// [`ScheduleArtifactSet::ProjectedL2`]. Each is generated without
+/// `dev-protocol`, priced for the current wire format.
+#[cfg(feature = "projected-l2")]
+pub const PROJECTED_L2_GENERATED_FAMILIES: &[GeneratedFamily] = &[
+    family_row!(
+        PROJECTED_L2_DENSE_KEYS,
+        projected_l2::Fp128DenseProjectedL2,
+        no_grouped_requests,
+        ChunkedWitnessCfg::default_non_chunked()
+    ),
+    family_row!(
+        PROJECTED_L2_ONEHOT_KEYS,
+        projected_l2::Fp128OneHotProjectedL2,
+        no_grouped_requests,
+        ChunkedWitnessCfg::default_non_chunked()
+    ),
+    family_row!(
+        PROJECTED_L2_DENSE_KEYS,
+        projected_l2::Fp64DenseProjectedL2,
+        no_grouped_requests,
+        ChunkedWitnessCfg::default_non_chunked()
+    ),
+];
+
+/// A checked-in schedule set: its directory and snapshot under the workspace
+/// `artifacts/`, and the generated families it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleArtifactSet {
+    /// This build's protocol set, [`akita_params::SCHEDULE_ARTIFACT_SET`]:
+    /// [`ALL_GENERATED_FAMILIES`].
+    Protocol,
+    /// Extension seam: projected L2 norm check (#538). The projected-L2 set,
+    /// [`akita_params::PROJECTED_L2_SCHEDULE_ARTIFACT_SET`]:
+    /// [`PROJECTED_L2_GENERATED_FAMILIES`], never in a `dev-protocol` build.
+    #[cfg(feature = "projected-l2")]
+    ProjectedL2,
+}
+
+impl ScheduleArtifactSet {
+    /// The command-line names of the sets, as [`Self::parse`] reads them.
+    pub const NAMES: &'static str = "protocol, projected-l2";
+
+    /// The set named `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for an unknown name, and for `projected-l2` in a
+    /// build without the `projected-l2` feature or with `dev-protocol`.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "protocol" => Ok(Self::Protocol),
+            #[cfg(not(feature = "projected-l2"))]
+            "projected-l2" => {
+                Err("the projected-l2 artifact set needs the projected-l2 feature".to_string())
+            }
+            #[cfg(feature = "projected-l2")]
+            "projected-l2" if akita_params::DEV_PROTOCOL => Err(
+                "the projected-l2 artifact set is priced for the current protocol; \
+                 build it without dev-protocol"
+                    .to_string(),
+            ),
+            #[cfg(feature = "projected-l2")]
+            "projected-l2" => Ok(Self::ProjectedL2),
+            _ => Err(format!(
+                "unknown artifact set `{name}`; expected one of {}",
+                Self::NAMES
+            )),
+        }
+    }
+
+    /// The set's directory under the workspace `artifacts/`.
+    #[must_use]
+    pub const fn directory(self) -> &'static str {
+        match self {
+            Self::Protocol => akita_params::SCHEDULE_ARTIFACT_SET,
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2 => akita_params::PROJECTED_L2_SCHEDULE_ARTIFACT_SET,
+        }
+    }
+
+    /// The set's catalog snapshot under the workspace `artifacts/`.
+    #[must_use]
+    pub const fn catalog_snapshot(self) -> &'static str {
+        match self {
+            Self::Protocol => akita_params::SCHEDULE_CATALOG_SNAPSHOT,
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2 => akita_params::PROJECTED_L2_SCHEDULE_CATALOG_SNAPSHOT,
+        }
+    }
+
+    /// The generated families the set holds.
+    #[must_use]
+    pub const fn families(self) -> &'static [GeneratedFamily] {
+        match self {
+            Self::Protocol => ALL_GENERATED_FAMILIES,
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2 => PROJECTED_L2_GENERATED_FAMILIES,
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests;

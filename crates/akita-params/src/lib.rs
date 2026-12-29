@@ -87,6 +87,8 @@ pub use layout::{
 };
 #[cfg(feature = "binary")]
 pub use layout::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};
+#[cfg(feature = "projected-l2")]
+pub use layout::{PROJECTED_L2_SCHEDULE_ARTIFACT_SET, PROJECTED_L2_SCHEDULE_CATALOG_SNAPSHOT};
 pub use proof_size::{CheckedFoldLevel, FoldProofShape};
 pub use ring_relation_mode::{RelationCandidateTopology, RingRelationMode, RingRelationPhase};
 pub use schedule::{

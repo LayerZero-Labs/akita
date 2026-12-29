@@ -251,3 +251,5 @@ macro_rules! impl_proof_optimized_preset {
 pub mod fp128;
 pub mod fp32;
 pub mod fp64;
+#[cfg(feature = "projected-l2")]
+pub mod projected_l2;

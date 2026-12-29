@@ -293,6 +293,14 @@ Pass `--dev` as the first argument to regenerate `artifacts/schedules-dev/`
 instead. That set is priced for the dev protocol described in
 [`docs/branches.md`](../../docs/branches.md#the-dev-protocol).
 
+Pass `--projected-l2` as the first argument to regenerate
+`artifacts/schedules-projected-l2/`, the families whose policy places
+projected-L2 levels
+([`docs/branches.md`](../../docs/branches.md#the-projected-l2-schedule-set)).
+The script builds the generator with the `projected-l2` feature and passes
+`--artifact-set projected-l2`, which selects that set's family table;
+`catalog_security` takes the same argument and reads that directory.
+
 During planner development, pass one or more family names to
 plan and publish only those families. The generator validates the names against
 the canonical family registry and reports the elapsed time and key counts for

@@ -110,3 +110,53 @@ fn generation_uses_requested_geometry_for_preplans_and_grouped_producers() {
         &[producer, producer]
     );
 }
+
+#[cfg(feature = "projected-l2")]
+#[test]
+fn each_projected_l2_family_mirrors_a_shipped_family_and_adds_its_placement() {
+    let find = |families: &'static [GeneratedFamily], name: &str| {
+        families
+            .iter()
+            .find(|family| family.family_name() == name)
+            .unwrap_or_else(|| panic!("family {name}"))
+    };
+    assert_eq!(
+        ScheduleArtifactSet::ProjectedL2.families().len(),
+        PROJECTED_L2_GENERATED_FAMILIES.len()
+    );
+    for (projected, shipped) in [
+        ("fp128_dense_projected_l2", "fp128_dense"),
+        ("fp128_onehot_projected_l2", "fp128_onehot"),
+        ("fp64_dense_projected_l2", "fp64_dense"),
+    ] {
+        assert!(ALL_GENERATED_FAMILIES
+            .iter()
+            .all(|family| family.family_name() != projected));
+        let projected_family = find(PROJECTED_L2_GENERATED_FAMILIES, projected);
+        let shipped_family = find(ALL_GENERATED_FAMILIES, shipped);
+        let mut policy = (projected_family.policy)();
+        let shipped_policy = (shipped_family.policy)();
+        let placement = policy.projected_l2.expect("a projected-L2 placement");
+        assert_eq!(placement.levels, akita_params::ProjectedL2Levels::Every);
+        placement
+            .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+            .expect("the placement plans in this build");
+        assert_eq!(
+            policy.terminal_response_policy,
+            akita_params::TerminalResponsePolicyId::I32CellsSearchedRiceV1
+        );
+        policy.projected_l2 = None;
+        policy.terminal_response_policy = shipped_policy.terminal_response_policy;
+        assert_eq!(policy, shipped_policy, "{projected} mirrors {shipped}");
+        assert_eq!(
+            (projected_family.source_contract)().unwrap(),
+            (shipped_family.source_contract)().unwrap()
+        );
+        for key in projected_family.scalar_keys {
+            assert!(
+                shipped_family.scalar_keys.contains(key),
+                "{projected} {key:?}"
+            );
+        }
+    }
+}

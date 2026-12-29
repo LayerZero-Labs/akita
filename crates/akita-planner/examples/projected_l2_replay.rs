@@ -3,7 +3,7 @@
 //! and bytes beside the row's.
 //!
 //! ```text
-//! cargo run --release -p akita-planner --features catalog-gen,akita-params/projected-l2 \
+//! cargo run --release -p akita-planner --features catalog-gen,projected-l2 \
 //!     --example projected_l2_replay -- <study.json> [row] [--linf-root] [--prefix <levels>]
 //! ```
 //!

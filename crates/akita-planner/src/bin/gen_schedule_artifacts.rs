@@ -17,8 +17,7 @@ use akita_planner::emit::{
     MaterializationDiagnostics, PrecommittedProducer,
 };
 use akita_planner::generated_families::{
-    emit_spec_for_family, empty_emit_spec, GeneratedFamily, GenerationPreplans,
-    ALL_GENERATED_FAMILIES,
+    emit_spec_for_family, empty_emit_spec, GeneratedFamily, GenerationPreplans, ScheduleArtifactSet,
 };
 use akita_planner::{
     publish_artifact_outputs, render_schedule_artifact_outputs_with_validation, EmitSpec,
@@ -36,6 +35,7 @@ struct ExplicitRows {
 
 struct ParsedArgs {
     base_dir: PathBuf,
+    artifact_set: ScheduleArtifactSet,
     check_catalog: bool,
     catalog_report: Option<PathBuf>,
     catalog_snapshot: Option<PathBuf>,
@@ -63,28 +63,50 @@ struct ExplicitRange {
 
 fn usage() -> &'static str {
     "usage: cargo run --release -p akita-planner --features catalog-gen \
-     --bin gen_schedule_artifacts -- <output-dir> [--check-catalog] \
+     --bin gen_schedule_artifacts -- <output-dir> [--artifact-set <set>] [--check-catalog] \
      [--catalog-report <path>] [--catalog-snapshot <path>] \
      [--catalog-baseline <snapshot>] [--require-catalog-baseline-match] \
      [--planner-cost-snapshot <path>] [--planner-cost-baseline <snapshot>] \
      [--row-progress] \
      [family_name ...]\n\
-     positional family names select only those generated families; omit them \
-     to generate every family \
+     positional family names select only those generated families of the \
+     artifact set (`protocol`, the default, or `projected-l2`); omit them \
+     to generate every family of the set \
      [--final-group family:num_vars_or_range:num_polys_or_range] \
      [--precommitted-group family:num_vars_or_range:num_polys_or_range ...]"
 }
 
-fn known_family(name: &str) -> bool {
-    ALL_GENERATED_FAMILIES
-        .iter()
-        .any(|family| family.family_name() == name)
+fn known_family(set: ScheduleArtifactSet, name: &str) -> bool {
+    family_by_name(set, name).is_some()
 }
 
-fn family_by_name(name: &str) -> Option<&'static GeneratedFamily> {
-    ALL_GENERATED_FAMILIES
+fn family_by_name(set: ScheduleArtifactSet, name: &str) -> Option<&'static GeneratedFamily> {
+    set.families()
         .iter()
         .find(|family| family.family_name() == name)
+}
+
+/// The set `--artifact-set` names, [`ScheduleArtifactSet::Protocol`] without
+/// it. Read before the other arguments, which name the set's families.
+fn parse_artifact_set(raw_args: &[String]) -> Result<ScheduleArtifactSet, String> {
+    let mut sets = raw_args
+        .iter()
+        .enumerate()
+        .filter(|(_, arg)| *arg == "--artifact-set")
+        .map(|(index, _)| {
+            raw_args
+                .get(index + 1)
+                .ok_or_else(|| "--artifact-set requires a value".to_string())
+                .and_then(|name| ScheduleArtifactSet::parse(name))
+        });
+    let set = sets
+        .next()
+        .transpose()?
+        .unwrap_or(ScheduleArtifactSet::Protocol);
+    if sets.next().is_some() {
+        return Err("--artifact-set may be supplied only once".to_string());
+    }
+    Ok(set)
 }
 
 fn parse_usize(raw: &str, context: &str) -> Result<usize, String> {
@@ -111,12 +133,12 @@ fn parse_range(raw: &str, context: &str) -> Result<ExplicitRange, String> {
     Ok(ExplicitRange { start, end })
 }
 
-fn parse_explicit_group(raw: &str) -> Result<ExplicitGroup, String> {
+fn parse_explicit_group(set: ScheduleArtifactSet, raw: &str) -> Result<ExplicitGroup, String> {
     let parts = raw.split(':').collect::<Vec<_>>();
     if parts.len() != 3 {
         return Err(format!("expected `family:nv:num_polys`, got `{raw}`"));
     }
-    if !known_family(parts[0]) {
+    if !known_family(set, parts[0]) {
         return Err(format!("unknown schedule family: {}", parts[0]));
     }
     Ok(ExplicitGroup {
@@ -135,6 +157,7 @@ fn parse_args_from(raw_args: Vec<String>) -> Result<ParsedArgs, String> {
         return Err(usage().to_string());
     }
     let base_dir = PathBuf::from(&raw_args[0]);
+    let artifact_set = parse_artifact_set(&raw_args)?;
     let mut check_catalog = false;
     let mut catalog_report = None;
     let mut catalog_snapshot = None;
@@ -152,6 +175,7 @@ fn parse_args_from(raw_args: Vec<String>) -> Result<ParsedArgs, String> {
                 check_catalog = true;
                 i += 1;
             }
+            "--artifact-set" => i += 2,
             "--row-progress" => {
                 row_progress = true;
                 i += 1;
@@ -217,7 +241,7 @@ fn parse_args_from(raw_args: Vec<String>) -> Result<ParsedArgs, String> {
                 if explicit_rows.final_group.is_some() {
                     return Err("--final-group may be supplied only once".to_string());
                 }
-                explicit_rows.final_group = Some(parse_explicit_group(value)?);
+                explicit_rows.final_group = Some(parse_explicit_group(artifact_set, value)?);
                 i += 2;
             }
             "--precommitted-group" => {
@@ -226,14 +250,14 @@ fn parse_args_from(raw_args: Vec<String>) -> Result<ParsedArgs, String> {
                     .ok_or_else(|| "--precommitted-group requires a value".to_string())?;
                 explicit_rows
                     .precommitted_groups
-                    .push(parse_explicit_group(value)?);
+                    .push(parse_explicit_group(artifact_set, value)?);
                 i += 2;
             }
             flag if flag.starts_with("--") => {
                 return Err(format!("unknown option `{flag}`\n{}", usage()));
             }
             family => {
-                if !known_family(family) {
+                if !known_family(artifact_set, family) {
                     return Err(format!("unknown schedule family: {family}"));
                 }
                 family_args.push(family.to_string());
@@ -288,6 +312,7 @@ fn parse_args_from(raw_args: Vec<String>) -> Result<ParsedArgs, String> {
     }
     Ok(ParsedArgs {
         base_dir,
+        artifact_set,
         check_catalog,
         catalog_report,
         catalog_snapshot,
@@ -301,8 +326,11 @@ fn parse_args_from(raw_args: Vec<String>) -> Result<ParsedArgs, String> {
     })
 }
 
-fn selected_families(family_filter: Option<&[String]>) -> Vec<&'static GeneratedFamily> {
-    ALL_GENERATED_FAMILIES
+fn selected_families(
+    set: ScheduleArtifactSet,
+    family_filter: Option<&[String]>,
+) -> Vec<&'static GeneratedFamily> {
+    set.families()
         .iter()
         .filter(|family| {
             family_filter.is_none_or(|names| names.iter().any(|name| name == family.family_name()))
@@ -588,13 +616,14 @@ fn push_unique_group_batch_key(
 }
 
 fn expand_precommitted_choices(
+    set: ScheduleArtifactSet,
     preplans: &GenerationPreplans,
     groups: &[ExplicitGroup],
 ) -> Result<Vec<Vec<PrecommittedProducer>>, String> {
     groups
         .iter()
         .map(|group| {
-            let precommitted_family = family_by_name(&group.family)
+            let precommitted_family = family_by_name(set, &group.family)
                 .ok_or_else(|| format!("unknown schedule family: {}", group.family))?;
             group
                 .layouts()
@@ -630,6 +659,7 @@ fn push_precommitted_combinations(
 }
 
 fn emit_spec_with_overrides(
+    set: ScheduleArtifactSet,
     family: &GeneratedFamily,
     preplans: &GenerationPreplans,
     base_dir: PathBuf,
@@ -664,7 +694,7 @@ fn emit_spec_with_overrides(
     }
 
     let precommitted_choices =
-        expand_precommitted_choices(preplans, &explicit_rows.precommitted_groups)?;
+        expand_precommitted_choices(set, preplans, &explicit_rows.precommitted_groups)?;
     let mut precommitted_combinations = Vec::new();
     push_precommitted_combinations(
         &precommitted_choices,
@@ -690,7 +720,7 @@ fn main() -> Result<(), String> {
     validate_explicit_output_isolation(&args.base_dir, &args.explicit_rows)?;
     fs::create_dir_all(&args.base_dir)
         .map_err(|e| format!("create {}: {e}", args.base_dir.display()))?;
-    let families_to_write = selected_families(args.family_filter.as_deref());
+    let families_to_write = selected_families(args.artifact_set, args.family_filter.as_deref());
 
     let preplans = GenerationPreplans::default();
     let indexed_families = families_to_write
@@ -710,6 +740,7 @@ fn main() -> Result<(), String> {
             family.family_name()
         );
         let spec = emit_spec_with_overrides(
+            args.artifact_set,
             family,
             &preplans,
             args.base_dir.clone(),

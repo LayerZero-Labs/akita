@@ -10,6 +10,9 @@ mod geometry;
 mod json_mutation;
 #[path = "trusted_schedule_artifact/projected.rs"]
 mod projected;
+#[cfg(feature = "projected-l2")]
+#[path = "trusted_schedule_artifact/projected_l2_set.rs"]
+mod projected_l2_set;
 #[path = "trusted_schedule_artifact/semantics.rs"]
 mod semantics;
 #[path = "trusted_schedule_artifact/setup.rs"]
