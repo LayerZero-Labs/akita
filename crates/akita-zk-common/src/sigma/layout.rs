@@ -38,8 +38,9 @@ impl SigmaParams {
     pub(crate) fn validate(&self) -> Result<(), AkitaError> {
         use akita_params::zk::transport::{
             z_l2_sq_bound, z_linf_bound, MAX_TRANSPORT_COORDINATES, MAX_TRANSPORT_SIGMA,
+            MIN_TRANSPORT_SIGMA,
         };
-        if !(4..=MAX_TRANSPORT_SIGMA).contains(&self.sigma)
+        if !(MIN_TRANSPORT_SIGMA..=MAX_TRANSPORT_SIGMA).contains(&self.sigma)
             || !(1..=MAX_TRANSPORT_COORDINATES).contains(&self.n_z)
             || self.n_z > self.projection_plan.domain_len()
             || z_l2_sq_bound(self.sigma, self.n_z) != Some(self.z_l2_sq_bound)
@@ -63,9 +64,9 @@ impl SigmaParams {
         use akita_params::zk::{l2_plan::ResponseBounds, DEFAULT_PROJECTION_HONEST_ABORT_BITS};
         let bounds = ResponseBounds::new(P::MODULUS_U128, n_z, b_sq)?;
         Ok(Self {
-            sigma: bounds.sigma,
-            z_l2_sq_bound: bounds.z_l2_sq_bound,
-            z_linf_bound: bounds.z_linf_bound,
+            sigma: bounds.sigma(),
+            z_l2_sq_bound: bounds.z_l2_sq_bound(),
+            z_linf_bound: bounds.z_linf_bound(),
             max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
             projection_plan: bounds.projection(DEFAULT_PROJECTION_HONEST_ABORT_BITS)?,
             n_z,

@@ -187,6 +187,7 @@ impl PadCommitmentParams {
             projection_honest_abort_bits: DEFAULT_PROJECTION_HONEST_ABORT_BITS,
         };
         let plan = AkitaZkL2Plan::select_for_residual(
+            geometry.config,
             &input,
             witness_len,
             shape.nonzero_digit_bound() - shape.blinding_cols * d,
