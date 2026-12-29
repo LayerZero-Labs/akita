@@ -6,8 +6,8 @@ use std::{
 
 use akita_error::AkitaError;
 use akita_params::{
-    active_setup_field_len, CommitmentRingDims, CommittedGroupParams, FoldPredecessor,
-    OpeningClaimsLayout, PolynomialGroupLayout, TerminalResponseShape,
+    active_setup_field_len, CheckedFoldLevel, CommitmentRingDims, CommittedGroupParams,
+    FoldPredecessor, OpeningClaimsLayout, PolynomialGroupLayout, TerminalResponseShape,
 };
 use akita_params::{terminal_response_planner_bytes, ScheduleLookupKey};
 
@@ -15,13 +15,13 @@ use crate::PlannerPolicy;
 
 use super::{
     derive_fold_candidates, derive_recursive_candidate_views, derive_terminal_candidates,
-    dimension_candidates, level_setup_field_elements, projected_draws, projected_root_candidates,
+    dimension_candidates, level_setup_field_elements, placed_dimension_candidates, projected_draws,
     suffix_opening_layout, terminal_setup_field_elements, CandidateFoldStep, CandidateInnerRoute,
-    CandidateLayoutGuide, CandidateTerminalResponse, CompleteObjectiveBound, FoldCandidatePolicy,
-    PlannerOpeningCandidate, ProofCost, RecursiveCandidateRequest, RecursiveFoldWork,
-    RelationCandidateTopology, RelationModeFilter, RelationSearchDomain, RelationTraversalOrder,
-    RingRelationPhase, ScheduleCandidate, SetupPrefixCapacity, SetupPrefixLayoutGuide,
-    SetupPrefixSearchCache, SplitBoundPolicy,
+    CandidateLayoutGuide, CandidateTerminalResponse, CompleteObjectiveBound, FoldCandidate,
+    FoldCandidatePolicy, PlannerOpeningCandidate, ProofCost, RecursiveCandidateRequest,
+    RecursiveFoldWork, RelationCandidateTopology, RelationModeFilter, RelationSearchDomain,
+    RelationTraversalOrder, RingRelationPhase, ScheduleCandidate, SetupPrefixCapacity,
+    SetupPrefixLayoutGuide, SetupPrefixSearchCache, SplitBoundPolicy,
 };
 use akita_schedules::planner_support::{
     nonterminal_level_payload_bytes, nonterminal_level_relation_geometry,
@@ -45,8 +45,12 @@ pub(super) use precommit_openings::packing_precommit_opening_products;
 pub(crate) use precommit_openings::MAX_PRECOMMIT_OPENING_PRODUCTS;
 pub(crate) use search::derive_selected_suffix_schedule;
 use source::attach_source_moments;
+#[cfg(test)]
+pub(crate) use state::ProjectedSource;
 use state::*;
-pub(crate) use state::{ScheduleMemo, SetupFieldBudget, SuffixCtx, SuffixState, SuffixTopology};
+pub(crate) use state::{
+    ProjectedAncestor, ScheduleMemo, SetupFieldBudget, SuffixCtx, SuffixState, SuffixTopology,
+};
 pub(crate) use terminal::try_terminal_direct_suffix_cost;
 use terminal::TerminalGuide;
 
@@ -88,7 +92,7 @@ struct ChildEdge<'a> {
     opening_layout: &'a OpeningClaimsLayout,
     level: u32,
     candidate_params: Arc<CommittedGroupParams>,
-    predecessor: FoldPredecessor,
+    checked_level: Arc<CheckedFoldLevel>,
     fold_cost: akita_params::FoldChallengeCost,
     current_witness_len: usize,
     natural_setup_field_len: usize,
@@ -110,7 +114,7 @@ impl ChildEdge<'_> {
         );
         akita_params::transcript_grinding_cost_for_planner_edge(
             self.candidate_params.as_ref(),
-            self.predecessor,
+            &self.checked_level,
             self.fold_cost,
             relation_geometry,
             self.opening_layout,
@@ -128,7 +132,7 @@ impl ChildEdge<'_> {
 #[derive(Clone)]
 struct PendingQueryEdge {
     params: Arc<CommittedGroupParams>,
-    predecessor: FoldPredecessor,
+    checked_level: Arc<CheckedFoldLevel>,
     fold_cost: akita_params::FoldChallengeCost,
     opening_layout: Arc<OpeningClaimsLayout>,
     level: u32,
@@ -137,14 +141,14 @@ struct PendingQueryEdge {
 impl PendingQueryEdge {
     fn new(
         state: SuffixState<'_>,
-        level_zero_is_root: bool,
         opening_layout: &OpeningClaimsLayout,
         params: &CommittedGroupParams,
+        checked_level: &Arc<CheckedFoldLevel>,
         fold_cost: akita_params::FoldChallengeCost,
     ) -> Result<Self, AkitaError> {
         Ok(Self {
             params: Arc::new(params.clone()),
-            predecessor: state.predecessor(level_zero_is_root),
+            checked_level: Arc::clone(checked_level),
             fold_cost,
             opening_layout: Arc::new(opening_layout.clone()),
             level: u32::try_from(state.level)
@@ -170,7 +174,7 @@ impl PendingQueryEdge {
         let Some(payload) = edge_payload_bytes(
             policy,
             &producer,
-            self.predecessor,
+            &self.checked_level,
             &self.opening_layout,
             successor,
             output_len,
@@ -180,7 +184,7 @@ impl PendingQueryEdge {
         };
         akita_params::transcript_grinding_cost_for_planner_edge(
             &self.params,
-            self.predecessor,
+            &self.checked_level,
             self.fold_cost,
             payload.relation_geometry,
             &self.opening_layout,
@@ -305,6 +309,7 @@ impl QuerySearch {
         state: SuffixState<'_>,
         opening_layout: &OpeningClaimsLayout,
         params: &CommittedGroupParams,
+        checked_level: &Arc<CheckedFoldLevel>,
         fold_cost: akita_params::FoldChallengeCost,
     ) -> Result<Option<Self>, AkitaError> {
         match self {
@@ -313,20 +318,15 @@ impl QuerySearch {
                 finalized_query_count: *finalized_query_count,
                 incoming: PendingQueryEdge::new(
                     state,
-                    ctx.level_zero_is_root,
                     opening_layout,
                     params,
+                    checked_level,
                     fold_cost,
                 )?,
             }))),
             Self::Restricted(prefix) => {
-                let incoming = PendingQueryEdge::new(
-                    state,
-                    ctx.level_zero_is_root,
-                    opening_layout,
-                    params,
-                    fold_cost,
-                )?;
+                let incoming =
+                    PendingQueryEdge::new(state, opening_layout, params, checked_level, fold_cost)?;
                 prefix
                     .advance(ctx.policy, ctx.challenge_order, params, incoming)
                     .map(|next| next.map(Self::Restricted))
@@ -382,6 +382,7 @@ impl StateFrontiers {
 
 struct LevelCandidateEdge<'a> {
     params: &'a CommittedGroupParams,
+    checked_level: &'a Arc<CheckedFoldLevel>,
     fold_cost: akita_params::FoldChallengeCost,
     natural_setup_field_len: usize,
     offloaded_setup_field_len: usize,
@@ -396,6 +397,9 @@ struct CandidateChildren<'a> {
 struct PlannedFoldCandidate {
     chunk_shape: Option<akita_params::WitnessChunkShape>,
     params: CommittedGroupParams,
+    /// `params` checked as a level under its own opening layout, which every
+    /// edge this candidate starts reuses.
+    checked_level: Arc<CheckedFoldLevel>,
     /// Fold challenge cost of `params` under its own opening layout, which
     /// every edge this candidate starts reuses.
     fold_cost: akita_params::FoldChallengeCost,
@@ -497,27 +501,31 @@ impl PendingScheduleCandidate {
 
 /// The payload of the fold `params` into `successor`, or `None` when `params`
 /// is a projected-L2 level the projection has no plan for at the Stage-2
-/// round count `ν` this successor gives it.
+/// round count `ν` this successor gives it, or a level that may not precede
+/// `successor` ([`CheckedFoldLevel::precedes`]).
 ///
 /// Extension seam: projected L2 norm check (#538). `ν` is the round count of
 /// the digit-witness domain, which a successor ring wider than the padded
 /// witness raises, so one successor can admit the level and another refuse
 /// it. A refusal drops the edge only when
-/// [`akita_params::FoldProofShape::projected_l2_plans_at`] finds no plan at
-/// this successor's `ν`; every other error propagates, including the refusals
-/// of the level checks that read no `ν`, which the generator also runs.
+/// [`CheckedFoldLevel::projected_l2_plans_at`] finds no plan at this
+/// successor's `ν`; every other error propagates. `checked_level` already
+/// passed the level checks that read no `ν`.
 fn edge_payload_bytes(
     policy: &PlannerPolicy,
     params: &CommittedGroupParams,
-    predecessor: FoldPredecessor,
+    checked_level: &CheckedFoldLevel,
     opening_layout: &OpeningClaimsLayout,
     successor: akita_params::FoldSuccessor<'_>,
     output_witness_len: usize,
 ) -> Result<Option<NonterminalLevelPayloadBytes>, AkitaError> {
+    if !checked_level.precedes(successor) {
+        return Ok(None);
+    }
     match nonterminal_level_payload_bytes(
         policy,
         params,
-        predecessor,
+        checked_level,
         opening_layout,
         successor,
         output_witness_len,
@@ -531,13 +539,7 @@ fn edge_payload_bytes(
                 successor,
                 output_witness_len,
             )?;
-            if akita_params::FoldProofShape::projected_l2_plans_at(
-                params,
-                opening_layout,
-                policy.claim_ext_degree,
-                predecessor,
-                relation_geometry,
-            )? {
+            if checked_level.projected_l2_plans_at(relation_geometry)? {
                 return Err(error);
             }
             Ok(None)
@@ -546,8 +548,9 @@ fn edge_payload_bytes(
     }
 }
 
-/// The price of `edge` into `suffix`, or `None` when the edge's projected-L2
-/// level has no projection plan before that successor ([`edge_payload_bytes`]).
+/// The price of `edge` into `suffix`, or `None` when the edge's level may not
+/// precede that successor or, projected-L2, has no projection plan before it
+/// ([`edge_payload_bytes`]).
 fn child_edge_price(
     edge: &ChildEdge<'_>,
     suffix: &ScheduleCandidate,
@@ -559,7 +562,7 @@ fn child_edge_price(
     let Some(payload) = edge_payload_bytes(
         edge.policy,
         &edge.candidate_params,
-        edge.predecessor,
+        &edge.checked_level,
         edge.opening_layout,
         successor,
         suffix
@@ -570,7 +573,10 @@ fn child_edge_price(
             }),
     )?
     else {
-        if let Some(diagnostics) = edge.diagnostics {
+        if let Some(diagnostics) = edge
+            .diagnostics
+            .filter(|_| edge.checked_level.precedes(successor))
+        {
             diagnostics.record_projected_l2_edge_without_plan();
         }
         return Ok(None);
@@ -688,7 +694,7 @@ fn child_choice(
 fn direct_edge_lower_bound(
     policy: &PlannerPolicy,
     params: &CommittedGroupParams,
-    predecessor: FoldPredecessor,
+    checked_level: &CheckedFoldLevel,
     opening_layout: &OpeningClaimsLayout,
     output_witness_len: usize,
     natural_setup_field_len: usize,
@@ -702,14 +708,7 @@ fn direct_edge_lower_bound(
         1,
         output_witness_len,
     )?;
-    let proof_bytes = match akita_params::FoldProofShape::derive(
-        params,
-        opening_layout,
-        policy.claim_ext_degree,
-        relation_geometry,
-        predecessor,
-        None,
-    ) {
+    let proof_bytes = match checked_level.proof_shape(relation_geometry, None) {
         Ok(shape) => shape.encoded_len(
             policy.decomposition.field_bits(),
             policy.challenge_field_bits()?,
@@ -720,13 +719,7 @@ fn direct_edge_lower_bound(
         // either (`edge_payload_bytes`).
         Err(AkitaError::UnsupportedSchedule(_))
             if params.projected_l2.is_some()
-                && !akita_params::FoldProofShape::projected_l2_plans_at(
-                    params,
-                    opening_layout,
-                    policy.claim_ext_degree,
-                    predecessor,
-                    relation_geometry,
-                )? =>
+                && !checked_level.projected_l2_plans_at(relation_geometry)? =>
         {
             0
         }
@@ -790,7 +783,6 @@ fn direct_edge_bound_is_strictly_worse(
 
 fn candidate_traversal(
     policy: &PlannerPolicy,
-    predecessor: FoldPredecessor,
     guide_scope: Option<GuideScope>,
     opening_layout: &OpeningClaimsLayout,
     candidates: Vec<PlannedFoldCandidate>,
@@ -805,7 +797,7 @@ fn candidate_traversal(
             let lower_bound = direct_edge_lower_bound(
                 policy,
                 &candidate.params,
-                predecessor,
+                &candidate.checked_level,
                 opening_layout,
                 candidate.next_witness_len,
                 natural_len,
@@ -893,10 +885,8 @@ fn price_terminal_candidate(
         let rule = direct_step
             .params
             .fold_challenge_rule(terminal_source(state.projected_source()));
-        let terminal_loss = match direct_step.params.attempt_loss(rule) {
-            Ok(loss) => loss,
-            Err(AkitaError::UnsupportedSchedule(_)) => return Ok(()),
-            Err(error) => return Err(error),
+        let Some(terminal_loss) = direct_step.params.attempt_loss(rule)? else {
+            return Ok(());
         };
         let num_fold_levels = state.level + 1;
         if num_fold_levels > ancestor.horizon
@@ -967,6 +957,7 @@ fn price_level_candidate_with_children(
     let policy = ctx.policy;
     let LevelCandidateEdge {
         params: candidate_params,
+        checked_level,
         fold_cost,
         natural_setup_field_len: natural_len,
         offloaded_setup_field_len,
@@ -993,7 +984,7 @@ fn price_level_candidate_with_children(
         level: u32::try_from(state.level)
             .map_err(|_| AkitaError::InvalidSetup("grinding level exceeds u32".into()))?,
         candidate_params: Arc::new(candidate_params.clone()),
-        predecessor: state.predecessor(ctx.level_zero_is_root),
+        checked_level: Arc::clone(checked_level),
         fold_cost,
         current_witness_len: state
             .input_chunks

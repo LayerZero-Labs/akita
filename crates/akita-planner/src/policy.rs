@@ -18,8 +18,14 @@ pub enum InnerBasisSource {
     /// projected-L2 level, committed as one digit at `log_basis`: its cells
     /// are within the producer's closed bound `coeff_abs`
     /// ([`akita_params::CommittedGroupParams::witness_coeff_abs`]), which can
-    /// exceed the balanced range of `log_basis`.
-    ProjectedCells { log_basis: u32, coeff_abs: u64 },
+    /// exceed the balanced range of `log_basis`, and its squared norm on an
+    /// honest accepted attempt within `honest_energy`
+    /// ([`ProjectedWitnessEnergies::honest`](akita_params::ProjectedWitnessEnergies::honest)).
+    ProjectedCells {
+        log_basis: u32,
+        coeff_abs: u64,
+        honest_energy: u128,
+    },
 }
 
 impl InnerBasisSource {

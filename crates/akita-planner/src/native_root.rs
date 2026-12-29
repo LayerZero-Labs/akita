@@ -1,16 +1,16 @@
 //! Ordinary suffix planning from an explicitly selected native-root transition.
 
 use crate::schedule_params::{
-    derive_selected_suffix_schedule, select_complete_candidate, QuerySearch, RelationModeFilter,
-    RelationTraversalOrder, ScheduleCandidate, ScheduleMemo, SetupFieldBudget, SuffixCtx,
-    SuffixState, SuffixTopology, WORK_ELEMENTS_PER_OBJECTIVE_BYTE,
+    derive_selected_suffix_schedule, select_complete_candidate, ProjectedL2Offer, QuerySearch,
+    RelationModeFilter, RelationTraversalOrder, ScheduleCandidate, ScheduleMemo, SetupFieldBudget,
+    SuffixCtx, SuffixState, SuffixTopology, WORK_ELEMENTS_PER_OBJECTIVE_BYTE,
 };
 use crate::PlannerPolicy;
 use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 use akita_params::{
     CommitmentPayloadPhase, FoldParams, FoldSchedule, GrindingSite, OpeningClaimsLayout,
-    PolynomialGroupLayout, RingRelationPhase, TerminalFoldParams,
+    PolynomialGroupLayout, ProjectedL2Levels, RingRelationPhase, TerminalFoldParams,
 };
 pub use akita_schedules::native_root::NativeRootTransition;
 use akita_schedules::ResolvedScheduleRow;
@@ -341,6 +341,17 @@ fn native_root_suffix_candidates(
     // Re-audit the seed against the chosen policy before retaining its profile.
     ResolvedScheduleRow::try_new(seed.profiles().clone(), seed.schedule().clone(), policy)?;
     let setup_field_budget = policy.setup_field_budget.map(SetupFieldBudget::new);
+    // An every-level placement searches within the setup of the schedule
+    // planned without it, which this suffix search does not plan.
+    let projected_l2_offer = match policy.projected_l2.map(|placement| placement.levels) {
+        None => None,
+        Some(ProjectedL2Levels::Every) => {
+            return Err(AkitaError::UnsupportedSchedule(
+                "native-root suffix planning under an every-level projected-L2 placement".into(),
+            ))
+        }
+        Some(levels) => Some(ProjectedL2Offer::placed(levels)),
+    };
     let ctx = SuffixCtx {
         policy,
         challenge_order: policy.transcript_grinding_order()?,
@@ -358,6 +369,8 @@ fn native_root_suffix_candidates(
         relation_traversal_order: RelationTraversalOrder::Canonical,
         relation_mode_filter: RelationModeFilter::All,
         projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
+        projected_l2_offer,
+        projected_l2_replay: None,
     };
     let state = SuffixState {
         level: 1,

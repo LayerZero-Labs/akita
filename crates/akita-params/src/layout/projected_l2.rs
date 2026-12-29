@@ -29,9 +29,9 @@ mod stored;
 #[cfg(feature = "projected-l2")]
 pub use cells::SquareSetCells;
 #[cfg(feature = "projected-l2")]
-pub(crate) use checks::{check_level, derive_shape, has_plan};
+pub(crate) use checks::{check_level, CheckedLevel};
 pub use filter::{ChallengeFilter, FoldChallengeRule, TerminalSource};
-pub use placement::{ProjectedL2Placement, ProjectedResponseDigits};
+pub use placement::{ProjectedL2Levels, ProjectedL2Placement, ProjectedResponseDigits};
 pub use planes::ResponsePlanes;
 use planes::{digit_norm_bound, response_norm_bound, response_plane_sums};
 pub(crate) use response_cap::response_mean_coeff_sq;
@@ -52,39 +52,41 @@ pub use stored::{
     ProjectedCells, ProjectedL2Params, ProjectedPart, ProjectedPiece, ProjectedShifts,
 };
 
+/// Without the `projected-l2` feature a build cannot run the check, so no
+/// level passes it.
+#[cfg(not(feature = "projected-l2"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CheckedLevel {}
+
+#[cfg(not(feature = "projected-l2"))]
+impl CheckedLevel {
+    pub(crate) fn witness_energy(&self) -> u128 {
+        match *self {}
+    }
+
+    pub(crate) fn honest_witness_energy(&self) -> u128 {
+        match *self {}
+    }
+
+    pub(crate) const fn shifts_a_segment(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        _domain_vars: usize,
+        _successor_inner_image_shift: bool,
+    ) -> Result<ProjectedL2Shape, AkitaError> {
+        match *self {}
+    }
+
+    pub(crate) fn has_plan(&self, _domain_vars: usize) -> Result<bool, AkitaError> {
+        match *self {}
+    }
+}
+
 /// Without the `projected-l2` feature a build cannot run the check: a level
 /// that selects it is a capability gap of the build, not a malformed row.
-#[cfg(not(feature = "projected-l2"))]
-pub(crate) fn derive_shape(
-    _lp: &CommittedGroupParams,
-    _stored: &ProjectedL2Params,
-    _opening_batch: &crate::OpeningClaimsLayout,
-    _extension_degree: usize,
-    _domain_vars: usize,
-    _predecessor_coeff_abs: Option<u64>,
-    _successor_inner_image_shift: bool,
-) -> Result<ProjectedL2Shape, AkitaError> {
-    Err(AkitaError::UnsupportedSchedule(
-        "projected L2 norm check requires the projected-l2 feature".into(),
-    ))
-}
-
-/// Without the `projected-l2` feature a build cannot run the check.
-#[cfg(not(feature = "projected-l2"))]
-pub(crate) fn has_plan(
-    _lp: &CommittedGroupParams,
-    _stored: &ProjectedL2Params,
-    _opening_batch: &crate::OpeningClaimsLayout,
-    _extension_degree: usize,
-    _predecessor_coeff_abs: Option<u64>,
-    _domain_vars: usize,
-) -> Result<bool, AkitaError> {
-    Err(AkitaError::UnsupportedSchedule(
-        "projected L2 norm check requires the projected-l2 feature".into(),
-    ))
-}
-
-/// Without the `projected-l2` feature a build cannot run the check.
 #[cfg(not(feature = "projected-l2"))]
 pub(crate) fn check_level(
     _lp: &CommittedGroupParams,
@@ -92,7 +94,7 @@ pub(crate) fn check_level(
     _opening_batch: &crate::OpeningClaimsLayout,
     _extension_degree: usize,
     _predecessor_coeff_abs: Option<u64>,
-) -> Result<(), AkitaError> {
+) -> Result<CheckedLevel, AkitaError> {
     Err(AkitaError::UnsupportedSchedule(
         "projected L2 norm check requires the projected-l2 feature".into(),
     ))

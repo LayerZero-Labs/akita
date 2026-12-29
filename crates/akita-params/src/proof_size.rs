@@ -25,7 +25,8 @@ use crate::layout::field_bytes;
 use crate::layout::projected_l2::{self, ProjectedL2Shape};
 use crate::{
     CommitmentPayloadGeometry, CommitmentPayloadMode, CommittedGroupParams, DigitRangePlan,
-    FoldPredecessor, OpeningClaimsLayout, RelationAddressGeometry,
+    FoldPredecessor, FoldSuccessor, InnerCommitSecurityRoute, OpeningClaimsLayout,
+    ProjectedWitnessEnergies, RelationAddressGeometry,
 };
 use akita_error::AkitaError;
 use akita_sumcheck::SumcheckShape;
@@ -86,7 +87,8 @@ struct PayloadShape {
 /// Stage 2 sumcheck.
 ///
 /// The verifier, the transcript grinding plan and [`Self::encoded_len`] learn
-/// this shape only from [`Self::derive`]: the grinding plan walks it, the
+/// this shape only from [`Self::derive`] or its second half
+/// [`CheckedFoldLevel::proof_shape`]: the grinding plan walks it, the
 /// verifier receives both payloads at the lengths it fixes and replays Stage 1
 /// and Stage 2 from it, and [`Self::encoded_len`] prices it. The prover runs
 /// Stage 1 from it, but still sends the opening payload at
@@ -104,69 +106,195 @@ pub struct FoldProofShape {
     next_witness_evaluations: usize,
 }
 
-impl FoldProofShape {
-    /// Run the checks [`Self::derive`] runs on `lp`'s projected-L2 level that
-    /// do not read its Stage-2 round count `ν`: every level check but those of
-    /// the projection domain and of each part's plan. `ν` is the round count of
-    /// the digit-witness domain, which a successor ring wider than the padded
-    /// witness raises. `derive` refuses a domain outside the projection's range,
-    /// or a part without a primary-topology plan there, with
-    /// [`AkitaError::UnsupportedSchedule`]; a witness longer than the domain is
-    /// [`AkitaError::InvalidSetup`], since that domain pads the witness.
+/// The part of one ordinary non-terminal fold level's proof shape that does
+/// not read its successor: its opening payload and its norm check before the
+/// Stage-2 round count `ν`, after every check [`FoldProofShape::derive`] runs
+/// there. [`Self::proof_shape`] completes it at one successor, so a planner
+/// pricing a level against many successors checks it once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedFoldLevel {
+    opening_payload: PayloadShape,
+    norm_check: CheckedNormCheck,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CheckedNormCheck {
+    DigitRange {
+        plan: DigitRangePlan,
+        route: InnerCommitSecurityRoute,
+    },
+    ProjectedL2(Box<projected_l2::CheckedLevel>),
+}
+
+impl CheckedFoldLevel {
+    /// Check `lp` as a non-terminal fold level whose opening batch is
+    /// `opening_batch`, folding the witness of `predecessor`: the checks
+    /// [`FoldProofShape::derive`] runs before it reads the successor. A
+    /// projected-L2 level runs every level check but those of the projection
+    /// domain and of each part's plan, which read `ν`; only it reads
+    /// `predecessor`, and it refuses [`FoldPredecessor::Unplanned`].
     ///
     /// # Errors
     ///
-    /// The refusals of those checks, as [`Self::derive`] returns them, and
-    /// [`AkitaError::Internal`] when `lp` has no projected-L2 form.
-    pub fn check_projected_l2_level(
+    /// Returns an error when the opening digit basis has no digit-range
+    /// topology, the opening payload geometry is invalid or overflows, or a
+    /// projected-L2 level fails an admissibility check, has no planned
+    /// predecessor or is checked without the `projected-l2` feature.
+    pub fn new(
         lp: &CommittedGroupParams,
         opening_batch: &OpeningClaimsLayout,
         extension_degree: usize,
         predecessor: FoldPredecessor,
-    ) -> Result<(), AkitaError> {
-        let stored = lp.projected_l2.as_ref().ok_or_else(|| {
-            AkitaError::Internal("a level without a projected-L2 form has no level checks".into())
-        })?;
-        projected_l2::check_level(
-            lp,
-            stored,
-            opening_batch,
-            extension_degree,
-            predecessor.witness_coeff_abs()?,
-        )
-        .map(drop)
+    ) -> Result<Self, AkitaError> {
+        let norm_check = match &lp.projected_l2 {
+            None => {
+                let basis = 1usize
+                    .checked_shl(lp.open().digits.log_basis)
+                    .ok_or_else(|| {
+                        AkitaError::InvalidSetup("digit-range basis exceeds usize".into())
+                    })?;
+                CheckedNormCheck::DigitRange {
+                    plan: DigitRangePlan::new(basis)?,
+                    route: lp.inner().matrix.security_route(),
+                }
+            }
+            Some(stored) => CheckedNormCheck::ProjectedL2(Box::new(projected_l2::check_level(
+                lp,
+                stored,
+                opening_batch,
+                extension_degree,
+                predecessor.witness_coeff_abs()?,
+            )?)),
+        };
+        Ok(Self {
+            opening_payload: PayloadShape {
+                field_bits: lp.open().matrix.sis_modulus_profile().field_bits(),
+                geometry: lp.opening_payload_geometry()?,
+            },
+            norm_check,
+        })
     }
 
-    /// Whether the projection plans `lp`'s projected-L2 level at the Stage-2
-    /// round count `relation_geometry` fixes, once the level passes
-    /// [`Self::check_projected_l2_level`]: `false` exactly when the projection
-    /// has no plan at that round count, a domain outside its range or a part
-    /// with no lift budget or only a fallback topology there.
+    /// `E_w` and `E_h` ([`ProjectedWitnessEnergies`]) of this projected-L2
+    /// level, from its level checks; `None` on a digit-range level.
+    #[must_use]
+    pub fn projected_witness_energies(&self) -> Option<ProjectedWitnessEnergies> {
+        match &self.norm_check {
+            CheckedNormCheck::DigitRange { .. } => None,
+            CheckedNormCheck::ProjectedL2(level) => Some(ProjectedWitnessEnergies {
+                witness: level.witness_energy(),
+                honest: level.honest_witness_energy(),
+            }),
+        }
+    }
+
+    /// Whether the projection plans this projected-L2 level at the Stage-2
+    /// round count `relation_geometry` fixes: `false` exactly when the
+    /// projection has no plan at that round count, a domain outside its range
+    /// or a part with no lift budget or only a fallback topology there.
     ///
     /// # Errors
     ///
-    /// The refusals of [`Self::check_projected_l2_level`], and
-    /// [`AkitaError::InvalidSetup`] when the witness exceeds the domain.
+    /// [`AkitaError::InvalidSetup`] when the witness exceeds the domain, and
+    /// [`AkitaError::Internal`] on a digit-range level.
     pub fn projected_l2_plans_at(
-        lp: &CommittedGroupParams,
-        opening_batch: &OpeningClaimsLayout,
-        extension_degree: usize,
-        predecessor: FoldPredecessor,
+        &self,
         relation_geometry: RelationAddressGeometry,
     ) -> Result<bool, AkitaError> {
-        let stored = lp.projected_l2.as_ref().ok_or_else(|| {
-            AkitaError::Internal("a level without a projected-L2 form has no level checks".into())
-        })?;
-        projected_l2::has_plan(
-            lp,
-            stored,
-            opening_batch,
-            extension_degree,
-            predecessor.witness_coeff_abs()?,
-            relation_geometry.relation_point_variable_count(),
-        )
+        match &self.norm_check {
+            CheckedNormCheck::DigitRange { .. } => Err(AkitaError::Internal(
+                "a digit-range level has no projection plan".into(),
+            )),
+            CheckedNormCheck::ProjectedL2(level) => {
+                level.has_plan(relation_geometry.relation_point_variable_count())
+            }
+        }
     }
 
+    /// Whether the level may precede `successor`. A successor that consumes
+    /// a setup prefix gives this level a Stage 3 setup claim, which speaks of
+    /// the whole setup term, while a level that shifts `ẑ`, `ê` or `t̂`
+    /// evaluates its segments' shares of the relation weight from its own
+    /// setup scan (`specs/projected-l2-norm-check.md`, shift rules), so such
+    /// a level precedes no successor with a setup prefix.
+    /// [`Self::proof_shape`] refuses any other successor.
+    #[must_use]
+    pub fn precedes(&self, successor: FoldSuccessor<'_>) -> bool {
+        let shifts_a_segment = match &self.norm_check {
+            CheckedNormCheck::DigitRange { .. } => false,
+            CheckedNormCheck::ProjectedL2(level) => level.shifts_a_segment(),
+        };
+        match successor {
+            FoldSuccessor::Recursive(next_lp) => {
+                !shifts_a_segment || next_lp.setup_prefix().is_none()
+            }
+            FoldSuccessor::Terminal(_) => true,
+        }
+    }
+
+    /// The level's proof shape before the successor `relation_geometry` and
+    /// `next_outer_payload` describe, as [`FoldProofShape::derive`] gives it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the selected L2 norm geometry is invalid, the
+    /// successor payload geometry is invalid or overflows, or a projected-L2
+    /// level has no plan at the round count (`AkitaError::UnsupportedSchedule`)
+    /// or a witness longer than its domain, and
+    /// [`AkitaError::UnsupportedSchedule`] when a level that shifts a segment
+    /// precedes a successor that consumes a setup prefix, and
+    /// [`AkitaError::InvalidSetup`] when a digit-range level precedes a
+    /// successor that shifts its inner-image digits.
+    pub fn proof_shape(
+        &self,
+        relation_geometry: RelationAddressGeometry,
+        next_outer_payload: Option<&CommittedGroupParams>,
+    ) -> Result<FoldProofShape, AkitaError> {
+        let rounds = relation_geometry.relation_point_variable_count();
+        // The successor's `T_T` rides in this level's shift message, which
+        // only a projected-L2 level sends.
+        let successor_inner_image_shift = next_outer_payload
+            .and_then(|next_lp| next_lp.projected_l2.as_ref())
+            .is_some_and(|next| next.shifts.inner_image);
+        let norm_check = match &self.norm_check {
+            CheckedNormCheck::DigitRange { .. } if successor_inner_image_shift => {
+                return Err(AkitaError::InvalidSetup(
+                    "a level shifts its inner-image digits after a digit-range level".into(),
+                ))
+            }
+            CheckedNormCheck::DigitRange { plan, route } => {
+                NormCheck::DigitRange(plan.route_shape(rounds, *route)?)
+            }
+            CheckedNormCheck::ProjectedL2(level) => {
+                NormCheck::ProjectedL2(level.resolve(rounds, successor_inner_image_shift)?)
+            }
+        };
+        if let Some(next_lp) = next_outer_payload {
+            if !self.precedes(FoldSuccessor::Recursive(next_lp)) {
+                return Err(AkitaError::UnsupportedSchedule(
+                    "a shifted projected L2 segment before a recursive setup contribution".into(),
+                ));
+            }
+        }
+        let next_outer_payload = next_outer_payload
+            .map(|next_lp| {
+                Ok::<_, AkitaError>(PayloadShape {
+                    field_bits: next_lp.outer().matrix.sis_modulus_profile().field_bits(),
+                    geometry: next_lp.outer_payload_geometry()?,
+                })
+            })
+            .transpose()?;
+        Ok(FoldProofShape {
+            opening_payload: self.opening_payload,
+            norm_check,
+            stage2_sumcheck: SumcheckShape::new(rounds, 3)?,
+            next_outer_payload,
+            next_witness_evaluations: 1,
+        })
+    }
+}
+
+impl FoldProofShape {
     /// Derive the proof shape of one non-terminal fold level.
     ///
     /// `relation_geometry` fixes the round count of Stage 1 and Stage 2. A
@@ -185,6 +313,9 @@ impl FoldProofShape {
     /// The shape is not checked against a field. Every run-time caller must
     /// call [`Self::validate_base_field_bits`] with its base field width after
     /// `derive`; [`Self::encoded_len`] calls it itself.
+    ///
+    /// `derive` is [`CheckedFoldLevel::new`] followed by
+    /// [`CheckedFoldLevel::proof_shape`].
     ///
     /// # Errors
     ///
@@ -205,67 +336,8 @@ impl FoldProofShape {
         predecessor: FoldPredecessor,
         next_outer_payload: Option<&CommittedGroupParams>,
     ) -> Result<Self, AkitaError> {
-        let rounds = relation_geometry.relation_point_variable_count();
-        // The successor's `T_T` rides in this level's shift message, which
-        // only a projected-L2 level sends.
-        let successor_inner_image_shift = next_outer_payload
-            .and_then(|next_lp| next_lp.projected_l2.as_ref())
-            .is_some_and(|next| next.shifts.inner_image);
-        let norm_check = match &lp.projected_l2 {
-            None if successor_inner_image_shift => {
-                return Err(AkitaError::InvalidSetup(
-                    "a level shifts its inner-image digits after a digit-range level".into(),
-                ))
-            }
-            None => {
-                let basis = 1usize
-                    .checked_shl(lp.open().digits.log_basis)
-                    .ok_or_else(|| {
-                        AkitaError::InvalidSetup("digit-range basis exceeds usize".into())
-                    })?;
-                NormCheck::DigitRange(
-                    DigitRangePlan::new(basis)?
-                        .route_shape(rounds, lp.inner().matrix.security_route())?,
-                )
-            }
-            Some(stored) => NormCheck::ProjectedL2(projected_l2::derive_shape(
-                lp,
-                stored,
-                opening_batch,
-                extension_degree,
-                rounds,
-                predecessor.witness_coeff_abs()?,
-                successor_inner_image_shift,
-            )?),
-        };
-        // A successor that consumes a setup prefix gives this level a Stage 3
-        // setup claim, which speaks of the whole setup term; a shifted level's
-        // verifier evaluates its segments' shares from its own setup scan.
-        if let (NormCheck::ProjectedL2(shape), Some(next_lp)) = (&norm_check, next_outer_payload) {
-            if shape.shifts_a_segment() && next_lp.setup_prefix().is_some() {
-                return Err(AkitaError::UnsupportedSchedule(
-                    "a shifted projected L2 segment before a recursive setup contribution".into(),
-                ));
-            }
-        }
-        let next_outer_payload = next_outer_payload
-            .map(|next_lp| {
-                Ok::<_, AkitaError>(PayloadShape {
-                    field_bits: next_lp.outer().matrix.sis_modulus_profile().field_bits(),
-                    geometry: next_lp.outer_payload_geometry()?,
-                })
-            })
-            .transpose()?;
-        Ok(Self {
-            opening_payload: PayloadShape {
-                field_bits: lp.open().matrix.sis_modulus_profile().field_bits(),
-                geometry: lp.opening_payload_geometry()?,
-            },
-            norm_check,
-            stage2_sumcheck: SumcheckShape::new(rounds, 3)?,
-            next_outer_payload,
-            next_witness_evaluations: 1,
-        })
+        CheckedFoldLevel::new(lp, opening_batch, extension_degree, predecessor)?
+            .proof_shape(relation_geometry, next_outer_payload)
     }
 
     /// Check that this level's commitment payloads are encoded over a base

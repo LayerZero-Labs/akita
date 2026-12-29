@@ -102,10 +102,9 @@ fn a_two_chunk_level_bounds_its_witness_energy_over_every_chunk() {
     let mut fixture = two_chunk_fixture(1, 2);
     fixture.lp.successor_block_len = Some(1024);
     assert_eq!(
-        fixture
-            .lp
-            .projected_witness_energies(&fixture.opening, 1, FoldPredecessor::Root)
+        CheckedFoldLevel::new(&fixture.lp, &fixture.opening, 1, FoldPredecessor::Root)
             .unwrap()
+            .projected_witness_energies()
             .map(|energies| energies.witness),
         Some(TWO_CHUNK_WITNESS_ENERGY)
     );
@@ -124,13 +123,36 @@ fn a_two_chunk_level_bounds_its_honest_witness_energy_at_its_digit_radix() {
     let mut fixture = two_chunk_fixture(1, 2);
     fixture.lp.successor_block_len = Some(1024);
     assert_eq!(
-        fixture
-            .lp
-            .projected_witness_energies(&fixture.opening, 1, FoldPredecessor::Root)
+        CheckedFoldLevel::new(&fixture.lp, &fixture.opening, 1, FoldPredecessor::Root)
             .unwrap()
+            .projected_witness_energies()
             .map(|energies| energies.honest),
         Some(TWO_CHUNK_HONEST_WITNESS_ENERGY)
     );
+}
+
+/// Under a flip bit the honest prover of the level of
+/// [`TWO_CHUNK_HONEST_WITNESS_ENERGY`] commits at most half of its 24,576
+/// compression digits as `−1`, so `E_h` counts 12,288 of them; `E_w`, which
+/// bounds every cell outside the square sets by the witness bound, is
+/// unchanged.
+#[test]
+fn a_flip_bit_halves_the_honest_energy_of_the_compression_digits() {
+    let mut fixture = two_chunk_fixture(1, 2);
+    fixture.lp.successor_block_len = Some(1024);
+    fixture
+        .lp
+        .projected_l2
+        .as_mut()
+        .unwrap()
+        .shifts
+        .compression_flip = true;
+    let energies = CheckedFoldLevel::new(&fixture.lp, &fixture.opening, 1, FoldPredecessor::Root)
+        .unwrap()
+        .projected_witness_energies()
+        .unwrap();
+    assert_eq!(energies.honest, TWO_CHUNK_HONEST_WITNESS_ENERGY - 12_288);
+    assert_eq!(energies.witness, TWO_CHUNK_WITNESS_ENERGY);
 }
 
 /// A projected-L2 fold has no digit range, so it carries a source energy

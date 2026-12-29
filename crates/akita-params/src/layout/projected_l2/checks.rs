@@ -1,12 +1,12 @@
 //! Admissibility checks of a projected-L2 level and the derivation of its
 //! shape (`specs/projected-l2-norm-check.md`, Architecture).
 //!
-//! [`derive_shape`] runs every check the verifier can run on one level alone:
-//! [`check_level`] runs those that do not read the level's Stage-2 round count
-//! `ν`, and [`CheckedLevel::resolve`] those that do, which [`has_plan`] reads
-//! as a verdict at one `ν`. Prover storage limits belong to prover admission,
-//! and the filtered-draw pool-exhaustion limit needs the schedule's level
-//! count.
+//! [`check_level`] and [`CheckedLevel::resolve`] run every check the verifier
+//! can run on one level alone: [`check_level`] those that do not read the
+//! level's Stage-2 round count `ν`, and [`CheckedLevel::resolve`] those that
+//! do, which [`CheckedLevel::has_plan`] reads as a verdict at one `ν`. Prover
+//! storage limits belong to prover admission, and the filtered-draw
+//! pool-exhaustion limit needs the schedule's level count.
 //!
 //! The lift budget and the cell-bound limit read each part's cell bound `X_j`
 //! from [`CommittedGroupParams::projected_cell_bounds`], which needs the
@@ -149,35 +149,9 @@ pub(super) fn select_plan(
     )
 }
 
-/// Run the level checks on `stored` and resolve the level's shape.
-///
-/// `domain_vars` is the level's Stage-2 round count `ν`,
-/// `predecessor_coeff_abs` the predecessor's witness bound (`None` at the
-/// root), and `successor_inner_image_shift` whether the successor shifts its
-/// `t̂`, whose `T_T` this level's shift message carries.
-pub(crate) fn derive_shape(
-    lp: &CommittedGroupParams,
-    stored: &ProjectedL2Params,
-    opening_batch: &OpeningClaimsLayout,
-    extension_degree: usize,
-    domain_vars: usize,
-    predecessor_coeff_abs: Option<u64>,
-    successor_inner_image_shift: bool,
-) -> Result<ProjectedL2Shape, AkitaError> {
-    let mut shape = check_level(
-        lp,
-        stored,
-        opening_batch,
-        extension_degree,
-        predecessor_coeff_abs,
-    )?
-    .resolve(domain_vars)?;
-    shape.successor_inner_image_shift = successor_inner_image_shift;
-    Ok(shape)
-}
-
 /// A level that passes every check [`check_level`] runs, with what
 /// [`Self::resolve`] reads and its witness energy.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CheckedLevel {
     modulus: u128,
     live_coeff_len: usize,
@@ -200,8 +174,13 @@ pub(crate) struct CheckedLevel {
 struct OtherCells {
     /// Relation-quotient digits, balanced digits of an opening radix.
     quotient_digits: u128,
-    /// Compression digits, in `{−1, 0}`.
+    /// Compression digits, in `{−1, 0}`: the cells `I_C` of the
+    /// compression spans.
     compression_digits: u128,
+    /// Whether the level sends a flip bit, under which an honest prover
+    /// commits at most `⌊|I_C|/2⌋` cells of `−1` (Protocol: shifts and flip
+    /// bits, compression digits).
+    compression_flip: bool,
     /// Every other live cell but the compression alignment, which the
     /// prover writes as zero. Zero on an admitted level, whose witness
     /// holds only the square sets and the classes above; a class the layout
@@ -211,13 +190,18 @@ struct OtherCells {
 
 impl OtherCells {
     /// `quotient_digit_abs²` for each quotient digit, one for each
-    /// compression digit and `witness_abs²` for each of the rest. `None` on
-    /// overflow.
+    /// compression digit, or for half of them under a flip bit, and
+    /// `witness_abs²` for each of the rest. `None` on overflow.
     fn honest_energy(self, quotient_digit_abs: u128, witness_abs: u128) -> Option<u128> {
+        let compression = if self.compression_flip {
+            self.compression_digits / 2
+        } else {
+            self.compression_digits
+        };
         quotient_digit_abs
             .checked_mul(quotient_digit_abs)?
             .checked_mul(self.quotient_digits)?
-            .checked_add(self.compression_digits)?
+            .checked_add(compression)?
             .checked_add(
                 witness_abs
                     .checked_mul(witness_abs)?
@@ -234,7 +218,7 @@ fn cells_in(ranges: impl IntoIterator<Item = Range<usize>>) -> Option<u128> {
 }
 
 /// The inputs of one part's projection plan other than the round count `ν`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PartPlanInputs {
     square_norm_cap: u128,
     cell_abs_bound: u32,
@@ -479,6 +463,7 @@ pub(crate) fn check_level(
             Some(OtherCells {
                 quotient_digits,
                 compression_digits,
+                compression_flip: stored.shifts.compression_flip,
                 rest,
             })
         })
@@ -650,36 +635,6 @@ fn derive_response_shift(
     }))
 }
 
-/// Whether the projection plans the level at the Stage-2 round count
-/// `domain_vars`, once the level passes every check [`check_level`] runs.
-///
-/// # Errors
-///
-/// The refusals of [`check_level`], and [`AkitaError::InvalidSetup`] when the
-/// witness exceeds the domain.
-pub(crate) fn has_plan(
-    lp: &CommittedGroupParams,
-    stored: &ProjectedL2Params,
-    opening_batch: &OpeningClaimsLayout,
-    extension_degree: usize,
-    predecessor_coeff_abs: Option<u64>,
-    domain_vars: usize,
-) -> Result<bool, AkitaError> {
-    match check_level(
-        lp,
-        stored,
-        opening_batch,
-        extension_degree,
-        predecessor_coeff_abs,
-    )?
-    .resolve(domain_vars)
-    {
-        Ok(_) => Ok(true),
-        Err(AkitaError::UnsupportedSchedule(_)) => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 impl CheckedLevel {
     /// `E_w`: the caps of the level's square sets, which partition `I_Z`,
     /// `I_E` and `I_T`, plus the squared witness bound for each other live
@@ -690,16 +645,25 @@ impl CheckedLevel {
 
     /// `E_h`: the caps of the level's square sets, the squared balanced
     /// digit bound of the witness basis for each relation-quotient digit, one
-    /// for each compression digit, nothing for alignment and the squared
-    /// witness bound for each other live cell
-    /// ([`ProjectedWitnessEnergies::honest`](crate::ProjectedWitnessEnergies::honest)).
+    /// for each compression digit, or for half of them under a flip bit,
+    /// nothing for alignment and the squared witness bound for each other
+    /// live cell ([`ProjectedWitnessEnergies::honest`](crate::ProjectedWitnessEnergies::honest)).
     pub(crate) fn honest_witness_energy(&self) -> u128 {
         self.honest_witness_energy
     }
 
+    /// Whether the level shifts `ẑ`, `ê` or `t̂`.
+    pub(crate) const fn shifts_a_segment(&self) -> bool {
+        self.response_shift.is_some()
+            || self.opening_shift.is_some()
+            || self.inner_image_shift.is_some()
+    }
+
     /// The level's shape at the Stage-2 round count `domain_vars`: the
     /// projection domain holds the witness, and each part has a plan on a
-    /// primary topology.
+    /// primary topology. `successor_inner_image_shift` says whether the
+    /// successor shifts its `t̂`, whose `T_T` this level's shift message
+    /// carries.
     ///
     /// # Errors
     ///
@@ -707,7 +671,11 @@ impl CheckedLevel {
     /// the level at `domain_vars`: the domain is outside `MIN_NU_Z..=MAX_NU_Z`,
     /// or a part has no lift budget or only a fallback topology there.
     /// [`AkitaError::InvalidSetup`] when the witness exceeds the domain.
-    fn resolve(self, domain_vars: usize) -> Result<ProjectedL2Shape, AkitaError> {
+    pub(crate) fn resolve(
+        &self,
+        domain_vars: usize,
+        successor_inner_image_shift: bool,
+    ) -> Result<ProjectedL2Shape, AkitaError> {
         check_domain(domain_vars, self.live_coeff_len)?;
         let mut parts = Vec::with_capacity(self.parts.len());
         for (index, inputs) in self.parts.iter().enumerate() {
@@ -732,16 +700,31 @@ impl CheckedLevel {
             modulus: self.modulus,
             domain_vars,
             parts,
-            square_sets: self.square_sets,
+            square_sets: self.square_sets.clone(),
             response_planes: self.planes,
             num_chunks: self.num_chunks,
             cap_z2: self.cap_z2,
-            response_shift: self.response_shift,
+            response_shift: self.response_shift.clone(),
             compression_flip: self.compression_flip,
-            opening_shift: self.opening_shift,
-            inner_image_shift: self.inner_image_shift,
-            successor_inner_image_shift: false,
+            opening_shift: self.opening_shift.clone(),
+            inner_image_shift: self.inner_image_shift.clone(),
+            successor_inner_image_shift,
         })
+    }
+
+    /// Whether the projection plans the level at the Stage-2 round count
+    /// `domain_vars`: `false` exactly when [`Self::resolve`] refuses with
+    /// [`AkitaError::UnsupportedSchedule`].
+    ///
+    /// # Errors
+    ///
+    /// [`AkitaError::InvalidSetup`] when the witness exceeds the domain.
+    pub(crate) fn has_plan(&self, domain_vars: usize) -> Result<bool, AkitaError> {
+        match self.resolve(domain_vars, false) {
+            Ok(_) => Ok(true),
+            Err(AkitaError::UnsupportedSchedule(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }
 

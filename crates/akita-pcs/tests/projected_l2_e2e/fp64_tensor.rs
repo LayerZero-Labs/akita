@@ -17,8 +17,8 @@ use akita_cpu_backend::{CommitOutput, CpuBackend, DensePoly, GroupContext};
 use akita_error::AkitaError;
 use akita_params::{
     lagrange_weights, BasisMode, CommittedGroupBatchProfile, CommittedSourceEncoding,
-    GroupCommitPhaseParams, OpeningMethod, PolynomialGroupLayout, ProjectedL2Placement,
-    ProjectedResponseDigits, ScheduleLookupKey, PROVER_CAPACITY,
+    GroupCommitPhaseParams, OpeningMethod, PolynomialGroupLayout, ProjectedL2Levels,
+    ProjectedL2Placement, ProjectedResponseDigits, ScheduleLookupKey, PROVER_CAPACITY,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
@@ -33,13 +33,18 @@ use rand::{Rng, SeedableRng};
 type F = <fp64::Dense as CommitmentConfig>::Field;
 type E = <fp64::Dense as CommitmentConfig>::ExtField;
 
+const FOLD_LEVEL: usize = 3;
+
 const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
-    fold_level: 3,
-    response_digits: ProjectedResponseDigits::DigitNorm {
-        fold_digits: 2,
-        log_basis: 8,
+    levels: ProjectedL2Levels::At {
+        fold_level: FOLD_LEVEL,
+        response_digits: ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
     },
     outer_opening_ring_dims: &[64],
+    opening_basis_range: (3, 6),
 };
 
 /// Commitment digest, proof length and proof digest of the opening below.
@@ -108,14 +113,14 @@ fn planned_catalog() -> TrustedScheduleCatalog<Fp64DenseProjected> {
     let tensor = CommittedSourceEncoding::TensorSubfieldProjection {
         extension_degree: E::DEGREE,
     };
-    let level = &schedule.recursive_folds[PLACEMENT.fold_level - 1].params;
+    let level = &schedule.recursive_folds[FOLD_LEVEL - 1].params;
     assert!(level.projected_l2.is_some());
     assert_eq!(level.opening_method(), OpeningMethod::EvaluationTrace);
     assert_eq!(level.source_encoding, tensor);
-    let reader = &schedule.recursive_folds[PLACEMENT.fold_level].params;
+    let reader = &schedule.recursive_folds[FOLD_LEVEL].params;
     assert!(reader.projected_l2.is_none());
     assert_eq!(reader.source_encoding, tensor);
-    let witness = schedule.witness_coeff_abs(PLACEMENT.fold_level).unwrap();
+    let witness = schedule.witness_coeff_abs(FOLD_LEVEL).unwrap();
     assert!(!witness.fits_packed(), "{witness:?}");
     assert!(witness.fits_cells(PROVER_CAPACITY.cell_abs), "{witness:?}");
     let profiles = CommittedGroupBatchProfile {

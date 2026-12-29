@@ -72,8 +72,8 @@ pub use layout::{
     GroupOpenPhaseParams, GroupOpeningPlan, InnerRoleParams, IntegerQuotientBounds,
     IntegerQuotientRows, NttPrefixRequirement, OpenRoleParams, OpeningClaimsLayout, OpeningMethod,
     OuterRoleParams, PolynomialGroupLayout, PrecommittedGroupAdmissionPolicy, ProjectedCellBounds,
-    ProjectedCells, ProjectedL2Params, ProjectedL2Placement, ProjectedL2Shape, ProjectedPart,
-    ProjectedPartShape, ProjectedPiece, ProjectedResponseDigits, ProjectedShifts,
+    ProjectedCells, ProjectedL2Levels, ProjectedL2Params, ProjectedL2Placement, ProjectedL2Shape,
+    ProjectedPart, ProjectedPartShape, ProjectedPiece, ProjectedResponseDigits, ProjectedShifts,
     ProjectedSquareSet, ProjectedWitnessEnergies, RelationAddressGeometry, RelationGroupRows,
     RelationPolynomial, RelationPolynomialKind, RelationRhsLayout, RelationRowFamily,
     RelationRowGeometry, RelationWitnessGeometry, ResponsePlanes, ResponseShift, RingMatrixView,
@@ -87,7 +87,7 @@ pub use layout::{
 };
 #[cfg(feature = "binary")]
 pub use layout::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};
-pub use proof_size::FoldProofShape;
+pub use proof_size::{CheckedFoldLevel, FoldProofShape};
 pub use ring_relation_mode::{RelationCandidateTopology, RingRelationMode, RingRelationPhase};
 pub use schedule::{
     detect_field_modulus, fold_requires_coefficient_packing, r_decomp_levels,

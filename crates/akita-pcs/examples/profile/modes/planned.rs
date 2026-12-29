@@ -21,8 +21,8 @@ use akita_config::{
 use akita_error::AkitaError;
 use akita_params::{
     ChunkedWitnessCfg, CommittedGroupBatchProfile, DecompositionParams, FoldSchedule,
-    GroupCommitPhaseParams, PolynomialGroupLayout, ProjectedL2Placement, ProjectedResponseDigits,
-    ScheduleLookupKey, SisModulusProfileId,
+    GroupCommitPhaseParams, PolynomialGroupLayout, ProjectedL2Levels, ProjectedL2Placement,
+    ProjectedResponseDigits, ScheduleLookupKey, SisModulusProfileId,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
@@ -31,14 +31,17 @@ use std::time::Instant;
 
 /// The placement of `crates/akita-pcs/tests/projected_l2_e2e.rs`: fold level
 /// 2, two response digits of radix `2^8` on the digit-norm route, and B and D
-/// rings from 64 to 256.
+/// rings 64, 128 and 256 for the level's projected-L2 forms.
 const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
-    fold_level: 2,
-    response_digits: ProjectedResponseDigits::DigitNorm {
-        fold_digits: 2,
-        log_basis: 8,
+    levels: ProjectedL2Levels::At {
+        fold_level: 2,
+        response_digits: ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
     },
     outer_opening_ring_dims: &[64, 128, 256],
+    opening_basis_range: (3, 6),
 };
 
 const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();

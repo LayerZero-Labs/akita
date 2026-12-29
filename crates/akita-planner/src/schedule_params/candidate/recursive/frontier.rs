@@ -5,7 +5,7 @@ pub(super) fn derive_fold_candidate_frontier(
     setup_prefix: RecursiveSetupPrefix<'_>,
     split_bounds: SplitBoundPolicy,
     relation_domain: RelationSearchDomain,
-) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
+) -> Result<Vec<FoldCandidate>, AkitaError> {
     let Some(search) = prepare_recursive_level_search(&request, setup_prefix)? else {
         return Ok(Vec::new());
     };
@@ -115,10 +115,11 @@ pub(super) fn derive_fold_candidate_frontier(
             SuccessorPolicy::RequireContraction,
         )?;
     }
-    candidates.extend(projected::projected_level_candidates(
-        &request,
-        &search,
-        UniversalSeeds::Walk(relation_domain),
-    )?);
-    Ok(candidates)
+    let projected_forms =
+        projected::projected_level_candidates(&request, &search, relation_domain)?;
+    Ok(candidates
+        .into_iter()
+        .map(|(params, next_witness_len)| FoldCandidate::unchecked(params, next_witness_len))
+        .chain(projected_forms)
+        .collect())
 }

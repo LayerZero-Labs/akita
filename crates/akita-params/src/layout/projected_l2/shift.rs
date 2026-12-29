@@ -177,7 +177,6 @@ impl FieldSegmentShiftForm {
     /// `⌈n·((δ' − 1)·(b² + 2)/12 + h²)⌉`, with `h = b/2 + 1` under
     /// [`Self::TopCarry`] and `h = 1`, the carry, under [`Self::CarryPlane`].
     /// `None` on overflow or below radix 2.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn segment_cap(self, digits: GadgetDigits, scalars: u128) -> Option<u128> {
         let lower_planes = u128::try_from(digits.num_digits.checked_sub(1)?).ok()?;
         let half = super::projected_digit_abs(digits.log_basis).ok()?;

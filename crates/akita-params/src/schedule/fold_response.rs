@@ -637,12 +637,10 @@ fn inner_digit_abs(group: &GroupOpenPhaseParams) -> Result<u64, AkitaError> {
 fn committed_source_energy(
     encoding: CommittedSourceEncoding,
     witness_energy: u128,
-) -> Result<u128, AkitaError> {
+) -> Option<u128> {
     match encoding {
-        CommittedSourceEncoding::CanonicalCoefficientTable => Ok(witness_energy),
-        CommittedSourceEncoding::TensorSubfieldProjection { .. } => witness_energy
-            .checked_mul(2)
-            .ok_or_else(|| AkitaError::InvalidSetup("committed source energy overflows".into())),
+        CommittedSourceEncoding::CanonicalCoefficientTable => Some(witness_energy),
+        CommittedSourceEncoding::TensorSubfieldProjection { .. } => witness_energy.checked_mul(2),
     }
 }
 
@@ -748,14 +746,16 @@ impl TerminalFoldParams {
         extension_degree: usize,
         witness_energy: u128,
     ) -> Result<u128, AkitaError> {
-        let source_energy = committed_source_energy(
+        committed_source_energy(
             FoldSuccessor::Terminal(self).committed_source_encoding(extension_degree),
             witness_energy,
-        )?;
-        crate::projected_acceptance_cap(
-            self.fold_challenge_config.challenge_l2_sq_max(),
-            source_energy,
         )
+        .and_then(|source_energy| {
+            crate::projected_acceptance_cap(
+                self.fold_challenge_config.challenge_l2_sq_max(),
+                source_energy,
+            )
+        })
         .ok_or_else(|| AkitaError::InvalidSetup("terminal acceptance cap overflows".into()))
     }
 }
@@ -952,12 +952,14 @@ impl CommittedGroupParams {
     /// floor from it (`specs/projected-l2-norm-check.md`, Completeness). The
     /// audit refuses a projected-L2 level whose cap is below it; no
     /// soundness check reads it, because the cap bounds only completeness.
+    /// `None` when the energy overflows `u128`.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the source bound is not
-    /// representable or the energy overflows `u128`.
-    pub fn honest_source_energy(&self, source: HonestSource) -> Result<u128, AkitaError> {
+    /// representable, and the errors of
+    /// [`CommittedSourceContract::source_norms`].
+    pub fn honest_source_energy(&self, source: HonestSource) -> Result<Option<u128>, AkitaError> {
         let own = self.own_group();
         let predecessor_coeff_abs = match source {
             HonestSource::Root(contract) => match contract.class() {
@@ -973,17 +975,22 @@ impl CommittedGroupParams {
                             own.profile.inner.matrix.ring_dimension(),
                             logical_len,
                         )
-                        .map(|norms| norms.l2_sq);
+                        .map(|norms| Some(norms.l2_sq));
                 }
                 CommittedSourceClass::BalancedSignedDigit => None,
             },
             HonestSource::Coefficients(abs) => Some(abs),
             HonestSource::ProjectedL2 {
                 honest_witness_energy,
-            } => return committed_source_energy(self.source_encoding, honest_witness_energy),
+            } => {
+                return Ok(committed_source_energy(
+                    self.source_encoding,
+                    honest_witness_energy,
+                ))
+            }
         };
         let abs = u128::from(self.own_source_abs(predecessor_coeff_abs)?);
-        [
+        Ok([
             own.num_live_blocks() as u128,
             own.profile.group.num_polynomials() as u128,
             own.profile.inner.matrix.input_width() as u128,
@@ -992,8 +999,7 @@ impl CommittedGroupParams {
             abs,
         ]
         .into_iter()
-        .try_fold(1u128, u128::checked_mul)
-        .ok_or_else(|| AkitaError::InvalidSetup("honest source energy overflows u128".into()))
+        .try_fold(1u128, u128::checked_mul))
     }
 
     /// Extension seam: projected L2 norm check (#538). Whether this fold's
@@ -1026,9 +1032,11 @@ impl CommittedGroupParams {
         let Some((_, reach)) = self.fold_acceptance(self.own_group()).digit_range else {
             return Ok(true);
         };
-        let source_energy = self.honest_source_energy(HonestSource::ProjectedL2 {
-            honest_witness_energy,
-        })?;
+        let source_energy = self
+            .honest_source_energy(HonestSource::ProjectedL2 {
+                honest_witness_energy,
+            })?
+            .ok_or_else(|| AkitaError::InvalidSetup("fold source energy overflows u128".into()))?;
         let coefficients = self
             .num_fold_coeffs()
             .checked_mul(self.witness_chunk.num_chunks as u128)

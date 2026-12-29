@@ -5,8 +5,9 @@ use akita_config::{policy_of, CommitmentConfig};
 use akita_params::sis::InnerCommitSecurityRoute;
 use akita_params::{
     ChunkedWitnessCfg, CommitmentPayloadMode, CommitmentSliceCount, CompressionChainPlan,
-    FoldPredecessor, FoldProofShape, MultiChunkProfileId, ProjectedResponseDigits,
-    WitnessChunkShape, WitnessCoeffBound, WitnessTailShape, MAX_WITNESS_CHUNKS,
+    FoldPredecessor, FoldProofShape, MultiChunkProfileId, ProjectedL2Levels, ProjectedL2Placement,
+    ProjectedResponseDigits, ProjectedShifts, WitnessChunkShape, WitnessCoeffBound,
+    WitnessTailShape, MAX_WITNESS_CHUNKS,
 };
 
 const PREDECESSOR_LOG_BASIS: u32 = 3;
@@ -17,10 +18,19 @@ fn placed_policy(
     response_digits: ProjectedResponseDigits,
     fold_level: usize,
 ) -> Option<PlannerPolicy> {
-    let placement = ProjectedL2Placement {
+    policy_placing(ProjectedL2Levels::At {
         fold_level,
         response_digits,
+    })
+}
+
+/// The dense fp128 policy at `2^16` placing projected-L2 levels at `levels`;
+/// `None` in a build without the `projected-l2` feature.
+fn policy_placing(levels: ProjectedL2Levels) -> Option<PlannerPolicy> {
+    let placement = ProjectedL2Placement {
+        levels,
         outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 6),
     };
     if !crate::projected_l2_build() {
         return None;
@@ -58,6 +68,10 @@ fn level_request(
         fold_level,
         source_moment,
         relation_traversal_order: RelationTraversalOrder::Canonical,
+        projected_ancestor: None,
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     }
 }
@@ -67,9 +81,12 @@ fn level_request(
 /// `projected-l2` feature.
 fn packed_policy<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> Option<PlannerPolicy> {
     let placement = ProjectedL2Placement {
-        fold_level: 1,
-        response_digits: ProjectedResponseDigits::Direct,
+        levels: ProjectedL2Levels::At {
+            fold_level: 1,
+            response_digits: ProjectedResponseDigits::Direct,
+        },
         outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 6),
     };
     if !crate::projected_l2_build() {
         return None;
@@ -120,6 +137,10 @@ fn packed_request(
         fold_level: 1,
         source_moment: None,
         relation_traversal_order: RelationTraversalOrder::Canonical,
+        projected_ancestor: None,
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     }
 }
@@ -145,7 +166,7 @@ fn two_chunk_request(policy: &PlannerPolicy) -> RecursiveCandidateRequest<'_> {
 fn packed_folds(
     request: RecursiveCandidateRequest<'_>,
     fold_policy: FoldCandidatePolicy,
-) -> Vec<(CommittedGroupParams, usize)> {
+) -> Vec<FoldCandidate> {
     derive_fold_candidates(
         request,
         RecursiveFoldWork::direct(RelationSearchDomain::QuotientOnly),
@@ -155,7 +176,7 @@ fn packed_folds(
 }
 
 /// The fold candidates the suffix search plans for `request`.
-fn planned_folds(request: RecursiveCandidateRequest<'_>) -> Vec<(CommittedGroupParams, usize)> {
+fn planned_folds(request: RecursiveCandidateRequest<'_>) -> Vec<FoldCandidate> {
     derive_recursive_candidate_views(
         request,
         FoldCandidatePolicy::Best,
@@ -166,44 +187,65 @@ fn planned_folds(request: RecursiveCandidateRequest<'_>) -> Vec<(CommittedGroupP
 }
 
 /// The projected-L2 forms among `folds`.
-fn projected(folds: Vec<(CommittedGroupParams, usize)>) -> Vec<(CommittedGroupParams, usize)> {
+fn projected(folds: Vec<FoldCandidate>) -> Vec<FoldCandidate> {
     folds
         .into_iter()
-        .filter(|(params, _)| params.projected_l2.is_some())
+        .filter(|fold| fold.params.projected_l2.is_some())
         .collect()
 }
 
 /// The projected-L2 forms the search plans at fold `fold_level` of the dense
-/// fp128 plan at `2^16` under a placement of `response_digits` there, each
-/// with its next witness length; `None` when the build refuses the placement.
+/// fp128 plan at `2^16` under a placement of `response_digits` there; `None`
+/// when the build refuses the placement.
 fn projected_forms(
     response_digits: ProjectedResponseDigits,
     fold_level: usize,
-) -> Option<Vec<(CommittedGroupParams, usize)>> {
+) -> Option<Vec<FoldCandidate>> {
     let policy = placed_policy(response_digits, fold_level)?;
     Some(projected(planned_folds(level_request(
         &policy, fold_level, 494_848, None,
     ))))
 }
 
-/// Derive each form's shape at its predecessor's balanced-digit bound.
-fn derive_shapes(
-    forms: &[(CommittedGroupParams, usize)],
+/// Each form's shape at its predecessor's balanced-digit bound, which the
+/// level check the form carries gives, as the suffix search reuses it for the
+/// form's witness energy and at every edge.
+fn derive_shapes(forms: &[FoldCandidate], extension_degree: usize) -> Vec<FoldProofShape> {
+    derive_shapes_after(
+        forms,
+        extension_degree,
+        FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
+            akita_params::balanced_signed_digit_abs_bound(PREDECESSOR_LOG_BASIS).unwrap(),
+        )),
+    )
+}
+
+/// [`derive_shapes`] after `predecessor`.
+fn derive_shapes_after(
+    forms: &[FoldCandidate],
     extension_degree: usize,
+    predecessor: FoldPredecessor,
 ) -> Vec<FoldProofShape> {
-    let predecessor = FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
-        akita_params::balanced_signed_digit_abs_bound(PREDECESSOR_LOG_BASIS).unwrap(),
-    ));
     forms
         .iter()
-        .map(|(params, next_witness_len)| {
+        .map(|fold| {
+            let params = &fold.params;
             let opening_layout = params
                 .opening_layout_for_final_group(params.group())
                 .unwrap();
             let relation_geometry = params
-                .relation_address_geometry(&opening_layout, extension_degree, 1, *next_witness_len)
+                .relation_address_geometry(
+                    &opening_layout,
+                    extension_degree,
+                    1,
+                    fold.next_witness_len,
+                )
                 .unwrap();
-            FoldProofShape::derive(
+            let checked_level =
+                CheckedFoldLevel::new(params, &opening_layout, extension_degree, predecessor)
+                    .unwrap();
+            assert_eq!(fold.checked_level.as_ref(), Some(&checked_level));
+            let shape = FoldProofShape::derive(
                 params,
                 &opening_layout,
                 extension_degree,
@@ -211,7 +253,12 @@ fn derive_shapes(
                 predecessor,
                 None,
             )
-            .unwrap()
+            .unwrap();
+            assert_eq!(
+                checked_level.proof_shape(relation_geometry, None).unwrap(),
+                shape
+            );
+            shape
         })
         .collect()
 }
@@ -219,7 +266,8 @@ fn derive_shapes(
 /// A response digit of radix `2^15` fits the prover's `i16` cells and one of
 /// radix `2^16` does not (`ProverCapacity::admit_fold`), so radix 8 and radix
 /// 15 have projected-L2 forms and radix 16 none; a one-digit response takes
-/// the opening radix. Every form derives its shape at its predecessor's bound.
+/// the opening radix. Every form derives its shape at its predecessor's bound
+/// from the level check it carries.
 #[test]
 fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
     let digit_norm = |log_basis| ProjectedResponseDigits::DigitNorm {
@@ -231,7 +279,7 @@ fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
     };
     let extension_degree =
         policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked()).claim_ext_degree;
-    let derive_all = |forms: Vec<(CommittedGroupParams, usize)>| {
+    let derive_all = |forms: Vec<FoldCandidate>| {
         derive_shapes(&forms, extension_degree);
         forms.len()
     };
@@ -265,10 +313,7 @@ fn a_projected_level_needs_a_pool_exhaustion_margin_at_two_more_levels() {
 
 /// A projected-L2 level reads no source moment, so both fold searches plan the
 /// same projected-L2 forms whether or not the request carries one, though the
-/// moment changes the level's best L∞ forms, which seed the projected-L2
-/// forms when no moment is read. Each search walks the level's splits once
-/// without a moment ([`super::super::UNIVERSAL_SPLIT_WALKS`]), so its seeds
-/// are the frontier of that walk.
+/// moment changes the level's L∞ forms.
 #[test]
 fn projected_forms_do_not_read_the_source_moment() {
     let Some(policy) = placed_policy(
@@ -282,46 +327,172 @@ fn projected_forms_do_not_read_the_source_moment() {
     };
     let moment = SourceMomentEstimate::new(256);
     let request = |source_moment| level_request(&policy, 2, 300_000, source_moment);
-    let universal_walks = |plan: &dyn Fn() -> Vec<(CommittedGroupParams, usize)>| {
-        super::super::UNIVERSAL_SPLIT_WALKS.with(|walks| walks.set(0));
-        let folds = plan();
-        let walks = super::super::UNIVERSAL_SPLIT_WALKS.with(std::cell::Cell::get);
-        (folds, walks)
-    };
-    let views = |source_moment| universal_walks(&|| planned_folds(request(source_moment)));
+    let views = |source_moment| planned_folds(request(source_moment));
     let best = |source_moment| {
-        universal_walks(&|| {
-            derive_fold_candidates(
-                request(source_moment),
-                RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced),
-                FoldCandidatePolicy::Best,
-            )
-            .unwrap()
-        })
+        derive_fold_candidates(
+            request(source_moment),
+            RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced),
+            FoldCandidatePolicy::Best,
+        )
+        .unwrap()
     };
-    let (forms, walks) = views(None);
-    let forms = projected(forms);
+    let forms = projected(views(None));
     assert!(!forms.is_empty());
-    assert_eq!(walks, 1);
-    for (folds, walks) in [views(moment), best(None), best(moment)] {
+    for folds in [views(moment), best(None), best(moment)] {
         assert_eq!(projected(folds), forms);
-        assert_eq!(walks, 1);
     }
-    let linf = |folds: Vec<(CommittedGroupParams, usize)>| {
+    let linf = |folds: Vec<FoldCandidate>| {
         folds
             .into_iter()
-            .filter(|(params, _)| {
-                params.projected_l2.is_none()
+            .filter(|fold| {
+                fold.params.projected_l2.is_none()
                     && !matches!(
-                        params.inner().matrix.security_route(),
+                        fold.params.inner().matrix.security_route(),
                         InnerCommitSecurityRoute::L2 { .. }
                     )
             })
             .collect::<Vec<_>>()
     };
-    let modeled = linf(best(moment).0);
+    let modeled = linf(best(moment));
     assert!(!modeled.is_empty());
-    assert_ne!(modeled, linf(best(None).0));
+    assert_ne!(modeled, linf(best(None)));
+}
+
+/// A placed level offers each projected-L2 form unshifted and with the
+/// shifts its level admits. At an evaluation-trace fold after the root that
+/// reads balanced digits on a raw payload, a shifted form shifts the
+/// response, on the digit-norm route, and the opening digits, whose 43
+/// digits of radix `2^3` keep a top-carry shift balanced at the fp128
+/// modulus; not the inner-image digits, which only a projected-L2
+/// predecessor shifts, and no flip bit, which needs a compressed payload.
+#[test]
+fn a_placed_level_offers_its_forms_unshifted_and_shifted() {
+    let Some(forms) = projected_forms(
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
+        2,
+    ) else {
+        return;
+    };
+    let shifts = |fold: &FoldCandidate| fold.params.projected_l2.as_ref().unwrap().shifts;
+    let (unshifted, shifted): (Vec<_>, Vec<_>) =
+        forms.iter().partition(|fold| shifts(fold).is_none());
+    assert!(!unshifted.is_empty() && !shifted.is_empty());
+    for fold in shifted {
+        assert_eq!(fold.params.open().digits.num_digits, 43);
+        assert_eq!(
+            shifts(fold),
+            ProjectedShifts {
+                response: true,
+                compression_flip: false,
+                opening: true,
+                inner_image: false,
+            }
+        );
+    }
+}
+
+/// Where a top-carry shift would leave the balanced range, a shifted form
+/// stores a carry plane: at opening radix `2^4`, whose 32 digits span the
+/// 128-bit fp128 field, a form that shifts its opening digits stores 33 of
+/// them, and every other form 32.
+#[test]
+fn a_shifted_form_stores_a_carry_plane_where_a_top_carry_shift_is_unbalanced() {
+    let Some(policy) = placed_policy(
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
+        2,
+    ) else {
+        return;
+    };
+    let forms = projected(planned_folds(RecursiveCandidateRequest {
+        log_basis_open: 4,
+        ..level_request(&policy, 2, 494_848, None)
+    }));
+    let shifts_opening =
+        |fold: &FoldCandidate| fold.params.projected_l2.as_ref().unwrap().shifts.opening;
+    assert!(forms.iter().any(shifts_opening));
+    for fold in &forms {
+        let expected = if shifts_opening(fold) { 33 } else { 32 };
+        assert_eq!(fold.params.open().digits.num_digits, expected);
+        assert_eq!(fold.params.outer().digits.num_digits, 32);
+    }
+}
+
+/// Under a placement at every level, a level reading a projected-L2 witness
+/// offers projected-L2 forms of its own: each reads the witness at its closed
+/// bound, and some shift its inner-image digits, which only a projected-L2
+/// predecessor's forms shift. A placement at one level offers none there.
+#[test]
+fn an_every_level_placement_chains_projected_levels() {
+    let (Some(every), Some(at_fold_2)) = (
+        policy_placing(ProjectedL2Levels::Every),
+        placed_policy(
+            ProjectedResponseDigits::DigitNorm {
+                fold_digits: 2,
+                log_basis: 8,
+            },
+            2,
+        ),
+    ) else {
+        return;
+    };
+    let producer = projected(planned_folds(level_request(&every, 1, 494_848, None)))
+        .into_iter()
+        .next()
+        .unwrap();
+    let energies = producer
+        .checked_level
+        .as_ref()
+        .unwrap()
+        .projected_witness_energies()
+        .unwrap();
+    let source = ProjectedSource {
+        abs: producer
+            .params
+            .witness_coeff_abs(akita_params::balanced_signed_digit_abs_bound(
+                PREDECESSOR_LOG_BASIS,
+            ))
+            .unwrap()
+            .abs(),
+        energy: energies.witness,
+        honest_energy: energies.honest,
+    };
+    let horizon =
+        AttemptMargin::horizon(producer.params.projected_attempt_loss().unwrap().unwrap());
+    let log_basis = producer.params.open().digits.log_basis;
+    let reading = |policy| RecursiveCandidateRequest {
+        source: crate::InnerBasisSource::ProjectedCells {
+            log_basis,
+            coeff_abs: source.abs,
+            honest_energy: source.honest_energy,
+        },
+        log_basis_inner: log_basis,
+        log_basis_open: log_basis,
+        projected_ancestor: Some(ProjectedAncestor {
+            source: Some(source),
+            horizon,
+        }),
+        ..level_request(policy, 2, producer.next_witness_len, None)
+    };
+    let chained = projected(planned_folds(reading(&every)));
+    assert!(chained.iter().any(|fold| fold
+        .params
+        .projected_l2
+        .as_ref()
+        .unwrap()
+        .shifts
+        .inner_image));
+    derive_shapes_after(
+        &chained,
+        every.claim_ext_degree,
+        FoldPredecessor::Level(WitnessCoeffBound::Closed(source.abs)),
+    );
+    assert!(projected(planned_folds(reading(&at_fold_2))).is_empty());
 }
 
 /// Both fold paths and the combined view plan the same projected-L2 forms at
@@ -410,9 +581,9 @@ fn packed_forms_draw_at_the_challenge_subring() {
             FoldCandidatePolicy::Best,
         ))
     };
-    let filters = |forms: &[(CommittedGroupParams, usize)], s| {
+    let filters = |forms: &[FoldCandidate], s| {
         let mut filters = Vec::new();
-        for (params, _) in forms {
+        for FoldCandidate { params, .. } in forms {
             let config = params.own_group().opening.fold_challenge_config;
             assert!(config.is_production_for_ring_dim(s), "{config:?}");
             let stored = params.projected_l2.as_ref().unwrap();
@@ -427,7 +598,7 @@ fn packed_forms_draw_at_the_challenge_subring() {
         filters(&at_128, 128),
         [ChallengeFilter::Unfiltered, ChallengeFilter::Certified]
     );
-    for (params, _) in &at_128 {
+    for FoldCandidate { params, .. } in &at_128 {
         let a = params.inner().matrix;
         let gamma = params
             .own_group()
@@ -467,7 +638,7 @@ fn a_two_chunk_packed_level_bounds_each_chunks_response() {
     ));
     assert!(!forms.is_empty());
     let shapes = derive_shapes(&forms, policy.claim_ext_degree);
-    for ((params, _), shape) in forms.iter().zip(&shapes) {
+    for (FoldCandidate { params, .. }, shape) in forms.iter().zip(&shapes) {
         assert_eq!(params.witness_chunk.num_chunks, 2);
         let responses: Vec<_> = shape
             .projected_l2()
@@ -551,8 +722,8 @@ fn a_compressed_level_refuses_a_form_whose_b_image_outgrows_the_ladder() {
     let slicing = |projected: bool| {
         let mut slicing: Vec<_> = folds
             .iter()
-            .filter(|(params, _)| params.projected_l2.is_some() == projected)
-            .map(|(params, _)| {
+            .filter(|fold| fold.params.projected_l2.is_some() == projected)
+            .map(|FoldCandidate { params, .. }| {
                 (
                     params.outer_slice_count(),
                     params.outer().matrix.output_rank(),

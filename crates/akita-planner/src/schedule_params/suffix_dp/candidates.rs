@@ -15,10 +15,11 @@ use crate::{
 
 use super::{
     derive_fold_candidates, derive_recursive_candidate_views, derive_terminal_candidates,
-    dimension_candidates, precommit_openings::packing_precommit_opening_products,
-    projected_root_candidates, suffix_opening_layout, CandidateInnerRoute, CandidateLayoutGuide,
-    FoldCandidatePolicy, RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide,
-    SetupPrefixSearchCache, SplitBoundPolicy, SuffixCtx, SuffixState,
+    dimension_candidates, placed_dimension_candidates,
+    precommit_openings::packing_precommit_opening_products, suffix_opening_layout,
+    CandidateInnerRoute, CandidateLayoutGuide, FoldCandidate, FoldCandidatePolicy,
+    RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
+    SplitBoundPolicy, SuffixCtx, SuffixState,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,16 +58,15 @@ struct OpeningWork {
     /// One opening per class; `None` defers a large product to witness ranking.
     precommitted_class_openings: Option<Vec<crate::schedule_params::PlannerOpeningCandidate>>,
     purpose: OpeningPurpose,
-}
-
-pub(super) struct RawFoldCandidate {
-    pub(super) params: CommittedGroupParams,
-    pub(super) next_witness_len: usize,
+    /// Extension seam: projected L2 norm check (#538). Whether only the
+    /// level's projected-L2 forms may take `dimensions`
+    /// ([`level_dimension_domain`]).
+    projected_only: bool,
 }
 
 pub(super) struct GeneratedCandidates {
     pub(super) terminal: Vec<CommittedGroupParams>,
-    pub(super) folds: Vec<RawFoldCandidate>,
+    pub(super) folds: Vec<FoldCandidate>,
 }
 
 pub(super) struct CandidateDomain<'a> {
@@ -78,7 +78,13 @@ pub(super) struct CandidateDomain<'a> {
     pub(super) opening_layout: OpeningClaimsLayout,
     inner_source: crate::InnerBasisSource,
     inner_basis_range: std::ops::RangeInclusive<u32>,
-    pub(super) opening_basis_range: std::ops::RangeInclusive<u32>,
+    opening_basis_range: std::ops::RangeInclusive<u32>,
+    /// Extension seam: projected L2 norm check (#538). The opening radices
+    /// the level's projected-L2 forms take
+    /// ([`akita_params::ProjectedL2Placement::opening_basis_range`]) at a
+    /// level the offer names; an offer that chains projected-L2 levels does
+    /// not hold them to the witness basis the level reads.
+    projected_opening_basis_range: Option<std::ops::RangeInclusive<u32>>,
     opening_work: Vec<OpeningWork>,
     fold_policy: FoldCandidatePolicy,
     pub(super) require_child_fold: bool,
@@ -89,6 +95,73 @@ pub(crate) const fn state_allows_terminal_seed(
     has_incoming_setup_prefix: bool,
 ) -> bool {
     !is_root_level && !has_incoming_setup_prefix
+}
+
+/// Extension seam: projected L2 norm check (#538). The dimensions of
+/// `state`'s level, each with whether only the level's projected-L2 forms may
+/// take it. A placement's rings widen B and D only where a projected-L2 level
+/// needs them: at a level the offer names, for that level's projected-L2
+/// forms alone, and after a projected-L2 level that took a B or D ring
+/// outside the policy's domain, which bounds every later level's ring
+/// (`SuffixState::dimension_ceiling`), for the dimensions that keep that
+/// ring. Every other dimension is the policy's ([`dimension_candidates`]), in
+/// the policy's order. A replayed level takes the replay's rings alone.
+fn level_dimension_domain(
+    ctx: &SuffixCtx<'_>,
+    state: SuffixState<'_>,
+) -> Result<Vec<(CommitmentRingDims, bool)>, AkitaError> {
+    let policy = ctx.policy;
+    let ceiling = state.dimension_ceiling;
+    if let Some(dims) = ctx
+        .projected_l2_replay
+        .and_then(|replay| replay.dimensions_at(state.level, ceiling))
+    {
+        return Ok(vec![(dims, false)]);
+    }
+    let mut ordinary = dimension_candidates(policy, state.level, ceiling)?;
+    let Some(placement) = policy.projected_l2 else {
+        return Ok(ordinary.into_iter().map(|dims| (dims, false)).collect());
+    };
+    let schedule = policy.ring_dimension_schedule;
+    let forced = |ring: usize, policy_domain: &[usize]| {
+        (state.projected.is_some()
+            && placement.outer_opening_ring_dims.contains(&ring)
+            && !policy_domain.contains(&ring))
+        .then_some(ring)
+    };
+    let forced_b = forced(ceiling.d_b(), schedule.potential_b_dimensions);
+    let forced_d = forced(ceiling.d_d(), schedule.potential_d_dimensions);
+    let forced_rings: Vec<usize> = forced_b.into_iter().chain(forced_d).collect();
+    if !forced_rings.is_empty() {
+        for dims in placed_dimension_candidates(policy, &forced_rings, state.level, ceiling) {
+            if (Some(dims.d_b()) == forced_b || Some(dims.d_d()) == forced_d)
+                && !ordinary.contains(&dims)
+            {
+                ordinary.push(dims);
+            }
+        }
+    }
+    let projected_only = if ctx
+        .projected_l2_offer
+        .is_some_and(|offer| offer.offers_at(state.level))
+    {
+        placed_dimension_candidates(
+            policy,
+            placement.outer_opening_ring_dims,
+            state.level,
+            ceiling,
+        )
+        .into_iter()
+        .filter(|dims| !ordinary.contains(dims))
+        .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(ordinary
+        .into_iter()
+        .map(|dims| (dims, false))
+        .chain(projected_only.into_iter().map(|dims| (dims, true)))
+        .collect())
 }
 
 /// Enumerate the method/dimension work for one suffix state.
@@ -118,13 +191,13 @@ fn opening_work_domain(
 
     let fold_constraint = root_main_constraint.or(guide_fold);
     let dimension_domain = if let Some(constraint) = fold_constraint {
-        vec![constraint.role_dims()]
+        vec![(constraint.role_dims(), false)]
     } else if let Some(terminal) = guide_terminal {
-        vec![CommitmentRingDims::uniform(terminal.d_a())]
+        vec![(CommitmentRingDims::uniform(terminal.d_a()), false)]
     } else {
-        dimension_candidates(policy, state.level, state.dimension_ceiling)?
+        level_dimension_domain(ctx, state)?
     };
-    for dimensions in dimension_domain {
+    for (dimensions, projected_only) in dimension_domain {
         if root_level_key.is_some_and(|root_key| {
             !crate::schedule_params::precommitted_groups_support_opening_dimension(
                 root_key.precommitteds.iter(),
@@ -215,6 +288,7 @@ fn opening_work_domain(
                             opening: trace_opening,
                             precommitted_class_openings: Some(precommitted_class_openings),
                             purpose,
+                            projected_only,
                         });
                     }
                 }
@@ -230,6 +304,7 @@ fn opening_work_domain(
                             opening,
                             precommitted_class_openings: Some(assignment.clone()),
                             purpose: OpeningPurpose::FoldOnly,
+                            projected_only,
                         });
                     }
                 }
@@ -238,12 +313,14 @@ fn opening_work_domain(
                     opening,
                     precommitted_class_openings: None,
                     purpose: OpeningPurpose::FoldOnly,
+                    projected_only,
                 }),
                 None => packing_work.push(OpeningWork {
                     dimensions,
                     opening,
                     precommitted_class_openings: Some(Vec::new()),
                     purpose: OpeningPurpose::FoldOnly,
+                    projected_only,
                 }),
             }
         }
@@ -529,10 +606,11 @@ impl<'a> CandidateDomain<'a> {
             crate::schedule_params::root_inner_basis_source(ctx.root_source_contract.ok_or_else(
                 || AkitaError::InvalidSetup("root batch is missing its source contract".into()),
             )?)
-        } else if let Some(coeff_abs) = state.projected_source_abs() {
+        } else if let Some(source) = state.projected_source() {
             crate::InnerBasisSource::ProjectedCells {
                 log_basis: state.current_lb,
-                coeff_abs,
+                coeff_abs: source.abs,
+                honest_energy: source.honest_energy,
             }
         } else {
             crate::InnerBasisSource::BalancedDigits {
@@ -592,6 +670,20 @@ impl<'a> CandidateDomain<'a> {
         };
         let require_child_fold =
             root_level_key.is_some_and(|root_key| !root_key.precommitteds.is_empty());
+        let projected_opening_basis_range = match (policy.projected_l2, ctx.projected_l2_offer) {
+            (Some(placement), Some(offer))
+                if guided_bases.is_none() && offer.offers_at(state.level) =>
+            {
+                let (min, max) = placement.opening_basis_range;
+                let min = if offer.chains() {
+                    min
+                } else {
+                    min.max(state.current_lb)
+                };
+                Some(min..=max)
+            }
+            _ => None,
+        };
 
         Ok(Self {
             root_level_key,
@@ -603,10 +695,33 @@ impl<'a> CandidateDomain<'a> {
             inner_source,
             inner_basis_range: min_inner_basis..=max_inner_basis,
             opening_basis_range: min_open_basis.max(state.current_lb)..=max_open_basis,
+            projected_opening_basis_range,
             opening_work,
             fold_policy,
             require_child_fold,
         })
+    }
+
+    /// The opening radices the level searches, ascending, each with whether
+    /// its L∞ forms and terminals take it; the others are offered only to
+    /// projected-L2 forms.
+    pub(super) fn opening_bases(&self) -> Vec<(u32, bool)> {
+        let mut bases: Vec<u32> = self
+            .opening_basis_range
+            .clone()
+            .chain(
+                self.projected_opening_basis_range
+                    .clone()
+                    .into_iter()
+                    .flatten(),
+            )
+            .collect();
+        bases.sort_unstable();
+        bases.dedup();
+        bases
+            .into_iter()
+            .map(|basis| (basis, self.opening_basis_range.contains(&basis)))
+            .collect()
     }
 
     pub(super) fn generate_recursive_for_opening_basis(
@@ -614,19 +729,19 @@ impl<'a> CandidateDomain<'a> {
         ctx: &SuffixCtx<'_>,
         state: SuffixState<'_>,
         open_lb: u32,
+        linf_opening: bool,
         setup_prefixes: &mut SetupPrefixSearchCache,
     ) -> Result<GeneratedCandidates, AkitaError> {
         let policy = ctx.policy;
         let incoming_setup_prefix = state.topology.incoming_setup_prefix();
         let raw_at_placement = ctx.projected_l2_route.requires_raw_payload_at_placement()
-            && policy
-                .projected_l2
-                .is_some_and(|placement| placement.fold_level == state.level);
+            && ctx.projected_l2_route.required_level(policy) == Some(state.level);
         let mut terminal = Vec::new();
         let mut folds = Vec::new();
 
         for inner_lb in self.inner_basis_range.clone() {
             for work in &self.opening_work {
+                let projected_only = work.projected_only || !linf_opening;
                 for &payload_mode in state
                     .topology
                     .payload_phase()
@@ -662,6 +777,8 @@ impl<'a> CandidateDomain<'a> {
                         fold_level: state.level,
                         source_moment: state.source_moment,
                         relation_traversal_order: ctx.relation_traversal_order,
+                        projected_ancestor: state.projected,
+                        projected_l2_offer: ctx.projected_l2_offer,
                         guide,
                     };
                     let relation_domain = state
@@ -680,34 +797,33 @@ impl<'a> CandidateDomain<'a> {
                             relation_domain,
                         )?;
                         terminal.extend(views.terminal.into_iter().filter_map(|params| {
-                            (!self.adaptation_guided
-                                || self.guide_terminal.is_some_and(|guide| {
-                                    terminal_candidate_matches_guide(&params, guide)
-                                }))
+                            (!projected_only
+                                && (!self.adaptation_guided
+                                    || self.guide_terminal.is_some_and(|guide| {
+                                        terminal_candidate_matches_guide(&params, guide)
+                                    })))
                             .then_some(params)
                         }));
-                        for (candidate, next_witness_len) in views.folds {
-                            if !relation_domain.admits(candidate.ring_relation_mode) {
+                        for candidate in views.folds {
+                            if !relation_domain.admits(candidate.params.ring_relation_mode) {
                                 return Err(AkitaError::InvalidSetup(
                                     "combined recursive view emitted a fold outside its relation domain"
                                         .into(),
                                 ));
                             }
-                            if self.adaptation_guided
-                                && !self.guide_fold.is_some_and(|guide| {
-                                    recursive_candidate_matches_guide(&candidate, guide)
-                                })
+                            if (projected_only && candidate.params.projected_l2.is_none())
+                                || (self.adaptation_guided
+                                    && !self.guide_fold.is_some_and(|guide| {
+                                        recursive_candidate_matches_guide(&candidate.params, guide)
+                                    }))
                             {
                                 continue;
                             }
-                            folds.push(RawFoldCandidate {
-                                params: candidate,
-                                next_witness_len,
-                            });
+                            folds.push(candidate);
                         }
                         continue;
                     }
-                    if work.purpose.allows_terminal() {
+                    if work.purpose.allows_terminal() && !projected_only {
                         terminal.extend(
                             derive_terminal_candidates(request)?
                                 .into_iter()
@@ -730,18 +846,16 @@ impl<'a> CandidateDomain<'a> {
                     };
                     let level_candidates =
                         derive_fold_candidates(request, fold_work, self.fold_policy)?;
-                    for (candidate, next_witness_len) in level_candidates {
-                        if self.adaptation_guided
-                            && !self.guide_fold.is_some_and(|guide| {
-                                recursive_candidate_matches_guide(&candidate, guide)
-                            })
+                    for candidate in level_candidates {
+                        if (projected_only && candidate.params.projected_l2.is_none())
+                            || (self.adaptation_guided
+                                && !self.guide_fold.is_some_and(|guide| {
+                                    recursive_candidate_matches_guide(&candidate.params, guide)
+                                }))
                         {
                             continue;
                         }
-                        folds.push(RawFoldCandidate {
-                            params: candidate,
-                            next_witness_len,
-                        });
+                        folds.push(candidate);
                     }
                 }
             }
@@ -759,6 +873,7 @@ impl<'a> CandidateDomain<'a> {
         &self,
         ctx: &SuffixCtx<'_>,
         open_lb: u32,
+        linf_opening: bool,
         mut visit: impl FnMut(GeneratedCandidates) -> Result<(), AkitaError>,
     ) -> Result<(), AkitaError> {
         let root_key = self.root_level_key.ok_or_else(|| {
@@ -819,17 +934,47 @@ impl<'a> CandidateDomain<'a> {
                         root_candidate_matches_constraint(params, constraint)
                     });
                 }
-                let projected = projected_root_candidates(
-                    ctx.policy,
-                    root_key,
-                    work.opening,
-                    final_source_contract,
-                    self.root_main_constraint.is_some() || self.adaptation_guided,
-                    &dimension_candidates,
-                )?;
-                dimension_candidates.extend(projected);
                 let mut terminal = Vec::new();
                 let mut folds = Vec::new();
+                // Extension seam: projected L2 norm check (#538). Each L∞
+                // root seeds the projected-L2 forms of its split.
+                let projected_root = self
+                    .projected_opening_basis_range
+                    .as_ref()
+                    .is_some_and(|range| range.contains(&open_lb))
+                    && self.root_main_constraint.is_none()
+                    && !self.adaptation_guided
+                    && work.purpose.allows_fold();
+                if let (true, Some(offer)) = (projected_root, ctx.projected_l2_offer) {
+                    let opening_batch = root_key.opening_layout()?;
+                    for (seed, _) in &dimension_candidates {
+                        for (params, checked_level) in crate::schedule_params::projected_root_forms(
+                            ctx.policy,
+                            offer,
+                            work.opening,
+                            seed,
+                            final_source_contract,
+                        )? {
+                            let Some(next_witness_len) = crate::planner::root_batch_next_w_len(
+                                ctx.policy.decomposition.field_bits(),
+                                ctx.policy.claim_ext_degree,
+                                &params,
+                                &opening_batch,
+                            )?
+                            else {
+                                continue;
+                            };
+                            folds.push(FoldCandidate {
+                                params,
+                                next_witness_len,
+                                checked_level: Some(checked_level),
+                            });
+                        }
+                    }
+                }
+                if !linf_opening || work.projected_only {
+                    dimension_candidates.clear();
+                }
                 for (params, next_witness_len) in dimension_candidates {
                     if (!self.adaptation_guided || self.guide_terminal.is_some())
                         && work.purpose.allows_terminal()
@@ -839,10 +984,7 @@ impl<'a> CandidateDomain<'a> {
                     if (!self.adaptation_guided || self.guide_fold.is_some())
                         && work.purpose.allows_fold()
                     {
-                        folds.push(RawFoldCandidate {
-                            params,
-                            next_witness_len,
-                        });
+                        folds.push(FoldCandidate::unchecked(params, next_witness_len));
                     }
                 }
                 if !terminal.is_empty() || !folds.is_empty() {
@@ -898,6 +1040,10 @@ mod tests {
             relation_traversal_order: super::super::RelationTraversalOrder::Canonical,
             relation_mode_filter: super::super::RelationModeFilter::All,
             projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
+            projected_l2_offer: policy.projected_l2.map(|placement| {
+                crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
+            }),
+            projected_l2_replay: None,
         };
         for level in [0, 1, 2, 3] {
             for relation_phase in [

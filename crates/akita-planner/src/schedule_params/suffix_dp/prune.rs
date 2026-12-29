@@ -48,11 +48,12 @@ pub(super) fn level_candidates(
         // compared only at the same per-attempt loss, which separates the
         // draws a level offers; their child states keep the loss only as its
         // pool-exhaustion horizon (`ProjectedAncestor::horizon`).
-        let projected_loss = params
-            .projected_l2
-            .is_some()
-            .then(|| params.projected_attempt_loss())
-            .transpose()?;
+        let projected_loss = match params.projected_l2 {
+            Some(_) => Some(params.projected_attempt_loss()?.ok_or_else(|| {
+                AkitaError::Internal("a projected-L2 candidate without an attempt loss".into())
+            })?),
+            None => None,
+        };
         let descriptor = OnceCell::new();
         pareto::insert(
             &mut frontier,
