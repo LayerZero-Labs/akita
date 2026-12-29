@@ -19,7 +19,7 @@ pub enum PadSlotLocation {
 }
 
 /// Checked geometry of a statistically hiding pad commitment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PadCommitmentParams {
     /// Base-field modulus used for hiding and compression.
     pub modulus_profile: SisModulusProfileId,
