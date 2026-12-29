@@ -231,7 +231,7 @@ The design uses several kinds of reasoning. They should not be conflated.
 | D64 and D128 accepted-support certificates | Exact finite-family certificate with checked artifacts | Challenge entropy failure if incorrect |
 | Euclidean and Linf SIS tables | Audited concrete-security estimates under the chosen lattice cost model | Security estimate changes if the model changes |
 | One-hot root MGF cap | Analytic tail bound with directed floating-point inflation and a universal dominance guard | Honest rejection rate may increase if incorrect |
-| Universal balanced-source Linf cap | Tail bound from public source bounds and random challenge signs | Honest rejection rate may increase if incorrect |
+| Universal balanced-source Linf cap | Tail bound from public source bounds and random challenge signs for unfiltered families; a model for the D64 and D128 operator-norm families (see [Operator-norm families](#operator-norm-families)) | Honest rejection rate may increase if incorrect |
 | Typed source moments | Component model plus empirical error envelope | Honest L2 or Linf grinding may take longer or exhaust |
 | Rounded-normal Z digit moments | Conditional approximation | Honest grinding or later schedule choices may be worse |
 | Typed Linf Gaussian slab model | Gaussian correlation bound applied to modeled coordinate variances, capped by the universal digit depth | Honest Linf grinding may take longer or exhaust if the Gaussian approximation is inaccurate |
@@ -853,6 +853,43 @@ The planner converts that cap to the smallest balanced digit depth that can
 represent it. The verifier then prices the full range of that depth. Thus the
 tail calculation is a completeness policy, while the range proof and A matrix
 remain the soundness boundary.
+
+#### Operator-norm families
+
+The tail proxy assumes that, given the positions and magnitudes, the challenge
+signs are independent and uniform. Every unfiltered family satisfies this: the
+signs are the low `w` bits of a uniform candidate, and the candidate range
+constrains only the higher position bits
+(`crates/akita-challenges/src/sampler/stream.rs`). The
+D64 and D128 operator-norm families do not, because their acceptance predicate
+reads the signs.
+
+The bound holds for them after one extra term. Let `alpha` be a lower bound on
+the probability that a uniform shell element passes the predicate, and let
+`X_b` be block `b`'s contribution to one response coefficient. Each accepted
+challenge is uniform on the accepted set, so for every `theta`
+
+```text
+E[exp(theta * X_b) | accepted] <= E[exp(theta * X_b)] / alpha.
+```
+
+The `B` blocks draw independently, so the Chernoff bound gains a factor
+`alpha^-B`, and
+
+```text
+log_term_filtered = log_term + B * ln(1 / alpha)
+```
+
+restores it. This multiplies `t_star` by `sqrt(1 + B * ln(1 / alpha) / log_term)`.
+The certified accepted supports give `alpha >= 0.2348` for D64 (`2^128.062` of
+a `2^130.152` shell) and `alpha >= 0.4802` for D128 (`2^128.563` of a
+`2^129.621` shell), so `ln(1 / alpha)` is at most 1.449 and 0.734 per block.
+
+The planner does not add this term. For the operator-norm families the
+universal cap is therefore a model, like the typed candidate below, and not a
+proven tail bound. As for every planner model, an error can only reject honest
+proofs: the verifier still accepts exactly the range that the A matrix prices.
+This is a gap in the written argument, not a reported honest-prover failure.
 
 ### Typed Linf candidate
 
