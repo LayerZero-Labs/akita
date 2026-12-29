@@ -484,14 +484,6 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
         }
     }
 
-    /// Convert small integer coefficients into the cyclic CRT+NTT domain
-    /// without a digit-indexed lookup table.
-    pub fn from_i8_cyclic_with_params(digits: &[i8; D], params: &CrtNttParamSet<W, K, D>) -> Self {
-        let mut out = Self::zero();
-        out.assign_i8_cyclic_with_params(digits, params);
-        out
-    }
-
     /// Overwrite `self` with the cyclic CRT+NTT image of small digits without
     /// a digit-indexed lookup table.
     pub fn assign_i8_cyclic_with_params(

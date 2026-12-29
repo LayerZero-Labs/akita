@@ -560,6 +560,94 @@ fn check_signed_i32_commit_and_open(
 }
 
 #[test]
+fn secret_commits_take_the_constant_time_route_even_where_ifma52_is_preferred() {
+    use super::commitment::{commit_route, CommitRoute};
+    use crate::kernels::linear::I8CommitPolicy;
+    use akita_params::SignedDigitKernel;
+
+    let secret = I8CommitPolicy::ConstantTime;
+    let never =
+        || -> Result<bool, AkitaError> { panic!("secret digits consulted the IFMA52 choice") };
+    assert_eq!(
+        commit_route(secret, SignedDigitKernel::I8, never).unwrap(),
+        CommitRoute::I8
+    );
+    assert_eq!(
+        commit_route(secret, SignedDigitKernel::I16, never).unwrap(),
+        CommitRoute::SecretPlanes
+    );
+    let preferred = || Ok(true);
+    assert_eq!(
+        commit_route(I8CommitPolicy::Dense, SignedDigitKernel::I8, preferred).unwrap(),
+        CommitRoute::ExactI16
+    );
+    assert_eq!(
+        commit_route(I8CommitPolicy::Dense, SignedDigitKernel::I16, never).unwrap(),
+        CommitRoute::ExactI16
+    );
+
+    // Secret rows match the clear exact-i16 and i8 routes and stay guarded,
+    // including digits at both ends of each alphabet. The 16-bit digit
+    // 32767 carries into a third radix-256 plane.
+    let (_setup, prepared) = prepared();
+    let backend = CpuBackend::<F, F>::for_arithmetic_tests();
+    for log_basis in [3, 8, 9, 15, 16] {
+        let plan = CommitInnerPlan {
+            num_digits_inner: 2,
+            log_basis_inner: log_basis,
+            num_positions_per_block: 4,
+            num_live_blocks: 2,
+            ..plan()
+        };
+        let half = 1i64 << (log_basis - 1);
+        let digits: Vec<i64> = [
+            -half,
+            -half + 1,
+            -129,
+            -128,
+            -1,
+            0,
+            1,
+            127,
+            128,
+            255,
+            256,
+            half - 1,
+        ]
+        .into_iter()
+        .filter(|digit| (-half..half).contains(digit))
+        .collect();
+        let fields: Vec<F> = (0..512)
+            .map(|index| {
+                let low = digits[index % digits.len()];
+                let high = digits[index / digits.len() % digits.len()];
+                F::from_i64(low + (high << log_basis))
+            })
+            .collect();
+        let dense = DensePoly::from_field_evals(9, fields).unwrap();
+        let sources: [&dyn CommitmentSource<F>; 1] = [&dense];
+        let resolved = compile_commitment_request(
+            &plan,
+            &sources,
+            &capabilities(vec![PolynomialType::Dense(DenseType::Coefficients)]),
+        )
+        .unwrap()
+        .materialize(None)
+        .unwrap();
+        let commit = |secret| {
+            backend
+                .commit_resolved_inner_host::<D>(&prepared, &resolved, plan, secret)
+                .unwrap()
+        };
+        let clear = commit(false);
+        let private = commit(true);
+        assert!(!clear.is_secret());
+        assert!(private.is_secret());
+        assert_eq!(private, clear, "basis={log_basis}");
+    }
+}
+
+#[test]
 fn private_successor_without_fresh_masks_wipes_original_blocks() {
     let (_setup, prepared) = prepared();
     let backend = CpuBackend::<F, F>::for_arithmetic_tests();

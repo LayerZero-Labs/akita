@@ -149,7 +149,7 @@ impl<F: Field + CanonicalEncoding, const D: usize> I16Rows<D> for PrivateRows<'_
         match self {
             Self::Dense(coeffs, params) => {
                 for (ring, planes) in coeffs[rings].iter().zip(out.chunks_mut(shape.num_digits)) {
-                    ring.balanced_decompose_pow2_i16_into(planes, params);
+                    ring.balanced_decompose_pow2_i16_secret_into(planes, params);
                 }
             }
             Self::Signed(blocks, accepted, params) => {
@@ -164,6 +164,60 @@ impl<F: Field + CanonicalEncoding, const D: usize> I16Rows<D> for PrivateRows<'_
         }
         Ok(scratch)
     }
+}
+
+/// One signed radix-256 plane of secret digits wider than i8, as i8 rows for
+/// the constant-time kernel. Plane `p` holds `d_p` in `d = Σ_p 256^p · d_p`.
+pub(super) struct I8Plane<'s, S> {
+    pub(super) source: &'s S,
+    /// Shape of the wide digits.
+    pub(super) shape: DigitShape,
+    pub(super) plane: u32,
+}
+
+impl<S: I16Rows<D>, const D: usize> I8Rows<D> for I8Plane<'_, S> {
+    type I8Scratch = (S::I16Scratch, OpeningData<Vec<[i8; D]>>);
+
+    fn i8_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I8Scratch {
+        (
+            self.source.i16_scratch(self.shape, max_rings),
+            digit_scratch(shape, max_rings),
+        )
+    }
+
+    fn digit_abs_bound(&self, _shape: DigitShape) -> u64 {
+        1 << 7
+    }
+
+    fn i8_rows<'a>(
+        &'a self,
+        _block_index: usize,
+        block_start: usize,
+        rings: Range<usize>,
+        _shape: DigitShape,
+        (wide, narrow): &'a mut Self::I8Scratch,
+    ) -> Result<&'a [[i8; D]], AkitaError> {
+        let len = rings.len() * self.shape.num_digits;
+        let rings = block_start + rings.start..block_start + rings.end;
+        let wide = &self.source.i16_rows(rings, self.shape, wide)?[..len];
+        let narrow = &mut narrow[..len];
+        for (narrow, wide) in narrow.iter_mut().zip(wide) {
+            for (narrow, &wide) in narrow.iter_mut().zip(wide) {
+                *narrow = radix_256_digit(wide, self.plane);
+            }
+        }
+        Ok(narrow)
+    }
+}
+
+/// Digit `plane` of the signed radix-256 expansion of `value`, with no
+/// value-dependent branch.
+fn radix_256_digit(value: i16, plane: u32) -> i8 {
+    let mut rest = i32::from(value);
+    for _ in 0..plane {
+        rest = (rest - i32::from(rest as i8)) >> 8;
+    }
+    rest as i8
 }
 
 #[cfg(test)]
@@ -228,5 +282,18 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(WIPED_SCRATCH.get(), 5);
+    }
+
+    #[test]
+    fn radix_256_planes_recompose_every_i16_digit() {
+        for value in i16::MIN..=i16::MAX {
+            let planes = (0..3).map(|plane| i32::from(radix_256_digit(value, plane)));
+            let recomposed = planes.rev().fold(0, |acc, digit| acc * 256 + digit);
+            assert_eq!(recomposed, i32::from(value));
+            // Digits of 15 bits or fewer never carry into the third plane.
+            if (-(1 << 14)..1 << 14).contains(&value) {
+                assert_eq!(radix_256_digit(value, 2), 0);
+            }
+        }
     }
 }

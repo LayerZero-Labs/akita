@@ -3,8 +3,6 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(crate) enum I8CommitPolicy {
     Dense,
-    /// Keep the dense cache selection and protect both digit widths.
-    PrivateDense,
     Recursive {
         raw: bool,
     },
