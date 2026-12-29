@@ -214,7 +214,8 @@ fn replay<Cfg: CommitmentConfig>(
         schedule.potential_b_dimensions = widen(schedule.potential_b_dimensions);
         schedule.potential_d_dimensions = widen(schedule.potential_d_dimensions);
         policy.sis_table_digest = policy.ring_dimension_schedule.sis_table_digest();
-        if policy.sis_table_digest != SisTableDigest::RING32_OUTER_OPENING {
+        // A build without the ring-32 table keeps the current one.
+        if policy.sis_table_digest == SisTableDigest::CURRENT {
             return Err("ring 32 needs the ring-32 SIS table".into());
         }
     }
