@@ -235,7 +235,7 @@ where
             plan,
         });
     }
-    let is_masked = grinding.state_mut().masks();
+    let is_masked = grinding.state_mut().is_masked();
     let mut prepared_group_openings = backend.prepare_openings(session, &requests)?;
     // On a masked channel the scalar openings are secret: wipe them on every
     // exit, including errors and one-shot fold overflows.
@@ -628,7 +628,7 @@ where
             };
             // The scheduled prefix stops before the last block, which travels
             // as a digest.
-            if grinding.state_mut().masks() {
+            if grinding.state_mut().is_masked() {
                 return Err(AkitaError::UnsupportedSchedule(
                     "a masked level hands no inner state to a terminal fold".into(),
                 ));

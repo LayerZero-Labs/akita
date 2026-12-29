@@ -562,7 +562,7 @@ where
     let claims = ProverOpeningData::from_parts(
         akita_types::opening_claims::ProverClaims::new(
             akita_types::OpeningClaims::from_groups(claims)?,
-            grinding.state_mut().masks(),
+            grinding.state_mut().is_masked(),
         ),
         layout,
         groups,

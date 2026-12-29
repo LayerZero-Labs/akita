@@ -140,10 +140,6 @@ impl<F, O> ProverGrindingChannel for MaskedProverChannel<'_, F, O> {
     fn clear_state_ref(&self) -> &ProverChannel {
         self.state
     }
-
-    fn masks(&self) -> bool {
-        true
-    }
 }
 
 /// The verifier's masked channel over the clear channel `state`: it reads `m̂`

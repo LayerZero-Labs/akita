@@ -171,7 +171,7 @@ impl RingRelationProver {
         B: crate::backend::ProverBackend<F, PointF>,
     {
         let consumer = opening_ctx.backend();
-        let is_masked = grinding.state_mut().masks();
+        let is_masked = grinding.state_mut().is_masked();
         let prepared_opening_handles = prepared_group_openings
             .into_iter()
             .map(PreparedGroupOpening::into_opening_handle)

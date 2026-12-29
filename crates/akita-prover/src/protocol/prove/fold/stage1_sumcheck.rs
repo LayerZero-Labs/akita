@@ -364,7 +364,7 @@ where
         final_point = leaf.point;
         (leaf.range_image, None)
     };
-    let range_leaf = if norm_proof.is_none() && grinding.state_mut().masks() {
+    let range_leaf = if norm_proof.is_none() && grinding.state_mut().is_masked() {
         // Masked admission requires basis 8, which has no product stages.
         let leaf = akita_types::RangeLeaf::new(
             digit_range,
