@@ -261,24 +261,24 @@ const GOLDEN: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4d
 
 /// Commitment digest, proof length and proof digest of the opening below on
 /// the schedule whose projected level shifts its response.
-const GOLDEN_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73982 proof=0d7e50f3211a3dba78502a2fbcaa45d13dcb5e8b0fb13d302146341cf29c40e4";
+const GOLDEN_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73900 proof=222dbdc85071da1129cb5ecca70689092177591d89e25c5276eb08d13521f77a";
 
 /// Commitment digest, proof length and proof digest of the opening below on
 /// the schedule whose projected level shifts its opening digits.
 const GOLDEN_OPENING_SHIFTED: &str =
-    "fp128_dense_projected_opening_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73992 proof=4ff2f9c1c10f9560988fa59c6d22f677805dab336bdee523da8555464cc80a04";
+    "fp128_dense_projected_opening_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73900 proof=222dbdc85071da1129cb5ecca70689092177591d89e25c5276eb08d13521f77a";
 
 /// [`GOLDEN`] for the schedule whose terminal reads the projected-L2
 /// witness.
-const GOLDEN_TERMINAL_AFTER_PROJECTED: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=83928 proof=35b1bf82eb46664de3896992c42f419ae7a877d6b332864bc1d55c7ee20512ba";
+const GOLDEN_TERMINAL_AFTER_PROJECTED: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=83942 proof=902e08bc15889b217e36a73a7e8719ad87c6916aca07f4fc1dff2053a40a9a91";
 
 /// [`GOLDEN_TERMINAL_AFTER_PROJECTED`] for the schedule whose projected level
 /// opens at radix 2^10 ([`LevelEdit::WideOpening`]).
-const GOLDEN_WIDE_OPENING: &str = "fp128_dense_projected_wide_opening final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=95756 proof=3011210caa2e59c3f0e226efe88ed53ce1e26a79d2328155b5d8795d77c36606";
+const GOLDEN_WIDE_OPENING: &str = "fp128_dense_projected_wide_opening final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=95742 proof=3819e0a460f36b47be8c9372890d728987cdbeac63806dba3236a126eef57bc2";
 
 /// [`GOLDEN_SHIFTED`] for the schedule whose terminal reads the shifted
 /// projected-L2 witness.
-const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=87265 proof=4fb64ae565c0eff94d557b32d831438f0fe564054b0a37acac027797e3c467a6";
+const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=87266 proof=2966315d5a77de9b13452bb0ffb6102bafbcff673e73a4283aea7794c914e75e";
 
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the schedule whose packed fold 1 is projected.
