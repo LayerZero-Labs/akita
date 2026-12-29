@@ -25,15 +25,6 @@ impl<T: Zeroize> From<Vec<T>> for SharedCompletionCoordinates<T> {
     }
 }
 
-impl<T: Zeroize + Clone> From<SharedCompletionCoordinates<T>> for Vec<T> {
-    fn from(values: SharedCompletionCoordinates<T>) -> Self {
-        match Arc::try_unwrap(values.0) {
-            Ok(mut values) => core::mem::take(&mut *values),
-            Err(values) => values.to_vec(),
-        }
-    }
-}
-
 impl<T: Zeroize> Deref for SharedCompletionCoordinates<T> {
     type Target = [T];
 

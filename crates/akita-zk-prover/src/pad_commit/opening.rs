@@ -1,6 +1,6 @@
 use super::*;
 use crate::secret::{wipe_fields, SecretFields};
-use akita_types::zk::ImageCompressor;
+use akita_types::zk::{ImageCompressor, Secret};
 use jolt_field::ExtField;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -9,12 +9,13 @@ fn sample_uniform_field_rng<F: Field + CanonicalEncoding, R: RngCore + CryptoRng
     rng: &mut R,
     modulus: u128,
 ) -> F {
-    let mut buf = [0u8; 16];
+    // The accepted draw is a secret mask coefficient.
+    let mut buf = Secret::new([0u8; 16], true);
     let bits = u128::BITS - (modulus - 1).leading_zeros();
     let mask = u128::MAX >> (u128::BITS - bits);
     loop {
         rng.fill_bytes(&mut buf[..bits.div_ceil(8) as usize]);
-        let raw = u128::from_le_bytes(buf) & mask;
+        let raw = u128::from_le_bytes(*buf) & mask;
         if raw < modulus {
             return F::from_u128_reduced(raw);
         }
