@@ -6,6 +6,7 @@
 
 mod hiding;
 mod level;
+mod residual;
 mod schedule;
 pub mod transport;
 
@@ -14,7 +15,8 @@ pub use hiding::{
     HiddenImage, HiddenRows,
 };
 pub use level::{masked_digit_fold_sizing, ZkLevel};
-pub use schedule::{ZkOpeningSchedule, MASKED_LOG_BASIS};
+pub use residual::ResidualGeometry;
+pub use schedule::{AdmittedZkSchedule, ZkOpeningSchedule, MASKED_LOG_BASIS};
 
 use akita_error::AkitaError;
 

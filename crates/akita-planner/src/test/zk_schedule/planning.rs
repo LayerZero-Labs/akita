@@ -1,8 +1,8 @@
 use akita_config::{proof_optimized::fp128::OneHot, CommitmentConfig, RecursiveCommitmentConfig};
 use akita_error::AkitaError;
 use akita_params::zk::{
-    eval_blinding_cols, outer_blinding_cols, AkitaZkConfig, ZkOpeningSchedule, BLINDING_LOG_BASIS,
-    MASKED_LOG_BASIS,
+    eval_blinding_cols, outer_blinding_cols, AdmittedZkSchedule, AkitaZkConfig, ResidualGeometry,
+    ZkOpeningSchedule, BLINDING_LOG_BASIS, MASKED_LOG_BASIS,
 };
 use akita_params::{
     derive_transcript_grinding_plan_from_public_shape, CommitmentPayloadMode, CommitmentSliceCount,
@@ -52,10 +52,25 @@ fn plans_and_admits_default_and_alternate_akita_zk_configs() {
 
         let schedule = &planned.schedule;
         assert_eq!(schedule.zk, Some(zk));
+        let admitted =
+            AdmittedZkSchedule::new(schedule, source, policy.claim_ext_degree).expect("admit ZK");
+        assert_eq!(admitted.zk(), zk);
+
+        let residual = ResidualGeometry::new(admitted).expect("residual");
+        assert_eq!(residual.config, cfg);
+        assert_eq!(residual.cut_level, cfg.cut_level());
+        assert_eq!(residual.witness_log_basis, MASKED_LOG_BASIS);
+        assert_eq!(residual.randomness_log_basis, BLINDING_LOG_BASIS);
         assert_eq!(
-            ZkOpeningSchedule::admit(schedule, source, policy.claim_ext_degree).expect("admit ZK"),
-            zk
+            residual.profile.inner.matrix.ring_dimension(),
+            cfg.residual_ring_dimension()
         );
+        assert_eq!(
+            residual.profile.outer.matrix.ring_dimension(),
+            cfg.residual_ring_dimension()
+        );
+        assert!(residual.commitment_len().unwrap() > 0);
+        assert!(residual.public_spans.is_empty());
 
         // The level after the cut must be a fold, not the terminal.
         let cut = cfg.cut_level() as usize;

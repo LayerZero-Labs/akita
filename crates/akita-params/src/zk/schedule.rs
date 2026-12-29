@@ -548,7 +548,7 @@ fn required_fold_digits(
 }
 
 /// The parameters of nonterminal fold `level` of `schedule`.
-fn level_params(
+pub(super) fn level_params(
     schedule: &FoldSchedule,
     level: usize,
 ) -> Result<&CommittedGroupParams, AkitaError> {
@@ -564,11 +564,49 @@ fn level_params(
     }
 }
 
+/// A schedule that passed [`ZkOpeningSchedule::admit`], with its bound
+/// [`ZkOpeningSchedule`]: the only input [`ResidualGeometry`](super::ResidualGeometry)
+/// is built from.
+#[derive(Clone, Copy, Debug)]
+pub struct AdmittedZkSchedule<'a> {
+    schedule: &'a FoldSchedule,
+    zk: ZkOpeningSchedule,
+}
+
+impl<'a> AdmittedZkSchedule<'a> {
+    /// Admit `schedule` via [`ZkOpeningSchedule::admit`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`ZkOpeningSchedule::admit`].
+    pub fn new(
+        schedule: &'a FoldSchedule,
+        root_source: CommittedSourceContract,
+        claim_extension_degree: usize,
+    ) -> Result<Self, AkitaError> {
+        let zk = ZkOpeningSchedule::admit(schedule, root_source, claim_extension_degree)?;
+        Ok(Self { schedule, zk })
+    }
+
+    /// Borrow the admitted [`FoldSchedule`].
+    #[must_use]
+    pub const fn schedule(self) -> &'a FoldSchedule {
+        self.schedule
+    }
+
+    /// The admitted [`ZkOpeningSchedule`].
+    #[must_use]
+    pub const fn zk(self) -> ZkOpeningSchedule {
+        self.zk
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sis::CommittedSourceClass;
     use crate::test_fixtures::sample_level_params;
+    use crate::zk::ResidualGeometry;
     use crate::zk::BLINDING_LOG_BASIS;
     use crate::{
         BlockGeometry, DecompositionParams, FoldParams, GadgetDigits, InnerRoleParams,
@@ -641,6 +679,11 @@ mod tests {
             assert!(
                 matches!(admit, Ok(Err(AkitaError::InvalidSetup(_)))),
                 "{label}: ZkOpeningSchedule::admit must return Err(InvalidSetup), got {admit:?}"
+            );
+            let admitted = AdmittedZkSchedule::new(malformed, source, 1);
+            assert!(
+                matches!(admitted, Err(AkitaError::InvalidSetup(_))),
+                "{label}: AdmittedZkSchedule::new must return Err(InvalidSetup), got {admitted:?}"
             );
 
             let eval_blinding_result = std::panic::catch_unwind(|| {
@@ -771,8 +814,10 @@ mod tests {
     fn admissible_synthetic_zk_schedule() -> (FoldSchedule, CommittedSourceContract) {
         let (schedule, source) =
             admissible_synthetic_zk_schedule_for_config(AkitaZkConfig::DEFAULT, 32, 16);
-        ZkOpeningSchedule::admit(&schedule, source, 1)
+        let admitted = AdmittedZkSchedule::new(&schedule, source, 1)
             .expect("synthetic ZK schedule must pass admission before mutation");
+        ResidualGeometry::new(admitted)
+            .expect("synthetic ZK schedule must build residual geometry");
         (schedule, source)
     }
 
@@ -823,16 +868,14 @@ mod tests {
         // requires residual Module-SIS rank >= 2.
         let (rank2_schedule, source) = admissible_synthetic_zk_schedule_for_config(cfg, 2, 4);
         let admitted =
-            ZkOpeningSchedule::admit(&rank2_schedule, source, 1).expect("d=512 rank-2 must admit");
-        assert_eq!(admitted.config(), cfg);
-        let residual = &rank2_schedule.recursive_folds[cfg.cut_level() as usize]
-            .params
-            .own_group()
-            .profile;
-        assert_eq!(residual.inner.matrix.ring_dimension(), 512);
-        assert_eq!(residual.outer.matrix.ring_dimension(), 512);
-        assert_eq!(residual.inner.matrix.output_rank(), 2);
-        assert_eq!(residual.outer.matrix.output_rank(), 2);
+            AdmittedZkSchedule::new(&rank2_schedule, source, 1).expect("d=512 rank-2 must admit");
+        let geometry = ResidualGeometry::new(admitted).expect("d=512 residual geometry");
+        assert_eq!(geometry.config, cfg);
+        assert_eq!(geometry.profile.inner.matrix.ring_dimension(), 512);
+        assert_eq!(geometry.profile.outer.matrix.ring_dimension(), 512);
+        assert_eq!(geometry.profile.inner.matrix.output_rank(), 2);
+        assert_eq!(geometry.profile.outer.matrix.output_rank(), 2);
+        assert_eq!(geometry.commitment_len().unwrap(), 1024);
 
         let (rank1_schedule, _) = admissible_synthetic_zk_schedule_for_config(cfg, 1, 4);
         let err = ZkOpeningSchedule::admit(&rank1_schedule, source, 1)
@@ -862,6 +905,11 @@ mod tests {
         assert!(
             matches!(admit, Ok(Err(AkitaError::InvalidSetup(_)))),
             "masked inner log_basis=129: ZkOpeningSchedule::admit must return Err(InvalidSetup), got {admit:?}"
+        );
+        let admitted = AdmittedZkSchedule::new(&bad_inner, source, 1);
+        assert!(
+            matches!(admitted, Err(AkitaError::InvalidSetup(_))),
+            "masked inner log_basis=129: AdmittedZkSchedule::new must return Err(InvalidSetup), got {admitted:?}"
         );
         let sizing = std::panic::catch_unwind(|| {
             required_fold_digits(&bad_inner.recursive_folds[0].params, 1, 0, source, target)
@@ -905,6 +953,11 @@ mod tests {
         assert!(
             matches!(residual_admit, Ok(Err(AkitaError::InvalidSetup(_)))),
             "residual inner log_basis=129: ZkOpeningSchedule::admit must return Err(InvalidSetup), got {residual_admit:?}"
+        );
+        let residual_admitted = AdmittedZkSchedule::new(&bad_residual, source, 1);
+        assert!(
+            matches!(residual_admitted, Err(AkitaError::InvalidSetup(_))),
+            "residual inner log_basis=129: AdmittedZkSchedule::new must return Err(InvalidSetup), got {residual_admitted:?}"
         );
     }
 }
