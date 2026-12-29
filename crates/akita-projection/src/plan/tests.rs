@@ -364,6 +364,7 @@ fn wire_round_trip_and_rejects_invalid_modulus_and_bounds() {
         ];
         match wire.layout {
             ProjectionLayout::FourGroup => {}
+            ProjectionLayout::FourLayer => entries.push(("layout", Name("FourLayer"))),
             ProjectionLayout::TwelveGroup => entries.push(("layout", Name("TwelveGroup"))),
         }
         ProjectionPlan::deserialize(MapDeserializer::new(entries.into_iter()))
@@ -391,35 +392,36 @@ fn wire_round_trip_and_rejects_invalid_modulus_and_bounds() {
     tampered.modulus = Q64_MODULUS;
     assert!(decode(tampered).is_err());
 
-    // A plan of another layout names it; the 4-layer plan past MAX_NU_Z
-    // rederives from the default layout.
+    // A plan of another layout names it, and rederives from no other.
     for (layout, modulus, nu_z) in [
         (ProjectionLayout::TwelveGroup, Q64_MODULUS, 12),
         (ProjectionLayout::TwelveGroup, Q128_MODULUS, 26),
-        (ProjectionLayout::FourGroup, Q128_MODULUS, 33),
+        (ProjectionLayout::FourLayer, Q128_MODULUS, 20),
+        (ProjectionLayout::FourLayer, Q128_MODULUS, 33),
     ] {
         let plan =
             ProjectionPlan::select_with_layout(layout, modulus, nu_z, 1 << 34, 1024, 64).unwrap();
         let wire = ProjectionPlanWire::from(plan);
         assert_eq!(wire.layout, layout);
         assert_eq!(decode(wire).unwrap(), plan);
-        let mut tampered = ProjectionPlanWire::from(plan);
-        tampered.layout = ProjectionLayout::TwelveGroup;
-        if layout != tampered.layout {
-            assert!(decode(tampered).is_err());
-        }
-        let mut tampered = ProjectionPlanWire::from(plan);
-        tampered.layout = ProjectionLayout::FourGroup;
-        if layout != tampered.layout {
-            assert_ne!(decode(tampered).unwrap(), plan);
+        for other in [
+            ProjectionLayout::FourGroup,
+            ProjectionLayout::FourLayer,
+            ProjectionLayout::TwelveGroup,
+        ] {
+            if other != layout {
+                let mut tampered = ProjectionPlanWire::from(plan);
+                tampered.layout = other;
+                assert_ne!(decode(tampered).ok(), Some(plan));
+            }
         }
     }
 }
 
 #[test]
-fn four_group_layout_matches_select_for_modulus_and_extends_q128_to_2_34() {
+fn four_group_layout_is_select_for_modulus_and_four_layers_reach_2_34() {
     for modulus in [Q64_MODULUS, Q128_MODULUS] {
-        for nu_z in MIN_NU_Z - 1..=MAX_NU_Z {
+        for nu_z in MIN_NU_Z - 1..=FOUR_LAYER_MAX_NU_Z {
             for (h_z, cap) in [(1u128 << 34, 1024), (1 << 50, 1 << 20), (1 << 62, 1 << 31)] {
                 let select = |layout| {
                     ProjectionPlan::select_with_layout(layout, modulus, nu_z, h_z, cap, 64)
@@ -431,9 +433,9 @@ fn four_group_layout_matches_select_for_modulus_and_extends_q128_to_2_34() {
             }
         }
     }
-    for nu_z in FOUR_LAYER_MIN_NU_Z..=FOUR_LAYER_MAX_NU_Z {
+    for nu_z in MAX_NU_Z + 1..=FOUR_LAYER_MAX_NU_Z {
         let plan = ProjectionPlan::select_with_layout(
-            ProjectionLayout::FourGroup,
+            ProjectionLayout::FourLayer,
             Q128_MODULUS,
             nu_z,
             1 << 40,
@@ -442,14 +444,14 @@ fn four_group_layout_matches_select_for_modulus_and_extends_q128_to_2_34() {
         )
         .unwrap();
         assert_eq!(plan.topology(), &TOPOLOGY_4L_4X_43_43_43_40);
-        assert_eq!(plan.layout(), ProjectionLayout::FourGroup);
+        assert_eq!(plan.layout(), ProjectionLayout::FourLayer);
         assert_eq!(plan.radices().iter().product::<usize>(), 1 << nu_z);
         assert_eq!(plan.radices()[0], 1 << 15);
         assert_eq!(plan.num_outputs(), 160);
         assert!(ProjectionPlan::select_for_modulus(Q128_MODULUS, nu_z, 1 << 40, 1024, 80).is_err());
         // The deterministic bound z_abs_cap * 2^nu_z * 43^3 caps the box.
         assert!(ProjectionPlan::select_with_layout(
-            ProjectionLayout::FourGroup,
+            ProjectionLayout::FourLayer,
             Q128_MODULUS,
             nu_z,
             1 << 40,
@@ -459,12 +461,13 @@ fn four_group_layout_matches_select_for_modulus_and_extends_q128_to_2_34() {
         .is_err());
     }
     for (modulus, nu_z) in [
-        (Q64_MODULUS, FOUR_LAYER_MIN_NU_Z),
+        (Q64_MODULUS, 20),
+        (Q128_MODULUS, MIN_NU_Z - 1),
         (Q128_MODULUS, FOUR_LAYER_MAX_NU_Z + 1),
     ] {
         assert!(matches!(
             ProjectionPlan::select_with_layout(
-                ProjectionLayout::FourGroup,
+                ProjectionLayout::FourLayer,
                 modulus,
                 nu_z,
                 1 << 40,

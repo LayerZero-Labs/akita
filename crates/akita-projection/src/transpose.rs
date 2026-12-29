@@ -46,8 +46,8 @@
 //! The other layouts stay within the same bounds. The twelve-group topologies
 //! (at most 22 channels, up to six layers, up to 30 address bits) plan on
 //! upper radices at most `[64, 32, 32, 16, 8]`, and the four-layer topology
-//! `4g × (43, 43, 43, 40)`, from 31 to 34 address bits at Q128, on upper
-//! radices at most `[128, 64, 64]`. They take the field paths: the carry-free
+//! `4g × (43, 43, 43, 40)`, up to 34 address bits at Q128, on upper radices
+//! at most `[128, 64, 64]`. They take the field paths: the carry-free
 //! lanes serve two and three layers only.
 //!
 //! **Point evaluation from a seed.** A layer splits into units of one

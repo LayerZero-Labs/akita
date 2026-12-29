@@ -4,7 +4,7 @@
 //! projection topology for any power-of-two domain `2^nu_z` (`nu_z ∈ 10..=30`)
 //! and bounds `(h_z_bound, z_abs_cap, honest_abort_bits)`;
 //! [`ProjectionPlan::select_with_layout`] chooses one of a named
-//! [`ProjectionLayout`], up to `nu_z = 34` at modulus `Q128`. Either selection
+//! [`ProjectionLayout`], up to `nu_z = 34` at modulus `Q128` on four layers. Either selection
 //! verifies every exact-rational soundness and deterministic `i64`
 //! non-overflow invariant before admitting the plan:
 //!
@@ -62,13 +62,8 @@ pub const MAX_NU_Z: u32 = 30;
 /// Minimum `nu_z` that uses the primary 3-layer topology `FB 4g × (43, 43, 40)`.
 pub const THREE_LAYER_MIN_NU_Z: u32 = 14;
 
-/// Minimum `nu_z` that uses the primary 4-layer topology
-/// `FB 4g × (43, 43, 43, 40)` ([`ProjectionLayout::FourGroup`] at modulus
-/// `Q128` only).
-pub const FOUR_LAYER_MIN_NU_Z: u32 = MAX_NU_Z + 1;
-
-/// Maximum `nu_z` of a [`ProjectionLayout::FourGroup`] plan at modulus
-/// `Q128` (`2^34 = 17,179,869,184`), through the 4-layer topology.
+/// Maximum `nu_z` of a [`ProjectionLayout::FourLayer`] plan
+/// (`2^34 = 17,179,869,184`).
 pub const FOUR_LAYER_MAX_NU_Z: u32 = 34;
 
 /// Number of groups of every topology of [`ProjectionLayout::TwelveGroup`].
@@ -241,12 +236,15 @@ const _: () = {
 /// names no layout uses [`Self::FourGroup`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProjectionLayout {
-    /// The four-group primaries `4 × (43, 40)`, `4 × (43, 43, 40)` and, at
-    /// modulus `Q128` past [`MAX_NU_Z`], `4 × (43, 43, 43, 40)`; at modulus
-    /// `Q64` up to `nu_z = 26`, the wider fallbacks when a primary admits no
-    /// plan. [`ProjectionPlan::select_for_modulus`] selects this layout.
+    /// The four-group primaries `4 × (43, 40)` and `4 × (43, 43, 40)`; at
+    /// modulus `Q64` up to `nu_z = 26`, the wider fallbacks when a primary
+    /// admits no plan. [`ProjectionPlan::select_for_modulus`] selects this
+    /// layout.
     #[default]
     FourGroup,
+    /// The four-layer primary `4 × (43, 43, 43, 40)` at modulus `Q128`, up
+    /// to [`FOUR_LAYER_MAX_NU_Z`].
+    FourLayer,
     /// The twelve-group topologies `12 × (15, ..., 14)` of two to six
     /// layers. Their narrow layers stream fewer selector bytes at the
     /// verifier, and their larger `Q_z / H_z` admits less energy at modulus
@@ -260,6 +258,8 @@ impl ProjectionLayout {
     pub const fn of(topology: &CertifiedTopology) -> Self {
         if topology.groups == TWELVE_GROUPS {
             Self::TwelveGroup
+        } else if topology.num_layers == 4 {
+            Self::FourLayer
         } else {
             Self::FourGroup
         }
@@ -473,10 +473,9 @@ impl ProjectionPlan {
     /// [`Q128_MODULUS`].
     ///
     /// [`ProjectionLayout::FourGroup`] returns the plan of
-    /// [`Self::select_for_modulus`] up to [`MAX_NU_Z`], and at modulus `Q128`
-    /// the 4-layer topology `4 × (43, 43, 43, 40)` from
-    /// [`FOUR_LAYER_MIN_NU_Z`] to [`FOUR_LAYER_MAX_NU_Z`].
-    /// [`ProjectionLayout::TwelveGroup`] covers `nu_z ∈ MIN_NU_Z..=MAX_NU_Z`
+    /// [`Self::select_for_modulus`]. [`ProjectionLayout::FourLayer`] covers
+    /// `nu_z ∈ MIN_NU_Z..=FOUR_LAYER_MAX_NU_Z` at modulus `Q128`, on the
+    /// radices of [`balanced_radices`]. [`ProjectionLayout::TwelveGroup`] covers `nu_z ∈ MIN_NU_Z..=MAX_NU_Z`
     /// at both moduli; it tries its topologies for `nu_z` in order, each on
     /// the radices that minimize the selector bytes the verifier streams
     /// ([`verifier_radices`]).
@@ -495,26 +494,33 @@ impl ProjectionPlan {
         honest_abort_bits: u32,
     ) -> Result<Self, AkitaError> {
         let max_nu_z = match layout {
-            ProjectionLayout::FourGroup if modulus == Q128_MODULUS => FOUR_LAYER_MAX_NU_Z,
-            _ => MAX_NU_Z,
+            ProjectionLayout::FourGroup => {
+                return Self::select_for_modulus(
+                    modulus,
+                    nu_z,
+                    h_z_bound,
+                    z_abs_cap,
+                    honest_abort_bits,
+                );
+            }
+            ProjectionLayout::FourLayer => FOUR_LAYER_MAX_NU_Z,
+            ProjectionLayout::TwelveGroup => MAX_NU_Z,
         };
-        if layout == ProjectionLayout::FourGroup && nu_z <= MAX_NU_Z {
-            return Self::select_for_modulus(
-                modulus,
-                nu_z,
-                h_z_bound,
-                z_abs_cap,
-                honest_abort_bits,
-            );
-        }
         Self::check_inputs(modulus, h_z_bound, z_abs_cap, honest_abort_bits)?;
+        if layout == ProjectionLayout::FourLayer && modulus != Q128_MODULUS {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projection {layout:?} layout plans at modulus {Q128_MODULUS} only"
+            )));
+        }
         if !(MIN_NU_Z..=max_nu_z).contains(&nu_z) {
             return Err(AkitaError::InvalidSetup(format!(
                 "projection nu_z {nu_z} is outside the {layout:?} layout's range {MIN_NU_Z}..={max_nu_z}"
             )));
         }
         let candidates: &[&'static CertifiedTopology] = match layout {
-            ProjectionLayout::FourGroup => &[&TOPOLOGY_4L_4X_43_43_43_40],
+            ProjectionLayout::FourGroup | ProjectionLayout::FourLayer => {
+                &[&TOPOLOGY_4L_4X_43_43_43_40]
+            }
             ProjectionLayout::TwelveGroup => TWELVE_GROUP_TOPOLOGIES
                 .iter()
                 .rev()

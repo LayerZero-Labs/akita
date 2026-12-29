@@ -241,7 +241,7 @@ fn check_window(plan: ProjectionPlan) {
 #[test]
 fn four_layer_plan_agrees_on_a_window_of_its_domain() {
     let plan = ProjectionPlan::select_with_layout(
-        ProjectionLayout::FourGroup,
+        ProjectionLayout::FourLayer,
         Q128_MODULUS,
         31,
         1 << 40,
