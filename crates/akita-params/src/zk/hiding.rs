@@ -32,12 +32,13 @@ impl HiddenRows {
         }
     }
 
-    /// Additional output coefficients the randomness must hide.
+    /// Additional output coefficients the randomness must hide, or `None`
+    /// when the count overflows `usize`.
     #[must_use]
-    pub const fn coefficients(self) -> usize {
+    pub const fn coefficients(self) -> Option<usize> {
         match self {
-            Self::None => 0,
-            Self::StrideZero(count) => count.saturating_mul(64),
+            Self::None => Some(0),
+            Self::StrideZero(count) => count.checked_mul(64),
         }
     }
 }
@@ -127,8 +128,9 @@ pub fn blinding_cols_for(image: HiddenImage, alphabet: DigitAlphabet) -> Result<
         }
     }
     let overflow = || AkitaError::InvalidSetup("hiding randomness size overflows usize".into());
-    let coefficients = checked::mul_add(image.rows, image.ring_dim, image.hidden.coefficients())
-        .ok_or_else(overflow)?;
+    let hidden_coefficients = image.hidden.coefficients().ok_or_else(overflow)?;
+    let coefficients =
+        checked::mul_add(image.rows, image.ring_dim, hidden_coefficients).ok_or_else(overflow)?;
     let needed = checked::mul_add(
         coefficients,
         image.modulus.field_bits() as usize,
