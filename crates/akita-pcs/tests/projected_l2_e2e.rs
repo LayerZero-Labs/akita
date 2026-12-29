@@ -42,16 +42,14 @@ use akita_cpu_backend::{
 use akita_error::AkitaError;
 use akita_params::sis::{collision_bound, num_digits_open, sis_l2_table_key_for_collision_sq};
 use akita_params::{
-    lagrange_weights, padded_boolean_opening_vars, projected_acceptance_cap, suffix_opening_layout,
-    BasisMode, BlockGeometry, ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode,
-    CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldParams,
-    FoldSchedule, FoldSuccessor, GroupCommitPhaseParams, HonestSource, MultiChunkProfileId,
-    OpenCommitMatrixParams, OpeningMethod, OpeningScheduleSelection, OuterCommitMatrixParams,
-    PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells, ProjectedL2Params,
-    ProjectedL2Placement, ProjectedL2Shape, ProjectedLayout, ProjectedResponseDigits,
-    RelationQuotientPlan, RelationWitnessGeometry, RingRelationMode, ScheduleLookupKey,
-    ScheduleSisBound, SegmentBound, SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId,
-    TerminalResponseShape, TerminalSource, WitnessCoeffBound, WitnessLayout,
+    lagrange_weights, padded_boolean_opening_vars, projected_acceptance_cap, BasisMode,
+    BlockGeometry, ChallengeFilter, ChunkedWitnessCfg, CommittedGroupBatchProfile,
+    CommittedGroupParams, DecompositionParams, FoldSchedule, GroupCommitPhaseParams, HonestSource,
+    MultiChunkProfileId, OpenCommitMatrixParams, OpeningMethod, OpeningScheduleSelection,
+    OuterCommitMatrixParams, PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells,
+    ProjectedL2Params, ProjectedL2Placement, ProjectedLayout, ProjectedResponseDigits,
+    RingRelationMode, ScheduleLookupKey, ScheduleSisBound, SegmentBound, SisL2TableKey,
+    SisModulusProfileId, TerminalResponsePolicyId, TerminalResponseShape,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
@@ -227,10 +225,14 @@ w2r3_projected_config!(
 mod direct;
 #[path = "projected_l2_e2e/every_recursive_fold.rs"]
 mod every_recursive_fold;
+#[path = "projected_l2_e2e/fp64_tensor.rs"]
+mod fp64_tensor;
 #[path = "projected_l2_e2e/image_check_retry.rs"]
 mod image_check_retry;
 #[path = "projected_l2_e2e/layout.rs"]
 mod layout;
+#[path = "projected_l2_e2e/packed_shifts.rs"]
+mod packed_shifts;
 
 type F = <fp128::Dense as CommitmentConfig>::Field;
 type E = <fp128::Dense as CommitmentConfig>::ExtField;
@@ -283,10 +285,10 @@ const GOLDEN_PLANNED_PACKED: &str = "fp128_onehot_w2r3_planned_projected final=1
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LevelEdit {
     Nothing,
-    /// Shifts the response ([`akita_params::ProjectedL2Params::shift_response`]).
+    /// Shifts the response ([`ProjectedL2Params::shift_response`]).
     Response,
     /// Shifts the opening digits `ê`
-    /// ([`akita_params::ProjectedL2Params::shift_field_segment`]).
+    /// ([`ProjectedL2Params::shift_field_segment`]).
     Opening,
     /// Opens at radix [`WIDE_OPENING_LOG_BASIS`] ([`open_projected_level_at`]).
     WideOpening,
@@ -316,14 +318,10 @@ const WIDE_OPENING_LOG_BASIS: u32 = 10;
 /// checking that the level `Cfg`'s placement names, and only that one, is
 /// projected at the placement's response digits, and that under
 /// [`ProjectedL2Suffix::Terminal`] the terminal reads it, and edits that
-/// level as `edit` says. A response shift needs a quotient-lift
-/// relation at the level, which the cheapest schedule ending at the level
-/// does not give it, so that schedule is planned over quotient-lift
-/// relations alone. A shifted level the search continues past is planned
-/// with [`ProjectedL2Suffix::Raw`]: on a compressed payload the cheapest
-/// level takes a reduced-evaluation relation, under which the audit refuses
-/// a shift, and over quotient-lift relations alone its opening digits leave
-/// the balanced range of the prover's digit kernels.
+/// level as `edit` says. The schedule ending at a level with its response
+/// shifted is planned over quotient-lift relations alone, and a shifted
+/// level the search continues past is planned with
+/// [`ProjectedL2Suffix::Raw`]: the schedules their golden lines pin.
 fn planned_catalog<Cfg: CommitmentConfig>(
     suffix: ProjectedL2Suffix,
     edit: LevelEdit,
@@ -377,11 +375,12 @@ fn planned_catalog<Cfg: CommitmentConfig>(
         // D is priced at the opening digits' segment bound, which the shift
         // lowers, so the planned D still covers it.
         let digits = params.open().digits;
+        let modulus = params.inner().matrix.sis_modulus_profile().modulus();
         params
             .projected_l2
             .as_mut()
             .unwrap()
-            .shift_field_segment(ProjectedCells::Opening, digits)
+            .shift_field_segment(ProjectedCells::Opening, digits, modulus)
             .unwrap();
     }
     if edit == LevelEdit::TwelveGroup {
@@ -396,25 +395,9 @@ fn planned_catalog<Cfg: CommitmentConfig>(
             .unwrap();
         // A is priced at the level's `cap_Z2`, which the shift changes; the
         // re-priced A keeps its rank, so the schedule's geometry stands.
-        let a = params.inner().matrix;
-        let family = params
-            .own_group()
-            .fold_challenge_family(params.fold_challenge_rule())
-            .unwrap();
-        let repriced = akita_schedules::planner_support::l2_inner_matrix(
-            &policy,
-            a.ring_dimension(),
-            a.input_width(),
-            family.collision_operator_bound(),
-            params.projected_response_cap().unwrap().unwrap(),
-            PhysicalL2NormProofShape::Direct {
-                physical_response_len: a.input_width() * a.ring_dimension(),
-            },
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(repriced.output_rank(), a.output_rank());
-        params.own_group_mut().profile.inner.matrix = repriced;
+        let rank = params.inner().matrix.output_rank();
+        price_projected_a(params, &policy);
+        assert_eq!(params.inner().matrix.output_rank(), rank);
         if suffix == ProjectedL2Suffix::Terminal {
             reprice_terminal(&mut planned.schedule, &policy);
         }
@@ -459,13 +442,14 @@ fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
     let producer = schedule.recursive_folds.len();
     let level = &schedule.recursive_folds.last().unwrap().params;
     let energy = level
-        .projected_witness_energy(
+        .projected_witness_energies(
             &level.opening_layout_for_final_group(level.group()).unwrap(),
             policy.claim_ext_degree,
             schedule.fold_predecessor(producer).unwrap(),
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .witness;
     let witness_abs = schedule.witness_coeff_abs(producer).unwrap().abs();
     let rule = schedule.terminal_fold_challenge_rule();
     let terminal = &mut schedule.terminal;
@@ -482,7 +466,7 @@ fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
             .unwrap()
             .collision_operator_bound(),
         cap,
-        akita_params::PhysicalL2NormProofShape::Direct {
+        PhysicalL2NormProofShape::Direct {
             physical_response_len: a.input_width() * a.ring_dimension(),
         },
     )
@@ -519,17 +503,24 @@ struct Fixture<Cfg: CommitmentConfig> {
     scheme: AkitaCommitmentScheme<Cfg>,
     setup: AkitaProverSetup<F>,
     backend: Arc<NativeBackend>,
+    num_vars: usize,
 }
 
 impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
     fn new(catalog: TrustedScheduleCatalog<Cfg>) -> Self {
+        Self::with_num_vars(catalog, NV)
+    }
+
+    /// The fixture for one polynomial of `num_vars` variables.
+    fn with_num_vars(catalog: TrustedScheduleCatalog<Cfg>, num_vars: usize) -> Self {
         let scheme = AkitaCommitmentScheme::<Cfg>::new(catalog);
-        let setup = scheme.setup_prover(NV, 1).unwrap();
+        let setup = scheme.setup_prover(num_vars, 1).unwrap();
         let backend = Arc::new(CpuBackend::new(setup.expanded.clone()).unwrap());
         Self {
             scheme,
             setup,
             backend,
+            num_vars,
         }
     }
 
@@ -537,9 +528,9 @@ impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
     /// point and value, and the prover's data for that opening.
     fn commit(&self) -> (CommittedGroup<F>, Vec<F>, F, OpeningData<'_>) {
         let backend = &self.backend;
-        let evals = common::dense_field_evals(NV, 0x9a01_0001);
-        let point = common::random_point(NV, 0x9a01_0002);
-        let poly = DensePoly::from_field_evals(NV, &evals).unwrap();
+        let evals = common::dense_field_evals(self.num_vars, 0x9a01_0001);
+        let point = common::random_point(self.num_vars, 0x9a01_0002);
+        let poly = DensePoly::from_field_evals(self.num_vars, &evals).unwrap();
         let output = backend
             .commit(
                 self.scheme.schedules(),
@@ -683,14 +674,23 @@ fn assert_keeps_its_bytes<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
             },
             tamper,
         );
-        assert_golden(&golden_line(edit.label(), &commitment, &proof), golden);
+        let layout = PolynomialGroupLayout::singleton(NV);
+        let actual = golden_line(edit.label(), layout, &commitment, &proof);
+        assert_golden(&actual, golden);
     });
 }
 
-/// The golden line labelled `label` of a proof of the fixture opening.
-fn golden_line(label: &str, commitment: &[u8], proof: &[u8]) -> String {
+/// The golden line labelled `label` of a proof opening a group of `layout`.
+fn golden_line(
+    label: &str,
+    layout: PolynomialGroupLayout,
+    commitment: &[u8],
+    proof: &[u8],
+) -> String {
     format!(
-        "{label} final={NV}:1 commitments={} proof_len={} proof={}",
+        "{label} final={}:{} commitments={} proof_len={} proof={}",
+        layout.num_vars(),
+        layout.num_polynomials(),
         hex(&akita_params::digest_descriptor_bytes(commitment)),
         proof.len(),
         hex(&akita_params::digest_descriptor_bytes(proof)),
@@ -868,15 +868,14 @@ fn attach_stored_form(
             filter,
             HONEST_ABORT_BITS,
         )
+        .unwrap()
         .unwrap(),
     );
 }
 
-/// Prices the keys of the projected-L2 level `lp` under its stored form: A
-/// on the Euclidean key of the level's `cap_Z2` at the drawn family's `Γ`,
-/// and B and D, at their widths in `lp`'s geometry, on the Euclidean keys of
-/// their square-sum caps.
-fn price_projected_keys(lp: &mut CommittedGroupParams, policy: &PlannerPolicy) {
+/// Prices A of the projected-L2 level `lp` on the Euclidean key of the
+/// level's `cap_Z2` at the drawn family's `Γ`.
+fn price_projected_a(lp: &mut CommittedGroupParams, policy: &PlannerPolicy) {
     let gamma = lp
         .own_group()
         .fold_challenge_family(lp.fold_challenge_rule())
@@ -896,6 +895,13 @@ fn price_projected_keys(lp: &mut CommittedGroupParams, policy: &PlannerPolicy) {
     )
     .unwrap()
     .unwrap();
+}
+
+/// Prices the keys of the projected-L2 level `lp` under its stored form: A
+/// ([`price_projected_a`]), and B and D, at their widths in `lp`'s geometry,
+/// on the Euclidean keys of their square-sum caps.
+fn price_projected_keys(lp: &mut CommittedGroupParams, policy: &PlannerPolicy) {
+    price_projected_a(lp, policy);
     let stored = lp.projected_l2.clone().unwrap();
     let cap = |cells| match stored.segment_bound(cells) {
         Some(SegmentBound::L2Squared { cap }) => cap,
@@ -952,32 +958,30 @@ fn project_fold(
 }
 
 /// The honest source `schedule.recursive_folds[fold]` commits: its
-/// predecessor's honest witness energy when that predecessor is a
-/// projected-L2 fold, its predecessor's witness bound otherwise.
+/// predecessor's honest witness energy when that predecessor, the root or a
+/// recursive fold, is a projected-L2 fold, its predecessor's witness bound
+/// otherwise.
 fn honest_source(schedule: &FoldSchedule, policy: &PlannerPolicy, fold: usize) -> HonestSource {
-    match fold.checked_sub(1) {
-        Some(index)
-            if schedule.recursive_folds[index]
-                .params
-                .projected_l2
-                .is_some() =>
-        {
-            let predecessor = &schedule.recursive_folds[index].params;
-            let opening = predecessor
-                .opening_layout_for_final_group(predecessor.group())
-                .unwrap();
-            HonestSource::ProjectedL2 {
-                honest_witness_energy: predecessor
-                    .projected_honest_witness_energy(
-                        &opening,
-                        policy.claim_ext_degree,
-                        schedule.fold_predecessor(fold).unwrap(),
-                    )
-                    .unwrap()
-                    .unwrap(),
-            }
-        }
-        _ => HonestSource::Coefficients(schedule.witness_coeff_abs(fold).unwrap().abs()),
+    let predecessor = match fold.checked_sub(1) {
+        Some(index) => &schedule.recursive_folds[index].params,
+        None => &schedule.root.params,
+    };
+    if predecessor.projected_l2.is_none() {
+        return HonestSource::Coefficients(schedule.witness_coeff_abs(fold).unwrap().abs());
+    }
+    let opening = predecessor
+        .opening_layout_for_final_group(predecessor.group())
+        .unwrap();
+    HonestSource::ProjectedL2 {
+        honest_witness_energy: predecessor
+            .projected_witness_energies(
+                &opening,
+                policy.claim_ext_degree,
+                schedule.fold_predecessor(fold).unwrap(),
+            )
+            .unwrap()
+            .unwrap()
+            .honest,
     }
 }
 
@@ -1022,9 +1026,7 @@ fn open_projected_level_at(schedule: &mut FoldSchedule, policy: &PlannerPolicy, 
 
 /// Sets the output of `schedule.recursive_folds[fold]` to the length its
 /// geometry produces and carries it into its successor, a fold or the
-/// terminal, whose block count and group grow with it. A fold successor
-/// takes the chunk ends it inherits from the level's witness
-/// ([`inherited_chunks`]).
+/// terminal, whose block count and group grow with it.
 fn carry_output(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize) {
     let params = &schedule.recursive_folds[fold].params;
     let output = akita_schedules::planner_support::planned_next_witness_len(
@@ -1037,7 +1039,6 @@ fn carry_output(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize
     .unwrap()
     .unwrap();
     schedule.recursive_folds[fold].output_witness_len = output;
-    let producer = schedule.recursive_folds[fold].clone();
     let grow = |blocks: &mut BlockGeometry, ring_dimension: usize| {
         blocks.live_ring_elements_per_claim = output.div_ceil(ring_dimension);
         blocks.live_blocks = blocks
@@ -1046,10 +1047,7 @@ fn carry_output(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize
     };
     match schedule.recursive_folds.get_mut(fold + 1) {
         Some(successor) => {
-            let (input_witness_len, ends) = inherited_chunks(&producer, &successor.params, policy);
-            assert_eq!(input_witness_len, output);
             successor.input_witness_len = output;
-            successor.params.witness_chunk_ends = ends;
             let ring_dimension = successor.params.d_a();
             let profile = &mut successor.params.own_group_mut().profile;
             grow(&mut profile.blocks, ring_dimension);
@@ -1070,43 +1068,13 @@ fn carry_output(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize
     }
 }
 
-/// The input length and chunk ends a fold of `successor`'s parameters
-/// inherits from the witness of `producer`, a recursive fold without a setup
-/// prefix: the producer's witness chunks aligned to the successor's source
-/// blocks, as the audit derives them.
-fn inherited_chunks(
-    producer: &FoldParams,
-    successor: &CommittedGroupParams,
-    policy: &PlannerPolicy,
-) -> (usize, Vec<usize>) {
-    let params = &producer.params;
-    let opening = suffix_opening_layout(producer.input_witness_len, None).unwrap();
-    WitnessLayout::new(
-        params,
-        &opening,
-        &RelationWitnessGeometry::for_level(params, &opening, policy.claim_ext_degree).unwrap(),
-        params.witness_chunk.num_chunks,
-        RelationQuotientPlan::for_field_bits(params, policy.decomposition.field_bits()).unwrap(),
-    )
-    .unwrap()
-    .chunk_shape()
-    .unwrap()
-    .align(
-        FoldSuccessor::Recursive(successor)
-            .source_block_len()
-            .unwrap(),
-        successor.witness_chunk.num_chunks,
-    )
-    .unwrap()
-}
-
 /// The checked-in `Base` catalog's schedule for a group of `layout`, edited
-/// by `edit` under the policy of `Cfg`, as a trusted `Cfg` catalog.
-fn edited_catalog<Base: CommitmentConfig, Cfg: CommitmentConfig>(
+/// by `edit` under the policy of `Cfg`, through the audit.
+fn audited_edit<Base: CommitmentConfig, Cfg: CommitmentConfig>(
     chunking: ChunkedWitnessCfg,
     layout: PolynomialGroupLayout,
     edit: impl FnOnce(&mut FoldSchedule, &PlannerPolicy),
-) -> TrustedScheduleCatalog<Cfg> {
+) -> Result<ValidatedScheduleCatalog, AkitaError> {
     let policy = policy_of::<Cfg>(chunking);
     let catalog = akita_config::test_support::workspace_schedule_catalog::<Base>(chunking).unwrap();
     let row = catalog
@@ -1114,13 +1082,21 @@ fn edited_catalog<Base: CommitmentConfig, Cfg: CommitmentConfig>(
         .unwrap();
     let (profiles, mut schedule) = (row.profiles().clone(), row.schedule().clone());
     edit(&mut schedule, &policy);
-    let validated = ValidatedScheduleCatalog::try_new(
+    ValidatedScheduleCatalog::try_new(
         Cfg::schedule_family_name(),
         [(profiles, schedule)],
         &policy,
         Cfg::ring_challenge_config,
     )
-    .unwrap();
+}
+
+/// [`audited_edit`] as a trusted `Cfg` catalog.
+fn edited_catalog<Base: CommitmentConfig, Cfg: CommitmentConfig>(
+    chunking: ChunkedWitnessCfg,
+    layout: PolynomialGroupLayout,
+    edit: impl FnOnce(&mut FoldSchedule, &PlannerPolicy),
+) -> TrustedScheduleCatalog<Cfg> {
+    let validated = audited_edit::<Base, Cfg>(chunking, layout, edit).unwrap();
     TrustedScheduleCatalog::new(validated, chunking).unwrap()
 }
 
@@ -1222,12 +1198,7 @@ where
     commitment
         .serialize_compressed(&mut commitment_bytes)
         .unwrap();
-    format!(
-        "{label} final={num_vars}:{num_polys} commitments={} proof_len={} proof={}",
-        hex(&akita_params::digest_descriptor_bytes(&commitment_bytes)),
-        proof.len(),
-        hex(&akita_params::digest_descriptor_bytes(&proof)),
-    )
+    golden_line(label, layout, &commitment_bytes, &proof)
 }
 
 /// A one-chunk fold-1 level that packs at `s = 128` on `d_A = 256` proves as

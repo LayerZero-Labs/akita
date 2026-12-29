@@ -104,7 +104,9 @@ pub enum ProjectedL2Suffix {
     /// The terminal fold, reading the projected-L2 witness.
     Terminal,
     /// The cheapest suffix with the projected-L2 level on a raw payload, and
-    /// so every later level (`CommitmentPayloadPhase::after`).
+    /// so every later level (`CommitmentPayloadPhase::after`). A placement
+    /// where no fold may be raw (`CommitmentPayloadPhase::candidate_modes`)
+    /// is refused as [`AkitaError::UnsupportedSchedule`].
     Raw,
 }
 

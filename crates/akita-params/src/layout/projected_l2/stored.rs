@@ -1,11 +1,11 @@
 //! The stored form of a projected-L2 level: its pieces, parts and shifts,
 //! its descriptor bytes, and its text and binary encodings.
 
-use super::response_cap::digit_range_cap;
+use super::response_cap::{digit_range_cap, projected_digit_abs, response_top_plane};
 #[cfg(any(test, feature = "test-support"))]
 use super::response_cap::{shifted_envelope_overflow, shifted_plane_cap, shifted_plane_cells};
 #[cfg(any(test, feature = "test-support"))]
-use super::shift::shifted_field_segment_cap;
+use super::shift::FieldSegmentShiftForm;
 use super::{response_plane_envelope, ChallengeFilter};
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
 use crate::{CommittedGroupParams, GadgetDigits, SegmentBound};
@@ -492,12 +492,15 @@ impl ProjectedL2Params {
     /// response's `δ`. The level checks run on the level this form
     /// completes, not here.
     ///
+    /// `None` when `lp` has no such form: a chunk's response cells do not
+    /// split into its planes, or an envelope overflows `u128`.
+    ///
     /// # Errors
     ///
     /// Returns the errors of [`crate::WitnessLayout::new`], and
     /// [`AkitaError::InvalidSetup`] when `lp` has a witness unit other than
-    /// one per chunk, a chunk's response cells do not split into its planes,
-    /// a radix has no balanced digit bound, or an envelope overflows `u128`.
+    /// one per chunk or no fold digit, a radix has no balanced digit bound, or
+    /// a segment offset or plane index overflows.
     pub fn whole_segments(
         lp: &CommittedGroupParams,
         opening_batch: &crate::OpeningClaimsLayout,
@@ -506,7 +509,7 @@ impl ProjectedL2Params {
         response_log_basis: u32,
         challenge_filter: ChallengeFilter,
         honest_abort_bits: u32,
-    ) -> Result<Self, AkitaError> {
+    ) -> Result<Option<Self>, AkitaError> {
         let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
         let relation =
             crate::RelationWitnessGeometry::for_level(lp, opening_batch, extension_degree)?;
@@ -523,20 +526,27 @@ impl ProjectedL2Params {
                 "a projected-L2 level has one witness unit per chunk".into(),
             ));
         }
-        let overflow = || AkitaError::InvalidSetup("projected L2 envelope overflows u128".into());
+        let overflow =
+            || AkitaError::InvalidSetup("projected-L2 offset or plane index overflows".into());
         let digits = GadgetDigits::new(response_log_basis, lp.num_digits_fold());
+        response_top_plane(digits)?;
         let own = lp.own_group();
+        for log_basis in [
+            response_log_basis,
+            own.log_basis_outer(),
+            own.log_basis_open(),
+        ] {
+            projected_digit_abs(log_basis)?;
+        }
         let mut pieces = Vec::new();
         let mut offsets = [0usize; 3];
         for unit in layout.units() {
             let [response_offset, inner_image_offset, opening_offset] = &mut offsets;
             let response = unit.z_range().len();
-            let plane_cells = response
-                .checked_div(digits.num_digits)
-                .filter(|cells| cells * digits.num_digits == response)
-                .ok_or_else(|| {
-                    AkitaError::InvalidSetup("response cells do not split into its planes".into())
-                })?;
+            if !response.is_multiple_of(digits.num_digits) {
+                return Ok(None);
+            }
+            let plane_cells = response / digits.num_digits;
             let response_end = response_offset.checked_add(response).ok_or_else(overflow)?;
             for plane in 0..digits.num_digits {
                 let cells = if digits.num_digits == 1 {
@@ -546,18 +556,20 @@ impl ProjectedL2Params {
                         plane: u32::try_from(plane).map_err(|_| overflow())?,
                     }
                 };
+                let Some(cap) = response_plane_envelope(
+                    response_acceptance_cap,
+                    digits,
+                    plane,
+                    plane_cells as u128,
+                ) else {
+                    return Ok(None);
+                };
                 pieces.push(ProjectedPiece {
                     cells,
                     start: *response_offset,
                     end: response_end,
                     part: 0,
-                    cap: response_plane_envelope(
-                        response_acceptance_cap,
-                        digits,
-                        plane,
-                        plane_cells as u128,
-                    )
-                    .ok_or_else(overflow)?,
+                    cap,
                 });
             }
             *response_offset = response_end;
@@ -575,7 +587,9 @@ impl ProjectedL2Params {
                     own.log_basis_open(),
                 ),
             ] {
-                let cap = digit_range_cap(log_basis, len as u128).ok_or_else(overflow)?;
+                let Some(cap) = digit_range_cap(log_basis, len as u128) else {
+                    return Ok(None);
+                };
                 let end = offset.checked_add(len).ok_or_else(overflow)?;
                 pieces.push(ProjectedPiece {
                     cells,
@@ -587,7 +601,7 @@ impl ProjectedL2Params {
                 *offset = end;
             }
         }
-        Ok(Self {
+        Ok(Some(Self {
             response_acceptance_cap,
             response_log_basis,
             parts: vec![ProjectedPart { honest_abort_bits }],
@@ -595,12 +609,16 @@ impl ProjectedL2Params {
             challenge_filter,
             shifts: ProjectedShifts::default(),
             layout: ProjectedLayout::default(),
-        })
+        }))
     }
 
     /// Shift the field segment `cells`, the opening or inner-image digits
-    /// over `digits`, whose one square set is the whole segment: set its
-    /// flag and hold the set at the top-carry envelope of the segment's scalars.
+    /// over `digits` of a field of modulus `modulus`, whose one square set
+    /// is the whole segment: set its flag and hold the set at the envelope of
+    /// the segment's scalars, whose top plane holds a carry in `{−1, 0, 1}`
+    /// where every centered value lies within the top digit's weight and
+    /// otherwise moves by at most one. The depth to store is
+    /// [`crate::shifted_field_segment_digits`] of the canonical one.
     ///
     /// # Errors
     ///
@@ -611,13 +629,14 @@ impl ProjectedL2Params {
         &mut self,
         cells: ProjectedCells,
         digits: GadgetDigits,
+        modulus: u128,
     ) -> Result<(), AkitaError> {
         let shifted = match cells {
             ProjectedCells::Opening => &mut self.shifts.opening,
             ProjectedCells::InnerImage => &mut self.shifts.inner_image,
             _ => {
                 return Err(AkitaError::InvalidSetup(
-                    "only the opening and inner-image digits take a top-carry shift".into(),
+                    "only the opening and inner-image digits take a field-segment shift".into(),
                 ))
             }
         };
@@ -631,8 +650,9 @@ impl ProjectedL2Params {
         let scalars = (piece.end - piece.start)
             .checked_div(digits.num_digits)
             .and_then(|scalars| u128::try_from(scalars).ok());
+        let form = FieldSegmentShiftForm::of(digits, modulus);
         piece.cap = scalars
-            .and_then(|scalars| shifted_field_segment_cap(digits, scalars))
+            .and_then(|scalars| form.segment_cap(digits, scalars))
             .ok_or_else(shifted_envelope_overflow)?;
         Ok(())
     }

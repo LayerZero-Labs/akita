@@ -489,17 +489,25 @@ fn the_terminal_draws_by_the_witness_it_reads() {
     assert!(validate_schedule_challenge_hooks(&certified_production, &hook).is_err());
     assert!(family(&certified_production).is_err());
     let certified_after_projected = schedule(true, shell, ChallengeFilter::Certified);
-    match family(&certified_after_projected) {
-        Ok(certified) => {
-            validate_schedule_challenge_hooks(&certified_after_projected, &hook).unwrap();
-            assert!(certified.rejection().is_some());
-            assert_eq!(certified.collision_operator_bound(), 18);
-            assert_ne!(
-                certified.symmetry(),
-                akita_challenges::FoldChallengeSymmetry::Identity
-            );
-        }
-        Err(error) => assert!(matches!(error, AkitaError::UnsupportedSchedule(_))),
+    // akita-params refuses certified draws and i32 terminal cells alike
+    // without its projected-l2 feature.
+    if TerminalResponsePolicyId::I32CellsSearchedRiceV1
+        .validate()
+        .is_ok()
+    {
+        let certified = family(&certified_after_projected).unwrap();
+        validate_schedule_challenge_hooks(&certified_after_projected, &hook).unwrap();
+        assert!(certified.rejection().is_some());
+        assert_eq!(certified.collision_operator_bound(), 18);
+        assert_ne!(
+            certified.symmetry(),
+            akita_challenges::FoldChallengeSymmetry::Identity
+        );
+    } else {
+        assert!(matches!(
+            family(&certified_after_projected),
+            Err(AkitaError::UnsupportedSchedule(_))
+        ));
     }
 
     let after_digits = schedule(false, shell, ChallengeFilter::Unfiltered);

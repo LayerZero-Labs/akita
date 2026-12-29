@@ -18,14 +18,15 @@ pub struct CompiledStage2Weights<E: Field> {
     /// Sparse `ω₀` weights by increasing cell: `−ω_C` under a projected-L2
     /// flip bit `f = 1`, empty otherwise.
     pub(crate) public: Vec<(usize, E)>,
-    /// The recomposed `ê` and `t̂` lanes under the factored relation's common
-    /// alpha factor ([`RelationLaneWeights::take_recomposed_et`]), on a
-    /// projected-L2 level that shifts either.
+    /// The recomposed `ê` and `t̂` weights on their shifted cells, in lanes
+    /// under the factored relation's common alpha factor
+    /// ([`RelationLaneWeights::take_recomposed_et`]), or one per cell under
+    /// reduced evaluation, on a projected-L2 level that shifts either.
     #[cfg_attr(
         not(feature = "projected-l2"),
         expect(dead_code, reason = "only the projected-L2 Stage 2 reads the lanes")
     )]
-    pub(crate) recomposed_et: Option<Vec<E>>,
+    pub(crate) recomposed_et: Option<RecomposedSegments<E>>,
     /// Present exactly on compressed folds.
     pub(crate) binary: Option<PreparedCompressionBinaryTerm<E>>,
 }
@@ -267,8 +268,23 @@ where
                 "Stage 2 geometry differs from its relation".into(),
             ));
         }
-        let mut recomposed_et = None;
-        let ordinary = match parameters.ring_relation_mode {
+        let flipped = terms.compression_flipped();
+        #[cfg(feature = "projected-l2")]
+        let shifted_segments: Vec<Range<usize>> = terms
+            .projected_l2()
+            .map(|projected| {
+                let shape = projected.shape;
+                shape
+                    .opening_shift()
+                    .into_iter()
+                    .chain(shape.inner_image_shift())
+                    .map(akita_params::FieldSegmentShift::span)
+                    .collect()
+            })
+            .unwrap_or_default();
+        #[cfg(not(feature = "projected-l2"))]
+        let shifted_segments: Vec<Range<usize>> = Vec::new();
+        let (ordinary, linear, public, recomposed_et) = match parameters.ring_relation_mode {
             akita_params::RingRelationMode::QuotientLift => {
                 let mut weights = build_relation_lane_weights(RelationLaneWeightInputs {
                     setup: RelationSetupSource::Matrix(setup),
@@ -286,9 +302,35 @@ where
                         }
                         Stage2OpeningDescription::EvaluationTrace { .. } => None,
                     },
+                    shifted_segments: &shifted_segments,
                 })?;
-                recomposed_et = weights.take_recomposed_et();
-                RelationWeightDescription::QuotientFactored(weights.into_factorization()?)
+                let recomposed_et = weights.take_recomposed_et();
+                let ordinary =
+                    RelationWeightDescription::QuotientFactored(weights.into_factorization()?);
+                let (linear, public) = if parameters.payload_mode.is_compressed() {
+                    let weights = akita_types::build_compression_relation_weights(
+                        setup,
+                        instance,
+                        request.alpha,
+                        parameters,
+                        request.tau1,
+                        &layout,
+                        request.opening_ring_dimension,
+                        domain_len,
+                    )?;
+                    if flipped {
+                        weights.into_flipped_sparse_entries()?
+                    } else {
+                        (weights.into_sparse_entries()?, Vec::new())
+                    }
+                } else if flipped {
+                    return Err(AkitaError::Internal(
+                        "a flip bit on a level without compression digits".into(),
+                    ));
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                (ordinary, linear, public, recomposed_et)
             }
             akita_params::RingRelationMode::ReducedEvaluation => {
                 if request.groups.iter().any(|group| {
@@ -298,7 +340,7 @@ where
                         "reduced relation mode contains packing opening points".into(),
                     ));
                 }
-                build_reduced_dense_relation_weights(
+                let weights = build_reduced_dense_relation_weights(
                     setup,
                     instance,
                     request.alpha,
@@ -307,34 +349,16 @@ where
                     request.opening_source_len,
                     request.opening_ring_dimension,
                     request.relation_plan,
-                )?
+                    &shifted_segments,
+                    flipped,
+                )?;
+                (
+                    weights.ordinary,
+                    Vec::new(),
+                    weights.public,
+                    weights.recomposed_et,
+                )
             }
-        };
-        let flipped = terms.compression_flipped();
-        let (linear, public) = if parameters.payload_mode.is_compressed()
-            && parameters.ring_relation_mode == akita_params::RingRelationMode::QuotientLift
-        {
-            let weights = akita_types::build_compression_relation_weights(
-                setup,
-                instance,
-                request.alpha,
-                parameters,
-                request.tau1,
-                &layout,
-                request.opening_ring_dimension,
-                domain_len,
-            )?;
-            if flipped {
-                weights.into_flipped_sparse_entries()?
-            } else {
-                (weights.into_sparse_entries()?, Vec::new())
-            }
-        } else if flipped {
-            return Err(AkitaError::Internal(
-                "a flip bit without quotient-lift compression weights".into(),
-            ));
-        } else {
-            (Vec::new(), Vec::new())
         };
         let binary = match (
             terms.compression_binary(),

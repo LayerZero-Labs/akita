@@ -2,7 +2,7 @@ use akita_error::AkitaError;
 use akita_params::is_i8_log_basis;
 use jolt_field::Field;
 
-/// The top-carry shift of one field segment's digits
+/// The shift of one field segment's digits, top-carry or carry-plane
 /// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
 ///
 /// `planes` holds groups of `depth` consecutive `[i8; D]` planes; plane `k`
@@ -16,7 +16,9 @@ use jolt_field::Field;
 ///
 /// The least sum is at most the mean over `t_k`, `n·(b² + 2)/12` for `n`
 /// scalars, and a top digit moves by at most one, which gives the shifted
-/// segment's envelope and cell bound `b/2 + 1`.
+/// segment's envelope and cell bound `b/2 + 1`. At a carry-plane depth, one
+/// past the canonical depth, every value lies within the top digit's weight,
+/// so the top plane ends in `{−1, 0, 1}`.
 ///
 /// # Errors
 ///

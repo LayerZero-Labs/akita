@@ -315,19 +315,16 @@ fn balanced_digits(mut value: i64, depth: usize, log_basis: u32) -> Vec<i8> {
     out
 }
 
-/// Each scalar's shifted digits recompose `x + T` for the returned shift
-/// `T`, every lower digit is balanced, every top digit moves by at most one,
-/// and every lower plane's square sum is within its mean over the shift,
-/// `n·(b² + 2)/12`.
-#[test]
-fn shifted_field_planes_recompose_the_shifted_values_within_their_envelope() {
+/// Shifts the balanced digits of `values` at `depth` planes of radix
+/// `2^log_basis` ([`shift_field_planes`]), `values.len()` a multiple of
+/// four, and checks that each scalar's shifted digits recompose `x + T` for
+/// the returned shift `T`, every lower digit is balanced, and every lower
+/// plane's square sum is within its mean over the shift, `n·(b² + 2)/12`.
+/// Returns `T` and each scalar's unshifted and shifted top digits.
+fn shift_balanced_values(values: &[i64], depth: usize, log_basis: u32) -> (i64, Vec<(i8, i8)>) {
     const D: usize = 4;
-    let (depth, log_basis, groups) = (5, 3, 37);
     let radix = 1i64 << log_basis;
-    let mut rng = StdRng::seed_from_u64(9);
-    let values: Vec<i64> = (0..groups * D)
-        .map(|_| rng.gen_range(-3 * radix.pow(4)..3 * radix.pow(4)))
-        .collect();
+    let groups = values.len() / D;
     let mut planes = vec![[0i8; D]; groups * depth];
     for (scalar, &value) in values.iter().enumerate() {
         let (group, lane) = (scalar / D, scalar % D);
@@ -348,12 +345,8 @@ fn shifted_field_planes_recompose_the_shifted_values_within_their_envelope() {
     };
     let integer_shift = recomposed(&planes, 0) - values[0];
     assert_eq!(F::from_i64(integer_shift), shift);
-    assert_ne!(integer_shift, 0);
     for (scalar, value) in values.iter().enumerate() {
         assert_eq!(recomposed(&planes, scalar), value + integer_shift);
-        let top = (scalar / D) * depth + depth - 1;
-        let moved = i64::from(planes[top][scalar % D]) - i64::from(unshifted[top][scalar % D]);
-        assert!(moved.abs() <= 1);
     }
     let mean =
         (u64::try_from(groups * D).unwrap() * (radix * radix + 2).unsigned_abs()).div_ceil(12);
@@ -366,6 +359,47 @@ fn shifted_field_planes_recompose_the_shifted_values_within_their_envelope() {
             })
             .sum();
         assert!(squares <= mean, "plane {plane}: {squares} > {mean}");
+    }
+    let tops = (0..values.len())
+        .map(|scalar| {
+            let top = (scalar / D) * depth + depth - 1;
+            (unshifted[top][scalar % D], planes[top][scalar % D])
+        })
+        .collect();
+    (integer_shift, tops)
+}
+
+/// Under a top-carry shift every top digit moves by at most one.
+#[test]
+fn shifted_field_planes_recompose_the_shifted_values_within_their_envelope() {
+    let (depth, log_basis) = (5, 3);
+    let radix = 1i64 << log_basis;
+    let mut rng = StdRng::seed_from_u64(9);
+    let values: Vec<i64> = (0..37 * 4)
+        .map(|_| rng.gen_range(-3 * radix.pow(4)..3 * radix.pow(4)))
+        .collect();
+    let (shift, tops) = shift_balanced_values(&values, depth, log_basis);
+    assert_ne!(shift, 0);
+    for (unshifted, shifted) in tops {
+        assert!((i16::from(shifted) - i16::from(unshifted)).abs() <= 1);
+    }
+}
+
+/// Values within the top digit's weight `M = b^{δ − 1}`, the extremes `±M`
+/// and a cluster of half-radix residues among them, leave a carry in
+/// `{−1, 0, 1}` in the top plane: the carry-plane shift.
+#[test]
+fn a_carry_plane_holds_the_last_carry_of_values_within_its_weight() {
+    let (depth, log_basis) = (5, 3);
+    let weight = (1i64 << log_basis).pow(4);
+    let mut rng = StdRng::seed_from_u64(10);
+    let mut values = vec![weight, -weight, weight - 4, 4 - weight];
+    values.extend((0..64).map(|i| 8 * (i - 32) + 4));
+    values.extend((0..36 * 4).map(|_| rng.gen_range(-weight..=weight)));
+    let (shift, tops) = shift_balanced_values(&values, depth, log_basis);
+    assert_ne!(shift, 0);
+    for (_, shifted) in tops {
+        assert!((-1..=1).contains(&shifted), "{shifted}");
     }
 }
 

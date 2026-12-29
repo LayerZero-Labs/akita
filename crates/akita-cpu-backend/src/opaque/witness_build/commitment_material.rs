@@ -36,10 +36,24 @@ pub struct CpuCommitmentMaterialHandle<F: Field> {
     /// successor that shifts them
     /// ([`OuterCommitOutput`](crate::commitment::OuterCommitOutput)).
     #[cfg(feature = "projected-l2")]
-    pub(crate) inner_image_shift: Option<F>,
+    inner_image_shift: Option<F>,
 }
 
 impl<F: Field> CpuCommitmentMaterialHandle<F> {
+    /// Attach the B stage's `T_T`, which the commitment of this material
+    /// returned.
+    #[cfg(feature = "projected-l2")]
+    pub(crate) fn with_inner_image_shift(mut self, inner_image_shift: Option<F>) -> Self {
+        self.inner_image_shift = inner_image_shift;
+        self
+    }
+
+    /// The B stage's `T_T` of the committed inner-image digits.
+    #[cfg(feature = "projected-l2")]
+    pub(crate) const fn inner_image_shift(&self) -> Option<F> {
+        self.inner_image_shift
+    }
+
     fn validate_terminal(
         &self,
         backend: &crate::opaque::CpuBackend<F, impl Sized>,

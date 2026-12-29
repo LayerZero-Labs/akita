@@ -265,6 +265,19 @@ const ROOT_D256_UNFILTERED: ResponseCaps = ResponseCaps {
     cap_z2: 1 << 30,
 };
 
+/// At [`ROOT_D256`], `Z_acc = 496²`, below the honest cap
+/// `⌈(40/39)·31·8192⌉ = 260,464` of the row's one-hot source, whose honest
+/// energy is 8192 at the production family's `κ₂² = 31`: the top plane caps
+/// at `((496 + 128·8)/16)² = 95²` exactly, and
+/// `cap_Z2 = (1024 + 16·95)² = 2544²`, at which A keeps the row's rank 1.
+#[cfg(feature = "projected-l2")]
+const ROOT_D256_BELOW_HONEST: ResponseCaps = ResponseCaps {
+    acceptance: 496 * 496,
+    low_plane: 1024 * 1024,
+    top_plane: 95 * 95,
+    cap_z2: 2544 * 2544,
+};
+
 fn policy<Cfg: CommitmentConfig>() -> PlannerPolicy {
     policy_of::<Cfg>(ChunkedWitnessCfg::default_non_chunked())
 }
@@ -998,11 +1011,14 @@ fn a_packed_level_prices_a_at_its_subring_family() {
     assert!(error.contains("L2 A matrix disagrees"), "{error}");
 }
 
+/// The audit leaves a projected root's honest acceptance cap to the config
+/// binding, which refuses a root below it.
 #[cfg(feature = "projected-l2")]
 #[test]
 fn a_packed_projected_root_loads_on_an_l2_a_route() {
     let policy = policy::<fp128::OneHot>();
-    let catalog = checked_in_catalog::<fp128::OneHot>(ChunkedWitnessCfg::default_non_chunked());
+    let chunking = ChunkedWitnessCfg::default_non_chunked();
+    let catalog = checked_in_catalog::<fp128::OneHot>(chunking);
     let row = catalog
         .rows()
         .find(|row| {
@@ -1010,20 +1026,34 @@ fn a_packed_projected_root_loads_on_an_l2_a_route() {
             !schedule.recursive_folds.is_empty() && ROOT_D256.matches(&schedule.root.params)
         })
         .expect("a root of the pinned geometry with a recursive successor");
-    let mut profiles = row.profiles().clone();
-    let mut schedule = row.schedule().clone();
-    project_level(
-        &mut schedule.root.params,
-        &policy,
-        &ROOT_D256,
-        ChallengeFilter::Unfiltered,
-        &ROOT_D256_UNFILTERED,
-    );
-    profiles.final_group = schedule.root.params.own_group().profile;
-    let num_polys = profiles.final_group.group.num_polynomials();
-    carry_output(&mut schedule, &policy, 0, num_polys);
-    admit::<fp128::OneHot>((profiles.clone(), schedule.clone()))
+    let projected_row = |caps: &ResponseCaps| {
+        let mut profiles = row.profiles().clone();
+        let mut schedule = row.schedule().clone();
+        project_level(
+            &mut schedule.root.params,
+            &policy,
+            &ROOT_D256,
+            ChallengeFilter::Unfiltered,
+            caps,
+        );
+        profiles.final_group = schedule.root.params.own_group().profile;
+        let num_polys = profiles.final_group.group.num_polynomials();
+        carry_output(&mut schedule, &policy, 0, num_polys);
+        (profiles, schedule)
+    };
+    let (profiles, mut schedule) = projected_row(&ROOT_D256_UNFILTERED);
+    let admitted = admit::<fp128::OneHot>((profiles.clone(), schedule.clone()))
         .expect("a packed projected-L2 root");
+    TrustedScheduleCatalog::<fp128::OneHot>::new(admitted, chunking)
+        .expect("a root above its honest acceptance cap");
+    let below = admit::<fp128::OneHot>(projected_row(&ROOT_D256_BELOW_HONEST))
+        .expect("the audit leaves the root's honest cap to the binding");
+    let error = TrustedScheduleCatalog::<fp128::OneHot>::new(below, chunking).unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::InvalidSetup(message)
+            if message.contains("falls below the honest prover's")),
+        "{error:?}"
+    );
     schedule.root.params.projected_l2 = None;
     assert_packing_refused(admit::<fp128::OneHot>((profiles, schedule)));
 }
@@ -1102,6 +1132,7 @@ fn a_packed_two_chunk_level_prices_a_at_its_chunked_cap() {
             ChallengeFilter::Unfiltered,
             40,
         )
+        .unwrap()
         .unwrap(),
     );
     assert_eq!(lp.projected_response_cap().unwrap(), Some(TWO_CHUNK_CAP_Z2));

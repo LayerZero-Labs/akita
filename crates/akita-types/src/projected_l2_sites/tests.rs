@@ -445,7 +445,11 @@ fn carrying_shape() -> ProjectedL2Shape {
     let mut successor = fixture.lp.clone();
     let mut successor_form = stored.clone();
     successor_form
-        .shift_field_segment(ProjectedCells::InnerImage, fixture.lp.outer().digits)
+        .shift_field_segment(
+            ProjectedCells::InnerImage,
+            fixture.lp.outer().digits,
+            fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
+        )
         .unwrap();
     successor.projected_l2 = Some(successor_form);
     derive_between(&fixture, stored, FoldPredecessor::Root, Some(&successor))
@@ -491,7 +495,11 @@ fn opening_shifted_shape() -> ProjectedL2Shape {
     let fixture = ProjectedL2Fixture::new(1);
     let mut stored = fixture.stored();
     stored
-        .shift_field_segment(ProjectedCells::Opening, fixture.lp.open().digits)
+        .shift_field_segment(
+            ProjectedCells::Opening,
+            fixture.lp.open().digits,
+            fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
+        )
         .unwrap();
     derive_between(
         &fixture,

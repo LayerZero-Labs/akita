@@ -24,8 +24,8 @@ use crate::sis::decomposition_digits::checked_digit_series;
 use crate::sis::SisKey;
 use crate::{
     CommittedGroupParams, GadgetDigits, InnerCommitSecurityRoute, OpeningClaimsLayout,
-    OpeningMethod, PhysicalL2NormProofShape, RelationQuotientPlan, RelationWitnessGeometry,
-    SisModulusProfileId, WitnessLayout, MAX_PROJECTION_PARTS,
+    PhysicalL2NormProofShape, RelationQuotientPlan, RelationWitnessGeometry, SisModulusProfileId,
+    WitnessLayout, MAX_PROJECTION_PARTS,
 };
 use akita_error::AkitaError;
 use akita_projection::{
@@ -217,7 +217,9 @@ struct OtherCells {
     /// Compression digits, in `{−1, 0}`.
     compression_digits: u128,
     /// Every other live cell but the compression alignment, which the
-    /// prover writes as zero.
+    /// prover writes as zero. Zero on an admitted level, whose witness
+    /// holds only the square sets and the classes above; a class the layout
+    /// adds later is bounded by the witness bound here.
     rest: u128,
 }
 
@@ -427,7 +429,6 @@ pub(crate) fn check_level(
                     ));
                 };
                 derive_field_segment_shift(
-                    lp,
                     stored,
                     FieldSegment {
                         cells,
@@ -540,14 +541,7 @@ struct FieldSegment {
 /// digits interleave by ring element, so no proper interval is a union of
 /// whole planes, and the envelope bounds the whole planes alone), and plane
 /// weights whose sum `Σ_k b^k` is invertible modulo `q`.
-///
-/// The Stage 2 correction reads `ω_g^rec(r)`, the share of the relation and
-/// the opening on the segment's recomposed values, apart from the digit
-/// consumers' (D on `ê`, B on `t̂`). The verifier separates it on a
-/// quotient-lift relation with evaluation-trace openings; the level refuses
-/// a field segment shift under reduced evaluation or coefficient packing.
 fn derive_field_segment_shift(
-    lp: &CommittedGroupParams,
     stored: &ProjectedL2Params,
     segment: FieldSegment,
     modulus: u128,
@@ -559,16 +553,6 @@ fn derive_field_segment_shift(
     };
     if at_root {
         return Err(reject(format!("the root fold shifts its {name} digits")));
-    }
-    if lp.ring_relation_mode.is_reduced_evaluation() {
-        return Err(AkitaError::UnsupportedSchedule(format!(
-            "shifted projected L2 {name} digits under reduced evaluation"
-        )));
-    }
-    if !matches!(lp.opening_method(), OpeningMethod::EvaluationTrace) {
-        return Err(AkitaError::UnsupportedSchedule(format!(
-            "shifted projected L2 {name} digits without evaluation-trace openings"
-        )));
     }
     let mut pieces = stored
         .pieces
@@ -596,24 +580,13 @@ fn derive_field_segment_shift(
     })
 }
 
-/// A flip bit needs compression digits, and the Stage 2 correction reads
-/// `ω_C(r)`, the compression rows' weight on those digits, apart from their
-/// weight on the quotient digits, which the quotient-lift compression weights
-/// keep apart and the reduced ones do not.
+/// A flip bit needs compression digits.
 fn check_compression_flip(
     lp: &CommittedGroupParams,
     stored: &ProjectedL2Params,
 ) -> Result<(), AkitaError> {
-    if !stored.shifts.compression_flip {
-        return Ok(());
-    }
-    if !lp.payload_mode.is_compressed() {
+    if stored.shifts.compression_flip && !lp.payload_mode.is_compressed() {
         return Err(reject("a flip bit on a level without compression digits"));
-    }
-    if lp.ring_relation_mode.is_reduced_evaluation() {
-        return Err(AkitaError::UnsupportedSchedule(
-            "a projected L2 flip bit under reduced evaluation".into(),
-        ));
     }
     Ok(())
 }
@@ -626,12 +599,6 @@ fn check_compression_flip(
 /// response-norm check's integers below 2^127: `U ≤ Σ_k B^k·⌈√(N·cap_k)⌉`
 /// and `|Δ| ≤ Σ_k B^k·⌊√(N·cap_k)⌋ + T_max·N`, once the square sums are
 /// within their caps and the linear sums pass the linear-sum check.
-///
-/// The Stage 2 correction reads `ω_Z^rec(r)`, the relation's weight on the
-/// response cells, apart from the rest of `ω₁(r)`. The verifier separates it
-/// on a quotient-lift relation with evaluation-trace openings, whose
-/// response cells only the `A` rows and the consistency rows read; the level
-/// refuses a shift under reduced evaluation or coefficient packing.
 fn derive_response_shift(
     lp: &CommittedGroupParams,
     stored: &ProjectedL2Params,
@@ -642,16 +609,6 @@ fn derive_response_shift(
     let Some(bound) = lp.projected_response_shift_bound()? else {
         return Ok(None);
     };
-    if lp.ring_relation_mode.is_reduced_evaluation() {
-        return Err(AkitaError::UnsupportedSchedule(
-            "a shifted projected L2 response under reduced evaluation".into(),
-        ));
-    }
-    if !matches!(lp.opening_method(), OpeningMethod::EvaluationTrace) {
-        return Err(AkitaError::UnsupportedSchedule(
-            "a shifted projected L2 response without evaluation-trace openings".into(),
-        ));
-    }
     let digits = lp
         .projected_response_digits()
         .ok_or_else(|| AkitaError::Internal("a shifted level without response digits".into()))?;
@@ -741,7 +698,7 @@ pub(crate) fn has_plan(
 impl CheckedLevel {
     /// `E_w`: the caps of the level's square sets, which partition `I_Z`,
     /// `I_E` and `I_T`, plus the squared witness bound for each other live
-    /// cell ([`CommittedGroupParams::projected_witness_energy`]).
+    /// cell ([`ProjectedWitnessEnergies::witness`](crate::ProjectedWitnessEnergies::witness)).
     pub(crate) fn witness_energy(&self) -> u128 {
         self.witness_energy
     }
@@ -750,7 +707,7 @@ impl CheckedLevel {
     /// digit bound of the witness basis for each relation-quotient digit, one
     /// for each compression digit, nothing for alignment and the squared
     /// witness bound for each other live cell
-    /// ([`CommittedGroupParams::projected_honest_witness_energy`]).
+    /// ([`ProjectedWitnessEnergies::honest`](crate::ProjectedWitnessEnergies::honest)).
     pub(crate) fn honest_witness_energy(&self) -> u128 {
         self.honest_witness_energy
     }

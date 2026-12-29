@@ -63,11 +63,16 @@ pub(crate) struct RelationLaneWeightInputs<'a, F: Field, E: Field> {
     pub opening_ring_dim: usize,
     pub relation_plan: &'a RelationRangeImagePlan,
     pub packing_semantics: Option<&'a CoefficientPackingBatchSemantics<'a, E>>,
+    /// The cells of the field segments, `ê` and `t̂`, a projected-L2 level
+    /// shifts, whose recomposed weights the builder tracks.
+    pub shifted_segments: &'a [Range<usize>],
 }
 
 mod lane_weights;
 use lane_weights::LaneWindow;
-pub(crate) use lane_weights::{RelationLaneWeights, RelationWeightFactorization};
+pub(crate) use lane_weights::{
+    RecomposedSegments, RelationLaneWeights, RelationWeightFactorization,
+};
 pub(crate) use reduced_dense::build_reduced_dense_relation_weights;
 #[cfg(feature = "projected-l2")]
 pub(crate) use stage2::CompiledStage2Weights;
@@ -221,7 +226,11 @@ where
                     "packing relation group appears more than once".into(),
                 ));
             }
-            weights.extend_events(coefficient_packing_relation_events::<F, E>(group)?)?;
+            let events = coefficient_packing_relation_events::<F, E>(group)?;
+            // The E events read `ê` recomposed; the quotient events lie on the
+            // packing quotient digits, outside every shifted segment.
+            weights.extend_recomposed_events(&events)?;
+            weights.extend_events(events)?;
         }
     }
     Ok(packing_a_ring_dims)
@@ -242,6 +251,7 @@ where
         alpha,
         level_params: lp,
         packing_semantics,
+        shifted_segments,
         ..
     } = inputs;
     let opening_batch = instance.opening_batch();
@@ -293,13 +303,7 @@ where
         physical_field_len,
         setup_is_deferred,
     )?;
-    if lp
-        .projected_l2
-        .as_ref()
-        .is_some_and(|form| form.shifts.opening || form.shifts.inner_image)
-    {
-        weights.track_recomposed_et();
-    }
+    weights.track_recomposed_et(shifted_segments)?;
     let lane_alpha_powers = weights.lane_alpha_powers();
     let packing_a_ring_dims = pack_relation_events::<F, E>(
         &mut weights,
@@ -392,28 +396,18 @@ where
             None
         };
 
+        let (lanes, recomposed) = weights.lanes_and_recomposed_mut();
         scatter_et(
             group_plan,
             &compilation.witness_layout,
-            weights.lanes_mut(),
+            lanes,
+            recomposed,
             relation_coefficient_block_len,
             &challenge_lanes,
             &lane_alpha_powers,
             d_setup_accs.as_ref(),
             b_setup_accs.as_ref(),
         )?;
-        if let Some(recomposed) = weights.recomposed_et_mut() {
-            scatter_et(
-                group_plan,
-                &compilation.witness_layout,
-                recomposed,
-                relation_coefficient_block_len,
-                &challenge_lanes,
-                &lane_alpha_powers,
-                None,
-                None,
-            )?;
-        }
         let slice_geometry = &group_plan.witness.slice_geometry;
         let blinding_cols = slice_geometry.blinding_cols();
         if blinding_cols != 0 {

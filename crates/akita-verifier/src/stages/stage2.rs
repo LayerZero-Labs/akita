@@ -3,6 +3,7 @@
 use crate::claims::{ClaimReplay, SumcheckFormat, SumcheckInstance};
 use crate::coefficient_packing_relation::{
     CoefficientPackingVerifierBatchSemantics, CoefficientPackingVerifierGroupSemantics,
+    CoefficientPackingWeights,
 };
 use crate::fold::FoldSetup;
 use crate::relation::evaluation_trace::PreparedEvaluationTrace;
@@ -70,7 +71,7 @@ impl<'a, E: Field, V: Clone> PackingStage2<'a, E, V> {
 }
 
 impl<E: Field, V> PackingStage2<'_, E, V> {
-    fn weight_at_point(&self, point: &[E]) -> Result<E, AkitaError> {
+    fn weight_at_point(&self, point: &[E]) -> Result<CoefficientPackingWeights<E>, AkitaError> {
         let evaluate_group = |semantics: &CoefficientPackingVerifierGroupSemantics<E>| {
             let (relation, structured) = cfg_join!(
                 || {
@@ -96,13 +97,17 @@ impl<E: Field, V> PackingStage2<'_, E, V> {
             self.groups
                 .par_iter()
                 .map(evaluate_group)
-                .try_reduce(|| E::zero(), |left, right| Ok(left + right))
+                .try_reduce(CoefficientPackingWeights::default, |left, right| {
+                    Ok(left + right)
+                })
         }
         #[cfg(not(feature = "parallel"))]
         {
-            self.groups.iter().try_fold(E::zero(), |sum, semantics| {
-                Ok(sum + evaluate_group(semantics)?)
-            })
+            self.groups
+                .iter()
+                .try_fold(CoefficientPackingWeights::default(), |sum, semantics| {
+                    Ok(sum + evaluate_group(semantics)?)
+                })
         }
     }
 }
@@ -281,6 +286,7 @@ impl<'a, E: Field> CompressionTerms<'a, E> {
 }
 
 /// The prepared relation rows of the compression digits, by relation mode.
+#[derive(Clone, Copy)]
 pub(crate) enum CompressionRelation<'a, E: Field> {
     QuotientLift(&'a CompressionRelationWeights<E>),
     ReducedEvaluation(&'a ReducedCompressionRelationWeights<E>),
@@ -307,13 +313,11 @@ impl<E: Field> CompressionTerms<'_, E> {
                 };
                 (relation, digits)
             }
-            (CompressionRelation::ReducedEvaluation(weights), false) => {
-                (weights.evaluate_at_point(setup, point)?, None)
-            }
-            (CompressionRelation::ReducedEvaluation(_), true) => {
-                return Err(AkitaError::UnsupportedSchedule(
-                    "a projected L2 flip bit under reduced evaluation".into(),
-                ))
+            // The reduced compression rows have no quotient digits, so all
+            // of their weight lies on the compression digits.
+            (CompressionRelation::ReducedEvaluation(weights), flipped) => {
+                let relation = weights.evaluate_at_point(setup, point)?;
+                (relation, flipped.then_some(relation))
             }
         };
         let binary = self
@@ -334,12 +338,12 @@ impl<E: Field> CompressionTerms<'_, E> {
 /// `−T_g·μ_g·ω_g^rec(r)` to `ω₀`, where `ω_g^rec(r)` is the Stage 2 weights'
 /// share on the cells of `g` that read them recomposed and `μ_g` inverts the
 /// sum of the segment's plane weights: on `ẑ` the `A` and consistency rows,
-/// on `ê` the consistency rows and the evaluation-trace opening, on `t̂` the
-/// inner rows. Its compression flip bit `f` rescales the compression digits'
-/// weight `ω_C(r)` by `(1 − 2f)` in `ω₁` and adds `−f·ω_C(r)` to `ω₀`
-/// ([`CompressionWeights`]) (`specs/projected-l2-norm-check.md`, Protocol:
-/// shifts and flip bits). The level's checks admit a shift only with
-/// evaluation-trace openings, whose weights read `ê` alone.
+/// on `ê` the consistency rows and the opening, on `t̂` the inner rows. Under
+/// coefficient packing the consistency rows are the packing consistency term
+/// on `ẑ` and the packed E events on `ê`. Its compression flip bit `f`
+/// rescales the compression digits' weight `ω_C(r)` by `(1 − 2f)` in `ω₁` and
+/// adds `−f·ω_C(r)` to `ω₀` ([`CompressionWeights`])
+/// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
 pub(crate) struct RelationSumcheckTermWeights<E> {
     pub(crate) norm_check: RelationSumcheckWeights<E>,
     /// The ring relation's linear weight.
@@ -496,14 +500,17 @@ where
                 Ok(((relation, shifts + opening_shift), opening))
             }
             OpeningFamily::SubringCoefficientPacking(packing) => {
-                if !scales.is_none() {
-                    return Err(AkitaError::UnsupportedSchedule(
-                        "a shifted projected L2 segment with coefficient-packing openings".into(),
-                    ));
-                }
                 let (relation, opening) =
                     cfg_join!(evaluate_relation_weight, || packing.weight_at_point(point));
-                Ok((relation?, opening?))
+                let ((relation, shifts), opening) = (relation?, opening?);
+                // The packed E events and the scalar opening read `ê`
+                // recomposed, and the packing consistency term reads `ẑ`.
+                let segment_shift =
+                    |scale: Option<E>, share: E| scale.map_or(E::zero(), |scale| scale * share);
+                let shifts = shifts
+                    + segment_shift(scales.opening, opening.opening)
+                    + segment_shift(scales.response, opening.response);
+                Ok(((relation, shifts), opening.total()))
             }
         };
         // A projected-L2 level's norm-check weights evaluate its parts'
@@ -822,11 +829,12 @@ mod tests {
             panic!("expected packing semantics");
         };
         assert_eq!(
-            packing.weight_at_point(&point).unwrap(),
+            packing.weight_at_point(&point).unwrap().total(),
             batch.groups()[0]
                 .compact_factors()
                 .evaluate_relation_at_point(&point)
                 .unwrap()
+                .total()
                 + akita_algebra::poly::multilinear_eval(
                     &materialize_stage2(
                         &expanded_oracle.groups()[0],

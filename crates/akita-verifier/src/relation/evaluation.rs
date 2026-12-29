@@ -62,8 +62,7 @@ impl<E: Field> RelationMatrixEvaluator<E> {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::UnsupportedSchedule`] under reduced evaluation,
-    /// and the errors of [`Self::eval_flat_at_point`].
+    /// The errors of [`Self::eval_flat_at_point`].
     pub fn eval_flat_at_point_with_shifts<F>(
         &self,
         point: &[E],
@@ -190,7 +189,8 @@ impl<E: Field> RelationMatrixEvaluator<E> {
                             alpha,
                             &group.multipliers.challenges,
                             &group.multipliers.opening,
-                        )?;
+                        )?
+                        .total();
                 }
                 let query =
                     SetupQuery::contribution(plan, relation.point.coefficient_functional())?;
@@ -435,15 +435,8 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
                     .map(StructuredSegmentWeights::total)
             }
             Self::Reduced { relation, scan } => {
-                let _span = tracing::info_span!("relation_structured_groups").entered();
-                relation.groups.iter().try_fold(E::zero(), |sum, group| {
-                    Ok(sum
-                        + scan.evaluate_reduced_structured_group::<F>(
-                            group.group_id,
-                            &group.multipliers.challenges,
-                            &group.multipliers.opening,
-                        )?)
-                })
+                Self::reduced_structured_segments::<F>(relation, scan)
+                    .map(StructuredSegmentWeights::total)
             }
         }
     }
@@ -485,6 +478,29 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
         Ok(segments.scale(relation.point.common_alpha_evaluation()))
     }
 
+    /// Every reduced group's structured terms by segment.
+    fn reduced_structured_segments<F>(
+        relation: &ReducedRelation<'a, E>,
+        scan: &DirectScan<E>,
+    ) -> Result<StructuredSegmentWeights<E>, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: ExtField<F>,
+    {
+        let _span = tracing::info_span!("relation_structured_groups").entered();
+        relation
+            .groups
+            .iter()
+            .try_fold(StructuredSegmentWeights::default(), |sum, group| {
+                Ok(sum
+                    + scan.evaluate_reduced_structured_segments::<F>(
+                        group.group_id,
+                        &group.multipliers.challenges,
+                        &group.multipliers.opening,
+                    )?)
+            })
+    }
+
     /// The relation weight and the public weight of the shifted segments
     /// ([`RelationMatrixEvaluator::eval_flat_at_point_with_shifts`]).
     fn evaluate_with_shifts<F>(
@@ -496,12 +512,19 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
         F: Field + CanonicalEncoding,
         E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F>,
     {
-        let Self::Quotient { relation, scan } = self else {
-            return Err(AkitaError::UnsupportedSchedule(
-                "a shifted segment's relation weight under reduced evaluation".into(),
-            ));
+        // The reduced setup scan carries no common alpha factor.
+        let (segments, scan, setup_factor) = match self {
+            Self::Quotient { relation, scan } => (
+                Self::quotient_structured_segments::<F>(relation, scan)?,
+                scan,
+                relation.point.common_alpha_evaluation(),
+            ),
+            Self::Reduced { relation, scan } => (
+                Self::reduced_structured_segments::<F>(relation, scan)?,
+                scan,
+                E::one(),
+            ),
         };
-        let segments = Self::quotient_structured_segments::<F>(relation, scan)?;
         let weight = segments.total()
             + self.evaluate_quotient_tail::<F>()?
             + self.evaluate_setup::<F>(setup)?;
@@ -509,8 +532,7 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
             .response
             .map(|scale| {
                 let _span = tracing::info_span!("relation_response_weight").entered();
-                let a_role = relation.point.common_alpha_evaluation()
-                    * scan.evaluate_direct_a_role::<F>(setup)?;
+                let a_role = setup_factor * scan.evaluate_direct_a_role::<F>(setup)?;
                 Ok::<_, AkitaError>(scale * (segments.response + a_role))
             })
             .transpose()?;

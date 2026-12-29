@@ -281,7 +281,7 @@ where
         let mut material = crate::opaque::CpuCommitmentMaterial::from_state(state, &execution, 1)?;
         #[cfg(feature = "projected-l2")]
         {
-            material.inner_image_shift = inner_image_shift;
+            material = material.with_inner_image_shift(inner_image_shift);
         }
         let successor = self.next_level_binding(parent.clone())?;
         material.bind(successor.clone());
