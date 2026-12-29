@@ -27,7 +27,7 @@ serde = { version = "1", features = ["derive"] }
 spongefish = { version = "=0.8.0", default-features = false }
 
 [features]
-default = ["std", "transcript-keccak"]
+default = ["transcript-keccak"]
 transcript-blake2b = [
   "akita-config/transcript-blake2b",
   "akita-params/transcript-blake2b",
@@ -38,7 +38,6 @@ transcript-keccak = [
   "akita-params/transcript-keccak",
   "akita-types/transcript-keccak",
 ]
-std = []
 parallel = [
   "dep:rayon",
   "akita-algebra/parallel",
