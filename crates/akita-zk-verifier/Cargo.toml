@@ -10,9 +10,6 @@ readme = "../../README.md"
 
 [dependencies]
 akita-algebra = { version = "0.1.0", path = "../akita-algebra", default-features = false }
-akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false, features = [
-  "fallback-keccak",
-] }
 jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false, features = [
   "asm",
   "solinas",
@@ -22,16 +19,14 @@ jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d9
 spongefish = { version = "=0.8.0", default-features = false }
 akita-zk-common.workspace = true
 
+[dev-dependencies]
+akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false }
+
 [features]
+# Select exactly one transcript backend, as every Akita crate does.
 default = ["parallel", "transcript-keccak"]
-transcript-blake2b = [
-  "akita-zk-common/transcript-blake2b",
-  "akita-transcript/transcript-blake2b",
-]
-transcript-keccak = [
-  "akita-zk-common/transcript-keccak",
-  "akita-transcript/transcript-keccak",
-]
+transcript-blake2b = ["akita-zk-common/transcript-blake2b"]
+transcript-keccak = ["akita-zk-common/transcript-keccak"]
 parallel = ["akita-zk-common/parallel"]
 
 [lints]

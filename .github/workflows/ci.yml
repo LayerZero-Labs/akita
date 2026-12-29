@@ -80,7 +80,8 @@ jobs:
       - name: Clippy (Akita ZK verifier)
         run: |
           cargo clippy -p akita-zk-verifier --all-targets --release -- -D warnings
-          cargo clippy -p akita-zk-verifier --all-targets --release --no-default-features -- -D warnings
+          cargo clippy -p akita-zk-verifier --all-targets --release --no-default-features --features transcript-keccak -- -D warnings
+          cargo clippy -p akita-zk-verifier --all-targets --release --no-default-features --features transcript-blake2b -- -D warnings
       - name: Clippy (Akita ZK prover)
         run: cargo clippy -p akita-zk-prover --all-targets --release -- -D warnings
       - name: Rust version declarations
