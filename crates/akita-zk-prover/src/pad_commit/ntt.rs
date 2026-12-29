@@ -3,8 +3,12 @@ use akita_types::zk::Secret;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-pub(crate) trait CrtNttCoordinates: Sync + Sized {
+/// Signed coordinates that the prover's constant-time NTT matrix products
+/// accept: `i8` digits and `i32` masks and responses.
+pub trait CrtNttCoordinates: Sync + Sized {
+    /// Bound on the absolute value of a coordinate.
     const ABS_BOUND: u64;
+    /// Load one ring of coordinates into CRT-NTT form.
     fn assign<const D: usize, const N: usize>(
         input: &[Self; D],
         output: &mut CyclotomicCrtNtt<i32, N, D>,

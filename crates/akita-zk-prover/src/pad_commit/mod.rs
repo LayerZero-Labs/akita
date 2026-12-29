@@ -2,8 +2,8 @@
 
 use akita_algebra::balanced_decompose_coefficients_pow2_i8_into_ct;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
-use akita_algebra::{tables::Q128_NUM_PRIMES, CrtNttParamSet, CyclotomicCrtNtt};
 use akita_algebra::{CanonicalEncoding, Field};
+use akita_algebra::{CrtNttParamSet, CyclotomicCrtNtt};
 use akita_constant_time::run_secret;
 use akita_error::AkitaError;
 use akita_types::zk::CompressedImage;
@@ -21,7 +21,8 @@ use akita_zk_common::pad_commit::matrix::{PadMatrixFixed, PadMatrixImpl};
 pub use opening::*;
 mod compression;
 mod ntt;
-pub use compression::PreparedCompression;
+pub use compression::compress_image;
 pub(crate) use ntt::apply_ring_matrix;
+pub use ntt::CrtNttCoordinates;
 mod prepared;
-pub use prepared::ProverPad;
+pub use prepared::{apply_a_p, apply_l};

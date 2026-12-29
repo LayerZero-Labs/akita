@@ -34,72 +34,70 @@ impl<F: Field> Drop for ResidualWitness<F> {
     }
 }
 
-pub trait ProverResidual<F: Field> {
-    fn apply_a_res_block_i32(&self, block: &[i32]) -> Result<Vec<F>, AkitaError>;
-    fn apply_g_outer_block_i32(&self, t_hat_block: &[i32]) -> Result<Vec<F>, AkitaError>;
-    fn apply_b_res_i32(&self, coords: &[i32]) -> Result<Vec<F>, AkitaError>;
-}
-
-impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>
-    ProverResidual<F> for ResidualCommitmentSetup<F, D1, D2, N>
-{
-    fn apply_a_res_block_i32(&self, block: &[i32]) -> Result<Vec<F>, AkitaError> {
-        apply_residual(self.matrix(), false, block)
+/// Apply outer gadget `G_outer` to one block of `t_hat_res` (`inner_rank * outer_digits * ring_dim`),
+/// returning `inner_rank * ring_dim` field elements.
+pub(super) fn apply_g_outer_block<
+    F: Field + CanonicalEncoding,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    setup: &ResidualCommitmentSetup<F, D1, D2, N>,
+    t_hat_block: &[i32],
+) -> Result<Vec<F>, AkitaError> {
+    let expected = setup.inner_rank() * setup.outer_digits() * setup.ring_dim();
+    if t_hat_block.len() != expected {
+        return Err(AkitaError::InvalidSize {
+            expected,
+            actual: t_hat_block.len(),
+        });
     }
-
-    /// Apply outer gadget `G_outer` to one block of `t_hat_res` (`inner_rank * outer_digits * ring_dim`),
-    /// returning `inner_rank * ring_dim` field elements.
-    fn apply_g_outer_block_i32(&self, t_hat_block: &[i32]) -> Result<Vec<F>, AkitaError> {
-        let expected = self.inner_rank() * self.outer_digits() * self.ring_dim();
-        if t_hat_block.len() != expected {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: t_hat_block.len(),
-            });
-        }
-        // A group of g planes has magnitude < 2^(32 + log_basis*(g-1)).
-        // Keep each group within i128, then combine the groups in the field.
-        let log_basis = self.outer_log_basis();
-        if !(1..64).contains(&log_basis) {
-            return Err(AkitaError::InvalidSetup(
-                "invalid outer gadget radix".into(),
-            ));
-        }
-        let group_planes = 1 + 94 / log_basis as usize;
-        let radix = 1i128 << log_basis;
-        let field_basis = F::from_u64(1u64 << log_basis);
-        let limb_basis = F::from_u128_reduced(1u128 << 64);
-        let group_basis = (0..group_planes).fold(F::one(), |acc, _| acc * field_basis);
-        let mut out = vec![F::zero(); self.inner_rank() * self.ring_dim()];
-        let mut wide = zeroize::Zeroizing::new([0i128; 512]);
-        for (row_src, row_dst) in t_hat_block
-            .chunks_exact(self.outer_digits() * self.ring_dim())
-            .zip(out.chunks_exact_mut(self.ring_dim()))
-        {
-            for group in row_src.chunks(group_planes * self.ring_dim()).rev() {
-                wide.fill(0);
-                for plane in group.chunks_exact(self.ring_dim()).rev() {
-                    for (acc, &v) in wide.iter_mut().zip(plane) {
-                        *acc = acc.wrapping_mul(radix).wrapping_add(i128::from(v));
-                    }
-                }
-                for (dst, &v) in row_dst.iter_mut().zip(wide.iter()) {
-                    let lo = F::from_u64(v as u64);
-                    let hi = akita_algebra::lift_ct::<F>((v >> 64) as i64);
-                    *dst = group_basis.mul_add(*dst, limb_basis.mul_add(hi, lo));
+    // A group of g planes has magnitude < 2^(32 + log_basis*(g-1)).
+    // Keep each group within i128, then combine the groups in the field.
+    let log_basis = setup.outer_log_basis();
+    if !(1..64).contains(&log_basis) {
+        return Err(AkitaError::InvalidSetup(
+            "invalid outer gadget radix".into(),
+        ));
+    }
+    let group_planes = 1 + 94 / log_basis as usize;
+    let radix = 1i128 << log_basis;
+    let field_basis = F::from_u64(1u64 << log_basis);
+    let limb_basis = F::from_u128_reduced(1u128 << 64);
+    let group_basis = (0..group_planes).fold(F::one(), |acc, _| acc * field_basis);
+    let mut out = vec![F::zero(); setup.inner_rank() * setup.ring_dim()];
+    let mut wide = zeroize::Zeroizing::new([0i128; 512]);
+    for (row_src, row_dst) in t_hat_block
+        .chunks_exact(setup.outer_digits() * setup.ring_dim())
+        .zip(out.chunks_exact_mut(setup.ring_dim()))
+    {
+        for group in row_src.chunks(group_planes * setup.ring_dim()).rev() {
+            wide.fill(0);
+            for plane in group.chunks_exact(setup.ring_dim()).rev() {
+                for (acc, &v) in wide.iter_mut().zip(plane) {
+                    *acc = acc.wrapping_mul(radix).wrapping_add(i128::from(v));
                 }
             }
+            for (dst, &v) in row_dst.iter_mut().zip(wide.iter()) {
+                let lo = F::from_u64(v as u64);
+                let hi = akita_algebra::lift_ct::<F>((v >> 64) as i64);
+                *dst = group_basis.mul_add(*dst, limb_basis.mul_add(hi, lo));
+            }
         }
-        Ok(out)
     }
-
-    fn apply_b_res_i32(&self, coords: &[i32]) -> Result<Vec<F>, AkitaError> {
-        apply_residual(self.matrix(), true, coords)
-    }
+    Ok(out)
 }
 
-fn apply_residual<F: Field + CanonicalEncoding, const N: usize>(
-    matrix: &ResidualMatrixImpl<F, N>,
+/// Apply the residual commitment matrix to signed coordinates: `B_res` to
+/// the `t_hat_res` digits when `outer` is set, otherwise `A_res` to one
+/// `w_k` block.
+pub fn apply_residual<
+    F: Field + CanonicalEncoding,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    setup: &ResidualCommitmentSetup<F, D1, D2, N>,
     outer: bool,
     coords: &[i32],
 ) -> Result<Vec<F>, AkitaError> {
@@ -113,7 +111,7 @@ fn apply_residual<F: Field + CanonicalEncoding, const N: usize>(
         apply_ring_matrix(&ntt.rings[..rows * cols], rows, cols, &ntt.params, coords)
     }
 
-    match matrix {
+    match setup.matrix() {
         ResidualMatrixImpl::D128(matrix) => apply(matrix, outer, coords),
         ResidualMatrixImpl::D256(matrix) => apply(matrix, outer, coords),
         ResidualMatrixImpl::D512(matrix) => apply(matrix, outer, coords),

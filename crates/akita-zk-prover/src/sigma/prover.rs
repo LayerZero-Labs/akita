@@ -63,12 +63,15 @@ pub fn apply_linear_map_n_i32<
         let apply_block = |(blk, dst): (usize, &mut [F])| -> Result<(), AkitaError> {
             let w_start = layout.w_k_offset + blk * block_w_len;
             let t_start = layout.t_hat_res_offset + blk * block_t_len;
-            let aw = SecretFields::new(
-                a.apply_a_res_block_i32(&v_full[w_start..w_start + block_w_len])?,
-            );
-            let gt = SecretFields::new(
-                a.apply_g_outer_block_i32(&v_full[t_start..t_start + block_t_len])?,
-            );
+            let aw = SecretFields::new(apply_residual(
+                a,
+                false,
+                &v_full[w_start..w_start + block_w_len],
+            )?);
+            let gt = SecretFields::new(super::residual::apply_g_outer_block(
+                a,
+                &v_full[t_start..t_start + block_t_len],
+            )?);
             for ((dest, &lhs), &rhs) in dst.iter_mut().zip(aw.iter()).zip(gt.iter()) {
                 *dest = lhs - rhs;
             }
@@ -91,11 +94,11 @@ pub fn apply_linear_map_n_i32<
             .try_for_each(apply_block)?;
 
         let b_input = &v_full[layout.t_hat_res_offset..layout.pad_offset];
-        let b_out = SecretFields::new(a.apply_b_res_i32(b_input)?);
+        let b_out = SecretFields::new(apply_residual(a, true, b_input)?);
         f.extend_from_slice(&b_out);
     }
     let v_p = &v_full[layout.pad_offset..layout.pad_offset + layout.pad_len];
-    let f_pad = SecretFields::new(pad_setup.apply_a_p_i32(v_p)?);
+    let f_pad = SecretFields::new(apply_a_p(pad_setup, v_p)?);
     f.extend_from_slice(&f_pad);
     Ok(core::mem::take(&mut *f))
 }
@@ -420,9 +423,9 @@ where
                 let start = Stopwatch::start();
                 let y_blinding =
                     &y_full[layout.pad_offset + pad_setup.params().blinding_digit_offset()..];
-                let l_y_ring = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
-                    pad_setup.apply_l_i32(y_blinding)?,
-                );
+                let l_y_ring = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(apply_l(
+                    pad_setup, y_blinding,
+                )?);
                 let residual_mle_y = SecretRing(match (residual_setup, residual_commitment) {
                     (Some(a_setup), Some(a_cm)) => eval_residual_mle_r64_i32(
                         a_setup,
@@ -483,8 +486,7 @@ where
             start.add_to(&mut timings.bin_ns);
             let start = Stopwatch::start();
             apply_sliced_first_message(first_msg_setup, &bin_first_msg, &mut bin_slice, &mut t_fm)?;
-            let compressed_fm =
-                PreparedCompression(first_msg_setup.compression()).compress(&t_fm)?;
+            let compressed_fm = compress_image(first_msg_setup.compression(), &t_fm)?;
             start.add_to(&mut timings.commit_ns);
             debug_assert_eq!(compressed_fm.payload.len(), D2);
 
@@ -550,9 +552,9 @@ where
                 }
                 let z_blinding =
                     &z[layout.pad_offset + pad_setup.params().blinding_digit_offset()..];
-                let l_z = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
-                    pad_setup.apply_l_i32(z_blinding)?,
-                );
+                let l_z = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(apply_l(
+                    pad_setup, z_blinding,
+                )?);
                 let lam_z = eval_lambda_tot_r64(&quadratic, residual_mle_z.0, &pads_z);
                 let c_sq = c_ring * c_ring;
                 let kappa_c_sq = CyclotomicRing::from_coefficients(

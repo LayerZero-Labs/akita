@@ -1,10 +1,9 @@
 //! Prover operations for Akita ZK sigma.
 
 use crate::error::AkitaZkProverError;
-use crate::pad_commit::{apply_ring_matrix, PadOpening, PreparedCompression, ProverPad};
+use crate::pad_commit::{apply_a_p, apply_l, apply_ring_matrix, compress_image, PadOpening};
 use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
 use akita_error::AkitaError;
-use akita_types::zk::ImageCompressor;
 use akita_zk_common::pad_commit::PAD_DIGITS_PER_FIELD_ELEMENT;
 use akita_zk_common::pad_commit::{PadCommitmentSetup, PadSlotLocation, CHALLENGE_RING_DIM};
 use akita_zk_common::sigma::residual::matrix::{ResidualMatrixFixed, ResidualMatrixImpl};
@@ -17,7 +16,7 @@ use rand_core::{CryptoRng, RngCore};
 use spongefish::Encoding;
 use zeroize::Zeroizing;
 mod residual;
-pub use residual::{ProverResidual, ResidualWitness};
+pub use residual::{apply_residual, ResidualWitness};
 mod ring;
 use ring::add_unreduced_r64_poly_mul;
 pub use ring::encode_negative_binary_bit_major;

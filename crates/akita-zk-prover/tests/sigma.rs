@@ -498,7 +498,7 @@ fn q64_residual_geometry() -> akita_params::zk::ResidualGeometry {
 fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
     use akita_error::AkitaError;
     use akita_prover::ResidualOpening;
-    use akita_types::{residual_point, ImageCompressor};
+    use akita_types::residual_point;
     use jolt_field::{Ext2, Prime64Offset59 as B};
     use jolt_zk::masking::ResidualVar;
     use zeroize::Zeroizing;
@@ -527,10 +527,8 @@ fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
     // A zero witness and one nonzero blinding digit give a nontrivial compression witness.
     let mut outer_digits = vec![0; setup.t_hat_res_len() + setup.r_res_len()];
     outer_digits[setup.t_hat_res_len()] = 1;
-    let image = setup.apply_b_res_i32(&outer_digits).unwrap();
-    let compressed = PreparedCompression(setup.u_res_compression())
-        .compress(&image)
-        .unwrap();
+    let image = apply_residual(setup, true, &outer_digits).unwrap();
+    let compressed = compress_image(setup.u_res_compression(), &image).unwrap();
     let opening = ResidualOpening {
         cut_level: setup.geometry().cut_level,
         point: residual_point(vec![E::from_u64(7); 9], setup.w_k_len()),

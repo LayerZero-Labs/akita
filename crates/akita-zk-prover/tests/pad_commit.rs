@@ -84,7 +84,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
         //   G_1 xi_1 == t_p, K_1 xi_1 == G_1 xi_2, K_2 xi_2 == cm(t_p), L r_p == cross_term.
         let comp = setup.compression();
         let compression_witness = &opening.compressed().witness;
-        let t_p = setup.apply_a_p_i8(opening.witness_digits()).unwrap();
+        let t_p = apply_a_p(&setup, opening.witness_digits()).unwrap();
         comp.check(params.image_len, &commitment.payload, compression_witness)
             .unwrap();
         assert_eq!(
@@ -96,7 +96,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
             t_p
         );
         assert_eq!(
-            setup.apply_l_i8(opening.blinding_digits()).unwrap(),
+            apply_l(&setup, opening.blinding_digits()).unwrap(),
             *opening.cross_term_image()
         );
 
@@ -218,7 +218,7 @@ fn pad_commit_l_row_is_r64_linear() {
         for (i, slot) in r_p.iter_mut().enumerate() {
             *slot = ((i % 3) as i8) - 1;
         }
-        let lr = setup.apply_l_i8(&r_p).unwrap();
+        let lr = apply_l(&setup, &r_p).unwrap();
         let expected = (c_ring * CyclotomicRing::<F, 64>::from_coefficients(lr))
             .coefficients()
             .to_owned();
@@ -244,7 +244,7 @@ fn pad_commit_l_row_is_r64_linear() {
                 }
             }
         }
-        let actual = setup.apply_l_i8(&c_times_rp).unwrap();
+        let actual = apply_l(&setup, &c_times_rp).unwrap();
         assert_eq!(actual, expected, "L failed R_64 linearity at d={ring_dim}");
     }
 }
@@ -341,7 +341,7 @@ fn operand_pads_and_mask_g_are_r64_linear_and_i32_apply_matches_ring() {
         }
 
         // Multiply the pad segment of s by c(Y^stride) in i32 and check R_64 linearity on both const_ops and mask_g,
-        // AND verify apply_a_p_i32 at large i32 coordinates matches exact ring multiplication.
+        // AND verify apply_a_p at large i32 coordinates matches exact ring multiplication.
         let mut c_coeffs = [0i8; 64];
         c_coeffs[0] = 2;
         c_coeffs[13] = -1;
@@ -385,20 +385,20 @@ fn operand_pads_and_mask_g_are_r64_linear_and_i32_apply_matches_ring() {
         }
         assert_eq!(actual_cg, *expected_cg.coefficients());
 
-        // Check apply_a_p_i32 linearity with large scaling factor (50_000_000)!
+        // Check apply_a_p linearity with large scaling factor (50_000_000)!
         let scale = 50_000_000i32;
         let scaled: Vec<i32> = opening
             .witness_digits()
             .iter()
             .map(|&d| i32::from(d) * scale)
             .collect();
-        let img_scaled = setup.apply_a_p_i32(&scaled).unwrap();
+        let img_scaled = apply_a_p(&setup, &scaled).unwrap();
         let f_scale = F::from_i64(i64::from(scale));
         let expected_img: Vec<F> = opening.raw_image().iter().map(|&v| v * f_scale).collect();
         assert_eq!(img_scaled, expected_img);
 
         let blinding_scaled = &scaled[params.blinding_digit_offset()..];
-        let l_scaled = setup.apply_l_i32(blinding_scaled).unwrap();
+        let l_scaled = apply_l(&setup, blinding_scaled).unwrap();
         let expected_l: [F; 64] = core::array::from_fn(|i| opening.cross_term_image()[i] * f_scale);
         assert_eq!(l_scaled, expected_l);
     }
@@ -406,12 +406,11 @@ fn operand_pads_and_mask_g_are_r64_linear_and_i32_apply_matches_ring() {
 
 #[test]
 fn q64_compression_roundtrip_checks_both_binary_maps() {
-    use akita_types::zk::ImageCompressor;
     use jolt_field::Prime64Offset59 as Base;
     type Compressor = TwoLevelBinaryCompression<Base, 64, 32, 4>;
     let setup = Compressor::new([0xa7; 32], 128).unwrap();
     let image = (0..128).map(|i| -Base::from_u64(i + 1)).collect::<Vec<_>>();
-    let mut proof = PreparedCompression(&setup).compress(&image).unwrap();
+    let mut proof = compress_image(&setup, &image).unwrap();
     assert_eq!(proof.payload.len(), 32);
     assert_eq!(proof.witness.len(), (128 + 64) * 64);
     setup

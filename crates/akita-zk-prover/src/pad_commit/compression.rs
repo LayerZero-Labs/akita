@@ -1,86 +1,49 @@
 use super::*;
-use akita_types::zk::{ImageCompression, ImageCompressor};
+use akita_params::CompressionMapPlan;
 
-/// Prover-side compressor using the shared prepared matrix prefix.
-pub struct PreparedCompression<
-    'a,
+/// Compress `image` with the two-level binary compressor: `xi_1 = Bin(image)`,
+/// `j = K_1 xi_1`, `xi_2 = Bin(j)` and payload `K_2 xi_2`. The witness is
+/// `xi_1 || xi_2`.
+pub fn compress_image<
     F: Field + CanonicalEncoding,
-    const D1: usize = {
-        <akita_zk_common::Q128Profile as akita_zk_common::AkitaZkProfile>::COMPRESSION_D1
-    },
-    const D2: usize = {
-        <akita_zk_common::Q128Profile as akita_zk_common::AkitaZkProfile>::COMPRESSION_D2
-    },
-    const N: usize = Q128_NUM_PRIMES,
->(pub &'a TwoLevelBinaryCompression<F, D1, D2, N>);
-
-impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>
-    ImageCompression<F> for PreparedCompression<'_, F, D1, D2, N>
-{
-    fn payload_len(&self, image_len: usize) -> Result<usize, AkitaError> {
-        self.0.payload_len(image_len)
-    }
-    fn witness_len(&self, image_len: usize) -> Result<usize, AkitaError> {
-        self.0.witness_len(image_len)
-    }
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    compression: &TwoLevelBinaryCompression<F, D1, D2, N>,
+    image: &[F],
+) -> Result<CompressedImage<F>, AkitaError> {
+    compression.check_image_len(image.len())?;
+    let xi1 = crate::sigma::encode_negative_binary_bit_major(image)?;
+    let xi1 = zeroize::Zeroizing::new(xi1);
+    let j = apply_binary_ntt::<F, D1, N>(compression.k1_ntt()?, compression.map1(), &xi1)?;
+    let j = crate::secret::SecretFields::new(j);
+    let xi2 = crate::sigma::encode_negative_binary_bit_major(&j[..])?;
+    let xi2 = zeroize::Zeroizing::new(xi2);
+    let cm = apply_binary_ntt::<F, D2, N>(compression.k2_ntt()?, compression.map2(), &xi2)?;
+    let mut witness = Vec::with_capacity(xi1.len() + xi2.len());
+    witness.extend_from_slice(&xi1);
+    witness.extend_from_slice(&xi2);
+    Ok(CompressedImage {
+        payload: cm.to_vec(),
+        witness,
+    })
 }
 
-impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>
-    ImageCompressor<F> for PreparedCompression<'_, F, D1, D2, N>
-{
-    fn compress(&self, image: &[F]) -> Result<CompressedImage<F>, AkitaError> {
-        self.0.check_image_len(image.len())?;
-        let xi1 = crate::sigma::encode_negative_binary_bit_major(image)?;
-        let xi1 = zeroize::Zeroizing::new(xi1);
-        let j = self.apply_k1(&xi1)?;
-        let j = crate::secret::SecretFields::new(j);
-        let xi2 = crate::sigma::encode_negative_binary_bit_major(&j[..])?;
-        let xi2 = zeroize::Zeroizing::new(xi2);
-        let cm = self.apply_k2(&xi2)?;
-        let mut witness = Vec::with_capacity(xi1.len() + xi2.len());
-        witness.extend_from_slice(&xi1);
-        witness.extend_from_slice(&xi2);
-        Ok(CompressedImage {
-            payload: cm.to_vec(),
-            witness,
-        })
-    }
-}
-
-impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>
-    PreparedCompression<'_, F, D1, D2, N>
-{
-    /// Apply `K_1` to `xi_1` (length `128 * image_len`, entries in `{-1, 0}`),
-    /// returning `j ∈ R_32` as 32 field elements.
-    pub fn apply_k1(&self, xi1: &[i8]) -> Result<[F; D1], AkitaError> {
-        let expected = self.0.map1().real_digit_count();
-        if xi1.len() != expected {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: xi1.len(),
-            });
-        }
-        apply_binary_ntt(self.0.k1_ntt()?, self.0.map1().input_width(), xi1)
-    }
-
-    /// Apply `K_2` to `xi_2` (length `4096`, entries in `{-1, 0}`).
-    pub fn apply_k2(&self, xi2: &[i8]) -> Result<[F; D2], AkitaError> {
-        let expected = self.0.map2().real_digit_count();
-        if xi2.len() != expected {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: xi2.len(),
-            });
-        }
-        apply_binary_ntt(self.0.k2_ntt()?, self.0.map2().input_width(), xi2)
-    }
-}
-
+/// Apply one compression matrix to the `{-1, 0}` digits of its map input.
 fn apply_binary_ntt<F: Field + CanonicalEncoding, const D: usize, const N: usize>(
     matrix: &PreparedMatrix<D, N>,
-    cols: usize,
+    map: CompressionMapPlan,
     digits: &[i8],
 ) -> Result<[F; D], AkitaError> {
+    let expected = map.real_digit_count();
+    if digits.len() != expected {
+        return Err(AkitaError::InvalidSize {
+            expected,
+            actual: digits.len(),
+        });
+    }
+    let cols = map.input_width();
     let out = crate::secret::SecretFields::new(apply_ring_matrix(
         &matrix.rings[..cols],
         1,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::secret::{wipe_fields, SecretFields};
-use akita_types::zk::{ImageCompressor, Secret};
+use akita_types::zk::Secret;
 use jolt_field::ExtField;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -266,19 +266,15 @@ where
 
         // 4. Compute the pad commitment image and the cross-term L r_p = stride_0(A_{p,extra} r_p).
         let mut raw_image = SecretFields::new(
-            setup
-                .apply_a_p_i8(&witness_digits)
-                .map_err(|e| ZkError::Whiteout(Box::new(e)))?,
+            apply_a_p(setup, &witness_digits[..]).map_err(|e| ZkError::Whiteout(Box::new(e)))?,
         );
         let cross_term_image = SecretFields::new(
-            setup
-                .apply_l_i8(&witness_digits[params.blinding_digit_offset()..])
+            apply_l(setup, &witness_digits[params.blinding_digit_offset()..])
                 .map_err(|e| ZkError::Whiteout(Box::new(e)))?,
         );
 
         // 5. Compress the image into D2 field elements before transferring ownership.
-        let compressed = PreparedCompression(setup.compression())
-            .compress(&raw_image)
+        let compressed = compress_image(setup.compression(), &raw_image)
             .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
         let payload = PadPayload {
             payload: compressed.payload.clone(),
