@@ -77,7 +77,9 @@ where
     E: ExtField<F>,
     S: ProofChannel,
 {
-    let slots = pads.take(masked_evaluations.len())?;
+    let slots = pads
+        .take(masked_evaluations.len())
+        .map_err(crate::zk::zk_error)?;
     bind::<F, E, S>(state, slots, masked_evaluations)
 }
 
@@ -103,7 +105,7 @@ where
     E: ExtField<F>,
     S: ProofChannel,
 {
-    let (slots, masked) = pads.mask(evaluations)?;
+    let (slots, masked) = pads.mask(evaluations).map_err(crate::zk::zk_error)?;
     let claims = bind::<F, E, S>(state, slots, &masked)?;
     Ok((claims, masked))
 }

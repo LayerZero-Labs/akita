@@ -98,7 +98,7 @@ where
         for &value in values.iter() {
             messages.push(P::from_base_fn(|i| value.base_coefficient(i)));
         }
-        let (slots, masked) = self.pads.mask(&messages)?;
+        let (slots, masked) = self.pads.mask(&messages).map_err(crate::zk::zk_error)?;
         drop(messages);
         if slots
             .start
@@ -199,7 +199,7 @@ impl<F: Field + CanonicalEncoding, C> PrivateProofChannel<F> for MaskedVerifierC
     ) -> Result<PadSlots, AkitaError> {
         exchange_extension_group::<F, E, _>(self.state, site, values)?;
         let slots = self.view.take(values.len());
-        self.state.guard(slots.map_err(AkitaError::from))
+        self.state.guard(slots.map_err(crate::zk::zk_error))
     }
 
     fn exchange_public<T: Encoding + FromNarg + Copy>(

@@ -51,7 +51,7 @@ impl From<jolt_zk::masking::ZkError> for FoldResponseError {
     fn from(error: jolt_zk::masking::ZkError) -> Self {
         match error {
             jolt_zk::masking::ZkError::FoldOverflow { level } => Self::FoldOverflow { level },
-            other => Self::Akita(AkitaError::from(other)),
+            other => Self::Akita(akita_types::zk::zk_error(other)),
         }
     }
 }

@@ -112,7 +112,6 @@ dependencies = [
 name = "akita-error"
 version = "0.1.0"
 dependencies = [
- "jolt-zk",
  "thiserror",
 ]
 

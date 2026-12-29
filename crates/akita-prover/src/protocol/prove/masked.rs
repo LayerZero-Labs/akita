@@ -426,8 +426,7 @@ impl<F: Field, E: Field, M, W> ProveLevelOutput<F, E, M, W> {
         } = self.range_leaf.as_ref().ok_or_else(|| {
             AkitaError::Internal("a masked level has no Stage-1 leaf check".into())
         })?;
-        check_range_leaf(values, leaf, *range_image, *claim)?;
-        Ok(())
+        check_range_leaf(values, leaf, *range_image, *claim).map_err(akita_types::zk::zk_error)
     }
 }
 
