@@ -3,7 +3,7 @@ use super::*;
 /// Public parameters for the full Gaussian response and its projection.
 ///
 /// The fields are private: the setup derives them from its fixed public
-/// layout ([`Self::for_layout`]), so a caller cannot choose σ.
+/// layout, so a caller cannot choose σ.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SigmaParams {
     sigma: u32,
