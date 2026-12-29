@@ -178,11 +178,15 @@ const TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z: [&CertifiedTopology; 6] = [
 ];
 
 /// The topologies [`ProjectionLayout::TwelveGroup`] tries, in order, at
-/// `nu_z` from each bound on: deeper topologies first, then the four-layer
-/// topologies, whose lift headroom is larger.
+/// `nu_z` from each bound on: the band's own topology first, then the
+/// four-layer topologies with more lift headroom, so that a band from 14 on
+/// admits every energy the four-layer `12 × (15, 22, 22, 14)` admits.
 const TWELVE_GROUP_TOPOLOGIES: [(u32, &[&CertifiedTopology]); 5] = [
     (MIN_NU_Z, &[&TOPOLOGY_2L_12X_15_14]),
-    (14, &[&TOPOLOGY_3L_12X_15_16_14]),
+    (
+        14,
+        &[&TOPOLOGY_3L_12X_15_16_14, &TOPOLOGY_4L_12X_15_22_22_14],
+    ),
     (
         18,
         &[&TOPOLOGY_4L_12X_15_18_18_14, &TOPOLOGY_4L_12X_15_22_22_14],
@@ -232,8 +236,9 @@ const _: () = {
 
 /// A family of certified topologies: the projections a plan may use.
 ///
-/// The layout and the plan inputs determine the plan. A stored plan that
-/// names no layout uses [`Self::FourGroup`].
+/// The layout and the plan inputs determine the plan. The default,
+/// [`Self::FourGroup`], is the layout of
+/// [`ProjectionPlan::select_for_modulus`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProjectionLayout {
     /// The four-group primaries `4 × (43, 40)` and `4 × (43, 43, 40)`; at
@@ -255,7 +260,7 @@ pub enum ProjectionLayout {
 impl ProjectionLayout {
     /// The layout `topology` belongs to.
     #[must_use]
-    pub const fn of(topology: &CertifiedTopology) -> Self {
+    pub(crate) const fn of(topology: &CertifiedTopology) -> Self {
         if topology.groups == TWELVE_GROUPS {
             Self::TwelveGroup
         } else if topology.num_layers == 4 {
@@ -263,12 +268,6 @@ impl ProjectionLayout {
         } else {
             Self::FourGroup
         }
-    }
-
-    /// Whether this is the layout a stored plan without a layout uses.
-    #[must_use]
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
     }
 }
 
@@ -318,9 +317,9 @@ pub struct ProjectionPlan {
 
 /// Wire schema in serialization order: modulus (`u128`), domain exponent
 /// (`u32`), honest squared norm bound (`u128`), box cap (`u64`), honest
-/// abort bits (`u32`) and, for a layout other than
-/// [`ProjectionLayout::FourGroup`], the layout. Deserialization validates
-/// the inputs and rederives the topology, radices, and all certified bounds.
+/// abort bits (`u32`) and layout ([`ProjectionLayout`]). Deserialization
+/// validates the inputs and rederives the topology, radices, and all
+/// certified bounds.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectionPlanWire {
@@ -329,7 +328,6 @@ struct ProjectionPlanWire {
     h_z_bound: u128,
     z_abs_cap: u64,
     honest_abort_bits: u32,
-    #[serde(default, skip_serializing_if = "ProjectionLayout::is_default")]
     layout: ProjectionLayout,
 }
 
@@ -492,7 +490,7 @@ impl ProjectionPlan {
         z_abs_cap: u64,
         honest_abort_bits: u32,
     ) -> Result<Self, AkitaError> {
-        let max_nu_z = match layout {
+        let (max_nu_z, candidates): (_, &[&'static CertifiedTopology]) = match layout {
             ProjectionLayout::FourGroup => {
                 return Self::select_for_modulus(
                     modulus,
@@ -502,8 +500,15 @@ impl ProjectionPlan {
                     honest_abort_bits,
                 );
             }
-            ProjectionLayout::FourLayer => FOUR_LAYER_MAX_NU_Z,
-            ProjectionLayout::TwelveGroup => MAX_NU_Z,
+            ProjectionLayout::FourLayer => (FOUR_LAYER_MAX_NU_Z, &[&TOPOLOGY_4L_4X_43_43_43_40]),
+            ProjectionLayout::TwelveGroup => (
+                MAX_NU_Z,
+                TWELVE_GROUP_TOPOLOGIES
+                    .iter()
+                    .rev()
+                    .find(|(min_nu_z, _)| nu_z >= *min_nu_z)
+                    .map_or(&[], |(_, topologies)| *topologies),
+            ),
         };
         Self::check_inputs(modulus, h_z_bound, z_abs_cap, honest_abort_bits)?;
         if layout == ProjectionLayout::FourLayer && modulus != Q128_MODULUS {
@@ -516,16 +521,6 @@ impl ProjectionPlan {
                 "projection nu_z {nu_z} is outside the {layout:?} layout's range {MIN_NU_Z}..={max_nu_z}"
             )));
         }
-        let candidates: &[&'static CertifiedTopology] = match layout {
-            ProjectionLayout::FourGroup | ProjectionLayout::FourLayer => {
-                &[&TOPOLOGY_4L_4X_43_43_43_40]
-            }
-            ProjectionLayout::TwelveGroup => TWELVE_GROUP_TOPOLOGIES
-                .iter()
-                .rev()
-                .find(|(min_nu_z, _)| nu_z >= *min_nu_z)
-                .map_or(&[], |(_, topologies)| *topologies),
-        };
         let mut plan = Err(AkitaError::InvalidSetup(format!(
             "projection {layout:?} layout has no topology at nu_z {nu_z}"
         )));

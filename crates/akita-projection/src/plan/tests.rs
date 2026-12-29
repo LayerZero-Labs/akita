@@ -362,11 +362,12 @@ fn wire_round_trip_and_rejects_invalid_modulus_and_bounds() {
                 Small(u64::from(wire.honest_abort_bits)),
             ),
         ];
-        match wire.layout {
-            ProjectionLayout::FourGroup => {}
-            ProjectionLayout::FourLayer => entries.push(("layout", Name("FourLayer"))),
-            ProjectionLayout::TwelveGroup => entries.push(("layout", Name("TwelveGroup"))),
-        }
+        let layout = match wire.layout {
+            ProjectionLayout::FourGroup => "FourGroup",
+            ProjectionLayout::FourLayer => "FourLayer",
+            ProjectionLayout::TwelveGroup => "TwelveGroup",
+        };
+        entries.push(("layout", Name(layout)));
         ProjectionPlan::deserialize(MapDeserializer::new(entries.into_iter()))
     };
 
@@ -419,20 +420,17 @@ fn wire_round_trip_and_rejects_invalid_modulus_and_bounds() {
 }
 
 #[test]
-fn four_group_layout_is_select_for_modulus_and_four_layers_reach_2_34() {
-    for modulus in [Q64_MODULUS, Q128_MODULUS] {
-        for nu_z in MIN_NU_Z - 1..=FOUR_LAYER_MAX_NU_Z {
-            for (h_z, cap) in [(1u128 << 34, 1024), (1 << 50, 1 << 20), (1 << 62, 1 << 31)] {
-                let select = |layout| {
-                    ProjectionPlan::select_with_layout(layout, modulus, nu_z, h_z, cap, 64)
-                };
-                assert_eq!(
-                    select(ProjectionLayout::FourGroup).ok(),
-                    ProjectionPlan::select_for_modulus(modulus, nu_z, h_z, cap, 64).ok(),
-                );
-            }
-        }
-    }
+fn four_layers_reach_2_34_at_q128_only() {
+    // The four-group layout stops at MAX_NU_Z, as select_for_modulus does.
+    assert!(ProjectionPlan::select_with_layout(
+        ProjectionLayout::FourGroup,
+        Q128_MODULUS,
+        MAX_NU_Z + 1,
+        1 << 40,
+        1024,
+        80,
+    )
+    .is_err());
     for nu_z in MAX_NU_Z + 1..=FOUR_LAYER_MAX_NU_Z {
         let plan = ProjectionPlan::select_with_layout(
             ProjectionLayout::FourLayer,
@@ -530,7 +528,27 @@ fn twelve_group_layout_takes_its_topologies_by_domain_and_energy() {
         select(20, 1 << 46).unwrap().topology(),
         &TOPOLOGY_4L_12X_15_22_22_14
     );
-    assert!(select(14, 1 << 46).is_err());
+    // From nu_z = 14 on, every band admits what the four-layer
+    // 12 x (15, 22, 22, 14) admits; past it, no plan.
+    for nu_z in [14, 17] {
+        assert_eq!(
+            select(nu_z, 1 << 46).unwrap().topology(),
+            &TOPOLOGY_4L_12X_15_22_22_14
+        );
+    }
+    for h_z in [1u128 << 44, 1 << 45, 1 << 46, 3 << 45] {
+        let four_layer =
+            ProjectionPlan::certify(&TOPOLOGY_4L_12X_15_22_22_14, Q64_MODULUS, 14, h_z, 4096, 64)
+                .is_ok();
+        for nu_z in 14..=MAX_NU_Z {
+            assert_eq!(
+                select(nu_z, h_z).is_ok(),
+                four_layer,
+                "nu_z {nu_z}, h_z {h_z}"
+            );
+        }
+    }
+    assert!(select(14, 1 << 50).is_err());
     assert!(matches!(
         ProjectionPlan::select_with_layout(
             ProjectionLayout::TwelveGroup,
@@ -542,6 +560,38 @@ fn twelve_group_layout_takes_its_topologies_by_domain_and_energy() {
         ),
         Err(AkitaError::InvalidSetup(_))
     ));
+}
+
+#[test]
+fn every_layout_round_trips_through_a_positional_binary_wire() {
+    for (layout, modulus, nu_z) in [
+        (ProjectionLayout::FourGroup, Q64_MODULUS, 20),
+        (ProjectionLayout::FourGroup, Q128_MODULUS, 12),
+        (ProjectionLayout::FourLayer, Q128_MODULUS, 33),
+        (ProjectionLayout::TwelveGroup, Q64_MODULUS, 26),
+    ] {
+        let plan =
+            ProjectionPlan::select_with_layout(layout, modulus, nu_z, 1 << 34, 1024, 64).unwrap();
+        let bytes = postcard::to_allocvec(&plan).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<ProjectionPlan>(&bytes).unwrap(),
+            plan
+        );
+        // A plan embedded before another field keeps that field aligned.
+        let pair = postcard::to_allocvec(&(plan, 0xA5u8)).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<(ProjectionPlan, u8)>(&pair).unwrap(),
+            (plan, 0xA5)
+        );
+        // The layout is the wire's last field, one byte.
+        let mut other = bytes.clone();
+        *other.last_mut().unwrap() ^= 1;
+        assert_ne!(
+            postcard::from_bytes::<ProjectionPlan>(&other).ok(),
+            Some(plan)
+        );
+        assert!(postcard::from_bytes::<ProjectionPlan>(&bytes[..bytes.len() - 1]).is_err());
+    }
 }
 
 #[test]
