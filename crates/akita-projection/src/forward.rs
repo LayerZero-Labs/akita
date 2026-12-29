@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn l2_sq_and_max_abs_handles_i32_min_cleanly() {
-        // Exercise a full AVX-512 vector as well as the scalar tail.
+        // Exercise full SIMD vectors as well as the scalar tail.
         let mut z = [i32::MIN; 19];
         z[..9].copy_from_slice(&[i32::MIN, i32::MAX, 0, -1, 1, i32::MIN, 42, -999, i32::MIN]);
         let expected = kernels::l2_sq_and_max_abs_i32(Backend::Portable, &z);

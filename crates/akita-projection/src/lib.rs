@@ -24,9 +24,10 @@
 //! soundness assumes ChaCha12 is a secure pseudorandom generator for those bytes.
 //!
 //! The crate uses the Rust standard library. The default `simd` feature enables
-//! NEON, AVX2, and AVX-512 kernels on supported CPUs. The portable backend is
-//! always available. The optional `parallel` feature enables SIMD and Rayon
-//! parallelism for core sampling, selector expansion, and projection evaluation.
+//! NEON and AVX2 kernels on supported CPUs, and CPUs with AVX-512 use the AVX2
+//! kernels. The portable backend is always available. The optional `parallel`
+//! feature enables SIMD and Rayon parallelism for core sampling, selector
+//! expansion, and projection evaluation.
 //!
 //! [FastBool: Efficient Booleanity Checking via Structured Modular Projections]: https://github.com/quangvdao/fast-bool
 //! [Projection Certificates]: https://github.com/quangvdao/projection-certificates

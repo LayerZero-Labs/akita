@@ -2,8 +2,8 @@
 //!
 //! All kernels compute exact `i64` results with zero overflow whenever inputs
 //! satisfy [`crate::ProjectionPlan::z_abs_cap`]. The portable backend is always
-//! available. NEON, AVX2, and AVX-512 accelerate the hot loops on supported
-//! CPUs when the `simd` feature is enabled.
+//! available. NEON and AVX2 accelerate the hot loops on supported CPUs when
+//! the `simd` feature is enabled. CPUs with AVX-512 run the AVX2 kernels.
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 mod avx2;
@@ -23,7 +23,8 @@ pub enum Backend {
     Neon,
     /// x86-64 AVX2 SIMD kernels.
     Avx2,
-    /// x86-64 AVX-512 SIMD kernels.
+    /// x86-64 CPUs with AVX-512F, AVX-512DQ and AVX-512VL. The projection
+    /// kernels run their AVX2 code on these CPUs.
     Avx512,
 }
 
@@ -66,12 +67,7 @@ pub(crate) fn l2_sq_and_max_abs_i32(backend: Backend, z: &[i32]) -> (u128, u32) 
         #[cfg(all(feature = "simd", target_arch = "aarch64"))]
         Backend::Neon if backend.is_available() => neon::l2_sq_and_max_abs_i32(z),
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        Backend::Avx512 if avx512::available() => {
-            // SAFETY: The guard checks the target features. Each load fits in z.
-            unsafe { avx512::l2_sq_and_max_abs_i32(z) }
-        }
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        Backend::Avx2 if avx2::available() => {
+        Backend::Avx2 | Backend::Avx512 if avx2::available() => {
             // SAFETY: The guard checks the target features. Each load fits in z.
             unsafe { avx2::l2_sq_and_max_abs_i32(z) }
         }
@@ -104,17 +100,7 @@ pub(crate) fn first_layer_i32_tile4(
             neon::first_layer_i32_tile4(coeffs_i8, rows, radix, fibers, out, out_stride, col_off);
         }
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        Backend::Avx512 if avx512::available() => {
-            // SAFETY: The guard checks the target features and
-            // all four fibers cover each coefficient row.
-            unsafe {
-                avx512::first_layer_i32_tile4(
-                    coeffs_i8, rows, radix, fibers, out, out_stride, col_off,
-                );
-            }
-        }
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        Backend::Avx2 if avx2::available() => {
+        Backend::Avx2 | Backend::Avx512 if avx2::available() => {
             // SAFETY: The guard checks the target features and
             // all four fibers cover each coefficient row.
             unsafe {
@@ -156,17 +142,7 @@ pub(crate) fn first_layer_i32_single(
             neon::first_layer_i32_single(coeffs_i8, rows, radix, fiber, out, out_stride, col_off);
         }
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        Backend::Avx512 if avx512::available() => {
-            // SAFETY: The guard checks the target features and
-            // the fiber covers each coefficient row.
-            unsafe {
-                avx512::first_layer_i32_single(
-                    coeffs_i8, rows, radix, fiber, out, out_stride, col_off,
-                );
-            }
-        }
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        Backend::Avx2 if avx2::available() => {
+        Backend::Avx2 | Backend::Avx512 if avx2::available() => {
             // SAFETY: The guard checks the target features and
             // the fiber covers each coefficient row.
             unsafe {
@@ -218,23 +194,7 @@ pub(crate) fn dense_layer_i64_group(
             );
         }
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        Backend::Avx512 if avx512::available() => {
-            // SAFETY: The guard checks the target features and
-            // each coefficient row covers the packed tile width.
-            unsafe {
-                avx512::dense_layer_i64_group(
-                    c_in,
-                    c_out,
-                    radix,
-                    remaining,
-                    coeffs_group,
-                    input_group,
-                    out_group,
-                );
-            }
-        }
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        Backend::Avx2 if avx2::available() => {
+        Backend::Avx2 | Backend::Avx512 if avx2::available() => {
             // SAFETY: The guard checks the target features and
             // each coefficient row covers the packed tile width.
             unsafe {
@@ -282,7 +242,6 @@ pub(crate) fn accum_selector_limb_rows(
         Backend::Neon if backend.is_available() => {
             neon::accum_selector_limb_rows(acc, bytes, stride, start, luts, first)
         }
-        // Both x86 backends use the AVX2 selector kernel.
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         Backend::Avx2 | Backend::Avx512 if avx2::available() => {
             // SAFETY: AVX2 support was checked above.

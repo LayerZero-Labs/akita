@@ -143,7 +143,6 @@ jobs:
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-algebra --lib ntt::avx -- --include-ignored
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-types --lib ifma -- --include-ignored
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-verifier --lib terminal::ntt::
-          AKITA_REQUIRE_PROJECTION_BACKEND=Avx512 cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-projection --features simd --lib
       # The emulated CPU always has AVX-512BW, which the two-window gather is
       # compiled for, so this step never depends on the runner's hardware.
       - name: Run AVX-512BW window-gather tests under emulation
