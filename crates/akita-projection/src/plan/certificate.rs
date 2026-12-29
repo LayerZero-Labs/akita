@@ -6,13 +6,20 @@ pub(super) const fn holds(topology: &CertifiedTopology) -> bool {
     let layers = topology.num_layers;
     let widths = topology.widths;
     let exponent = match (topology.groups, layers, widths) {
-        (4, 3, [43, 43, 40]) => 767,
-        (4, 2, [43, 40, 0]) => 476,
-        (4, 2, [64, 64, 0]) => 595,
-        (4, 3, [56, 56, 56]) => 884,
-        (2, 2, [128, 128, 0]) => 641,
-        (1, 2, [384, 384, 0]) => 727,
-        (1, 2, [512, 512, 0]) => 750,
+        (4, 4, [43, 43, 43, 40, 0, 0]) => 1057,
+        (4, 3, [43, 43, 40, 0, 0, 0]) => 767,
+        (4, 2, [43, 40, 0, 0, 0, 0]) => 476,
+        (4, 2, [64, 64, 0, 0, 0, 0]) => 595,
+        (4, 3, [56, 56, 56, 0, 0, 0]) => 884,
+        (2, 2, [128, 128, 0, 0, 0, 0]) => 641,
+        (1, 2, [384, 384, 0, 0, 0, 0]) => 727,
+        (1, 2, [512, 512, 0, 0, 0, 0]) => 750,
+        (12, 2, [15, 14, 0, 0, 0, 0]) => 405,
+        (12, 3, [15, 16, 14, 0, 0, 0]) => 612,
+        (12, 4, [15, 18, 18, 14, 0, 0]) => 919,
+        (12, 4, [15, 22, 22, 14, 0, 0]) => 956,
+        (12, 5, [15, 18, 18, 18, 14, 0]) => 1167,
+        (12, 6, [15, 22, 22, 22, 22, 14]) => 1507,
         _ => return false,
     };
     if topology.rho_grid_exponent != exponent {
@@ -32,22 +39,30 @@ pub(super) const fn holds(topology: &CertifiedTopology) -> bool {
         return false;
     }
 
-    // rho_lb_num * 2^(10L + 5e) <= 2^64 * 33^e.
-    // With e <= 884, 84 binary limbs suffice even using 33^e < 2^(6e).
-    const LIMBS: usize = 84;
+    // rho_lb_num * 2^(10L + 5e) <= 2^64 * 33^e. With e <= 1507, 160 binary
+    // limbs suffice even using 33^e < 2^(6e). Each round multiplies by up to
+    // 33^12 < 2^61, so every product limb * 33^12 + carry stays below 2^126.
+    const LIMBS: usize = 160;
+    const ROUND_POWER: u32 = 12;
     let mut rhs = [0u64; LIMBS];
     rhs[(RHO_LB_SHIFT / 64) as usize] = 1 << (RHO_LB_SHIFT % 64);
-    let mut round = 0;
-    while round < exponent {
+    let mut remaining = exponent;
+    while remaining > 0 {
+        let power = if remaining < ROUND_POWER {
+            remaining
+        } else {
+            ROUND_POWER
+        };
+        let factor = 33u128.pow(power);
+        remaining -= power;
         let mut carry = 0u128;
         let mut limb = 0;
         while limb < LIMBS {
-            let prod = rhs[limb] as u128 * 33 + carry;
+            let prod = rhs[limb] as u128 * factor + carry;
             rhs[limb] = prod as u64;
             carry = prod >> 64;
             limb += 1;
         }
-        round += 1;
     }
     let shift = 10 * layers + 5 * exponent as usize;
     let mut lhs = [0u64; LIMBS];

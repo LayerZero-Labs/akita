@@ -18,11 +18,17 @@ fn placed_policy(
     response_digits: ProjectedResponseDigits,
     fold_level: usize,
 ) -> Option<PlannerPolicy> {
+    policy_placing(ProjectedL2Levels::At {
+        fold_level,
+        response_digits,
+    })
+}
+
+/// The dense fp128 policy at `2^16` placing projected-L2 levels at `levels`;
+/// `None` in a build without the `projected-l2` feature.
+fn policy_placing(levels: ProjectedL2Levels) -> Option<PlannerPolicy> {
     let placement = ProjectedL2Placement {
-        levels: ProjectedL2Levels::At {
-            fold_level,
-            response_digits,
-        },
+        levels,
         outer_opening_ring_dims: &[64],
         opening_basis_range: (3, 6),
     };
@@ -205,9 +211,21 @@ fn projected_forms(
 /// level check the form carries gives, as the suffix search reuses it for the
 /// form's witness energy and at every edge.
 fn derive_shapes(forms: &[FoldCandidate], extension_degree: usize) -> Vec<FoldProofShape> {
-    let predecessor = FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
-        akita_params::balanced_signed_digit_abs_bound(PREDECESSOR_LOG_BASIS).unwrap(),
-    ));
+    derive_shapes_after(
+        forms,
+        extension_degree,
+        FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
+            akita_params::balanced_signed_digit_abs_bound(PREDECESSOR_LOG_BASIS).unwrap(),
+        )),
+    )
+}
+
+/// [`derive_shapes`] after `predecessor`.
+fn derive_shapes_after(
+    forms: &[FoldCandidate],
+    extension_degree: usize,
+    predecessor: FoldPredecessor,
+) -> Vec<FoldProofShape> {
     forms
         .iter()
         .map(|fold| {
@@ -409,6 +427,78 @@ fn a_shifted_form_stores_a_widened_top_digit_or_a_carry_plane() {
         assert_eq!(fold.params.outer().digits.num_digits, 32);
     }
     assert_eq!(shifted_depths.into_iter().collect::<Vec<_>>(), [32, 33]);
+}
+
+/// Under a placement at every level, a level reading a projected-L2 witness
+/// offers projected-L2 forms of its own: each reads the witness at its closed
+/// bound, and some shift its inner-image digits, which only a projected-L2
+/// predecessor's forms shift. A placement at one level offers none there.
+#[test]
+fn an_every_level_placement_chains_projected_levels() {
+    let (Some(every), Some(at_fold_2)) = (
+        policy_placing(ProjectedL2Levels::Every),
+        placed_policy(
+            ProjectedResponseDigits::DigitNorm {
+                fold_digits: 2,
+                log_basis: 8,
+            },
+            2,
+        ),
+    ) else {
+        return;
+    };
+    let producer = projected(planned_folds(level_request(&every, 1, 494_848, None)))
+        .into_iter()
+        .next()
+        .unwrap();
+    let energies = producer
+        .checked_level
+        .as_ref()
+        .unwrap()
+        .projected_witness_energies()
+        .unwrap();
+    let source = ProjectedSource {
+        abs: producer
+            .params
+            .witness_coeff_abs(akita_params::balanced_signed_digit_abs_bound(
+                PREDECESSOR_LOG_BASIS,
+            ))
+            .unwrap()
+            .abs(),
+        energy: energies.witness,
+        honest_energy: energies.honest,
+    };
+    let horizon =
+        AttemptMargin::horizon(producer.params.projected_attempt_loss().unwrap().unwrap());
+    let log_basis = producer.params.open().digits.log_basis;
+    let reading = |policy| RecursiveCandidateRequest {
+        source: crate::InnerBasisSource::ProjectedCells {
+            log_basis,
+            coeff_abs: source.abs,
+            honest_energy: source.honest_energy,
+        },
+        log_basis_inner: log_basis,
+        log_basis_open: log_basis,
+        projected_ancestor: Some(ProjectedAncestor {
+            source: Some(source),
+            horizon,
+        }),
+        ..level_request(policy, 2, producer.next_witness_len, None)
+    };
+    let chained = projected(planned_folds(reading(&every)));
+    assert!(chained.iter().any(|fold| fold
+        .params
+        .projected_l2
+        .as_ref()
+        .unwrap()
+        .shifts
+        .inner_image));
+    derive_shapes_after(
+        &chained,
+        every.claim_ext_degree,
+        FoldPredecessor::Level(WitnessCoeffBound::Closed(source.abs)),
+    );
+    assert!(projected(planned_folds(reading(&at_fold_2))).is_empty());
 }
 
 /// Both fold paths and the combined view plan the same projected-L2 forms at

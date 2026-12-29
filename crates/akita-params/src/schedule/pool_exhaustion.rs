@@ -73,16 +73,18 @@ fn abort_bound(bits: u32) -> u128 {
 impl CommittedGroupParams {
     /// The per-attempt loss of this fold as a projected-L2 level, in units of
     /// `2^-64`: the exhaustion bounds of the draws of the groups it opens, and
-    /// `2^-a_j` for each of its parts.
+    /// `2^-a_j` for each of its parts. `None` when a draw has no exhaustion
+    /// bound (`akita_challenges::FoldChallengeFamily::exhaustion_bound`): its
+    /// message exceeds the sampler's limit or its count is past its
+    /// certificate row's pool-exhaustion table.
     ///
     /// # Errors
     ///
-    /// The errors of the draws' exhaustion bounds
-    /// (`akita_challenges::FoldChallengeFamily::exhaustion_bound`):
-    /// [`AkitaError::UnsupportedSchedule`] for a draw past its certificate
-    /// row's pool-exhaustion table, or for any fold without the `projected-l2`
-    /// feature, under which no fold runs the check.
-    pub fn projected_attempt_loss(&self) -> Result<u128, AkitaError> {
+    /// [`AkitaError::UnsupportedSchedule`] for any fold without the
+    /// `projected-l2` feature, under which no fold runs the check, and
+    /// [`AkitaError::InvalidSetup`] when a challenge count overflows or a
+    /// group has no draw.
+    pub fn projected_attempt_loss(&self) -> Result<Option<u128>, AkitaError> {
         #[cfg(not(feature = "projected-l2"))]
         return Err(without_projected_l2());
         #[cfg(feature = "projected-l2")]
@@ -103,9 +105,13 @@ impl CommittedGroupParams {
                     .ok_or_else(|| {
                         AkitaError::InvalidSetup("fold challenge count overflow".into())
                     })?;
-                loss += u128::from(group.fold_challenge_family(rule)?.exhaustion_bound(count)?);
+                let Some(bound) = group.fold_challenge_family(rule)?.exhaustion_bound(count)?
+                else {
+                    return Ok(None);
+                };
+                loss += u128::from(bound);
             }
-            Ok(loss)
+            Ok(Some(loss))
         }
     }
 }
@@ -113,7 +119,9 @@ impl CommittedGroupParams {
 impl TerminalFoldParams {
     /// The per-attempt loss of the terminal fold, in units of `2^-64`: the
     /// exhaustion bound of its draw under `rule`
-    /// ([`crate::FoldSchedule::terminal_fold_challenge_rule`]) over its live blocks.
+    /// ([`crate::FoldSchedule::terminal_fold_challenge_rule`]) over its live
+    /// blocks, `None` when the draw has none, as for
+    /// [`CommittedGroupParams::projected_attempt_loss`].
     ///
     /// # Errors
     ///
@@ -123,14 +131,14 @@ impl TerminalFoldParams {
         not(feature = "projected-l2"),
         expect(unused_variables, reason = "only the exhaustion bound reads the rule")
     )]
-    pub fn attempt_loss(&self, rule: crate::FoldChallengeRule) -> Result<u128, AkitaError> {
+    pub fn attempt_loss(&self, rule: crate::FoldChallengeRule) -> Result<Option<u128>, AkitaError> {
         #[cfg(not(feature = "projected-l2"))]
         return Err(without_projected_l2());
         #[cfg(feature = "projected-l2")]
-        Ok(u128::from(
-            self.fold_challenge_family(rule)?
-                .exhaustion_bound(self.blocks.live_blocks)?,
-        ))
+        Ok(self
+            .fold_challenge_family(rule)?
+            .exhaustion_bound(self.blocks.live_blocks)?
+            .map(u128::from))
     }
 }
 
@@ -150,9 +158,11 @@ impl FoldSchedule {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] naming the first fold whose loss
-    /// exceeds the margin, the errors of the draws' exhaustion bounds
-    /// ([`akita_challenges::FoldChallengeFamily::exhaustion_bound`]), and an
-    /// error when the schedule has more fold levels than the margin table.
+    /// exceeds the margin, [`AkitaError::UnsupportedSchedule`] naming the
+    /// first fold with a draw that has no exhaustion bound
+    /// ([`akita_challenges::FoldChallengeFamily::exhaustion_bound`]), the
+    /// errors of the losses, and an error when the schedule has more fold
+    /// levels than the margin table.
     pub(crate) fn validate_pool_exhaustion_limit(&self) -> Result<(), AkitaError> {
         let margin = AttemptMargin::at(self.num_fold_levels()).ok_or_else(|| {
             AkitaError::InvalidSetup(format!(
@@ -160,7 +170,13 @@ impl FoldSchedule {
                 self.num_fold_levels()
             ))
         })?;
-        let check = |fold: &str, loss: u128| {
+        let check = |fold: &str, loss: Option<u128>| {
+            let loss = loss.ok_or_else(|| {
+                AkitaError::UnsupportedSchedule(format!(
+                    "{fold}: a draw has no exhaustion bound within the completeness margin or \
+                     its message exceeds the sampler's limit"
+                ))
+            })?;
             if margin.admits(loss) {
                 return Ok(());
             }

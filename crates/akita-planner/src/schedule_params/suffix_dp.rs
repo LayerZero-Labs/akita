@@ -45,6 +45,8 @@ pub(super) use precommit_openings::packing_precommit_opening_products;
 pub(crate) use precommit_openings::MAX_PRECOMMIT_OPENING_PRODUCTS;
 pub(crate) use search::derive_selected_suffix_schedule;
 use source::attach_source_moments;
+#[cfg(test)]
+pub(crate) use state::ProjectedSource;
 use state::*;
 pub(crate) use state::{
     ProjectedAncestor, ScheduleMemo, SetupFieldBudget, SuffixCtx, SuffixState, SuffixTopology,
@@ -883,10 +885,8 @@ fn price_terminal_candidate(
         let rule = direct_step
             .params
             .fold_challenge_rule(terminal_source(state.projected_source()));
-        let terminal_loss = match direct_step.params.attempt_loss(rule) {
-            Ok(loss) => loss,
-            Err(AkitaError::UnsupportedSchedule(_)) => return Ok(()),
-            Err(error) => return Err(error),
+        let Some(terminal_loss) = direct_step.params.attempt_loss(rule)? else {
+            return Ok(());
         };
         let num_fold_levels = state.level + 1;
         if num_fold_levels > ancestor.horizon

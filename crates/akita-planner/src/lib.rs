@@ -63,6 +63,7 @@ pub use schedule_params::suffix_opening_layout;
 pub use schedule_params::ProjectedL2Suffix;
 #[cfg(feature = "test-support")]
 pub use schedule_params::TestRelationModeFilter;
+#[cfg(feature = "catalog-gen")]
 pub use schedule_params::{FieldDigits, ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
 
 /// Whether the build carries `akita-params/projected-l2`, which the

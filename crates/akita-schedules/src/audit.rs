@@ -997,11 +997,12 @@ pub(crate) fn audit_projected_acceptance_cap(
     let Some(stored) = &params.projected_l2 else {
         return Ok(());
     };
-    let honest_cap = projected_acceptance_cap(
-        params.fold_challenge_config().challenge_l2_sq_max(),
-        params.honest_source_energy(source)?,
-    )
-    .ok_or_else(|| AkitaError::InvalidSetup("the honest acceptance cap overflows".into()))?;
+    let honest_cap = params
+        .honest_source_energy(source)?
+        .and_then(|energy| {
+            projected_acceptance_cap(params.fold_challenge_config().challenge_l2_sq_max(), energy)
+        })
+        .ok_or_else(|| AkitaError::InvalidSetup("the honest acceptance cap overflows".into()))?;
     if stored.response_acceptance_cap < honest_cap {
         return Err(invalid(
             &position.to_string(),

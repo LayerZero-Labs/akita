@@ -85,13 +85,21 @@ fn a_required_projected_level_is_admitted_and_fits_the_prover() {
     );
     assert_eq!(levels.iter().filter(|&&projected| projected).count(), 1);
     // A placement's rings widen B and D for the placed level's projected-L2
-    // forms alone, so every level keeps the policy's rings.
-    for fold in std::iter::once(&schedule.root).chain(&schedule.recursive_folds) {
+    // forms and the levels after one that takes a ring outside the policy's
+    // domain, so every level before the placed one keeps the policy's rings.
+    for (level, fold) in std::iter::once(&schedule.root)
+        .chain(&schedule.recursive_folds)
+        .enumerate()
+    {
         let dims = fold.params.role_dims();
+        let admits = |domain: &[usize], ring: usize| {
+            domain.contains(&ring)
+                || (level >= FOLD_LEVEL && PLACEMENT.outer_opening_ring_dims.contains(&ring))
+        };
         assert!(
-            Dense::B_RING_DIMENSIONS.contains(&dims.d_b())
-                && Dense::D_RING_DIMENSIONS.contains(&dims.d_d()),
-            "{dims:?}"
+            admits(&Dense::B_RING_DIMENSIONS, dims.d_b())
+                && admits(&Dense::D_RING_DIMENSIONS, dims.d_d()),
+            "{level}: {dims:?}"
         );
     }
     assert_eq!(
@@ -184,6 +192,49 @@ fn opting_in_to_a_projected_level_never_worsens_the_objective() {
     assert!(projected);
     assert!(opted_in <= opted_out, "{opted_in:?} > {opted_out:?}");
     assert!(opted_in <= required, "{opted_in:?} > {required:?}");
+}
+
+/// An every-level placement searches its forms within the setup field
+/// elements of the schedule planned without a placement, a schedule its
+/// search space holds, so its schedule needs no more setup and is never worse
+/// under the policy's selection objective. At 8 variables, one radix and one
+/// ring keep the every-level search within a few seconds, and it plans a
+/// projected-L2 level.
+#[test]
+fn an_every_level_placement_never_worsens_the_objective() {
+    if !plans_projected_levels() {
+        return;
+    }
+    let plan = |placement| {
+        let policy = dense_policy(placement);
+        let (planned, diagnostics) = crate::diagnostics::capture(true, || {
+            find_schedule_in_relation_order(
+                &dense_key(8),
+                Dense::committed_source_contract().unwrap(),
+                &[],
+                &policy,
+                Dense::ring_challenge_config,
+                ScheduleSearchOptions::canonical(),
+            )
+        });
+        let objective = diagnostics.unwrap().selected_objective(&policy).unwrap();
+        (planned.unwrap(), objective)
+    };
+    let (opted_out, opted_out_objective) = plan(None);
+    let (every, every_objective) = plan(Some(ProjectedL2Placement {
+        levels: ProjectedL2Levels::Every,
+        outer_opening_ring_dims: &[64],
+        opening_basis_range: (4, 4),
+    }));
+    assert!(every.schedule.has_projected_l2_level());
+    assert!(
+        every.estimate.estimated_num_setup_field_elements
+            <= opted_out.estimate.estimated_num_setup_field_elements
+    );
+    assert!(
+        every_objective <= opted_out_objective,
+        "{every_objective:?} > {opted_out_objective:?}"
+    );
 }
 
 /// A `Direct` level's response cells hold whole response coefficients, so

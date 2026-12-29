@@ -104,9 +104,9 @@ fn planned_catalog() -> TrustedScheduleCatalog<Fp64DenseWidenedTopDigit> {
     if !stored.shifts.opening {
         // D is priced at the opening digits' segment bound, which the shift
         // lowers, so the planned D still covers it.
-        stored
+        assert!(stored
             .shift_field_segment(ProjectedCells::Opening, digits, modulus)
-            .unwrap();
+            .unwrap());
     }
     assert_eq!(
         level.shifted_digit_bound(ProjectedCells::Opening).unwrap(),

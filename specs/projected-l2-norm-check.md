@@ -1391,8 +1391,8 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 - **Placement.** A policy's `ProjectedL2Placement`
   (`crates/akita-params/src/layout/projected_l2/placement.rs`) names the
   levels the planner offers projected-L2 forms at and their response digits
-  `ẑ` (Offered levels, below), the B and D rings the planner adds at every
-  level, and the opening radices a projected-L2 level may take in place of
+  `ẑ` (Offered levels, below), the B and D rings its projected-L2 forms may
+  take, and the opening radices a projected-L2 level may take in place of
   the policy's opening range, which the level's digit-range forms keep;
   `ProjectedL2Placement::validate` checks the digits, rings and radices. The
   planner offers projected-L2 forms beside the digit-range ones at each
@@ -1453,12 +1453,12 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   level, each segment at every depth `shifted_field_segment_depths` gives (the
   canonical depth, a top digit widened where a top-carry shift leaves the
   balanced range, and there also a carry plane with D over it), and the flip
-  bit on a compressed level. The placement's rings widen
-  B and D only for the projected-L2 forms of an offered level, and after a
-  projected-L2 level that took a ring outside the policy's domain, for the
-  dimensions that keep it; every other level takes the policy's rings, so a
-  projected plan differs from the opted-out one only at its projected-L2 levels
-  and what they force.
+  bit on a compressed level. The placement's rings widen B and D only for the
+  projected-L2 forms of an offered level, which take them above the ring the
+  level before took too, and after a projected-L2 level that took a ring
+  outside the policy's domain, for the dimensions that keep it; every other
+  level takes the policy's rings, so a projected plan differs from the
+  opted-out one only at its projected-L2 levels and what they force.
 - **Filter choice.** A filtered draw costs prover and verifier more: rejection
   sampling with an operator-norm check per candidate, the symmetry's trailer
   and map, and a pool-exhaustion term (pool-exhaustion limit). So a filter is a

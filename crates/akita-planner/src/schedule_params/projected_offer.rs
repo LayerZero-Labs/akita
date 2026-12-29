@@ -6,42 +6,6 @@ use akita_params::{
     OpeningMethod, ProjectedL2Levels, ProjectedResponseDigits,
 };
 
-/// The response digits an every-level search offers at each level: the
-/// direct route, and splits around those of the projected-L2 study's
-/// recommended schedules for the dense fp128 and fp64 and the one-hot fp128
-/// shapes, whose recursive levels store `δ = 2` digits of radix `2^5` or
-/// `2^6`, whose roots store `δ = 4` digits of radix `2^6`, and whose fp64
-/// shape stores one level in `δ = 4` digits of radix `2^2`. Each response
-/// digits offered multiplies the search states of every later level, whose
-/// witness bounds it sets.
-const EVERY_LEVEL_RESPONSE_DIGITS: [ProjectedResponseDigits; 7] = [
-    ProjectedResponseDigits::Direct,
-    ProjectedResponseDigits::DigitNorm {
-        fold_digits: 2,
-        log_basis: 4,
-    },
-    ProjectedResponseDigits::DigitNorm {
-        fold_digits: 2,
-        log_basis: 5,
-    },
-    ProjectedResponseDigits::DigitNorm {
-        fold_digits: 2,
-        log_basis: 6,
-    },
-    ProjectedResponseDigits::DigitNorm {
-        fold_digits: 4,
-        log_basis: 2,
-    },
-    ProjectedResponseDigits::DigitNorm {
-        fold_digits: 4,
-        log_basis: 5,
-    },
-    ProjectedResponseDigits::DigitNorm {
-        fold_digits: 4,
-        log_basis: 6,
-    },
-];
-
 /// The projected-L2 forms one schedule search offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectedL2Offer {
@@ -52,7 +16,8 @@ pub(crate) enum ProjectedL2Offer {
         response_digits: ProjectedResponseDigits,
     },
     /// [`ProjectedL2Levels::Every`]: the response digits of
-    /// [`EVERY_LEVEL_RESPONSE_DIGITS`] at every split of each level, at every
+    /// [`ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS`] at every split of
+    /// each level, at every
     /// fold level, the root included, at any number of levels of a schedule.
     Every,
 }
@@ -95,7 +60,7 @@ impl ProjectedL2Offer {
                 response_digits,
             } if placed == fold_level => vec![response_digits],
             Self::At { .. } => Vec::new(),
-            Self::Every => EVERY_LEVEL_RESPONSE_DIGITS.to_vec(),
+            Self::Every => ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS.to_vec(),
         }
     }
 }

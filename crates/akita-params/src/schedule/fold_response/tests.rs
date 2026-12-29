@@ -171,7 +171,7 @@ fn a_one_hot_root_source_holds_one_unit_per_source_chunk() {
         params
             .honest_source_energy(HonestSource::Root(one_hot))
             .unwrap(),
-        192
+        Some(192)
     );
 }
 
@@ -184,11 +184,17 @@ fn a_projected_source_carries_its_predecessor_honest_energy() {
     };
     let mut params = sample_level_params();
     params.source_encoding = CommittedSourceEncoding::CanonicalCoefficientTable;
-    assert_eq!(params.honest_source_energy(source).unwrap(), 1_000_003);
+    assert_eq!(
+        params.honest_source_energy(source).unwrap(),
+        Some(1_000_003)
+    );
     params.source_encoding = CommittedSourceEncoding::TensorSubfieldProjection {
         extension_degree: 2,
     };
-    assert_eq!(params.honest_source_energy(source).unwrap(), 2_000_006);
+    assert_eq!(
+        params.honest_source_energy(source).unwrap(),
+        Some(2_000_006)
+    );
 }
 
 #[test]
