@@ -322,7 +322,7 @@ fn nonterminal_opening_cannot_publish_terminal_rows() {
         vec![RingVec::from_ring_elems(&[
             akita_algebra::CyclotomicRing::<F, 64>::one(),
         ])],
-        vec![E::one()],
+        akita_types::Secret::new(vec![E::one()], false),
     );
     let error = <CpuBackend as OpaqueWitnessOpeningKernel<F, E>>::terminal_native_witness_opening(
         &backend,

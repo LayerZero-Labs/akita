@@ -1,4 +1,4 @@
-use super::shared_inner::{InnerRowPool, InnerRows, ZeroizingRingRows};
+use super::shared_inner::{InnerRowPool, InnerRows, OwnedRows};
 use akita_error::AkitaError;
 use akita_params::{
     CompressionChainPlan, CompressionChainWitness, PackedNegativeBinary, RingRelationMode,
@@ -168,11 +168,11 @@ impl<F: Field> PortableCommitmentHandle<F> {
     }
 
     pub(crate) fn is_secret(&self) -> bool {
-        matches!(self.inner_rows, InnerRows::Secret(_)) || !self.outer_randomness().is_empty()
+        self.inner_rows.is_secret() || !self.outer_randomness().is_empty()
     }
 
     /// Shared handle to secret wiping inner rows, avoiding a copy on handoff.
-    pub(crate) fn secret_inner_rows(&self) -> Option<Arc<ZeroizingRingRows<F>>> {
+    pub(crate) fn secret_inner_rows(&self) -> Option<OwnedRows<F>> {
         self.inner_rows.secret_arc()
     }
 
@@ -611,7 +611,7 @@ where
         }
 
         let hint = Self {
-            inner_rows: InnerRows::Owned(inner_rows),
+            inner_rows: inner_rows.into(),
             ring_dim,
             outer_compression_stages,
             outer_compression_quotients,
@@ -667,7 +667,10 @@ mod tests {
 
     #[test]
     fn secret_rows_without_fresh_randomness_stay_private_across_clones() {
-        let inner = InnerRows::Secret(Arc::new(ZeroizingRingRows::new(vec![rows(1, 6, 2)])));
+        let inner = InnerRows::Owned(Arc::new(akita_types::Secret::new(
+            vec![rows(1, 6, 2)],
+            true,
+        )));
         let original = PortableCommitmentHandle::new(2, inner).unwrap();
         let mut cloned = original.clone();
         assert!(Arc::ptr_eq(

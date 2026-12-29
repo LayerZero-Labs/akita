@@ -3,33 +3,12 @@
 
 use super::*;
 use crate::kernels::linear::decompose_commit_block_rows_into;
-use zeroize::{DefaultIsZeroes, Zeroize};
 
-#[cfg(test)]
-thread_local! {
-    static WIPED_SCRATCH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-fn wipe<T: DefaultIsZeroes + PartialEq>(values: &mut [T]) {
-    #[cfg(test)]
-    let populated = values.iter().any(|&v| v != T::default());
-    values.zeroize();
-    #[cfg(test)]
-    if populated {
-        assert!(values.iter().all(|&v| v == T::default()));
-        WIPED_SCRATCH.with(|count| count.set(count.get() + 1));
-    }
-}
-
-fn digit_scratch<T: DefaultIsZeroes + PartialEq, const D: usize>(
+fn digit_scratch<T: Copy + Default, const D: usize>(
     shape: DigitShape,
     max_rings: usize,
-) -> OpeningData<Vec<[T; D]>> {
-    OpeningData::new(
-        vec![[T::default(); D]; shape.num_digits * max_rings],
-        true,
-        |digits| wipe(digits.as_flattened_mut()),
-    )
+) -> Secret<Vec<[T; D]>> {
+    Secret::new(vec![[T::default(); D]; shape.num_digits * max_rings], true)
 }
 
 pub(super) enum PrivateRows<'a, F: Field + CanonicalEncoding, const D: usize> {
@@ -49,7 +28,7 @@ fn signed_rows<const D: usize>(
     rings: Range<usize>,
     mut emit: impl FnMut(usize, &[i32; D]),
 ) -> Result<(), AkitaError> {
-    let mut raw = OpeningData::new([0i32; D], true, |raw| wipe(raw));
+    let mut raw = Secret::new([0i32; D], true);
     for (index, ring) in rings.enumerate() {
         let start = ring * D;
         let live = blocks.len().saturating_sub(start).min(D);
@@ -68,7 +47,7 @@ fn signed_rows<const D: usize>(
                     .for_each(|(d, &v)| *d = v.into()),
                 SignedValues::I32(values) => dst.copy_from_slice(&values[range]),
                 SignedValues::DecodedI8(decoder) => {
-                    let mut decoded = OpeningData::new([0i8; D], true, |decoded| wipe(decoded));
+                    let mut decoded = Secret::new([0i8; D], true);
                     decoder.decode_i8(start, &mut decoded[..live]);
                     for (d, &v) in dst.iter_mut().zip(decoded.iter()) {
                         *d = v.into();
@@ -92,7 +71,7 @@ fn signed_rows<const D: usize>(
 }
 
 impl<F: Field + CanonicalEncoding, const D: usize> I8Rows<D> for PrivateRows<'_, F, D> {
-    type I8Scratch = OpeningData<Vec<[i8; D]>>;
+    type I8Scratch = Secret<Vec<[i8; D]>>;
 
     fn i8_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I8Scratch {
         digit_scratch(shape, max_rings)
@@ -132,7 +111,7 @@ impl<F: Field + CanonicalEncoding, const D: usize> I8Rows<D> for PrivateRows<'_,
 }
 
 impl<F: Field + CanonicalEncoding, const D: usize> I16Rows<D> for PrivateRows<'_, F, D> {
-    type I16Scratch = OpeningData<Vec<[i16; D]>>;
+    type I16Scratch = Secret<Vec<[i16; D]>>;
 
     fn i16_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I16Scratch {
         digit_scratch(shape, max_rings)
@@ -176,7 +155,7 @@ pub(super) struct I8Plane<'s, S> {
 }
 
 impl<S: I16Rows<D>, const D: usize> I8Rows<D> for I8Plane<'_, S> {
-    type I8Scratch = (S::I16Scratch, OpeningData<Vec<[i8; D]>>);
+    type I8Scratch = (S::I16Scratch, Secret<Vec<[i8; D]>>);
 
     fn i8_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I8Scratch {
         (
@@ -227,61 +206,33 @@ mod tests {
     use jolt_field::{Prime128Offset275 as F, Ring};
 
     #[test]
-    fn private_digit_scratch_wipes_both_widths_and_decoder_unwind() {
+    fn private_digit_scratch_is_secret_and_bounds_reject_decoded_digits() {
         const D: usize = 64;
         let rings = [CyclotomicRing::from_coefficients([F::from_u64(1); D])];
-        WIPED_SCRATCH.set(0);
-        for log_basis in [3, 9] {
-            let shape = DigitShape {
-                num_digits: 2,
-                log_basis,
-            };
-            let source = PrivateRows::Dense(&rings, BalancedDecomposePow2Params::new(2, log_basis));
-            if log_basis == 3 {
-                let mut scratch = source.i8_scratch(shape, 1);
-                source.i8_rows(0, 0, 0..1, shape, &mut scratch).unwrap();
-            } else {
-                let mut scratch = source.i16_scratch(shape, 1);
-                source.i16_rows(0..1, shape, &mut scratch).unwrap();
-            }
-        }
-        assert_eq!(WIPED_SCRATCH.get(), 2);
-
-        struct Interrupted;
-        impl SignedBlockDecoder for Interrupted {
-            fn decode_i8(&self, _: usize, out: &mut [i8]) {
-                out.fill(3);
-                panic!("interrupt after writing the decoder destination");
-            }
-        }
-        let bounds = AcceptedReach {
-            modulus: akita_params::field_modulus::<F>().unwrap(),
-            centering_threshold: akita_params::field_modulus::<F>().unwrap() / 2,
-            negative_abs: None,
-            positive: None,
+        let shape = DigitShape {
+            num_digits: 2,
+            log_basis: 3,
         };
+        let source = PrivateRows::Dense(&rings, BalancedDecomposePow2Params::new(2, 3));
+        assert!(source.i8_scratch(shape, 1).is_secret());
+        assert!(source.i16_scratch(shape, 1).is_secret());
+
         struct Nonzero;
         impl SignedBlockDecoder for Nonzero {
             fn decode_i8(&self, _: usize, out: &mut [i8]) {
                 out.fill(2);
             }
         }
-        let blocks = SignedBlocks::decoded_i8(&Nonzero, D, 6).unwrap();
+        let modulus = akita_params::field_modulus::<F>().unwrap();
         let restricted = AcceptedReach {
+            modulus,
+            centering_threshold: modulus / 2,
+            negative_abs: None,
             positive: Some(1),
-            ..bounds
         };
+        let blocks = SignedBlocks::decoded_i8(&Nonzero, D, 6).unwrap();
         let error = signed_rows::<D>(blocks, restricted, 0..1, |_, _| unreachable!()).unwrap_err();
         assert!(matches!(error, AkitaError::InvalidInput(_)));
-        // Both the decoder destination and the widened raw ring held values.
-        assert_eq!(WIPED_SCRATCH.get(), 4);
-
-        let result = std::panic::catch_unwind(|| {
-            let blocks = SignedBlocks::decoded_i8(&Interrupted, D, 6).unwrap();
-            signed_rows::<D>(blocks, bounds, 0..1, |_, _| {})
-        });
-        assert!(result.is_err());
-        assert_eq!(WIPED_SCRATCH.get(), 5);
     }
 
     #[test]

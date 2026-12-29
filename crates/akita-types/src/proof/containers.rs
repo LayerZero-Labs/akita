@@ -90,15 +90,6 @@ impl<F: Field> RingVec<F> {
         self.coeffs
     }
 
-    /// Overwrite and clear the stored coefficient buffer with zero bytes across
-    /// its full capacity.
-    #[cfg(feature = "prover")]
-    pub fn zeroize_coeffs(&mut self) {
-        use zeroize::Zeroize;
-        self.coeffs.clear();
-        self.coeffs.spare_capacity_mut().zeroize();
-    }
-
     /// Whether these coefficients can be decoded as a single ring element of
     /// dimension `d`.
     pub fn can_decode_single(&self, d: usize) -> bool {
@@ -465,13 +456,6 @@ impl DigitBlocks {
         &self.digits
     }
 
-    /// Overwrite and clear the digit allocation, including spare capacity.
-    #[cfg(feature = "prover")]
-    pub fn zeroize_digits(&mut self) {
-        use zeroize::Zeroize;
-        self.digits.zeroize();
-    }
-
     /// Borrow the digit slice for plane index `plane`
     /// (`digit_stride` digits), or `None` if out of range.
     pub fn plane(&self, plane: usize) -> Option<&[i8]> {
@@ -683,5 +667,28 @@ impl<'a> Iterator for DigitBlockIter<'a> {
         self.offset_planes += size;
         self.block_sizes = &self.block_sizes[1..];
         Some(&self.digits[start..end])
+    }
+}
+
+#[cfg(feature = "prover")]
+crate::zk::wipe_in_place! {
+    impl[F: Field] RingVec<F> => |this| crate::zk::Wipe::wipe(&mut this.coeffs);
+    impl[] DigitBlocks => |this| crate::zk::Wipe::wipe(&mut this.digits);
+}
+
+#[cfg(feature = "prover")]
+impl<F: Field> crate::zk::Secret<Vec<F>> {
+    /// Group secret coefficients into ring elements of dimension `ring_dim`.
+    /// A mismatched length returns an error after wiping the coefficients.
+    pub fn into_ring_vec(
+        self,
+        ring_dim: usize,
+    ) -> Result<crate::zk::Secret<RingVec<F>>, AkitaError> {
+        if ring_dim == 0 || !self.len().is_multiple_of(ring_dim) {
+            return Err(AkitaError::InvalidInput(
+                "ring coefficient storage does not match its declared dimension".into(),
+            ));
+        }
+        Ok(self.map(|coeffs| RingVec { coeffs, ring_dim }))
     }
 }

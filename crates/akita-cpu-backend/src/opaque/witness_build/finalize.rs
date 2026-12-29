@@ -3,7 +3,6 @@ use super::compression_emission::{emit_packed_negative_binary, write_quotient};
 use super::compression_witness::{CompressionSourceId, CompressionWitnessMaterialization};
 use super::relation_quotient::{compute_multi_group_relation_quotient, RelationQuotientOutput};
 use crate::kernels::linear::decompose_commit_blocks_into;
-use crate::opaque::opening_data::OpeningData;
 use crate::opaque::RecursiveWitnessFlat;
 use crate::opaque::{OperationCtx, RuntimeRingSwitchProveBackend};
 use crate::protocol::validate_chunked_witness_cfg;
@@ -18,6 +17,7 @@ use akita_params::{
     WitnessLayout, WitnessUnitLayout,
 };
 use akita_serialization::AkitaSerialize;
+use akita_types::Secret;
 use akita_types::{
     emit_witness_e_planes, emit_witness_t_planes, DigitBlocks, RingRelationInstance, RingVec,
 };
@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 /// Consumer-owned per-group inputs retained for recursive witness construction.
 pub(crate) struct RingRelationGroupWitness<F: Field + CanonicalEncoding> {
     fold: crate::opaque::CpuAcceptedFold<F>,
-    e_hat: OpeningData<DigitBlocks>,
+    e_hat: Secret<DigitBlocks>,
     folded_opening: GroupFoldedOpening<F>,
     inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
     role_dims: CommitmentRingDims,
@@ -36,8 +36,8 @@ pub(crate) struct RingRelationGroupWitness<F: Field + CanonicalEncoding> {
 impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
     pub(crate) fn from_parts(
         fold: crate::opaque::CpuAcceptedFold<F>,
-        e_hat: OpeningData<DigitBlocks>,
-        e_folded: OpeningData<RingVec<F>>,
+        e_hat: Secret<DigitBlocks>,
+        e_folded: Secret<RingVec<F>>,
         inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
         role_dims: CommitmentRingDims,
     ) -> Self {
@@ -52,7 +52,7 @@ impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
 
     pub(crate) fn from_coefficient_packing_parts(
         fold: crate::opaque::CpuAcceptedFold<F>,
-        e_hat: OpeningData<DigitBlocks>,
+        e_hat: Secret<DigitBlocks>,
         product: crate::arithmetic::coefficient_packing_fold::CoefficientPackingFoldProduct<F>,
         inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
         role_dims: CommitmentRingDims,
@@ -233,12 +233,12 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
 pub(crate) struct PreparedRingSwitchGroup<F: Field + CanonicalEncoding> {
     pub(crate) params: akita_params::GroupOpenPhaseParams,
     pub(crate) role_dims: CommitmentRingDims,
-    pub(crate) e_hat: OpeningData<DigitBlocks>,
-    pub(crate) t_hat: OpeningData<DigitBlocks>,
+    pub(crate) e_hat: Secret<DigitBlocks>,
+    pub(crate) t_hat: Secret<DigitBlocks>,
     /// Slice-major B hiding randomness of the consumed commitment.
     pub(crate) outer_randomness: Zeroizing<Vec<i8>>,
     /// Block-major native-A rows: `[block][A row][coefficient]`.
-    pub(crate) recomposed_inner_rows: OpeningData<RingVec<F>>,
+    pub(crate) recomposed_inner_rows: Secret<RingVec<F>>,
     pub(crate) folded_opening: GroupFoldedOpening<F>,
     pub(crate) fold: crate::opaque::CpuAcceptedFold<F>,
 }
@@ -604,21 +604,14 @@ where
                 "prepared ring-switch group has no inner coefficient row".into(),
             ));
         }
-        // Allocate once before copying the first row. Growing a partially
-        // filled vector could free a buffer containing private coefficients.
-        let mut inner_coefficients =
-            OpeningData::coordinates(Vec::with_capacity(expected_coefficients), secret_inner_rows);
+        let mut inner_coefficients = Secret::new(
+            Vec::<F>::with_capacity(expected_coefficients),
+            secret_inner_rows,
+        );
         for row in inner_rows_by_polynomial {
             inner_coefficients.extend_from_slice(row.coeffs());
         }
-        let recomposed_inner_rows = OpeningData::new(
-            RingVec::from_coeffs_with_ring_dim(
-                inner_coefficients.take_coordinates(),
-                group_dims.d_a(),
-            )?,
-            secret_inner_rows,
-            RingVec::zeroize_coeffs,
-        );
+        let recomposed_inner_rows = inner_coefficients.into_ring_vec(group_dims.d_a())?;
         let outer_randomness = Zeroizing::new(inner_relation.outer_randomness().to_vec());
         let expected_randomness = group_lp
             .profile

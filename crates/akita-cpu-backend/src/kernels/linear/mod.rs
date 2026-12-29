@@ -18,8 +18,9 @@ use std::ops::Range;
 
 use akita_types::{
     crt_profile_selectable, select_crt_ntt_params, unselectable_crt_profile_error, CrtNttProfile,
-    PreparedNttCache, ProtocolCrtNttParams,
+    PreparedNttCache, ProtocolCrtNttParams, Secret,
 };
+use zeroize::Zeroize;
 
 mod block_parallel;
 mod capacity;

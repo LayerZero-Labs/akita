@@ -7,10 +7,11 @@ use super::finalize::{cpu_recursive_witness_build, RelationDQuotientWitness, Rin
 use super::prepared_openings::{
     prepare_group_opening_witness, prepare_opening_relation_rows, PreparedOpeningWitness,
 };
-use crate::opaque::{opening_data::OpeningData, OperationCtx};
+use crate::opaque::OperationCtx;
 use akita_error::AkitaError;
 use akita_params::{dispatch_for_field, CommittedGroupParams};
 use akita_serialization::AkitaSerialize;
+use akita_types::Secret;
 use akita_types::{RingRelationInstance, RingVec};
 use jolt_field::{CanonicalEncoding, Field, Ring};
 use zeroize::Zeroizing;
@@ -80,7 +81,7 @@ where
     for (group_index, opening) in prepared_group_openings.iter().enumerate() {
         let secret = opening.is_secret() || binding.scope_lease().is_zk_schedule();
         let group_dims = level.group_role_dims_geometry(opening_batch, group_index)?;
-        let (opening, public_kind, scalar_openings) = dispatch_for_field!(
+        let (opening, public_kind, mut scalar_openings) = dispatch_for_field!(
             ProtocolDispatchSlot::Role(RingRole::Opening),
             F,
             group_dims.d_d(),
@@ -94,12 +95,13 @@ where
             )
         )?;
         group_openings.push(opening);
-        let public_group = if secret {
-            crate::opaque::PreparedRelationGroupPublic::new_secret(public_kind, scalar_openings)
-        } else {
-            crate::opaque::PreparedRelationGroupPublic::new(public_kind, scalar_openings)
-        };
-        public_groups.push(public_group);
+        if secret {
+            scalar_openings.mark_secret();
+        }
+        public_groups.push(crate::opaque::PreparedRelationGroupPublic::new(
+            public_kind,
+            scalar_openings,
+        ));
     }
     crate::arithmetic::requirements::warm_relation_ntt_cache(backend, prepared, level)?;
     let dims = level.role_dims();
@@ -441,6 +443,6 @@ where
 }
 
 pub(super) type GroupFoldedOpening<F> = akita_types::OpeningFamily<
-    OpeningData<RingVec<F>>,
+    Secret<RingVec<F>>,
     crate::arithmetic::coefficient_packing_fold::CoefficientPackingFoldProduct<F>,
 >;

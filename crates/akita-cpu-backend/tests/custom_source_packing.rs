@@ -65,7 +65,7 @@ fn custom_kernel_checks_width_and_inherits_the_packing_plan() {
         assert_eq!(claim.num_live_blocks(), 2);
         assert_eq!(claim.coordinates(), &[F::one(); 128]);
         assert_eq!(
-            format!("{claim:?}").contains("coordinates: [REDACTED]"),
+            format!("{claim:?}").contains("coordinates: Secret([REDACTED])"),
             secret
         );
         assert!(matches!(

@@ -172,10 +172,10 @@ fn digit_relation_rows_with_params<
         |mut out: (Vec<CyclotomicRing<F, D>>, Vec<CyclotomicRing<F, D>>), chunk_idx| {
             let start = chunk_idx * chunk_width;
             let end = (start + chunk_width).min(width);
-            let mut neg_accs = WipingNttVec::<W, K, D>::zeroed(num_rows, secret);
-            let mut cyc_accs = WipingNttVec::<W, K, D>::zeroed(num_rows, secret);
-            let mut rhs_neg = WipingNtt::<W, K, D>::zero(secret);
-            let mut rhs_cyc = WipingNtt::<W, K, D>::zero(secret);
+            let mut neg_accs = ntt_rows(num_rows, secret);
+            let mut cyc_accs = ntt_rows(num_rows, secret);
+            let mut rhs_neg = Secret::new(CyclotomicCrtNtt::<W, K, D>::zero(), secret);
+            let mut rhs_cyc = Secret::new(CyclotomicCrtNtt::<W, K, D>::zero(), secret);
 
             if let Some(lut) = lut.as_ref() {
                 for (column, digit) in digits.iter().enumerate().take(end).skip(start) {

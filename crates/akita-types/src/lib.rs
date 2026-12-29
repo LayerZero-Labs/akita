@@ -132,6 +132,7 @@ pub use setup_contribution::{
     PreparedCoefficientFunctional, ReducedRoleCoefficientState, SetupIndexWeightMle,
 };
 pub mod setup_claims;
+#[cfg(feature = "prover")]
 pub mod zk;
 #[cfg(feature = "prover")]
-pub use zk::SecretFieldVec;
+pub use zk::{Secret, Wipe};

@@ -8,7 +8,7 @@ use akita_challenges::SparseChallengeConfig;
 use akita_params::{
     CommittedGroupParams, SetupMatrixCapacity, SisModulusProfileId, TerminalFoldParams,
 };
-use akita_types::RingVec;
+use akita_types::{RingVec, Secret};
 use jolt_field::{Prime64Offset59, Ring};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -50,10 +50,7 @@ fn inner_relation_material_rejects_incomplete_exported_rows() {
     let short_row = RingVec::from_coeffs_with_ring_dim(vec![F::default(); 64], 64).unwrap();
 
     for secret in [false, true] {
-        let rows = crate::opaque::opening_data::OpeningData::evaluation_rows(
-            vec![short_row.clone()],
-            secret,
-        );
+        let rows = Secret::new(vec![short_row.clone()], secret);
         assert!(InnerRelationStateMaterial::from_binding(&binding, rows).is_err());
     }
 }

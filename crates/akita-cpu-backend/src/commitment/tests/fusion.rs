@@ -13,7 +13,6 @@ use crate::commitment::{
     UncompressedCommitmentOutput,
 };
 use crate::hiding::{seeded_coins_for_test, HidingCoins};
-use crate::opaque::opening_data::OpeningData;
 use crate::opaque::{
     ComputeBackendSetup, CpuBackend, CpuCompressionOperation, CpuInnerCommitOperation,
     CpuOuterCommitOperation, CpuPreparedSetup, NttCacheOwnerId, NttOperationCluster,
@@ -26,6 +25,7 @@ use akita_params::{
     CommittedGroupParams, SetupMatrixCapacity, SisModulusProfileId, TerminalFoldParams,
 };
 use akita_types::RingVec;
+use akita_types::Secret;
 use jolt_field::Prime64Offset59;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -131,7 +131,7 @@ impl InnerImageExportOperation<F> for RecordingInnerConsumer {
         &self,
         plan: &crate::opaque::CommitInnerPlan,
         image: &BackendStateRef<InnerImage>,
-    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError> {
         self.events
             .lock()
             .map_err(|_| AkitaError::Internal("fused event recorder is poisoned".into()))?

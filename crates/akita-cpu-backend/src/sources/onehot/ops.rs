@@ -9,6 +9,7 @@ use crate::opaque::{
     SubringCoefficientPackingPlan,
 };
 use crate::opaque::{OpeningBatchKernel, OpeningFoldKernel, OpeningFoldOutput};
+use akita_types::Secret;
 
 /// Borrowed single-polynomial view over one-hot chunk storage.
 ///
@@ -143,7 +144,9 @@ where
         active_a_cols,
         plan.num_digits_inner,
     )?;
-    rows.into_iter().map(crate::typed_inner_rows).collect()
+    rows.iter()
+        .map(|rows| crate::typed_inner_rows(rows.as_slice()))
+        .collect()
 }
 
 impl<F, E, const D: usize, I> OpeningFoldKernel<OneHotView<'_, F, D, I>, F, D> for CpuBackend<F, E>
@@ -409,10 +412,8 @@ where
                     })?;
                     let first_chunk = first_field / poly.onehot_k;
                     let end_chunk = end_field.div_ceil(poly.onehot_k).min(poly.indices.len());
-                    let mut block = crate::opaque::opening_data::OpeningData::coordinates(
-                        vec![F::zero(); geometry.partial_base_field_width()],
-                        secret,
-                    );
+                    let mut block =
+                        Secret::new(vec![F::zero(); geometry.partial_base_field_width()], secret);
                     for chunk_index in first_chunk..end_chunk {
                         let Some(hot_index) =
                             poly.indices.get(chunk_index).copied().ok_or_else(|| {
@@ -457,8 +458,7 @@ where
                     Ok(block)
                 })
                 .collect::<Result<Vec<_>, AkitaError>>()?;
-            let mut coordinates =
-                crate::opaque::opening_data::OpeningData::coordinates(Vec::new(), secret);
+            let mut coordinates = Secret::new(Vec::<F>::new(), secret);
             coordinates.try_reserve_exact(output_len).map_err(|_| {
                 AkitaError::InvalidInput(
                     "coefficient-packing one-hot output allocation failed".into(),

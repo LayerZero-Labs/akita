@@ -1,7 +1,7 @@
-use crate::opaque::opening_data::OpeningData;
 use akita_challenges::SparseChallenge;
 use akita_error::{checked, AkitaError};
 use akita_params::SubringCoefficientPackingGeometry;
+use akita_types::Secret;
 use jolt_field::{ExtField, Field, Ring};
 use std::mem;
 
@@ -285,7 +285,7 @@ where
     }
 
     let mut opening = E::zero();
-    let mut coordinates = OpeningData::coordinates(
+    let mut coordinates = Secret::new(
         zero_vec::<F>("extension coefficient", geometry.extension_degree())?,
         secret,
     );
@@ -421,11 +421,11 @@ pub(crate) fn multiply_a_ring_by_subring_challenge<F: Field + Ring>(
 /// Both slices use physical layout
 /// `[extension coordinate][subring coefficient]`. Their length is `k s`, but
 /// the polynomial modulus used to derive them is `Y^s + 1`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct CoefficientPackingFoldProduct<F: Field> {
     geometry: SubringCoefficientPackingGeometry,
-    reduced_base_field_coordinates: OpeningData<Vec<F>>,
-    quotient_high_half_base_field_coordinates: OpeningData<Vec<F>>,
+    reduced_base_field_coordinates: Secret<Vec<F>>,
+    quotient_high_half_base_field_coordinates: Secret<Vec<F>>,
 }
 
 impl<F: Field> CoefficientPackingFoldProduct<F> {
@@ -502,9 +502,8 @@ pub(crate) fn fold_coefficient_packing_partials<F: Field + Ring>(
     )?;
 
     let width = geometry.partial_base_field_width();
-    let mut reduced =
-        OpeningData::coordinates(zero_vec::<F>("reduced packing product", width)?, secret);
-    let mut quotient = OpeningData::coordinates(zero_vec::<F>("packing quotient", width)?, secret);
+    let mut reduced = Secret::new(zero_vec::<F>("reduced packing product", width)?, secret);
+    let mut quotient = Secret::new(zero_vec::<F>("packing quotient", width)?, secret);
     let s = geometry.challenge_subring_dimension();
     for (term_index, challenge) in challenges.iter().enumerate() {
         let partial_offset = term_index

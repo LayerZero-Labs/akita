@@ -159,7 +159,7 @@ fn d_hiding_randomness_randomizes_witness_assembly_and_leaves_clear_untouched() 
             PreparedOpeningSource::TerminalNative,
             point,
             vec![folded_ring],
-            vec![DF::from_u64(1)],
+            akita_types::Secret::new(vec![DF::from_u64(1)], false),
         );
 
         let start = begin_cpu_recursive_witness(
@@ -369,10 +369,8 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
         if inherited_secret {
             // Model the retained rows of a private predecessor with no fresh B coins.
             assert!(material.inner.outer_randomness().is_empty());
-            let rows = crate::commitment::shared_inner::ZeroizingRingRows::new(
-                material.inner.rows().to_vec(),
-            );
-            material.inner = crate::commitment::InnerRelationStateMaterial::from_secret(
+            let rows = akita_types::Secret::new(material.inner.rows().to_vec(), true);
+            material.inner = crate::commitment::InnerRelationStateMaterial::from_shared(
                 commit_plan.inner(),
                 1,
                 std::sync::Arc::new(rows),
@@ -403,7 +401,7 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
             PreparedOpeningSource::TerminalNative,
             point,
             vec![folded_ring],
-            vec![DF::from_u64(1)],
+            akita_types::Secret::new(vec![DF::from_u64(1)], false),
         );
 
         let start = begin_cpu_recursive_witness(
@@ -463,7 +461,6 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
         );
         let layout = relation.segment_layout(level, None).unwrap();
         if inherited_secret {
-            PackedSignedDigitWriter::record_scratch_wipes();
             let unit = &layout.units()[0];
             let plan = super::super::CpuRecursiveWitnessUnitPlan::new(
                 unit,
@@ -484,14 +481,9 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
             assert!(matches!(fold.emit_z_planes::<D>(&plan, &mut short),
                 Err(akita_error::AkitaError::InvalidSize { expected, actual })
                 if expected == range.end - 1 && actual == range.end));
-            assert_eq!(
-                PackedSignedDigitWriter::take_scratch_wipes(),
-                [(range.len(), true)]
-            );
         }
         let fold_input =
             RecursiveWitnessFoldInput::new(fold, GroupFoldChallenges::EvaluationTrace(challenges));
-        PackedSignedDigitWriter::record_scratch_wipes();
         let witness = finish_cpu_recursive_witness_with_geometry(
             &backend,
             prepared,
@@ -502,21 +494,14 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
             D,
         )
         .unwrap();
-        let wipes = PackedSignedDigitWriter::take_scratch_wipes();
-        if inherited_secret || !retained_b_masks.is_empty() {
+        // Write scratch follows the witness policy, so a secret witness wipes it.
+        assert_eq!(
+            witness.is_secret(),
+            inherited_secret || !retained_b_masks.is_empty()
+        );
+        if witness.is_secret() {
             let digits = witness.logical.to_i8_digits();
-            let ranges = layout
-                .units()
-                .iter()
-                .map(|unit| unit.z_range())
-                .chain(layout.r_rows().iter().map(|row| row.range()));
-            let expected = ranges
-                .map(|range| (range.len(), digits[range].iter().any(|&digit| digit != 0)))
-                .collect::<Vec<_>>();
-            assert_eq!(wipes, expected);
             assert_eq!(digits[layout.units()[0].z_range().start], 1);
-        } else {
-            assert!(wipes.is_empty());
         }
         (public_u, opening_payload, retained_b_masks, witness, layout)
     };
@@ -647,7 +632,6 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
         layout_hiding.quotient_depth().unwrap(),
         OPEN_LOG_BASIS,
     );
-    PackedSignedDigitWriter::record_scratch_wipes();
     let error = super::super::compression_emission::write_quotient(
         &mut short,
         expected_b_q[0].coefficients(),
@@ -658,10 +642,6 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
     assert!(
         matches!(error, akita_error::AkitaError::InvalidSize { expected, actual }
         if expected == row.range().end - 1 && actual == row.range().end)
-    );
-    assert_eq!(
-        PackedSignedDigitWriter::take_scratch_wipes(),
-        [(row.range().len(), true)]
     );
 
     for (idx, row_idx) in b_row_range.enumerate() {

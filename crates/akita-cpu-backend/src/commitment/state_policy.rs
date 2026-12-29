@@ -1,13 +1,13 @@
+use super::shared_inner::OwnedRows;
 use super::{
     BackendStateRef, CommitmentExecutionMode, CommitmentStateBinding, CompressionState,
     FullCommitmentOutput, InnerImage, InnerImageExportOperation,
 };
 use crate::commitment::PortableCommitmentHandle;
-use crate::opaque::opening_data::OpeningData;
 use crate::opaque::CommitInnerPlan;
 use akita_error::AkitaError;
 use akita_params::{CompressionChainPlan, CompressionChainWitness, RingRelationMode};
-use akita_types::RingVec;
+use akita_types::{RingVec, Secret};
 use jolt_field::Field;
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
@@ -277,17 +277,16 @@ fn into_portable<F: Field>(
 pub(super) fn assemble_portable_hint<F: Field>(
     binding: CommitmentStateBinding,
     mode: CommitmentExecutionMode,
-    rows: OpeningData<Vec<RingVec<F>>>,
+    rows: Secret<Vec<RingVec<F>>>,
     compression: Option<PortableCompressionState<F>>,
     outer_randomness: Zeroizing<Vec<i8>>,
 ) -> Result<PortableCommitmentHandle<F>, AkitaError> {
     // Secret inputs stay private even when the successor adds no B randomness.
-    let secret = rows.is_secret() || !outer_randomness.is_empty();
-    let rows = if secret {
-        super::shared_inner::InnerRows::Secret(Arc::new(ZeroizingRingRows::new(rows.into_rows())))
-    } else {
-        super::shared_inner::InnerRows::Owned(rows.into_rows())
-    };
+    let mut rows = rows;
+    if !outer_randomness.is_empty() {
+        rows.mark_secret();
+    }
+    let rows = super::shared_inner::InnerRows::Owned(Arc::new(rows));
     let handle = match mode {
         CommitmentExecutionMode::InnerOnly | CommitmentExecutionMode::Uncompressed => {
             if compression.is_some() {
@@ -560,54 +559,13 @@ pub(crate) trait IntoPortableCommitmentState<F: Field> {
     fn into_portable_hint(self) -> Result<PortableCommitmentHandle<F>, AkitaError>;
 }
 
-use super::shared_inner::ZeroizingRingRows;
-
-/// Retained inner rows: plain `Arc` for clear commitments (zero wipe
-/// overhead), and a wiping wrapper for hiding/secret commitments whose final
-/// owner zeroes every row's coefficients on drop.
-#[derive(Clone, PartialEq, Eq)]
-enum RetainedInnerRows<F: Field> {
-    Clear(Arc<Vec<RingVec<F>>>),
-    Secret(Arc<ZeroizingRingRows<F>>),
-}
-
-impl<F: Field> RetainedInnerRows<F> {
-    fn as_slice(&self) -> &[RingVec<F>] {
-        match self {
-            Self::Clear(rows) => rows.as_slice(),
-            Self::Secret(rows) => rows.as_slice(),
-        }
-    }
-
-    fn into_secret(self) -> Self {
-        match self {
-            Self::Clear(rows) => {
-                let owned = Arc::try_unwrap(rows).unwrap_or_else(|shared| shared.as_ref().clone());
-                Self::Secret(Arc::new(ZeroizingRingRows::new(owned)))
-            }
-            Self::Secret(rows) => Self::Secret(rows),
-        }
-    }
-
-    fn into_rows(self) -> Vec<RingVec<F>> {
-        match self {
-            Self::Clear(rows) => {
-                Arc::try_unwrap(rows).unwrap_or_else(|shared| shared.as_ref().clone())
-            }
-            Self::Secret(rows) => match Arc::try_unwrap(rows) {
-                Ok(mut secret) => secret.take_rows(),
-                Err(shared) => shared.as_slice().to_vec(),
-            },
-        }
-    }
-}
-
 /// Canonical inner rows derived for ring-relation construction.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct InnerRelationStateMaterial<F: Field> {
     plan: CommitInnerPlan,
     source_count: usize,
-    rows: RetainedInnerRows<F>,
+    /// Wiped by the last owner when secret.
+    rows: OwnedRows<F>,
     /// Slice-major B hiding-randomness coefficients the commitment used;
     /// `None` for a clear commitment so clear states avoid an empty `Arc`
     /// allocation.
@@ -641,42 +599,31 @@ impl<F: Field> InnerRelationStateMaterial<F> {
         source_count: usize,
         rows: Vec<RingVec<F>>,
     ) -> Result<Self, AkitaError> {
-        Self::validate_rows(plan, source_count, &rows)?;
-        Ok(Self {
-            plan: *plan,
-            source_count,
-            rows: RetainedInnerRows::Clear(Arc::new(rows)),
-            outer_randomness: None,
-        })
+        Self::from_shared(plan, source_count, Arc::new(Secret::new(rows, false)), None)
     }
 
-    /// Construct canonical secret rows sharing an existing wiping owner (zero
-    /// copy of secret coefficients or hiding randomness).
-    pub(crate) fn from_secret(
+    /// Construct canonical rows sharing an existing owner (zero copy of
+    /// secret coefficients or hiding randomness).
+    pub(crate) fn from_shared(
         plan: &CommitInnerPlan,
         source_count: usize,
-        rows: Arc<ZeroizingRingRows<F>>,
+        rows: OwnedRows<F>,
         outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
     ) -> Result<Self, AkitaError> {
-        Self::validate_rows(plan, source_count, rows.as_slice())?;
-        Ok(Self {
+        Self::validate_rows(plan, source_count, &rows)?;
+        let material = Self {
             plan: *plan,
             source_count,
-            rows: RetainedInnerRows::Secret(rows),
-            outer_randomness: outer_randomness.filter(|masks| !masks.is_empty()),
-        })
+            rows,
+            outer_randomness: None,
+        };
+        Ok(material.with_shared_outer_randomness(outer_randomness))
     }
 
     /// Attach the B hiding randomness the commitment was made with.
     #[cfg(test)]
-    pub(crate) fn with_outer_randomness(mut self, outer_randomness: Zeroizing<Vec<i8>>) -> Self {
-        if !outer_randomness.is_empty() {
-            self.rows = self.rows.into_secret();
-            self.outer_randomness = Some(Arc::new(outer_randomness));
-        } else {
-            self.outer_randomness = None;
-        }
-        self
+    pub(crate) fn with_outer_randomness(self, outer_randomness: Zeroizing<Vec<i8>>) -> Self {
+        self.with_shared_outer_randomness(Some(Arc::new(outer_randomness)))
     }
 
     fn with_shared_outer_randomness(
@@ -684,8 +631,12 @@ impl<F: Field> InnerRelationStateMaterial<F> {
         outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
     ) -> Self {
         let outer_randomness = outer_randomness.filter(|masks| !masks.is_empty());
-        if outer_randomness.is_some() {
-            self.rows = self.rows.into_secret();
+        if outer_randomness.is_some() && !self.rows.is_secret() {
+            // Rows committed under hiding randomness become secret.
+            let mut rows = Arc::try_unwrap(self.rows)
+                .unwrap_or_else(|shared| Secret::new(shared.to_vec(), false));
+            rows.mark_secret();
+            self.rows = Arc::new(rows);
         }
         self.outer_randomness = outer_randomness;
         self
@@ -698,29 +649,21 @@ impl<F: Field> InnerRelationStateMaterial<F> {
             .map_or(&[], |masks| masks.as_slice())
     }
 
-    pub(crate) const fn rows_are_secret(&self) -> bool {
-        matches!(self.rows, RetainedInnerRows::Secret(_))
+    pub(crate) fn rows_are_secret(&self) -> bool {
+        self.rows.is_secret()
     }
 
     /// Validate and freeze rows exported for one exact commitment request.
     pub(crate) fn from_binding(
         binding: &CommitmentStateBinding,
-        rows: OpeningData<Vec<RingVec<F>>>,
+        rows: Secret<Vec<RingVec<F>>>,
     ) -> Result<Self, AkitaError> {
-        if rows.is_secret() {
-            Self::from_secret(
-                binding.inner_plan(),
-                binding.source_count(),
-                Arc::new(ZeroizingRingRows::new(rows.into_rows())),
-                None,
-            )
-        } else {
-            Self::new(
-                binding.inner_plan(),
-                binding.source_count(),
-                rows.into_rows(),
-            )
-        }
+        Self::from_shared(
+            binding.inner_plan(),
+            binding.source_count(),
+            Arc::new(rows),
+            None,
+        )
     }
 
     /// Runtime ring dimension of every row.
@@ -730,12 +673,7 @@ impl<F: Field> InnerRelationStateMaterial<F> {
 
     /// Borrow the canonical rows in source order.
     pub(crate) fn rows(&self) -> &[RingVec<F>] {
-        self.rows.as_slice()
-    }
-
-    /// Consume the carrier and return the canonical rows.
-    pub(crate) fn into_rows(self) -> Vec<RingVec<F>> {
-        self.rows.into_rows()
+        &self.rows
     }
 
     /// Validate this material against the relation request that consumes it.
@@ -754,11 +692,10 @@ impl<F: Field> InnerRelationStateMaterial<F> {
 
     #[cfg(test)]
     fn retained_bytes(&self) -> Result<usize, AkitaError> {
-        let coefficients =
-            akita_error::checked::sum(self.rows.as_slice().iter().map(RingVec::coeff_len))
-                .ok_or_else(|| {
-                    AkitaError::InvalidInput("inner-relation coefficient total overflow".into())
-                })?;
+        let coefficients = akita_error::checked::sum(self.rows.iter().map(RingVec::coeff_len))
+            .ok_or_else(|| {
+                AkitaError::InvalidInput("inner-relation coefficient total overflow".into())
+            })?;
         akita_error::checked::product([coefficients, size_of::<F>()]).ok_or_else(|| {
             AkitaError::InvalidInput("inner-relation retained bytes overflow".into())
         })
@@ -825,13 +762,15 @@ impl<F: Field + 'static> InnerRelationMaterial<F> for InnerRelationStateMaterial
         Ok(TerminalTFieldsMessage::from_row(row))
     }
 
+    /// The terminal row is sent in the proof, so a copy leaves the wiped
+    /// storage.
     fn into_terminal_row(self) -> Result<RingVec<F>, AkitaError> {
-        let [row] = self.into_rows().try_into().map_err(|_: Vec<_>| {
-            AkitaError::Internal(
+        let [row] = self.rows() else {
+            return Err(AkitaError::Internal(
                 "consumed terminal inner relation material must contain one row".into(),
-            )
-        })?;
-        Ok(row)
+            ));
+        };
+        Ok(row.clone())
     }
 }
 
@@ -911,7 +850,7 @@ impl<F: Field + 'static> InnerRelationState<F> for PortableCommitmentHandle<F> {
         source_count: usize,
     ) -> Result<InnerRelationStateMaterial<F>, AkitaError> {
         if let Some(secret_rows) = self.secret_inner_rows() {
-            return InnerRelationStateMaterial::from_secret(
+            return InnerRelationStateMaterial::from_shared(
                 plan,
                 source_count,
                 secret_rows,
@@ -1049,7 +988,7 @@ impl<F: Field> PortableCommitmentState<F> for ResidentCommitmentState<F> {
         assemble_portable_hint(
             self.binding.clone(),
             self.mode,
-            OpeningData::evaluation_rows(material.rows().to_vec(), material.rows_are_secret()),
+            Secret::new(material.rows().to_vec(), material.rows_are_secret()),
             compression,
             Zeroizing::new(material.outer_randomness().to_vec()),
         )
@@ -1079,14 +1018,12 @@ impl<F: Field> IntoPortableCommitmentState<F> for ResidentCommitmentState<F> {
         drop(inner);
         drop(compression);
         drop(exporters);
-        let outer_randomness = Zeroizing::new(material.outer_randomness().to_vec());
-        let secret = material.rows_are_secret();
         assemble_portable_hint(
             binding,
             mode,
-            OpeningData::evaluation_rows(material.into_rows(), secret),
+            Secret::new(material.rows().to_vec(), material.rows_are_secret()),
             compression_material,
-            outer_randomness,
+            Zeroizing::new(material.outer_randomness().to_vec()),
         )
     }
 }
@@ -1224,7 +1161,7 @@ mod tests {
             &self,
             _plan: &CommitInnerPlan,
             _image: &BackendStateRef<InnerImage>,
-        ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
+        ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError> {
             Err(AkitaError::InvalidInput(
                 "intentional export failure".into(),
             ))

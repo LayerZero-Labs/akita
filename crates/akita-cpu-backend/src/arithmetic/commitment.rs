@@ -6,7 +6,6 @@ use crate::commitment::{
     SignedValues, UnitPositionSlice,
 };
 use crate::kernels::linear::{mat_vec_mul_ntt_blocks_i8, I8CommitPolicy};
-use crate::opaque::opening_data::OpeningData;
 use crate::opaque::CommitInnerPlan;
 use crate::opaque::{commit_onehot_sources, OneHotSource};
 use crate::sources::block_digits::{
@@ -21,6 +20,7 @@ use akita_algebra::CyclotomicRing;
 use akita_error::AkitaError;
 use akita_params::{balanced_signed_digit_abs_bound, field_modulus, SignedDigitKernel};
 use akita_types::RingVec;
+use akita_types::Secret;
 use akita_types::{dense_i8_commit_prefers_exact_ifma52, NttCacheKey, NttTransformDomain};
 use jolt_field::{CanonicalEncoding, Field, Unreduced, WithCommitAccumulator};
 use std::ops::Range;
@@ -39,7 +39,7 @@ impl<F: Field, E> CpuBackend<F, E> {
         sources: &[ResolvedCommitSource<'_, F>],
         plan: CommitInnerPlan,
         secret: bool,
-    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError>
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError>
     where
         F: Field + CanonicalEncoding + Unreduced + WithCommitAccumulator,
     {
@@ -95,11 +95,11 @@ impl<F: Field, E> CpuBackend<F, E> {
                 OneHotIndexWidth::U32 => commit_onehot_group!(U32),
                 OneHotIndexWidth::Usize => commit_onehot_group!(Usize),
             }?;
-            return Ok(OpeningData::evaluation_rows(rows, secret));
+            return Ok(Secret::new(rows, secret));
         }
 
         // Protect completed sources while the next source can still fail.
-        let mut images = OpeningData::evaluation_rows(Vec::with_capacity(sources.len()), secret);
+        let mut images = Secret::new(Vec::<RingVec<F>>::with_capacity(sources.len()), secret);
         for source in sources {
             let blocks = match source.representation() {
                 Some(PolynomialRepresentation::Dense(DenseRepresentation::Coefficients(dense))) => {
@@ -137,8 +137,11 @@ impl<F: Field, E> CpuBackend<F, E> {
                     ))
                 }
             };
-            let blocks = crate::guard_inner_blocks(blocks, secret);
-            images.push(crate::typed_inner_rows(&*blocks)?);
+            let blocks = blocks
+                .into_iter()
+                .map(|block| Secret::new(block, secret))
+                .collect::<Vec<_>>();
+            images.push(crate::typed_inner_rows(&blocks)?);
         }
         Ok(images)
     }
@@ -581,7 +584,11 @@ where
             false,
             I8CommitPolicy::ConstantTime,
         )
-        .map(|rows| crate::guard_inner_blocks(rows, true))
+        .map(|rows| {
+            rows.into_iter()
+                .map(|block| Secret::new(block, true))
+                .collect::<Vec<_>>()
+        })
     };
     let mut rows = commit_plane(0)?;
     let radix = F::from_u64(256);
@@ -589,11 +596,12 @@ where
     for plane in 1..=shape.log_basis / 8 {
         let part = commit_plane(plane)?;
         scale *= radix;
-        for (row, part) in rows.iter_mut().flatten().zip(part.iter().flatten()) {
+        let rows = rows.iter_mut().flat_map(|block| block.iter_mut());
+        for (row, part) in rows.zip(part.iter().flat_map(|block| block.iter())) {
             part.scale_accumulate_into(row, scale);
         }
     }
-    Ok(std::mem::take(&mut *rows))
+    Ok(rows.into_iter().map(Secret::into_unwiped).collect())
 }
 
 fn dense_i8_exact_ifma52_preferred<F: Field + CanonicalEncoding, const D: usize>(

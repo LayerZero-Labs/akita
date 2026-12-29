@@ -670,7 +670,7 @@ fn constant_time_i8_transforms_and_crt_reconstructions_match_clear() {
         );
 
         let mut wiped = cyc_ct.clone();
-        wiped.wipe();
+        zeroize::Zeroize::zeroize(&mut wiped);
         assert_eq!(wiped, CyclotomicCrtNtt::zero());
     }
 

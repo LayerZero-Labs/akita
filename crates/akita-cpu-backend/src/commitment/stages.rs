@@ -2,11 +2,11 @@ use super::{
     BackendStateRef, CommitmentStateBinding, CompressionState, InnerImage, ResolvedCommitSource,
     UncompressedCommitPlan,
 };
-use crate::opaque::opening_data::OpeningData;
 use crate::opaque::CommitInnerPlan;
 use akita_error::AkitaError;
 use akita_params::{CompressionChainPlan, RingRelationMode};
 use akita_types::RingVec;
+use akita_types::Secret;
 use jolt_field::Field;
 use zeroize::Zeroizing;
 
@@ -247,14 +247,14 @@ pub(crate) trait InnerImageExportOperation<F: Field>: Send + Sync {
         &self,
         plan: &CommitInnerPlan,
         image: &BackendStateRef<InnerImage>,
-    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError>;
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError>;
 
     /// Consume a resident image, moving its rows when ownership permits.
     fn consume_inner_rows(
         &self,
         plan: &CommitInnerPlan,
         image: BackendStateRef<InnerImage>,
-    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError> {
         self.export_inner_rows(plan, &image)
     }
 }

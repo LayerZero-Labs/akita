@@ -256,7 +256,7 @@ pub(super) fn mat_vec_mul_single_i8_with_params<
         constant_time,
         params,
         |accs, start, end| {
-            let mut ntt_d = WipingNtt::<W, K, D>::zero(constant_time);
+            let mut ntt_d = Secret::new(CyclotomicCrtNtt::<W, K, D>::zero(), constant_time);
             if let Some(lut) = lut.as_ref() {
                 for (j, digit) in vec[start..end].iter().enumerate() {
                     if is_zero_plane(digit) {
@@ -328,7 +328,7 @@ pub(super) fn mat_vec_mul_single_i8_cyclic_with_params<
         constant_time,
         params,
         |accs, start, end| {
-            let mut ntt_d = WipingNtt::<W, K, D>::zero(constant_time);
+            let mut ntt_d = Secret::new(CyclotomicCrtNtt::<W, K, D>::zero(), constant_time);
             if let Some(lut) = lut.as_ref() {
                 for (j, digit) in vec[start..end].iter().enumerate() {
                     if is_zero_plane(digit) {
