@@ -7,9 +7,9 @@
 //! on overflow, while the portable code uses plain arithmetic: a build with
 //! overflow checks panics if a cap or certificate is wrong.
 //!
-//! The portable backend is always available. NEON and AVX2 accelerate the
-//! hot loops on supported CPUs when the `simd` feature is enabled. CPUs with
-//! AVX-512 run the AVX2 kernels.
+//! The portable backend is always available. NEON, AVX2 and AVX-512 accelerate
+//! the hot loops on supported CPUs when the `simd` feature is enabled. CPUs
+//! with AVX-512 run the AVX2 selector and norm kernels.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -37,8 +37,8 @@ pub enum Backend {
     Neon,
     /// x86-64 AVX2 SIMD kernels.
     Avx2,
-    /// x86-64 CPUs with AVX-512F, AVX-512DQ and AVX-512VL. The projection
-    /// kernels run their AVX2 code on these CPUs.
+    /// x86-64 AVX-512 SIMD kernels for the projection layers. The selector,
+    /// norm and ChaCha kernels run their AVX2 code on these CPUs.
     Avx512,
 }
 
@@ -151,6 +151,10 @@ pub(crate) fn first_layer_i32(
                 first_layer::<neon::Neon, 4, 4>(coeffs, radix, z, fibers, out, stride);
             }
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Backend::Avx512 if avx512::available() => {
+                first_layer::<avx512::Avx512, 2, 1>(coeffs, radix, z, fibers, out, stride);
+            }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             Backend::Avx2 | Backend::Avx512 if avx2::available() => {
                 first_layer::<avx2::Avx2, 2, 1>(coeffs, radix, z, fibers, out, stride);
             }
@@ -177,6 +181,10 @@ pub(crate) fn dense_layer_i64_group(
             #[cfg(all(feature = "simd", target_arch = "aarch64"))]
             Backend::Neon if backend.is_available() => {
                 dense_layer::<neon::Neon, 2, 4>(c_in, radix, remaining, coeffs, input, out);
+            }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Backend::Avx512 if avx512::available() => {
+                dense_layer::<avx512::Avx512, 1, 1>(c_in, radix, remaining, coeffs, input, out);
             }
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             Backend::Avx2 | Backend::Avx512 if avx2::available() => {
