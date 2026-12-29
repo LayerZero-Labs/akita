@@ -760,3 +760,52 @@ fn a_compressed_level_refuses_a_form_whose_b_image_outgrows_the_ladder() {
     assert!(ladder(four, 2).is_some());
     assert!(ladder(eight, 2).is_none());
 }
+
+/// A level reading a projected-L2 witness keeps the forms that lengthen it:
+/// before the terminal, a longer witness of a smaller bound can cost less.
+/// At fold 5 of the dense fp128 plan at `2^26`, which reads the 63,488 cells
+/// of a direct level opened at radix `2^8`, the forms at `d_B = d_D = 64`
+/// emit a witness at least as long; reading balanced digits of the same
+/// radix, every form shortens it.
+#[test]
+fn a_level_reading_a_projected_witness_keeps_the_forms_that_lengthen_it() {
+    if !crate::projected_l2_build() {
+        return;
+    }
+    let placement = ProjectedL2Placement {
+        levels: ProjectedL2Levels::Every,
+        outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 8),
+    };
+    let mut policy = policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked());
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
+    policy.projected_l2 = Some(placement);
+    const LEN: usize = 63_488;
+    let request = |source| RecursiveCandidateRequest {
+        source,
+        log_basis_inner: 8,
+        log_basis_open: 4,
+        projected_l2_offer: Some(crate::schedule_params::ProjectedL2Offer::Every),
+        ..level_request(&policy, 5, LEN, None)
+    };
+    let lengths = |source| {
+        projected(planned_folds(request(source)))
+            .into_iter()
+            .map(|fold| fold.next_witness_len)
+            .collect::<Vec<_>>()
+    };
+    let projected_source = lengths(crate::InnerBasisSource::ProjectedCells {
+        log_basis: 8,
+        coeff_abs: 32_303,
+        honest_energy: 1_211_313_970,
+    });
+    assert!(
+        projected_source.iter().any(|&next| next >= LEN),
+        "{projected_source:?}"
+    );
+    let balanced = lengths(crate::InnerBasisSource::BalancedDigits { log_basis: 8 });
+    assert!(!balanced.is_empty());
+    assert!(balanced.iter().all(|&next| next < LEN), "{balanced:?}");
+}

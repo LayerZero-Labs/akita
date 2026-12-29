@@ -133,5 +133,10 @@ fn planned_catalog() -> TrustedScheduleCatalog<Fp64DenseWidenedTopDigit> {
 #[test]
 fn an_fp64_level_shifting_its_opening_with_a_widened_top_digit_proves_verifies_and_keeps_its_bytes()
 {
-    prove_verify_and_keep_bytes(planned_catalog(), "fp64_dense_widened_top_digit", GOLDEN);
+    prove_verify_and_keep_bytes(
+        planned_catalog(),
+        NV,
+        "fp64_dense_widened_top_digit",
+        GOLDEN,
+    );
 }

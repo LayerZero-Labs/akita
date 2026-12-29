@@ -1,6 +1,7 @@
 //! Extension seam: projected L2 norm check (#538). Replays a projected-L2
 //! study row through the planner and prints, per level, the planner's form
-//! and bytes beside the row's.
+//! and bytes beside the row's, and whether the planned schedule passes the
+//! trusted-catalog audit.
 //!
 //! ```text
 //! cargo run --release -p akita-planner --features catalog-gen,akita-params/projected-l2 \
@@ -24,7 +25,7 @@
 
 use std::collections::BTreeSet;
 
-use akita_config::{policy_of, proof_optimized, CommitmentConfig, ValidatedScheduleCatalog};
+use akita_config::{policy_of, proof_optimized, CommitmentConfig};
 use akita_params::{
     ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode, CommitmentRingDims,
     CommittedGroupBatchProfile, GroupCommitPhaseParams, PlannedFoldSchedule, PolynomialGroupLayout,
@@ -35,6 +36,7 @@ use akita_planner::{
     find_schedule, find_schedule_replaying, FieldDigits, PlannerPolicy, ProjectedL2Replay,
     ReplayLevel, ReplayOpening, ReplayRoot,
 };
+use akita_schedules::ValidatedScheduleCatalog;
 use serde_json::{json, Value};
 
 struct Options {
@@ -141,32 +143,6 @@ fn replay_level(level: &Value, study_depths: bool) -> Result<(ReplayLevel, Vec<S
     ))
 }
 
-/// Whether the planned schedule passes the audit a catalog row loads
-/// through, or the audit's refusal.
-fn audit<Cfg: CommitmentConfig>(
-    key: &ScheduleLookupKey,
-    planned: &PlannedFoldSchedule,
-    policy: &PlannerPolicy,
-) -> String {
-    let profiles =
-        GroupCommitPhaseParams::try_from_params(key.final_group, &planned.schedule.root.params)
-            .map(|final_group| CommittedGroupBatchProfile {
-                final_group,
-                precommitteds: key.precommitteds.clone(),
-            });
-    match profiles.and_then(|profiles| {
-        ValidatedScheduleCatalog::try_new(
-            Cfg::schedule_family_name(),
-            [(profiles, planned.schedule.clone())],
-            policy,
-            Cfg::ring_challenge_config,
-        )
-    }) {
-        Ok(_) => "passed".into(),
-        Err(error) => format!("{error:?}"),
-    }
-}
-
 fn level_bytes(planned: &PlannedFoldSchedule) -> Vec<usize> {
     let estimate = &planned.estimate;
     std::iter::once(
@@ -203,6 +179,10 @@ fn planned_levels(planned: &PlannedFoldSchedule) -> Vec<Value> {
                 "positions_per_block": params.blocks().positions_per_block,
                 "live_blocks": params.blocks().live_blocks,
                 "bytes": bytes.get(index),
+                "acceptance_cap": params.projected_l2.as_ref().map(|p| p.response_acceptance_cap.to_string()),
+                "challenge_l2_sq": params.fold_challenge_config().challenge_l2_sq_max().to_string(),
+                "shifts": format!("{:?}", params.projected_l2.as_ref().map(|p| p.shifts)),
+                "witness_abs": planned.schedule.witness_coeff_abs(index).ok().map(|bound| bound.abs()),
             })
         })
         .collect()
@@ -259,7 +239,8 @@ fn replay<Cfg: CommitmentConfig>(
         schedule.potential_b_dimensions = widen(schedule.potential_b_dimensions);
         schedule.potential_d_dimensions = widen(schedule.potential_d_dimensions);
         policy.sis_table_digest = policy.ring_dimension_schedule.sis_table_digest();
-        if policy.sis_table_digest != SisTableDigest::RING32_OUTER_OPENING {
+        // A build without the ring-32 table keeps the current one.
+        if policy.sis_table_digest == SisTableDigest::CURRENT {
             return Err("ring 32 needs the ring-32 SIS table".into());
         }
     }
@@ -305,9 +286,27 @@ fn replay<Cfg: CommitmentConfig>(
     Ok(match planned {
         Ok((planned, objective)) => {
             let estimate = &planned.estimate;
+            let audit = GroupCommitPhaseParams::try_from_params(
+                key.final_group,
+                &planned.schedule.root.params,
+            )
+            .and_then(|final_group| {
+                ValidatedScheduleCatalog::try_new(
+                    Cfg::schedule_family_name(),
+                    [(
+                        CommittedGroupBatchProfile {
+                            final_group,
+                            precommitteds: key.precommitteds.clone(),
+                        },
+                        planned.schedule.clone(),
+                    )],
+                    &policy,
+                    Cfg::ring_challenge_config,
+                )
+            });
             json!({
                 "status": "planned",
-                "audit": audit::<Cfg>(&key, &planned, &policy),
+                "audit": audit.map_or_else(|error| format!("{error:?}"), |_| "passed".into()),
                 "seconds": seconds,
                 "unexpressed": unexpressed,
                 "model_bytes": estimate.estimated_proof_payload_bytes().map_err(|error| format!("{error:?}"))?,

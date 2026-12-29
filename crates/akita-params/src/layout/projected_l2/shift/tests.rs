@@ -266,22 +266,101 @@ fn a_top_carry_segment_widens_its_digit_bound_by_one_past_the_balanced_range() {
 
 /// A carry-plane segment of `n` scalars over `δ' + 1` digits is held at
 /// `n·(δ'·(b² + 2)/12 + 1)` with cells within `b/2`; the top-carry envelope
-/// of the same digits charges `(b/2 + 1)²` for its top plane.
+/// of 32 radix-16 digits over a 128-bit field, whose unshifted top digit
+/// reaches 8, charges `(b/2 + 1)²` for its top plane.
 #[test]
 fn a_carry_plane_charges_one_per_scalar_for_its_top_plane() {
     let digits = GadgetDigits::new(4, 33);
     assert_eq!(
         FieldSegmentShiftForm::of(GadgetDigits::new(4, 32), Q128),
-        FieldSegmentShiftForm::TopCarry
+        FieldSegmentShiftForm::TopCarry { top: 9 }
     );
     assert_eq!(
         FieldSegmentShiftForm::CarryPlane.segment_cap(digits, 3),
         Some(2_067)
     );
     assert_eq!(
-        FieldSegmentShiftForm::TopCarry.segment_cap(digits, 3),
+        FieldSegmentShiftForm::TopCarry { top: 9 }.segment_cap(digits, 3),
         Some(2_307)
     );
     assert_eq!(FieldSegmentShiftForm::CarryPlane.digit_abs(4).unwrap(), 8);
-    assert_eq!(FieldSegmentShiftForm::TopCarry.digit_abs(4).unwrap(), 9);
+    assert_eq!(
+        FieldSegmentShiftForm::TopCarry { top: 9 }
+            .digit_abs(4)
+            .unwrap(),
+        9
+    );
+}
+
+/// Where the field fills only part of the top digit's reach, a top-carry
+/// segment's top digit stays one past its unshifted reach `⌊(x + H)/M⌋` over
+/// the centered values `x`: 26 radix-32 digits over a 128-bit field reach
+/// `⌊(⌊q/2⌋ + H)/2^125⌋ = 4`, so the top plane costs `5²` per scalar, not
+/// `17²`; 13 radix-32 digits over a 64-bit field reach `⌊(⌊q/2⌋ + H)/2^60⌋
+/// = 8`, and cost `9²`.
+#[test]
+fn a_top_carry_segment_charges_its_top_digit_reach() {
+    for (modulus, depth, top) in [(Q128, 26, 5), (Q64, 13, 9)] {
+        let digits = GadgetDigits::new(5, depth);
+        assert!(field_segment_shift_stays_balanced(digits, modulus));
+        let form = FieldSegmentShiftForm::of(digits, modulus);
+        assert_eq!(form, FieldSegmentShiftForm::TopCarry { top }, "{modulus}");
+        // `n·((δ' − 1)·(32² + 2)/12 + top²)` at `n = 12`.
+        let lower = (depth as u128 - 1) * 1_026;
+        assert_eq!(form.segment_cap(digits, 12), Some(lower + 12 * top * top));
+    }
+}
+
+/// Every top digit a greedy plane shift can write, for the extreme centered
+/// values of a 64-bit field and every lower-plane shift `T` at its ends and
+/// center, lies within the top-carry bound and the digit kernels' bound, at
+/// every depth a shifted segment may store: the digits recompose `x + T` with
+/// balanced lower digits, from the canonical top digit moved by at most one.
+/// At a canonical depth whose shift leaves the balanced range, as radix `2^4`
+/// at 16 digits, the top digit widens to `b/2 + 1` and no further.
+#[test]
+fn a_top_carry_bound_holds_at_the_extremes_of_the_field() {
+    for log_basis in [2, 3, 4, 5, 6, 7] {
+        let canonical = 64usize.div_ceil(log_basis as usize);
+        for digits in shifted_field_segment_depths(GadgetDigits::new(log_basis, canonical), Q64) {
+            check_top_carry_extremes(digits);
+        }
+    }
+}
+
+/// The checks of [`a_top_carry_bound_holds_at_the_extremes_of_the_field`] at
+/// one stored depth `digits` of a top-carry segment.
+fn check_top_carry_extremes(digits: GadgetDigits) {
+    let log_basis = digits.log_basis;
+    let bound = i128::from(shifted_field_segment_digit_bound(digits, Q64).unwrap());
+    let FieldSegmentShiftForm::TopCarry { top } = FieldSegmentShiftForm::of(digits, Q64) else {
+        return;
+    };
+    assert!(top <= balanced_digit_abs(log_basis).unwrap() + 1);
+    let (negative, positive) = centered_reach(digits, Q64).unwrap();
+    let weights = ResponsePlaneWeights::of(digits).unwrap();
+    let low = weights.low_reach as i128;
+    let high = (weights.top_weight - 1) as i128 - low;
+    let (negative, positive) = (negative as i128, positive as i128);
+    for x in [-negative, -negative + 1, -1, 0, 1, positive - 1, positive] {
+        let canonical_top = *digits_of(x, log_basis, digits.num_digits).last().unwrap();
+        assert!(
+            canonical_top.unsigned_abs() < top,
+            "radix 2^{log_basis}, x = {x}"
+        );
+        for shift in [-low, -low + 1, 0, high - 1, high] {
+            let shifted_top = *digits_of(x + shift, log_basis, digits.num_digits)
+                .last()
+                .unwrap();
+            assert!(
+                shifted_top.unsigned_abs() <= top,
+                "radix 2^{log_basis}, x = {x}, T = {shift}: top digit {shifted_top} past {top}"
+            );
+            assert!(
+                (-bound..bound).contains(&shifted_top),
+                "radix 2^{log_basis}, x = {x}, T = {shift}: top digit {shifted_top} past \
+                 the kernel bound {bound}"
+            );
+        }
+    }
 }

@@ -143,28 +143,29 @@ fn planned_catalog() -> TrustedScheduleCatalog<Fp64DenseProjected> {
 
 #[test]
 fn an_fp64_projected_level_tensor_packed_from_i16_cells_proves_verifies_and_keeps_its_bytes() {
-    prove_verify_and_keep_bytes(planned_catalog(), "fp64_dense_tensor_projected", GOLDEN);
+    prove_verify_and_keep_bytes(planned_catalog(), NV, "fp64_dense_tensor_projected", GOLDEN);
 }
 
-/// Opens a random dense fp64 polynomial of `NV` variables under `catalog` at
+/// Opens a random dense fp64 polynomial of `num_vars` variables under `catalog` at
 /// a random point; the proof verifies, a wrong claim is rejected, and the
 /// commitment and proof keep the bytes `golden` pins under `label`.
 pub(super) fn prove_verify_and_keep_bytes<Cfg>(
     catalog: TrustedScheduleCatalog<Cfg>,
+    num_vars: usize,
     label: &'static str,
     golden: &'static str,
 ) where
     Cfg: CommitmentConfig<Field = F, ExtField = E> + 'static,
 {
-    common::run_on_large_stack(|| {
+    common::run_on_large_stack(move || {
         let scheme = AkitaCommitmentScheme::<Cfg>::new(catalog);
-        let setup = scheme.setup_prover(NV, 1).unwrap();
+        let setup = scheme.setup_prover(num_vars, 1).unwrap();
         let backend = CpuBackend::<F, E>::new(setup.expanded.clone()).unwrap();
         let mut rng = StdRng::seed_from_u64(0x9a01_0064);
-        let evals: Vec<F> = (0..1usize << NV)
+        let evals: Vec<F> = (0..1usize << num_vars)
             .map(|_| F::from_u128_reduced(rng.gen::<u128>()))
             .collect();
-        let point: Vec<E> = (0..NV)
+        let point: Vec<E> = (0..num_vars)
             .map(|_| {
                 let coordinates: Vec<F> = (0..E::DEGREE)
                     .map(|_| F::from_u128_reduced(rng.gen::<u128>()))
@@ -172,13 +173,26 @@ pub(super) fn prove_verify_and_keep_bytes<Cfg>(
                 E::from_base_slice(&coordinates)
             })
             .collect();
+        // Each half of the point's weight table stays within the table bound
+        // a `2^26` opening's whole table would pass.
+        let (low, high) = point.split_at(point.len() / 2);
+        let (low, high) = (
+            lagrange_weights(low).unwrap(),
+            lagrange_weights(high).unwrap(),
+        );
         let opening = evals
-            .iter()
-            .zip(lagrange_weights(&point).unwrap())
-            .fold(E::zero(), |sum, (&value, weight)| {
-                sum + E::lift_base(value) * weight
+            .chunks(low.len())
+            .zip(high)
+            .fold(E::zero(), |sum, (chunk, high)| {
+                let inner = chunk
+                    .iter()
+                    .zip(&low)
+                    .fold(E::zero(), |sum, (&value, &weight)| {
+                        sum + E::lift_base(value) * weight
+                    });
+                sum + high * inner
             });
-        let poly = DensePoly::from_field_evals(NV, &evals).unwrap();
+        let poly = DensePoly::from_field_evals(num_vars, &evals).unwrap();
         let CommitOutput {
             committed_group: commitment,
             private_handle,
@@ -226,7 +240,7 @@ pub(super) fn prove_verify_and_keep_bytes<Cfg>(
         assert_golden(
             &golden_line(
                 label,
-                PolynomialGroupLayout::singleton(NV),
+                PolynomialGroupLayout::singleton(num_vars),
                 &commitment_bytes,
                 &proof,
             ),

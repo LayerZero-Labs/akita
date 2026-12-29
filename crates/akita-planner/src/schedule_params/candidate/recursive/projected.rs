@@ -706,8 +706,11 @@ fn eligibility(
 /// the request's ring dimensions, in each response digits the search offers
 /// there, the same in every fold path. A form takes each split the level
 /// searches ([`RecursiveCandidateContext::split_domain`]) in each relation
-/// mode of `relation_domain`, over the split's geometry ([`RecursiveCandidateContext::split_geometry`]): it reads no L∞
-/// form of the level.
+/// mode of `relation_domain`, over the split's geometry
+/// ([`RecursiveCandidateContext::split_geometry`]): it reads no L∞ form of the
+/// level. A form shortens the witness, except at a level reading a
+/// projected-L2 witness, which keeps a form whatever its next witness's
+/// length.
 ///
 /// # Errors
 ///
@@ -720,11 +723,21 @@ pub(super) fn projected_level_candidates(
     let Ok(level) = eligibility(request, search) else {
         return Ok(Vec::new());
     };
+    // A level reading a projected-L2 witness may lengthen it: the cost of
+    // what follows, the terminal above all, reads the witness's bound and
+    // energy as well as its length, so a longer witness of a smaller bound
+    // can be the cheaper one.
+    let successor_policy = match level.source {
+        HonestSource::ProjectedL2 { .. } => SuccessorPolicy::AllowNonContracting,
+        HonestSource::Root(_) | HonestSource::Coefficients(_) => {
+            SuccessorPolicy::RequireContraction
+        }
+    };
     let context = RecursiveCandidateContext {
         request,
         search,
         source_moment: None,
-        successor_policy: SuccessorPolicy::RequireContraction,
+        successor_policy,
     };
     let policy = request.policy;
     let (delta_commit, delta_open) = context.split_digits()?;
