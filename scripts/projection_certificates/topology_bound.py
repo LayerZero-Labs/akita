@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exact projection soundness of every topology pinned in akita-projection.
 
-usage: topology_bound.py [PLAN_RS]     (default crates/akita-projection/src/plan.rs)
+usage: topology_bound.py [PLAN_RS]     (default crates/akita-projection/src/plan/topologies.rs)
 
 Statement. For every `CertifiedTopology` constant in PLAN_RS, with g groups, widths
 c_1, ..., c_L, grid exponent e, `rho_lb_num` and honest tiers, put
@@ -59,7 +59,7 @@ AERIE_SCALAR = ("K = 21/40, t = 3", F(21, 40), F(3))
 FASTBOOL_SCALAR = ("K = 681/1250, t = 25123/10000", F(681, 1250), F(25123, 10000))
 SCALARS = (AERIE_SCALAR, FASTBOOL_SCALAR)
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_PLAN = REPO_ROOT / "crates" / "akita-projection" / "src" / "plan.rs"
+DEFAULT_PLAN = REPO_ROOT / "crates" / "akita-projection" / "src" / "plan" / "topologies.rs"
 
 
 class CertificateError(Exception):

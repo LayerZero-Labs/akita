@@ -2,8 +2,10 @@
 //!
 //! [`ProjectionPlan::select_for_modulus`] chooses a pre-certified structured ternary
 //! projection topology for any power-of-two domain `2^nu_z` (`nu_z ∈ 10..=30`)
-//! and bounds `(h_z_bound, z_abs_cap, honest_abort_bits)`,
-//! verifying every exact-rational soundness and deterministic `i64`
+//! and bounds `(h_z_bound, z_abs_cap, honest_abort_bits)`;
+//! [`ProjectionPlan::select_with_layout`] chooses one of a named
+//! [`ProjectionLayout`], up to `nu_z = 34` at modulus `Q128` on four layers. Either selection
+//! verifies every exact-rational soundness and deterministic `i64`
 //! non-overflow invariant before admitting the plan:
 //!
 //! 1. **Honest cap:** `C_z = ceil(H_z * M_num / 2^32)` from pre-certified
@@ -60,6 +62,13 @@ pub const MAX_NU_Z: u32 = 30;
 /// Minimum `nu_z` that uses the primary 3-layer topology `FB 4g × (43, 43, 40)`.
 pub const THREE_LAYER_MIN_NU_Z: u32 = 14;
 
+/// Maximum `nu_z` of a [`ProjectionLayout::FourLayer`] plan
+/// (`2^34 = 17,179,869,184`).
+pub const FOUR_LAYER_MAX_NU_Z: u32 = 34;
+
+/// Number of groups of every topology of [`ProjectionLayout::TwelveGroup`].
+const TWELVE_GROUPS: usize = 12;
+
 /// Largest `nu_z` at which a Q128 plan keeps its fixed radices
 /// ([`ProjectionPlan::radices_for`]). The radices feed
 /// [`TernaryCore::layer_key`](crate::core::TernaryCore::layer_key), so
@@ -75,14 +84,16 @@ const Q128_FIXED_RADICES_MAX_NU_Z: u32 = 26;
 const FALLBACK_MAX_NU_Z: u32 = 26;
 
 /// Maximum number of layers in any certified topology.
-pub const MAX_LAYERS: usize = 3;
+pub const MAX_LAYERS: usize = 6;
 
 /// Certified soundness floor in bits for every admitted topology: Whiteout's
 /// per-group bound (Lemma B.1, collapse term included), checked exactly by
 /// `scripts/projection_certificates/topology_bound.py`. The primary
-/// three-layer and two-layer bounds are `2^-143.06` and `2^-143.21` under
-/// Aerie's scalar constant (`K = 21/40`, `t = 3`); the fallbacks reach
-/// `2^-136.14` to `2^-145.10` under `K = 681/1250`, `t = 25123/10000`, which
+/// four-layer, three-layer and two-layer bounds are `2^-143.01`, `2^-143.06`
+/// and `2^-143.21` under Aerie's scalar constant (`K = 21/40`, `t = 3`), and
+/// the six topologies of the twelve-group layout reach `2^-136.73` to
+/// `2^-138.57` under the same constant; the fallbacks reach `2^-136.14` to
+/// `2^-145.10` under `K = 681/1250`, `t = 25123/10000`, which
 /// `scripts/projection_certificates/scalar_bound.py` proves.
 pub const CERTIFIED_SOUNDNESS_BITS: u32 = 136;
 
@@ -116,7 +127,7 @@ pub struct CertifiedTopology {
     pub certificate_hash: &'static str,
     /// Number of independent groups `g`.
     pub groups: usize,
-    /// Number of layers `L` (`2` or `3`).
+    /// Number of layers `L` (`2..=MAX_LAYERS`).
     pub num_layers: usize,
     /// Output channel widths per layer (`widths[..num_layers]`).
     pub widths: [usize; MAX_LAYERS],
@@ -134,318 +145,16 @@ pub struct CertifiedTopology {
     pub honest_tiers: &'static [HonestCapTier],
 }
 
-/// Exact-rational honest-cap tiers for 3-layer `FB 4g × (43, 43, 40)`.
-const THREE_LAYER_TIERS: &[HonestCapTier] = &[
-    HonestCapTier {
-        abort_bits: 40,
-        moment_order: 27,
-        mult_num: 456_451_947_108_476,
-    },
-    HonestCapTier {
-        abort_bits: 64,
-        moment_order: 36,
-        mult_num: 776_323_059_970_315,
-    },
-    HonestCapTier {
-        abort_bits: 80,
-        moment_order: 42,
-        mult_num: 1_033_061_247_539_865,
-    },
-    HonestCapTier {
-        abort_bits: 128,
-        moment_order: 57,
-        mult_num: 2_030_074_128_612_032,
-    },
-    HonestCapTier {
-        abort_bits: 129,
-        moment_order: 58,
-        mult_num: 2_054_617_581_090_480,
-    },
-];
-
-/// Exact-rational honest-cap tiers for 2-layer `FB 4g × (43, 40)`.
-const TWO_LAYER_TIERS: &[HonestCapTier] = &[
-    HonestCapTier {
-        abort_bits: 40,
-        moment_order: 35,
-        mult_num: 13_016_445_601_829,
-    },
-    HonestCapTier {
-        abort_bits: 64,
-        moment_order: 47,
-        mult_num: 19_566_030_814_941,
-    },
-    HonestCapTier {
-        abort_bits: 80,
-        moment_order: 55,
-        mult_num: 24_313_246_733_535,
-    },
-    HonestCapTier {
-        abort_bits: 128,
-        moment_order: 77,
-        mult_num: 40_430_542_550_388,
-    },
-    HonestCapTier {
-        abort_bits: 129,
-        moment_order: 77,
-        mult_num: 40_796_137_772_823,
-    },
-];
-
-/// Primary 3-layer topology `FB 4g × (43, 43, 40)` for `nu_z ∈ 14..=30`.
-///
-/// Pinned by `fastbool-params certify --groups 4 --widths 43,43,40`:
-/// - `rho_exact = (1/1024)^3 * (33/32)^767 ≈ 16.56756354678`
-/// - `peak = (121*43/500)^2 * (121*40/500) = 131_024_651_560 / 125_000_000`
-///
-/// `scripts/projection_certificates/topology_bound.py` bounds its soundness by
-/// `2^-143.06` under Aerie's scalar constant, collapse term included; zero PoW
-/// bits are required on `seed_Pi`.
-pub const TOPOLOGY_3L_4X_43_43_40: CertifiedTopology = CertifiedTopology {
-    name: "FB 4g x (43, 43, 40)",
-    certificate_hash: "f0737abc72ed49c37946",
-    groups: 4,
-    num_layers: 3,
-    widths: [43, 43, 40],
-    rho_grid_exponent: 767,
-    rho_lb_num: 305_617_604_672_382_441_787,
-    soundness_bits: CERTIFIED_SOUNDNESS_BITS,
-    comparison_peak_num: 131_024_651_560,
-    comparison_peak_den: 125_000_000,
-    honest_tiers: THREE_LAYER_TIERS,
-};
-
-/// Small-domain 2-layer topology `FB 4g × (43, 40)` for `nu_z ∈ 10..=13`.
-///
-/// Pinned by `fastbool-params certify --groups 4 --widths 43,40`:
-/// - `rho_exact = (1/1024)^2 * (33/32)^476 ≈ 2.19101720722`
-/// - `peak = (121*43/500) * (121*40/500) = 25_182_520 / 250_000`
-///
-/// `scripts/projection_certificates/topology_bound.py` bounds its soundness by
-/// `2^-143.21` under Aerie's scalar constant, collapse term included; zero PoW
-/// bits are required on `seed_Pi`.
-pub const TOPOLOGY_2L_4X_43_40: CertifiedTopology = CertifiedTopology {
-    name: "FB 4g x (43, 40)",
-    certificate_hash: "674909441219c29aa3ad",
-    groups: 4,
-    num_layers: 2,
-    widths: [43, 40, 0],
-    rho_grid_exponent: 476,
-    rho_lb_num: 40_417_133_682_737_454_730,
-    soundness_bits: CERTIFIED_SOUNDNESS_BITS,
-    comparison_peak_num: 25_182_520,
-    comparison_peak_den: 250_000,
-    honest_tiers: TWO_LAYER_TIERS,
-};
-
-/// Q64 fallback topology `FB 4g × (64, 64)`.
-pub const TOPOLOGY_2L_4X_64_64: CertifiedTopology = CertifiedTopology {
-    name: "FB 4g x (64, 64)",
-    certificate_hash: "4c48cb2aefd83ff69cd8",
-    groups: 4,
-    num_layers: 2,
-    widths: [64, 64, 0],
-    rho_grid_exponent: 595,
-    rho_lb_num: 1_573_536_916_251_643_566_847,
-    soundness_bits: CERTIFIED_SOUNDNESS_BITS,
-    comparison_peak_num: 59_969_536,
-    comparison_peak_den: 250_000,
-    honest_tiers: &[
-        HonestCapTier {
-            abort_bits: 40,
-            moment_order: 41,
-            mult_num: 22_372_835_684_455,
-        },
-        HonestCapTier {
-            abort_bits: 64,
-            moment_order: 55,
-            mult_num: 31_781_153_723_242,
-        },
-        HonestCapTier {
-            abort_bits: 80,
-            moment_order: 63,
-            mult_num: 38_387_050_661_537,
-        },
-        HonestCapTier {
-            abort_bits: 128,
-            moment_order: 87,
-            mult_num: 60_021_499_393_507,
-        },
-        HonestCapTier {
-            abort_bits: 129,
-            moment_order: 87,
-            mult_num: 60_501_613_266_105,
-        },
-    ],
-};
-
-/// Q64 fallback topology `FB 4g × (56, 56, 56)`.
-pub const TOPOLOGY_3L_4X_56_56_56: CertifiedTopology = CertifiedTopology {
-    name: "FB 4g x (56, 56, 56)",
-    certificate_hash: "2e05739c6adcc387bd81",
-    groups: 4,
-    num_layers: 3,
-    widths: [56, 56, 56],
-    rho_grid_exponent: 884,
-    rho_lb_num: 11_188_242_471_578_394_020_025,
-    soundness_bits: CERTIFIED_SOUNDNESS_BITS,
-    comparison_peak_num: 311_114_456_576,
-    comparison_peak_den: 125_000_000,
-    honest_tiers: &[
-        HonestCapTier {
-            abort_bits: 40,
-            moment_order: 30,
-            mult_num: 815_601_349_062_588,
-        },
-        HonestCapTier {
-            abort_bits: 64,
-            moment_order: 40,
-            mult_num: 1_315_321_197_492_959,
-        },
-        HonestCapTier {
-            abort_bits: 80,
-            moment_order: 46,
-            mult_num: 1_703_404_735_490_053,
-        },
-        HonestCapTier {
-            abort_bits: 128,
-            moment_order: 63,
-            mult_num: 3_152_495_240_423_714,
-        },
-        HonestCapTier {
-            abort_bits: 129,
-            moment_order: 63,
-            mult_num: 3_187_371_561_613_058,
-        },
-    ],
-};
-
-/// Q64 fallback topology `FB 2g × (128, 128)`.
-pub const TOPOLOGY_2L_2X_128_128: CertifiedTopology = CertifiedTopology {
-    name: "FB 2g x (128, 128)",
-    certificate_hash: "93325168a9bfa4b88718",
-    groups: 2,
-    num_layers: 2,
-    widths: [128, 128, 0],
-    rho_grid_exponent: 641,
-    rho_lb_num: 6_480_658_963_886_814_869_163,
-    soundness_bits: CERTIFIED_SOUNDNESS_BITS,
-    comparison_peak_num: 239_878_144,
-    comparison_peak_den: 250_000,
-    honest_tiers: &[
-        HonestCapTier {
-            abort_bits: 40,
-            moment_order: 52,
-            mult_num: 57_732_728_502_070,
-        },
-        HonestCapTier {
-            abort_bits: 64,
-            moment_order: 69,
-            mult_num: 75_917_986_654_652,
-        },
-        HonestCapTier {
-            abort_bits: 80,
-            moment_order: 80,
-            mult_num: 88_098_932_455_673,
-        },
-        HonestCapTier {
-            abort_bits: 128,
-            moment_order: 108,
-            mult_num: 125_853_941_803_002,
-        },
-        HonestCapTier {
-            abort_bits: 129,
-            moment_order: 108,
-            mult_num: 126_664_273_693_277,
-        },
-    ],
-};
-
-/// Q64 fallback for high-energy Whiteout responses. The FastBool certifier
-/// gives 137.35 bits at grid exponent 727 with a degree-768 Taylor bound.
-const TOPOLOGY_2L_1X_384_384: CertifiedTopology = CertifiedTopology {
-    name: "FB 1g x (384, 384)",
-    certificate_hash: "53cc43b0d638ec6fa1d3",
-    groups: 1,
-    num_layers: 2,
-    widths: [384, 384, 0],
-    rho_grid_exponent: 727,
-    rho_lb_num: 91_394_458_040_589_702_792_138,
-    soundness_bits: CERTIFIED_SOUNDNESS_BITS,
-    comparison_peak_num: 2_158_903_296,
-    comparison_peak_den: 250_000,
-    honest_tiers: &[
-        HonestCapTier {
-            abort_bits: 40,
-            moment_order: 82,
-            mult_num: 322_185_469_224_514,
-        },
-        HonestCapTier {
-            abort_bits: 64,
-            moment_order: 108,
-            mult_num: 384_010_886_213_873,
-        },
-        HonestCapTier {
-            abort_bits: 80,
-            moment_order: 122,
-            mult_num: 422_940_100_411_161,
-        },
-        HonestCapTier {
-            abort_bits: 128,
-            moment_order: 161,
-            mult_num: 535_055_244_698_229,
-        },
-        HonestCapTier {
-            abort_bits: 129,
-            moment_order: 162,
-            mult_num: 537_350_327_982_219,
-        },
-    ],
-};
-
-/// Wider Q64 fallback for Whiteout. The FastBool certifier gives 145.10 bits
-/// at grid exponent 750 with a degree-768 Taylor bound.
-const TOPOLOGY_2L_1X_512_512: CertifiedTopology = CertifiedTopology {
-    name: "FB 1g x (512, 512)",
-    certificate_hash: "a870d04b466b99e0e5b2",
-    groups: 1,
-    num_layers: 2,
-    widths: [512, 512, 0],
-    rho_grid_exponent: 750,
-    rho_lb_num: 185_477_390_742_217_875_034_231,
-    soundness_bits: CERTIFIED_SOUNDNESS_BITS,
-    comparison_peak_num: 3_838_050_304,
-    comparison_peak_den: 250_000,
-    honest_tiers: &[
-        HonestCapTier {
-            abort_bits: 40,
-            moment_order: 94,
-            mult_num: 523_586_699_915_463,
-        },
-        HonestCapTier {
-            abort_bits: 64,
-            moment_order: 122,
-            mult_num: 611_204_572_694_875,
-        },
-        HonestCapTier {
-            abort_bits: 80,
-            moment_order: 138,
-            mult_num: 665_677_206_872_828,
-        },
-        HonestCapTier {
-            abort_bits: 128,
-            moment_order: 181,
-            mult_num: 820_127_480_862_310,
-        },
-        HonestCapTier {
-            abort_bits: 129,
-            moment_order: 182,
-            mult_num: 823_257_323_484_168,
-        },
-    ],
-};
-
 mod certificate;
+mod topologies;
+
+pub use topologies::{
+    TOPOLOGY_2L_12X_15_14, TOPOLOGY_2L_2X_128_128, TOPOLOGY_2L_4X_43_40, TOPOLOGY_2L_4X_64_64,
+    TOPOLOGY_3L_12X_15_16_14, TOPOLOGY_3L_4X_43_43_40, TOPOLOGY_3L_4X_56_56_56,
+    TOPOLOGY_4L_12X_15_18_18_14, TOPOLOGY_4L_12X_15_22_22_14, TOPOLOGY_4L_4X_43_43_43_40,
+    TOPOLOGY_5L_12X_15_18_18_18_14, TOPOLOGY_6L_12X_15_22_22_22_22_14,
+};
+use topologies::{TOPOLOGY_2L_1X_384_384, TOPOLOGY_2L_1X_512_512};
 
 /// The topologies `select_for_modulus` tries, in order, for `nu_z` below
 /// [`THREE_LAYER_MIN_NU_Z`]; each after the first only at modulus `Q64`.
@@ -468,20 +177,99 @@ const TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z: [&CertifiedTopology; 6] = [
     &TOPOLOGY_2L_1X_512_512,
 ];
 
-// `select_for_modulus` certifies only the topologies of these two lists, so
-// their certificates are checked once, here, at compile time.
-const _: () = {
-    let mut rest: &[&CertifiedTopology] = &TOPOLOGIES_BELOW_THREE_LAYER_MIN_NU_Z;
+/// The topologies [`ProjectionLayout::TwelveGroup`] tries, in order, at
+/// `nu_z` from each bound on: the band's own topology first, then the
+/// four-layer topologies with more lift headroom, so that a band from 14 on
+/// admits every energy the four-layer `12 × (15, 22, 22, 14)` admits.
+const TWELVE_GROUP_TOPOLOGIES: [(u32, &[&CertifiedTopology]); 5] = [
+    (MIN_NU_Z, &[&TOPOLOGY_2L_12X_15_14]),
+    (
+        14,
+        &[&TOPOLOGY_3L_12X_15_16_14, &TOPOLOGY_4L_12X_15_22_22_14],
+    ),
+    (
+        18,
+        &[&TOPOLOGY_4L_12X_15_18_18_14, &TOPOLOGY_4L_12X_15_22_22_14],
+    ),
+    (
+        22,
+        &[
+            &TOPOLOGY_5L_12X_15_18_18_18_14,
+            &TOPOLOGY_4L_12X_15_18_18_14,
+            &TOPOLOGY_4L_12X_15_22_22_14,
+        ],
+    ),
+    (
+        26,
+        &[
+            &TOPOLOGY_6L_12X_15_22_22_22_22_14,
+            &TOPOLOGY_5L_12X_15_18_18_18_14,
+            &TOPOLOGY_4L_12X_15_18_18_14,
+            &TOPOLOGY_4L_12X_15_22_22_14,
+        ],
+    ),
+];
+
+const fn all_hold(topologies: &[&CertifiedTopology]) -> bool {
+    let mut rest = topologies;
     while let [topology, tail @ ..] = rest {
-        assert!(certificate::holds(topology));
+        if !certificate::holds(topology) {
+            return false;
+        }
         rest = tail;
     }
-    let mut rest: &[&CertifiedTopology] = &TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z;
-    while let [topology, tail @ ..] = rest {
-        assert!(certificate::holds(topology));
-        rest = tail;
+    true
+}
+
+// Selection certifies only the topologies of these lists, so their
+// certificates are checked once, here, at compile time.
+const _: () = {
+    assert!(all_hold(&TOPOLOGIES_BELOW_THREE_LAYER_MIN_NU_Z));
+    assert!(all_hold(&TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z));
+    assert!(all_hold(&[&TOPOLOGY_4L_4X_43_43_43_40]));
+    let mut bands: &[(u32, &[&CertifiedTopology])] = &TWELVE_GROUP_TOPOLOGIES;
+    while let [(_, topologies), tail @ ..] = bands {
+        assert!(all_hold(topologies));
+        bands = tail;
     }
 };
+
+/// A family of certified topologies: the projections a plan may use.
+///
+/// The layout and the plan inputs determine the plan. The default,
+/// [`Self::FourGroup`], is the layout of
+/// [`ProjectionPlan::select_for_modulus`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProjectionLayout {
+    /// The four-group primaries `4 × (43, 40)` and `4 × (43, 43, 40)`; at
+    /// modulus `Q64` up to `nu_z = 26`, the wider fallbacks when a primary
+    /// admits no plan. [`ProjectionPlan::select_for_modulus`] selects this
+    /// layout.
+    #[default]
+    FourGroup,
+    /// The four-layer primary `4 × (43, 43, 43, 40)` at modulus `Q128`, up
+    /// to [`FOUR_LAYER_MAX_NU_Z`].
+    FourLayer,
+    /// The twelve-group topologies `12 × (15, ..., 14)` of two to six
+    /// layers. Their narrow layers stream fewer selector bytes at the
+    /// verifier, and their larger `Q_z / H_z` admits less energy at modulus
+    /// `Q64`.
+    TwelveGroup,
+}
+
+impl ProjectionLayout {
+    /// The layout `topology` belongs to.
+    #[must_use]
+    pub(crate) const fn of(topology: &CertifiedTopology) -> Self {
+        if topology.groups == TWELVE_GROUPS {
+            Self::TwelveGroup
+        } else if topology.num_layers == 4 {
+            Self::FourLayer
+        } else {
+            Self::FourGroup
+        }
+    }
+}
 
 impl CertifiedTopology {
     /// Active layer widths (`&self.widths[..self.num_layers]`).
@@ -528,9 +316,10 @@ pub struct ProjectionPlan {
 }
 
 /// Wire schema in serialization order: modulus (`u128`), domain exponent
-/// (`u32`), honest squared norm bound (`u128`), box cap (`u64`), and honest
-/// abort bits (`u32`). Deserialization validates the inputs and rederives
-/// the topology, radices, and all certified bounds.
+/// (`u32`), honest squared norm bound (`u128`), box cap (`u64`), honest
+/// abort bits (`u32`) and layout ([`ProjectionLayout`]). Deserialization
+/// validates the inputs and rederives the topology, radices, and all
+/// certified bounds.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectionPlanWire {
@@ -539,6 +328,7 @@ struct ProjectionPlanWire {
     h_z_bound: u128,
     z_abs_cap: u64,
     honest_abort_bits: u32,
+    layout: ProjectionLayout,
 }
 
 impl From<ProjectionPlan> for ProjectionPlanWire {
@@ -549,6 +339,7 @@ impl From<ProjectionPlan> for ProjectionPlanWire {
             h_z_bound: plan.h_z_bound,
             z_abs_cap: plan.z_abs_cap,
             honest_abort_bits: plan.honest_abort_bits,
+            layout: plan.layout(),
         }
     }
 }
@@ -557,7 +348,8 @@ impl TryFrom<ProjectionPlanWire> for ProjectionPlan {
     type Error = AkitaError;
 
     fn try_from(wire: ProjectionPlanWire) -> Result<Self, Self::Error> {
-        Self::select_for_modulus(
+        Self::select_with_layout(
+            wire.layout,
             wire.modulus,
             wire.nu_z,
             wire.h_z_bound,
@@ -675,7 +467,82 @@ impl ProjectionPlan {
         plan
     }
 
-    fn certify(
+    /// Select and certify a plan of `layout` for [`Q64_MODULUS`] or
+    /// [`Q128_MODULUS`].
+    ///
+    /// [`ProjectionLayout::FourGroup`] returns the plan of
+    /// [`Self::select_for_modulus`]. [`ProjectionLayout::FourLayer`] covers
+    /// `nu_z ∈ MIN_NU_Z..=FOUR_LAYER_MAX_NU_Z` at modulus `Q128`, on balanced
+    /// radices. [`ProjectionLayout::TwelveGroup`] covers `nu_z ∈ MIN_NU_Z..=MAX_NU_Z`
+    /// at both moduli; it tries its topologies for `nu_z` in order, each on
+    /// the radices that minimize the selector bytes the verifier streams.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for an unsupported modulus,
+    /// invalid domain exponent or bounds, or when no topology of `layout`
+    /// satisfies the integer lift, layer bounds, and comparison-chain checks.
+    pub fn select_with_layout(
+        layout: ProjectionLayout,
+        modulus: u128,
+        nu_z: u32,
+        h_z_bound: u128,
+        z_abs_cap: u64,
+        honest_abort_bits: u32,
+    ) -> Result<Self, AkitaError> {
+        let (max_nu_z, candidates): (_, &[&'static CertifiedTopology]) = match layout {
+            ProjectionLayout::FourGroup => {
+                return Self::select_for_modulus(
+                    modulus,
+                    nu_z,
+                    h_z_bound,
+                    z_abs_cap,
+                    honest_abort_bits,
+                );
+            }
+            ProjectionLayout::FourLayer => (FOUR_LAYER_MAX_NU_Z, &[&TOPOLOGY_4L_4X_43_43_43_40]),
+            ProjectionLayout::TwelveGroup => (
+                MAX_NU_Z,
+                TWELVE_GROUP_TOPOLOGIES
+                    .iter()
+                    .rev()
+                    .find(|(min_nu_z, _)| nu_z >= *min_nu_z)
+                    .map_or(&[], |(_, topologies)| *topologies),
+            ),
+        };
+        Self::check_inputs(modulus, h_z_bound, z_abs_cap, honest_abort_bits)?;
+        if layout == ProjectionLayout::FourLayer && modulus != Q128_MODULUS {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projection {layout:?} layout plans at modulus {Q128_MODULUS} only"
+            )));
+        }
+        if !(MIN_NU_Z..=max_nu_z).contains(&nu_z) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projection nu_z {nu_z} is outside the {layout:?} layout's range {MIN_NU_Z}..={max_nu_z}"
+            )));
+        }
+        let mut plan = Err(AkitaError::InvalidSetup(format!(
+            "projection {layout:?} layout has no topology at nu_z {nu_z}"
+        )));
+        for &topology in candidates {
+            plan = Self::certify(
+                topology,
+                modulus,
+                nu_z,
+                h_z_bound,
+                z_abs_cap,
+                honest_abort_bits,
+            );
+            if plan.is_ok() {
+                break;
+            }
+        }
+        plan
+    }
+
+    /// Certify a plan of `topology` at `modulus` over `2^nu_z`, on the
+    /// radices of [`Self::radices_for`].
+    pub(crate) fn certify(
         topology: &'static CertifiedTopology,
         modulus: u128,
         nu_z: u32,
@@ -739,7 +606,7 @@ impl ProjectionPlan {
             .zip(&mut radix_limits)
             .enumerate()
         {
-            // base_tau fits in u64 and the depth is at most three.
+            // base_tau fits in u64 and the depth is at most MAX_LAYERS.
             let next_tau = base_tau << (l - i - 1);
             let tau = base_tau << (l - i);
             if 2 * (next_tau - 1) >= tau {
@@ -824,10 +691,11 @@ impl ProjectionPlan {
     }
 
     /// The radices of a plan of `topology` at `modulus` over `2^nu_z` whose
-    /// Lemma B radix limits are `limits`: up to
+    /// Lemma B radix limits are `limits`. A twelve-group topology takes
+    /// [`verifier_radices`]. Otherwise, up to
     /// [`Q128_FIXED_RADICES_MAX_NU_Z`], Q128 keeps the fixed radices
     /// `[2^(nu_z - 12), 64, 64]`, or `[2^(nu_z - 6), 64]` on two layers;
-    /// otherwise [`balanced_radices`] searches for the radices that minimize
+    /// otherwise, and on four layers, [`balanced_radices`] searches for the radices that minimize
     /// sampled coefficients plus retained prefix entries, so that the
     /// verifier's transpose evaluation does not grow with a first radix of
     /// `2^(nu_z - 12)`. `None` when no split fits `limits`.
@@ -837,13 +705,16 @@ impl ProjectionPlan {
         nu_z: u32,
         limits: [u128; MAX_LAYERS],
     ) -> Option<[usize; MAX_LAYERS]> {
-        if modulus == Q64_MODULUS || nu_z > Q128_FIXED_RADICES_MAX_NU_Z {
-            return balanced_radices(topology, nu_z, limits);
+        if ProjectionLayout::of(topology) == ProjectionLayout::TwelveGroup {
+            return verifier_radices(topology, nu_z, limits);
         }
-        let radices = if topology.num_layers == 3 {
-            [1usize << (nu_z - 12), 64, 64]
-        } else {
-            [1usize << (nu_z - 6), 64, 0]
+        let radices = match topology.num_layers {
+            _ if modulus == Q64_MODULUS || nu_z > Q128_FIXED_RADICES_MAX_NU_Z => {
+                return balanced_radices(topology, nu_z, limits);
+            }
+            3 => [1usize << (nu_z - 12), 64, 64, 0, 0, 0],
+            2 => [1usize << (nu_z - 6), 64, 0, 0, 0, 0],
+            _ => return balanced_radices(topology, nu_z, limits),
         };
         radices_fit(radices, limits).then_some(radices)
     }
@@ -1016,6 +887,13 @@ impl ProjectionPlan {
         &self.layer_det_abs_bounds[..self.num_layers()]
     }
 
+    /// The layout of this plan's topology.
+    #[inline]
+    #[must_use]
+    pub const fn layout(&self) -> ProjectionLayout {
+        ProjectionLayout::of(self.topology)
+    }
+
     /// Static certified topology metadata selected for this plan.
     #[inline]
     #[must_use]
@@ -1031,42 +909,134 @@ fn radices_fit(radices: [usize; MAX_LAYERS], limits: [u128; MAX_LAYERS]) -> bool
         .all(|(radix, limit)| radix as u128 <= limit)
 }
 
-// Enumerate positive exponents summing to nu_z, with first exponent at most
-// 15. Compare (V + S, V, S, P, exponents) in the dense160 cost model.
+/// Largest first-layer exponent of any plan: every first radix is at most
+/// `2^15 = 32,768`.
+const MAX_FIRST_EXPONENT: u32 = 15;
+
+/// The radices `2^e_i` of the splits `e` of `nu_z` into `layers` positive
+/// exponents with `e_0 <= 15` that fit `limits`, passed to `visit` in turn.
+fn visit_splits(
+    layers: usize,
+    nu_z: u32,
+    limits: [u128; MAX_LAYERS],
+    visit: &mut impl FnMut([usize; MAX_LAYERS]),
+) {
+    fn extend(
+        layer: usize,
+        layers: usize,
+        remaining: u32,
+        radices: &mut [usize; MAX_LAYERS],
+        limits: &[u128; MAX_LAYERS],
+        visit: &mut impl FnMut([usize; MAX_LAYERS]),
+    ) {
+        let Some(&limit) = limits.get(layer) else {
+            return;
+        };
+        // Leave one bit for each layer above this one.
+        let upper_layers = (layers - layer - 1) as u32;
+        let (min, max) = if upper_layers == 0 {
+            (remaining, remaining)
+        } else if layer == 0 {
+            (
+                1,
+                remaining
+                    .saturating_sub(upper_layers)
+                    .min(MAX_FIRST_EXPONENT),
+            )
+        } else {
+            (1, remaining.saturating_sub(upper_layers))
+        };
+        for exponent in min.max(1)..=max {
+            let radix = 1usize << exponent;
+            if radix as u128 > limit {
+                break;
+            }
+            radices[layer] = radix;
+            if upper_layers == 0 {
+                visit(*radices);
+            } else {
+                extend(
+                    layer + 1,
+                    layers,
+                    remaining - exponent,
+                    radices,
+                    limits,
+                    visit,
+                );
+            }
+        }
+        radices[layer] = 0;
+    }
+    if (2..=MAX_LAYERS).contains(&layers) {
+        extend(0, layers, nu_z, &mut [0; MAX_LAYERS], &limits, visit);
+    }
+}
+
+/// The split of `nu_z` that minimizes `(V + S, V, S, P, radices)` in the
+/// dense160 cost model, over the splits of [`visit_splits`]: `V` counts the
+/// sampled coefficients, `S` the retained prefix entries and `P` the
+/// prefix-sum work of the prover's forward pass.
 fn balanced_radices(
     topology: &CertifiedTopology,
     nu_z: u32,
     limits: [u128; MAX_LAYERS],
 ) -> Option<[usize; MAX_LAYERS]> {
-    let [c0, c1, c2] = topology.widths.map(|width| width as u64);
+    let widths = topology.widths.map(|width| width as u64);
     let g = topology.groups as u64;
     let mut best = None;
-    for e0 in 1..=(nu_z - 1).min(15) {
-        let d0 = 1u64 << e0;
-        let remaining = nu_z - e0;
-        let e1_min = if c2 == 0 { remaining } else { 1 };
-        let e1_max = remaining - u32::from(c2 != 0);
-        for e1 in e1_min..=e1_max {
-            let d1 = 1u64 << e1;
-            let d2 = if c2 == 0 { 0 } else { 1u64 << (remaining - e1) };
-            let radices = [d0 as usize, d1 as usize, d2 as usize];
-            if !radices_fit(radices, limits) {
-                continue;
-            }
-
-            let v = g * (c0 * d0 + c0 * c1 * d1 + c1 * c2 * d2);
-            let mut s = g * c0 * (1u64 << remaining);
-            let mut p = d0 - 1 + (g * c0 * (d1 - 1)).min(d1 - 1 + g * c0 * c1);
-            if d2 != 0 {
-                s += g * c1 * d2;
-                p += (g * c1 * (d2 - 1)).min(d2 - 1 + g * c1 * c2);
-            }
-            let score = (v + s, v, s, p, radices);
-            if best.is_none_or(|best| score < best) {
-                best = Some(score);
-            }
+    visit_splits(topology.num_layers, nu_z, limits, &mut |radices| {
+        let d0 = radices[0] as u64;
+        let (mut v, mut s, mut p) = (g * widths[0] * d0, 0, d0 - 1);
+        let mut upper = (1u64 << nu_z) / d0;
+        for layer in 1..topology.num_layers {
+            let d = radices[layer] as u64;
+            let (c_in, c_out) = (widths[layer - 1], widths[layer]);
+            v += g * c_in * c_out * d;
+            s += g * c_in * upper;
+            p += (g * c_in * (d - 1)).min(d - 1 + g * c_in * c_out);
+            upper /= d;
         }
-    }
+        let score = (v + s, v, s, p, radices);
+        if best.is_none_or(|best| score < best) {
+            best = Some(score);
+        }
+    });
+    best.map(|(_, _, _, _, radices)| radices)
+}
+
+/// The split of `nu_z` that minimizes `(32·B + S, B, V, S, radices)` over
+/// the splits of [`visit_splits`]: `B = Σ_i g·ceil(c_i / 4)·c_{i-1}·d_i`
+/// counts the selector bytes the verifier streams (`c_{-1} = 1`), `V` the
+/// sampled coefficients and `S` the retained prefix entries of the prover's
+/// forward pass.
+fn verifier_radices(
+    topology: &CertifiedTopology,
+    nu_z: u32,
+    limits: [u128; MAX_LAYERS],
+) -> Option<[usize; MAX_LAYERS]> {
+    let widths = topology.widths.map(|width| width as u128);
+    let g = topology.groups as u128;
+    let mut best = None;
+    visit_splits(topology.num_layers, nu_z, limits, &mut |radices| {
+        let (mut bytes, mut v, mut s) = (0, 0, 0);
+        let mut c_in = 1;
+        let mut upper = 1u128 << nu_z;
+        for layer in 0..topology.num_layers {
+            let d = radices[layer] as u128;
+            let c_out = widths[layer];
+            bytes += g * c_out.div_ceil(4) * c_in * d;
+            v += g * c_in * c_out * d;
+            if layer > 0 {
+                s += g * c_in * upper;
+            }
+            upper /= d;
+            c_in = c_out;
+        }
+        let score = (32 * bytes + s, bytes, v, s, radices);
+        if best.is_none_or(|best| score < best) {
+            best = Some(score);
+        }
+    });
     best.map(|(_, _, _, _, radices)| radices)
 }
 
