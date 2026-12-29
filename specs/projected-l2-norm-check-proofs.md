@@ -81,14 +81,16 @@ FastBool's pair `Scalar::PAPER`.
 
 ### 1.3 The pinned topologies
 
-**Theorem 4.** Let `ProjectionPlan::select_for_modulus` admit a plan with a
-topology `T` of `crates/akita-projection/src/plan.rs`, and let `w` be fixed
+**Theorem 4.** Let `ProjectionPlan::select_with_layout` admit a plan, in any
+layout, with a topology `T` of `crates/akita-projection/src/plan/topologies.rs`,
+and let `w` be fixed
 before the seed with `‖w‖² ≥ Q_z` (`q_z_upper`). Then the projected image of
 `w` passes every group check of the verifier's image check with probability at
 most the `ε_Π` of `T` below, and `ε_Π ≤ 2^-136` for every `T`.
 
 | Topology | `ρ` | `Q_z/H_z`, tier 40 | bound at `(21/40, 3)` | bound at `(681/1250, 25123/10000)` | `ε_Π` |
 |---|---|---|---|---|---|
+| 4×(43,43,43,40) | 121.48 | > 2^14.79 | 2^-143.01 | 2^-135.88 | 2^-143.01 |
 | 4×(43,43,40) | 16.57 | > 2^12.64 | 2^-143.06 | 2^-135.92 | 2^-143.06 |
 | 4×(43,40) | 2.19 | > 2^10.43 | 2^-143.21 | 2^-135.95 | 2^-143.21 |
 | 4×(64,64) | 85.30 | > 2^5.93 | 2^-120.64 | 2^-136.14 | 2^-136.14 |
@@ -96,6 +98,12 @@ most the `ε_Π` of `T` below, and `ε_Π ≤ 2^-136` for every `T`.
 | 2×(128,128) | 351.32 | > 2^5.25 | 2^-121.23 | 2^-137.18 | 2^-137.18 |
 | 1×(384,384) | 4954.50 | > 2^3.92 | 2^-88.64 | 2^-137.35 | 2^-137.35 |
 | 1×(512,512) | 10054.75 | > 2^3.59 | 2^-66.29 | 2^-145.10 | 2^-145.10 |
+| 12×(15,14) | 0.25 | > 2^12.06 | 2^-138.57 | 2^-132.41 | 2^-138.57 |
+| 12×(15,16,14) | 0.14 | > 2^16.98 | 2^-138.45 | 2^-131.79 | 2^-138.45 |
+| 12×(15,18,18,14) | 1.74 | > 2^17.50 | 2^-138.31 | 2^-132.08 | 2^-138.31 |
+| 12×(15,22,22,14) | 5.43 | > 2^16.21 | 2^-137.74 | 2^-132.36 | 2^-137.74 |
+| 12×(15,18,18,18,14) | 3.50 | > 2^20.43 | 2^-138.41 | 2^-131.92 | 2^-138.41 |
+| 12×(15,22,22,22,22,14) | 119.59 | > 2^19.98 | 2^-136.73 | 2^-132.31 | 2^-136.73 |
 
 *Proof.* Lemma 2 with `η = ρ`, the right side computed by
 `scripts/projection_certificates/topology_bound.py`: an exact grid convolution
@@ -253,8 +261,8 @@ shift, `L_k ≡ ⟨ẑ_k, 1⟩ (mod q)`.
   exact: each square sum as above, and `L_k` because the linear-sum check
   (`L_k² ≤ N·S_k`) and Cauchy–Schwarz put `L_k` and `⟨ẑ_k, 1⟩` in
   `[−√(N S_k), √(N S_k)]`, of length `2√(N·Q_j) < q` for the part `j` that
-  holds the shifted plane `k`: `N ≤ 2^ν ≤ 2^30` and `Q_j < q` give
-  `4·N·Q_j < 2^32·q < q²`, both moduli exceeding `2^32`. Then the
+  holds the shifted plane `k`: `N ≤ 2^ν ≤ 2^34` and `Q_j < q` give
+  `4·N·Q_j < 2^36·q < q²`, both moduli exceeding `2^36`. Then the
   response-norm check would bound `‖z‖²` by `cap_Z2`: route (a) reads
   `S_{Z,0}`, the sum of the square sums of `I_Z`'s pieces, which is
   `‖ẑ‖² = ‖z‖²` (route (a) has no shift); route (b) unshifted has
@@ -391,7 +399,7 @@ Premises of §2:
 | the table `w` is fixed before the seed | the spec's order invariant |
 | `ε_{Π,j}` | Theorem 4 |
 | `cap_σ ≤ H_j < Q_j < q` | the definition of `H_j`; Theorem 4's lift slack; `certify`'s integer-lift check |
-| `cap_Z2` derived by the derived-response-cap check and equal to A's stored cap; route (a) has no shift; `ν ≤ 30`; no integer-quotient rows; the level opens no precommitted or setup-prefix group; every key's norm kind matches its segment's bound, A included (`FoldProofShape::derive`'s norm-kind check, in the spec's Architecture section); square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
+| `cap_Z2` derived by the derived-response-cap check and equal to A's stored cap; route (a) has no shift; `ν ≤ 30`, or `ν ≤ 34` in the four-layer layout; no integer-quotient rows; the level opens no precommitted or setup-prefix group; every key's norm kind matches its segment's bound, A included (`FoldProofShape::derive`'s norm-kind check, in the spec's Architecture section); square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
 | the setup-claim statement is bound before `SetupBatch`'s coefficients, one independent coefficient per claim | `specs/external-setup-accumulation.md` (Protocol); `prepare_outer_setup` (`crates/akita-verifier/src/setup_batch/outer.rs`) and `batch_coefficients` (`crates/akita-types/src/setup_claims/transcript.rs`) |
 | the image, square-sum, linear-sum, shift and response-norm checks reject in release builds | the spec's typed-rejection invariant |
 | seeds | read from the random oracle, their ChaCha12 expansion modeled as ideal |
@@ -528,6 +536,7 @@ by Thm 10.31 or Thm 11.2 and (Z) of §2.2.
 - Whiteout, ePrint 2026/3534: Appendix B (eqs. 13–14, facts 1–5, Lemma B.1).
 - Aerie, ePrint 2026/2501: Lemmas A.1–A.5.
 - Code: `crates/akita-projection/src/plan.rs`,
+  `crates/akita-projection/src/plan/topologies.rs`,
   `crates/akita-projection/src/plan/certificate.rs`,
   `crates/akita-challenges/src/sampler/op_norm.rs`,
   `crates/akita-challenges/src/fold_draw.rs`,

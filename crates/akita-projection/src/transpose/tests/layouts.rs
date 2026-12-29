@@ -267,3 +267,21 @@ fn six_layer_twelve_group_plan_agrees_on_a_window_of_its_domain() {
     assert_eq!(plan.topology(), &TOPOLOGY_6L_12X_15_22_22_22_22_14);
     check_window(plan);
 }
+
+/// The twelve-group plans whose leading layers run on lanes: one at
+/// `ν = 13`, two at `ν = 16`.
+#[test]
+fn lane_twelve_group_plans_agree_on_a_window_of_their_domain() {
+    for nu_z in [13, 16] {
+        let plan = ProjectionPlan::select_with_layout(
+            ProjectionLayout::TwelveGroup,
+            Q128_MODULUS,
+            nu_z,
+            1 << 34,
+            1024,
+            64,
+        )
+        .unwrap();
+        check_window(plan);
+    }
+}
