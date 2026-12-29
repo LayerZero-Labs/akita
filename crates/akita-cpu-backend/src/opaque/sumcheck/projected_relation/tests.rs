@@ -95,8 +95,10 @@ fn prove_level(level: &Level, relation: Relation, shift: Option<i128>, rng: &mut
         point: random_field(rng, shape.domain_vars()),
         batching: F::from_u64(rng.gen()),
     };
+    let (opening, opening_table) =
+        opening_trace_fixture::<F>(domain_len / coefficients, coefficients);
     // `ω₀`: `−T·μ_Z`, with `μ_Z` the inverse of the response planes' weight
-    // sum, times the relation weight on the response cells.
+    // sum, times the relation and opening weights on the response cells.
     let mut public_table = vec![F::zero(); domain_len];
     if let Some(shift) = shift {
         let weight_sum = F::from_u128(shape.response_shift().unwrap().weight_sum());
@@ -110,11 +112,9 @@ fn prove_level(level: &Level, relation: Relation, shift: Option<i128>, rng: &mut
             })
             .unwrap();
         for cell in response {
-            public_table[cell] = scale * relation_table[cell];
+            public_table[cell] = scale * (relation_table[cell] + opening_table[cell]);
         }
     }
-    let (opening, opening_table) =
-        opening_trace_fixture::<F>(domain_len / coefficients, coefficients);
     let mut linear_table = relation_table;
     for (cell, &weight) in opening_table.iter().enumerate() {
         linear_table[cell] += weight;
