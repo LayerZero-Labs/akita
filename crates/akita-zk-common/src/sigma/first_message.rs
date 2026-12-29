@@ -6,8 +6,6 @@ use akita_params::sis::{
 };
 use alloc::borrow::Cow;
 
-use crate::sumcheck::eq_table_le;
-
 const MAX_FIRST_MSG_V_LEN: usize = 1 << 16;
 
 /// Binding commitment matrix `A_fm'` shared by `S` strided slices of `Bin(first_msg)`,
@@ -211,7 +209,7 @@ impl<
             Cow::Borrowed(row_weights)
         } else {
             let mut combined = vec![W::zero(); FIRST_MSG_RANK * D];
-            for (scale, weights) in eq_table_le(slice_point)
+            for (scale, weights) in akita_algebra::eq_evals(slice_point)?
                 .into_iter()
                 .zip(row_weights.chunks_exact(FIRST_MSG_RANK * D))
             {

@@ -266,7 +266,7 @@ impl MatrixWeight<jolt_field::Prime64Offset59> for jolt_field::Ext2<jolt_field::
 /// Succinctly evaluate the MLE at `r` of `M^T w` placed at a `D`-aligned `offset`
 /// (`offset % D == 0`) with only `rows` ring multiplications and `O(cols)` memory.
 ///
-/// Exact identity: for `e_lo = eq_table_le(&r[..log_d])` and `u_r = w_r * sigma_{-1}(e_lo)`,
+/// Exact identity: for `e_lo = eq_evals(&r[..log_d])` and `u_r = w_r * sigma_{-1}(e_lo)`,
 /// `<sigma_{-1}(M_{r,c}) * w_r, e_lo> == <u_r, M_{r,c}>`.
 pub fn eval_ring_mat_transpose_mle_le<F: Field, E: MatrixWeight<F>, const D: usize>(
     m_rings: &[CyclotomicRing<F, D>],
@@ -342,7 +342,7 @@ mod tests {
                 .map(|i| F::from_u64(11 + u64::from(i) * 7))
                 .collect();
             let row: [F; D] = core::array::from_fn(|i| F::from_u64((i * i + 1) as u64));
-            let eq = crate::sumcheck::eq_table_le(&point);
+            let eq = akita_algebra::eq_evals(&point).unwrap();
             let mut schoolbook = [F::zero(); D];
             for (i, &value) in row.iter().enumerate() {
                 for (j, &weight) in eq.iter().enumerate() {

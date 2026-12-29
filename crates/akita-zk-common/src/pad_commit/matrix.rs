@@ -190,9 +190,7 @@ fn eval_pad_adjoint<F: Field, W: MatrixWeight<F>, const D: usize>(
         return Err(invalid());
     }
     let dense = eval_ring_mat_transpose(rings, cols, weights);
-    Ok(crate::completion::eval_segment_mle_le(
-        offset, &dense, point,
-    ))
+    crate::completion::eval_segment_mle_le(offset, &dense, point)
 }
 
 pub(crate) struct PreparedPrefix<const D: usize, const N: usize> {

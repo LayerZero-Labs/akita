@@ -469,11 +469,11 @@ mod tests {
         let eval = |row, col| setup.eval_g_outer_transpose_mle_le(&eta, scale, row, col, &point);
         let row = (1 << eta.len()) - setup.inner_rank() * setup.ring_dim();
         let col = (1 << point.len()) - setup.inner_rank() * setup.outer_digits() * setup.ring_dim();
-        let weights = crate::sumcheck::eq_table_le_scaled(&eta, scale);
+        let weights = akita_algebra::eq_evals_mapped(&eta, |weight| weight * scale).unwrap();
         let dense = setup.eval_g_outer_transpose(&weights[row..]).unwrap();
         assert_eq!(
             eval(row, col).unwrap(),
-            crate::eval_segment_mle_le(col, &dense, &point)
+            crate::eval_segment_mle_le(col, &dense, &point).unwrap()
         );
         let last_aligned = usize::MAX - (setup.ring_dim() - 1);
         for offset in [row + setup.ring_dim(), 1 << eta.len(), last_aligned] {

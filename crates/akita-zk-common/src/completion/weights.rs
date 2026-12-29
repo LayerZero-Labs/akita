@@ -173,7 +173,7 @@ fn challenge_weights<F: Field>(
     let product =
         CyclotomicRing::from_coefficients(kernel.convolve(challenge.to_ring::<F>().coefficients()))
             .sigma_m1();
-    let slots = eq_table_le(slot);
+    let slots = eq_evals(slot)?;
     let mut out = Vec::with_capacity(weights.len());
     for row in weights.chunks_exact(d) {
         // The equality factors within a ring sum to one, even at Boolean points.
@@ -225,7 +225,8 @@ pub fn compute_affine_batch_weights<
             actual: eta.len(),
         });
     }
-    let eta_w = crate::sumcheck::eq_table_le_prefix_scaled(eta, rows.num_rows, eta_scale)?;
+    let mut eta_w = eq_evals_prefix(eta, rows.num_rows)?;
+    eta_w.iter_mut().for_each(|weight| *weight *= eta_scale);
 
     let c_ring = challenge.to_ring::<F>();
     let c_sq = c_ring * c_ring;
@@ -351,11 +352,7 @@ pub fn compute_affine_batch_weights<
         if p_claims.r_prod.len() > crate::MAX_PRODUCT_SUMCHECK_VARS {
             return Err(AkitaError::InvalidProof);
         }
-        let eq_rp = crate::sumcheck::eq_table_le_prefix_scaled(
-            p_claims.r_prod,
-            quadratic.product_pairs.len(),
-            F::one(),
-        )?;
+        let eq_rp = eq_evals_prefix(p_claims.r_prod, quadratic.product_pairs.len())?;
         let c_at_alpha = eval_poly_at(c_ring.coefficients(), alpha_eval);
 
         let mut u_const_sum = F::zero();
@@ -604,8 +601,8 @@ impl<F: Field> PadAdjoint<F> {
                 "pad adjoint exceeds the evaluation domain".into(),
             ));
         }
-        let slot = eq_table_le(&r[..log_stride]);
-        let col_point = akita_algebra::tensor_eq_table(&r[log_d..])?;
+        let slot = eq_evals(&r[..log_stride])?;
+        let col_point = tensor_eq_table(&r[log_d..])?;
         let columns = (base_col..end_col)
             .map(|col| col_point.evaluate_index(col))
             .collect();
@@ -617,7 +614,7 @@ impl<F: Field> PadAdjoint<F> {
             .collect();
         Ok(Self {
             columns,
-            lane: eq_table_le(&r[log_stride..log_d])
+            lane: eq_evals(&r[log_stride..log_d])?
                 .try_into()
                 .map_err(|_| AkitaError::InvalidProof)?,
             slot,
@@ -807,7 +804,9 @@ mod tests {
                 let mut eta = core::array::from_fn::<_, 11, _>(|j| F::from_u64(j as u64 + 3));
                 for value in [3, 0, 1] {
                     eta[2] = F::from_u64(value);
-                    let table = crate::sumcheck::eq_table_le_scaled(&eta, F::from_u64(17));
+                    let table =
+                        akita_algebra::eq_evals_mapped(&eta, |weight| weight * F::from_u64(17))
+                            .unwrap();
                     let row = &table[start..start + 2 * d];
                     let expected = mul_r64_challenge_transpose_on_rd_field(&challenge.0, d, row);
                     let actual = challenge_weights(&challenge, d, start, row, &eta).unwrap();

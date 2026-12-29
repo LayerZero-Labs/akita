@@ -107,11 +107,7 @@ impl<E: Field> TailSetupQueries<E> {
         let eta = if batch.eta_scale == E::one() {
             &batch.eta_w
         } else {
-            unscaled = crate::sumcheck::eq_table_le_prefix_scaled(
-                &batch.eta_point,
-                batch.eta_w.len(),
-                E::one(),
-            )?;
+            unscaled = akita_algebra::eq_evals_prefix(&batch.eta_point, batch.eta_w.len())?;
             &unscaled
         };
         let rows = batch.rows;
