@@ -384,70 +384,6 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
     }
 }
 
-impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>
-    ImageCompression<F> for TwoLevelBinaryCompression<F, D1, D2, N>
-{
-    fn payload_len(&self, image_len: usize) -> Result<usize, AkitaError> {
-        self.check_image_len(image_len)?;
-        Ok(D2)
-    }
-
-    fn witness_len(&self, image_len: usize) -> Result<usize, AkitaError> {
-        self.check_image_len(image_len)?;
-        Ok(self.xi1_len() + self.xi2_len())
-    }
-
-    fn reconstruct(&self, image_len: usize, witness: &[i8]) -> Result<Vec<F>, AkitaError> {
-        self.check_image_len(image_len)?;
-        let expected = self.xi1_len() + self.xi2_len();
-        if witness.len() != expected {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: witness.len(),
-            });
-        }
-        Self::apply_g1(image_len, &witness[..self.xi1_len()])
-    }
-
-    fn reconstruct_transpose(&self, image_len: usize, weights: &[F]) -> Result<Vec<F>, AkitaError> {
-        self.check_image_len(image_len)?;
-        if weights.len() != image_len {
-            return Err(AkitaError::InvalidSize {
-                expected: image_len,
-                actual: weights.len(),
-            });
-        }
-        let mut out = Self::apply_g1_transpose(weights)?;
-        out.resize(self.xi1_len() + self.xi2_len(), F::zero());
-        Ok(out)
-    }
-
-    fn check(&self, image_len: usize, payload: &[F], witness: &[i8]) -> Result<(), AkitaError> {
-        self.check_image_len(image_len)?;
-        let xi1_len = self.xi1_len();
-        let xi2_len = self.xi2_len();
-        if payload.len() != D2 || witness.len() != xi1_len + xi2_len {
-            return Err(AkitaError::InvalidProof);
-        }
-        if witness.iter().any(|&d| d != 0 && d != -1) {
-            return Err(AkitaError::InvalidProof);
-        }
-        let (xi1, xi2) = witness.split_at(xi1_len);
-        // Level 1: K_1 * xi_1 == G_1 * xi_2
-        let j_k1 = apply_binary_public(self.k1_rings()?, xi1);
-        let j_g1 = Self::apply_g1(D1, xi2)?;
-        if j_k1.as_slice() != j_g1.as_slice() {
-            return Err(AkitaError::InvalidProof);
-        }
-        // Level 2: K_2 * xi_2 == payload
-        let cm_k2 = apply_binary_public(self.k2_rings()?, xi2);
-        if cm_k2.as_slice() != payload {
-            return Err(AkitaError::InvalidProof);
-        }
-        Ok(())
-    }
-}
-
 fn compression_maps(
     profile: SisModulusProfileId,
     image_len: usize,
@@ -472,20 +408,4 @@ pub(crate) fn compression_matrix_elements(
     let [d1, d2] = akita_params::compression::compression_ring_dimensions(profile);
     let (map1, map2) = compression_maps(profile, image_len, d1, d2)?;
     Ok(map1.padded_digit_count().max(map2.padded_digit_count()))
-}
-
-fn apply_binary_public<F: Field, const D: usize>(
-    rings: &[CyclotomicRing<F, D>],
-    digits: &[i8],
-) -> [F; D] {
-    let result = rings.iter().zip(digits.chunks_exact(D)).fold(
-        CyclotomicRing::zero(),
-        |acc, (ring, digits)| {
-            let input = CyclotomicRing::from_coefficients(core::array::from_fn(|i| {
-                F::from_i64(i64::from(digits[i]))
-            }));
-            acc + *ring * input
-        },
-    );
-    *result.coefficients()
 }

@@ -1,5 +1,5 @@
 //! Statistically hiding pad commitment (`A_p`), hidden cross-term row (`L`),
-//! and 2-level negative-binary Ajtai compression (`ImageCompression` / `ImageCompressor`).
+//! and 2-level negative-binary Ajtai compression.
 //!
 //! Layout of the pad segment of `s` in commitment order:
 //! - `dig(p_reg)`: balanced base-16 digits (`[-8, 7]`, 32 digits per claim scalar, ordered by base-field coordinate, stored contiguously and zero-padded to whole `R_{d_p}` ring columns).
@@ -25,7 +25,6 @@ use akita_params::zk::{
     MIN_RESIDUAL_SIGMA_BINDING_RANK,
 };
 use akita_params::{CompressionMapPlan, SisModulusProfileId};
-use akita_types::zk::ImageCompression;
 use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};
 use alloc::sync::Arc;
 use alloc::{format, vec, vec::Vec};
