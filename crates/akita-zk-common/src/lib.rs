@@ -12,15 +12,9 @@ mod profile;
 pub use profile::{AkitaZkProfile, Q128Profile, Q64Ext2Profile};
 pub mod sigma;
 pub mod sumcheck;
-#[cfg(feature = "std")]
-pub mod zk_schedule_manifest;
 
 pub use backend::*;
 pub use completion::*;
 pub use pad_commit::*;
 pub use sigma::*;
 pub use sumcheck::*;
-#[cfg(feature = "std")]
-pub use zk_schedule_manifest::{
-    compute_zk_tail_digest, AkitaZkScheduleManifest, ZkTailManifestEntry,
-};

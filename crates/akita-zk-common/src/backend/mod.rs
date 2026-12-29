@@ -46,7 +46,7 @@ pub fn absorb_sigma_statement<
 ///
 /// Serde is for trusted storage. For untrusted input, the caller must bound the
 /// byte stream and each collection length from the public schedule and layout
-/// before allocation. The schedule manifest limit applies only to manifests.
+/// before allocation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StandaloneZkOpeningProof<F, C, P, E = F> {
     /// Run salt and compressed hiding pad commitment `cm(t_p)`.

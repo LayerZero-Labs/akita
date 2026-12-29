@@ -20,8 +20,8 @@ pub(crate) struct ResidualDimensions {
     pub(crate) block_cells: usize,
     pub(crate) inner_rows: usize,
     pub(crate) w_k_padded: usize,
-    t_hat: usize,
-    blinding: usize,
+    pub(crate) t_hat: usize,
+    pub(crate) blinding: usize,
     pub(crate) total: usize,
     pub(crate) matrix_elements: usize,
 }
@@ -303,6 +303,10 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         self.dimensions.blinding
     }
 
+    pub(crate) const fn dimensions(&self) -> &ResidualDimensions {
+        &self.dimensions
+    }
+
     /// Total scalar length of the residual segment `(w_k || t_hat_res || r_res)`.
     #[inline]
     #[must_use]
@@ -413,14 +417,14 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         col_offset: usize,
         point: &[E],
     ) -> Result<E, AkitaError> {
-        use crate::completion::eq_eval_le_index;
+        use akita_algebra::offset_eq::eq_eval_at_index;
 
         let invalid = || AkitaError::InvalidInput("invalid outer adjoint geometry".into());
         let log_d = self.ring_dim.trailing_zeros() as usize;
         let (eta_lo, eta_hi) = eta.split_at_checked(log_d).ok_or_else(invalid)?;
         let (point_lo, point_hi) = point.split_at_checked(log_d).ok_or_else(invalid)?;
-        // Check both ends in scalar coordinates before eq_eval_le_index
-        // discards bits above the corresponding domain.
+        // Check both ends in scalar coordinates so that every ring index
+        // below lies in its equality domain.
         let rows = self.dimensions.inner_rows;
         let cols = rows.checked_mul(self.outer_digits).ok_or_else(invalid)?;
         if !row_offset.is_multiple_of(self.ring_dim)
@@ -441,11 +445,11 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
             let radix_eval = (start..start + self.outer_digits)
                 .rev()
                 .fold(E::zero(), |acc, col| {
-                    acc.mul_base(basis) + eq_eval_le_index(point_hi, col)
+                    acc.mul_base(basis) + eq_eval_at_index(point_hi, col)
                 });
-            high = radix_eval.mul_add(eq_eval_le_index(eta_hi, row_base + row), high);
+            high = radix_eval.mul_add(eq_eval_at_index(eta_hi, row_base + row), high);
         }
-        Ok(crate::sumcheck::eq_eval_le(eta_lo, point_lo) * eta_scale * high)
+        Ok(akita_algebra::eq_mle(eta_lo, point_lo)? * eta_scale * high)
     }
 
     /// Apply `[B_res | B'_res]^T` to `row_weights` (`outer_rank * ring_dim`), returning `t_hat_res_len + r_res_len`.

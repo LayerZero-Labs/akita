@@ -144,6 +144,7 @@ dependencies = [
  "akita-algebra",
  "akita-challenges",
  "akita-error",
+ "akita-projection",
  "akita-serialization",
  "akita-transcript",
  "jolt-field",

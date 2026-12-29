@@ -117,6 +117,7 @@ dependencies = [
  "akita-algebra",
  "akita-challenges",
  "akita-error",
+ "akita-projection",
  "akita-serialization",
  "akita-transcript",
  "jolt-field",
@@ -334,12 +335,10 @@ name = "akita-zk-common"
 version = "0.1.0"
 dependencies = [
  "akita-algebra",
- "akita-challenges",
  "akita-config",
  "akita-error",
  "akita-params",
  "akita-projection",
- "akita-serialization",
  "akita-types",
  "jolt-field",
  "jolt-poly",

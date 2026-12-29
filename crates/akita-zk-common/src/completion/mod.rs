@@ -33,18 +33,14 @@ use crate::sigma::{
     r64_eval_adjoint_weights, ChallengeLift, CompiledResidualQuadratic, ResidualCommitment,
     ResidualCommitmentSetup, SigmaWitnessLayout, QUOTIENT_THETA_LEN,
 };
-use crate::sumcheck::{
-    eq_eval_le, eq_table_le, eval_suffix_eq_mle, FusedSumcheckProof, FusedSumcheckVerification,
-    ProductSumcheckProof,
+use crate::sumcheck::{eval_suffix_eq_mle, FusedSumcheckProof, ProductSumcheckProof};
+use akita_algebra::offset_eq::eq_eval_at_index;
+use akita_algebra::{
+    eq_evals, eq_evals_prefix, eq_mle, tensor_eq_table, CanonicalEncoding, CyclotomicRing, Field,
 };
-use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
-use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
-use akita_serialization::{AkitaDeserialize, AkitaSerialize, Compress, Valid, Validate};
-use akita_types::CommittedGroup;
 use alloc::{format, vec, vec::Vec};
-use core::fmt::Debug;
-use jolt_transcript::{FieldTranscript, Transcript};
+use jolt_transcript::FieldTranscript;
 use jolt_zk::masking::PadIndex;
 use serde::{Deserialize, Serialize};
 use spongefish::Encoding;
@@ -132,15 +128,7 @@ pub mod adjoint;
 mod mle;
 #[doc(hidden)]
 pub mod weights;
-pub use mle::{eq_eval_le_index, eval_segment_mle_le};
-mod pcs;
-pub use pcs::{
-    completion_fp64_z_width, completion_z_width, AkitaCompletionCommitment, AkitaCompletionProof,
-    CompletionAux2, CompletionFp64Aux2, CompletionFp64Z18, CompletionFp64Z19, CompletionFp64Z20,
-    CompletionFp64Z26, CompletionPcsVerifier, CompletionZ19, CompletionZ20, CompletionZ24,
-    CompletionZ25, CompletionZ26, CompletionZ27, CompletionZ28, CompletionZ29, CompletionZ30,
-    CompletionZ31,
-};
+pub use mle::eval_segment_mle_le;
 
 mod matrix;
 #[doc(hidden)]

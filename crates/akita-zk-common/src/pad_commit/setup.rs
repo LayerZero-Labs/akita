@@ -19,7 +19,7 @@ pub enum PadSlotLocation {
 }
 
 /// Checked geometry of a statistically hiding pad commitment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PadCommitmentParams {
     /// Base-field modulus used for hiding and compression.
     pub modulus_profile: SisModulusProfileId,
@@ -187,26 +187,28 @@ impl PadCommitmentParams {
             projection_honest_abort_bits: DEFAULT_PROJECTION_HONEST_ABORT_BITS,
         };
         let plan = AkitaZkL2Plan::select_for_residual(
+            geometry.config,
             &input,
             witness_len,
             shape.nonzero_digit_bound() - shape.blinding_cols * d,
             p.outer.matrix.output_rank(),
         )?;
-        if plan.residual_blinding_cols != p.blinding_cols {
+        if plan.residual_blinding_cols() != p.blinding_cols {
             return Err(invalid());
         }
-        Ok((plan, Self::from_l2_plan(&plan, layout)?))
+        let pad = Self::from_l2_plan(&plan, layout)?;
+        Ok((plan, pad))
     }
 
     /// Derive pad commitment geometry directly from a planner-selected [`AkitaZkL2Plan`].
     pub fn from_l2_plan(plan: &AkitaZkL2Plan, layout: &PadLayout) -> Result<Self, AkitaError> {
         let params = Self::new(
-            plan.sis_l2_key.modulus_profile,
-            plan.ring_dimension,
-            plan.rank_p,
+            plan.sis_l2_key().modulus_profile,
+            plan.ring_dimension(),
+            plan.rank_p(),
             layout,
         )?;
-        if params.blinding_cols != plan.pad_blinding_cols {
+        if params.blinding_cols != plan.pad_blinding_cols() {
             return Err(AkitaError::InvalidSetup(
                 "pad blinding geometry differs from the Akita ZK L2 plan".into(),
             ));
@@ -398,7 +400,7 @@ impl<
 {
     /// Deterministically derive the complete pad commitment setup from a public
     /// 32-byte `seed` and [`PadCommitmentParams`] (requires `params.num_operand_pads == 0`;
-    /// use [`Self::for_layout`] or [`Self::from_l2_plan`] when `layout.operand_pads` is nonempty).
+    /// use [`Self::for_layout`] when `layout.operand_pads` is nonempty).
     ///
     /// # Errors
     ///
@@ -511,29 +513,6 @@ impl<
             matrix,
             compression,
         })
-    }
-
-    /// Convenience constructor directly from `seed`, [`AkitaZkL2Plan`], and [`PadLayout`].
-    pub fn from_l2_plan(
-        seed: [u8; 32],
-        plan: &AkitaZkL2Plan,
-        layout: &PadLayout,
-    ) -> Result<Self, AkitaError> {
-        let params = PadCommitmentParams::from_l2_plan(plan, layout)?;
-        Self::new_with_operand_pads(seed, params, layout.operand_pads.clone())
-    }
-
-    /// Borrow the regular setup using the pad geometry in a certified L2 plan.
-    pub fn from_l2_plan_expanded(
-        expanded: Arc<AkitaExpandedSetup<F>>,
-        plan: &AkitaZkL2Plan,
-        layout: &PadLayout,
-    ) -> Result<Self, AkitaError> {
-        Self::from_expanded(
-            expanded,
-            PadCommitmentParams::from_l2_plan(plan, layout)?,
-            layout.operand_pads.clone(),
-        )
     }
 }
 

@@ -53,7 +53,7 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> ResidualMatri
             .as_slice())
     }
 
-    pub fn prepared(&self) -> &PreparedMatrix<D, N> {
+    pub fn prepared(&self) -> Result<&PreparedMatrix<D, N>, AkitaError> {
         self.prefix.get(&self.expanded, self.primes)
     }
 
@@ -67,7 +67,7 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> ResidualMatri
             });
         }
         {
-            let ntt = self.prepared();
+            let ntt = self.prepared()?;
             eval_ring_mat_transpose_ntt(&ntt.rings[..rows * cols], rows, cols, &ntt.params, weights)
         }
     }
@@ -75,7 +75,7 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> ResidualMatri
     pub(super) fn transpose_inner_row_bases(&self, weights: &[F]) -> Result<Vec<F>, AkitaError> {
         let (rows, cols) = self.a_shape;
         let width = rows * cols;
-        let ntt = self.prepared();
+        let ntt = self.prepared()?;
         // Treat each entry as its own output column so the same input ring is
         // transformed once for every basis row.
         eval_ring_mat_transpose_ntt(&ntt.rings[..width], 1, width, &ntt.params, weights)

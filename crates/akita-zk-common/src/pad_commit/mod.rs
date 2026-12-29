@@ -1,5 +1,5 @@
 //! Statistically hiding pad commitment (`A_p`), hidden cross-term row (`L`),
-//! and 2-level negative-binary Ajtai compression (`ImageCompression` / `ImageCompressor`).
+//! and 2-level negative-binary Ajtai compression.
 //!
 //! Layout of the pad segment of `s` in commitment order:
 //! - `dig(p_reg)`: balanced base-16 digits (`[-8, 7]`, 32 digits per claim scalar, ordered by base-field coordinate, stored contiguously and zero-padded to whole `R_{d_p}` ring columns).
@@ -25,7 +25,6 @@ use akita_params::zk::{
     MIN_RESIDUAL_SIGMA_BINDING_RANK,
 };
 use akita_params::{CompressionMapPlan, SisModulusProfileId};
-use akita_types::zk::ImageCompression;
 use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};
 use alloc::sync::Arc;
 use alloc::{format, vec, vec::Vec};
@@ -39,15 +38,6 @@ pub const CHALLENGE_RING_DIM: usize = 64;
 /// Balanced radix-16 digits per claim scalar (32 for Q128 or two blocks of 16 for Q64).
 pub const PAD_DIGITS_PER_FIELD_ELEMENT: usize = 32;
 
-/// First-level binary compression ring dimension for `Q128Offset6A23801F`.
-pub const COMPRESSION_D1: usize = 32;
-
-/// Second-level (terminal) binary compression ring dimension for `Q128Offset6A23801F`.
-pub const COMPRESSION_D2: usize = 16;
-
-/// Terminal compressed commitment length in `Fp128` elements (`16 * 16 = 256` bytes).
-pub const COMPRESSED_PAYLOAD_LEN: usize = COMPRESSION_D2;
-
 mod adjoint;
 pub use adjoint::{
     eval_ring_mat_transpose, eval_ring_mat_transpose_mle_le, eval_ring_mat_transpose_ntt,
@@ -60,6 +50,7 @@ pub(crate) use compression::compression_matrix_elements;
 pub use compression::TwoLevelBinaryCompression;
 #[doc(hidden)]
 pub mod matrix;
+pub(crate) use matrix::prepare_cached;
 pub use matrix::PreparedMatrix;
 use matrix::{PadMatrixFixed, PadMatrixImpl};
 mod setup;

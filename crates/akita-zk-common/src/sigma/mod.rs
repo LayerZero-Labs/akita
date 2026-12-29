@@ -6,7 +6,7 @@
 
 use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
 use akita_error::AkitaError;
-use akita_params::zk::{AkitaZkL2Plan, ResidualGeometry};
+use akita_params::zk::ResidualGeometry;
 use akita_params::SisModulusProfileId;
 use akita_projection::ProjectionPlan;
 use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};
@@ -24,26 +24,18 @@ use crate::pad_commit::{
 };
 use crate::sumcheck::{MAX_FUSED_SUMCHECK_VARS, MAX_PRODUCT_SUMCHECK_VARS};
 
-/// Native ring dimension for the binding first-message matrix `A_fm`.
-pub const FIRST_MSG_RING_DIM: usize = 128;
-
 /// Module-SIS output rank for `A_fm` (`2 × R_128` -> 256 field elements, 169-bit ADPS16 SIS
 /// for `{-1, 0, 1}` differences).
 pub const FIRST_MSG_RANK: usize = 2;
 
-/// Number of first-message slices for the default Q128 profile.
-pub const FIRST_MSG_SLICES: usize = <crate::Q128Profile as crate::AkitaZkProfile>::FIRST_MSG_SLICES;
-
-/// Uncompressed first-message image length for Q128.
-pub const FIRST_MSG_IMAGE_LEN: usize = FIRST_MSG_SLICES * FIRST_MSG_RANK * FIRST_MSG_RING_DIM;
-
-pub(crate) const fn slices_for_profile(profile: SisModulusProfileId) -> usize {
+pub(crate) fn slices_for_profile(profile: SisModulusProfileId) -> Result<usize, AkitaError> {
+    use crate::{AkitaZkProfile, Q128Profile, Q64Ext2Profile};
     match profile {
-        SisModulusProfileId::Q128Offset6A23801F => FIRST_MSG_SLICES,
-        SisModulusProfileId::Q64Offset59 => {
-            <crate::Q64Ext2Profile as crate::AkitaZkProfile>::FIRST_MSG_SLICES
-        }
-        SisModulusProfileId::Q32Offset99 => 1,
+        SisModulusProfileId::Q128Offset6A23801F => Ok(Q128Profile::FIRST_MSG_SLICES),
+        SisModulusProfileId::Q64Offset59 => Ok(Q64Ext2Profile::FIRST_MSG_SLICES),
+        SisModulusProfileId::Q32Offset99 => Err(AkitaError::InvalidSetup(
+            "unsupported Whiteout first-message field".into(),
+        )),
     }
 }
 
