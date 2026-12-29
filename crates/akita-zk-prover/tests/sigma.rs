@@ -25,6 +25,32 @@ fn negative_binary_bit_major_roundtrip_matches_g1() {
     assert_eq!(recon, vals);
 }
 
+/// The prover's constant-time encoder and the packed public encoding in
+/// akita-params must give the same digits for both compression maps.
+#[test]
+fn negative_binary_bit_major_matches_packed_compression_digits() {
+    use rand_core::RngCore;
+    let compression = TwoLevelBinaryCompression::<F>::new([7; 32], 64).unwrap();
+    let mut rng = ChaCha20Rng::seed_from_u64(0x6e62);
+    for map in [compression.map1(), compression.map2()] {
+        let mut vals: Vec<F> = (0..map.input_coefficients())
+            .map(|_| {
+                F::from_u64(rng.next_u64()) * F::from_u64(rng.next_u64())
+                    + F::from_u64(rng.next_u64())
+            })
+            .collect();
+        vals[0] = F::zero();
+        vals[1] = F::one();
+        vals[2] = -F::one();
+        let ours = encode_negative_binary_bit_major(&vals).unwrap();
+        let packed = akita_params::PackedNegativeBinary::from_coefficients(map, &vals).unwrap();
+        let digits: Vec<i8> = (0..map.real_digit_count())
+            .map(|k| -(((packed.bytes()[k / 8] >> (k % 8)) & 1) as i8))
+            .collect();
+        assert_eq!(ours, digits);
+    }
+}
+
 #[test]
 fn r64_eval_adjoint_matches_direct_ring_product_eval() {
     let a = CyclotomicRing::<F, 64>::from_coefficients(core::array::from_fn(|i| {
