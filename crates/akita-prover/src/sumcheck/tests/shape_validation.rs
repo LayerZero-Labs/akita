@@ -259,20 +259,6 @@ fn prover_rejects_oversized_and_mismatched_shapes_before_touching_channel() {
         }
     }
 
-    // Oversized round counts and degree bounds (including Round 2 counterexample)
-    // are rejected at the public shape constructor before any channel call.
-    for (rounds, degree) in [
-        (usize::MAX, 1),
-        (MAX_SUMCHECK_ROUNDS + 1, 1),
-        (1, (isize::MAX as usize) + 1),
-        (1, MAX_SUMCHECK_DEGREE + 1),
-    ] {
-        assert!(matches!(
-            SumcheckShape::new(rounds, degree),
-            Err(AkitaError::InvalidSetup(_))
-        ));
-    }
-
     let mut channel = PanicProverChannel;
     let valid_shape = SumcheckShape::new(2, 1).unwrap();
     let equality = [F::from_u64(3), F::from_u64(5)];

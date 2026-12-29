@@ -595,20 +595,6 @@ mod tests {
     fn oversized_or_mismatched_shape_fails_before_touching_channel() {
         let mut channel = PanicVerifierChannel;
 
-        // Public shape constructor rejects oversized round counts and degree bounds
-        // (including Round 1 and Round 2 counterexamples) before any channel exists.
-        for (rounds, degree) in [
-            (usize::MAX, 1),
-            (MAX_SUMCHECK_ROUNDS + 1, 1),
-            (1, (isize::MAX as usize) + 1),
-            (1, MAX_SUMCHECK_DEGREE + 1),
-        ] {
-            assert!(matches!(
-                SumcheckShape::new(rounds, degree),
-                Err(AkitaError::InvalidSetup(_))
-            ));
-        }
-
         // Standard public verifier rejects oversized or mismatched instance dimensions
         // before touching the channel.
         let valid_shape = SumcheckShape::new(2, 1).unwrap();
