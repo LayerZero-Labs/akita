@@ -509,12 +509,15 @@ pub(crate) struct ProjectedSource {
 
 impl ProjectedSource {
     /// The source of cell bound `abs`, energy `energy` and honest energy
-    /// `honest_energy`, each rounded up to its grid: four significant bits,
-    /// so within an eighth above the exact value, and a cell bound of the
-    /// form `j·2^e − 1`, whose grid holds every `2^k − 1` a storage width
-    /// admits. A level planned for a looser source admits the exact one at
-    /// the same cost, so sources in one grid cell share one memo entry, as in
-    /// the study's search (`specs/projected-l2-norm-check.md`, Placement).
+    /// `honest_energy`, the bound and the honest energy rounded up to their
+    /// grids: four significant bits, so within an eighth above the exact
+    /// value, and a cell bound of the form `j·2^e − 1`, whose grid holds
+    /// every `2^k − 1` a storage width admits. A level planned for a looser
+    /// source admits the exact one at the same cost, so sources in one grid
+    /// cell share one memo entry, as in the study's search
+    /// (`specs/projected-l2-norm-check.md`, Placement). The energy stays
+    /// exact: a terminal reading the source prices A at the acceptance cap of
+    /// exactly that energy, which the audit recomputes from the schedule.
     fn at_grid(abs: u64, energy: u128, honest_energy: u128) -> Self {
         let abs_grid = |value: u64| {
             let shift = (u64::BITS - (value + 1).leading_zeros()).saturating_sub(4);
@@ -526,7 +529,7 @@ impl ProjectedSource {
         };
         Self {
             abs: abs_grid(abs),
-            energy: energy_grid(energy),
+            energy,
             honest_energy: energy_grid(honest_energy),
         }
     }

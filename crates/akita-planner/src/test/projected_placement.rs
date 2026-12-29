@@ -105,6 +105,46 @@ fn a_required_projected_level_is_admitted_and_fits_the_prover() {
     ResolvedScheduleRow::try_new(profiles, schedule, &policy).unwrap();
 }
 
+/// The dense schedule ending at its placed fold-2 level, its terminal reading
+/// the level's witness, prices the terminal's A at the acceptance cap of that
+/// witness's exact energy, which the audit recomputes from the schedule: the
+/// row passes the schedule audit.
+#[test]
+fn a_terminal_reading_a_projected_level_is_priced_at_its_exact_cap() {
+    if !plans_projected_levels() {
+        return;
+    }
+    let policy = PlannerPolicy {
+        terminal_response_policy: akita_params::TerminalResponsePolicyId::I32CellsSearchedRiceV1,
+        ..dense_policy(Some(PLACEMENT))
+    };
+    let schedule = find_schedule_in_relation_order(
+        &dense_key(16),
+        Dense::committed_source_contract().unwrap(),
+        &[],
+        &policy,
+        Dense::ring_challenge_config,
+        ScheduleSearchOptions {
+            projected_l2_route: ProjectedL2Route::Required(
+                crate::schedule_params::ProjectedL2Suffix::Terminal,
+            ),
+            ..ScheduleSearchOptions::canonical()
+        },
+    )
+    .unwrap()
+    .schedule;
+    assert_eq!(schedule.recursive_folds.len(), FOLD_LEVEL);
+    assert!(schedule.recursive_folds[FOLD_LEVEL - 1]
+        .params
+        .projected_l2
+        .is_some());
+    let profiles = CommittedGroupBatchProfile {
+        final_group: schedule.root.params.own_group().profile,
+        precommitteds: vec![],
+    };
+    ResolvedScheduleRow::try_new(profiles, schedule, &policy).unwrap();
+}
+
 /// A placement only adds candidates, so the planned schedule is never worse
 /// under the policy's selection objective than the one planned without it,
 /// nor than the best one with the placed level required, which shows the
