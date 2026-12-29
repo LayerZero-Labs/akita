@@ -465,32 +465,20 @@ fn zk_catalog_holds_one_row_per_cut_level_for_a_lookup_key() {
         admission,
     )
     .expect("one row per cut level for the same key");
-    assert_eq!(catalog.cut_levels(&key), vec![2, 3]);
     assert!(
         matches!(catalog.resolve_key(&key), Err(AkitaError::UnsupportedSchedule(ref msg)) if msg.contains("cut levels")),
         "a key with rows at two cut levels needs a cut level"
     );
-    assert_eq!(
-        catalog.resolve_key_at_cut(&key, 2).unwrap().schedule(),
-        &cut2
-    );
-    assert_eq!(
-        catalog.resolve_key_at_cut(&key, 3).unwrap().schedule(),
-        &cut3
-    );
-    assert!(matches!(
-        catalog.resolve_key_at_cut(&key, 4),
-        Err(AkitaError::UnsupportedSchedule(_))
-    ));
     let profiles = catalog_row(cut3.clone()).0;
-    assert!(catalog.resolve_profiles(&profiles, 0).is_err());
-    assert_eq!(
+    assert_eq!(catalog_row(cut2.clone()).0, profiles);
+    let at_cut = |catalog: &ValidatedScheduleCatalog, cut| {
         catalog
-            .resolve_profiles_at_cut(&profiles, 0, Some(3))
-            .unwrap()
-            .schedule(),
-        &cut3
-    );
+            .resolve_profiles_at_cut(&profiles, 0, Some(cut))
+            .map(|row| row.schedule().clone())
+    };
+    assert!(catalog.resolve_profiles(&profiles, 0).is_err());
+    assert_eq!(at_cut(&catalog, 2).unwrap(), cut2);
+    assert_eq!(at_cut(&catalog, 3).unwrap(), cut3);
     for cut in [None, Some(4)] {
         assert!(matches!(
             catalog.resolve_profiles_at_cut(&profiles, 0, cut),
@@ -509,11 +497,13 @@ fn zk_catalog_holds_one_row_per_cut_level_for_a_lookup_key() {
     )
     .unwrap();
     assert_eq!(decoded.catalog_digest(), catalog.catalog_digest());
-    assert_eq!(
-        decoded.resolve_key_at_cut(&key, 2).unwrap().schedule(),
-        &cut2
-    );
-    let selections = [2, 3].map(|cut| catalog.resolve_key_at_cut(&key, cut).unwrap().selection());
+    assert_eq!(at_cut(&decoded, 2).unwrap(), cut2);
+    let selections = [2, 3].map(|cut| {
+        catalog
+            .resolve_profiles_at_cut(&profiles, 0, Some(cut))
+            .unwrap()
+            .selection()
+    });
     let view = ValidatedScheduleCatalog::from_verifier_view_admitting(
         &catalog.to_verifier_view(&selections).unwrap(),
         family,
@@ -522,8 +512,8 @@ fn zk_catalog_holds_one_row_per_cut_level_for_a_lookup_key() {
         admission,
     )
     .unwrap();
-    assert_eq!(view.cut_levels(&key), vec![2, 3]);
-    assert_eq!(view.resolve_key_at_cut(&key, 3).unwrap().schedule(), &cut3);
+    assert_eq!(at_cut(&view, 2).unwrap(), cut2);
+    assert_eq!(at_cut(&view, 3).unwrap(), cut3);
 
     // The other row's digest remains in the commitment, but the verifier
     // cannot use a row that the view did not carry.
@@ -538,7 +528,7 @@ fn zk_catalog_holds_one_row_per_cut_level_for_a_lookup_key() {
     assert_eq!(selected.catalog_digest(), catalog.catalog_digest());
     assert_eq!(selected.resolve_key(&key).unwrap().schedule(), &cut2);
     assert!(matches!(
-        selected.resolve_key_at_cut(&key, 3),
+        at_cut(&selected, 3),
         Err(AkitaError::UnsupportedSchedule(_))
     ));
     assert!(matches!(

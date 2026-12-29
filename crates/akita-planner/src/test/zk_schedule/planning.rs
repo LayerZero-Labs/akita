@@ -13,7 +13,9 @@ use akita_schedules::{
     expanded_schedule_proof_estimate_bytes, ScheduleAdmission, ValidatedScheduleCatalog,
 };
 
-use crate::{find_zk_schedule, find_zk_schedule_offloading_the_root};
+use crate::find_zk_schedule;
+use crate::planner::find_zk_schedule_with;
+use crate::schedule_params::RootOffload;
 
 use super::fixtures::{catalog_row, zk_policy_for};
 
@@ -201,13 +203,14 @@ fn forced_root_offload_cannot_fall_back_to_a_direct_root() {
     let policy = zk_policy_for::<OneHot>();
     assert!(!policy.recursive_setup_planning);
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
-    let result = find_zk_schedule_offloading_the_root(
+    let result = find_zk_schedule_with(
         &key,
         OneHot::committed_source_contract().unwrap(),
         &[],
         &policy,
         OneHot::ring_challenge_config,
         ZkOpeningSchedule::DEFAULT,
+        RootOffload::Forced,
     );
     assert!(matches!(result, Err(AkitaError::UnsupportedSchedule(_))));
 }
@@ -219,13 +222,14 @@ fn zk_schedule_with_forced_root_offload_keeps_setup_prefix_unmasked() {
     let source = Recursive::committed_source_contract().unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
 
-    let planned = find_zk_schedule_offloading_the_root(
+    let planned = find_zk_schedule_with(
         &key,
         source,
         &[],
         &policy,
         Recursive::ring_challenge_config,
         ZkOpeningSchedule::DEFAULT,
+        RootOffload::Forced,
     )
     .expect("offloaded ZK schedule");
 

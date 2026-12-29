@@ -582,7 +582,6 @@ pub fn find_schedule_for_test_relation_mode(
 ///
 /// Masked folds get one response attempt and carry no nonce. The search
 /// considers both direct and offloaded root setup when policy permits.
-/// Use [`find_zk_schedule_offloading_the_root`] to require offloading.
 pub fn find_zk_schedule(
     key: &ScheduleLookupKey,
     final_source_contract: CommittedSourceContract,
@@ -602,36 +601,9 @@ pub fn find_zk_schedule(
     )
 }
 
-/// Plan a zero-knowledge opening whose first recursive fold consumes the
-/// root setup as a public prefix. All other [`find_zk_schedule`] constraints
-/// still apply, including the required reduction in the first direct setup.
-/// This choice applies only to the opening root. The completion has its own
-/// setup policy.
-///
-/// # Errors
-///
-/// As [`find_zk_schedule`]; [`AkitaError::UnsupportedSchedule`] when no
-/// admissible row offloads the root.
-pub fn find_zk_schedule_offloading_the_root(
-    key: &ScheduleLookupKey,
-    final_source_contract: CommittedSourceContract,
-    precommitted_source_contracts: &[CommittedSourceContract],
-    policy: &PlannerPolicy,
-    ring_challenge_config: impl Fn(usize) -> Result<akita_challenges::SparseChallengeConfig, AkitaError>,
-    zk: akita_params::zk::ZkOpeningSchedule,
-) -> Result<PlannedFoldSchedule, AkitaError> {
-    find_zk_schedule_with(
-        key,
-        final_source_contract,
-        precommitted_source_contracts,
-        policy,
-        ring_challenge_config,
-        zk,
-        super::schedule_params::RootOffload::Forced,
-    )
-}
-
-fn find_zk_schedule_with(
+/// [`find_zk_schedule`] with an explicit root-offload choice. Tests force
+/// offloading through it.
+pub(crate) fn find_zk_schedule_with(
     key: &ScheduleLookupKey,
     final_source_contract: CommittedSourceContract,
     precommitted_source_contracts: &[CommittedSourceContract],

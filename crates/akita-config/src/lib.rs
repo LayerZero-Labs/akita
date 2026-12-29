@@ -119,17 +119,11 @@ pub fn policy_of<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> PlannerP
     }
 }
 
-/// Expected schedule admission mode for `Cfg`.
-///
-/// Clear configurations admit only [`akita_schedules::ScheduleAdmission::Clear`].
-/// Zero-knowledge configurations (`Cfg::IS_ZK`) admit only zero-knowledge
-/// catalogs matching `Cfg::committed_source_contract()`.
-///
-/// # Errors
-///
-/// Returns [`AkitaError::InvalidSetup`] when a zero-knowledge configuration's
-/// committed source contract is invalid.
-pub fn schedule_admission_of<Cfg: CommitmentConfig>(
+/// Expected schedule admission mode for `Cfg`: clear rows for a clear
+/// configuration, and zero-knowledge rows matching
+/// `Cfg::committed_source_contract()` when `Cfg::IS_ZK`. Fails when that
+/// contract is invalid.
+fn schedule_admission_of<Cfg: CommitmentConfig>(
 ) -> Result<akita_schedules::ScheduleAdmission, AkitaError> {
     if Cfg::IS_ZK {
         Ok(akita_schedules::ScheduleAdmission::ZeroKnowledge(

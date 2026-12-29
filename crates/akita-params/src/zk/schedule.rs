@@ -26,7 +26,6 @@ use crate::{
     CommitmentPayloadMode, CommitmentSliceCount, CommittedGroupParams, FoldSchedule, GadgetDigits,
     GroupOpenPhaseParams, InnerCommitSecurityRoute, OpeningMethod,
 };
-use akita_challenges::SparseChallengeConfig;
 use akita_error::{checked, AkitaError};
 
 /// Base-two logarithm of the open basis the masked stage checks assume
@@ -138,7 +137,7 @@ impl ZkOpeningSchedule {
     ///   basis `b = 8` for every group, one witness chunk, and exactly
     ///   [`eval_blinding_cols`] for its D image;
     /// - every group a masked level folds has at least the fold digits its
-    ///   [`MaskedFoldSizing`] derives for [`Self::fold_failure_target`], and
+    ///   its sizing inputs derive for [`Self::fold_failure_target`], and
     ///   its B slices carry [`outer_blinding_cols`] when carrying witness data
     ///   (zero for a setup prefix);
     /// - the level after the cut opens at [`BLINDING_LOG_BASIS`] in
@@ -252,9 +251,8 @@ impl ZkOpeningSchedule {
                 }
                 let target = zk.fold_failure_target(witness_group_count(params))?;
                 for (index, group) in params.groups().iter().enumerate() {
-                    let sizing =
-                        MaskedFoldSizing::from_validated_level(params, level, index, root_source)?;
-                    let required = sizing.num_digits_fold(target)?;
+                    let required =
+                        required_fold_digits(params, level, index, root_source, target)?;
                     GadgetDigits::new(group.opening.log_basis_open, group.opening.num_digits_fold)
                         .validate(field_bits)
                         .map_err(|error| {
@@ -449,8 +447,7 @@ fn residual_binding(own: &GroupOpenPhaseParams, config: AkitaZkConfig) -> Result
 
 /// Groups of a fold that carry witness data: every group but a setup prefix,
 /// whose source is public setup data.
-#[must_use]
-pub fn witness_group_count(params: &CommittedGroupParams) -> usize {
+fn witness_group_count(params: &CommittedGroupParams) -> usize {
     params
         .groups()
         .iter()
@@ -458,168 +455,80 @@ pub fn witness_group_count(params: &CommittedGroupParams) -> usize {
         .count()
 }
 
-/// The honest-fold sizing inputs of one group a masked level folds, read from
-/// its scheduled parameters.
+/// The fold digits group `group_index` of masked fold `level` needs to meet
+/// `failure_target`, read from its scheduled parameters.
 ///
 /// - The root's own group is sized by the root's source contract.
 /// - A recursive level's own group holds the balanced digits of the previous
 ///   witness.
 /// - A preceding group (a setup prefix or a precommitted group) is sized by
 ///   the universal balanced policy on its own inner digit alphabet.
-pub struct MaskedFoldSizing<'a> {
-    params: &'a CommittedGroupParams,
-    group: &'a GroupOpenPhaseParams,
-    policy: HonestFoldPolicySpec,
-    challenge: SparseChallengeConfig,
-    num_claims: usize,
-    witness_norms: FoldWitnessNorms,
-}
-
-impl<'a> MaskedFoldSizing<'a> {
-    /// The sizing inputs of the own group of fold `level` of `schedule`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AkitaError::UnsupportedSchedule`] for a level that is not a
-    /// nonterminal fold.
-    pub fn new(
-        schedule: &'a FoldSchedule,
-        level: usize,
-        root_source: CommittedSourceContract,
-    ) -> Result<Self, AkitaError> {
-        let params = level_params(schedule, level)?;
-        params.validate_group_topology()?;
-        let own_index = params.groups().len() - 1;
-        Self::from_validated_level(params, level, own_index, root_source)
-    }
-
-    /// The sizing inputs of group `group_index`, in canonical group order,
-    /// of fold `level` of `schedule`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AkitaError::UnsupportedSchedule`] for a level that is not a
-    /// nonterminal fold or a missing group, and [`AkitaError::InvalidSetup`]
-    /// when the fold's group topology or digit parameters are malformed.
-    pub fn for_group(
-        schedule: &'a FoldSchedule,
-        level: usize,
-        group_index: usize,
-        root_source: CommittedSourceContract,
-    ) -> Result<Self, AkitaError> {
-        let params = level_params(schedule, level)?;
-        params.validate_group_topology()?;
-        Self::from_validated_level(params, level, group_index, root_source)
-    }
-
-    // Admission validates each level's topology once before sizing its groups.
-    fn from_validated_level(
-        params: &'a CommittedGroupParams,
-        level: usize,
-        group_index: usize,
-        root_source: CommittedSourceContract,
-    ) -> Result<Self, AkitaError> {
-        let field_bits = root_source.decomposition().field_bits();
-        let group = params.groups().get(group_index).ok_or_else(|| {
-            AkitaError::UnsupportedSchedule(format!("level {level} has no group {group_index}"))
-        })?;
-        let inner = group.profile.inner.digits;
-        inner.validate(field_bits)?;
-        group.profile.outer.digits.validate(field_bits)?;
-        GadgetDigits::new(group.opening.log_basis_open, group.opening.num_digits_open)
-            .validate(field_bits)?;
-        let d_a = group.profile.inner.matrix.ring_dimension();
-        let universal = HonestFoldPolicySpec::BalancedSignedDigit(
-            BalancedSignedDigitFoldPolicy::universal(field_bits),
-        );
-        let (policy, num_claims, witness_norms) = if group_index + 1 != params.groups().len() {
-            (
-                universal,
-                group.profile.group.num_polynomials(),
-                FoldWitnessNorms::bounded(inner.log_basis, d_a),
-            )
-        } else if level == 0 {
-            let source = group.profile.group;
-            let source_len = checked::pow2(source.num_vars())
-                .and_then(|len| len.checked_mul(source.num_polynomials()))
-                .ok_or_else(|| AkitaError::InvalidSetup("source length overflow".into()))?;
-            (
-                root_source.class().honest_fold_policy(field_bits),
-                source.num_polynomials(),
-                root_source
-                    .source_norms(inner.log_basis, inner.num_digits, d_a, source_len)?
-                    .fold_witness,
-            )
-        } else {
-            (
-                universal,
-                1,
-                FoldWitnessNorms::bounded(inner.log_basis, d_a),
-            )
-        };
-        Ok(Self {
-            params,
-            group,
-            policy,
-            challenge: group.opening.fold_challenge_config,
-            num_claims,
-            witness_norms,
-        })
-    }
-
-    /// The level's scheduled parameters.
-    #[must_use]
-    pub const fn params(&self) -> &'a CommittedGroupParams {
-        self.params
-    }
-
-    /// The group's honest-fold policy.
-    #[must_use]
-    pub const fn policy(&self) -> &HonestFoldPolicySpec {
-        &self.policy
-    }
-
-    /// The group's scheduled parameters.
-    #[must_use]
-    pub const fn group(&self) -> &'a GroupOpenPhaseParams {
-        self.group
-    }
-
-    /// The sizing query for `failure_target`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AkitaError::InvalidSetup`] when the response size overflows.
-    pub fn query(
-        &self,
-        failure_target: FoldFailureTarget,
-    ) -> Result<HonestFoldSizingQuery<'_>, AkitaError> {
-        let group = self.group;
-        let d_a = group.profile.inner.matrix.ring_dimension();
-        HonestFoldSizingQuery::new(
-            d_a,
-            match group.opening.opening_method {
-                OpeningMethod::EvaluationTrace => d_a,
-                OpeningMethod::SubringCoefficientPacking {
-                    challenge_subring_dimension,
-                } => challenge_subring_dimension,
-            },
-            self.num_claims,
-            group.profile.blocks,
-            self.params.witness_chunk.num_chunks,
-            group.profile.inner.digits.num_digits,
-            group.profile.inner.matrix.input_width(),
-            self.witness_norms,
-            group.opening.log_basis_open,
-            &self.challenge,
-            failure_target,
+///
+/// The caller validates the level's group topology first.
+fn required_fold_digits(
+    params: &CommittedGroupParams,
+    level: usize,
+    group_index: usize,
+    root_source: CommittedSourceContract,
+    failure_target: FoldFailureTarget,
+) -> Result<usize, AkitaError> {
+    let field_bits = root_source.decomposition().field_bits();
+    let group = params.groups().get(group_index).ok_or_else(|| {
+        AkitaError::UnsupportedSchedule(format!("level {level} has no group {group_index}"))
+    })?;
+    let inner = group.profile.inner.digits;
+    inner.validate(field_bits)?;
+    group.profile.outer.digits.validate(field_bits)?;
+    GadgetDigits::new(group.opening.log_basis_open, group.opening.num_digits_open)
+        .validate(field_bits)?;
+    let d_a = group.profile.inner.matrix.ring_dimension();
+    let universal = HonestFoldPolicySpec::BalancedSignedDigit(
+        BalancedSignedDigitFoldPolicy::universal(field_bits),
+    );
+    let (policy, num_claims, witness_norms) = if group_index + 1 != params.groups().len() {
+        (
+            universal,
+            group.profile.group.num_polynomials(),
+            FoldWitnessNorms::bounded(inner.log_basis, d_a),
         )
-    }
-
-    /// The fold digit count the group's policy derives for `failure_target`.
-    pub fn num_digits_fold(&self, failure_target: FoldFailureTarget) -> Result<usize, AkitaError> {
-        self.policy.num_digits_fold(self.query(failure_target)?)
-    }
+    } else if level == 0 {
+        let source = group.profile.group;
+        let source_len = checked::pow2(source.num_vars())
+            .and_then(|len| len.checked_mul(source.num_polynomials()))
+            .ok_or_else(|| AkitaError::InvalidSetup("source length overflow".into()))?;
+        (
+            root_source.class().honest_fold_policy(field_bits),
+            source.num_polynomials(),
+            root_source
+                .source_norms(inner.log_basis, inner.num_digits, d_a, source_len)?
+                .fold_witness,
+        )
+    } else {
+        (
+            universal,
+            1,
+            FoldWitnessNorms::bounded(inner.log_basis, d_a),
+        )
+    };
+    let query = HonestFoldSizingQuery::new(
+        d_a,
+        match group.opening.opening_method {
+            OpeningMethod::EvaluationTrace => d_a,
+            OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension,
+            } => challenge_subring_dimension,
+        },
+        num_claims,
+        group.profile.blocks,
+        params.witness_chunk.num_chunks,
+        group.profile.inner.digits.num_digits,
+        group.profile.inner.matrix.input_width(),
+        witness_norms,
+        group.opening.log_basis_open,
+        &group.opening.fold_challenge_config,
+        failure_target,
+    )?;
+    policy.num_digits_fold(query)
 }
 
 /// The parameters of nonterminal fold `level` of `schedule`.
@@ -643,6 +552,7 @@ fn level_params(
 mod tests {
     use super::*;
     use crate::sis::CommittedSourceClass;
+    use akita_challenges::SparseChallengeConfig;
     use crate::test_fixtures::sample_level_params;
     use crate::{
         BlockGeometry, DecompositionParams, FoldParams, GadgetDigits, InnerRoleParams,
@@ -714,22 +624,6 @@ mod tests {
             assert!(
                 matches!(admit, Ok(Err(AkitaError::InvalidSetup(_)))),
                 "{label}: ZkOpeningSchedule::admit must return Err(InvalidSetup), got {admit:?}"
-            );
-
-            let sizing = std::panic::catch_unwind(|| {
-                MaskedFoldSizing::new(malformed, sizing_level, source).map(|_| ())
-            });
-            assert!(
-                matches!(sizing, Ok(Err(AkitaError::InvalidSetup(_)))),
-                "{label}: MaskedFoldSizing::new must return Err(InvalidSetup), got {sizing:?}"
-            );
-
-            let sizing_group = std::panic::catch_unwind(|| {
-                MaskedFoldSizing::for_group(malformed, sizing_level, 0, source).map(|_| ())
-            });
-            assert!(
-                matches!(sizing_group, Ok(Err(AkitaError::InvalidSetup(_)))),
-                "{label}: MaskedFoldSizing::for_group must return Err(InvalidSetup), got {sizing_group:?}"
             );
 
             let eval_blinding_result = std::panic::catch_unwind(|| {
@@ -836,16 +730,18 @@ mod tests {
             zk: Some(zk),
         };
         let target = zk.fold_failure_target(1).expect("one-shot fold target");
-        let root_digits = MaskedFoldSizing::new(&schedule, 0, source)
-            .expect("root sizing")
-            .num_digits_fold(target)
+        let root_digits = required_fold_digits(&schedule.root.params, 0, 0, source, target)
             .expect("root fold digits");
         schedule.root.params.own_group_mut().opening.num_digits_fold = root_digits;
         for level in 1..=(config.cut_level() as usize) {
-            let digits = MaskedFoldSizing::new(&schedule, level, source)
-                .expect("recursive sizing")
-                .num_digits_fold(target)
-                .expect("recursive fold digits");
+            let digits = required_fold_digits(
+                &schedule.recursive_folds[level - 1].params,
+                level,
+                0,
+                source,
+                target,
+            )
+            .expect("recursive fold digits");
             schedule.recursive_folds[level - 1]
                 .params
                 .own_group_mut()
@@ -910,18 +806,12 @@ mod tests {
             matches!(admit, Ok(Err(AkitaError::InvalidSetup(_)))),
             "masked inner log_basis=129: ZkOpeningSchedule::admit must return Err(InvalidSetup), got {admit:?}"
         );
-        let sizing =
-            std::panic::catch_unwind(|| MaskedFoldSizing::new(&bad_inner, 1, source).map(|_| ()));
-        assert!(
-            matches!(sizing, Ok(Err(AkitaError::InvalidSetup(_)))),
-            "masked inner log_basis=129: MaskedFoldSizing::new must return Err(InvalidSetup), got {sizing:?}"
-        );
-        let sizing_group = std::panic::catch_unwind(|| {
-            MaskedFoldSizing::for_group(&bad_inner, 1, 0, source).map(|_| ())
+        let sizing = std::panic::catch_unwind(|| {
+            required_fold_digits(&bad_inner.recursive_folds[0].params, 1, 0, source, target)
         });
         assert!(
-            matches!(sizing_group, Ok(Err(AkitaError::InvalidSetup(_)))),
-            "masked inner log_basis=129: MaskedFoldSizing::for_group must return Err(InvalidSetup), got {sizing_group:?}"
+            matches!(sizing, Ok(Err(AkitaError::InvalidSetup(_)))),
+            "masked inner log_basis=129: required_fold_digits must return Err(InvalidSetup), got {sizing:?}"
         );
 
         // 2. Masked fold with opening `log_basis_open = 128`.
@@ -931,20 +821,17 @@ mod tests {
         let bad_open: FoldSchedule =
             serde_json::from_value(bad_open_json).expect("deserialize bad masked open basis");
 
+        let open_admit = std::panic::catch_unwind(|| ZkOpeningSchedule::admit(&bad_open, source, 1));
+        assert!(
+            matches!(open_admit, Ok(Err(AkitaError::InvalidSetup(_)))),
+            "masked open log_basis=128: ZkOpeningSchedule::admit must return Err(InvalidSetup), got {open_admit:?}"
+        );
         let open_sizing = std::panic::catch_unwind(|| {
-            MaskedFoldSizing::new(&bad_open, 1, source).and_then(|s| s.num_digits_fold(target))
+            required_fold_digits(&bad_open.recursive_folds[0].params, 1, 0, source, target)
         });
         assert!(
             matches!(open_sizing, Ok(Err(AkitaError::InvalidSetup(_)))),
-            "masked open log_basis=128: MaskedFoldSizing::new must return Err(InvalidSetup), got {open_sizing:?}"
-        );
-        let open_sizing_group = std::panic::catch_unwind(|| {
-            MaskedFoldSizing::for_group(&bad_open, 1, 0, source)
-                .and_then(|s| s.num_digits_fold(target))
-        });
-        assert!(
-            matches!(open_sizing_group, Ok(Err(AkitaError::InvalidSetup(_)))),
-            "masked open log_basis=128: MaskedFoldSizing::for_group must return Err(InvalidSetup), got {open_sizing_group:?}"
+            "masked open log_basis=128: required_fold_digits must return Err(InvalidSetup), got {open_sizing:?}"
         );
 
         // 3. Residual fold (`recursive_folds[cut]`) with inner `log_basis = 129`,

@@ -559,32 +559,9 @@ impl ValidatedScheduleCatalog {
     ///
     /// Returns an error when no row matches `key`, or when the catalog holds
     /// rows for `key` at several cut levels; resolve those with
-    /// [`Self::resolve_key_at_cut`].
+    /// [`Self::resolve_profiles_at_cut`].
     pub fn resolve_key(&self, key: &ScheduleLookupKey) -> Result<&ResolvedScheduleRow, AkitaError> {
         self.resolve_key_matching(key, None, CutFilter::OnlyRow)
-    }
-
-    /// Resolve the honest prover row for a runtime key whose zero-knowledge
-    /// schedule masks folds `0..=cut_level`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the catalog has no row for `key` at `cut_level`.
-    pub fn resolve_key_at_cut(
-        &self,
-        key: &ScheduleLookupKey,
-        cut_level: u32,
-    ) -> Result<&ResolvedScheduleRow, AkitaError> {
-        self.resolve_key_matching(key, None, CutFilter::Exactly(Some(cut_level)))
-    }
-
-    /// The cut levels of the zero-knowledge rows that match `key`, in
-    /// ascending order. Empty when no zero-knowledge row matches.
-    pub fn cut_levels(&self, key: &ScheduleLookupKey) -> Vec<u32> {
-        self.key_range(&key.canonical_order_key())
-            .iter()
-            .filter_map(|((_, cut_level), _)| *cut_level)
-            .collect()
     }
 
     /// Resolve the canonical honest prover row for exact committed profiles and
