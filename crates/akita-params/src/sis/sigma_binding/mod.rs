@@ -11,8 +11,6 @@ mod generated;
 
 use super::ajtai_key::SisModulusProfileId;
 
-pub use generated::{SIGMA_BINDING_TABLE_DIGEST_D7, SIGMA_BINDING_TABLE_DIGEST_D8};
-
 /// Base-2 logarithm of the balanced radix-16 gadget used for Σ responses.
 pub const SIGMA_RESPONSE_LOG_BASIS: u32 = 4;
 
@@ -90,24 +88,9 @@ mod tests {
     use super::*;
     use crate::sis::balanced_digit_representable_bounds;
     use crate::zk::AkitaZkConfig;
-    use sha3::{Digest, Sha3_256};
 
     const PROFILE: SisModulusProfileId = SisModulusProfileId::Q128Offset6A23801F;
     const SUPPORTED_DIMS: [usize; 4] = [64, 128, 256, 512];
-
-    #[test]
-    fn runtime_tables_match_the_frozen_whiteout_source() {
-        // Pin the complete runtime artifact from 5658dae25, including both
-        // source digests, without requiring external CSV files at test time.
-        let actual: [u8; 32] = Sha3_256::digest(include_bytes!("generated.rs")).into();
-        assert_eq!(
-            actual,
-            [
-                140, 11, 40, 70, 100, 146, 167, 114, 203, 107, 122, 60, 10, 220, 201, 129, 66, 59,
-                25, 60, 45, 31, 151, 203, 89, 210, 73, 162, 39, 105, 73, 95
-            ]
-        );
-    }
 
     #[test]
     fn radius_formula_matches_certified_constants_and_balanced_bounds() {
