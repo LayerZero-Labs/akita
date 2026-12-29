@@ -128,18 +128,6 @@ impl<E: Field, OpeningHandle> PreparedGroupOpening<E, OpeningHandle> {
         &mut self.opening_handle
     }
 
-    /// Map the private opening handle while keeping scalar opening storage
-    /// (clear or wiping secret) intact without cloning.
-    pub fn map_opening_handle<T>(
-        self,
-        f: impl FnOnce(OpeningHandle) -> T,
-    ) -> PreparedGroupOpening<E, T> {
-        PreparedGroupOpening {
-            scalar_openings: self.scalar_openings,
-            opening_handle: f(self.opening_handle),
-        }
-    }
-
     /// Consume the message and return its private handle.
     pub fn into_opening_handle(self) -> OpeningHandle {
         self.opening_handle

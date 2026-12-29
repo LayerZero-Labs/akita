@@ -596,10 +596,7 @@ fn opaque_messages_retain_external_handles_without_storage_requirements() {
     let mut secret_opening = PreparedGroupOpening::new_secret(vec![F::default()], Box::new(73u32));
     assert!(secret_opening.is_secret());
     **secret_opening.opening_handle_mut() = 74;
-    let mapped = secret_opening.map_opening_handle(|h| *h + 1);
-    assert!(mapped.is_secret());
-    assert_eq!(mapped.scalar_openings().len(), 1);
-    assert_eq!(mapped.into_opening_handle(), 75);
+    assert_eq!(*secret_opening.into_opening_handle(), 74);
 
     assert_eq!(RecursiveWitnessHandle::manifest(&Handle).logical_len(), 1);
     assert_eq!(
