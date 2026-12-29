@@ -168,7 +168,8 @@ fn a_planned_projected_root_proves_verifies_and_keeps_its_bytes() {
             },
             |_| Vec::new(),
         );
-        let actual = golden_line("fp128_dense_projected_root", &commitment, &proof);
+        let layout = PolynomialGroupLayout::singleton(NV);
+        let actual = golden_line("fp128_dense_projected_root", layout, &commitment, &proof);
         assert_golden(&actual, GOLDEN_ROOT);
     });
 }

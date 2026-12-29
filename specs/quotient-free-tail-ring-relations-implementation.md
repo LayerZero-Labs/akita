@@ -205,7 +205,7 @@ The exact type name is not normative. Its behavior is:
   existing Stage-2 witness domain and folds in place with sumcheck challenges.
 - Dispatch occurs once per sumcheck round or construction phase, not once per
   witness coordinate.
-- Both variants use the same witness state, range-image term, structured
+- Both variants use the same witness state, digit-range term, structured
   opening term, transcript, and terminal claim API.
 - The dense reduced-evaluation table is ephemeral extension-field prover state. It is not
   committed, serialized, or counted as proof bytes.

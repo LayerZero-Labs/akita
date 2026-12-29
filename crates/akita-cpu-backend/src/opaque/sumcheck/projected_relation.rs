@@ -5,10 +5,11 @@
 //!
 //! - `ω₀`, on a level that shifts a segment `g` by `T_g`: `−T_g·μ_g`
 //!   ([`akita_types::ProjectedL2Terms::shift_scales`]) times the weights that
-//!   read `g` recomposed: on `ẑ` the relation weight on its cells, on `ê` the
-//!   consistency rows' and the evaluation-trace opening's, on `t̂` the inner
-//!   rows' ([`CompiledStage2Weights::recomposed_et`]); under a
-//!   flip bit `f = 1`, `−ω_C` on the compression digits;
+//!   read `g` recomposed: on `ẑ` the relation and opening weights on its
+//!   cells, on `ê` the consistency rows' (the packed E events under
+//!   coefficient packing) and the opening's, on `t̂` the inner rows'
+//!   ([`CompiledStage2Weights::recomposed_et`]); under a flip bit `f = 1`,
+//!   `−ω_C` on the compression digits;
 //! - `ω₁`: the relation, opening and compression-relation weights, the
 //!   compression digits' under a flip bit `f = 1` negated, each
 //!   square set's `−ρ_σ·χ_σ`, each part's merged projection weights
@@ -27,7 +28,7 @@
 use super::relation_range_image::{
     PreparedCompressionBinaryTerm, PreparedProverLinearTerms, ProductSum,
 };
-use crate::opaque::relation_weights::RelationWeightFactorization;
+use crate::opaque::relation_weights::{RecomposedSegments, RelationWeightFactorization};
 use crate::opaque::{CompiledStage2Weights, RelationWeightDescription};
 use crate::projected_l2::{
     add_projection_weights, add_square_set_weights, PartCells, ProjectionBoundary,
@@ -384,9 +385,10 @@ struct Stage2Fill<'a, E: Field + 'static> {
     /// Factored relation weights, written into `ω₁`; `None` when `ω₁`
     /// starts as the reduced relation table.
     relation: Option<RelationWeightFactorization<E>>,
-    /// The recomposed `ê` and `t̂` lanes under `relation`'s common alpha
-    /// factor, on a level that shifts either.
-    recomposed_et: Option<Vec<E>>,
+    /// The recomposed `ê` and `t̂` weights on their shifted cells, in lanes
+    /// under `relation`'s common alpha factor or one per cell under the
+    /// reduced relation table, on a level that shifts either.
+    recomposed_et: Option<RecomposedSegments<E>>,
     opening: PreparedProverLinearTerms<E>,
     /// Sparse `ω₁` weights, by increasing cell.
     sparse_linear: Vec<(usize, E)>,
@@ -418,7 +420,7 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
     fn new(
         shape: &'a ProjectedL2Shape,
         relation: Option<RelationWeightFactorization<E>>,
-        recomposed_et: Option<Vec<E>>,
+        recomposed_et: Option<RecomposedSegments<E>>,
         opening: PreparedProverLinearTerms<E>,
         sparse: Stage2Sparse<E>,
         projected: ProjectedL2NormCheckInputs<'_, E>,
@@ -462,11 +464,12 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
         let opening_shift = segment_shift(shape.opening_shift(), scales.opening)?;
         let inner_image_shift = segment_shift(shape.inner_image_shift(), scales.inner_image)?;
         let shifts_et = opening_shift.is_some() || inner_image_shift.is_some();
-        let lanes_match = match (&relation, &recomposed_et) {
-            (Some(relation), Some(lanes)) => lanes.len() == relation.relation_lane_weights().len(),
-            (_, None) => true,
-            (None, Some(_)) => false,
-        };
+        let lanes_match = recomposed_et.as_ref().is_none_or(|segments| {
+            segments.lane_len()
+                == relation
+                    .as_ref()
+                    .map_or(1, |relation| relation.common_alpha_factor().len())
+        });
         if shifts_et != recomposed_et.is_some() || !lanes_match {
             return Err(AkitaError::Internal(
                 "recomposed relation lanes differ from the level's segment shifts".into(),
@@ -523,9 +526,9 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
 
     /// Write the tables' values on the cells `start..start + linear.len()`
     /// into windows that hold the reduced relation table (`ω₁`) or zero.
-    /// `ω₀` reads the relation weight on the response cells before the other
-    /// `ω₁` terms are added: the opening and compression weights read other
-    /// cells, and the norm-check terms read the digits.
+    /// `ω₀` reads the relation and opening weights on the response cells
+    /// before the other `ω₁` terms are added: the compression weights read
+    /// other cells, and the norm-check terms read the digits.
     fn window(
         &self,
         start: usize,
@@ -542,34 +545,48 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
                 *slot = lanes[cell / alpha.len()] * alpha[cell % alpha.len()];
             }
         }
-        let mut opening = None;
+        // The opening reads `ê` recomposed, and under coefficient packing its
+        // consistency term reads `ẑ`.
+        let opening = (public.is_some()
+            && (self.response_shift.is_some() || self.opening_shift.is_some()))
+        .then(|| {
+            let mut weights = vec![E::zero(); linear.len()];
+            self.opening.add_window(start, &mut weights);
+            weights
+        });
         if let Some(public) = public {
-            if let Some((span, scale)) = &self.response_shift {
+            if let (Some((span, scale)), Some(weights)) = (&self.response_shift, &opening) {
                 for cell in within(span) {
-                    public[cell - start] = *scale * linear[cell - start];
+                    public[cell - start] = *scale * (linear[cell - start] + weights[cell - start]);
                 }
             }
             let recomposed = |public: &mut [E], (span, scale): &(Range<usize>, E)| {
-                if let (Some(relation), Some(lanes)) = (&self.relation, &self.recomposed_et) {
-                    let alpha = relation.common_alpha_factor();
-                    for cell in within(span) {
-                        public[cell - start] +=
-                            *scale * lanes[cell / alpha.len()] * alpha[cell % alpha.len()];
-                    }
+                let Some(segments) = &self.recomposed_et else {
+                    return Ok(());
+                };
+                for cell in within(span) {
+                    let lane = segments.lane(cell).ok_or_else(|| {
+                        AkitaError::Internal("a shifted cell has no recomposed weight".into())
+                    })?;
+                    let weight = match &self.relation {
+                        Some(relation) => {
+                            let alpha = relation.common_alpha_factor();
+                            lane * alpha[cell % alpha.len()]
+                        }
+                        None => lane,
+                    };
+                    public[cell - start] += *scale * weight;
                 }
+                Ok::<_, AkitaError>(())
             };
             if let Some(shift) = &self.inner_image_shift {
-                recomposed(public, shift);
+                recomposed(public, shift)?;
             }
-            if let Some(shift @ (span, scale)) = &self.opening_shift {
-                recomposed(public, shift);
-                // The evaluation-trace opening reads `ê` recomposed too.
-                let mut weights = vec![E::zero(); linear.len()];
-                self.opening.add_window(start, &mut weights);
+            if let (Some(shift @ (span, scale)), Some(weights)) = (&self.opening_shift, &opening) {
+                recomposed(public, shift)?;
                 for cell in within(span) {
                     public[cell - start] += *scale * weights[cell - start];
                 }
-                opening = Some(weights);
             }
             add_sparse(&self.sparse_public, start, public);
         }

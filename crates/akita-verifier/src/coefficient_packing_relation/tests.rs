@@ -234,11 +234,11 @@ fn assert_compact_factors_match_dense<Base, Extension>(
         let point = &oracles.point;
         let factors = compact.compact_factors();
         assert_eq!(
-            factors.evaluate_relation_at_point(point).unwrap(),
+            factors.evaluate_relation_at_point(point).unwrap().total(),
             multilinear_eval(&oracles.relation, point).unwrap()
         );
         assert_eq!(
-            factors.evaluate_stage2_at_point(point).unwrap(),
+            factors.evaluate_stage2_at_point(point).unwrap().total(),
             multilinear_eval(&oracles.stage2, point).unwrap()
         );
         assert!(factors
@@ -266,6 +266,56 @@ fn compact_factors_match_dense_event_and_stage2_oracles() {
         DirectOpening::Packed(_)
     ));
     assert_compact_factors_match_dense(&fixture, [E::zero(), E::one(), E::from_u64(17)], 23);
+}
+
+/// Each share of a packing group's weight is its dense oracle on its own
+/// cells: the E events and the scalar opening on `ê`, the packing
+/// consistency term on `ẑ`, and the quotient events on the rest.
+#[test]
+fn each_packing_share_is_the_dense_oracle_on_its_cells() {
+    let fixture = coefficient_packing_fixture::<F, E>(
+        SisModulusProfileId::Q64Offset59,
+        256,
+        128,
+        64,
+        6,
+        4,
+        11,
+        2,
+        2,
+    );
+    let alpha = E::from_u64(17);
+    let (compact, oracles) = prepare_compact_and_oracles(&fixture, alpha, 23);
+    let points = [(0, &fixture.prepared_point)];
+    let expanded =
+        prepare_coefficient_packing_batch_semantics(batch_inputs(&fixture, &points, alpha))
+            .unwrap();
+    let units = expanded.groups()[0].witness_units();
+    let opening = |cell: usize| units.iter().any(|unit| unit.e_range().contains(&cell));
+    let response = |cell: usize| units.iter().any(|unit| unit.z_range().contains(&cell));
+    let quotient = |cell: usize| !opening(cell) && !response(cell);
+    let on = |table: &[E], cells: &dyn Fn(usize) -> bool| {
+        let masked = (0..table.len())
+            .map(|cell| if cells(cell) { table[cell] } else { E::zero() })
+            .collect::<Vec<_>>();
+        multilinear_eval(&masked, &oracles.point).unwrap()
+    };
+    let factors = compact.compact_factors();
+    let relation = factors.evaluate_relation_at_point(&oracles.point).unwrap();
+    let stage2 = factors.evaluate_stage2_at_point(&oracles.point).unwrap();
+    for (weights, table) in [(relation, &oracles.relation), (stage2, &oracles.stage2)] {
+        assert_eq!(weights.opening, on(table, &opening));
+        assert_eq!(weights.response, on(table, &response));
+        assert_eq!(weights.quotient, on(table, &quotient));
+    }
+    for share in [
+        relation.opening,
+        relation.quotient,
+        stage2.opening,
+        stage2.response,
+    ] {
+        assert_ne!(share, E::zero());
+    }
 }
 
 #[test]
@@ -522,12 +572,14 @@ fn multi_group_compact_factors_follow_relation_group_order() {
         relation_sum += compact
             .compact_factors()
             .evaluate_relation_at_point(&point)
-            .unwrap();
+            .unwrap()
+            .total();
         assert_eq!(
             compact
                 .compact_factors()
                 .evaluate_stage2_at_point(&point)
-                .unwrap(),
+                .unwrap()
+                .total(),
             multilinear_eval(&materialize_stage2(semantics, padded_len), &point).unwrap()
         );
     }
@@ -616,7 +668,7 @@ fn compact_affine_e_relation_handles_the_production_fp128_root_stride() {
                 )
             });
     assert_eq!(
-        compact.evaluate_relation_at_point(&point).unwrap(),
+        compact.evaluate_relation_at_point(&point).unwrap().total(),
         family_scalar * coefficient_evaluation * outer_evaluation
     );
     assert!(compact

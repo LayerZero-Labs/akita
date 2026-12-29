@@ -143,7 +143,19 @@ mod tests {
         }
         .run(I16CoeffView::from_slice(&cells))
         .unwrap();
-        assert_eq!(from_i16, from_packed);
+        let mut narrow = cells.iter().copied().map(F::from_i16).collect::<Vec<_>>();
+        narrow.resize(geometry.live_ring_elems * D, F::zero());
+        let narrow_expected = coefficient_packing_partials::<F, E>(
+            packing_geometry,
+            geometry.live_ring_elems,
+            4,
+            &narrow,
+            tables.position_weights(),
+            tables.packing_weights(),
+        )
+        .unwrap();
+        assert_eq!(from_packed, narrow_expected);
+        assert_eq!(from_i16, narrow_expected);
 
         let mut wide = vec![0i16; live_len];
         for (i, slot) in wide.iter_mut().enumerate() {
@@ -237,7 +249,19 @@ mod tests {
 
         let got = suffix_witness_coefficient_packing_partials::<F, F, D>(&witness, &fused_weights)
             .unwrap();
-        let mut padded = cells.into_iter().map(F::from_i16).collect::<Vec<_>>();
+        let rings = I16CoeffView::from_slice(&cells)
+            .rings::<F, D>(LIVE_POSITIONS)
+            .unwrap();
+        let fast = try_i16_coefficient_packing_partials::<F, F, _, D>(
+            &rings,
+            geometry.live_coeff_len,
+            LIVE_POSITIONS * D,
+            geometry.num_vars(),
+            &fused_weights,
+        )
+        .expect("the 16-bit kernel admits this field pair")
+        .unwrap();
+        let mut padded = cells.iter().copied().map(F::from_i16).collect::<Vec<_>>();
         padded.resize(LIVE_POSITIONS * D, F::zero());
         let expected = coefficient_packing_partials::<F, F>(
             packing_geometry,
@@ -248,6 +272,7 @@ mod tests {
             tables.packing_weights(),
         )
         .unwrap();
+        assert_eq!(fast, expected);
         assert_eq!(got.coordinates(), expected);
     }
 
