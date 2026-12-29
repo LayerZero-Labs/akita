@@ -704,6 +704,7 @@ fn contracting_chunk_pruning_preserves_consumer_widths_in_both_orders() {
                             basis,
                             true,
                             &mut memo.setup_prefixes,
+                            &mut memo.projected_forms,
                         )
                         .unwrap()
                         .folds,

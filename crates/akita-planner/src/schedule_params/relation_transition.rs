@@ -11,7 +11,7 @@ pub(crate) enum ReducedTransitionRejection {
 }
 
 /// Non-empty legal relation domain for one recursive fold topology.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RelationSearchDomain {
     QuotientOnly,
     ReducedOnly,
@@ -19,7 +19,7 @@ pub(crate) enum RelationSearchDomain {
 }
 
 /// Candidate traversal only; it must not affect the exact selected schedule.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum RelationTraversalOrder {
     #[default]
     Canonical,

@@ -175,23 +175,14 @@ fn packed_folds(
     .unwrap()
 }
 
-/// The fold candidates the suffix search plans for `request`.
-fn planned_folds(request: RecursiveCandidateRequest<'_>) -> Vec<FoldCandidate> {
-    derive_recursive_candidate_views(
-        request,
-        FoldCandidatePolicy::Best,
-        RelationSearchDomain::QuotientAndReduced,
-    )
-    .unwrap()
-    .folds
+/// The projected-L2 forms the suffix search plans for `request`.
+fn planned_forms(request: RecursiveCandidateRequest<'_>) -> Vec<FoldCandidate> {
+    derive_projected_forms(&request, RelationSearchDomain::QuotientAndReduced).unwrap()
 }
 
-/// The projected-L2 forms among `folds`.
-fn projected(folds: Vec<FoldCandidate>) -> Vec<FoldCandidate> {
-    folds
-        .into_iter()
-        .filter(|fold| fold.params.projected_l2.is_some())
-        .collect()
+/// The projected-L2 forms the suffix search plans for the packed `request`.
+fn packed_forms(request: RecursiveCandidateRequest<'_>) -> Vec<FoldCandidate> {
+    derive_projected_forms(&request, RelationSearchDomain::QuotientOnly).unwrap()
 }
 
 /// The projected-L2 forms the search plans at fold `fold_level` of the dense
@@ -202,9 +193,9 @@ fn projected_forms(
     fold_level: usize,
 ) -> Option<Vec<FoldCandidate>> {
     let policy = placed_policy(response_digits, fold_level)?;
-    Some(projected(planned_folds(level_request(
+    Some(planned_forms(level_request(
         &policy, fold_level, 494_848, None,
-    ))))
+    )))
 }
 
 /// Each form's shape at its predecessor's balanced-digit bound, which the
@@ -311,9 +302,10 @@ fn a_projected_level_needs_a_pool_exhaustion_margin_at_two_more_levels() {
     );
 }
 
-/// A projected-L2 level reads no source moment, so both fold searches plan the
-/// same projected-L2 forms whether or not the request carries one, though the
-/// moment changes the level's L∞ forms.
+/// A projected-L2 level reads no source moment, so the search plans the same
+/// projected-L2 forms whether or not the request carries one, and the forms
+/// cache serves both requests from one entry, though the moment changes the
+/// level's L∞ forms.
 #[test]
 fn projected_forms_do_not_read_the_source_moment() {
     let Some(policy) = placed_policy(
@@ -327,7 +319,6 @@ fn projected_forms_do_not_read_the_source_moment() {
     };
     let moment = SourceMomentEstimate::new(256);
     let request = |source_moment| level_request(&policy, 2, 300_000, source_moment);
-    let views = |source_moment| planned_folds(request(source_moment));
     let best = |source_moment| {
         derive_fold_candidates(
             request(source_moment),
@@ -336,11 +327,14 @@ fn projected_forms_do_not_read_the_source_moment() {
         )
         .unwrap()
     };
-    let forms = projected(views(None));
+    let forms = planned_forms(request(None));
     assert!(!forms.is_empty());
-    for folds in [views(moment), best(None), best(moment)] {
-        assert_eq!(projected(folds), forms);
-    }
+    assert_eq!(planned_forms(request(moment)), forms);
+    let mut cache = ProjectedFormsCache::default();
+    let domain = RelationSearchDomain::QuotientAndReduced;
+    assert_eq!(cache.forms(&request(moment), domain).unwrap(), forms);
+    assert_eq!(cache.forms(&request(None), domain).unwrap(), forms);
+    assert_eq!(cache.len(), 1);
     let linf = |folds: Vec<FoldCandidate>| {
         folds
             .into_iter()
@@ -409,10 +403,10 @@ fn a_shifted_form_stores_a_carry_plane_where_a_top_carry_shift_is_unbalanced() {
     ) else {
         return;
     };
-    let forms = projected(planned_folds(RecursiveCandidateRequest {
+    let forms = planned_forms(RecursiveCandidateRequest {
         log_basis_open: 4,
         ..level_request(&policy, 2, 494_848, None)
-    }));
+    });
     let shifts_opening =
         |fold: &FoldCandidate| fold.params.projected_l2.as_ref().unwrap().shifts.opening;
     assert!(forms.iter().any(shifts_opening));
@@ -441,7 +435,7 @@ fn an_every_level_placement_chains_projected_levels() {
     ) else {
         return;
     };
-    let producer = projected(planned_folds(level_request(&every, 1, 494_848, None)))
+    let producer = planned_forms(level_request(&every, 1, 494_848, None))
         .into_iter()
         .next()
         .unwrap();
@@ -479,7 +473,7 @@ fn an_every_level_placement_chains_projected_levels() {
         }),
         ..level_request(policy, 2, producer.next_witness_len, None)
     };
-    let chained = projected(planned_folds(reading(&every)));
+    let chained = planned_forms(reading(&every));
     assert!(chained.iter().any(|fold| fold
         .params
         .projected_l2
@@ -492,44 +486,7 @@ fn an_every_level_placement_chains_projected_levels() {
         every.claim_ext_degree,
         FoldPredecessor::Level(WitnessCoeffBound::Closed(source.abs)),
     );
-    assert!(projected(planned_folds(reading(&at_fold_2))).is_empty());
-}
-
-/// Both fold paths and the combined view plan the same projected-L2 forms at
-/// a placed level, whichever split retention the search asks for.
-#[test]
-fn every_fold_path_plans_the_same_projected_forms() {
-    let Some(policy) = placed_policy(
-        ProjectedResponseDigits::DigitNorm {
-            fold_digits: 2,
-            log_basis: 8,
-        },
-        2,
-    ) else {
-        return;
-    };
-    let request = level_request(&policy, 2, 494_848, None);
-    let frontier = FoldCandidatePolicy::Frontier(SplitBoundPolicy::Enabled);
-    let fold_path = |fold_policy| {
-        projected(
-            derive_fold_candidates(
-                request,
-                RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced),
-                fold_policy,
-            )
-            .unwrap(),
-        )
-    };
-    let best = fold_path(FoldCandidatePolicy::Best);
-    assert!(!best.is_empty());
-    assert_eq!(fold_path(frontier), best);
-    let views = derive_recursive_candidate_views(
-        request,
-        frontier,
-        RelationSearchDomain::QuotientAndReduced,
-    )
-    .unwrap();
-    assert_eq!(projected(views.folds), best);
+    assert!(planned_forms(reading(&at_fold_2)).is_empty());
 }
 
 /// A placed level offers no projected-L2 forms when it carries a setup
@@ -575,12 +532,7 @@ fn packed_forms_draw_at_the_challenge_subring() {
     let Some(policy) = packed_policy::<OneHot>(ChunkedWitnessCfg::default_non_chunked()) else {
         return;
     };
-    let forms_at = |s| {
-        projected(packed_folds(
-            packed_request(&policy, s, 300_000, None, 5),
-            FoldCandidatePolicy::Best,
-        ))
-    };
+    let forms_at = |s| packed_forms(packed_request(&policy, s, 300_000, None, 5));
     let filters = |forms: &[FoldCandidate], s| {
         let mut filters = Vec::new();
         for FoldCandidate { params, .. } in forms {
@@ -632,10 +584,7 @@ fn a_two_chunk_packed_level_bounds_each_chunks_response() {
     else {
         return;
     };
-    let forms = projected(packed_folds(
-        two_chunk_request(&policy),
-        FoldCandidatePolicy::Best,
-    ));
+    let forms = packed_forms(two_chunk_request(&policy));
     assert!(!forms.is_empty());
     let shapes = derive_shapes(&forms, policy.claim_ext_degree);
     for (FoldCandidate { params, .. }, shape) in forms.iter().zip(&shapes) {
@@ -689,22 +638,6 @@ fn a_two_chunk_packed_level_bounds_each_chunks_response() {
     }
 }
 
-/// Both fold policies plan the same projected-L2 forms at a packed level.
-#[test]
-fn both_fold_policies_plan_the_same_packed_forms() {
-    let Some(policy) = packed_policy::<OneHotMultiChunkW2R3>(MultiChunkProfileId::W2R3.cfg())
-    else {
-        return;
-    };
-    let fold_path = |fold_policy| projected(packed_folds(two_chunk_request(&policy), fold_policy));
-    let best = fold_path(FoldCandidatePolicy::Best);
-    assert!(!best.is_empty());
-    assert_eq!(
-        fold_path(FoldCandidatePolicy::Frontier(SplitBoundPolicy::Enabled)),
-        best
-    );
-}
-
 /// A compressed level compresses B's image at the rank B's Euclidean key
 /// takes. Here the L∞ candidates slice B up to eight ways at rank one, and the
 /// projected-L2 forms re-key B at rank two; eight slices of two rows at
@@ -715,14 +648,10 @@ fn a_compressed_level_refuses_a_form_whose_b_image_outgrows_the_ladder() {
     let Some(policy) = packed_policy::<OneHot>(ChunkedWitnessCfg::default_non_chunked()) else {
         return;
     };
-    let folds = packed_folds(
-        packed_request(&policy, 128, 300_000, None, 5),
-        FoldCandidatePolicy::Frontier(SplitBoundPolicy::Enabled),
-    );
-    let slicing = |projected: bool| {
+    let request = packed_request(&policy, 128, 300_000, None, 5);
+    let slicing = |folds: Vec<FoldCandidate>| {
         let mut slicing: Vec<_> = folds
             .iter()
-            .filter(|fold| fold.params.projected_l2.is_some() == projected)
             .map(|FoldCandidate { params, .. }| {
                 (
                     params.outer_slice_count(),
@@ -740,8 +669,15 @@ fn a_compressed_level_refuses_a_form_whose_b_image_outgrows_the_ladder() {
         CommitmentSliceCount::FOUR,
         CommitmentSliceCount::EIGHT,
     );
-    assert_eq!(slicing(false), [(one, 1), (two, 1), (four, 1), (eight, 1)]);
-    assert_eq!(slicing(true), [(one, 2), (two, 2), (four, 2)]);
+    let linf = packed_folds(
+        request,
+        FoldCandidatePolicy::Frontier(SplitBoundPolicy::Enabled),
+    );
+    assert_eq!(slicing(linf), [(one, 1), (two, 1), (four, 1), (eight, 1)]);
+    assert_eq!(
+        slicing(packed_forms(request)),
+        [(one, 2), (two, 2), (four, 2)]
+    );
     let ladder = |slices: CommitmentSliceCount, rank| {
         CompressionChainPlan::try_for_image(
             policy.sis_modulus_profile,

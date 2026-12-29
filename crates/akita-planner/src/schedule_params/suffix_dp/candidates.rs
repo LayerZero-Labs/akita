@@ -18,8 +18,8 @@ use super::{
     dimension_candidates, placed_dimension_candidates,
     precommit_openings::packing_precommit_opening_products, suffix_opening_layout,
     CandidateInnerRoute, CandidateLayoutGuide, FoldCandidate, FoldCandidatePolicy,
-    RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
-    SplitBoundPolicy, SuffixCtx, SuffixState,
+    ProjectedFormsCache, RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide,
+    SetupPrefixSearchCache, SplitBoundPolicy, SuffixCtx, SuffixState,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -737,6 +737,7 @@ impl<'a> CandidateDomain<'a> {
         open_lb: u32,
         linf_opening: bool,
         setup_prefixes: &mut SetupPrefixSearchCache,
+        projected_forms: &mut ProjectedFormsCache,
     ) -> Result<GeneratedCandidates, AkitaError> {
         let policy = ctx.policy;
         let incoming_setup_prefix = state.topology.incoming_setup_prefix();
@@ -796,72 +797,75 @@ impl<'a> CandidateDomain<'a> {
                             ctx.diagnostics,
                         )?
                         .filtered(ctx.relation_mode_filter)?;
-                    if work.purpose == OpeningPurpose::TerminalAndFold {
-                        let views = derive_recursive_candidate_views(
-                            request,
-                            self.fold_policy,
-                            relation_domain,
-                        )?;
-                        terminal.extend(views.terminal.into_iter().filter_map(|params| {
-                            (!projected_only
-                                && (!self.adaptation_guided
+                    let guided_out = |candidate: &FoldCandidate| {
+                        self.adaptation_guided
+                            && !self.guide_fold.is_some_and(|guide| {
+                                recursive_candidate_matches_guide(&candidate.params, guide)
+                            })
+                    };
+                    if !projected_only {
+                        if work.purpose == OpeningPurpose::TerminalAndFold {
+                            let views = derive_recursive_candidate_views(
+                                request,
+                                self.fold_policy,
+                                relation_domain,
+                            )?;
+                            terminal.extend(views.terminal.into_iter().filter_map(|params| {
+                                (!self.adaptation_guided
                                     || self.guide_terminal.is_some_and(|guide| {
                                         terminal_candidate_matches_guide(&params, guide)
-                                    })))
-                            .then_some(params)
-                        }));
-                        for candidate in views.folds {
-                            if !relation_domain.admits(candidate.params.ring_relation_mode) {
-                                return Err(AkitaError::InvalidSetup(
-                                    "combined recursive view emitted a fold outside its relation domain"
-                                        .into(),
-                                ));
-                            }
-                            if (projected_only && candidate.params.projected_l2.is_none())
-                                || (self.adaptation_guided
-                                    && !self.guide_fold.is_some_and(|guide| {
-                                        recursive_candidate_matches_guide(&candidate.params, guide)
                                     }))
-                            {
-                                continue;
+                                .then_some(params)
+                            }));
+                            for candidate in views.folds {
+                                if !relation_domain.admits(candidate.params.ring_relation_mode) {
+                                    return Err(AkitaError::InvalidSetup(
+                                        "combined recursive view emitted a fold outside its relation domain"
+                                            .into(),
+                                    ));
+                                }
+                                if !guided_out(&candidate) {
+                                    folds.push(candidate);
+                                }
                             }
-                            folds.push(candidate);
+                        } else {
+                            if work.purpose.allows_terminal() {
+                                terminal.extend(
+                                    derive_terminal_candidates(request)?.into_iter().filter_map(
+                                        |params| {
+                                            (!self.adaptation_guided
+                                                || self.guide_terminal.is_some_and(|guide| {
+                                                    terminal_candidate_matches_guide(&params, guide)
+                                                }))
+                                            .then_some(params)
+                                        },
+                                    ),
+                                );
+                            }
+                            if work.purpose.allows_fold() {
+                                let fold_work = if let Some(natural_len) = incoming_setup_prefix {
+                                    RecursiveFoldWork::setup_prefixed(setup_prefixes, natural_len)
+                                } else {
+                                    RecursiveFoldWork::direct(relation_domain)
+                                };
+                                for candidate in
+                                    derive_fold_candidates(request, fold_work, self.fold_policy)?
+                                {
+                                    if !guided_out(&candidate) {
+                                        folds.push(candidate);
+                                    }
+                                }
+                            }
                         }
-                        continue;
                     }
-                    if work.purpose.allows_terminal() && !projected_only {
-                        terminal.extend(
-                            derive_terminal_candidates(request)?
-                                .into_iter()
-                                .filter_map(|params| {
-                                    (!self.adaptation_guided
-                                        || self.guide_terminal.is_some_and(|guide| {
-                                            terminal_candidate_matches_guide(&params, guide)
-                                        }))
-                                    .then_some(params)
-                                }),
-                        );
-                    }
-                    if !work.purpose.allows_fold() {
-                        continue;
-                    }
-                    let fold_work = if let Some(natural_len) = incoming_setup_prefix {
-                        RecursiveFoldWork::setup_prefixed(setup_prefixes, natural_len)
-                    } else {
-                        RecursiveFoldWork::direct(relation_domain)
-                    };
-                    let level_candidates =
-                        derive_fold_candidates(request, fold_work, self.fold_policy)?;
-                    for candidate in level_candidates {
-                        if (projected_only && candidate.params.projected_l2.is_none())
-                            || (self.adaptation_guided
-                                && !self.guide_fold.is_some_and(|guide| {
-                                    recursive_candidate_matches_guide(&candidate.params, guide)
-                                }))
-                        {
-                            continue;
+                    // Only a level without a setup prefix has projected-L2
+                    // forms (`derive_projected_forms`).
+                    if work.purpose.allows_fold() && incoming_setup_prefix.is_none() {
+                        for candidate in projected_forms.forms(&request, relation_domain)? {
+                            if !guided_out(&candidate) {
+                                folds.push(candidate);
+                            }
                         }
-                        folds.push(candidate);
                     }
                 }
             }

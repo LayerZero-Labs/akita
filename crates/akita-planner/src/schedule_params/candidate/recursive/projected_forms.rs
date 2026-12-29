@@ -1,0 +1,124 @@
+//! Extension seam: projected L2 norm check (#538). The projected-L2 forms of
+//! the levels one schedule search plans, each derived once.
+
+use std::collections::{HashMap, VecDeque};
+
+use akita_error::AkitaError;
+use akita_params::{CommitmentPayloadMode, CommitmentRingDims, WitnessChunkShape};
+
+use super::{
+    derive_projected_forms, FoldCandidate, PlannerOpeningCandidate, RecursiveCandidateRequest,
+    RelationSearchDomain, RelationTraversalOrder,
+};
+use crate::InnerBasisSource;
+
+/// The most the cache holds, counting each request once and each of its
+/// forms once; past it, the earliest requests' forms are dropped first.
+const MAX_CACHED_WEIGHT: usize = 1 << 19;
+
+/// What the projected-L2 forms of a level read of its request, and the
+/// relation modes searched. No form reads the request's source moment
+/// (`projected_forms_do_not_read_the_source_moment` pins it), and eligibility
+/// reads only whether a projected-L2 level precedes the level and whether a
+/// layout guide constrains it. The policy and the offer are the search's own,
+/// fixed for one cache.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ProjectedFormsKey {
+    payload_mode: CommitmentPayloadMode,
+    opening: PlannerOpeningCandidate,
+    dimensions: CommitmentRingDims,
+    current_witness_len: usize,
+    input_chunks: Option<WitnessChunkShape>,
+    source: InnerBasisSource,
+    log_basis_inner: u32,
+    log_basis_open: u32,
+    fold_level: usize,
+    relation_traversal_order: RelationTraversalOrder,
+    follows_projected_level: bool,
+    guided: bool,
+    relation_domain: RelationSearchDomain,
+}
+
+impl ProjectedFormsKey {
+    fn of(request: &RecursiveCandidateRequest<'_>, relation_domain: RelationSearchDomain) -> Self {
+        let RecursiveCandidateRequest {
+            policy: _,
+            payload_mode,
+            opening,
+            dimensions,
+            current_witness_len,
+            input_chunks,
+            source,
+            log_basis_inner,
+            log_basis_open,
+            fold_level,
+            source_moment: _,
+            relation_traversal_order,
+            projected_ancestor,
+            projected_l2_offer: _,
+            guide,
+        } = *request;
+        Self {
+            payload_mode,
+            opening,
+            dimensions,
+            current_witness_len,
+            input_chunks,
+            source,
+            log_basis_inner,
+            log_basis_open,
+            fold_level,
+            relation_traversal_order,
+            follows_projected_level: projected_ancestor.is_some(),
+            guided: guide.is_some(),
+            relation_domain,
+        }
+    }
+}
+
+/// The projected-L2 forms of each request one schedule search has planned
+/// ([`derive_projected_forms`]), so states that differ only in what the
+/// forms do not read, such as their source moment or topology, share them.
+#[derive(Default)]
+pub(crate) struct ProjectedFormsCache {
+    entries: HashMap<ProjectedFormsKey, Vec<FoldCandidate>>,
+    insertion_order: VecDeque<ProjectedFormsKey>,
+    weight: usize,
+}
+
+impl ProjectedFormsCache {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The projected-L2 forms of `request` in the relation modes of
+    /// `relation_domain`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`derive_projected_forms`].
+    pub(crate) fn forms(
+        &mut self,
+        request: &RecursiveCandidateRequest<'_>,
+        relation_domain: RelationSearchDomain,
+    ) -> Result<Vec<FoldCandidate>, AkitaError> {
+        let key = ProjectedFormsKey::of(request, relation_domain);
+        if let Some(forms) = self.entries.get(&key) {
+            return Ok(forms.clone());
+        }
+        let forms = derive_projected_forms(request, relation_domain)?;
+        self.weight += 1 + forms.len();
+        self.entries.insert(key, forms.clone());
+        self.insertion_order.push_back(key);
+        while self.weight > MAX_CACHED_WEIGHT {
+            let Some(oldest) = self.insertion_order.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&oldest) {
+                self.weight -= 1 + evicted.len();
+            }
+        }
+        Ok(forms)
+    }
+}

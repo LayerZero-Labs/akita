@@ -6,6 +6,7 @@ mod level_search;
 #[cfg(all(test, feature = "catalog-gen"))]
 mod oracle;
 mod projected;
+mod projected_forms;
 mod split;
 mod views;
 
@@ -19,6 +20,7 @@ pub(crate) use oracle::{
     derive_unpruned_fold_candidates_for_oracle, derive_unpruned_terminal_candidates_for_oracle,
 };
 pub(crate) use projected::{projected_draws, projected_root_forms};
+pub(crate) use projected_forms::ProjectedFormsCache;
 pub(crate) use split::recursive_split_search_domain;
 use split::recursive_witness_body_lower_bound;
 use split::{fold_nonce_bytes, SplitFrontier};
@@ -933,8 +935,6 @@ fn derive_best_fold_candidates(
         )?),
         None => None,
     };
-    let projected_forms =
-        projected::projected_level_candidates(&request, &search, relation_domain)?;
     let mut candidates: Vec<_> = best_modeled
         .iter()
         .map(|(_, candidate, next)| (candidate.clone(), *next))
@@ -959,8 +959,26 @@ fn derive_best_fold_candidates(
     Ok(candidates
         .into_iter()
         .map(|(params, next_witness_len)| FoldCandidate::unchecked(params, next_witness_len))
-        .chain(projected_forms)
         .collect())
+}
+
+/// Extension seam: projected L2 norm check (#538). The projected-L2 forms of
+/// the level `request` plans in the relation modes of `relation_domain`
+/// ([`projected::projected_level_candidates`]), the same for every fold
+/// candidate policy. Only a level without a setup prefix has any.
+///
+/// # Errors
+///
+/// Returns the errors of the level search and of the forms' geometries and
+/// level checks.
+fn derive_projected_forms(
+    request: &RecursiveCandidateRequest<'_>,
+    relation_domain: RelationSearchDomain,
+) -> Result<Vec<FoldCandidate>, AkitaError> {
+    let Some(search) = prepare_recursive_level_search(request, RecursiveSetupPrefix::None)? else {
+        return Ok(Vec::new());
+    };
+    projected::projected_level_candidates(request, &search, relation_domain)
 }
 
 /// Derive EvaluationTrace parameters used only to certify a direct terminal
