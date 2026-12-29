@@ -640,3 +640,34 @@ fn stored_lane_sums_match_field_arithmetic() {
         .collect();
     check(&cells, &expected);
 }
+
+/// The Q64 fallback topologies at `nu_z = 10` have more 16-row batches than
+/// 256-column tiles at their upper layer, so the streamed evaluator splits
+/// each group's rows there.
+#[test]
+fn fallback_topologies_split_upper_layer_rows_at_q64() {
+    use jolt_field::Prime64Offset59 as G;
+
+    for (h_z, groups, widths) in [
+        (360_287_970_189_639_680, 2, [128, 128]),
+        (504_403_158_265_495_552, 1, [384, 384]),
+        (1_441_151_880_758_558_720, 1, [512, 512]),
+    ] {
+        let plan = ProjectionPlan::select_for_modulus(Q64_MODULUS, 10, h_z, 512, 40).unwrap();
+        assert_eq!((plan.groups(), plan.widths()), (groups, &widths[..]));
+        let (c_in, c_out, radix) = (widths[0], widths[1], plan.radices()[1]);
+        assert!((c_in * radix).div_ceil(256) < c_out.div_ceil(4).div_ceil(16));
+
+        let seed = [widths[0] as u8; 32];
+        let lambda: Vec<_> = (1..=plan.num_outputs() as u64)
+            .map(|i| G::from_u64(i * 7 + 3))
+            .collect();
+        let r: Vec<_> = (0..10u64).map(|i| G::from_u64(i * 11 + 2)).collect();
+        let mut slab = vec![G::zero(); plan.domain_len()];
+        eval_transpose_slab(&plan, seed, &lambda, 0, &mut slab).unwrap();
+        assert_eq!(
+            eval_transpose_at_point(&plan, seed, &lambda, &r).unwrap(),
+            mle_eval_le_reference(&slab, &r),
+        );
+    }
+}
