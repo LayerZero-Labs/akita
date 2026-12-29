@@ -142,9 +142,9 @@ pub use setup_contribution::{
 };
 pub mod setup_claims;
 pub mod zk;
-#[cfg(feature = "prover")]
-pub use zk::SecretFieldVec;
 pub use zk::{CompressedImage, ImageCompression, ImageCompressor};
+#[cfg(feature = "prover")]
+pub use zk::{Secret, Wipe};
 
 /// The statement claims of a zero-knowledge opening's masked root, in group
 /// order: each an affine form over the committed pads, built by the caller

@@ -3,7 +3,7 @@
 use crate::arithmetic::coefficient_packing_fold::{
     fold_coefficient_packing_partials, CoefficientPackingFoldProduct,
 };
-use crate::opaque::{opening_data::OpeningData, SubringCoefficientPackingPartials};
+use crate::opaque::SubringCoefficientPackingPartials;
 use crate::validation::validate_i8_setup_log_basis;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_challenges::Challenges;
@@ -13,6 +13,7 @@ use akita_params::{
     SubringCoefficientPackingGeometry,
 };
 use akita_types::DigitBlocks;
+use akita_types::Secret;
 use jolt_field::{CanonicalEncoding, Field};
 
 /// Fold one group's canonical partials with its single sampled subring challenge batch.
@@ -46,7 +47,7 @@ pub(crate) fn fold_coefficient_packing_group<F: Field + jolt_field::Ring>(
     let expected_coordinates = expected_challenges
         .checked_mul(geometry.partial_base_field_width())
         .ok_or_else(|| AkitaError::InvalidInput("packing partial length overflow".into()))?;
-    let mut coordinates = OpeningData::coordinates(Vec::new(), secret);
+    let mut coordinates = Secret::new(Vec::<F>::new(), secret);
     coordinates
         .try_reserve_exact(expected_coordinates)
         .map_err(|_| AkitaError::InvalidInput("packing partial fold allocation failed".into()))?;
@@ -59,8 +60,8 @@ pub(crate) fn fold_coefficient_packing_group<F: Field + jolt_field::Ring>(
 /// Concatenate group-local D inputs in canonical relation order.
 pub(crate) fn concatenate_group_d_inputs<const D: usize>(
     opening_batch: &OpeningClaimsLayout,
-    group_inputs: &[&OpeningData<DigitBlocks>],
-) -> Result<OpeningData<DigitBlocks>, AkitaError> {
+    group_inputs: &[&Secret<DigitBlocks>],
+) -> Result<Secret<DigitBlocks>, AkitaError> {
     if group_inputs.len() != opening_batch.num_groups() {
         return Err(AkitaError::Internal(format!(
             "retained D input group count mismatch: expected {}, actual {}",
@@ -79,11 +80,7 @@ pub(crate) fn concatenate_group_d_inputs<const D: usize>(
         block_sizes.extend_from_slice(group.block_sizes());
         secret |= group.is_secret();
     }
-    let mut digits = OpeningData::new(
-        DigitBlocks::zeroed(block_sizes, D)?,
-        secret,
-        DigitBlocks::zeroize_digits,
-    );
+    let mut digits = Secret::new(DigitBlocks::zeroed(block_sizes, D)?, secret);
     let mut output = digits.typed_planes_mut::<D>()?;
     for index in order {
         let source = group_inputs[index].typed_planes::<D>()?;
@@ -109,7 +106,7 @@ pub(crate) fn materialize_coefficient_packing_d_input<
     group_index: usize,
     partials_by_claim: &[SubringCoefficientPackingPartials<F>],
     secret: bool,
-) -> Result<OpeningData<DigitBlocks>, AkitaError> {
+) -> Result<Secret<DigitBlocks>, AkitaError> {
     let group_params = level_params.group_params_geometry(opening_batch, group_index)?;
     let group_layout = opening_batch.group_layout(group_index)?;
     let d_a = group_params.inner_commit_matrix_params().ring_dimension();
@@ -184,10 +181,9 @@ pub(crate) fn materialize_coefficient_packing_d_input<
         .ok_or_else(|| {
             AkitaError::Internal("coefficient-packing digit plane count overflow".into())
         })?;
-    let mut digits = OpeningData::new(
+    let mut digits = Secret::new(
         DigitBlocks::zeroed(vec![planes_per_block; semantic_blocks], D_D)?,
         secret,
-        DigitBlocks::zeroize_digits,
     );
     let params = BalancedDecomposePow2Params::new(num_digits_open, log_basis_open);
     let typed_planes = digits.typed_planes_mut::<D_D>()?;
@@ -317,7 +313,14 @@ mod tests {
             .flat_map(|partial| partial.coordinates().iter().copied())
             .collect::<Vec<_>>();
         let expected = fold_coefficient_packing_partials(geometry, &sparse, &flat, false).unwrap();
-        assert_eq!(got, expected);
+        assert_eq!(
+            got.reduced_base_field_coordinates(),
+            expected.reduced_base_field_coordinates()
+        );
+        assert_eq!(
+            got.quotient_high_half_base_field_coordinates(),
+            expected.quotient_high_half_base_field_coordinates()
+        );
         assert!(got
             .quotient_high_half_base_field_coordinates()
             .iter()
@@ -546,8 +549,7 @@ mod tests {
             DigitBlocks::new(vec![2], vec![1], 1).unwrap(),
             DigitBlocks::new(vec![3], vec![1], 1).unwrap(),
         ];
-        let groups =
-            groups.map(|digits| OpeningData::new(digits, true, DigitBlocks::zeroize_digits));
+        let groups = groups.map(|digits| Secret::new(digits, true));
         let refs = groups.iter().collect::<Vec<_>>();
         let concatenated = concatenate_group_d_inputs::<1>(&batch, &refs).unwrap();
         assert!(concatenated.is_secret());

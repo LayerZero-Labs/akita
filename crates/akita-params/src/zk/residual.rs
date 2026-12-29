@@ -1,7 +1,8 @@
 //! Residual commitment geometry at a zero-knowledge schedule's cut.
 
+use super::schedule::level_params;
 use super::{AdmittedZkSchedule, AkitaZkConfig};
-use crate::{GadgetDigits, GroupCommitPhaseParams};
+use crate::GroupCommitPhaseParams;
 use akita_error::AkitaError;
 use core::ops::Range;
 
@@ -31,58 +32,31 @@ pub struct ResidualGeometry {
 }
 
 impl ResidualGeometry {
-    /// Derive the residual geometry of an admitted schedule over a
-    /// `field_bits`-bit base field.
+    /// Read the residual geometry of an admitted schedule.
+    ///
+    /// [`ZkOpeningSchedule::admit`](super::ZkOpeningSchedule::admit) already
+    /// checked the cut successor's groups, digits and single inner plane, and
+    /// that the cut consumes no setup prefix, so this only reads them.
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] if the cut or successor fold is
-    /// missing or malformed, if the cut consumes a setup prefix, or if the
-    /// residual commitment's single inner digit plane does not cover the cut's
-    /// outgoing witness alphabet.
-    pub fn new(admitted: AdmittedZkSchedule<'_>, field_bits: u32) -> Result<Self, AkitaError> {
+    /// Returns an error if the cut level or its successor is missing. Admission
+    /// rules both out; the lookups stay fallible so that no caller can panic.
+    pub fn new(admitted: AdmittedZkSchedule<'_>) -> Result<Self, AkitaError> {
         let schedule = admitted.schedule();
         let zk = admitted.zk();
-        let config = zk.config();
         let cut = zk.cut_level() as usize;
-        let successor = schedule.recursive_folds.get(cut).ok_or_else(|| {
-            AkitaError::InvalidSetup("the zero-knowledge cut has no successor level".into())
-        })?;
-        successor.params.validate_group_topology()?;
-        let cut_params = match cut.checked_sub(1) {
-            None => &schedule.root.params,
-            Some(index) => {
-                &schedule
-                    .recursive_folds
-                    .get(index)
-                    .ok_or_else(|| {
-                        AkitaError::InvalidSetup("the cut level is not scheduled".into())
-                    })?
-                    .params
-            }
-        };
-        cut_params.validate_group_topology()?;
-        if cut_params.setup_prefix().is_some() && !config.allows_setup_prefix_at(cut) {
-            return Err(AkitaError::InvalidSetup(
-                "the cut level cannot consume a setup prefix".into(),
-            ));
-        }
-        let witness_log_basis = cut_params.witness_log_basis();
-        let own = successor.params.own_group();
-        own.profile.inner.digits.validate(field_bits)?;
-        own.profile.outer.digits.validate(field_bits)?;
-        GadgetDigits::new(own.opening.log_basis_open, own.opening.num_digits_open)
-            .validate(field_bits)?;
-        if own.profile.inner.digits.num_digits != 1
-            || own.profile.inner.digits.log_basis < witness_log_basis
-        {
-            return Err(AkitaError::InvalidSetup(format!(
-                "the residual commitment's inner digit plane (num_digits {}, log_basis {}) does not cover cut witness log_basis {witness_log_basis}",
-                own.profile.inner.digits.num_digits, own.profile.inner.digits.log_basis
-            )));
-        }
+        let witness_log_basis = level_params(schedule, cut)?.witness_log_basis();
+        let own = schedule
+            .recursive_folds
+            .get(cut)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("the zero-knowledge cut has no successor level".into())
+            })?
+            .params
+            .own_group();
         Ok(Self {
-            config,
+            config: zk.config(),
             cut_level: zk.cut_level(),
             witness_log_basis,
             profile: own.profile,

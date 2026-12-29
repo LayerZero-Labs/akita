@@ -658,7 +658,8 @@ fn constant_time_i8_transforms_and_crt_reconstructions_match_clear() {
 
         let mut cyc_lut = CyclotomicCrtNtt::zero();
         cyc_lut.assign_i8_cyclic_with_lut(&digits, params, &lut);
-        let cyc_ct = CyclotomicCrtNtt::from_i8_cyclic_with_params(&digits, params);
+        let mut cyc_ct = CyclotomicCrtNtt::zero();
+        cyc_ct.assign_i8_cyclic_with_params(&digits, params);
         assert_eq!(
             cyc_ct.to_ring_cyclic::<F>(params),
             cyc_lut.to_ring_cyclic::<F>(params),
@@ -669,7 +670,7 @@ fn constant_time_i8_transforms_and_crt_reconstructions_match_clear() {
         );
 
         let mut wiped = cyc_ct.clone();
-        wiped.wipe();
+        zeroize::Zeroize::zeroize(&mut wiped);
         assert_eq!(wiped, CyclotomicCrtNtt::zero());
     }
 

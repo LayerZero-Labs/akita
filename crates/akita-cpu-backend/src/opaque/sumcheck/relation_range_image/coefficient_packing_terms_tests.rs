@@ -791,7 +791,7 @@ fn recursive_packing_phases_share_one_relation_authority() {
         .unwrap();
     let relation_groups = vec![PreparedRelationGroupPublic::new(
         akita_types::OpeningFamily::SubringCoefficientPacking(tables.clone()),
-        scalar_openings.clone(),
+        akita_types::Secret::new(scalar_openings.clone(), false),
     )];
     validate_prepared_relation_groups(
         &relation_groups,

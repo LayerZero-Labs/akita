@@ -1,16 +1,17 @@
 use super::coefficient_packing;
 use super::d_rows;
 use super::finalize::{RelationDQuotientWitness, RingRelationGroupWitness};
-use crate::opaque::{opening_data::OpeningData, OperationCtx, SubringCoefficientPackingPartials};
+use crate::opaque::{OperationCtx, SubringCoefficientPackingPartials};
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::AkitaError;
 use akita_params::CommittedGroupParams;
+use akita_types::Secret;
 use akita_types::{DigitBlocks, RingVec};
 use jolt_field::{CanonicalEncoding, Field};
 
 enum ConsumerOpeningKind<F: Field> {
     EvaluationTrace {
-        e_folded: OpeningData<RingVec<F>>,
+        e_folded: Secret<RingVec<F>>,
     },
     CoefficientPacking {
         partials_by_claim: Vec<SubringCoefficientPackingPartials<F>>,
@@ -19,7 +20,7 @@ enum ConsumerOpeningKind<F: Field> {
 
 /// Opaque consumer state joining prepared opening rows to their E digits.
 pub(crate) struct PreparedOpeningWitness<F: Field> {
-    e_hat: OpeningData<DigitBlocks>,
+    e_hat: Secret<DigitBlocks>,
     kind: ConsumerOpeningKind<F>,
 }
 
@@ -29,7 +30,7 @@ fn decompose_opening_rows<F: Field + CanonicalEncoding, const D: usize>(
     depth_open: usize,
     log_basis: u32,
     secret: bool,
-) -> Result<OpeningData<DigitBlocks>, AkitaError> {
+) -> Result<Secret<DigitBlocks>, AkitaError> {
     let params = BalancedDecomposePow2Params::new(depth_open, log_basis);
     let total_rows: usize = pre_folded_e.iter().map(|rows| rows.len()).sum();
     if role_subcolumns == 0 || !total_rows.is_multiple_of(role_subcolumns) {
@@ -40,10 +41,9 @@ fn decompose_opening_rows<F: Field + CanonicalEncoding, const D: usize>(
     let planes_per_semantic = role_subcolumns
         .checked_mul(depth_open)
         .ok_or_else(|| AkitaError::Internal("E digit block width overflow".into()))?;
-    let mut e_hat = OpeningData::new(
+    let mut e_hat = Secret::new(
         DigitBlocks::zeroed(vec![planes_per_semantic; total_rows / role_subcolumns], D)?,
         secret,
-        DigitBlocks::zeroize_digits,
     );
     let mut offset = 0usize;
     for folded_rows in pre_folded_e {
@@ -66,7 +66,7 @@ fn decompose_opening_rows<F: Field + CanonicalEncoding, const D: usize>(
 
 impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
     pub(crate) fn evaluation_trace<const D: usize>(
-        folded_by_claim: &OpeningData<Vec<RingVec<F>>>,
+        folded_by_claim: &Secret<Vec<RingVec<F>>>,
         role_subcolumns: usize,
         depth_open: usize,
         log_basis: u32,
@@ -82,16 +82,14 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
         let secret = folded_by_claim.is_secret();
         let e_hat =
             decompose_opening_rows::<F, D>(&typed, role_subcolumns, depth_open, log_basis, secret)?;
-        let mut coefficients =
-            Vec::with_capacity(folded_by_claim.iter().map(RingVec::coeff_len).sum());
+        let mut coefficients = Secret::new(
+            Vec::<F>::with_capacity(folded_by_claim.iter().map(RingVec::coeff_len).sum()),
+            secret,
+        );
         for rows in folded_by_claim.iter() {
             coefficients.extend_from_slice(rows.coeffs());
         }
-        let e_folded = OpeningData::new(
-            RingVec::from_coeffs(coefficients),
-            secret,
-            RingVec::zeroize_coeffs,
-        );
+        let e_folded = coefficients.map(RingVec::from_coeffs);
         Ok(Self {
             e_hat,
             kind: ConsumerOpeningKind::EvaluationTrace { e_folded },
@@ -121,7 +119,7 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
         })
     }
 
-    fn e_hat(&self) -> &OpeningData<DigitBlocks> {
+    fn e_hat(&self) -> &Secret<DigitBlocks> {
         &self.e_hat
     }
 
@@ -171,7 +169,7 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
 type PreparedGroupWitnessOutput<F, E> = (
     PreparedOpeningWitness<F>,
     akita_prover::backend::PreparedRelationOpening<F, E>,
-    Vec<E>,
+    Secret<Vec<E>>,
 );
 
 pub(super) fn prepare_group_opening_witness<F, E, const D: usize>(
@@ -188,7 +186,7 @@ where
 {
     let (opening, public) =
         handle.relation_opening::<D>(level, opening_batch, geometry, group_index, group_dims)?;
-    Ok((opening, public, handle.scalar_openings().to_vec()))
+    Ok((opening, public, handle.scalar_openings().clone()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -250,9 +248,9 @@ where
     let d_planes: &[[i8; D]] = hidden.as_deref().map_or(base_planes, Vec::as_slice);
     if d_row_len == 0 {
         let quotients = match relation_mode {
-            akita_params::RingRelationMode::QuotientLift => {
-                RelationDQuotientWitness::QuotientLift(RingVec::from_coeffs(Vec::new()))
-            }
+            akita_params::RingRelationMode::QuotientLift => RelationDQuotientWitness::QuotientLift(
+                Secret::new(RingVec::from_coeffs(Vec::new()), secret),
+            ),
             akita_params::RingRelationMode::ReducedEvaluation => {
                 RelationDQuotientWitness::ReducedEvaluation
             }
@@ -269,7 +267,10 @@ where
     )? {
         d_rows::RelationDRows::QuotientLift { reduced, quotients } => Ok((
             RingVec::from_ring_elems(&reduced),
-            RelationDQuotientWitness::QuotientLift(RingVec::from_ring_elems(&quotients)),
+            RelationDQuotientWitness::QuotientLift(Secret::new(
+                RingVec::from_ring_elems(&quotients),
+                quotients.is_secret(),
+            )),
         )),
         d_rows::RelationDRows::ReducedEvaluation { reduced } => Ok((
             RingVec::from_ring_elems(&reduced),

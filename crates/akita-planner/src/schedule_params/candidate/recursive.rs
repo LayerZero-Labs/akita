@@ -43,7 +43,7 @@ pub(crate) struct RecursiveCandidateRequest<'a> {
     /// ranks are still derived; only the approved split and slicing remain.
     pub(crate) guide: Option<CandidateLayoutGuide>,
     /// Whether this level is masked by a zero-knowledge cut.
-    pub(crate) masking: super::LevelMasking,
+    pub(crate) masking: akita_params::zk::ZkLevel,
 }
 
 #[derive(Clone, Copy)]
@@ -660,7 +660,7 @@ fn append_selective_l2_candidates(
     // its cap is sized for a retrying prover. The residual level is ℓ∞ only
     // too: the Σ-binding ranks price the ℓ∞ route alone.
     if !policy.selective_l2_response_model_enabled()
-        || !matches!(request.masking, super::LevelMasking::Clear)
+        || !matches!(request.masking, akita_params::zk::ZkLevel::Clear)
     {
         return Ok(());
     }
@@ -889,27 +889,29 @@ pub(crate) fn derive_fold_candidates(
     policy: FoldCandidatePolicy,
 ) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
     let (setup_prefix, relation_domain) = work.into_search_parts();
-    // A zero-knowledge schedule admits no setup prefix through the level after
-    // the cut, ℓ∞-only quotient folds at base 8 at masked levels, and a
-    // residual commitment with d_A = d_B = configured residual_ring_dimension
-    // at base 16; skip what admission would refuse.
+    // Skip what zero-knowledge admission would refuse: a setup prefix where
+    // the level forbids one, another open basis than the level's, a residual
+    // commitment without d_A = d_B = configured residual_ring_dimension, and
+    // a reduced-evaluation masked fold.
     let masking = request.masking;
     if !masking.allows_setup_prefix() && matches!(setup_prefix, RecursiveSetupPrefix::Search { .. })
+    {
+        return Ok(Vec::new());
+    }
+    if masking
+        .open_log_basis()
+        .is_some_and(|log_basis| request.log_basis_open != log_basis)
     {
         return Ok(Vec::new());
     }
     if let Some(config) = masking.residual_config() {
         if request.dimensions.d_a() != request.dimensions.d_b()
             || request.dimensions.d_a() != config.residual_ring_dimension()
-            || request.log_basis_open != akita_params::zk::BLINDING_LOG_BASIS
         {
             return Ok(Vec::new());
         }
     }
     let relation_domain = if masking.hiding() {
-        if request.log_basis_open != akita_params::zk::MASKED_LOG_BASIS {
-            return Ok(Vec::new());
-        }
         match relation_domain {
             RelationSearchDomain::QuotientOnly | RelationSearchDomain::QuotientAndReduced => {
                 RelationSearchDomain::QuotientOnly

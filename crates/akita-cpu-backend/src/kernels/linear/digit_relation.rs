@@ -2,9 +2,14 @@ use super::*;
 
 /// Both transform-domain products contributed by the ring-switch D role.
 pub(crate) struct DigitRelationRows<F: Field, const D: usize> {
+    /// The published rows `v`.
     pub(crate) negacyclic: Vec<CyclotomicRing<F, D>>,
-    pub(crate) cyclic: Vec<CyclotomicRing<F, D>>,
+    /// Secret when the digits are: the D quotients derive from these rows.
+    pub(crate) cyclic: Secret<Vec<CyclotomicRing<F, D>>>,
 }
+
+/// One accumulator per D row, wiped on drop when secret.
+type PartialRows<F, const D: usize> = Secret<Vec<CyclotomicRing<F, D>>>;
 
 pub(crate) fn digit_relation_matrix_extent(
     num_rows: usize,
@@ -41,24 +46,30 @@ pub(crate) fn digit_relation_rows_cached_prover_bounds<
                 digits,
                 log_basis,
             )?,
-            mat_vec_mul_ntt_single_i8_cyclic_ct(
-                cyclic_slot,
-                num_rows,
-                digits.len(),
-                digits,
-                log_basis,
-            )?,
+            Secret::new(
+                mat_vec_mul_ntt_single_i8_cyclic_ct(
+                    cyclic_slot,
+                    num_rows,
+                    digits.len(),
+                    digits,
+                    log_basis,
+                )?,
+                true,
+            ),
         )
     } else {
         (
             mat_vec_mul_ntt_single_i8(negacyclic_slot, num_rows, digits.len(), digits, log_basis)?,
-            mat_vec_mul_ntt_single_i8_cyclic(
-                cyclic_slot,
-                num_rows,
-                digits.len(),
-                digits,
-                log_basis,
-            )?,
+            Secret::new(
+                mat_vec_mul_ntt_single_i8_cyclic(
+                    cyclic_slot,
+                    num_rows,
+                    digits.len(),
+                    digits,
+                    log_basis,
+                )?,
+                false,
+            ),
         )
     };
     Ok(DigitRelationRows { negacyclic, cyclic })
@@ -151,7 +162,7 @@ fn digit_relation_rows_with_params<
     if num_rows == 0 {
         return Ok(DigitRelationRows {
             negacyclic: Vec::new(),
-            cyclic: Vec::new(),
+            cyclic: Secret::new(Vec::new(), secret),
         });
     }
     let width = digits.len();
@@ -165,17 +176,19 @@ fn digit_relation_rows_with_params<
 
     let (negacyclic, cyclic) = cfg_fold_reduce!(
         0..num_chunks,
-        || (
-            vec![CyclotomicRing::<F, D>::zero(); num_rows],
-            vec![CyclotomicRing::<F, D>::zero(); num_rows],
-        ),
-        |mut out: (Vec<CyclotomicRing<F, D>>, Vec<CyclotomicRing<F, D>>), chunk_idx| {
+        || -> (PartialRows<F, D>, PartialRows<F, D>) {
+            (
+                Secret::new(vec![CyclotomicRing::zero(); num_rows], secret),
+                Secret::new(vec![CyclotomicRing::zero(); num_rows], secret),
+            )
+        },
+        |mut out: (PartialRows<F, D>, PartialRows<F, D>), chunk_idx| {
             let start = chunk_idx * chunk_width;
             let end = (start + chunk_width).min(width);
-            let mut neg_accs = WipingNttVec::<W, K, D>::zeroed(num_rows, secret);
-            let mut cyc_accs = WipingNttVec::<W, K, D>::zeroed(num_rows, secret);
-            let mut rhs_neg = WipingNtt::<W, K, D>::zero(secret);
-            let mut rhs_cyc = WipingNtt::<W, K, D>::zero(secret);
+            let mut neg_accs = ntt_rows(num_rows, secret);
+            let mut cyc_accs = ntt_rows(num_rows, secret);
+            let mut rhs_neg = Secret::new(CyclotomicCrtNtt::<W, K, D>::zero(), secret);
+            let mut rhs_cyc = Secret::new(CyclotomicCrtNtt::<W, K, D>::zero(), secret);
 
             if let Some(lut) = lut.as_ref() {
                 for (column, digit) in digits.iter().enumerate().take(end).skip(start) {
@@ -243,15 +256,20 @@ fn digit_relation_rows_with_params<
             }
             out
         },
-        |mut left: (Vec<CyclotomicRing<F, D>>, Vec<CyclotomicRing<F, D>>), right| {
-            for (dst, src) in left.0.iter_mut().zip(right.0) {
-                *dst += src;
+        |mut left: (PartialRows<F, D>, PartialRows<F, D>), right| {
+            for (dst, src) in left.0.iter_mut().zip(right.0.iter()) {
+                *dst += *src;
             }
-            for (dst, src) in left.1.iter_mut().zip(right.1) {
-                *dst += src;
+            for (dst, src) in left.1.iter_mut().zip(right.1.iter()) {
+                *dst += *src;
             }
             left
         }
     );
-    Ok(DigitRelationRows { negacyclic, cyclic })
+    // The full negacyclic sum is the published `v`; only its partial sums
+    // were secret.
+    Ok(DigitRelationRows {
+        negacyclic: negacyclic.into_unwiped(),
+        cyclic,
+    })
 }

@@ -244,10 +244,7 @@ where
                         || partials
                             .iter()
                             .any(SubringCoefficientPackingPartials::is_secret);
-                    let mut openings = super::opening_data::OpeningData::coordinates(
-                        Vec::with_capacity(partials.len()),
-                        secret,
-                    );
+                    let mut openings = Secret::new(Vec::<E>::with_capacity(partials.len()), secret);
                     for p in &partials {
                         openings.push(
                             crate::arithmetic::coefficient_packing_fold::coefficient_packing_scalar_opening::<F, E>(
@@ -266,7 +263,7 @@ where
                         source,
                         tables,
                         partials,
-                        openings.take_coordinates(),
+                        openings,
                     ));
                 }
                 let (point, (folded, by_claim)) =
@@ -281,12 +278,18 @@ where
                         plan.alpha_bits(),
                     )?;
                 let inner = &plan.point()[..plan.point().len().min(plan.alpha_bits())];
-                let openings = folded
-                    .iter()
-                    .map(|row| {
-                        scalar_opening_from_folded_ring::<F, E, D>(row, &point, inner, plan.basis())
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                let mut openings = Secret::new(
+                    Vec::<E>::with_capacity(folded.len()),
+                    source.is_secret(binding),
+                );
+                for row in &folded {
+                    openings.push(scalar_opening_from_folded_ring::<F, E, D>(
+                        row,
+                        &point,
+                        inner,
+                        plan.basis(),
+                    )?);
+                }
                 Ok(crate::opaque::prepared_opening::evaluation_trace(
                     binding.clone(),
                     source,

@@ -262,7 +262,7 @@ impl<F: Field> OpaqueInnerRelationState<F> {
         self.material.rows()
     }
 
-    pub(crate) const fn rows_are_secret(&self) -> bool {
+    pub(crate) fn rows_are_secret(&self) -> bool {
         self.material.rows_are_secret()
     }
 

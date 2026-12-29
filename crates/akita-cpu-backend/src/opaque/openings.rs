@@ -187,11 +187,6 @@ where
         let binding = opening.operation_binding();
         self.validate_binding(&binding)?;
         binding.scope_lease().validate_context(context)?;
-        if opening.is_secret() && !plan.acceptance().suppress_diagnostics() {
-            return Err(AkitaError::InvalidInput(
-                "zero-knowledge fold probes must suppress response diagnostics".into(),
-            ));
-        }
         let (parameters, chunks) = self.admitted_group(&binding)?;
         let (negative, positive) = akita_params::sis::balanced_digit_representable_bounds(
             parameters.log_basis_open(),
@@ -254,12 +249,11 @@ where
                 // alone would permit combining different openings of one source.
                 fold_handle.bind(binding);
                 #[cfg(feature = "response-model-diagnostics")]
-                let diagnostics =
-                    if !opening.is_secret() && !plan.acceptance().suppress_diagnostics() {
-                        diagnostics.with_source_l2_sq(opening.source_l2_sq())
-                    } else {
-                        diagnostics
-                    };
+                let diagnostics = if opening.is_secret() {
+                    diagnostics
+                } else {
+                    diagnostics.with_source_l2_sq(opening.source_l2_sq())
+                };
                 FoldProbeOutcome::Accepted {
                     fold_handle,
                     diagnostics,

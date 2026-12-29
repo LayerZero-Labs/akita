@@ -538,9 +538,33 @@ where
             plan.relation_mode(),
             plan.compression().cloned(),
         )?;
+        let randomness_len = uncompressed.outer().randomness_coefficient_len()?;
+        let source_is_secret = resolved.iter().any(ResolvedCommitSource::is_secret);
+        if let Some(fused) = self.fused_for_plan(plan) {
+            // Fused operations run clear kernels only. Reject secret work
+            // before drawing coins, so a failed route consumes none.
+            if randomness_len != 0 || source_is_secret {
+                return Err(AkitaError::UnsupportedSchedule(
+                    "fused commitment routes do not support secret sources or hiding randomness"
+                        .into(),
+                ));
+            }
+            let output =
+                fused
+                    .stage
+                    .operation
+                    .commit_inner_outer(&binding, uncompressed, &resolved)?;
+            Self::validate_output_state(
+                &binding,
+                output.image(),
+                &fused.owner,
+                "fused inner/outer",
+            )?;
+            return Ok(output);
+        }
         // The randomness width is part of the plan, so a clear plan samples
         // nothing and keeps the commitment deterministic.
-        let randomness = match uncompressed.outer().randomness_coefficient_len()? {
+        let randomness = match randomness_len {
             0 => Zeroizing::new(Vec::new()),
             len => {
                 let log_basis = uncompressed.outer().randomness_log_basis().ok_or_else(|| {
@@ -557,26 +581,6 @@ where
                 coins.sample(len, log_basis)?
             }
         };
-        let source_is_secret = resolved.iter().any(ResolvedCommitSource::is_secret);
-        if let Some(fused) = self.fused_for_plan(plan) {
-            if !randomness.is_empty() {
-                return Err(AkitaError::UnsupportedSchedule(
-                    "fused commitment routes do not support hiding randomness".into(),
-                ));
-            }
-            let output =
-                fused
-                    .stage
-                    .operation
-                    .commit_inner_outer(&binding, uncompressed, &resolved)?;
-            Self::validate_output_state(
-                &binding,
-                output.image(),
-                &fused.owner,
-                "fused inner/outer",
-            )?;
-            return Ok(output);
-        }
         let inner_registration = self.split_inner()?;
         let outer_registration = self.split_outer()?;
         let inner = inner_registration.stage.operation.commit_inner(
@@ -1456,10 +1460,7 @@ mod tests {
         let hint = output.prover_state();
 
         assert_eq!(output.terminal_payload(), &expected_payload);
-        assert_eq!(
-            hint.inner_rows().unwrap().as_ref(),
-            expected_rows.as_slice()
-        );
+        assert_eq!(hint.inner_rows().unwrap().as_ref(), &expected_rows[..]);
         assert_eq!(
             hint.outer_compression_witness(plan.compression().unwrap())
                 .unwrap()

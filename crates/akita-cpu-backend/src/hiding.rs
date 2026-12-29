@@ -332,7 +332,7 @@ pub(crate) fn seeded_coins_for_test(seed: [u8; 32]) -> OwnedCoins {
 
 #[cfg(test)]
 #[path = "hiding_tests.rs"]
-mod integration_tests;
+pub(crate) mod integration_tests;
 
 #[cfg(test)]
 mod tests {

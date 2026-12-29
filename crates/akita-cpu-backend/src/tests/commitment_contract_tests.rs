@@ -226,7 +226,11 @@ fn run_custom_commit_source_contract() {
         portable_inner.ring_dimension(),
         resident_inner.ring_dimension()
     );
-    assert!(portable_inner == resident_inner);
+    assert_eq!(portable_inner.rows(), resident_inner.rows());
+    assert_eq!(
+        portable_inner.outer_randomness(),
+        resident_inner.outer_randomness()
+    );
 
     let relation_geometry = akita_params::RelationWitnessGeometry::for_level(
         &params,

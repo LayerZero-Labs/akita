@@ -5,13 +5,12 @@ use crate::commitment::{
     OuterCommitOperation, OuterCommitPlan, ResolvedCommitSource, StateOwnerCapability,
 };
 use crate::kernels::linear::{decompose_commit_block_rows_into, SecretDigitSpanSpec};
-use crate::opaque::opening_data::OpeningData;
 use crate::opaque::{CommitInnerPlan, DigitRowsComputeBackend};
-use crate::sources::block_digits::WipingRingDigits;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::{checked, AkitaError};
 use akita_params::dispatch_for_field;
 use akita_types::RingVec;
+use akita_types::Secret;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field, Unreduced, WithCommitAccumulator};
 use std::mem::size_of;
@@ -97,7 +96,7 @@ where
             let typed = rows.as_ring_slice::<D_A>().map_err(|_| {
                 AkitaError::Internal("resident inner commitment ring storage is invalid".into())
             })?;
-            let mut planes = WipingRingDigits::<i8, D_B>::zeroed(0, plane_count, secret);
+            let mut planes = Secret::new(vec![[0i8; D_B]; plane_count], secret);
             cfg_chunks_mut!(planes, per_block)
                 .zip(cfg_chunks!(typed, inner_plan.n_a))
                 .for_each(|(dst, rows)| {
@@ -193,8 +192,8 @@ impl<F: Field + 'static> CpuInnerImageStore<F> {
         &self,
         plan: &CommitInnerPlan,
         image: &BackendStateRef<InnerImage>,
-    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
-        let rows = self.owner.value::<OpeningData<Vec<RingVec<F>>>>(image)?;
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError> {
+        let rows = self.owner.value::<Secret<Vec<RingVec<F>>>>(image)?;
         crate::commitment::InnerRelationStateMaterial::validate_rows(
             plan,
             image.binding().source_count(),
@@ -212,17 +211,14 @@ impl<F: Field + 'static> CpuInnerImageStore<F> {
         &self,
         plan: &CommitInnerPlan,
         image: BackendStateRef<InnerImage>,
-    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError> {
         if image.binding().inner_plan() != plan {
             return Err(AkitaError::InvalidInput(
                 "CPU inner export plan disagrees with resident state".into(),
             ));
         }
         let source_count = image.binding().source_count();
-        match self
-            .owner
-            .try_unwrap::<OpeningData<Vec<RingVec<F>>>>(image)?
-        {
+        match self.owner.try_unwrap::<Secret<Vec<RingVec<F>>>>(image)? {
             Ok(rows) => {
                 crate::commitment::InnerRelationStateMaterial::validate_rows(
                     plan,
@@ -245,7 +241,7 @@ impl<F: Field + 'static> InnerImageExportOperation<F> for CpuInnerImageExporter<
         &self,
         plan: &CommitInnerPlan,
         image: &BackendStateRef<InnerImage>,
-    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError> {
         self.storage.export_rows(plan, image)
     }
 
@@ -253,7 +249,7 @@ impl<F: Field + 'static> InnerImageExportOperation<F> for CpuInnerImageExporter<
         &self,
         plan: &CommitInnerPlan,
         image: BackendStateRef<InnerImage>,
-    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError> {
         self.storage.consume_rows(plan, image)
     }
 }
@@ -342,7 +338,7 @@ where
                 }
                 inputs.push(*external.input());
             }
-            OpeningData::evaluation_rows(
+            Secret::new(
                 first
                     .operation()
                     .commit_group(plan, &inputs, self.prepared)?,
@@ -389,7 +385,7 @@ where
         &self,
         plan: &CommitInnerPlan,
         image: &crate::commitment::BackendStateRef<InnerImage>,
-    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError> {
         self.storage.export_rows(plan, image)
     }
 
@@ -397,7 +393,7 @@ where
         &self,
         plan: &CommitInnerPlan,
         image: BackendStateRef<InnerImage>,
-    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError> {
         self.storage.consume_rows(plan, image)
     }
 }
@@ -481,7 +477,7 @@ where
                 let witnesses = self
                     .inner_storage
                     .owner
-                    .value::<OpeningData<Vec<RingVec<F>>>>(image)?;
+                    .value::<Secret<Vec<RingVec<F>>>>(image)?;
                 let rows = witnesses.iter().collect::<Vec<_>>();
                 self.commit_rows(
                     &inner_plan,
@@ -568,7 +564,7 @@ mod tests {
         assert_eq!(rows[0].coeff_len(), 2 * 64);
         let resident_pointer = operation
             .owner()
-            .value::<OpeningData<Vec<RingVec<F>>>>(output.image())
+            .value::<Secret<Vec<RingVec<F>>>>(output.image())
             .unwrap()[0]
             .coeffs()
             .as_ptr();
@@ -577,7 +573,6 @@ mod tests {
             .unwrap();
         assert_eq!(moved[0].coeffs().as_ptr(), resident_pointer);
         assert!(!moved.is_secret());
-        crate::WIPED_INNER_BLOCKS.set(0);
         let hidden = trait_object
             .commit_inner(&binding, &plan, &resolved, true)
             .unwrap();
@@ -585,7 +580,6 @@ mod tests {
             .consume_inner_rows(&plan, hidden.into_image())
             .unwrap();
         assert!(private.is_secret());
-        assert_eq!(private, moved);
-        assert_eq!(crate::WIPED_INNER_BLOCKS.get(), 1);
+        assert_eq!(&*private, &*moved);
     }
 }

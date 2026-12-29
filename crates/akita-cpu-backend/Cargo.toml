@@ -24,7 +24,9 @@ jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", re
 ] }
 akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false }
-akita-types = { version = "0.1.0", path = "../akita-types", default-features = false }
+akita-types = { version = "0.1.0", path = "../akita-types", default-features = false, features = [
+  "prover",
+] }
 akita-params = { version = "0.1.0", path = "../akita-params", default-features = false }
 rand_core = "0.6"
 rayon = { version = "1.10", optional = true }

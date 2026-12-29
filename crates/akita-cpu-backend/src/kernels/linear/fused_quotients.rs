@@ -24,7 +24,7 @@ pub struct FusedQuotientRows<F: Field, const D: usize> {
 }
 
 struct FusedNttAccumulators<W: PrimeWidth, const K: usize, const D: usize> {
-    b: WipingNttVec<W, K, D>,
+    b: NttRows<W, K, D>,
     a_negacyclic: Vec<CyclotomicCrtNtt<W, K, D>>,
     a_cyclic: Vec<CyclotomicCrtNtt<W, K, D>>,
 }
@@ -240,7 +240,7 @@ impl<W: PrimeWidth, const K: usize, const D: usize> Drop for CyclicRunScratch<W,
     fn drop(&mut self) {
         if self.wipe_on_drop {
             for slot in &mut self.rhs {
-                slot.wipe();
+                slot.zeroize();
             }
         }
     }
@@ -439,7 +439,7 @@ fn fused_split_eq_quotients_one_shot<
     let accs = cfg_fold_reduce!(
         0..num_tiles,
         || FusedNttAccumulators {
-            b: WipingNttVec::zeroed(plan.n_b, plan.b_secret),
+            b: ntt_rows(plan.n_b, plan.b_secret),
             a_negacyclic: vec![zero.clone(); plan.n_a],
             a_cyclic: vec![zero.clone(); plan.n_a],
         },
@@ -610,7 +610,7 @@ fn accumulate_cyclic_i8_rows<
         || vec![CyclotomicRing::<F, D>::zero(); num_rows],
         |mut out: Vec<CyclotomicRing<F, D>>, chunk_idx| {
             let chunk = FusedQuotientPlan::chunk_range(rhs_len, chunk_width, chunk_idx);
-            let mut accs = WipingNttVec::<W, K, D>::zeroed(num_rows, plan.b_secret);
+            let mut accs = ntt_rows(num_rows, plan.b_secret);
             let mut scratch = CyclicRunScratch::new(dot_batch, plan.b_secret);
             accumulate_cyclic_i8_runs(
                 source,

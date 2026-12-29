@@ -3,8 +3,6 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(crate) enum I8CommitPolicy {
     Dense,
-    /// Keep the dense cache selection and protect both digit widths.
-    PrivateDense,
     Recursive {
         raw: bool,
     },
@@ -291,7 +289,7 @@ pub(super) fn mat_vec_mul_blocks_i8_with_params_impl<
             (
                 source.i8_scratch(shape, max_rings),
                 (0..num_live_blocks)
-                    .map(|_| WipingNttVec::<W, K, D>::zeroed(scratch_len, constant_time))
+                    .map(|_| ntt_rows(scratch_len, constant_time))
                     .collect::<Vec<_>>(),
                 vec![0usize; num_live_blocks],
             )

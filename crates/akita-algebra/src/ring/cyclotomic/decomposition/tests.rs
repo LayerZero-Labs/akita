@@ -391,6 +391,25 @@ fn check_i32_signed_ring<F: Field + CanonicalEncoding, const D: usize>(ring: [i3
             let params = BalancedDecomposePow2Params::<F>::new(levels, log_basis);
             let mut expected = vec![[0i16; D]; levels];
             field_ring.balanced_decompose_pow2_i16_into(&mut expected, &params);
+            let mut secret = vec![[1i16; D]; levels];
+            field_ring.balanced_decompose_pow2_i16_secret_into(&mut secret, &params);
+            assert_eq!(
+                secret, expected,
+                "secret: basis={log_basis} levels={levels}"
+            );
+            if log_basis <= 8 {
+                let mut secret = vec![[1i8; D]; levels];
+                balanced_decompose_coefficients_pow2_i8_secret_into(
+                    field_ring.coefficients(),
+                    secret.as_flattened_mut(),
+                    &params,
+                );
+                let narrowed = expected.iter().map(|plane| plane.map(|d| d as i8));
+                assert!(
+                    secret.iter().copied().eq(narrowed),
+                    "secret i8: basis={log_basis}"
+                );
+            }
             let mut actual = vec![[1i16; D]; levels];
             params.decompose_small_signed_into(&ring, &mut actual);
             assert_eq!(actual, expected, "i32: basis={log_basis} levels={levels}");

@@ -1,5 +1,6 @@
 use super::*;
 
+use akita_params::zk::ZkLevel;
 pub(crate) use akita_schedules::planner_support::planned_next_witness_len;
 use akita_schedules::planner_support::{
     projected_collision_role_price, selective_l2_inner_matrix, sis_key_at_dimension,
@@ -27,93 +28,7 @@ pub(crate) struct AbCommitmentCandidateRequest<'a> {
     /// Optional typed-model cap for the Linf response. The universal policy
     /// remains the dominance guard.
     pub(crate) modeled_linf_cap: Option<u128>,
-    pub(crate) masking: LevelMasking,
-}
-
-/// How a planned fold level sits relative to a zero-knowledge cut.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum LevelMasking {
-    Clear,
-    /// The level's witness-carrying B slices and its D image carry hiding
-    /// randomness, every group's fold response is one-shot and sized for the
-    /// carried target, and it uses the ℓ∞ route, the quotient relation, and
-    /// base 8. A setup prefix it consumes (when allowed by
-    /// [`akita_params::AkitaZkConfig::allows_setup_prefix_at`]) is public and
-    /// carries no randomness.
-    Masked {
-        target: FoldFailureTarget,
-        allows_setup_prefix: bool,
-    },
-    /// The clear level after the cut: it opens the residual commitment
-    /// (`d_A = d_B = config.residual_ring_dimension()`, one outer slice, base
-    /// 16, hidden by `r_res`, Σ-binding for `config.response_digits()`) and
-    /// consumes no setup prefix, so the cut runs no Stage 3.
-    AfterCut(akita_params::AkitaZkConfig),
-}
-
-impl LevelMasking {
-    /// The masking of fold `level` under `zk`, folding `witness_groups`
-    /// groups that carry witness data.
-    pub(crate) fn at(
-        zk: Option<akita_params::zk::ZkOpeningSchedule>,
-        level: usize,
-        witness_groups: usize,
-    ) -> Result<Self, AkitaError> {
-        Ok(match zk {
-            Some(zk) if zk.masks(level) => Self::Masked {
-                target: zk.fold_failure_target(witness_groups)?,
-                allows_setup_prefix: zk.config().allows_setup_prefix_at(level),
-            },
-            Some(zk) if level == zk.cut_level() as usize + 1 => Self::AfterCut(zk.config()),
-            _ => Self::Clear,
-        })
-    }
-
-    pub(crate) const fn hiding(self) -> bool {
-        matches!(self, Self::Masked { .. })
-    }
-
-    pub(crate) const fn allows_setup_prefix(self) -> bool {
-        match self {
-            Self::Clear => true,
-            Self::Masked {
-                allows_setup_prefix,
-                ..
-            } => allows_setup_prefix,
-            Self::AfterCut(_) => false,
-        }
-    }
-
-    pub(crate) const fn residual_config(self) -> Option<akita_params::AkitaZkConfig> {
-        match self {
-            Self::AfterCut(config) => Some(config),
-            Self::Clear | Self::Masked { .. } => None,
-        }
-    }
-
-    pub(crate) const fn opens_residual(self) -> bool {
-        self.residual_config().is_some()
-    }
-
-    /// Whether the level may end the schedule: a masked level's witness and
-    /// the residual commitment's opening must be folded, never sent.
-    pub(crate) const fn allows_terminal(self) -> bool {
-        matches!(self, Self::Clear)
-    }
-
-    /// Whether the commitment this level consumes carries B hiding
-    /// randomness: every masked level's, and at the level after the cut the
-    /// residual commitment's `r_res`, at the residual alphabet.
-    pub(crate) const fn hides_outer(self) -> bool {
-        matches!(self, Self::Masked { .. } | Self::AfterCut(_))
-    }
-
-    pub(crate) const fn failure_target(self) -> FoldFailureTarget {
-        match self {
-            Self::Clear | Self::AfterCut(_) => FoldFailureTarget::PerAttempt,
-            Self::Masked { target, .. } => target,
-        }
-    }
+    pub(crate) masking: ZkLevel,
 }
 
 pub(crate) struct AbCommitmentCandidate {
@@ -141,7 +56,7 @@ pub(super) struct InnerCommitmentCandidateRequest<'a> {
     pub(super) width_s: usize,
     /// Optional per-attempt typed-model cap for the Linf response.
     pub(super) modeled_linf_cap: Option<u128>,
-    pub(super) masking: LevelMasking,
+    pub(super) masking: ZkLevel,
 }
 
 pub(super) struct InnerCommitmentCandidate {
@@ -163,25 +78,6 @@ pub(super) struct OuterCommitmentCandidateRequest<'a> {
     /// The residual commitment after a zero-knowledge cut: B is priced at its
     /// Σ-binding rank for this [`akita_params::AkitaZkConfig`] too.
     sigma_binding: Option<akita_params::AkitaZkConfig>,
-}
-
-/// Hiding-randomness columns for an image of `rows` rings of `ring_dim`
-/// coefficients, drawn from the balanced `2^log_basis` alphabet.
-fn hiding_columns(
-    rows: usize,
-    ring_dim: usize,
-    modulus: akita_params::SisModulusProfileId,
-    log_basis: u32,
-) -> Result<usize, AkitaError> {
-    akita_params::zk::blinding_cols_for(
-        akita_params::zk::HiddenImage {
-            rows,
-            ring_dim,
-            modulus,
-            hidden: akita_params::zk::HiddenRows::None,
-        },
-        akita_params::zk::DigitAlphabet { log_basis },
-    )
 }
 
 /// `key`'s matrix of `width` columns at the larger of its SIS floor and its
@@ -260,7 +156,12 @@ pub(crate) fn price_with_hiding_randomness<M>(
         if !hiding {
             return Ok(Some((matrix, 0)));
         }
-        let needed = hiding_columns(output_rank(&matrix), ring_dim, modulus, log_basis)?;
+        let needed = akita_params::zk::image_blinding_cols(
+            output_rank(&matrix),
+            ring_dim,
+            modulus,
+            log_basis,
+        )?;
         if needed == randomness {
             return Ok(Some((matrix, randomness)));
         }
