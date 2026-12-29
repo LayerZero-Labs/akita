@@ -250,6 +250,86 @@ fn evaluate_mle_high_to_low(digits: &[i8], point: &[F]) -> F {
     layer[0]
 }
 
+type Rq<const D: usize> = akita_algebra::CyclotomicRing<F, D>;
+
+/// Checks that the exported residual opens `u_res` with schoolbook ring
+/// products over the setup matrix, without the backend's kernels:
+/// `A·w_k = G·t_hat_res` for every block and
+/// `[B | B′](t_hat_res, r_res) = u_res`. The digit orders are
+/// `ResidualWitness`'s.
+fn assert_residual_opens_commitment<const D: usize>(
+    setup: &akita_types::AkitaExpandedSetup<F>,
+    profile: &akita_params::GroupCommitPhaseParams,
+    residual: &akita_prover::ResidualOpening<F, E>,
+) {
+    let rings = |digits: &[i8]| -> Vec<Rq<D>> {
+        digits
+            .chunks(D)
+            .map(|chunk| {
+                Rq::<D>::from_coefficients(std::array::from_fn(|k| {
+                    chunk
+                        .get(k)
+                        .map_or_else(F::zero, |&digit| F::from_i64(i64::from(digit)))
+                }))
+            })
+            .collect()
+    };
+    let mat_vec = |rows: usize, cols: usize, input: &[Rq<D>]| -> Vec<Rq<D>> {
+        let matrix = setup.shared_matrix().ring_view::<D>(rows, cols).unwrap();
+        let matrix = matrix.as_slice();
+        (0..rows)
+            .map(|row| {
+                let mut out = Rq::<D>::zero();
+                for (col, value) in input.iter().enumerate().take(cols) {
+                    out += matrix[row * cols + col] * *value;
+                }
+                out
+            })
+            .collect()
+    };
+    let n_a = profile.inner.matrix.output_rank();
+    let block_width = profile.inner.matrix.input_width();
+    let live_blocks = profile.blocks.live_blocks;
+    let digits = profile.outer.digits.num_digits;
+    let gadget = F::from_u64(1u64 << profile.outer.digits.log_basis);
+    assert_eq!(residual.t_hat_log_basis, profile.outer.digits.log_basis);
+
+    let w_k = rings(&residual.w_k);
+    let t_hat = rings(&residual.t_hat_res);
+    assert!(w_k.len() <= live_blocks * block_width);
+    assert_eq!(residual.t_hat_res.len(), live_blocks * n_a * digits * D);
+    for block in 0..live_blocks {
+        let start = (block * block_width).min(w_k.len());
+        let end = ((block + 1) * block_width).min(w_k.len());
+        let t = mat_vec(n_a, block_width, &w_k[start..end]);
+        for (row, t_row) in t.iter().enumerate() {
+            let planes = &t_hat[(block * n_a + row) * digits..][..digits];
+            let recomposed = planes
+                .iter()
+                .rev()
+                .fold(Rq::<D>::zero(), |acc, plane| acc.scale(&gadget) + *plane);
+            assert_eq!(
+                &recomposed, t_row,
+                "t_hat_res must decompose A·w_k at block {block}, row {row}"
+            );
+        }
+    }
+
+    let mut outer_input = t_hat;
+    outer_input.extend(rings(&residual.r_res));
+    let cols = profile.outer.matrix.input_width();
+    assert_eq!(residual.r_res.len() % D, 0);
+    assert_eq!(outer_input.len(), cols);
+    let u_res: Vec<F> = mat_vec(profile.outer.matrix.output_rank(), cols, &outer_input)
+        .iter()
+        .flat_map(|ring| ring.coefficients().iter().copied())
+        .collect();
+    assert_eq!(
+        u_res, residual.residual_commitment,
+        "[B | B'](t_hat_res, r_res) must equal u_res"
+    );
+}
+
 #[test]
 fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
     common::init_rayon_pool();
@@ -519,6 +599,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         let subscriber =
             tracing_subscriber::registry().with(EnergyLeakGuard(energy_events.clone()));
         let backend = SecretCheckingBackend::new(backend);
+        let wiped_before = wiped_evaluations();
         let (residual, auxiliary) = tracing::subscriber::with_default(subscriber, || {
             prove_masked_prefix::<TestZkOneHot, _, _>(
                 setup.expanded.descriptor(),
@@ -534,6 +615,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             )
         })
         .expect("prove_masked_prefix");
+        let proof_wipes = wiped_evaluations() - wiped_before;
         assert_eq!(
             energy_events.load(std::sync::atomic::Ordering::SeqCst),
             0,
@@ -1160,6 +1242,87 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 );
             }
         }
+
+        // (f) The backend rejects the one-shot fold response at the cut. The
+        //     prover ends with FoldOverflow and wipes the claims and the
+        //     prepared openings. The pads and the transcript are spent: a
+        //     retry on them runs out of base pads instead of reusing one, so
+        //     the caller must restart with new pads and a new transcript.
+        {
+            let cut = zk_cfg.cut_level();
+            let mut spent_pads =
+                CommittedPads::uncommitted(layout.clone(), pads.pads().to_vec()).unwrap();
+            let mut spent_state = new_prover_channel(DOMAIN);
+            let (spent_claims, _) =
+                mask_and_bind_claims::<F, F, _, _>(&mut spent_state, &mut spent_pads, &evaluations)
+                    .unwrap();
+            let overflow_wiped_before = wiped_evaluations();
+            let secret_before = backend.secret_openings_seen();
+            backend.reject_next_fold_at(cut);
+            let err = prove_masked_prefix::<TestZkOneHot, _, _>(
+                setup.expanded.descriptor(),
+                &catalog,
+                &backend,
+                &prefixes,
+                make_opening(),
+                &spent_claims,
+                &mut spent_pads,
+                &mut spent_state,
+                &compressor,
+                BasisMode::Lagrange,
+            )
+            .err()
+            .expect("a rejected one-shot fold response must fail the proof");
+            assert!(
+                matches!(err, FoldResponseError::FoldOverflow { level } if level == cut),
+                "expected FoldOverflow at the cut, got {err}"
+            );
+            assert!(!backend.fold_rejection_pending());
+            // The failed proof wipes the root claims and the claim of every
+            // recursive level up to the cut, as the honest proof does.
+            let failed_wipes = wiped_evaluations() - overflow_wiped_before;
+            assert_eq!(failed_wipes, proof_wipes);
+            assert_eq!(failed_wipes, NUM_POLYS + cut as usize);
+            assert!(
+                backend.secret_openings_seen() - secret_before > cut as usize,
+                "every masked level up to the cut must prepare secret openings"
+            );
+            let spent = spent_pads.mask(&[]).unwrap().0.start;
+            assert!(
+                spent > NUM_POLYS && spent <= layout.auxiliary.start,
+                "the levels before the cut must have used base pads"
+            );
+            let err = prove_masked_prefix::<TestZkOneHot, _, _>(
+                setup.expanded.descriptor(),
+                &catalog,
+                &backend,
+                &prefixes,
+                make_opening(),
+                &spent_claims,
+                &mut spent_pads,
+                &mut spent_state,
+                &compressor,
+                BasisMode::Lagrange,
+            )
+            .err()
+            .expect("a retry on spent pads must fail");
+            assert!(
+                matches!(err, FoldResponseError::Akita(AkitaError::InvalidSetup(_))),
+                "expected InvalidSetup on a retry with spent pads, got {err}"
+            );
+        }
+
+        let profile = &geometry.profile;
+        akita_params::dispatch_for_field!(
+            akita_params::ProtocolDispatchSlot::Role(akita_params::RingRole::Inner),
+            F,
+            profile.inner.matrix.ring_dimension(),
+            |D| {
+                assert_residual_opens_commitment::<D>(&setup.expanded, profile, &residual);
+                Ok::<(), AkitaError>(())
+            }
+        )
+        .unwrap();
 
         let direct_mle = evaluate_mle_high_to_low(&residual.w_k, residual.point.as_slice());
         assert_eq!(

@@ -1,7 +1,8 @@
 //! Wrapper around `CpuBackend<F, E>` that verifies every
 //! `PreparedGroupOpening` returned by `prepare_openings` on a ZK schedule
-//! retains wiping secret storage (`is_secret()`) and exercises mid-batch
-//! failures on both commitment and recursive witness openings.
+//! retains wiping secret storage (`is_secret()`), exercises mid-batch
+//! failures on both commitment and recursive witness openings, and can reject
+//! one fold probe to force a fold overflow.
 
 use super::{E, F};
 use akita_config::{CommitmentConfig, TrustedScheduleCatalog};
@@ -30,7 +31,7 @@ use akita_prover::backend::{
 };
 use akita_types::{AkitaSetupDescriptor, Commitment, RingRelationInstance, RingVec};
 use jolt_poly::UnivariatePoly;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 type Cpu = CpuBackend<F, E>;
 
@@ -39,6 +40,8 @@ pub(super) struct SecretCheckingBackend {
     secret_openings_seen: AtomicUsize,
     commitment_mid_batch_checked: AtomicBool,
     witness_mid_batch_checked: AtomicBool,
+    /// The fold level whose next probe is rejected, or `u32::MAX` for none.
+    reject_fold_level: AtomicU32,
 }
 
 impl SecretCheckingBackend {
@@ -48,7 +51,19 @@ impl SecretCheckingBackend {
             secret_openings_seen: AtomicUsize::new(0),
             commitment_mid_batch_checked: AtomicBool::new(false),
             witness_mid_batch_checked: AtomicBool::new(false),
+            reject_fold_level: AtomicU32::new(u32::MAX),
         }
+    }
+
+    /// Reject the next fold probe at `level`, as if its response overflowed.
+    pub(super) fn reject_next_fold_at(&self, level: u32) {
+        self.reject_fold_level.store(level, Ordering::SeqCst);
+    }
+
+    /// Whether a rejection set by [`Self::reject_next_fold_at`] is still
+    /// waiting for its probe.
+    pub(super) fn fold_rejection_pending(&self) -> bool {
+        self.reject_fold_level.load(Ordering::SeqCst) != u32::MAX
     }
 
     pub(super) fn secret_openings_seen(&self) -> usize {
@@ -186,6 +201,14 @@ impl OpaqueOpeningKernel<F, E> for SecretCheckingBackend {
         opening: &Self::PreparedOpeningHandle,
         plan: &ValidatedFoldProbePlan<'_>,
     ) -> Result<FoldProbeOutcome<Self::AcceptedFoldHandle>, AkitaError> {
+        let level = context.fold_level();
+        if self
+            .reject_fold_level
+            .compare_exchange(level, u32::MAX, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return Ok(FoldProbeOutcome::Rejected);
+        }
         self.inner.probe_opening_fold(context, opening, plan)
     }
 }
