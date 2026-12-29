@@ -11,7 +11,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CERTIFICATE_ROOT = REPO_ROOT / "scripts" / "projection_certificates"
 
-# One topology in the format of plan.rs: FB 4g x (64, 64) with its tier table. At grid
+# One topology in the format of plan/topologies.rs: FB 4g x (64, 64) with its tier table. At grid
 # exponent 595 its rho_lb_num is floor(2^64 rho), so adding one breaks rho_lb <= rho. At
 # exponent 610 the bound over all four groups is about 2^-85 under FastBool's scalar and
 # 2^-53 under Aerie's, far above 2^-136.
@@ -37,6 +37,7 @@ pub const TOPOLOGY_FIXTURE: CertifiedTopology = CertifiedTopology {
 # them rounded down to two:
 # (topology, bits at (21/40, 3), verdict, bits at (681/1250, 25123/10000), verdict).
 PINNED_TOPOLOGY_BITS = [
+    ("TOPOLOGY_4L_4X_43_43_43_40", "143.015", "certified", "135.884", "not certified"),
     ("TOPOLOGY_3L_4X_43_43_40", "143.065", "certified", "135.927", "not certified"),
     ("TOPOLOGY_2L_4X_43_40", "143.215", "certified", "135.957", "not certified"),
     ("TOPOLOGY_2L_4X_64_64", "120.646", "not certified", "136.140", "certified"),
@@ -44,6 +45,12 @@ PINNED_TOPOLOGY_BITS = [
     ("TOPOLOGY_2L_2X_128_128", "121.231", "not certified", "137.183", "certified"),
     ("TOPOLOGY_2L_1X_384_384", "88.643", "not certified", "137.359", "certified"),
     ("TOPOLOGY_2L_1X_512_512", "66.297", "not certified", "145.104", "certified"),
+    ("TOPOLOGY_2L_12X_15_14", "138.575", "certified", "132.410", "not certified"),
+    ("TOPOLOGY_3L_12X_15_16_14", "138.459", "certified", "131.795", "not certified"),
+    ("TOPOLOGY_4L_12X_15_18_18_14", "138.315", "certified", "132.084", "not certified"),
+    ("TOPOLOGY_4L_12X_15_22_22_14", "137.740", "certified", "132.363", "not certified"),
+    ("TOPOLOGY_5L_12X_15_18_18_18_14", "138.418", "certified", "131.921", "not certified"),
+    ("TOPOLOGY_6L_12X_15_22_22_22_22_14", "136.734", "certified", "132.314", "not certified"),
 ]
 FIXTURE_EXPONENT = 595
 FIXTURE_RHO_LB_NUM = 1_573_536_916_251_643_566_847
@@ -95,7 +102,7 @@ class ProjectionCertificateTests(unittest.TestCase):
     def test_pinned_topologies(self) -> None:
         result = run("topology_bound.py")
         self.assert_passes(result)
-        self.assertEqual(result.stdout.count("FastBool's exponent reproduced: True"), 7)
+        self.assertEqual(result.stdout.count("FastBool's exponent reproduced: True"), 14)
         rows = re.findall(
             r"^(TOPOLOGY_\w+):.*\n"
             r"    K = 21/40, t = 3: ([\d.]+) bits with the collapse term \(([a-z ]+)\)\n"

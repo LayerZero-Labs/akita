@@ -23,6 +23,7 @@ serde = { version = "1", default-features = false, features = [
 shake = { version = "0.1.0", default-features = false }
 
 [dev-dependencies]
+criterion = "0.8"
 rand_chacha = "0.3"
 
 [features]
@@ -35,6 +36,10 @@ parallel = ["simd", "dep:rayon", "jolt-field/parallel"]
 # the CPU backend's `parallel` turn that on. `simd` and `parallel` leave the
 # evaluator as it is.
 verifier-parallel = ["dep:rayon"]
+
+[[bench]]
+name = "projection_layouts"
+harness = false
 
 [lints]
 workspace = true
