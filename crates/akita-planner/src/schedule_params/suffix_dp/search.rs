@@ -261,12 +261,6 @@ fn price_planned_fold_candidate(
             prune_direct_edge,
         },
     )?;
-    for child in [&children.direct, &children.offloaded]
-        .into_iter()
-        .flatten()
-    {
-        frontiers.note_setup_field_elements(child.largest_setup_field_elements);
-    }
     price_level_candidate_with_children(
         ctx,
         state,
@@ -288,7 +282,6 @@ fn price_planned_fold_candidate(
 }
 
 fn finish_state(retains_setup_projection: bool, frontiers: StateFrontiers) -> SuffixResult {
-    let largest_setup_field_elements = frontiers.largest_setup_field_elements;
     let mut payload_only = BTreeMap::new();
     let mut setup_and_payload = BTreeMap::new();
     for (key, choices) in frontiers.projected.by_parent_cost {
@@ -304,7 +297,6 @@ fn finish_state(retains_setup_projection: bool, frontiers: StateFrontiers) -> Su
     SuffixResult {
         payload_only,
         setup_and_payload,
-        largest_setup_field_elements,
     }
 }
 
@@ -387,18 +379,19 @@ pub(super) fn process_candidate_batch(
         let natural_len = active_setup_field_len(&candidate, opening_layout)?;
         price_terminal_candidate(ctx, state, query_search, &candidate, natural_len, frontiers)?;
     }
-    // A fold whose own level setup exceeds the budget fits no schedule.
-    let mut folds = Vec::with_capacity(generated_folds.len());
-    for candidate in generated_folds {
-        let level_setup = level_setup_field_elements(&candidate.params)?;
-        frontiers.note_setup_field_elements(level_setup);
-        if ctx
-            .setup_field_budget
-            .is_none_or(|budget| budget.admits(level_setup))
-        {
-            folds.push(candidate);
+    let folds = match ctx.setup_field_budget {
+        // A fold whose own level setup exceeds the budget fits no schedule.
+        Some(budget) => {
+            let mut admitted = Vec::new();
+            for candidate in generated_folds {
+                if budget.admits(level_setup_field_elements(&candidate.params)?) {
+                    admitted.push(candidate);
+                }
+            }
+            admitted
         }
-    }
+        None => generated_folds,
+    };
     let candidates_with_source = attach_source_moments(ctx, state, is_root_level, folds)?;
     // Complete-root candidates are traversed in exact lower-bound order.
     // Recursive states do not have that global admission rule and retain
@@ -462,9 +455,8 @@ pub(crate) fn derive_selected_suffix_schedule(
     let memo_key = state.memo_key(policy);
     // Memo entries are objective optima under the context's setup budget,
     // independent of any root query-prefix restriction. The setup budget is
-    // not part of the memo key, so a memo outlives its budget only through
-    // `ScheduleMemo::reusable_under`; the V6 planner builds a fresh memo for
-    // every budget pass. A restricted caller
+    // not part of the memo key, so a memo must not outlive its budget; the V6
+    // planner builds a fresh memo for every budget pass. A restricted caller
     // reuses the cached result when it fits its exact root prefix; otherwise
     // it recomputes this state locally and never replaces the primary entry.
     if let QuerySearch::Restricted(prefix) = &query_search {

@@ -83,14 +83,9 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
                     }
                 }
             }
-            // The tag names the search space of `ProjectedResponseDigits::full_search`;
-            // a change to that space takes a new tag.
-            ProjectedL2Levels::Full => bytes.extend_from_slice(b"projected-l2-full-search-v1"),
-            // The tag names the planner's guided candidate rule; a change to
-            // that rule takes a new tag. The priors table the rule reads is
-            // planner data, which the catalog check regenerates against.
-            ProjectedL2Levels::Guided => bytes.extend_from_slice(b"projected-l2-guided-v1"),
-            // As for `Full`, with chained projected-L2 levels.
+            // The tag names the planner's every-level search space (its
+            // response digits table and chained projected-L2 levels); a
+            // change to that space takes a new tag.
             ProjectedL2Levels::Every => bytes.extend_from_slice(b"projected-l2-every-level-v1"),
         }
         write_u64(&mut bytes, placement.outer_opening_ring_dims.len() as u64);
@@ -243,11 +238,6 @@ mod tests {
             outer_opening_ring_dims,
             opening_basis_range: (3, 6),
         };
-        let full = |outer_opening_ring_dims| ProjectedL2Placement {
-            levels: ProjectedL2Levels::Full,
-            outer_opening_ring_dims,
-            opening_basis_range: (3, 6),
-        };
         let placed = [
             at(2, digit_norm(2, 8), &[64]),
             at(2, digit_norm(2, 8), &[64, 128]),
@@ -259,16 +249,14 @@ mod tests {
             // encode alike.
             at(2, ProjectedResponseDigits::Direct, &[1, 64]),
             at(2, digit_norm(1, 2), &[64]),
-            full(&[64]),
-            full(&[64, 128]),
             ProjectedL2Placement {
-                levels: ProjectedL2Levels::Guided,
+                levels: ProjectedL2Levels::Every,
                 outer_opening_ring_dims: &[64],
                 opening_basis_range: (3, 6),
             },
             ProjectedL2Placement {
                 levels: ProjectedL2Levels::Every,
-                outer_opening_ring_dims: &[64],
+                outer_opening_ring_dims: &[64, 128],
                 opening_basis_range: (3, 6),
             },
         ]
@@ -315,14 +303,6 @@ mod tests {
         assert_eq!(
             hex(at(ProjectedResponseDigits::Direct)),
             "8af1a241d63e9f0744c904c89b4daf17909be4d401b6ffd5339b344e8c626612"
-        );
-        assert_eq!(
-            hex(ProjectedL2Levels::Full),
-            "19dca663a5e0cb4c7f25bdfa3a068ecc280072b61e0daab7ce389101e852d902"
-        );
-        assert_eq!(
-            hex(ProjectedL2Levels::Guided),
-            "7309e7e81f5eb43b414cf375d0724fd4eb31413db284b343643ac25fb60df720"
         );
         assert_eq!(
             hex(ProjectedL2Levels::Every),

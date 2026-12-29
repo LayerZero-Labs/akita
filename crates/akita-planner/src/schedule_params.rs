@@ -78,7 +78,7 @@ pub(crate) use candidate::{
     derive_unpruned_fold_candidates_for_oracle, derive_unpruned_terminal_candidates_for_oracle,
 };
 pub(crate) use objective::{select_complete_candidate, CompleteObjectiveBound};
-pub(crate) use projected_offer::{GuidedForm, ProjectedL2Offer, ProjectedSplit, ProjectedSplits};
+pub(crate) use projected_offer::ProjectedL2Offer;
 pub use projected_offer::{ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
 #[cfg(feature = "test-support")]
 pub use relation_transition::TestRelationModeFilter;
@@ -126,10 +126,7 @@ impl ProjectedL2Route {
             #[cfg(any(test, feature = "test-support"))]
             (Self::Required(_), ProjectedL2Levels::At { fold_level, .. }) => Some(fold_level),
             #[cfg(any(test, feature = "test-support"))]
-            (
-                Self::Required(_),
-                ProjectedL2Levels::Full | ProjectedL2Levels::Guided | ProjectedL2Levels::Every,
-            ) => None,
+            (Self::Required(_), ProjectedL2Levels::Every) => None,
         }
     }
 

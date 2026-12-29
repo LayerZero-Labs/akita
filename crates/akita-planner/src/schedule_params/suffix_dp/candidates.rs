@@ -1037,7 +1037,7 @@ mod tests {
             relation_traversal_order: super::super::RelationTraversalOrder::Canonical,
             relation_mode_filter: super::super::RelationModeFilter::All,
             projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
-            projected_l2_offer: policy.projected_l2.and_then(|placement| {
+            projected_l2_offer: policy.projected_l2.map(|placement| {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
             projected_l2_replay: None,

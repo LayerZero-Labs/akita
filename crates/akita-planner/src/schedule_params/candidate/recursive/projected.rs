@@ -528,7 +528,7 @@ impl RecursiveCandidateContext<'_, '_> {
 /// [`ProjectedLevel::inner_routes`] offers, and B over A's rank.
 pub(crate) fn projected_root_forms(
     policy: &PlannerPolicy,
-    offer: ProjectedL2Offer<'_>,
+    offer: ProjectedL2Offer,
     opening: PlannerOpeningCandidate,
     seed: &CommittedGroupParams,
     source_contract: CommittedSourceContract,
@@ -543,15 +543,7 @@ pub(crate) fn projected_root_forms(
         return Ok(Vec::new());
     }
     let mut forms = Vec::new();
-    for (response_digits, splits) in offer.forms_at(0) {
-        if let ProjectedSplits::Only(split) = splits {
-            if split.log_basis_open != log_basis_open
-                || split.dimensions != seed.role_dims()
-                || split.positions_per_block != seed.blocks().positions_per_block
-            {
-                continue;
-            }
-        }
+    for response_digits in offer.response_digits_at(0) {
         let level = ProjectedLevel {
             policy,
             fold_level: 0,
@@ -624,8 +616,8 @@ enum ProjectedLevelRefusal {
 
 /// A level that may carry projected-L2 forms ([`eligibility`]).
 struct EligibleLevel {
-    /// The response digits and splits the search offers at the level.
-    forms: Vec<(ProjectedResponseDigits, ProjectedSplits)>,
+    /// The response digits the search offers at the level.
+    response_digits: Vec<ProjectedResponseDigits>,
     /// The bound of the witness the level reads.
     predecessor: WitnessCoeffBound,
     /// That witness's honest energy.
@@ -633,9 +625,8 @@ struct EligibleLevel {
 }
 
 /// The level `request` plans, when it may carry projected-L2 forms: a level
-/// the search offers forms at, at an opening radix of the placement's range
-/// and at the opening radix and ring dimensions of a form that names one
-/// split, reading balanced digits or a projected-L2 witness, with no setup
+/// the search offers forms at, at an opening radix of the placement's range,
+/// reading balanced digits or a projected-L2 witness, with no setup
 /// prefix or layout guide, and with no projected-L2 level before it unless
 /// the offer chains them. It may open by evaluation trace or by coefficient
 /// packing, on one witness chunk or several, with a raw or a compressed
@@ -648,20 +639,11 @@ fn eligibility(
     request: &RecursiveCandidateRequest<'_>,
     search: &RecursiveLevelSearch,
 ) -> Result<EligibleLevel, ProjectedLevelRefusal> {
-    let forms: Vec<_> = request
+    let response_digits = request
         .projected_l2_offer
-        .map(|offer| offer.forms_at(request.fold_level))
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(_, splits)| match splits {
-            ProjectedSplits::Only(split) => {
-                split.log_basis_open == request.log_basis_open
-                    && split.dimensions == request.dimensions
-            }
-            ProjectedSplits::Every => true,
-        })
-        .collect();
-    if forms.is_empty() {
+        .map(|offer| offer.response_digits_at(request.fold_level))
+        .unwrap_or_default();
+    if response_digits.is_empty() {
         return Err(ProjectedLevelRefusal::NotPlaced);
     }
     let in_opening_range = request.policy.projected_l2.is_some_and(|placement| {
@@ -708,7 +690,7 @@ fn eligibility(
         return Err(ProjectedLevelRefusal::SetupPrefix);
     }
     Ok(EligibleLevel {
-        forms,
+        response_digits,
         predecessor,
         source,
     })
@@ -719,8 +701,7 @@ fn eligibility(
 /// the request's ring dimensions, in each response digits the search offers
 /// there, the same in every fold path. A form takes each split the level
 /// searches ([`RecursiveCandidateContext::split_domain`]) in each relation
-/// mode of `relation_domain`, or the one split it names, over the split's
-/// geometry ([`RecursiveCandidateContext::split_geometry`]): it reads no L∞
+/// mode of `relation_domain`, over the split's geometry ([`RecursiveCandidateContext::split_geometry`]): it reads no L∞
 /// form of the level.
 ///
 /// # Errors
@@ -753,17 +734,7 @@ pub(super) fn projected_level_candidates(
         else {
             continue;
         };
-        for &(response_digits, splits) in &level.forms {
-            let form_domain = match splits {
-                ProjectedSplits::Every => relation_domain,
-                ProjectedSplits::Only(split)
-                    if split.positions_per_block == geometry.num_positions_per_block
-                        && relation_domain.admits(split.relation_mode) =>
-                {
-                    RelationSearchDomain::for_mode(split.relation_mode)
-                }
-                ProjectedSplits::Only(_) => continue,
-            };
+        for &response_digits in &level.response_digits {
             let projected = ProjectedLevel {
                 policy,
                 fold_level: request.fold_level,
@@ -772,7 +743,7 @@ pub(super) fn projected_level_candidates(
                 source: level.source,
             };
             for (params, checked_level) in
-                context.projected_l2_candidates(&projected, &geometry, form_domain)?
+                context.projected_l2_candidates(&projected, &geometry, relation_domain)?
             {
                 let Some((_, params, next_witness_len)) =
                     finalize_recursive_level_candidate(policy, search, params)?

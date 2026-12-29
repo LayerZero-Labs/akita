@@ -63,9 +63,9 @@ fn level_request(
         source_moment,
         relation_traversal_order: RelationTraversalOrder::Canonical,
         projected_ancestor: None,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     }
 }
@@ -132,9 +132,9 @@ fn packed_request(
         source_moment: None,
         relation_traversal_order: RelationTraversalOrder::Canonical,
         projected_ancestor: None,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     }
 }

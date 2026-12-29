@@ -363,21 +363,13 @@ struct PendingScheduleCandidate {
 
 struct StateFrontiers {
     projected: ProjectedFrontier,
-    /// [`SuffixResult::largest_setup_field_elements`] of the state so far.
-    largest_setup_field_elements: usize,
 }
 
 impl StateFrontiers {
     fn new() -> Self {
         Self {
             projected: ProjectedFrontier::default(),
-            largest_setup_field_elements: 0,
         }
-    }
-
-    fn note_setup_field_elements(&mut self, setup_field_elements: usize) {
-        self.largest_setup_field_elements =
-            self.largest_setup_field_elements.max(setup_field_elements);
     }
 
     fn candidate_count(&self) -> usize {
@@ -942,7 +934,6 @@ fn price_terminal_candidate(
         folds: super::CandidateFoldChain::default(),
         terminal: Arc::new(direct_step),
     };
-    frontiers.note_setup_field_elements(candidate.setup_field_elements);
     if !query_search.admits_terminal(policy, ctx.challenge_order, &candidate)? {
         return Ok(());
     }

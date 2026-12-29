@@ -479,9 +479,9 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         relation_traversal_order: super::RelationTraversalOrder::Canonical,
         relation_mode_filter: super::RelationModeFilter::All,
         projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         projected_l2_replay: None,
     };
     let state = super::SuffixState {
@@ -819,9 +819,9 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
         relation_traversal_order: super::RelationTraversalOrder::Canonical,
         relation_mode_filter: super::RelationModeFilter::All,
         projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         projected_l2_replay: None,
     };
     let acceptance = |source_abs: Option<u64>| {
@@ -957,9 +957,9 @@ fn a_terminal_after_a_projected_level_fits_the_pool_exhaustion_margin() {
         relation_traversal_order: super::RelationTraversalOrder::Canonical,
         relation_mode_filter: super::RelationModeFilter::All,
         projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         projected_l2_replay: None,
     };
     let suffixes = |attempt_loss| {
@@ -1036,9 +1036,9 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
         relation_traversal_order: super::RelationTraversalOrder::Canonical,
         relation_mode_filter: super::RelationModeFilter::All,
         projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         projected_l2_replay: None,
     };
     let current_lb = 4;
@@ -1143,7 +1143,7 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
             source_moment: None,
             relation_traversal_order: super::RelationTraversalOrder::Canonical,
             projected_ancestor: None,
-            projected_l2_offer: policy.projected_l2.and_then(|placement| {
+            projected_l2_offer: policy.projected_l2.map(|placement| {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
             guide: None,
@@ -1281,9 +1281,9 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
         relation_traversal_order: super::RelationTraversalOrder::Canonical,
         relation_mode_filter: super::RelationModeFilter::All,
         projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         projected_l2_replay: None,
     };
     let state = super::SuffixState {
@@ -1317,9 +1317,9 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
         source_moment: None,
         relation_traversal_order: super::RelationTraversalOrder::Canonical,
         projected_ancestor: None,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     };
     // The split frontier the search keeps at this level.

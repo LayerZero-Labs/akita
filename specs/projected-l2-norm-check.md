@@ -1405,11 +1405,14 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   `δ = 2`, `(1 + 0.577/s_top)²` with a shift. Objective: proof bytes, prover
   time and verifier time, the last including one transpose evaluation per part.
 - **Offered levels.** `ProjectedL2Levels` names the levels the planner
-  offers projected-L2 forms at. `At` offers one fold level
-  in one response digits. `Full` offers every fold level but the root, in every
-  response digits of `ProjectedResponseDigits::full_search`. `Every` offers
-  every fold level, the root included, in the response digits of the planner's
-  every-level table, and lets a projected-L2 level read a projected-L2 witness.
+  offers projected-L2 forms at. `At` offers one fold level in one response
+  digits. `Every` offers every fold level, the root included, in the response
+  digits of the planner's every-level table, and lets a projected-L2 level read
+  a projected-L2 witness. It plans the schedule without a placement, then
+  searches within that schedule's setup field elements; that space holds the
+  schedule planned without a placement, so the every-level schedule is never
+  worse under the policy's objective, and its proof bytes do not grow where
+  setup and score tie.
   An offered level takes every split its search covers, over the geometry its
   L∞ forms share, so it has projected-L2 forms at an opening radix where no
   L∞ form survives. Each form is offered unshifted and with every shift and the
@@ -1418,30 +1421,12 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   the shifts of `ê` and `t̂` after the root, `t̂` only after a projected-L2
   level, each segment at the depth `shifted_field_segment_digits` gives (with
   a carry plane, and D over it, where a top-carry shift leaves the balanced
-  range), and the flip bit on a compressed level. It is the reference search; under the opted-out schedule's setup it
-  takes 270 s at `2^16` fp128 dense against 13 s opted out, and 728 s at `2^12`
-  fp64 dense against 20 s (the `projected_l2_priors` example). `Guided` plans
-  the schedule without a placement, then searches, within that schedule's setup
-  field elements, the forms a table of measured priors names for the shape
-  (`crates/akita-planner/src/projected_l2_priors/table.rs`). A measured shape
-  takes its levels at their splits. Any other shape takes its nearest measured
-  neighbours' levels (within 4 variables) at the fold levels on either side,
-  plus fold levels 2 and 3 on the direct route and in the two most frequent
-  response digits. The guided space holds the schedule planned without a
-  placement, so the guided schedule is never worse under the policy's objective,
-  and its proof bytes do not grow where setup and score tie. The placement's
-  rings widen B and D only for the projected-L2 forms of an offered level, and
-  after a projected-L2 level that took a ring outside the policy's domain, for
-  the dimensions that keep it; every other level takes the policy's rings, so a
-  projected plan differs from the opted-out one only at its projected-L2 level
-  and what that level forces. The guided second search reuses each state of the
-  first whose subtree holds no offered level and compared no setup above the
-  budget (`ScheduleMemo::reusable_under`), since it would repeat that state's
-  search exactly. Each entry is `Full`'s schedule within the opted-out setup,
-  for fp128 and fp64, dense and one-hot, at `2^10` to `2^16`; a guided policy
-  whose signature differs from an entry's is a typed error, and the example's
-  `--check` replans the entries. Larger shapes take the neighbour or generic
-  rule, which no reference confirms yet.
+  range), and the flip bit on a compressed level. The placement's rings widen
+  B and D only for the projected-L2 forms of an offered level, and after a
+  projected-L2 level that took a ring outside the policy's domain, for the
+  dimensions that keep it; every other level takes the policy's rings, so a
+  projected plan differs from the opted-out one only at its projected-L2 levels
+  and what they force.
 - **Filter choice.** A filtered draw costs prover and verifier more: rejection
   sampling with an operator-norm check per candidate, the symmetry's trailer
   and map, and a pool-exhaustion term (pool-exhaustion limit). So a filter is a
