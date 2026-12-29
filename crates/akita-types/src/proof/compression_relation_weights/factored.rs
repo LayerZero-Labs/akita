@@ -303,6 +303,23 @@ impl<E: Field> CompressionRelationWeights<E> {
         Ok(())
     }
 
+    /// The hull of the cells every group's events read, `None` without a
+    /// group event.
+    pub(super) fn group_support(&self) -> Result<Option<Range<usize>>, AkitaError> {
+        let mut cells = None;
+        for group in self.groups.groups.iter().filter(|group| group.len != 0) {
+            let end = (group.len - 1)
+                .checked_mul(group.stride)
+                .and_then(|last| last.checked_add(group.physical_start))
+                .and_then(|last| last.checked_add(group.coefficient_count))
+                .ok_or_else(|| {
+                    AkitaError::Internal("compression group physical span overflows".into())
+                })?;
+            cells = Some(hull(cells, group.physical_start..end));
+        }
+        Ok(cells)
+    }
+
     /// Canonical events of every group, zero scalars dropped as `push` does.
     pub(super) fn expanded_group_events(
         &self,

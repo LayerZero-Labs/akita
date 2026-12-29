@@ -364,7 +364,8 @@ fn carry_plane_segments_prove_and_verify() {
 /// The audit admits a carry plane only on a shifted segment whose canonical
 /// depth needs one: the carry-plane schedule with its fold-2 `ê` shift dropped
 /// stores `ê` past the field decomposition, and that fold with `ê` shifted at
-/// the canonical depth stores one digit too few.
+/// the canonical depth stores one digit too few. A shifted binary `ê`, whose
+/// balanced digits `{−1, 0}` hold no shift, has no stored depth at all.
 #[test]
 fn the_audit_admits_a_carry_plane_only_where_a_shift_needs_it() {
     common::run_on_large_stack(|| {
@@ -392,5 +393,11 @@ fn the_audit_admits_a_carry_plane_only_where_a_shift_needs_it() {
             stored.unwrap().shifts.opening = true;
         });
         assert!(shallow.contains("noncanonical"), "{shallow}");
+        let binary = refusal(|schedule, policy| {
+            carry_plane_edit(schedule, policy);
+            let opening = &mut schedule.recursive_folds[1].params.own_group_mut().opening;
+            (opening.log_basis_open, opening.num_digits_open) = (1, 128);
+        });
+        assert!(binary.contains("no balanced stored depth"), "{binary}");
     });
 }
