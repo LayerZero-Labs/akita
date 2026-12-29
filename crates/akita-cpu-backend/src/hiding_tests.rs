@@ -96,7 +96,7 @@ fn constant_time_digit_rows_matches_clear_across_crt_profiles() {
     check_ct_digit_rows_parity::<Prime128Offset275, 64>(8);
 }
 
-fn hiding_profile_from(
+pub(crate) fn hiding_profile_from(
     clear: GroupCommitPhaseParams,
     blinding_cols: usize,
 ) -> GroupCommitPhaseParams {

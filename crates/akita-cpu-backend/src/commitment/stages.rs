@@ -231,7 +231,7 @@ pub(crate) trait CompressionOperation<F: Field>: Send + Sync {
 /// Explicitly fused inner-plus-outer operation.
 pub(crate) trait FusedInnerOuterOperation<F: Field>: Send + Sync {
     /// Execute both stages from the same resolved source representations.
-    /// Secret representations require secret handling in both stages.
+    /// The executor sends only clear sources without hiding randomness here.
     fn commit_inner_outer(
         &self,
         binding: &CommitmentStateBinding,
