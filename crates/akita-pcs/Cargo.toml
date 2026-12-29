@@ -173,6 +173,7 @@ akita-config = { version = "0.1.0", path = "../akita-config", default-features =
   "test-support",
 ] }
 akita-planner = { version = "0.1.0", path = "../akita-planner", default-features = false, features = [
+  "catalog-gen",
   "test-support",
 ] }
 akita-schedules = { version = "0.1.0", path = "../akita-schedules", default-features = false }

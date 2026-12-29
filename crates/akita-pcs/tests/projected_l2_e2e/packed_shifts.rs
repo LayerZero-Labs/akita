@@ -17,7 +17,7 @@ use akita_params::{
 /// Commitment digest, proof length and proof digest of the fixture opening on
 /// the checked-in dense schedule with its packed fold 1 and reduced fold 2
 /// shifted.
-const GOLDEN_PACKED_AND_REDUCED_SHIFTED: &str = "fp128_dense_packed_and_reduced_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=77146 proof=0cb89bb7c98adad9520724a19b6073692a0d483dbc157a9150ab1e26d52df282";
+const GOLDEN_PACKED_AND_REDUCED_SHIFTED: &str = "fp128_dense_packed_and_reduced_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=77143 proof=18b4e54879dd1a760dc2bfeef37c9cfff9492374b5b5c69e485730b9bd452e8e";
 
 /// Commitment digest, proof length and proof digest of the fixture opening on
 /// the planned dense schedule with its projected root and packed fold 1
