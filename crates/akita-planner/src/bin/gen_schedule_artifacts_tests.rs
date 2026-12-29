@@ -264,41 +264,28 @@ fn every_grouped_artifact_precommit_has_a_shipped_scalar_producer() {
     }
 }
 
-/// A small every-level row through the generator's path for the projected-L2
-/// set: the family's spec from an explicit sweep, its placement narrowed to
-/// B and D at 64 and opening radix `2^4` so the row plans in seconds,
-/// materialized with its snapshot row, published, and read back as a
-/// catalog under the same policy with a projected-L2 level.
+/// The projected-L2 set's dense row through the generator's path: the
+/// family's spec plans its replayed row, the row is materialized with its
+/// snapshot row and published, and the published bytes and the snapshot row
+/// equal the checked-in artifact and snapshot.
 #[cfg(feature = "projected-l2")]
 #[test]
-fn a_small_every_level_row_round_trips_through_the_projected_l2_set() {
+fn the_projected_l2_sets_replayed_row_regenerates_its_checked_in_bytes() {
     let set = ScheduleArtifactSet::ProjectedL2;
     let family = family_by_name(set, "fp128_dense_projected_l2").expect("a family of the set");
     let output_dir = std::env::temp_dir().join(format!(
         "akita-projected-l2-set-test-{}",
         std::process::id()
     ));
-    let explicit_rows = ExplicitRows {
-        final_group: Some(
-            parse_explicit_group(set, "fp128_dense_projected_l2:8:1").expect("explicit group"),
-        ),
-        precommitted_groups: Vec::new(),
-    };
-    let mut spec = emit_spec_with_overrides(
+    let spec = emit_spec_with_overrides(
         set,
         family,
         &GenerationPreplans::default(),
         output_dir.clone(),
-        &explicit_rows,
+        &ExplicitRows::default(),
     )
-    .expect("explicit emit spec");
-    let placement = spec.policy.projected_l2.expect("an every-level placement");
-    assert_eq!(placement.levels, akita_params::ProjectedL2Levels::Every);
-    spec.policy.projected_l2 = Some(akita_params::ProjectedL2Placement {
-        outer_opening_ring_dims: &[64],
-        opening_basis_range: (4, 4),
-        ..placement
-    });
+    .expect("the family's emit spec");
+    assert_eq!(spec.preplanned.len(), family.replayed_rows.len());
 
     let mut snapshot_rows = Vec::new();
     let outputs = render_schedule_artifact_outputs_with_validation(
@@ -309,27 +296,39 @@ fn a_small_every_level_row_round_trips_through_the_projected_l2_set() {
             Ok(())
         },
     )
-    .expect("the small row plans");
-    assert_eq!(snapshot_rows.len(), 1);
-    assert_eq!(snapshot_rows[0].family, "fp128_dense_projected_l2");
+    .expect("the replayed row passes the emitter's audit");
     fs::create_dir_all(&output_dir).expect("create the test output");
-    publish_artifact_outputs(outputs).expect("publish the small row");
-
-    let path = output_dir.join("fp128_dense_projected_l2.aks");
-    let bytes = fs::read(&path).expect("read the published row");
+    publish_artifact_outputs(outputs).expect("publish the replayed row");
+    let file_name = "fp128_dense_projected_l2.aks";
+    let bytes = fs::read(output_dir.join(file_name)).expect("read the published row");
     fs::remove_dir_all(&output_dir).expect("remove the test output");
-    let catalog = akita_schedules::ValidatedScheduleCatalog::from_artifact_bytes(
-        &bytes,
-        family.family_name(),
-        &spec.policy,
-        family.ring_challenge_config,
+
+    let artifacts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts");
+    let checked_in =
+        fs::read(artifacts.join(set.directory()).join(file_name)).expect("the checked-in row");
+    assert_eq!(
+        bytes, checked_in,
+        "the replay regenerates the checked-in bytes"
+    );
+    let snapshot = catalog_snapshot::parse_snapshot(
+        &fs::read_to_string(artifacts.join(set.catalog_snapshot())).expect("the snapshot"),
     )
-    .expect("the published row loads under its policy");
-    let row = catalog.rows().next().expect("one row");
-    assert!(row.schedule().has_projected_l2_level());
-    assert_eq!(snapshot_rows[0].proof_bytes, {
-        let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(8));
-        akita_schedules::expanded_schedule_proof_estimate_bytes(&key, row.schedule(), &spec.policy)
-            .expect("proof estimate")
-    });
+    .expect("parse the snapshot");
+    let comparison = catalog_snapshot::compare_snapshots(
+        snapshot
+            .into_iter()
+            .filter(|row| row.family == family.family_name())
+            .collect(),
+        snapshot_rows,
+    )
+    .expect("compare snapshots");
+    assert_eq!(
+        (
+            comparison.added_rows,
+            comparison.removed_rows,
+            comparison.changed_rows
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(comparison.equal_rows, 1);
 }

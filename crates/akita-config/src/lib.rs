@@ -21,15 +21,16 @@ use std::sync::Arc;
 /// Bind a separately named catalog family to the base cryptographic policy.
 /// Geometry is supplied by the catalog's caller, independently of this type.
 ///
-/// The long form also names the family's selection objective, terminal
-/// response policy and projected-L2 placement; the short form forwards all
-/// three from the base.
+/// The long form also names the family's ring-dimension schedule, selection
+/// objective, terminal response policy and projected-L2 placement; the short
+/// form forwards all four from the base.
 macro_rules! impl_catalog_family {
     ($cfg:ty, $base:ty, $family:literal) => {
         impl_catalog_family!(
             $cfg,
             $base,
             $family,
+            ring_dimension_schedule = <$base as $crate::CommitmentConfig>::RING_DIMENSION_SCHEDULE,
             selection_policy = <$base as $crate::CommitmentConfig>::selection_policy(),
             terminal_response_policy =
                 <$base as $crate::CommitmentConfig>::terminal_response_policy(),
@@ -40,6 +41,7 @@ macro_rules! impl_catalog_family {
         $cfg:ty,
         $base:ty,
         $family:literal,
+        ring_dimension_schedule = $ring_dimension_schedule:expr,
         selection_policy = $selection_policy:expr,
         terminal_response_policy = $terminal_response_policy:expr,
         projected_l2_placement = $projected_l2_placement:expr $(,)?
@@ -51,7 +53,7 @@ macro_rules! impl_catalog_family {
                 $family
             }
             const RING_DIMENSION_SCHEDULE: akita_schedules::RingDimensionSchedule =
-                <$base as $crate::CommitmentConfig>::RING_DIMENSION_SCHEDULE;
+                $ring_dimension_schedule;
             const ROOT_ROW_BATCHING: $crate::RootRowBatching =
                 <$base as $crate::CommitmentConfig>::ROOT_ROW_BATCHING;
             const EXT_DEGREE: usize = <$base as $crate::CommitmentConfig>::EXT_DEGREE;

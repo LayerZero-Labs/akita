@@ -127,7 +127,6 @@ fn each_projected_l2_family_mirrors_a_shipped_family_and_adds_its_placement() {
     for (projected, shipped) in [
         ("fp128_dense_projected_l2", "fp128_dense"),
         ("fp128_onehot_projected_l2", "fp128_onehot"),
-        ("fp64_dense_projected_l2", "fp64_dense"),
     ] {
         assert!(ALL_GENERATED_FAMILIES
             .iter()
@@ -138,6 +137,8 @@ fn each_projected_l2_family_mirrors_a_shipped_family_and_adds_its_placement() {
         let shipped_policy = (shipped_family.policy)();
         let placement = policy.projected_l2.expect("a projected-L2 placement");
         assert_eq!(placement.levels, akita_params::ProjectedL2Levels::Every);
+        assert_eq!(placement.outer_opening_ring_dims, &[32]);
+        assert_eq!(placement.opening_basis_range, (3, 8));
         placement
             .validate(policy.sis_modulus_profile, policy.sis_table_digest)
             .expect("the placement plans in this build");
@@ -145,6 +146,20 @@ fn each_projected_l2_family_mirrors_a_shipped_family_and_adds_its_placement() {
             policy.terminal_response_policy,
             akita_params::TerminalResponsePolicyId::I32CellsSearchedRiceV1
         );
+        let rings = &mut policy.ring_dimension_schedule;
+        assert_eq!(rings.potential_b_dimensions, &[32, 64, 128]);
+        assert_eq!(rings.potential_d_dimensions, &[32, 64, 128]);
+        assert_eq!(
+            policy.sis_table_digest,
+            akita_params::SisTableDigest::RING32_OUTER_OPENING
+        );
+        rings.potential_b_dimensions = shipped_policy
+            .ring_dimension_schedule
+            .potential_b_dimensions;
+        rings.potential_d_dimensions = shipped_policy
+            .ring_dimension_schedule
+            .potential_d_dimensions;
+        policy.sis_table_digest = shipped_policy.sis_table_digest;
         policy.projected_l2 = None;
         policy.terminal_response_policy = shipped_policy.terminal_response_policy;
         assert_eq!(policy, shipped_policy, "{projected} mirrors {shipped}");
@@ -152,11 +167,10 @@ fn each_projected_l2_family_mirrors_a_shipped_family_and_adds_its_placement() {
             (projected_family.source_contract)().unwrap(),
             (shipped_family.source_contract)().unwrap()
         );
-        for key in projected_family.scalar_keys {
-            assert!(
-                shipped_family.scalar_keys.contains(key),
-                "{projected} {key:?}"
-            );
+        assert!(!projected_family.replayed_rows.is_empty());
+        for row in projected_family.replayed_rows {
+            assert!(projected_family.scalar_keys.contains(&row.key));
+            assert!(shipped_family.scalar_keys.contains(&row.key), "{projected}");
         }
     }
 }

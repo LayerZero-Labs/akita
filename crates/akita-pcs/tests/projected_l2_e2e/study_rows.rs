@@ -3,18 +3,15 @@
 //! with B and D at ring dimension 32 and the terminal reading the last
 //! level's witness. Each plans, passes the trusted-catalog audit, proves at
 //! its byte model, verifies and keeps its bytes. At these sizes each takes
-//! up to a minute on four cores, so the tests are ignored by default.
+//! up to a minute on four cores, so the tests are ignored by default. The
+//! replayed shapes are the projected-L2 schedule set's
+//! (`akita_planner::generated_families::projected_l2`).
 
 use super::*;
 use akita_config::RingDimensionSchedule;
-use akita_params::{CommitmentPayloadMode, CommitmentRingDims};
-use akita_planner::{
-    find_schedule_replaying, ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot,
-};
-use ChallengeFilter::{Certified, Unfiltered};
-use CommitmentPayloadMode::{Compressed, Raw};
-use ProjectedResponseDigits::Direct;
-use ReplayOpening::{CoefficientPacking as Packed, EvaluationTrace as Trace};
+use akita_planner::find_schedule_replaying;
+use akita_planner::generated_families::projected_l2::{DENSE_REPLAY, ONE_HOT_REPLAY};
+use akita_planner::ProjectedL2Replay;
 
 /// Declares a config with every parameter of `$preset` but its B and D
 /// domains, which take ring dimension 32, its terminal policy, `I32`, and a
@@ -94,95 +91,6 @@ every_level_config!(
     "test_fp128_onehot_every_level_projected_l2"
 );
 
-/// `d_A = d_A`, `d_B = d_D = 32`.
-const fn rings(d_a: usize) -> CommitmentRingDims {
-    CommitmentRingDims {
-        inner: d_a,
-        outer: 32,
-        opening: 32,
-    }
-}
-
-/// One replayed level: its opening radix, response digits, ring dimension
-/// of A, positions per block, opening, filter and payload.
-const fn level(
-    log_basis_open: u32,
-    response_digits: ProjectedResponseDigits,
-    d_a: usize,
-    positions_per_block: usize,
-    opening: ReplayOpening,
-    challenge_filter: ChallengeFilter,
-    payload_mode: CommitmentPayloadMode,
-) -> ReplayLevel {
-    ReplayLevel {
-        log_basis_open,
-        log_basis_inner: None,
-        response_digits,
-        dimensions: rings(d_a),
-        positions_per_block: Some(positions_per_block),
-        opening,
-        challenge_filter,
-        payload_mode,
-    }
-}
-
-const fn digit_norm(fold_digits: usize, log_basis: u32) -> ProjectedResponseDigits {
-    ProjectedResponseDigits::DigitNorm {
-        fold_digits,
-        log_basis,
-    }
-}
-
-/// The dense schedule at `2^26`: a packed root of four response digits, a
-/// packed fold 1, two evaluation-trace folds, a `Direct` fold 4 opened at
-/// `2^8`, and a fold 5 that lengthens the witness before the terminal.
-const DENSE_LEVELS: [ReplayLevel; 6] = [
-    ReplayLevel {
-        log_basis_inner: Some(16),
-        ..level(
-            5,
-            digit_norm(4, 6),
-            128,
-            2048,
-            Packed(128),
-            Certified,
-            Compressed,
-        )
-    },
-    level(
-        5,
-        digit_norm(2, 6),
-        64,
-        4096,
-        Packed(64),
-        Unfiltered,
-        Compressed,
-    ),
-    level(5, digit_norm(2, 5), 64, 1024, Trace, Certified, Compressed),
-    level(5, digit_norm(2, 5), 64, 512, Trace, Certified, Compressed),
-    level(8, Direct, 64, 512, Trace, Certified, Raw),
-    level(4, digit_norm(2, 6), 64, 256, Trace, Certified, Raw),
-];
-
-/// The one-hot schedule at `2^30`: a packed `Direct` root, a packed fold 1,
-/// two evaluation-trace folds and a `Direct` fold 4 opened at `2^8`, whose
-/// witness the terminal reads.
-const ONE_HOT_LEVELS: [ReplayLevel; 5] = [
-    level(4, Direct, 128, 32768, Packed(128), Certified, Compressed),
-    level(
-        5,
-        digit_norm(2, 5),
-        128,
-        2048,
-        Packed(128),
-        Unfiltered,
-        Compressed,
-    ),
-    level(5, digit_norm(2, 5), 128, 512, Trace, Certified, Compressed),
-    level(4, digit_norm(2, 5), 64, 512, Trace, Certified, Compressed),
-    level(8, Direct, 64, 512, Trace, Certified, Raw),
-];
-
 /// The golden line of the replayed dense schedule.
 const GOLDEN_DENSE: &str = "fp128_dense_every_level final=26:1 commitments=93217c234b2ce8f1ecbf2b20600401a8ca378014833838e89b48f62db21fbdb7 proof_len=59103 proof=df78cc5dbe6f802353668dc885d07432b2630a0b39cc19bdc8b03445e5de9087";
 
@@ -190,33 +98,28 @@ const GOLDEN_DENSE: &str = "fp128_dense_every_level final=26:1 commitments=93217
 const GOLDEN_ONE_HOT: &str = "fp128_onehot_every_level final=30:1 commitments=ac9cdf80a38e8ea3247db86ebe58fe0791f8281ffcc9dd7fc2f6b16dbbd2cfc2 proof_len=57626 proof=36a87cc3aded839be82e33ad7ed81b35d8d3a8107fe6ae46a67356914a23e57a";
 
 /// Plans the single-group schedule of `Cfg` at `num_vars` replaying
-/// `levels`, its terminal at `d_A = 64`, checks that every fold is a
-/// projected-L2 level and that the schedule's byte model is
+/// `replay`, the projected-L2 schedule set's shape for that row, checks that
+/// every fold is a projected-L2 level and that the schedule's byte model is
 /// `expected_bytes`, and returns the trusted catalog holding it, loaded
 /// through the audit.
 fn replayed_catalog<Cfg: CommitmentConfig>(
     num_vars: usize,
-    levels: &[ReplayLevel],
+    replay: &ProjectedL2Replay<'_>,
     expected_bytes: usize,
 ) -> TrustedScheduleCatalog<Cfg> {
     validate_config_policy::<Cfg>(CHUNKING).unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(num_vars));
     let policy = policy_of::<Cfg>(CHUNKING);
-    let replay = ProjectedL2Replay {
-        root: ReplayRoot::Replayed,
-        levels,
-        terminal_ring_dimension: Some(64),
-    };
     let (planned, _) = find_schedule_replaying(
         &key,
         Cfg::committed_source_contract().unwrap(),
         &policy,
         Cfg::ring_challenge_config,
-        &replay,
+        replay,
     )
     .unwrap();
     let schedule = planned.schedule;
-    assert_eq!(schedule.recursive_folds.len() + 1, levels.len());
+    assert_eq!(schedule.recursive_folds.len() + 1, replay.levels.len());
     assert!(std::iter::once(&schedule.root)
         .chain(&schedule.recursive_folds)
         .all(|fold| fold.params.projected_l2.is_some()));
@@ -234,7 +137,7 @@ fn replayed_catalog<Cfg: CommitmentConfig>(
 fn the_dense_every_level_schedule_proves_and_verifies() {
     common::run_on_large_stack(|| {
         const NUM_VARS: usize = 26;
-        let catalog = replayed_catalog::<Fp128DenseEveryLevel>(NUM_VARS, &DENSE_LEVELS, 61_619);
+        let catalog = replayed_catalog::<Fp128DenseEveryLevel>(NUM_VARS, &DENSE_REPLAY, 61_619);
         let fixture = Fixture::with_num_vars(catalog, NUM_VARS);
         let (commitment, proof) = fixture.prove_and_verify(
             |data| {
@@ -263,7 +166,7 @@ fn the_dense_every_level_schedule_proves_and_verifies() {
 fn the_one_hot_every_level_schedule_proves_and_verifies() {
     common::run_on_large_stack(|| {
         const NUM_VARS: usize = 30;
-        let catalog = replayed_catalog::<Fp128OneHotEveryLevel>(NUM_VARS, &ONE_HOT_LEVELS, 59_574);
+        let catalog = replayed_catalog::<Fp128OneHotEveryLevel>(NUM_VARS, &ONE_HOT_REPLAY, 59_574);
         let line = prove_and_verify_one_hot(
             catalog,
             "fp128_onehot_every_level",

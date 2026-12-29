@@ -22,8 +22,6 @@ use akita_params::sis::CommittedSourceContract;
 use akita_params::{ChunkedWitnessCfg, MultiChunkProfileId, ScheduleLookupKey};
 use akita_params::{FoldSchedule, GroupCommitPhaseParams, PolynomialGroupLayout};
 
-#[cfg(feature = "projected-l2")]
-use akita_config::proof_optimized::projected_l2;
 use akita_config::proof_optimized::{fp128, fp32, fp64};
 use akita_config::{policy_of, CommitmentConfig, RecursiveCommitmentConfig};
 
@@ -125,12 +123,20 @@ impl GenerationPreplans {
     }
 
     /// Copy exact producer results into a completed spec before rendering.
+    /// Rows the spec already holds, such as replayed rows, keep their schedule.
     pub fn attach_to_spec(&self, family: &GeneratedFamily, spec: &mut EmitSpec) {
-        spec.preplanned = spec
+        let attached = spec
             .keys
             .iter()
+            .filter(|key| {
+                !spec
+                    .preplanned
+                    .iter()
+                    .any(|preplanned| preplanned.key == ScheduleLookupKey::single(**key))
+            })
             .filter_map(|key| self.scalar_for_family(family, *key, spec.policy.witness_chunk))
-            .collect();
+            .collect::<Vec<_>>();
+        spec.preplanned.extend(attached);
     }
 }
 
@@ -287,13 +293,6 @@ const FP64_DENSE_KEYS: &[PolynomialGroupLayout] = &[
 const FP64_ONEHOT_KEYS: &[PolynomialGroupLayout] =
     onehot_keys![(28, 1), (30, 1), (32, 1), (34, 1), (35, 1)];
 
-/// The Performance configurations of the projected L2 norm check: 128-bit
-/// dense at `2^26`, 128-bit one-hot at `2^30` and 64-bit dense at `2^26`.
-#[cfg(feature = "projected-l2")]
-const PROJECTED_L2_DENSE_KEYS: &[PolynomialGroupLayout] = &[PolynomialGroupLayout::singleton(26)];
-#[cfg(feature = "projected-l2")]
-const PROJECTED_L2_ONEHOT_KEYS: &[PolynomialGroupLayout] = onehot_keys![(30, 1)];
-
 /// One generated schedule-artifact family.
 ///
 /// Function-pointer fields (instead of generic `Fn` closures) keep the
@@ -314,6 +313,18 @@ pub struct GeneratedFamily {
     pub ring_challenge_config: fn(usize) -> Result<FoldChallengeDistribution, AkitaError>,
     /// Build one caller requested canonical precommit producer record.
     pub explicit_precommitted_group: ExplicitPrecommittedGroupGenerator,
+    /// Scalar rows planned by replaying a level-by-level shape
+    /// ([`crate::find_schedule_replaying`]) instead of the family's search.
+    pub replayed_rows: &'static [ReplayedRow],
+}
+
+/// Extension seam: projected L2 norm check (#538). A scalar row a family
+/// plans by replaying `replay` through the planner and its audit, under the
+/// family's policy, which must hold an every-level placement.
+#[derive(Clone, Copy, Debug)]
+pub struct ReplayedRow {
+    pub key: PolynomialGroupLayout,
+    pub replay: crate::ProjectedL2Replay<'static>,
 }
 
 impl GeneratedFamily {
@@ -627,9 +638,14 @@ macro_rules! family_row {
             explicit_precommitted_group: |preplans, group, chunking| {
                 explicit_precommitted_group::<$base_cfg>(preplans, group, chunking)
             },
+            replayed_rows: &[],
         }
     };
     ($keys:expr, $cfg:ty, $group_keys:expr, $chunking:expr) => {
+        family_row!($keys, $cfg, $group_keys, $chunking, replayed_rows = &[])
+    };
+    // Families some of whose scalar rows replay a level-by-level shape.
+    ($keys:expr, $cfg:ty, $group_keys:expr, $chunking:expr, replayed_rows = $replayed:expr) => {
         GeneratedFamily {
             family_name_fn: <$cfg as CommitmentConfig>::schedule_family_name,
             scalar_keys: $keys,
@@ -641,6 +657,7 @@ macro_rules! family_row {
             explicit_precommitted_group: |preplans, group, chunking| {
                 explicit_precommitted_group::<$cfg>(preplans, group, chunking)
             },
+            replayed_rows: $replayed,
         }
     };
 }
@@ -681,7 +698,42 @@ pub fn emit_spec_for_family(
     let mut spec = empty_emit_spec(family, chunking, output_dir)?;
     spec.keys = emitted_scalar_keys(family)?;
     spec.grouped_requests = (family.grouped_requests)(preplans, chunking)?;
+    spec.preplanned = replayed_preplans(family, &spec)?;
     Ok(spec)
+}
+
+/// Plans `family`'s replayed rows under `spec`'s policy. A replayed row
+/// records no search work: the replay fixes each level's form.
+fn replayed_preplans(
+    family: &GeneratedFamily,
+    spec: &EmitSpec,
+) -> Result<Vec<PreplannedSchedule>, AkitaError> {
+    family
+        .replayed_rows
+        .iter()
+        .map(|row| {
+            if !spec.keys.contains(&row.key) {
+                return Err(AkitaError::InvalidInput(format!(
+                    "{}: replayed row {:?} is not one of the family's keys",
+                    family.family_name(),
+                    row.key
+                )));
+            }
+            let key = ScheduleLookupKey::single(row.key);
+            let (planned, _) = crate::find_schedule_replaying(
+                &key,
+                spec.source_contract,
+                &spec.policy,
+                family.ring_challenge_config,
+                &row.replay,
+            )?;
+            Ok(PreplannedSchedule {
+                key,
+                schedule: planned.schedule,
+                planner_cost: PlannerCost::default(),
+            })
+        })
+        .collect()
 }
 
 fn explicit_precommitted_group<Cfg: CommitmentConfig + 'static>(
@@ -884,31 +936,10 @@ pub const ALL_GENERATED_FAMILIES: &[GeneratedFamily] = &[
     ),
 ];
 
-/// Extension seam: projected L2 norm check (#538). Every family whose
-/// schedules may place a projected-L2 level, the families of
-/// [`ScheduleArtifactSet::ProjectedL2`]. Each is generated without
-/// `dev-protocol`, priced for the current wire format.
 #[cfg(feature = "projected-l2")]
-pub const PROJECTED_L2_GENERATED_FAMILIES: &[GeneratedFamily] = &[
-    family_row!(
-        PROJECTED_L2_DENSE_KEYS,
-        projected_l2::Fp128DenseProjectedL2,
-        no_grouped_requests,
-        ChunkedWitnessCfg::default_non_chunked()
-    ),
-    family_row!(
-        PROJECTED_L2_ONEHOT_KEYS,
-        projected_l2::Fp128OneHotProjectedL2,
-        no_grouped_requests,
-        ChunkedWitnessCfg::default_non_chunked()
-    ),
-    family_row!(
-        PROJECTED_L2_DENSE_KEYS,
-        projected_l2::Fp64DenseProjectedL2,
-        no_grouped_requests,
-        ChunkedWitnessCfg::default_non_chunked()
-    ),
-];
+pub mod projected_l2;
+#[cfg(feature = "projected-l2")]
+pub use projected_l2::PROJECTED_L2_GENERATED_FAMILIES;
 
 /// A checked-in schedule set: its directory and snapshot under the workspace
 /// `artifacts/`, and the generated families it holds.
