@@ -136,8 +136,3 @@ pub(super) fn add_unreduced_r64_poly_mul<F: Field>(
         *dst = scale.mul_add(value, *dst);
     }
 }
-
-pub(super) fn field_from_i32_ct<F: Field>(value: i32) -> F {
-    let biased = (value as u32) ^ (1 << 31);
-    F::from_u64(u64::from(biased)) - F::from_u64(1 << 31)
-}

@@ -1,7 +1,7 @@
 use super::*;
 
 /// Radix-16 reconstruction of a stride-aligned pad polynomial.
-fn eval_pad_poly<B: Field, E: jolt_field::ExtField<B>>(
+fn eval_pad_poly<B: Field + CanonicalEncoding, E: jolt_field::ExtField<B>>(
     v_p: &[i32],
     offset: impl Fn(usize, usize) -> usize,
 ) -> CyclotomicRing<E, CHALLENGE_RING_DIM> {
@@ -11,7 +11,7 @@ fn eval_pad_poly<B: Field, E: jolt_field::ExtField<B>>(
             (0..digits).rev().fold(B::zero(), |acc, h| {
                 acc.mul_add(
                     B::from_u64(16),
-                    super::ring::field_from_i32_ct(v_p[offset(k * digits + h, t)]),
+                    akita_algebra::lift_ct::<B>(i64::from(v_p[offset(k * digits + h, t)])),
                 )
             })
         })
@@ -47,7 +47,7 @@ impl<'a, F: Field> PadRingValues<'a, F> {
             .map(|slice| {
                 CyclotomicRing::from_coefficients(core::array::from_fn(|t| {
                     let idx = slice / stride * params.ring_dim + t * stride + slice % stride;
-                    super::ring::field_from_i32_ct(v_p[idx])
+                    F::lift_base(akita_algebra::lift_ct::<B>(i64::from(v_p[idx])))
                 }))
             })
             .collect();
@@ -115,7 +115,7 @@ impl<F: Field> Drop for PadRingValues<'_, F> {
 /// and evaluate on `v_w: &[i32]` (length `w_k_padded_len`, with active prefix `w_k_len`).
 pub(crate) fn eval_residual_mle_r64_i32<
     B: Field + CanonicalEncoding,
-    F: jolt_field::Unreduced,
+    F: jolt_field::Unreduced + jolt_field::ExtField<B>,
     const D1: usize,
     const D2: usize,
     const N: usize,
@@ -193,7 +193,7 @@ pub(crate) fn eval_residual_mle_r64_i32<
             }))
             .sigma_m1();
             let values = crate::secret::SecretFields::new(core::array::from_fn(|t| {
-                super::ring::field_from_i32_ct(tail[t * stride + r])
+                F::lift_base(akita_algebra::lift_ct::<B>(i64::from(tail[t * stride + r])))
             }));
             acc += super::ring::mul_r64(beta, CyclotomicRing::from_coefficients(*values));
         }

@@ -85,7 +85,7 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
                 }
                 for (dst, &v) in row_dst.iter_mut().zip(wide.iter()) {
                     let lo = F::from_u64(v as u64);
-                    let hi = crate::secret::field_from_i64_ct::<F>((v >> 64) as i64);
+                    let hi = akita_algebra::lift_ct::<F>((v >> 64) as i64);
                     *dst = group_basis.mul_add(*dst, limb_basis.mul_add(hi, lo));
                 }
             }
