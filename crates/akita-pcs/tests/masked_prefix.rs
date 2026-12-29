@@ -155,18 +155,6 @@ impl LinearCutStub {
         }
         acc
     }
-}
-
-impl ImageCompression<F> for LinearCutStub {
-    fn payload_len(&self, image_len: usize) -> Result<usize, AkitaError> {
-        self.check_len(image_len)?;
-        Ok(self.payload_len)
-    }
-
-    fn witness_len(&self, image_len: usize) -> Result<usize, AkitaError> {
-        self.check_len(image_len)?;
-        Ok(image_len * Self::DIGITS_PER_ELEM)
-    }
 
     fn reconstruct(&self, image_len: usize, witness: &[i8]) -> Result<Vec<F>, AkitaError> {
         self.check_len(image_len)?;
@@ -183,26 +171,6 @@ impl ImageCompression<F> for LinearCutStub {
             .collect())
     }
 
-    fn reconstruct_transpose(&self, image_len: usize, weights: &[F]) -> Result<Vec<F>, AkitaError> {
-        self.check_len(image_len)?;
-        if weights.len() != image_len {
-            return Err(AkitaError::InvalidSize {
-                expected: image_len,
-                actual: weights.len(),
-            });
-        }
-        let radix = F::from_u64(16);
-        let mut out = Vec::with_capacity(image_len * Self::DIGITS_PER_ELEM);
-        for &weight in weights {
-            let mut power = F::one();
-            for _ in 0..Self::DIGITS_PER_ELEM {
-                out.push(weight * power);
-                power *= radix;
-            }
-        }
-        Ok(out)
-    }
-
     fn check(&self, image_len: usize, payload: &[F], witness: &[i8]) -> Result<(), AkitaError> {
         self.check_len(image_len)?;
         if payload.len() != self.payload_len || witness.len() != image_len * Self::DIGITS_PER_ELEM {
@@ -216,6 +184,18 @@ impl ImageCompression<F> for LinearCutStub {
             return Err(AkitaError::InvalidProof);
         }
         Ok(())
+    }
+}
+
+impl ImageCompression<F> for LinearCutStub {
+    fn payload_len(&self, image_len: usize) -> Result<usize, AkitaError> {
+        self.check_len(image_len)?;
+        Ok(self.payload_len)
+    }
+
+    fn witness_len(&self, image_len: usize) -> Result<usize, AkitaError> {
+        self.check_len(image_len)?;
+        Ok(image_len * Self::DIGITS_PER_ELEM)
     }
 }
 
@@ -416,27 +396,18 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         assert!(matches!(missing_handle, Err(AkitaError::InvalidInput(_))));
         assert_eq!(wiped_evaluations() - before, NUM_POLYS);
 
-        // The selected row admits one group. Wipe both groups on rejection.
+        // The catalog has no row for two groups. Wipe both groups on rejection.
         let before = wiped_evaluations();
-        let rejected =
-            SelectedProverOpeningData::from_committed_claims_with_selection::<TestZkOneHot>(
-                OpeningClaims::from_groups(vec![make_group(), make_group()]).unwrap(),
-                vec![commitment_handle.clone(), commitment_handle.clone()],
-                &catalog,
-                selection,
-            );
-        assert!(matches!(rejected, Err(AkitaError::InvalidInput(_))));
+        let rejected = SelectedProverOpeningData::from_committed_claims::<TestZkOneHot>(
+            OpeningClaims::from_groups(vec![make_group(), make_group()]).unwrap(),
+            vec![commitment_handle.clone(), commitment_handle.clone()],
+            &catalog,
+        );
+        assert!(matches!(rejected, Err(AkitaError::UnsupportedSchedule(_))));
         assert_eq!(wiped_evaluations() - before, 2 * NUM_POLYS);
 
         let before = wiped_evaluations();
-        let abandoned =
-            SelectedProverOpeningData::from_committed_claims_with_selection::<TestZkOneHot>(
-                OpeningClaims::from_groups(vec![make_group()]).unwrap(),
-                vec![commitment_handle.clone()],
-                &catalog,
-                selection,
-            )
-            .unwrap();
+        let abandoned = make_opening();
         assert_eq!(wiped_evaluations(), before);
         drop(abandoned);
         assert_eq!(wiped_evaluations() - before, NUM_POLYS);
@@ -655,25 +626,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             residual.residual_commitment,
             "cut compression witness must reconstruct u_res"
         );
-        // Cross-check the adjoint identity for `reconstruct_transpose`.
-        let transpose_weights: Vec<F> = (0..image_len)
-            .map(|idx| F::from_u64((idx as u64) + 11))
-            .collect();
-        let transposed = compressor
-            .reconstruct_transpose(image_len, &transpose_weights)
-            .expect("reconstruct_transpose");
-        let lhs = transpose_weights
-            .iter()
-            .zip(residual.residual_commitment.iter())
-            .fold(F::zero(), |acc, (&w, &y)| acc + w * y);
-        let rhs = transposed
-            .iter()
-            .zip(residual.u_res_compression_witness.iter())
-            .fold(F::zero(), |acc, (&t, &d)| {
-                acc + t * F::from_i64(i64::from(d))
-            });
-        assert_eq!(lhs, rhs, "reconstruct_transpose must be the exact adjoint");
-        // Perturbing the witness or the payload must fail `ImageCompression::check`.
+        // Perturbing the witness or the payload must fail the stub's check.
         let mut perturbed_witness = residual.u_res_compression_witness.to_vec();
         perturbed_witness[0] = if perturbed_witness[0] == 7 {
             -8
@@ -1147,15 +1100,6 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 }
                 fn witness_len(&self, _: usize) -> Result<usize, AkitaError> {
                     Ok(0)
-                }
-                fn reconstruct(&self, _: usize, _: &[i8]) -> Result<Vec<F>, AkitaError> {
-                    Ok(Vec::new())
-                }
-                fn reconstruct_transpose(&self, _: usize, _: &[F]) -> Result<Vec<F>, AkitaError> {
-                    Ok(Vec::new())
-                }
-                fn check(&self, _: usize, _: &[F], _: &[i8]) -> Result<(), AkitaError> {
-                    Ok(())
                 }
             }
             impl ImageCompressor<F> for OversizedPayloadCodec {
