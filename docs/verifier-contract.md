@@ -13,7 +13,8 @@ internal-consistency failures use their own error variants.
 
 - `akita-verifier`
 - Public setup, completion arithmetic and manifest decoding in `akita-zk-common`
-- Verifier-reachable code in `akita-types` (including SIS derivation and table materialization), `akita-serialization`, `akita-algebra`, `akita-transcript`, `akita-challenges`, and verifier-used `jolt-field` and `jolt-sumcheck` paths
+- Verifier-reachable code in `akita-types` (including SIS derivation and table materialization), `akita-serialization`, `akita-algebra`, `akita-transcript`, `akita-challenges`, and `akita-params` (sumcheck shape checks)
+- Verifier-reachable code in `jolt-field`, `jolt-sumcheck`, and `jolt-poly` (round evaluation)
 - `akita-config` policy validation and trusted artifact binding used by `batched_verify`
 - `akita-schedules` trusted artifact decoding, row identity, row resolution,
   and canonical resolved-row audit paths

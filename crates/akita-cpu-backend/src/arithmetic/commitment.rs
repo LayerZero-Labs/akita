@@ -6,7 +6,6 @@ use crate::commitment::{
     SignedValues, UnitPositionSlice,
 };
 use crate::kernels::linear::{mat_vec_mul_ntt_blocks_i8, I8CommitPolicy};
-use crate::opaque::opening_data::OpeningData;
 use crate::opaque::CommitInnerPlan;
 use crate::opaque::{commit_onehot_sources, OneHotSource};
 use crate::sources::block_digits::{
@@ -21,12 +20,13 @@ use akita_algebra::CyclotomicRing;
 use akita_error::AkitaError;
 use akita_params::{balanced_signed_digit_abs_bound, field_modulus, SignedDigitKernel};
 use akita_types::RingVec;
+use akita_types::Secret;
 use akita_types::{dense_i8_commit_prefers_exact_ifma52, NttCacheKey, NttTransformDomain};
 use jolt_field::{CanonicalEncoding, Field, Unreduced, WithCommitAccumulator};
 use std::ops::Range;
 
 mod private_rows;
-use private_rows::PrivateRows;
+use private_rows::{I8Plane, PrivateRows};
 
 impl<F: Field, E> CpuBackend<F, E> {
     /// Execute the standard CPU inner stage over request-compiled sources.
@@ -39,7 +39,7 @@ impl<F: Field, E> CpuBackend<F, E> {
         sources: &[ResolvedCommitSource<'_, F>],
         plan: CommitInnerPlan,
         secret: bool,
-    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError>
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError>
     where
         F: Field + CanonicalEncoding + Unreduced + WithCommitAccumulator,
     {
@@ -95,11 +95,11 @@ impl<F: Field, E> CpuBackend<F, E> {
                 OneHotIndexWidth::U32 => commit_onehot_group!(U32),
                 OneHotIndexWidth::Usize => commit_onehot_group!(Usize),
             }?;
-            return Ok(OpeningData::evaluation_rows(rows, secret));
+            return Ok(Secret::new(rows, secret));
         }
 
         // Protect completed sources while the next source can still fail.
-        let mut images = OpeningData::evaluation_rows(Vec::with_capacity(sources.len()), secret);
+        let mut images = Secret::new(Vec::<RingVec<F>>::with_capacity(sources.len()), secret);
         for source in sources {
             let blocks = match source.representation() {
                 Some(PolynomialRepresentation::Dense(DenseRepresentation::Coefficients(dense))) => {
@@ -137,8 +137,11 @@ impl<F: Field, E> CpuBackend<F, E> {
                     ))
                 }
             };
-            let blocks = crate::guard_inner_blocks(blocks, secret);
-            images.push(crate::typed_inner_rows(&*blocks)?);
+            let blocks = blocks
+                .into_iter()
+                .map(|block| Secret::new(block, secret))
+                .collect::<Vec<_>>();
+            images.push(crate::typed_inner_rows(&blocks)?);
         }
         Ok(images)
     }
@@ -218,7 +221,7 @@ impl<F: Field, E> CpuBackend<F, E> {
                 shape,
                 signed_digit_kernel,
                 false,
-                I8CommitPolicy::PrivateDense,
+                I8CommitPolicy::ConstantTime,
             );
         }
         let source = LiveRings {
@@ -292,7 +295,7 @@ impl<F: Field, E> CpuBackend<F, E> {
                 shape,
                 kernel,
                 false,
-                I8CommitPolicy::PrivateDense,
+                I8CommitPolicy::ConstantTime,
             );
         }
         macro_rules! commit {
@@ -342,47 +345,26 @@ impl<F: Field, E> CpuBackend<F, E> {
         F: Field + CanonicalEncoding,
         S: I8Rows<D> + I16Rows<D>,
     {
-        if matches!(policy, I8CommitPolicy::ConstantTime)
-            && signed_digit_kernel != SignedDigitKernel::I8
-        {
-            return Err(AkitaError::UnsupportedSchedule(
-                "constant-time commitment requires the i8 digit kernel".into(),
-            ));
-        }
-        let use_exact_ifma52 =
-            matches!(policy, I8CommitPolicy::Dense | I8CommitPolicy::PrivateDense)
-                && signed_digit_kernel == SignedDigitKernel::I8
-                && dense_i8_exact_ifma52_preferred::<F, D>(row_width, shape.log_basis)?;
-        if signed_digit_kernel == SignedDigitKernel::I16 || use_exact_ifma52 {
-            commit_rows_i16(
+        let route = commit_route(policy, signed_digit_kernel, || {
+            dense_i8_exact_ifma52_preferred::<F, D>(row_width, shape.log_basis)
+        })?;
+        match route {
+            CommitRoute::I8 => commit_rows_i8(
                 prepared,
                 n_a,
                 row_width,
                 source,
                 block_ranges,
                 shape,
-                matches!(policy, I8CommitPolicy::PrivateDense),
-            )
-        } else {
-            let policy = match policy {
-                I8CommitPolicy::PrivateDense => I8CommitPolicy::ConstantTime,
-                other => other,
-            };
-            prepared.with_shared_ntt::<D, _>(
-                NttCacheKey::from_matrix_shape(D, n_a, row_width, NttTransformDomain::Negacyclic)?,
-                |ntt| {
-                    mat_vec_mul_ntt_blocks_i8::<F, S, D>(
-                        ntt,
-                        n_a,
-                        row_width,
-                        source,
-                        block_ranges,
-                        shape,
-                        check_zero,
-                        policy,
-                    )
-                },
-            )
+                check_zero,
+                policy,
+            ),
+            CommitRoute::ExactI16 => {
+                commit_rows_i16(prepared, n_a, row_width, source, block_ranges, shape)
+            }
+            CommitRoute::SecretPlanes => {
+                commit_secret_planes(prepared, n_a, row_width, source, block_ranges, shape)
+            }
         }
     }
 
@@ -499,6 +481,127 @@ impl<F: Field, E> CpuBackend<F, E> {
             )
         }
     }
+}
+
+/// Kernel that commits one batch of digit rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CommitRoute {
+    /// The i8 kernel under the caller's policy.
+    I8,
+    /// One exact i16 or IFMA52 accumulation, for clear digits only.
+    ExactI16,
+    /// Radix-256 planes of secret i16 digits through the constant-time i8
+    /// kernel.
+    SecretPlanes,
+}
+
+/// Choose the commitment kernel. Secret digits (`ConstantTime`) never reach
+/// the exact i16 or IFMA52 kernels: those skip zero digit columns and leave
+/// their transforms and accumulators unwiped. `prefers_exact_ifma52` runs only
+/// for clear dense i8 digits.
+pub(super) fn commit_route(
+    policy: I8CommitPolicy,
+    kernel: SignedDigitKernel,
+    prefers_exact_ifma52: impl FnOnce() -> Result<bool, AkitaError>,
+) -> Result<CommitRoute, AkitaError> {
+    Ok(match (policy, kernel) {
+        (I8CommitPolicy::ConstantTime, SignedDigitKernel::I8) => CommitRoute::I8,
+        (I8CommitPolicy::ConstantTime, SignedDigitKernel::I16) => CommitRoute::SecretPlanes,
+        (_, SignedDigitKernel::I16) => CommitRoute::ExactI16,
+        (I8CommitPolicy::Dense, SignedDigitKernel::I8) if prefers_exact_ifma52()? => {
+            CommitRoute::ExactI16
+        }
+        (_, SignedDigitKernel::I8) => CommitRoute::I8,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_rows_i8<F, S, const D: usize>(
+    prepared: &CpuPreparedSetup<F>,
+    n_a: usize,
+    row_width: usize,
+    source: &S,
+    block_ranges: &[Range<usize>],
+    shape: DigitShape,
+    check_zero: bool,
+    policy: I8CommitPolicy,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    S: I8Rows<D>,
+{
+    prepared.with_shared_ntt::<D, _>(
+        NttCacheKey::from_matrix_shape(D, n_a, row_width, NttTransformDomain::Negacyclic)?,
+        |ntt| {
+            mat_vec_mul_ntt_blocks_i8::<F, S, D>(
+                ntt,
+                n_a,
+                row_width,
+                source,
+                block_ranges,
+                shape,
+                check_zero,
+                policy,
+            )
+        },
+    )
+}
+
+/// Commit secret digits of 9 to 16 bits with the constant-time i8 kernel.
+///
+/// Each digit splits into signed radix-256 planes, `d = Σ_p 256^p · d_p`, so
+/// `A·d = Σ_p 256^p · A·d_p`. Bases up to 15 bits need two planes; the
+/// largest 16-bit digit carries into a third.
+fn commit_secret_planes<F, S, const D: usize>(
+    prepared: &CpuPreparedSetup<F>,
+    n_a: usize,
+    row_width: usize,
+    source: &S,
+    block_ranges: &[Range<usize>],
+    shape: DigitShape,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    S: I16Rows<D>,
+{
+    let narrow = DigitShape {
+        num_digits: shape.num_digits,
+        log_basis: 8,
+    };
+    let commit_plane = |plane| {
+        let source = I8Plane {
+            source,
+            shape,
+            plane,
+        };
+        commit_rows_i8(
+            prepared,
+            n_a,
+            row_width,
+            &source,
+            block_ranges,
+            narrow,
+            false,
+            I8CommitPolicy::ConstantTime,
+        )
+        .map(|rows| {
+            rows.into_iter()
+                .map(|block| Secret::new(block, true))
+                .collect::<Vec<_>>()
+        })
+    };
+    let mut rows = commit_plane(0)?;
+    let radix = F::from_u64(256);
+    let mut scale = F::one();
+    for plane in 1..=shape.log_basis / 8 {
+        let part = commit_plane(plane)?;
+        scale *= radix;
+        let rows = rows.iter_mut().flat_map(|block| block.iter_mut());
+        for (row, part) in rows.zip(part.iter().flat_map(|block| block.iter())) {
+            part.scale_accumulate_into(row, scale);
+        }
+    }
+    Ok(rows.into_iter().map(Secret::into_unwiped).collect())
 }
 
 fn dense_i8_exact_ifma52_preferred<F: Field + CanonicalEncoding, const D: usize>(

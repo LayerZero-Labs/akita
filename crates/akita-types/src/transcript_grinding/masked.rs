@@ -94,21 +94,23 @@ where
                 "masked message and pad degrees differ".into(),
             ));
         }
-        let mut messages = crate::zk::SecretFieldVec::with_capacity(values.len());
-        for &value in values.iter() {
-            messages.push(P::from_base_fn(|i| value.base_coefficient(i)));
-        }
-        let (slots, masked) = self.pads.mask(&messages)?;
-        drop(messages);
-        if slots
-            .start
-            .checked_add(slots.len)
+        // Check the base pad range before masking, so an error leaves the
+        // pad cursor where it was.
+        let next = self.pads.mask(&[]).map_err(crate::zk::zk_error)?.0.start;
+        if next
+            .checked_add(values.len())
             .is_none_or(|end| end > self.pads.layout().auxiliary.start)
         {
             return Err(AkitaError::InvalidSetup(
                 "masked prover channel exceeded its base pad range".into(),
             ));
         }
+        let mut messages = crate::zk::Secret::new(Vec::<P>::with_capacity(values.len()), true);
+        for &value in values.iter() {
+            messages.push(P::from_base_fn(|i| value.base_coefficient(i)));
+        }
+        let (slots, masked) = self.pads.mask(&messages).map_err(crate::zk::zk_error)?;
+        drop(messages);
         let mut masked = masked
             .into_iter()
             .map(|value| E::from_base_fn(|i| value.base_coefficient(i)))
@@ -139,10 +141,6 @@ impl<F, O> ProverGrindingChannel for MaskedProverChannel<'_, F, O> {
 
     fn clear_state_ref(&self) -> &ProverChannel {
         self.state
-    }
-
-    fn masks(&self) -> bool {
-        true
     }
 }
 
@@ -199,7 +197,7 @@ impl<F: Field + CanonicalEncoding, C> PrivateProofChannel<F> for MaskedVerifierC
     ) -> Result<PadSlots, AkitaError> {
         exchange_extension_group::<F, E, _>(self.state, site, values)?;
         let slots = self.view.take(values.len());
-        self.state.guard(slots.map_err(AkitaError::from))
+        self.state.guard(slots.map_err(crate::zk::zk_error))
     }
 
     fn exchange_public<T: Encoding + FromNarg + Copy>(
@@ -299,5 +297,28 @@ mod tests {
         assert_eq!((slots.start, slots.len), (0, 1));
         pads.finish().unwrap();
         assert!(!state.narg_string().is_empty());
+    }
+
+    /// A message that would reach the auxiliary pads fails before it takes
+    /// a pad or sends a byte.
+    #[cfg(feature = "prover")]
+    #[test]
+    fn masked_prover_channel_rejects_a_message_past_the_base_pads() {
+        use akita_transcript::new_prover_channel;
+        use jolt_field::One;
+        use jolt_zk::masking::PadLayout;
+
+        let mut state = new_prover_channel(b"masked-base-range");
+        let mut pads =
+            CommittedPads::uncommitted(PadLayout::new(1, 1).unwrap(), vec![F::one(); 2]).unwrap();
+        let error = PrivateProofChannel::<F>::exchange_private_extension_group(
+            &mut MaskedProverChannel::new(&mut state, &mut pads),
+            ProtocolSiteId::default(),
+            &mut [F::one(), F::one()],
+        )
+        .unwrap_err();
+        assert!(matches!(error, AkitaError::InvalidSetup(_)), "{error}");
+        assert_eq!(pads.mask(&[]).unwrap().0.start, 0);
+        assert!(state.narg_string().is_empty());
     }
 }

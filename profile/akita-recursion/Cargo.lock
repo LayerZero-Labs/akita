@@ -112,7 +112,6 @@ dependencies = [
 name = "akita-error"
 version = "0.1.0"
 dependencies = [
- "jolt-zk",
  "thiserror",
 ]
 
@@ -145,7 +144,6 @@ dependencies = [
  "akita-algebra",
  "akita-challenges",
  "akita-error",
- "akita-projection",
  "akita-serialization",
  "akita-transcript",
  "jolt-field",

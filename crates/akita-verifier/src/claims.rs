@@ -198,7 +198,9 @@ where
         claim: Self::Claim,
     ) -> Result<(), AkitaError>;
 
-    /// Weights supplied by the local prover when lowering a proof it just made.
+    /// The local prover's folded Stage 2 weights for the next level, which only
+    /// the prover-side `lower_proved_masked_prefix` supplies. `None` makes
+    /// Stage 2 recompute the weights from the public setup.
     fn next_proved_stage2_weights(&mut self) -> Option<Stage2OracleWeights<E>> {
         None
     }
@@ -355,7 +357,7 @@ where
     E: ExtField<F> + ChallengeCodec,
     G: GrindingReplay<State: VerifierGrindingChannel<'proof>>,
 {
-    let shape = akita_types::SumcheckShape::new(instance.rounds, instance.degree)?;
+    let shape = akita_params::SumcheckShape::new(instance.rounds, instance.degree)?;
     let mut channel = GrindingSumcheckVerifier::<F, E, _>::new(grinding, protocol, level, stage);
     let replay = match instance.format {
         SumcheckFormat::Compressed => akita_types::verify_sumcheck_rounds::<F, E, _>(
@@ -381,7 +383,7 @@ where
 pub(crate) fn emit_zero_sumcheck_rounds<F, E, C>(
     channel: &mut C,
     input_claim: E,
-    shape: akita_types::SumcheckShape,
+    shape: akita_params::SumcheckShape,
     invocation: u32,
 ) -> Result<Vec<E>, AkitaError>
 where

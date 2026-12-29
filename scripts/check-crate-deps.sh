@@ -7,7 +7,7 @@ if [[ $# -eq 0 ]]; then
     akita-verifier akita-types akita-prover akita-cpu-backend akita-config \
     akita-schedules akita-planner akita-setup akita-zk-common akita-zk-verifier \
     akita-zk-prover; do
-    "$0" "$pkg"
+    AKITA_REQUIRE_PACKAGE=1 "$0" "$pkg"
   done
   exit 0
 fi
@@ -15,10 +15,14 @@ fi
 pkg="$1"
 shift
 
+# A failed metadata command or invalid package list must never count as a skip.
 metadata="$(cargo metadata --offline --format-version 1 --no-deps)"
-present="$(jq -r --arg pkg "${pkg}" 'any(.packages[]; .name == $pkg)' <<<"${metadata}")"
-if [[ "${present}" != true ]]; then
-  if [[ "${pkg}" == akita-zk-common || "${pkg}" == akita-projection ||
+package_names="$(jq -er '
+  .packages | if type == "array" and all(.[]; (.name | type) == "string")
+  then .[].name else error("invalid Cargo package list") end
+' <<<"$metadata")"
+if ! grep -Fxq -- "$pkg" <<<"$package_names"; then
+  if [[ "${AKITA_REQUIRE_PACKAGE:-0}" == 1 || "${pkg}" == akita-zk-common || "${pkg}" == akita-projection ||
         "${pkg}" == akita-zk-verifier || "${pkg}" == akita-zk-prover ]]; then
     echo "required package ${pkg} is missing from the workspace" >&2
     exit 1
@@ -116,10 +120,10 @@ if [[ "${pkg}" = "akita-verifier" || "${pkg}" = "akita-types" ]]; then
   # Tests may use OS entropy. Check only production edges, including every
   # verifier-side feature with each mutually exclusive transcript backend.
   # akita-types/prover intentionally enables entropy and is not a verifier mode.
-  verifier_features="$(jq -r --arg pkg "${pkg}" '
+  verifier_features="$(jq -er --arg pkg "${pkg}" '
     .packages[] | select(.name == $pkg) | .features | keys
     | map(select(. != "default" and . != "prover" and (startswith("transcript-") | not)))
-    | join(",")' <<<"${metadata}")"
+    | join(",")' <<<"$metadata")"
   for mode in default transcript-keccak transcript-blake2b; do
     feature_args=(--locked)
     if [[ "${mode}" != default ]]; then

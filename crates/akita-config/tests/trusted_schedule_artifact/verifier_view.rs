@@ -112,10 +112,12 @@ fn verifier_catalog_view_checks_membership_order_and_framing() {
     assert!(decode(&epoch).is_err());
     assert!(decode(&bytes[..bytes.len() - 1]).is_err());
 
-    // The final encoded field is terminal.input_witness_len. Altering it must
-    // not bypass the same transition audit used for a complete catalog.
+    // The last two encoded fields are terminal.input_witness_len and the clear
+    // row's empty `zk`. Altering the witness length must not bypass the same
+    // transition audit used for a complete catalog.
     let mut malformed_row = bytes.clone();
-    *malformed_row.last_mut().unwrap() ^= 1;
+    let witness_len_end = malformed_row.len() - 2;
+    malformed_row[witness_len_end] ^= 1;
     let error = decode(&malformed_row).unwrap_err().to_string();
     assert!(
         !error.contains("absent from the catalog commitment"),

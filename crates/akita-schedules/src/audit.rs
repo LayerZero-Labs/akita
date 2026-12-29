@@ -551,6 +551,27 @@ pub enum ScheduleAdmission {
     ZeroKnowledge(akita_params::sis::CommittedSourceContract),
 }
 
+impl ScheduleAdmission {
+    /// The admission an encoded catalog records as its optional
+    /// zero-knowledge root source.
+    pub(crate) const fn from_zk_root_source(
+        source: Option<akita_params::sis::CommittedSourceContract>,
+    ) -> Self {
+        match source {
+            None => Self::Clear,
+            Some(contract) => Self::ZeroKnowledge(contract),
+        }
+    }
+
+    /// The zero-knowledge root source an encoded catalog records.
+    pub(crate) const fn zk_root_source(self) -> Option<akita_params::sis::CommittedSourceContract> {
+        match self {
+            Self::Clear => None,
+            Self::ZeroKnowledge(contract) => Some(contract),
+        }
+    }
+}
+
 /// Re-audit one complete expanded row against the policy the verifier trusts.
 pub(crate) fn audit_resolved_schedule(
     profiles: &CommittedGroupBatchProfile,

@@ -124,7 +124,7 @@ fn opening_work_domain(
     } else if let Some(terminal) = guide_terminal {
         vec![CommitmentRingDims::uniform(terminal.d_a())]
     } else if let Some(residual_cfg) =
-        crate::schedule_params::LevelMasking::at(ctx.zk, state.level, 1)?.residual_config()
+        akita_params::zk::ZkLevel::at(ctx.zk, state.level, 1)?.residual_config()
     {
         // The residual commitment's own domain, exempt from the ceiling the
         // cut level sets.
@@ -534,19 +534,21 @@ impl<'a> CandidateDomain<'a> {
         let mut terminal = Vec::new();
         let mut folds = Vec::new();
         // A recursive level folds one witness group, its own.
-        let masking = crate::schedule_params::LevelMasking::at(ctx.zk, state.level, 1)?;
-        // The level after a zero-knowledge cut opens the residual commitment
-        // at the residual alphabet only; admission refuses any other basis
-        // (and a compressed payload, below).
-        if masking.opens_residual() && open_lb != akita_params::zk::BLINDING_LOG_BASIS {
+        let masking = akita_params::zk::ZkLevel::at(ctx.zk, state.level, 1)?;
+        // Masked levels and the residual opening fix the open basis;
+        // admission refuses any other basis (and, after the cut, a
+        // compressed payload, below).
+        if masking
+            .open_log_basis()
+            .is_some_and(|log_basis| open_lb != log_basis)
+        {
             return Ok(GeneratedCandidates { terminal, folds });
         }
 
         for inner_lb in self.inner_basis_range.clone() {
-            // Masked recursive folds and the residual edge commit their
-            // predecessor's outgoing witness in one inner digit plane, so the
-            // inner alphabet must cover the predecessor's witness basis.
-            if (masking.hiding() || masking.opens_residual()) && inner_lb < state.current_lb {
+            // The inner alphabet of a level that commits its predecessor's
+            // witness in one digit plane must cover the predecessor's basis.
+            if masking.commits_predecessor_in_one_plane() && inner_lb < state.current_lb {
                 continue;
             }
             for work in &self.opening_work {
@@ -699,8 +701,7 @@ impl<'a> CandidateDomain<'a> {
         })?;
         // Every root group carries witness data: the precommitted groups and
         // the final group.
-        let masking =
-            crate::schedule_params::LevelMasking::at(ctx.zk, 0, root_key.precommitteds.len() + 1)?;
+        let masking = akita_params::zk::ZkLevel::at(ctx.zk, 0, root_key.precommitteds.len() + 1)?;
         for work in &self.opening_work {
             let preparation = if let Some(openings) = &work.precommitted_class_openings {
                 let Some(preparation) = PreparedRootProducers::prepare(

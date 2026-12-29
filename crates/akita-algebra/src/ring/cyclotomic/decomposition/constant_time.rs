@@ -6,7 +6,7 @@ use akita_error::{checked, AkitaError};
 impl<F: Field + CanonicalEncoding> BalancedDecomposePow2Params<F> {
     /// Bias canonical residues with no value-dependent branches or indices.
     #[inline(always)]
-    fn biased_ct(&self, canonical: u128) -> [u64; 3] {
+    pub(super) fn biased_ct(&self, canonical: u128) -> [u64; 3] {
         let low = canonical as u64;
         let high = (canonical >> 64) as u64;
         // `select` is all ones exactly when `canonical > threshold`: the sign

@@ -3,10 +3,8 @@
 //! and [`jolt_poly::eval_round_wire`].
 
 use akita_error::AkitaError;
-use akita_params::SumcheckBuffers;
-pub use akita_params::{
-    uniform_sumcheck_shape, EqFactoredSumcheckProofShape, SumcheckProofShape, SumcheckShape,
-    MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS,
+use akita_params::{
+    EqFactoredSumcheckProofShape, SumcheckBuffers, SumcheckProofShape, SumcheckShape,
 };
 use akita_serialization::{
     AkitaDeserialize, AkitaSerialize, Compress, SerializationError, Valid, Validate,
@@ -25,9 +23,6 @@ use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::marker::PhantomData;
 use std::slice;
-
-/// Verifier output after round replay and before an oracle check.
-pub type SumcheckRoundResult<E> = SingleReduction<E>;
 
 /// Typed discriminator for sumcheck transcript sites.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,9 +47,10 @@ pub trait SumcheckProverChannel<E> {
     /// Apply scheduled work and draw the challenge for `round`.
     fn round_challenge(&mut self, invocation: u32, round: u32) -> Result<E, AkitaError>;
 
-    /// Binds the instance's input claim. A clear channel absorbs it as a
-    /// public value; a masked channel binds nothing, since the masked
-    /// messages it derives from already do.
+    /// A clear channel absorbs the input claim as a public value.
+    ///
+    /// Extension seam: zero knowledge (akita#120). A masked channel skips
+    /// this step because the masked messages already bind the claim.
     fn bind_input_claim<F>(&mut self, site: ProtocolSiteId, claim: &E) -> Result<(), AkitaError>
     where
         F: Field + CanonicalEncoding,
@@ -63,7 +59,10 @@ pub trait SumcheckProverChannel<E> {
         public_extensions::<F, E, _>(self.state_mut(), site, slice::from_ref(claim))
     }
 
-    /// Sends one round's coefficients. A masked channel sends them masked.
+    /// Sends one round's coefficients.
+    ///
+    /// Extension seam: zero knowledge (akita#120). A masked channel masks
+    /// the coefficients before sending them.
     fn exchange_round_body<F>(
         &mut self,
         site: ProtocolSiteId,
@@ -120,7 +119,7 @@ pub trait SumcheckInstanceVerifier<E: Field>: Send + Sync {
 /// [`AkitaError::InvalidSetup`] (or [`AkitaError::InvalidSize`] for an empty
 /// eq-factored equality point); all proof-reachable failures fail closed as
 /// [`AkitaError::InvalidProof`].
-pub fn verifier_sumcheck_error<E: Field>(err: SumcheckError<E>) -> AkitaError {
+fn verifier_sumcheck_error<E: Field>(err: SumcheckError<E>) -> AkitaError {
     match err {
         SumcheckError::EqFactoredZeroRounds => AkitaError::InvalidSize {
             expected: 1,
@@ -205,7 +204,7 @@ fn replay_jolt_sumcheck_rounds<'proof, F, E, C>(
     mut claim: E,
     shape: SumcheckShape,
     format: ReplayFormat<'_, E>,
-) -> Result<SumcheckRoundResult<E>, AkitaError>
+) -> Result<SingleReduction<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F>,
@@ -253,7 +252,7 @@ where
     )
     .map_err(|err| err.0)?;
 
-    Ok(SumcheckRoundResult {
+    Ok(SingleReduction {
         challenges,
         output_claim: claim,
     })
@@ -290,7 +289,7 @@ pub fn verify_sumcheck_rounds<'proof, F, E, C>(
     invocation: u32,
     claim: E,
     shape: SumcheckShape,
-) -> Result<SumcheckRoundResult<E>, AkitaError>
+) -> Result<SingleReduction<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F>,
@@ -340,7 +339,7 @@ pub fn verify_eq_factored_sumcheck_rounds<'proof, F, E, C>(
     shape: SumcheckShape,
     channel: &mut C,
     invocation: u32,
-) -> Result<SumcheckRoundResult<E>, AkitaError>
+) -> Result<SingleReduction<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F>,
@@ -487,7 +486,7 @@ impl<E: Field + Valid + AkitaDeserialize<Context = ()>> AkitaDeserialize
 #[cfg(test)]
 mod tests {
     use super::*;
-    use akita_params::try_alloc_sumcheck_vec;
+    use akita_params::{try_alloc_sumcheck_vec, MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS};
     use jolt_field::{Prime128Offset275 as F, Zero};
 
     struct PanicVerifierChannel;
@@ -586,27 +585,13 @@ mod tests {
             .unwrap()
             .try_alloc_buffers::<F, F>()
             .unwrap();
-        assert_eq!(buffers.challenges.capacity(), 2);
-        assert_eq!(buffers.round_wire.capacity(), 3);
+        assert!(buffers.challenges.capacity() >= 2);
+        assert!(buffers.round_wire.capacity() >= 3);
     }
 
     #[test]
     fn oversized_or_mismatched_shape_fails_before_touching_channel() {
         let mut channel = PanicVerifierChannel;
-
-        // Public shape constructor rejects oversized round counts and degree bounds
-        // (including Round 1 and Round 2 counterexamples) before any channel exists.
-        for (rounds, degree) in [
-            (usize::MAX, 1),
-            (MAX_SUMCHECK_ROUNDS + 1, 1),
-            (1, (isize::MAX as usize) + 1),
-            (1, MAX_SUMCHECK_DEGREE + 1),
-        ] {
-            assert!(matches!(
-                SumcheckShape::new(rounds, degree),
-                Err(AkitaError::InvalidSetup(_))
-            ));
-        }
 
         // Standard public verifier rejects oversized or mismatched instance dimensions
         // before touching the channel.

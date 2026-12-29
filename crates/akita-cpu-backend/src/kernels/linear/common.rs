@@ -11,6 +11,21 @@ pub(super) fn accumulate_pointwise_product_into<W: PrimeWidth, const K: usize, c
     acc.add_assign_pointwise_mul(lhs, rhs, params);
 }
 
+/// Transform-domain rows, wiped on drop when secret.
+pub(super) type NttRows<W, const K: usize, const D: usize> =
+    Secret<Box<[CyclotomicCrtNtt<W, K, D>]>>;
+
+/// Allocate `len` zero transform-domain rows.
+pub(super) fn ntt_rows<W: PrimeWidth, const K: usize, const D: usize>(
+    len: usize,
+    secret: bool,
+) -> NttRows<W, K, D> {
+    Secret::new(
+        vec![CyclotomicCrtNtt::zero(); len].into_boxed_slice(),
+        secret,
+    )
+}
+
 #[inline]
 pub(super) fn is_zero_plane<const D: usize>(plane: &[i8; D]) -> bool {
     plane.iter().all(|&d| d == 0)
@@ -234,90 +249,6 @@ pub(super) fn validate_secret_digit_rows_for_spans<const D: usize>(
         Err(AkitaError::InvalidInput(format!(
             "secret digit rows lie outside the configured balanced basis {context}"
         )))
-    }
-}
-
-/// Drop-guard wrapping one CRT+NTT scratch slot that wipes on drop when
-/// `wipe_on_drop` is set (zero wipe overhead on clear paths).
-pub(super) struct WipingNtt<W: PrimeWidth, const K: usize, const D: usize> {
-    value: CyclotomicCrtNtt<W, K, D>,
-    wipe_on_drop: bool,
-}
-
-impl<W: PrimeWidth, const K: usize, const D: usize> WipingNtt<W, K, D> {
-    #[inline]
-    pub(super) fn zero(wipe_on_drop: bool) -> Self {
-        Self {
-            value: CyclotomicCrtNtt::zero(),
-            wipe_on_drop,
-        }
-    }
-}
-
-impl<W: PrimeWidth, const K: usize, const D: usize> core::ops::Deref for WipingNtt<W, K, D> {
-    type Target = CyclotomicCrtNtt<W, K, D>;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.value
-    }
-}
-
-impl<W: PrimeWidth, const K: usize, const D: usize> core::ops::DerefMut for WipingNtt<W, K, D> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.value
-    }
-}
-
-impl<W: PrimeWidth, const K: usize, const D: usize> Drop for WipingNtt<W, K, D> {
-    fn drop(&mut self) {
-        if self.wipe_on_drop {
-            self.value.wipe();
-        }
-    }
-}
-
-/// Drop-guard wrapping a vector of CRT+NTT scratch or accumulator slots that
-/// wipes every element on drop when `wipe_on_drop` is set.
-pub(super) struct WipingNttVec<W: PrimeWidth, const K: usize, const D: usize> {
-    values: Vec<CyclotomicCrtNtt<W, K, D>>,
-    wipe_on_drop: bool,
-}
-
-impl<W: PrimeWidth, const K: usize, const D: usize> WipingNttVec<W, K, D> {
-    #[inline]
-    pub(super) fn zeroed(len: usize, wipe_on_drop: bool) -> Self {
-        Self {
-            values: vec![CyclotomicCrtNtt::zero(); len],
-            wipe_on_drop,
-        }
-    }
-}
-
-impl<W: PrimeWidth, const K: usize, const D: usize> core::ops::Deref for WipingNttVec<W, K, D> {
-    type Target = [CyclotomicCrtNtt<W, K, D>];
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.values
-    }
-}
-
-impl<W: PrimeWidth, const K: usize, const D: usize> core::ops::DerefMut for WipingNttVec<W, K, D> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.values
-    }
-}
-
-impl<W: PrimeWidth, const K: usize, const D: usize> Drop for WipingNttVec<W, K, D> {
-    fn drop(&mut self) {
-        if self.wipe_on_drop {
-            for value in &mut self.values {
-                value.wipe();
-            }
-        }
     }
 }
 

@@ -3,7 +3,6 @@
 use super::compression_witness::{CompressionSourceId, CompressionWitnessMaterialization};
 use super::finalize::PreparedRingSwitchGroup;
 use crate::commitment::for_each_outer_slice_input;
-use crate::opaque::opening_data::OpeningData;
 use crate::opaque::RingSwitchRelationView;
 use crate::opaque::{
     OperationCtx, RingSwitchProveBackend, RingSwitchRelationKernel, RingSwitchRelationPlan,
@@ -14,6 +13,7 @@ use akita_algebra::CyclotomicRing;
 use akita_challenges::{Challenges, SparseChallenge};
 use akita_error::AkitaError;
 use akita_params::{CommittedGroupParams, RelationRowGeometry};
+use akita_types::Secret;
 use akita_types::{OpeningFamily, RingRelationGroupOpening, RingVec};
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field, Ring};
@@ -166,7 +166,7 @@ fn add_sparse_ring_products_high_half<F: Field + Ring, const D: usize>(
 #[derive(Clone, Debug)]
 pub(super) struct WitnessQuotientRow<F: Field> {
     pub(super) geometry: RelationRowGeometry,
-    pub(super) coefficients: OpeningData<Vec<F>>,
+    pub(super) coefficients: Secret<Vec<F>>,
 }
 
 impl<F: Field> WitnessQuotientRow<F> {
@@ -184,7 +184,7 @@ impl<F: Field> WitnessQuotientRow<F> {
         }
         Ok(Self {
             geometry,
-            coefficients: OpeningData::coordinates(coefficients.to_vec(), secret),
+            coefficients: Secret::new(coefficients.to_vec(), secret),
         })
     }
 

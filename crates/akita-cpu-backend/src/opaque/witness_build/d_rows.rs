@@ -11,6 +11,7 @@ use akita_error::AkitaError;
 use akita_params::RingRelationMode;
 #[cfg(test)]
 use akita_types::DigitBlocks;
+use akita_types::Secret;
 use jolt_field::{CanonicalEncoding, Field};
 
 use super::relation_quotient::quotient_from_cyclic_and_reduced;
@@ -18,7 +19,7 @@ use super::relation_quotient::quotient_from_cyclic_and_reduced;
 pub(crate) enum RelationDRows<F: Field, const D: usize> {
     QuotientLift {
         reduced: Vec<CyclotomicRing<F, D>>,
-        quotients: Vec<CyclotomicRing<F, D>>,
+        quotients: Secret<Vec<CyclotomicRing<F, D>>>,
     },
     ReducedEvaluation {
         reduced: Vec<CyclotomicRing<F, D>>,
@@ -100,12 +101,13 @@ where
             "D relation kernel output shape differs from the relation plan".into(),
         ));
     }
-    let quotients = rows
-        .d_cyclic
-        .iter()
-        .zip(&rows.d_negacyclic)
-        .map(|(cyclic, reduced)| quotient_from_cyclic_and_reduced(cyclic, reduced))
-        .collect();
+    let mut quotients = Secret::new(
+        Vec::<CyclotomicRing<F, D>>::with_capacity(d_row_len),
+        rows.d_cyclic.is_secret(),
+    );
+    for (cyclic, reduced) in rows.d_cyclic.iter().zip(&rows.d_negacyclic) {
+        quotients.push(quotient_from_cyclic_and_reduced(cyclic, reduced));
+    }
     Ok(RelationDRows::QuotientLift {
         reduced: rows.d_negacyclic,
         quotients,

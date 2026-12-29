@@ -13,7 +13,7 @@ pub(crate) fn smallest_witness_root_candidates(
     dimensions: CommitmentRingDims,
     open_basis: u32,
     main: &PreparedRootFinalGroup,
-    masking: crate::schedule_params::LevelMasking,
+    masking: akita_params::zk::ZkLevel,
 ) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
     if main.candidates_by_split.iter().all(Vec::is_empty) {
         return Ok(Vec::new());

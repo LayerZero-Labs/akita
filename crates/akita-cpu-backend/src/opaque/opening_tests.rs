@@ -5,7 +5,6 @@ use akita_error::AkitaError;
 use akita_params::*;
 use akita_prover::backend::*;
 use akita_prover::sumcheck::SumcheckKernel;
-use akita_types::SumcheckShape;
 use akita_types::*;
 use jolt_field::{
     CanonicalEncoding, Ext2, ExtField, Field, One, Prime128Offset6A23801F, Ring, Zero,
@@ -323,7 +322,7 @@ fn nonterminal_opening_cannot_publish_terminal_rows() {
         vec![RingVec::from_ring_elems(&[
             akita_algebra::CyclotomicRing::<F, 64>::one(),
         ])],
-        vec![E::one()],
+        akita_types::Secret::new(vec![E::one()], false),
     );
     let error = <CpuBackend as OpaqueWitnessOpeningKernel<F, E>>::terminal_native_witness_opening(
         &backend,

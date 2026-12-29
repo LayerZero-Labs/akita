@@ -5,8 +5,8 @@ use super::views::{DenseBatchView, DenseView};
 use crate::arithmetic::coefficient_packing::{
     coefficient_packing_partials_from_position_source, FusedPackingWeights,
 };
+use crate::opaque::DecomposeFoldWitness;
 use crate::opaque::{aggregate_decompose_fold_witnesses, CpuFoldResponses};
-use crate::opaque::{opening_data::OpeningData, DecomposeFoldWitness};
 use crate::opaque::{
     CpuBackend, DecomposeFoldBatchPlan, DecomposeFoldPlan, OpeningFoldPlan, RootOpeningSource,
     RootPolyMeta, RootPolyShape, SubringCoefficientPackingBatchKernel,
@@ -15,6 +15,7 @@ use crate::opaque::{
 use crate::opaque::{OpeningBatchKernel, OpeningFoldKernel, OpeningFoldOutput};
 use crate::sources::block_digits::{RingValueSource, RingValues};
 use akita_error::{checked, AkitaError};
+use akita_types::Secret;
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
 
 impl<F, E, const D: usize> OpeningFoldKernel<DenseView<'_, F, D>, F, D> for CpuBackend<F, E>
@@ -220,7 +221,7 @@ pub(crate) fn seam_packing_partials<F, E, S, const D: usize>(
     source_num_vars: usize,
     fused_weights: &FusedPackingWeights<'_, E>,
     secret: bool,
-) -> Result<OpeningData<Vec<F>>, AkitaError>
+) -> Result<Secret<Vec<F>>, AkitaError>
 where
     F: Field,
     E: ExtField<F> + akita_types::FpExtEncoding<F> + MulBaseUnreduced<F>,

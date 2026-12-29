@@ -1,15 +1,15 @@
-use crate::opaque::opening_data::OpeningData;
 use crate::opaque::SubringCoefficientPackingPartials;
 use crate::sources::packed_digits::PackedSignedDigits;
 use akita_error::AkitaError;
 use akita_types::RingVec;
+use akita_types::Secret;
 use jolt_field::{CanonicalEncoding, Field};
 use std::sync::Arc;
 
 enum OpaquePreparedGroupOpeningKind<F: Field, E: Field> {
     EvaluationTrace {
         point: akita_types::PreparedOpeningPoint<F, E>,
-        folded_by_claim: OpeningData<Vec<RingVec<F>>>,
+        folded_by_claim: Secret<Vec<RingVec<F>>>,
     },
     CoefficientPacking {
         tables: akita_types::SubringCoefficientPackingTables<E>,
@@ -23,7 +23,7 @@ enum OpaquePreparedGroupOpeningKind<F: Field, E: Field> {
 pub struct CpuPreparedOpeningHandle<F: Field + CanonicalEncoding, E: Field> {
     binding: crate::opaque::OperationBinding,
     kind: OpaquePreparedGroupOpeningKind<F, E>,
-    scalar_openings: OpeningData<Vec<E>>,
+    scalar_openings: Secret<Vec<E>>,
     source: crate::opaque::openings::PreparedOpeningSource<F, E>,
     #[cfg(feature = "response-model-diagnostics")]
     source_l2_sq: Option<u128>,
@@ -64,16 +64,19 @@ where
         source: crate::opaque::openings::PreparedOpeningSource<F, E>,
         point: akita_types::PreparedOpeningPoint<F, E>,
         folded_by_claim: Vec<RingVec<F>>,
-        scalar_openings: Vec<E>,
+        mut scalar_openings: Secret<Vec<E>>,
     ) -> Self {
         let secret = source.is_secret(&binding);
+        if secret {
+            scalar_openings.mark_secret();
+        }
         Self {
             binding,
             kind: OpaquePreparedGroupOpeningKind::EvaluationTrace {
                 point,
-                folded_by_claim: OpeningData::evaluation_rows(folded_by_claim, secret),
+                folded_by_claim: Secret::new(folded_by_claim, secret),
             },
-            scalar_openings: OpeningData::coordinates(scalar_openings, secret),
+            scalar_openings,
             source,
             #[cfg(feature = "response-model-diagnostics")]
             source_l2_sq: None,
@@ -85,32 +88,36 @@ where
         source: crate::opaque::openings::PreparedOpeningSource<F, E>,
         tables: akita_types::SubringCoefficientPackingTables<E>,
         partials_by_claim: Vec<SubringCoefficientPackingPartials<F>>,
-        scalar_openings: Vec<E>,
+        mut scalar_openings: Secret<Vec<E>>,
     ) -> Self {
-        let secret = source.is_secret(&binding)
+        if source.is_secret(&binding)
             || partials_by_claim
                 .iter()
-                .any(SubringCoefficientPackingPartials::is_secret);
+                .any(SubringCoefficientPackingPartials::is_secret)
+        {
+            scalar_openings.mark_secret();
+        }
         Self {
             binding,
             kind: OpaquePreparedGroupOpeningKind::CoefficientPacking {
                 tables,
                 partials_by_claim,
             },
-            scalar_openings: OpeningData::coordinates(scalar_openings, secret),
+            scalar_openings,
             source,
             #[cfg(feature = "response-model-diagnostics")]
             source_l2_sq: None,
         }
     }
 
+    /// Terminal rows are published, so a copy leaves the wiped storage.
     pub(in crate::opaque) fn into_terminal_evaluation_rows(
         self,
     ) -> Result<Vec<akita_types::RingVec<F>>, AkitaError> {
         match self.kind {
             OpaquePreparedGroupOpeningKind::EvaluationTrace {
                 folded_by_claim, ..
-            } => Ok(folded_by_claim.into_rows()),
+            } => Ok(folded_by_claim.to_vec()),
             OpaquePreparedGroupOpeningKind::CoefficientPacking { .. } => Err(AkitaError::Internal(
                 "terminal-native opening unexpectedly uses coefficient packing".into(),
             )),
@@ -121,8 +128,8 @@ where
         self.scalar_openings.is_secret()
     }
 
-    pub(crate) fn scalar_openings(&self) -> &[E] {
-        self.scalar_openings.as_slice()
+    pub(crate) fn scalar_openings(&self) -> &Secret<Vec<E>> {
+        &self.scalar_openings
     }
 
     pub(crate) fn operation_binding(&self) -> crate::opaque::OperationBinding {

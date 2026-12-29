@@ -1,8 +1,8 @@
-use super::opening_data::OpeningData;
 use akita_challenges::{Challenges, SparseChallenge};
 use akita_error::AkitaError;
 use akita_params::SubringCoefficientPackingGeometry;
 pub(super) use akita_prover::backend::*;
+use akita_types::Secret;
 use akita_types::{
     RingMultiplierOpeningPoint, SubfieldMultiplierOpeningPoint, SubringCoefficientPackingTables,
 };
@@ -103,7 +103,7 @@ impl<E: Field> SubringCoefficientPackingPlan<'_, E> {
         SubringCoefficientPackingPartials::from_coordinates(
             point.geometry(),
             point.num_live_blocks(),
-            OpeningData::coordinates(coordinates, self.secret),
+            Secret::new(coordinates, self.secret),
         )
     }
 
@@ -115,10 +115,7 @@ impl<E: Field> SubringCoefficientPackingPlan<'_, E> {
     ) {
         if self.secret {
             for partial in partials {
-                if !partial.is_secret() {
-                    let coordinates = std::mem::take(&mut *partial.coordinates);
-                    partial.coordinates = OpeningData::coordinates(coordinates, true);
-                }
+                partial.coordinates.mark_secret();
             }
         }
     }
@@ -136,11 +133,11 @@ impl<E: Field> SubringCoefficientPackingPlan<'_, E> {
 }
 
 /// Canonical base-field coordinates for one claim's packed partials.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct SubringCoefficientPackingPartials<F: Field> {
     geometry: SubringCoefficientPackingGeometry,
     num_live_blocks: usize,
-    coordinates: OpeningData<Vec<F>>,
+    coordinates: Secret<Vec<F>>,
 }
 
 impl<F: Field> SubringCoefficientPackingPartials<F> {
@@ -152,17 +149,13 @@ impl<F: Field> SubringCoefficientPackingPartials<F> {
         num_live_blocks: usize,
         coordinates: Vec<F>,
     ) -> Result<Self, AkitaError> {
-        Self::from_coordinates(
-            geometry,
-            num_live_blocks,
-            OpeningData::coordinates(coordinates, false),
-        )
+        Self::from_coordinates(geometry, num_live_blocks, Secret::new(coordinates, false))
     }
 
     pub(crate) fn from_coordinates(
         geometry: SubringCoefficientPackingGeometry,
         num_live_blocks: usize,
-        coordinates: OpeningData<Vec<F>>,
+        coordinates: Secret<Vec<F>>,
     ) -> Result<Self, AkitaError> {
         let expected = num_live_blocks
             .checked_mul(geometry.partial_base_field_width())

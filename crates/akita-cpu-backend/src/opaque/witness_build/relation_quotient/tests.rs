@@ -114,7 +114,7 @@ fn physical_quotient_row_preserves_packing_planes_and_rejects_bad_width() {
     for secret in [false, true] {
         let row = WitnessQuotientRow::new(geometry, &coordinates, secret).unwrap();
         assert_eq!(row.geometry, geometry);
-        assert_eq!(row.coefficients.as_slice(), coordinates);
+        assert_eq!(&row.coefficients[..], coordinates);
         assert_eq!(row.coefficients.is_secret(), secret);
         assert_eq!(format!("{row:?}").contains("[REDACTED]"), secret);
         assert!(WitnessQuotientRow::new(geometry, &[F::zero(); 64], secret).is_err());

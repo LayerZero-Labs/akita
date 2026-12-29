@@ -60,12 +60,6 @@ impl<'a, F: Clone, C> PolynomialGroupClaims<'a, F, C> {
         self.evaluations.len()
     }
 
-    /// Consume this group into its opening point, evaluations, and commitment
-    /// without cloning.
-    pub fn into_parts(self) -> (OpeningPoints<'a, F>, Vec<F>, C) {
-        (self.point, self.evaluations, self.commitment)
-    }
-
     /// Overwrite and clear the stored evaluations across their full capacity.
     #[cfg(feature = "prover")]
     pub fn zeroize_evaluations(&mut self)
@@ -347,11 +341,6 @@ impl<'a, F: Clone, C> OpeningClaims<'a, F, C> {
         self.groups
             .iter()
             .flat_map(|group| group.evaluations.iter())
-    }
-
-    /// Consume the opening claims into their constituent groups without cloning.
-    pub fn into_groups(self) -> Vec<PolynomialGroupClaims<'a, F, C>> {
-        self.groups
     }
 
     /// Overwrite and clear every group's stored evaluations across their full

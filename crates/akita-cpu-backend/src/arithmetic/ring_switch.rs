@@ -11,7 +11,9 @@ use crate::opaque::RingSwitchRelationKernel;
 use crate::opaque::RingSwitchRelationPlan;
 use crate::opaque::RingSwitchRelationView;
 use akita_error::AkitaError;
-use akita_types::{centered_quotient_requires_i16_tail_for_field, NttCacheKey, NttTransformDomain};
+use akita_types::{
+    centered_quotient_requires_i16_tail_for_field, NttCacheKey, NttTransformDomain, Secret,
+};
 use jolt_field::{CanonicalEncoding, Field};
 
 fn validate_role_shape(role: &str, rows: usize, width: usize) -> Result<(), AkitaError> {
@@ -179,7 +181,7 @@ where
             let d_rows = if plan.n_d == 0 {
                 DigitRelationRows {
                     negacyclic: Vec::new(),
-                    cyclic: Vec::new(),
+                    cyclic: Secret::new(Vec::new(), false),
                 }
             } else {
                 digit_relation_rows_streamed_prover_bounds(
@@ -202,7 +204,7 @@ where
         let d_rows = if plan.n_d == 0 {
             DigitRelationRows {
                 negacyclic: Vec::new(),
-                cyclic: Vec::new(),
+                cyclic: Secret::new(Vec::new(), false),
             }
         } else {
             let negacyclic_requirement = NttCacheKey::from_matrix_shape(

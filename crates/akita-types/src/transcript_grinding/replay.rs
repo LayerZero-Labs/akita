@@ -205,9 +205,6 @@ pub trait ProverGrindingChannel: ProofChannel {
 
     /// The clear channel underneath, read-only.
     fn clear_state_ref(&self) -> &ProverChannel;
-
-    /// Whether this channel masks its private messages.
-    fn masks(&self) -> bool;
 }
 
 #[cfg(feature = "prover")]
@@ -218,10 +215,6 @@ impl ProverGrindingChannel for ProverChannel {
 
     fn clear_state_ref(&self) -> &ProverChannel {
         self
-    }
-
-    fn masks(&self) -> bool {
-        false
     }
 }
 
@@ -995,7 +988,7 @@ where
         B: Field + CanonicalEncoding,
         E: ExtField<B>,
     {
-        if self.privacy == RoundPrivacy::Private && self.grinding.state.masks() {
+        if self.privacy == RoundPrivacy::Private && self.grinding.state.is_masked() {
             return Ok(());
         }
         akita_transcript::public_extensions::<B, E, _>(

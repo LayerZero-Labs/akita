@@ -17,7 +17,6 @@ use crate::ring::cyclotomic::CyclotomicRing;
 use super::lut::{balanced_limbs, CenteredMontReducer};
 use super::{
     CenteredMontLut, CrtNttConvertibleField, CrtNttParamSet, CyclotomicCrtNtt, DigitMontLut,
-    WipingBuf,
 };
 
 enum CenteredI16NttStrategy<W: PrimeWidth, const K: usize> {
@@ -337,12 +336,15 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
         canonical
     }
 
+    /// Inverse-transform every limb into `canonical` without branching on
+    /// the residues. `cyclic` is public and selects the transform.
     fn centered_coefficients_with_params_ct(
         &self,
         params: &CrtNttParamSet<W, K, D>,
         canonical: &mut [[W; D]; K],
+        cyclic: bool,
     ) {
-        let mut limb = WipingBuf::new([MontCoeff::from_raw(W::default()); D]);
+        let mut limb = zeroize::Zeroizing::new([MontCoeff::from_raw(W::default()); D]);
         for (k, ((coefficients, prime), twiddles)) in canonical
             .iter_mut()
             .zip(params.primes.iter())
@@ -350,32 +352,15 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
             .enumerate()
         {
             *limb = self.limbs[k];
-            inverse_ntt(&mut limb, *prime, twiddles, params.kernel_plan);
+            if cyclic {
+                inverse_ntt_cyclic(&mut limb, *prime, twiddles, params.kernel_plan);
+            } else {
+                inverse_ntt(&mut limb, *prime, twiddles, params.kernel_plan);
+            }
             for (dst, src) in coefficients.iter_mut().zip(limb.iter()) {
                 *dst = prime.center(prime.to_canonical(*src));
             }
-            limb.wipe();
-        }
-    }
-
-    fn centered_cyclic_coefficients_with_params_ct(
-        &self,
-        params: &CrtNttParamSet<W, K, D>,
-        canonical: &mut [[W; D]; K],
-    ) {
-        let mut limb = WipingBuf::new([MontCoeff::from_raw(W::default()); D]);
-        for (k, ((coefficients, prime), twiddles)) in canonical
-            .iter_mut()
-            .zip(params.primes.iter())
-            .zip(params.twiddles.iter())
-            .enumerate()
-        {
-            *limb = self.limbs[k];
-            inverse_ntt_cyclic(&mut limb, *prime, twiddles, params.kernel_plan);
-            for (dst, src) in coefficients.iter_mut().zip(limb.iter()) {
-                *dst = prime.center(prime.to_canonical(*src));
-            }
-            limb.wipe();
+            zeroize::Zeroize::zeroize(&mut *limb);
         }
     }
 
@@ -482,14 +467,6 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
             }
             forward_ntt(limb, *prime, tw, params.kernel_plan);
         }
-    }
-
-    /// Convert small integer coefficients into the cyclic CRT+NTT domain
-    /// without a digit-indexed lookup table.
-    pub fn from_i8_cyclic_with_params(digits: &[i8; D], params: &CrtNttParamSet<W, K, D>) -> Self {
-        let mut out = Self::zero();
-        out.assign_i8_cyclic_with_params(digits, params);
-        out
     }
 
     /// Overwrite `self` with the cyclic CRT+NTT image of small digits without
@@ -660,8 +637,8 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
         &self,
         params: &CrtNttParamSet<W, K, D>,
     ) -> CyclotomicRing<F, D> {
-        let mut canonical = WipingBuf::new([[W::default(); D]; K]);
-        self.centered_coefficients_with_params_ct(params, &mut canonical);
+        let mut canonical = zeroize::Zeroizing::new([[W::default(); D]; K]);
+        self.centered_coefficients_with_params_ct(params, &mut canonical, false);
         let coefficients = params.reconstruct_ct::<F>(&canonical);
         CyclotomicRing::from_coefficients(coefficients)
     }
@@ -717,8 +694,8 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
         &self,
         params: &CrtNttParamSet<W, K, D>,
     ) -> CyclotomicRing<F, D> {
-        let mut canonical = WipingBuf::new([[W::default(); D]; K]);
-        self.centered_cyclic_coefficients_with_params_ct(params, &mut canonical);
+        let mut canonical = zeroize::Zeroizing::new([[W::default(); D]; K]);
+        self.centered_coefficients_with_params_ct(params, &mut canonical, true);
         let coeffs = params.reconstruct_ct::<F>(&canonical);
         CyclotomicRing::from_coefficients(coeffs)
     }

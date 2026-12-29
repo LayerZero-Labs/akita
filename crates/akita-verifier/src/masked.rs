@@ -14,11 +14,12 @@ use crate::claims::{clear_sumcheck, ClaimReplay, SumcheckFormat, SumcheckInstanc
 use akita_error::AkitaError;
 use akita_transcript::{
     new_verifier_channel, ChallengeCodec, Encoding, FromNarg, PrivateProofChannel, ProofChannel,
-    ProtocolContextRecord, ProtocolSiteId, VerifierChannel,
+    ProtocolContextRecord, ProtocolSiteId, VerifierChannel, FIELD_DIGEST_BYTES,
 };
+use akita_types::zk::zk_error;
 use akita_types::{
     check_range_leaf, check_stage2_oracle, grinding_sumcheck_body_site, FoldResponseReplay,
-    GrindingReplay, RangeLeaf, Stage2OracleWeights, VerifierGrindingChannel, FIELD_DIGEST_BYTES,
+    GrindingReplay, RangeLeaf, Stage2OracleWeights, VerifierGrindingChannel,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field};
 use jolt_poly::{Point, HIGH_TO_LOW, LOW_TO_HIGH};
@@ -88,7 +89,7 @@ impl<F: Field + CanonicalEncoding> PrivateProofChannel<F> for CountingChannel<'_
         values: &mut [E],
     ) -> Result<PadSlots, AkitaError> {
         values.fill(E::zero());
-        self.view.take(values.len()).map_err(AkitaError::from)
+        self.view.take(values.len()).map_err(zk_error)
     }
 
     fn exchange_public<T: Encoding + FromNarg + Copy>(
@@ -378,14 +379,16 @@ where
                 equality_point: Point::<LOW_TO_HIGH, E>::low_to_high(equality_point),
             },
         };
-        let mut unused = ResidualRelation::new(PadLayout::new(self.base_pads, 0)?, 0);
+        let mut unused =
+            ResidualRelation::new(PadLayout::new(self.base_pads, 0).map_err(zk_error)?, 0);
         let output = sumcheck_rows(
             &mut unused,
             input,
             &rounds,
             &DegreeSchedule::uniform(instance.rounds, instance.degree),
             &format,
-        )?;
+        )
+        .map_err(zk_error)?;
         if unused.rows().next().is_some() {
             return Err(AkitaError::Internal(
                 "a one-omitted round format lowered into a row".into(),

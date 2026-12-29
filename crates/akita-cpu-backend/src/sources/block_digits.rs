@@ -9,9 +9,9 @@ use akita_algebra::CyclotomicRing;
 use akita_challenges::SparseChallenge;
 use akita_error::AkitaError;
 use akita_params::SignedDigitKernel;
+use akita_types::Secret;
 use jolt_field::{CanonicalEncoding, Field};
 use std::ops::Range;
-use zeroize::{DefaultIsZeroes, Zeroize};
 
 pub(crate) mod evaluate;
 
@@ -306,101 +306,34 @@ impl<F: Field + CanonicalEncoding, const D: usize> I16Rows<D> for LiveRings<'_, 
     }
 }
 
-/// Single-ring digit scratch that wipes on drop when holding secret digits.
-pub(crate) struct WipingRingDigit<const D: usize> {
-    row: [i8; D],
-    wipe_on_drop: bool,
-}
-
-impl<const D: usize> WipingRingDigit<D> {
-    #[inline]
-    fn zeroed(wipe_on_drop: bool) -> Self {
-        Self {
-            row: [0; D],
-            wipe_on_drop,
-        }
-    }
-}
-
-impl<const D: usize> Drop for WipingRingDigit<D> {
-    fn drop(&mut self) {
-        if self.wipe_on_drop {
-            self.row.as_mut_slice().zeroize();
-        }
-    }
-}
-
-/// Heap-backed ring-digit scratch that wipes on drop when holding secret
-/// digits and pays zero wipe overhead for clear witnesses.
-pub(crate) struct WipingRingDigits<T: DefaultIsZeroes + Copy, const D: usize> {
-    rows: Vec<[T; D]>,
-    wipe_on_drop: bool,
-}
-
-impl<T: DefaultIsZeroes + Copy, const D: usize> WipingRingDigits<T, D> {
-    #[inline]
-    pub(crate) fn zeroed(zero: T, len: usize, wipe_on_drop: bool) -> Self {
-        Self {
-            rows: vec![[zero; D]; len],
-            wipe_on_drop,
-        }
-    }
-}
-
-impl<T: DefaultIsZeroes + Copy, const D: usize> core::ops::Deref for WipingRingDigits<T, D> {
-    type Target = [[T; D]];
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.rows
-    }
-}
-
-impl<T: DefaultIsZeroes + Copy, const D: usize> core::ops::DerefMut for WipingRingDigits<T, D> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.rows
-    }
-}
-
-impl<T: DefaultIsZeroes + Copy, const D: usize> Drop for WipingRingDigits<T, D> {
-    fn drop(&mut self) {
-        if self.wipe_on_drop {
-            for row in &mut self.rows {
-                row.as_mut_slice().zeroize();
-            }
-        }
-    }
-}
-
 pub(crate) struct PackedDigits<'a> {
     pub(crate) digits: PackedSignedDigitView<'a>,
     pub(crate) num_rings: usize,
 }
 
-impl<F: Field, const D: usize> RingValues<F, D> for WipingRingDigit<D> {
+impl<F: Field, const D: usize> RingValues<F, D> for Secret<[i8; D]> {
     fn coeff(&self, k: usize) -> F {
-        F::from_i8(self.row[k])
+        F::from_i8(self[k])
     }
 }
 
 impl<F: Field, const D: usize> RingValueSource<F, D> for PackedDigits<'_> {
     type Values<'a>
-        = WipingRingDigit<D>
+        = Secret<[i8; D]>
     where
         Self: 'a;
     fn num_rings(&self) -> usize {
         self.num_rings
     }
     fn values(&self, ring: usize) -> Result<Self::Values<'_>, AkitaError> {
-        let mut scratch = WipingRingDigit::zeroed(self.digits.is_secret());
-        self.digits.decode_range(ring * D, &mut scratch.row)?;
+        let mut scratch = Secret::new([0; D], self.digits.is_secret());
+        self.digits.decode_range(ring * D, &mut scratch[..])?;
         Ok(scratch)
     }
 }
 
 impl<const D: usize> BlockDigits<D> for PackedDigits<'_> {
-    type Scratch = WipingRingDigit<D>;
+    type Scratch = Secret<[i8; D]>;
     type Planes<'a>
         = &'a [i8; D]
     where
@@ -427,7 +360,7 @@ impl<const D: usize> BlockDigits<D> for PackedDigits<'_> {
         ))
     }
     fn scratch(&self, _shape: DigitShape, _max_rings: usize) -> Self::Scratch {
-        WipingRingDigit::zeroed(self.digits.is_secret())
+        Secret::new([0; D], self.digits.is_secret())
     }
     fn digit_planes<'a>(
         &'a self,
@@ -436,15 +369,15 @@ impl<const D: usize> BlockDigits<D> for PackedDigits<'_> {
         s: &'a mut Self::Scratch,
     ) -> Result<Self::Planes<'a>, AkitaError> {
         debug_assert_eq!(shape.num_digits, 1);
-        self.digits.decode_range(ring * D, &mut s.row)?;
-        Ok(&s.row)
+        self.digits.decode_range(ring * D, &mut s[..])?;
+        Ok(&**s)
     }
 }
 
 impl<const D: usize> I8Rows<D> for PackedDigits<'_> {
-    type I8Scratch = WipingRingDigits<i8, D>;
+    type I8Scratch = Secret<Vec<[i8; D]>>;
     fn i8_scratch(&self, _shape: DigitShape, max_rings: usize) -> Self::I8Scratch {
-        WipingRingDigits::zeroed(0, max_rings, self.digits.is_secret())
+        Secret::new(vec![[0; D]; max_rings], self.digits.is_secret())
     }
     fn digit_abs_bound(&self, shape: DigitShape) -> u64 {
         <Self as BlockDigits<D>>::digit_abs_bound(self, shape)
@@ -470,11 +403,11 @@ impl<const D: usize> I8Rows<D> for PackedDigits<'_> {
 }
 
 impl<const D: usize> I16Rows<D> for PackedDigits<'_> {
-    type I16Scratch = (WipingRingDigits<i8, D>, WipingRingDigits<i16, D>);
+    type I16Scratch = (Secret<Vec<[i8; D]>>, Secret<Vec<[i16; D]>>);
     fn i16_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I16Scratch {
         (
             <Self as I8Rows<D>>::i8_scratch(self, shape, max_rings),
-            WipingRingDigits::zeroed(0, max_rings, self.digits.is_secret()),
+            Secret::new(vec![[0; D]; max_rings], self.digits.is_secret()),
         )
     }
     fn i16_rows<'a>(
@@ -513,12 +446,12 @@ impl<F: Field + CanonicalEncoding> DecomposedPackedDigits<'_, F> {
 }
 
 impl<F: Field + CanonicalEncoding, const D: usize> I8Rows<D> for DecomposedPackedDigits<'_, F> {
-    type I8Scratch = (WipingRingDigits<i8, D>, WipingRingDigits<i8, D>);
+    type I8Scratch = (Secret<Vec<[i8; D]>>, Secret<Vec<[i8; D]>>);
     fn i8_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I8Scratch {
         let secret = self.packed.digits.is_secret();
         (
-            WipingRingDigits::zeroed(0, max_rings, secret),
-            WipingRingDigits::zeroed(0, shape.num_digits * max_rings, secret),
+            Secret::new(vec![[0; D]; max_rings], secret),
+            Secret::new(vec![[0; D]; shape.num_digits * max_rings], secret),
         )
     }
     fn digit_abs_bound(&self, shape: DigitShape) -> u64 {
@@ -545,12 +478,12 @@ impl<F: Field + CanonicalEncoding, const D: usize> I8Rows<D> for DecomposedPacke
 }
 
 impl<F: Field + CanonicalEncoding, const D: usize> I16Rows<D> for DecomposedPackedDigits<'_, F> {
-    type I16Scratch = (WipingRingDigits<i8, D>, WipingRingDigits<i16, D>);
+    type I16Scratch = (Secret<Vec<[i8; D]>>, Secret<Vec<[i16; D]>>);
     fn i16_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I16Scratch {
         let secret = self.packed.digits.is_secret();
         (
-            WipingRingDigits::zeroed(0, max_rings, secret),
-            WipingRingDigits::zeroed(0, shape.num_digits * max_rings, secret),
+            Secret::new(vec![[0; D]; max_rings], secret),
+            Secret::new(vec![[0; D]; shape.num_digits * max_rings], secret),
         )
     }
     fn i16_rows<'a>(
