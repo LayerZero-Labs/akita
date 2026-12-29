@@ -6,7 +6,7 @@
 
 use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
 use akita_error::AkitaError;
-use akita_params::zk::{AkitaZkL2Plan, ResidualGeometry};
+use akita_params::zk::ResidualGeometry;
 use akita_params::SisModulusProfileId;
 use akita_projection::ProjectionPlan;
 use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};

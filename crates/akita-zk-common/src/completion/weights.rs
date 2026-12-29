@@ -702,7 +702,7 @@ impl<F: Field> PadAdjoint<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AkitaZkProfile, AkitaZkSetup, PadCommitmentParams, Q64Ext2Profile, SigmaParams};
+    use crate::{AkitaZkProfile, AkitaZkSetup, PadCommitmentParams, Q64Ext2Profile};
     use jolt_field::{Ext2, Prime128Offset6A23801F as F, Prime64Offset59 as B, Ring, Zero};
     use jolt_zk::masking::{PadLayout, ResidualRelation};
 
@@ -713,10 +713,7 @@ mod tests {
         let layout = PadLayout::new(1, 0).unwrap();
         let params =
             PadCommitmentParams::new(Q64Ext2Profile::MODULUS_PROFILE, 256, 6, &layout).unwrap();
-        let n_z = params.total_digits();
-        let sigma = SigmaParams::from_bounds::<Q64Ext2Profile>(n_z, n_z as u128 * 64).unwrap();
-        let setup =
-            Setup::new_verifier_only([7; 32].into(), params, &layout, None, sigma, ()).unwrap();
+        let setup = Setup::new_verifier_only([7; 32].into(), params, &layout, None, ()).unwrap();
         let relation = ResidualRelation::<E>::new(layout, 0);
         let quadratic =
             CompiledResidualQuadratic::compile(&relation, setup.pad_setup(), false, &[E::zero()])
@@ -775,7 +772,7 @@ mod tests {
         let pad = setup.pad_setup();
         let expanded = pad.expanded();
         let domain = (expanded.shared_matrix().num_field_elements() + 1).next_power_of_two();
-        let rz = vec![E::zero(); setup.sigma_params().projection_plan.nu_z() as usize];
+        let rz = vec![E::zero(); setup.sigma_params().projection_plan().nu_z() as usize];
         let ra = vec![E::zero(); setup.layout().nu_aux];
         let queries = |id| {
             TailSetupQueries::new(

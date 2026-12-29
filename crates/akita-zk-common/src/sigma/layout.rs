@@ -1,77 +1,98 @@
 use super::*;
 
-/// Checked public parameters for the full Gaussian response and its projection.
+/// Public parameters for the full Gaussian response and its projection.
+///
+/// The fields are private: the setup derives them from its fixed public
+/// layout ([`Self::for_layout`]), so a caller cannot choose σ.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SigmaParams {
-    /// Public Gaussian width, independent of the actual witness norm.
-    pub sigma: u32,
-    pub z_l2_sq_bound: u128,
-    pub z_linf_bound: u32,
-    pub max_attempts: usize,
-    pub projection_plan: ProjectionPlan,
-    pub(crate) n_z: usize,
-    pub(crate) sis_l2_key: Option<akita_params::sis::SisL2TableKey>,
+    sigma: u32,
+    z_l2_sq_bound: u128,
+    z_linf_bound: u32,
+    max_attempts: usize,
+    projection_plan: ProjectionPlan,
+    n_z: usize,
 }
 
 impl SigmaParams {
-    /// Maximum number of payload coordinates covered by these bounds.
-    #[must_use]
-    pub const fn n_z(&self) -> usize {
-        self.n_z
-    }
-
-    /// Validate the public caps against the selected schedule.
-    pub fn from_l2_plan(plan: &AkitaZkL2Plan) -> Result<Self, AkitaError> {
-        let params = Self {
-            sigma: plan.sigma(),
-            z_l2_sq_bound: plan.z_l2_sq_bound(),
-            z_linf_bound: plan.z_linf_bound(),
-            max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
-            projection_plan: plan.projection(),
-            n_z: plan.n_z(),
-            sis_l2_key: Some(plan.sis_l2_key()),
-        };
-        params.validate()?;
-        Ok(params)
-    }
-
-    pub(crate) fn validate(&self) -> Result<(), AkitaError> {
-        use akita_params::zk::transport::{
-            z_l2_sq_bound, z_linf_bound, MAX_TRANSPORT_COORDINATES, MAX_TRANSPORT_SIGMA,
-            MIN_TRANSPORT_SIGMA,
-        };
-        if !(MIN_TRANSPORT_SIGMA..=MAX_TRANSPORT_SIGMA).contains(&self.sigma)
-            || !(1..=MAX_TRANSPORT_COORDINATES).contains(&self.n_z)
-            || self.n_z > self.projection_plan.domain_len()
-            || z_l2_sq_bound(self.sigma, self.n_z) != Some(self.z_l2_sq_bound)
-            || z_linf_bound(self.sigma, self.n_z) != Some(self.z_linf_bound)
-            || self.projection_plan.h_z_bound() != self.z_l2_sq_bound
-            || self.projection_plan.z_abs_cap() != u64::from(self.z_linf_bound)
-            || self.z_l2_sq_bound >= self.projection_plan.modulus()
-        {
-            return Err(AkitaError::InvalidSetup(
-                "inconsistent Gaussian transport bounds".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Derive the width and caps from public bounds on all witness coordinates.
-    pub fn from_bounds<P: crate::AkitaZkProfile>(
-        n_z: usize,
-        b_sq: u128,
+    /// Size σ, `H_z`, `β_∞` and the projection from the residual geometry,
+    /// the logical residual witness length and the pad geometry (spec A8).
+    /// The pad and residual rings may have different dimensions.
+    pub(crate) fn for_layout(
+        residual: Option<(&ResidualGeometry, &ResidualDimensions, usize)>,
+        pad: &crate::PadCommitmentParams,
     ) -> Result<Self, AkitaError> {
-        use akita_params::zk::{l2_plan::ResponseBounds, DEFAULT_PROJECTION_HONEST_ABORT_BITS};
-        let bounds = ResponseBounds::new(P::MODULUS_U128, n_z, b_sq)?;
+        use akita_params::balanced_signed_digit_abs_bound as digit_bound;
+        use akita_params::zk::l2_plan::{ResponseBounds, ResponseLayout};
+        use akita_params::zk::DEFAULT_PROJECTION_HONEST_ABORT_BITS;
+        let invalid = || AkitaError::InvalidSetup("invalid Akita ZK response layout".into());
+        let mut layout = ResponseLayout {
+            radix_digits: pad.nonzero_digit_bound(),
+            n_z: pad.total_digits(),
+            ..ResponseLayout::default()
+        };
+        if let Some((geometry, dimensions, w_k_len)) = residual {
+            dimensions.validate_witness(w_k_len)?;
+            layout.witness_digits = w_k_len;
+            layout.witness_abs_bound =
+                digit_bound(geometry.witness_log_basis).ok_or_else(invalid)?;
+            layout.outer_digits = dimensions.t_hat;
+            layout.outer_digit_abs_bound =
+                digit_bound(geometry.profile.outer.digits.log_basis).ok_or_else(invalid)?;
+            layout.radix_digits = layout
+                .radix_digits
+                .checked_add(dimensions.blinding)
+                .ok_or_else(invalid)?;
+            layout.n_z = layout
+                .n_z
+                .checked_add(dimensions.total)
+                .ok_or_else(invalid)?;
+        }
+        let bounds = ResponseBounds::for_layout(pad.modulus_profile.modulus(), &layout)?;
         Ok(Self {
             sigma: bounds.sigma(),
             z_l2_sq_bound: bounds.z_l2_sq_bound(),
             z_linf_bound: bounds.z_linf_bound(),
             max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
             projection_plan: bounds.projection(DEFAULT_PROJECTION_HONEST_ABORT_BITS)?,
-            n_z,
-            sis_l2_key: None,
+            n_z: layout.n_z,
         })
+    }
+
+    /// Public Gaussian width σ, independent of the actual witness norm.
+    #[must_use]
+    pub const fn sigma(&self) -> u32 {
+        self.sigma
+    }
+
+    /// Squared Euclidean cap `H_z` on the response.
+    #[must_use]
+    pub const fn z_l2_sq_bound(&self) -> u128 {
+        self.z_l2_sq_bound
+    }
+
+    /// Coordinate cap `β_∞` on the response.
+    #[must_use]
+    pub const fn z_linf_bound(&self) -> u32 {
+        self.z_linf_bound
+    }
+
+    /// Maximum number of Gaussian transport attempts.
+    #[must_use]
+    pub const fn max_attempts(&self) -> usize {
+        self.max_attempts
+    }
+
+    /// Certified structured projection for the response.
+    #[must_use]
+    pub const fn projection_plan(&self) -> ProjectionPlan {
+        self.projection_plan
+    }
+
+    /// Response length `N_z` covered by these bounds.
+    #[must_use]
+    pub const fn n_z(&self) -> usize {
+        self.n_z
     }
 }
 

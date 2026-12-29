@@ -71,6 +71,22 @@ impl ResponseBounds {
         })
     }
 
+    /// Size the response of a fixed public layout (spec A8):
+    /// `B² = W w² + T t² + R × 8²`, where `R` counts the radix-16 blinding
+    /// and pad digits that can be nonzero. The width never depends on
+    /// observed digits.
+    pub fn for_layout(modulus: u128, layout: &ResponseLayout) -> Result<Self, AkitaError> {
+        let term = |count: usize, bound: u64| (count as u128).checked_mul(u128::from(bound).pow(2));
+        let radix_bound = 1u64 << (BLINDING_LOG_BASIS - 1);
+        let b_sq = term(layout.witness_digits, layout.witness_abs_bound)
+            .zip(term(layout.outer_digits, layout.outer_digit_abs_bound))
+            .and_then(|(w, t)| w.checked_add(t))
+            .zip(term(layout.radix_digits, radix_bound))
+            .and_then(|(wt, r)| wt.checked_add(r))
+            .ok_or_else(|| AkitaError::InvalidSetup("response norm bound overflow".into()))?;
+        Self::new(modulus, layout.n_z, b_sq)
+    }
+
     /// Gaussian standard deviation `σ = ⌈4 B⌉`.
     #[must_use]
     pub const fn sigma(&self) -> u32 {
@@ -102,6 +118,23 @@ impl ResponseBounds {
             honest_abort_bits,
         )
     }
+}
+
+/// Public counts of a fixed response layout (spec A8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResponseLayout {
+    /// Witness digits before final block padding (`W`).
+    pub witness_digits: usize,
+    /// Magnitude bound `w` on witness digits.
+    pub witness_abs_bound: u64,
+    /// Outer gadget digits (`T`).
+    pub outer_digits: usize,
+    /// Magnitude bound `t` on outer gadget digits.
+    pub outer_digit_abs_bound: u64,
+    /// Radix-16 blinding and pad digits that can be nonzero.
+    pub radix_digits: usize,
+    /// Response length `N`, including zero padding and forced zeros.
+    pub n_z: usize,
 }
 
 /// Input specification for [`AkitaZkL2Plan::select`].
@@ -448,8 +481,6 @@ fn solve_for_dimension(
 
         // Only the constant coefficient of each operand polynomial can be
         // nonzero. All 64 coefficients still receive a Gaussian start.
-        // At most usize::MAX cells of magnitude ≤127 fit easily in u128.
-        let radix_bound = 1u128 << (BLINDING_LOG_BASIS - 1);
         let (witness_len, live_radix_cells) = match &layout {
             Some(l) => (
                 l.witness_len,
@@ -460,11 +491,17 @@ fn solve_for_dimension(
                 radix_cells.checked_add(input.operand_pad_cells / 64),
             ),
         };
-        let live_radix_cells = live_radix_cells.ok_or_else(overflow)?;
-        let b_sq = witness_len as u128 * u128::from(input.residual_witness_abs_bound).pow(2)
-            + t_cells as u128 * u128::from(input.outer_digit_abs_bound).pow(2)
-            + live_radix_cells as u128 * radix_bound.pow(2);
-        let bounds = ResponseBounds::new(input.modulus.modulus(), n_z, b_sq)?;
+        let bounds = ResponseBounds::for_layout(
+            input.modulus.modulus(),
+            &ResponseLayout {
+                witness_digits: witness_len,
+                witness_abs_bound: input.residual_witness_abs_bound,
+                outer_digits: t_cells,
+                outer_digit_abs_bound: input.outer_digit_abs_bound,
+                radix_digits: live_radix_cells.ok_or_else(overflow)?,
+                n_z,
+            },
+        )?;
         let collision_l2_sq = u128::from(WEAK_OPENING_FACTOR)
             .pow(2)
             .checked_mul(bounds.z_l2_sq_bound)

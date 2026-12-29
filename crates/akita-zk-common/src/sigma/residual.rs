@@ -20,8 +20,8 @@ pub(crate) struct ResidualDimensions {
     pub(crate) block_cells: usize,
     pub(crate) inner_rows: usize,
     pub(crate) w_k_padded: usize,
-    t_hat: usize,
-    blinding: usize,
+    pub(crate) t_hat: usize,
+    pub(crate) blinding: usize,
     pub(crate) total: usize,
     pub(crate) matrix_elements: usize,
 }
