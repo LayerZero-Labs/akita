@@ -1,10 +1,12 @@
-//! Whiteout configuration, hiding randomness and response bounds.
+//! Whiteout configuration, hiding randomness and response sizing.
 //!
 //! [`AkitaZkConfig`] validates the public choices and sets the residual rank
-//! floors. [`blinding_cols_for`] sizes the hiding randomness, and
-//! [`transport`] computes the Gaussian response width and its caps.
+//! floors. [`blinding_cols_for`] sizes the hiding randomness, [`transport`]
+//! computes the Gaussian response width and its caps, and [`AkitaZkL2Plan`]
+//! sizes the response and checks the ranks for the supplied layout.
 
 mod hiding;
+pub mod l2_plan;
 mod level;
 mod residual;
 mod schedule;
@@ -14,6 +16,7 @@ pub use hiding::{
     blinding_cols_for, eval_blinding_cols, image_blinding_cols, outer_blinding_cols, DigitAlphabet,
     HiddenImage, HiddenRows,
 };
+pub use l2_plan::{AkitaZkL2Input, AkitaZkL2Plan, DEFAULT_PROJECTION_HONEST_ABORT_BITS};
 pub use level::{masked_digit_fold_sizing, ZkLevel};
 pub use residual::ResidualGeometry;
 pub use schedule::{AdmittedZkSchedule, ZkOpeningSchedule, MASKED_LOG_BASIS};
