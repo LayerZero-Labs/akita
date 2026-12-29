@@ -69,40 +69,6 @@ pub(super) fn encode_negative_binary_bit_major_into<F: Field + CanonicalEncoding
     Ok(())
 }
 
-fn multiply_polynomials<F: Field>(a: &[F], b: &[F], out: &mut [F], scratch: &mut [F]) {
-    let n = a.len();
-    if n <= 8 {
-        out.fill(F::zero());
-        for (i, &ai) in a.iter().enumerate() {
-            for (dst, &bj) in out[i..].iter_mut().zip(b) {
-                *dst = ai.mul_add(bj, *dst);
-            }
-        }
-        return;
-    }
-
-    let half = n / 2;
-    let (a0, a1) = a.split_at(half);
-    let (b0, b1) = b.split_at(half);
-    let (cross, rest) = scratch.split_at_mut(n);
-    let (sums, next) = rest.split_at_mut(n);
-    let (a_sum, b_sum) = sums.split_at_mut(half);
-    let (lo, hi) = out.split_at_mut(n);
-    multiply_polynomials(a0, b0, lo, next);
-    multiply_polynomials(a1, b1, hi, next);
-    for i in 0..half {
-        a_sum[i] = a0[i] + a1[i];
-        b_sum[i] = b0[i] + b1[i];
-    }
-    multiply_polynomials(a_sum, b_sum, cross, next);
-    for i in 0..n {
-        cross[i] -= lo[i] + hi[i];
-    }
-    for (dst, &v) in out[half..][..n].iter_mut().zip(cross.iter()) {
-        *dst += v;
-    }
-}
-
 fn r64_polynomial_product<F: Field>(
     a: &[F; CHALLENGE_RING_DIM],
     b: &[F; CHALLENGE_RING_DIM],
@@ -110,7 +76,7 @@ fn r64_polynomial_product<F: Field>(
     use crate::secret::SecretFields;
     let mut out = SecretFields::new([F::zero(); 2 * CHALLENGE_RING_DIM]);
     let mut scratch = SecretFields::new([F::zero(); 4 * CHALLENGE_RING_DIM]);
-    multiply_polynomials(a, b, &mut out[..], &mut scratch[..]);
+    akita_algebra::karatsuba_product(a, b, &mut out[..], &mut scratch[..]);
     out
 }
 

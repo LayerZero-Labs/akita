@@ -2,6 +2,7 @@
 
 mod decomposition;
 mod inverse;
+mod karatsuba;
 mod shift_windows;
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ pub use decomposition::{
     balanced_decompose_coefficients_pow2_i8_secret_into, decompose_centering_threshold,
     BalancedDecomposePow2Params, SmallSignedValue,
 };
+pub use karatsuba::karatsuba_product;
 pub use shift_windows::NegacyclicShiftWindows;
 pub use wide::WideCyclotomicRing;
 
