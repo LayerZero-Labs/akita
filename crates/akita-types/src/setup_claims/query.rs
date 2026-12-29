@@ -107,6 +107,59 @@ pub(super) struct NativeTerm<E: Field> {
 }
 
 impl<E: Field> SetupQuery<E> {
+    /// Build a sum of coefficient-first rectangular terms. Each tuple contains
+    /// the low-bit functional, right equality point and paired index families.
+    /// Validate both address spaces before exposing a compilable query.
+    #[allow(clippy::type_complexity)]
+    pub fn from_rectangles(
+        polynomial: &SetupPolynomialId,
+        terms: Vec<(Vec<E>, Vec<E>, Vec<EqPairTensorFamily<E>>)>,
+    ) -> Result<Self, AkitaError> {
+        let invalid = || AkitaError::InvalidInput("invalid rectangular setup query".into());
+        if terms.is_empty() || terms.len() > 4096 {
+            return Err(invalid());
+        }
+        let mut native = Vec::with_capacity(terms.len());
+        for (coefficient, point, families) in terms {
+            let d = coefficient.len();
+            polynomial.validate_split(d)?;
+            let right_limit = point_domain(point.len())?;
+            if families.is_empty() || families.len() > 4096 {
+                return Err(invalid());
+            }
+            let mut tensors = Vec::with_capacity(families.len());
+            for family in families {
+                if family.axes.len() > super::MAX_SETUP_QUERY_TENSOR_AXES {
+                    return Err(invalid());
+                }
+                let family = EqPairTensorFamily::new(
+                    family.left_offset,
+                    family.right_offset,
+                    family.scalar,
+                    family.axes,
+                )?;
+                let mut left = family.left_offset;
+                let mut right = family.right_offset;
+                for axis in &family.axes {
+                    left = checked::mul_add(axis.len - 1, axis.left_stride, left)
+                        .ok_or_else(invalid)?;
+                    right = checked::mul_add(axis.len - 1, axis.right_stride, right)
+                        .ok_or_else(invalid)?;
+                }
+                if left >= polynomial.field_len() / d || right >= right_limit {
+                    return Err(invalid());
+                }
+                tensors.push(family);
+            }
+            native.push(NativeTerm {
+                coefficient,
+                point,
+                tensors,
+            });
+        }
+        Ok(Self::from_native_terms(native))
+    }
+
     pub(super) fn from_native_terms(terms: Vec<NativeTerm<E>>) -> Self {
         Self(Query::Native(terms.into()))
     }

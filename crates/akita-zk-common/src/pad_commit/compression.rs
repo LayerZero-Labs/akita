@@ -1,0 +1,304 @@
+use super::*;
+
+/// Two-level negative-binary Ajtai compression. The first matrix maps
+/// the image's bit planes to `R_D1`. The second maps the resulting bit
+/// planes to `R_D2`. Both profiles produce a 256-byte commitment.
+pub struct TwoLevelBinaryCompression<
+    F: Field + CanonicalEncoding,
+    const D1: usize = { <crate::Q128Profile as crate::AkitaZkProfile>::COMPRESSION_D1 },
+    const D2: usize = { <crate::Q128Profile as crate::AkitaZkProfile>::COMPRESSION_D2 },
+    const N: usize = Q128_NUM_PRIMES,
+> {
+    image_len: usize,
+    pub(crate) primes: [akita_algebra::ntt::NttPrime<i32>; N],
+    map1: CompressionMapPlan,
+    map2: CompressionMapPlan,
+    expanded: Arc<AkitaExpandedSetup<F>>,
+    k1_ntt: Arc<std::sync::OnceLock<PreparedMatrix<D1, N>>>,
+    k1_prefix_width: usize,
+    k2_ntt: Arc<std::sync::OnceLock<PreparedMatrix<D2, N>>>,
+}
+
+impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>
+    TwoLevelBinaryCompression<F, D1, D2, N>
+{
+    pub(crate) fn profile() -> Result<SisModulusProfileId, AkitaError> {
+        use crate::{AkitaZkProfile, Q128Profile, Q64Ext2Profile};
+        let modulus_minus_one = (-F::one()).to_u128_checked();
+        for (profile, d1, d2, n) in [
+            (
+                Q128Profile::MODULUS_PROFILE,
+                Q128Profile::COMPRESSION_D1,
+                Q128Profile::COMPRESSION_D2,
+                Q128Profile::CRT_NUM_PRIMES,
+            ),
+            (
+                Q64Ext2Profile::MODULUS_PROFILE,
+                Q64Ext2Profile::COMPRESSION_D1,
+                Q64Ext2Profile::COMPRESSION_D2,
+                Q64Ext2Profile::CRT_NUM_PRIMES,
+            ),
+        ] {
+            if modulus_minus_one == Some(profile.modulus() - 1) && (D1, D2, N) == (d1, d2, n) {
+                return Ok(profile);
+            }
+        }
+        Err(AkitaError::InvalidSetup(
+            "unsupported compression field or dimensions".into(),
+        ))
+    }
+
+    /// Deterministically derive a certified 2-level binary Ajtai compressor for
+    /// `image_len` field elements from `seed`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] if `image_len` is zero, not a multiple
+    /// of `32`, or exceeds the 169-bit ADPS16 compression width cap (`15,115` elements).
+    pub fn new(seed: [u8; 32], image_len: usize) -> Result<Self, AkitaError> {
+        let (map1, map2) = compression_maps(Self::profile()?, image_len, D1, D2)?;
+        let required = map1.padded_digit_count().max(map2.padded_digit_count());
+        let expanded =
+            AkitaExpandedSetup::derive_stream(AkitaSetupSeed::shake256_paged_v1(seed), required)?;
+        Self::from_expanded(Arc::new(expanded), image_len)
+    }
+
+    /// Borrow the certified compression matrices from the regular setup prefix.
+    pub fn from_expanded(
+        expanded: Arc<AkitaExpandedSetup<F>>,
+        image_len: usize,
+    ) -> Result<Self, AkitaError> {
+        let profile = Self::profile()?;
+        let (map1, map2) = compression_maps(profile, image_len, D1, D2)?;
+        // The four-prime Q64 prover profile uses the same roots as the
+        // Q128 profile through all admitted tail ring dimensions (D <= 512).
+        let table = q128_primes();
+        let primes = table
+            .get(..N)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("invalid CRT prime count for compression".into())
+            })?
+            .try_into()
+            .map_err(|_| {
+                AkitaError::InvalidSetup("invalid CRT prime count for compression".into())
+            })?;
+        // K_1 and K_2 each view the prefix at offset zero. Separate equations
+        // apply them to disjoint digit segments, linked by G_1; no row allows
+        // cancellation between two inputs to the same aliased matrix.
+        expanded
+            .shared_matrix()
+            .ring_view::<D1>(1, map1.input_width())?;
+        expanded
+            .shared_matrix()
+            .ring_view::<D2>(1, map2.input_width())?;
+        Ok(Self {
+            image_len,
+            primes,
+            map1,
+            map2,
+            expanded,
+            k1_ntt: Arc::default(),
+            k1_prefix_width: map1.input_width(),
+            k2_ntt: Arc::default(),
+        })
+    }
+
+    pub fn k1_ntt(&self) -> Result<&PreparedMatrix<D1, N>, AkitaError> {
+        prepare_cached(
+            &self.k1_ntt,
+            || {
+                Ok(self
+                    .expanded
+                    .shared_matrix()
+                    .ring_view::<D1>(1, self.k1_prefix_width)?
+                    .as_slice())
+            },
+            self.primes,
+        )
+    }
+
+    pub fn k2_ntt(&self) -> Result<&PreparedMatrix<D2, N>, AkitaError> {
+        prepare_cached(&self.k2_ntt, || self.k2_rings(), self.primes)
+    }
+
+    /// The compression maps all view the same offset-zero coefficient stream.
+    /// Share the longest prepared K1 prefix and the common K2 matrix.
+    pub(crate) fn share_prepared_prefixes(compressors: &mut [&mut Self]) {
+        let Some(widest) = compressors.iter().max_by_key(|c| c.k1_prefix_width) else {
+            return;
+        };
+        let k1 = Arc::clone(&widest.k1_ntt);
+        let k2 = Arc::clone(&widest.k2_ntt);
+        let width = widest.k1_prefix_width;
+        for c in compressors {
+            c.k1_prefix_width = width;
+            c.k1_ntt = Arc::clone(&k1);
+            c.k2_ntt = Arc::clone(&k2);
+        }
+    }
+
+    /// Level-1 compression map plan (`R_32`, rank 1).
+    #[inline]
+    #[must_use]
+    pub const fn map1(&self) -> CompressionMapPlan {
+        self.map1
+    }
+
+    /// Level-2 compression map plan (`R_16`, rank 1).
+    #[inline]
+    #[must_use]
+    pub const fn map2(&self) -> CompressionMapPlan {
+        self.map2
+    }
+
+    /// Level-1 Ajtai compression matrix `K_1` (`1 × w_1` over `R_32`).
+    #[inline]
+    pub fn k1_rings(&self) -> Result<&[CyclotomicRing<F, D1>], AkitaError> {
+        self.expanded
+            .shared_matrix()
+            .ring_view::<D1>(1, self.map1.input_width())
+            .map(|view| view.as_slice())
+    }
+
+    /// Level-2 Ajtai compression matrix `K_2` (`1 × 256` over `R_16`).
+    #[inline]
+    pub fn k2_rings(&self) -> Result<&[CyclotomicRing<F, D2>], AkitaError> {
+        self.expanded
+            .shared_matrix()
+            .ring_view::<D2>(1, self.map2.input_width())
+            .map(|view| view.as_slice())
+    }
+
+    /// Length of `xi_1` in `{-1, 0}` digits (`128 * image_len`).
+    #[inline]
+    #[must_use]
+    pub fn xi1_len(&self) -> usize {
+        self.map1.real_digit_count()
+    }
+
+    /// Length of `xi_2` in `{-1, 0}` digits (`128 * 32 = 4096`).
+    #[inline]
+    #[must_use]
+    pub fn xi2_len(&self) -> usize {
+        self.map2.real_digit_count()
+    }
+
+    /// Reconstruct `G_1 * digits` for a bit-major negative-binary slice of length
+    /// `128 * output_len`.
+    pub fn apply_g1(output_len: usize, digits: &[i8]) -> Result<Vec<F>, AkitaError> {
+        let field_bits = usize::try_from(F::MODULUS_BITS)
+            .map_err(|_| AkitaError::InvalidSetup("field bit width overflow".into()))?;
+        let expected = output_len
+            .checked_mul(field_bits)
+            .ok_or_else(|| AkitaError::InvalidSetup("gadget length overflow".into()))?;
+        if digits.len() != expected {
+            return Err(AkitaError::InvalidSize {
+                expected,
+                actual: digits.len(),
+            });
+        }
+        let mut out = vec![F::zero(); output_len];
+        let mut power = F::one();
+        for bit in 0..field_bits {
+            let row = &digits[bit * output_len..(bit + 1) * output_len];
+            for (dst, &d) in out.iter_mut().zip(row.iter()) {
+                let digit = F::from_u64(u64::from((d as u8) ^ 128)) - F::from_u64(128);
+                *dst = power.mul_add(digit, *dst);
+            }
+            power += power;
+        }
+        Ok(out)
+    }
+
+    /// Apply the transpose of `K_1` (`1 × w_1` over `R_32`) to 32 field weights,
+    /// returning length `xi1_len` weights over `F`.
+    pub fn apply_k1_transpose(&self, weights: &[F; D1]) -> Result<Vec<F>, AkitaError> {
+        let k1 = self.k1_ntt()?;
+        eval_ring_mat_transpose_ntt(
+            &k1.rings[..self.map1.input_width()],
+            1,
+            self.map1.input_width(),
+            &k1.params,
+            weights,
+        )
+    }
+
+    /// Apply the transpose of `K_2` (`1 × 256` over `R_16`) to 16 field weights,
+    /// returning length `xi2_len` weights over `F`.
+    pub fn apply_k2_transpose(&self, weights: &[F; D2]) -> Result<Vec<F>, AkitaError> {
+        let k2 = self.k2_ntt()?;
+        eval_ring_mat_transpose_ntt(&k2.rings, 1, self.map2.input_width(), &k2.params, weights)
+    }
+
+    /// Succinct verifier MLE evaluation of `K_1^T weights` placed at `offset`
+    /// (`offset % 32 == 0`).
+    pub fn eval_k1_transpose_mle_le<W: crate::pad_commit::MatrixWeight<F>>(
+        &self,
+        weights: &[W; D1],
+        offset: usize,
+        r: &[W],
+    ) -> Result<W, AkitaError> {
+        eval_ring_mat_transpose_mle_le(
+            self.k1_rings()?,
+            1,
+            self.map1.input_width(),
+            weights,
+            offset,
+            r,
+        )
+    }
+
+    /// Succinct verifier MLE evaluation of `K_2^T weights` placed at `offset`
+    /// (`offset % 16 == 0`).
+    pub fn eval_k2_transpose_mle_le<W: crate::pad_commit::MatrixWeight<F>>(
+        &self,
+        weights: &[W; D2],
+        offset: usize,
+        r: &[W],
+    ) -> Result<W, AkitaError> {
+        eval_ring_mat_transpose_mle_le(
+            self.k2_rings()?,
+            1,
+            self.map2.input_width(),
+            weights,
+            offset,
+            r,
+        )
+    }
+
+    pub fn check_image_len(&self, image_len: usize) -> Result<(), AkitaError> {
+        if image_len != self.image_len {
+            return Err(AkitaError::InvalidSize {
+                expected: self.image_len,
+                actual: image_len,
+            });
+        }
+        Ok(())
+    }
+}
+
+fn compression_maps(
+    profile: SisModulusProfileId,
+    image_len: usize,
+    d1: usize,
+    d2: usize,
+) -> Result<(CompressionMapPlan, CompressionMapPlan), AkitaError> {
+    if image_len == 0 || !image_len.is_multiple_of(d1) {
+        return Err(AkitaError::InvalidSetup(format!(
+            "2-level binary compression requires nonempty multiple of {d1}, got {image_len}"
+        )));
+    }
+    Ok((
+        CompressionMapPlan::new(profile, image_len, d1, 1)?,
+        CompressionMapPlan::new(profile, d1, d2, 1)?,
+    ))
+}
+
+pub(crate) fn compression_matrix_elements(
+    profile: SisModulusProfileId,
+    image_len: usize,
+) -> Result<usize, AkitaError> {
+    let [d1, d2] = akita_params::compression::compression_ring_dimensions(profile);
+    let (map1, map2) = compression_maps(profile, image_len, d1, d2)?;
+    Ok(map1.padded_digit_count().max(map2.padded_digit_count()))
+}

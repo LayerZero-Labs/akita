@@ -95,6 +95,7 @@ jobs:
           scripts/check-crate-deps.sh akita-params
           scripts/check-crate-deps.sh akita-schedules
           scripts/check-crate-deps.sh akita-sis-estimator
+          scripts/check-crate-deps.sh akita-zk-common
 
   machete:
     name: Unused dependencies

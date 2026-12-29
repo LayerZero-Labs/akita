@@ -25,16 +25,17 @@ pub enum CommittedSourceEncoding {
 
 impl CommittedSourceEncoding {
     /// Select the physical source representation when a producer creates a
-    /// commitment for one scheduled consumer.
+    /// commitment for one scheduled consumer. Root polynomials and Whiteout
+    /// residual commitments bind directly to the canonical coefficient table.
     #[must_use]
     pub fn for_producer(
         opening_method: crate::OpeningMethod,
         extension_degree: usize,
         _ring_dimension: usize,
         _source_num_vars: usize,
-        is_root: bool,
+        canonical_source: bool,
     ) -> Self {
-        if !is_root
+        if !canonical_source
             && matches!(opening_method, crate::OpeningMethod::EvaluationTrace)
             && extension_degree > 1
         {
@@ -79,7 +80,7 @@ impl CommittedSourceEncoding {
 }
 
 /// Root layout metadata frozen when a standalone commitment group is created.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)]
 pub struct GroupCommitPhaseParams {
     /// Version of the canonical committed-profile encoding.
     pub version: u8,
@@ -95,19 +96,47 @@ pub struct GroupCommitPhaseParams {
     pub outer: crate::OuterRoleParams,
     /// Outer blinding ring columns appended to every B slice.
     ///
-    /// Extension seam: outer blinding columns (akita#120). Schedule and
-    /// descriptor formats omit this field, and two decoders set it differently.
+    /// Extension seam: outer blinding columns (akita#120). Decoding depends on
+    /// the format.
     ///
-    /// - Clear schedule decoding skips the field and defaults it to zero.
-    ///   Decoded and planned profiles then use zero blinding columns, so the
-    ///   B matrix contains only the message columns.
-    /// - `CommittedGroup` decoding recovers the width as the physical B matrix
-    ///   width minus the message width, and rejects a B matrix narrower than
-    ///   the message width. The round-trip test
+    /// - Clear text schedules omit the field and default it to zero. Compact
+    ///   clear schedules also decode it as zero. Their B matrices contain
+    ///   only message columns. Whiteout schedules can encode a nonzero width.
+    /// - `CommittedGroup` descriptors omit the field. The decoder subtracts
+    ///   the message width from the physical B matrix width and rejects a B
+    ///   matrix narrower than the message width. The round-trip test
     ///   `committed_group_round_trips_nonzero_blinding_cols_and_rejects_underflow`
     ///   recovers a width of one.
-    #[serde(skip)]
+    #[serde(default)]
     pub blinding_cols: usize,
+}
+
+/// Text formats omit `blinding_cols` when zero so clear JSON catalog rows
+/// keep their bytes. Binary formats such as postcard always carry it.
+impl serde::Serialize for GroupCommitPhaseParams {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+
+        let omit_unset = serializer.is_human_readable();
+        let field_count = if omit_unset && self.blinding_cols == 0 {
+            6
+        } else {
+            7
+        };
+        let mut state = serializer.serialize_struct("GroupCommitPhaseParams", field_count)?;
+        state.serialize_field("version", &self.version)?;
+        state.serialize_field("group", &self.group)?;
+        state.serialize_field("blocks", &self.blocks)?;
+        state.serialize_field("outer_slice_count", &self.outer_slice_count)?;
+        state.serialize_field("inner", &self.inner)?;
+        state.serialize_field("outer", &self.outer)?;
+        if omit_unset && self.blinding_cols == 0 {
+            state.skip_field("blinding_cols")?;
+        } else {
+            state.serialize_field("blinding_cols", &self.blinding_cols)?;
+        }
+        state.end()
+    }
 }
 
 impl GroupCommitPhaseParams {
@@ -254,6 +283,10 @@ impl GroupCommitPhaseParams {
         self.outer_slice_count.append_descriptor_bytes(bytes);
         self.inner.append_descriptor_bytes(bytes);
         self.outer.append_descriptor_bytes(bytes);
+        if self.blinding_cols != 0 {
+            bytes.push(0x52);
+            push_usize(bytes, self.blinding_cols);
+        }
     }
 
     /// Validate that this layout is a well-formed standalone commitment group.

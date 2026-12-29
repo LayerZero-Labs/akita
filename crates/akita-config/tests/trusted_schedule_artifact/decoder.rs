@@ -144,7 +144,11 @@ fn decoder_rejects_format_policy_and_duplicate_row_tampering() {
         akita_params::ChunkedWitnessCfg::default_non_chunked(),
     )
     .expect_err("duplicate semantic rows must reject");
-    assert!(format!("{error}").contains("duplicate"));
+    assert!(
+        matches!(&error, akita_error::AkitaError::InvalidSetup(msg)
+            if msg.contains("same prover lookup key and cut level")),
+        "unexpected duplicate row error: {error:?}"
+    );
 
     let reordered = swap_first_two_json_rows(&bytes);
     let error = TrustedScheduleCatalog::<fp128::Dense>::from_artifact_bytes(

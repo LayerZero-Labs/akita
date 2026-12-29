@@ -45,6 +45,27 @@ pub const fn selector_coefficient(byte: u8, j: usize) -> i8 {
     (((byte >> (2 * j)) & 1) as i8) - (((byte >> (2 * j + 1)) & 1) as i8)
 }
 
+/// Precomputed base-3 index for every selector byte `b ∈ 0..256`:
+/// maps the four ternary digits `(c_0, c_1, c_2, c_3) ∈ {-1, 0, +1}^4` to
+/// `sum_{j=0}^3 (c_j + 1) * 3^j ∈ 0..81`.
+pub(crate) const SELECTOR_BASE3_INDEX: [u8; 256] = {
+    let mut table = [0u8; 256];
+    let mut byte = 0usize;
+    while byte < 256 {
+        let mut idx = 0u8;
+        let mut step = 0usize;
+        while step < 4 {
+            let j = 3 - step;
+            let c = selector_coefficient(byte as u8, j);
+            idx = idx * 3 + (c + 1) as u8;
+            step += 1;
+        }
+        table[byte] = idx;
+        byte += 1;
+    }
+    table
+};
+
 /// One layer's sampled ternary core stored compactly as selector bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TernaryCore {
@@ -217,6 +238,32 @@ impl Projection {
     #[must_use]
     pub fn cores(&self) -> &[TernaryCore] {
         &self.cores
+    }
+
+    /// Dense column `Pi e_index` (length `plan.num_outputs()`), used in tests
+    /// and reference verification.
+    #[must_use]
+    #[cfg(test)]
+    pub(crate) fn column_i128(&self, index: usize) -> Vec<i128> {
+        assert!(index < self.plan.domain_len());
+        let mut values = vec![1i128; self.plan.groups()];
+        let mut rem = index;
+        for core in &self.cores {
+            let a = rem % core.radix;
+            rem /= core.radix;
+            let mut next = vec![0i128; core.groups * core.c_out];
+            for g in 0..core.groups {
+                for o in 0..core.c_out {
+                    let mut sum = 0i128;
+                    for i in 0..core.c_in {
+                        sum += i128::from(core.at(g, o, i, a)) * values[g * core.c_in + i];
+                    }
+                    next[g * core.c_out + o] = sum;
+                }
+            }
+            values = next;
+        }
+        values
     }
 }
 

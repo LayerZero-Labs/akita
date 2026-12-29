@@ -12,6 +12,7 @@ internal-consistency failures use their own error variants.
 ## In scope
 
 - `akita-verifier`
+- Public setup and completion arithmetic in `akita-zk-common`
 - Verifier-reachable code in `akita-types` (including SIS derivation and table materialization), `akita-serialization`, `akita-algebra`, `akita-sumcheck`, `akita-transcript`, `akita-challenges`, and verifier-used `jolt-field` paths
 - `akita-config` policy validation and trusted artifact binding used by `batched_verify`
 - `akita-schedules` trusted artifact decoding, row identity, row resolution,
@@ -36,6 +37,11 @@ recomputes it or authenticates bytes that a party it trusts derived;
 [`security-posture.md`](security-posture.md#verifier-preprocessing) states
 the model. This contract still applies to their bytes: malformed
 preprocessing is rejected with an error, never a panic.
+
+The Whiteout standalone proof's Serde implementation assumes trusted
+storage. Before allocating collections from untrusted bytes, a decoder must
+enforce a separate byte budget and derive each length from the public
+statement and setup.
 
 The accepted proof topology is structural: a root fold, zero or more recursive
 folds, and one terminal cleartext witness. The proof carries no shape header.
