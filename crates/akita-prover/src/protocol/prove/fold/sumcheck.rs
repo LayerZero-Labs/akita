@@ -248,7 +248,7 @@ where
             &mut kernel,
             &equality_coordinates,
             &mut channel,
-            crate::sumcheck::SumcheckShape::new(rounds, shape.sumcheck_proof.1)?,
+            akita_params::SumcheckShape::new(rounds, shape.sumcheck_proof.1)?,
             0,
         )?;
         let crate::backend::Stage1PublicTransition::ProductChildClaims(mut child_claims) =
@@ -362,7 +362,7 @@ where
         let (point, output_claim) = crate::sumcheck::prove_sumcheck::<F, E, _, _>(
             &mut kernel,
             &mut channel,
-            crate::sumcheck::SumcheckShape::new(rounds, plan.digit_range_plan().leaf_degree() + 1)?,
+            akita_params::SumcheckShape::new(rounds, plan.digit_range_plan().leaf_degree() + 1)?,
             0,
         )?;
         claim = output_claim;
@@ -414,7 +414,7 @@ where
             &mut kernel,
             &equality_coordinates,
             &mut channel,
-            crate::sumcheck::SumcheckShape::new(rounds, plan.digit_range_plan().leaf_degree())?,
+            akita_params::SumcheckShape::new(rounds, plan.digit_range_plan().leaf_degree())?,
             0,
         )?;
         claim = output_claim;
@@ -599,7 +599,7 @@ where
     let (sumcheck_challenges, claim) = crate::sumcheck::prove_sumcheck::<F, E, _, _>(
         &mut kernel,
         &mut channel,
-        crate::sumcheck::SumcheckShape::new(num_rounds, 3)?,
+        akita_params::SumcheckShape::new(num_rounds, 3)?,
         0,
     )?;
     let final_output =
@@ -813,7 +813,7 @@ where
     let (setup_prefix_point, _) = crate::sumcheck::prove_sumcheck::<F, E, _, _>(
         &mut kernel,
         &mut channel,
-        crate::sumcheck::SumcheckShape::new(rounds, akita_params::SETUP_SUMCHECK_DEGREE)?,
+        akita_params::SumcheckShape::new(rounds, akita_params::SETUP_SUMCHECK_DEGREE)?,
         0,
     )?;
     let setup_prefix_eval = backend.finish_stage3(stage3)?;

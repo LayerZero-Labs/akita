@@ -1,13 +1,13 @@
 //! A product of twenty fixed cubics, weighted by equality at a fixed point.
 
 use akita_error::AkitaError;
+use akita_params::SumcheckShape;
 use akita_prover::sumcheck::{prove_eq_factored_sumcheck, EqFactoredSumcheckKernel};
 use akita_transcript::{
     ext_challenge, ProtocolSiteId, ProverChannel, VerifierChannel, SITE_FAMILY_SUMCHECK,
 };
 use akita_types::sumcheck::{
-    verify_eq_factored_sumcheck, SumcheckProverChannel, SumcheckRole, SumcheckShape,
-    SumcheckVerifierChannel,
+    verify_eq_factored_sumcheck, SumcheckProverChannel, SumcheckRole, SumcheckVerifierChannel,
 };
 use jolt_field::{ExtField, Field, Prime128Offset6A23801F as F};
 use jolt_poly::OmittedConstantPoly;

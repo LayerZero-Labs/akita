@@ -4,8 +4,8 @@
 //! [`jolt_poly::OmittedConstantPoly`]) and Akita's checked [`SumcheckShape`].
 
 use akita_error::AkitaError;
-use akita_params::SumcheckBuffers;
-pub use akita_types::sumcheck::{SumcheckProverChannel, SumcheckRole, SumcheckShape};
+use akita_params::{SumcheckBuffers, SumcheckShape};
+use akita_types::sumcheck::{SumcheckProverChannel, SumcheckRole};
 use jolt_field::{CanonicalEncoding, ExtField, Field};
 use jolt_poly::{eval_round_wire, OmittedConstantPoly, UnivariatePoly, WireFormat};
 

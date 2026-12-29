@@ -21,7 +21,7 @@ mod setup_mode;
 pub use setup_mode::SetupMode;
 pub mod signed_digit;
 pub mod sis;
-pub mod sumcheck;
+mod sumcheck;
 pub mod tail_golomb_rice_low_bits;
 mod transcript_grinding;
 #[path = "transcript_grinding/plan.rs"]

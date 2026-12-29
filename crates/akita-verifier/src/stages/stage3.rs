@@ -380,7 +380,7 @@ mod tests {
                 emit_zero_sumcheck_rounds::<F, F, _>(
                     &mut channel,
                     coefficient * value,
-                    akita_types::SumcheckShape::new(0, SETUP_SUMCHECK_DEGREE).unwrap(),
+                    akita_params::SumcheckShape::new(0, SETUP_SUMCHECK_DEGREE).unwrap(),
                     0,
                 )
                 .unwrap();

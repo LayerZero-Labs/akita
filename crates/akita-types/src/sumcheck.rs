@@ -3,10 +3,8 @@
 //! and [`jolt_poly::eval_round_wire`].
 
 use akita_error::AkitaError;
-use akita_params::SumcheckBuffers;
-pub use akita_params::{
-    uniform_sumcheck_shape, EqFactoredSumcheckProofShape, SumcheckProofShape, SumcheckShape,
-    MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS,
+use akita_params::{
+    EqFactoredSumcheckProofShape, SumcheckBuffers, SumcheckProofShape, SumcheckShape,
 };
 use akita_serialization::{
     AkitaDeserialize, AkitaSerialize, Compress, SerializationError, Valid, Validate,
@@ -488,7 +486,7 @@ impl<E: Field + Valid + AkitaDeserialize<Context = ()>> AkitaDeserialize
 #[cfg(test)]
 mod tests {
     use super::*;
-    use akita_params::try_alloc_sumcheck_vec;
+    use akita_params::{try_alloc_sumcheck_vec, MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS};
     use jolt_field::{Prime128Offset275 as F, Zero};
 
     struct PanicVerifierChannel;

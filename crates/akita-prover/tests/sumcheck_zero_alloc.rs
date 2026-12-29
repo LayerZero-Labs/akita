@@ -1,11 +1,12 @@
 #![allow(missing_docs)]
 
 use akita_error::AkitaError;
+use akita_params::SumcheckShape;
 use akita_prover::sumcheck::{
     prove_eq_factored_sumcheck, prove_sumcheck, EqFactoredSumcheckKernel, SumcheckKernel,
-    SumcheckProverChannel, SumcheckRole, SumcheckShape,
 };
 use akita_transcript::{new_prover_channel, ProtocolSiteId, ProverChannel, SITE_FAMILY_SUMCHECK};
+use akita_types::sumcheck::{SumcheckProverChannel, SumcheckRole};
 use jolt_field::{CanonicalEncoding, ExtField, Field, One, Prime128Offset275 as F, Ring, Zero};
 use jolt_poly::{OmittedConstantPoly, UnivariatePoly};
 use std::alloc::{GlobalAlloc, Layout, System};

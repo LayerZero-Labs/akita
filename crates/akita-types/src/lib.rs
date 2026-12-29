@@ -102,10 +102,9 @@ pub use subring_coefficient_packing::{
     PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables,
 };
 pub use sumcheck::{
-    uniform_sumcheck_shape, verify_eq_factored_sumcheck, verify_eq_factored_sumcheck_rounds,
-    verify_sumcheck, verify_sumcheck_rounds, EqFactoredSumcheckProof, EqFactoredSumcheckProofShape,
-    SumcheckInstanceVerifier, SumcheckProof, SumcheckProofShape, SumcheckProverChannel,
-    SumcheckRole, SumcheckShape, SumcheckVerifierChannel, MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS,
+    verify_eq_factored_sumcheck, verify_eq_factored_sumcheck_rounds, verify_sumcheck,
+    verify_sumcheck_rounds, EqFactoredSumcheckProof, SumcheckInstanceVerifier, SumcheckProof,
+    SumcheckProverChannel, SumcheckRole, SumcheckVerifierChannel,
 };
 pub use trace_weight::{
     ensure_trace_stage2_supported, prepare_evaluation_trace_group_parameters,

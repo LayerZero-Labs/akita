@@ -151,7 +151,7 @@ fn provers_reject_over_width_trailing_zeros_as_internal() {
 
 #[test]
 fn prover_rejects_oversized_and_mismatched_shapes_before_touching_channel() {
-    use akita_types::{MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS};
+    use akita_params::{MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS};
 
     struct PanicProverChannel;
 

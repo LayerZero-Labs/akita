@@ -334,7 +334,7 @@ where
     E: ExtField<F> + ChallengeCodec,
     G: GrindingReplay<State: VerifierGrindingChannel<'proof>>,
 {
-    let shape = akita_types::SumcheckShape::new(instance.rounds, instance.degree)?;
+    let shape = akita_params::SumcheckShape::new(instance.rounds, instance.degree)?;
     let mut channel = GrindingSumcheckVerifier::<F, E, _>::new(grinding, protocol, level, stage);
     let replay = match instance.format {
         SumcheckFormat::Compressed => akita_types::verify_sumcheck_rounds::<F, E, _>(
@@ -360,7 +360,7 @@ where
 pub(crate) fn emit_zero_sumcheck_rounds<F, E, C>(
     channel: &mut C,
     input_claim: E,
-    shape: akita_types::SumcheckShape,
+    shape: akita_params::SumcheckShape,
     invocation: u32,
 ) -> Result<Vec<E>, AkitaError>
 where
