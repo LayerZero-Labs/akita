@@ -140,47 +140,6 @@ fn run_layer0_i32(
         return (out, 0, 0);
     }
 
-    let tail_len = z.len() % radix;
-    let tail = if tail_len == 0 {
-        Vec::new()
-    } else {
-        let mut tail = vec![0; radix];
-        tail[..tail_len].copy_from_slice(&z[z.len() - tail_len..]);
-        tail
-    };
-    let project_tile =
-        |coeffs: &[i8], f_start: usize, f_end: usize, stride: usize, out: &mut [i64]| {
-            let rows = coeffs.len() / radix;
-            let mut fiber = f_start;
-            while fiber + 4 <= f_end && (fiber + 4) * radix <= z.len() {
-                let fibers4 = core::array::from_fn(|i| &z[(fiber + i) * radix..][..radix]);
-                kernels::first_layer_i32_tile4(
-                    backend,
-                    coeffs,
-                    rows,
-                    radix,
-                    fibers4,
-                    out,
-                    stride,
-                    fiber - f_start,
-                );
-                fiber += 4;
-            }
-            for f in fiber..f_end {
-                let input = z.get(f * radix..(f + 1) * radix).unwrap_or(&tail);
-                kernels::first_layer_i32_single(
-                    backend,
-                    coeffs,
-                    rows,
-                    radix,
-                    input,
-                    out,
-                    stride,
-                    f - f_start,
-                );
-            }
-        };
-
     #[cfg(feature = "parallel")]
     let threads = rayon::current_num_threads();
     #[cfg(not(feature = "parallel"))]
@@ -194,7 +153,17 @@ fn run_layer0_i32(
             || {
                 out.par_chunks_mut(row_tile * fibers)
                     .zip(coeffs_i8.par_chunks(row_tile * radix))
-                    .for_each(|(out, coeffs)| project_tile(coeffs, 0, active_fibers, fibers, out))
+                    .for_each(|(out, coeffs)| {
+                        kernels::first_layer_i32(
+                            backend,
+                            coeffs,
+                            radix,
+                            z,
+                            0..active_fibers,
+                            out,
+                            fibers,
+                        );
+                    });
             },
             || kernels::l2_sq_and_max_abs_i32(backend, z),
         );
@@ -211,7 +180,7 @@ fn run_layer0_i32(
         let end = (start + chunk_fibers).min(active_fibers);
         let len = end - start;
         let mut local = vec![0; rows * len];
-        project_tile(coeffs_i8, start, end, len, &mut local);
+        kernels::first_layer_i32(backend, coeffs_i8, radix, z, start..end, &mut local, len);
         let (norm, max_abs) =
             kernels::l2_sq_and_max_abs_i32(backend, &z[start * radix..(end * radix).min(z.len())]);
         (start, len, local, norm, max_abs)
@@ -276,14 +245,7 @@ fn run_dense_layer_i64(
                     let coeffs = &coeffs_i8[group * coeff_group_stride..][..coeff_group_stride];
                     let eval_rows = |(out, coeffs): (&mut [i64], &[i8])| {
                         kernels::dense_layer_i64_group(
-                            backend,
-                            c_in,
-                            out.len() / next,
-                            radix,
-                            remaining,
-                            coeffs,
-                            input,
-                            out,
+                            backend, c_in, radix, remaining, coeffs, input, out,
                         );
                     };
                     if groups < threads {
@@ -303,7 +265,6 @@ fn run_dense_layer_i64(
         kernels::dense_layer_i64_group(
             backend,
             c_in,
-            c_out,
             radix,
             remaining,
             &coeffs_i8[g * coeff_group_stride..][..coeff_group_stride],
