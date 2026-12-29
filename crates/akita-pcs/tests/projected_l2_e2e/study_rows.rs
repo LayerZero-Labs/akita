@@ -7,7 +7,7 @@
 
 use super::*;
 use akita_config::RingDimensionSchedule;
-use akita_params::CommitmentRingDims;
+use akita_params::{CommitmentPayloadMode, CommitmentRingDims};
 use akita_planner::{
     find_schedule_replaying, ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot,
 };

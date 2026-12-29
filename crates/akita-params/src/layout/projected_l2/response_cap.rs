@@ -1,7 +1,11 @@
 //! The acceptance cap `Z_acc` of a projected-L2 level and the response caps
 //! derived from it: [`projected_acceptance_cap`], which defines `Z_acc` from
 //! the draw and the source energy; the plane envelopes, `cap_Z2`, the
-//! shifted envelopes and `T_max`; and the honest prover's fold acceptance.
+//! shifted envelopes and `T_max`; the honest prover's fold acceptance; and
+//! the energy `E_w` of the witness the level emits
+//! ([`ProjectedWitnessEnergies::witness`]), which the level's
+//! checks derive and from which the fold reading that witness derives its
+//! source energy `E_s` (`E_w` doubled under the tensor subfield projection).
 
 use super::{
     digit_norm_bound, response_shift_bound, shifted_lower_plane_cap, shifted_response_norm_cap,
@@ -457,6 +461,33 @@ pub(crate) fn response_mean_coeff_sq(
     challenge_l2_sq
         .checked_mul(source_energy)
         .map(|mean| mean.div_ceil(coefficients))
+}
+
+/// The witness energies of a projected-L2 level
+/// ([`crate::CheckedFoldLevel::projected_witness_energies`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectedWitnessEnergies {
+    /// `E_w`, a bound on the squared norm of the witness the level emits, for
+    /// every honest accepted attempt: the caps of its square sets, which the
+    /// verifier enforces and which partition `I_Z`, `I_E` and `I_T`, plus `X²`
+    /// for each other live cell at the level's witness bound `X`
+    /// ([`CommittedGroupParams::witness_coeff_abs`]). The terminal's
+    /// acceptance cap reads it.
+    pub witness: u128,
+    /// `E_h`, a bound on the squared norm of the witness the level emits on an
+    /// accepted attempt of its honest prover, for completeness only: the caps
+    /// of its square sets; for each relation-quotient digit, the square of the
+    /// balanced digit bound of [`CommittedGroupParams::witness_log_basis`],
+    /// which holds the balanced digits of the opening radix the prover writes
+    /// there; one for each compression digit, in `{−1, 0}`; nothing for
+    /// alignment, which the prover writes as zero; and `X²` for each other
+    /// live cell, `X` the witness bound. The verifier enforces none of the
+    /// bounds outside the square sets except the compression digits'
+    /// `{−1, 0}`, so `E_h` binds no cheating prover. It bounds the energy of
+    /// the source a fold reading this witness commits
+    /// ([`CommittedGroupParams::honest_source_energy`] of
+    /// [`crate::HonestSource::ProjectedL2`]).
+    pub honest: u128,
 }
 
 impl CommittedGroupParams {

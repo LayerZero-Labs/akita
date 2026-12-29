@@ -314,15 +314,54 @@ impl<E: Field> ReducedCompressionRelationWeights<E> {
                 actual: destination.len(),
             });
         }
-        self.linear.accumulate_dense(destination)?;
+        self.accumulate_window(setup, 0, destination)
+    }
+
+    /// The table on the cells its events read: the hull of those cells and
+    /// the table's weights there, empty without an event. A projected-L2
+    /// flip bit negates these weights alone.
+    pub fn support_weights<F>(
+        &self,
+        setup: &AkitaExpandedSetup<F>,
+    ) -> Result<(Range<usize>, Vec<E>), AkitaError>
+    where
+        F: Field,
+        E: ExtField<F> + MulBaseUnreduced<F>,
+    {
+        let mut cells = self.linear.support()?;
         for event in &self.maps {
-            let columns = CompressionMapColumns::new(setup, &event.span, destination.len())?;
+            cells = Some(hull(cells, event.span.range()));
+        }
+        let cells = cells.unwrap_or(0..0);
+        let mut weights = vec![E::zero(); cells.len()];
+        self.accumulate_window(setup, cells.start, &mut weights)?;
+        Ok((cells, weights))
+    }
+
+    /// Add the table's weights on the cells from `start`, which hold every
+    /// event, to `destination`.
+    fn accumulate_window<F>(
+        &self,
+        setup: &AkitaExpandedSetup<F>,
+        start: usize,
+        destination: &mut [E],
+    ) -> Result<(), AkitaError>
+    where
+        F: Field,
+        E: ExtField<F> + MulBaseUnreduced<F>,
+    {
+        self.linear.accumulate_window(start, destination)?;
+        for event in &self.maps {
+            let columns =
+                CompressionMapColumns::new(setup, &event.span, self.linear.physical_field_len)?;
             let point = ResidueKernelPoint::new(self.alpha, columns.ring_dimension)?;
             for column in 0..columns.input_width {
                 let (physical, coefficients) = columns.column(column)?;
                 let kernel = point.kernel(coefficients)?;
-                for (weight, kernel) in destination
-                    .get_mut(physical)
+                for (weight, kernel) in physical
+                    .start
+                    .checked_sub(start)
+                    .and_then(|offset| destination.get_mut(offset..offset + physical.len()))
                     .ok_or_else(|| {
                         AkitaError::Internal(
                             "reduced compression column span exceeds the dense weight table".into(),

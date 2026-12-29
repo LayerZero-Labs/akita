@@ -185,9 +185,10 @@ fn a_shifted_field_segment_stays_balanced_only_with_room_above_the_field() {
 const Q128: u128 = 340_282_366_920_938_463_463_374_607_429_987_500_001;
 const Q64: u128 = 18_446_744_073_709_551_557;
 
-/// A shifted field segment stores one digit past its canonical depth exactly
-/// where `log₂ b` divides `⌈log₂ q⌉`, at `q = 2^128 − 1,780,711,455` and
-/// `q = 2^64 − 59`, and its top plane there holds a carry.
+/// At `q = 2^128 − 1,780,711,455` and `q = 2^64 − 59`, a shifted field
+/// segment of radix `b ≥ 4` stores one digit past its canonical depth exactly
+/// where `log₂ b` divides `⌈log₂ q⌉`, and its top plane there holds a carry.
+/// A binary segment, whose balanced digits are `{−1, 0}`, has no stored depth.
 #[test]
 fn a_shifted_field_segment_stores_a_carry_plane_where_the_radix_divides_the_field_width() {
     for (modulus, field_bits, canonical) in [
@@ -210,6 +211,10 @@ fn a_shifted_field_segment_stores_a_carry_plane_where_the_radix_divides_the_fiel
             [(2, 32), (3, 22), (4, 16), (5, 13), (6, 11), (7, 10), (8, 8)],
         ),
     ] {
+        assert_eq!(
+            shifted_field_segment_digits(GadgetDigits::new(1, field_bits as usize), modulus),
+            None
+        );
         for (log_basis, depth) in canonical {
             let carry = field_bits % log_basis == 0;
             let stored = GadgetDigits::new(log_basis, depth + usize::from(carry));

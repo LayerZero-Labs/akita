@@ -40,17 +40,15 @@ use akita_cpu_backend::{
 use akita_error::AkitaError;
 use akita_params::sis::{collision_bound, num_digits_open, sis_l2_table_key_for_collision_sq};
 use akita_params::{
-    lagrange_weights, padded_boolean_opening_vars, projected_acceptance_cap, suffix_opening_layout,
-    BasisMode, BlockGeometry, ChallengeFilter, CheckedFoldLevel, ChunkedWitnessCfg,
-    CommitmentPayloadMode, CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams,
-    FoldParams, FoldSchedule, FoldSuccessor, GroupCommitPhaseParams, HonestSource,
-    MultiChunkProfileId, OpenCommitMatrixParams, OpeningMethod, OpeningScheduleSelection,
-    OuterCommitMatrixParams, PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells,
-    ProjectedL2Levels, ProjectedL2Params, ProjectedL2Placement, ProjectedL2Shape,
-    ProjectedResponseDigits, RelationQuotientPlan, RelationWitnessGeometry, RingRelationMode,
-    ScheduleLookupKey, ScheduleSisBound, SegmentBound, SisL2TableKey, SisModulusProfileId,
-    TerminalResponsePolicyId, TerminalResponseShape, TerminalSource, WitnessCoeffBound,
-    WitnessLayout,
+    lagrange_weights, padded_boolean_opening_vars, projected_acceptance_cap, BasisMode,
+    BlockGeometry, ChallengeFilter, CheckedFoldLevel, ChunkedWitnessCfg,
+    CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldSchedule,
+    GroupCommitPhaseParams, HonestSource, MultiChunkProfileId, OpenCommitMatrixParams,
+    OpeningMethod, OpeningScheduleSelection, OuterCommitMatrixParams, PhysicalL2NormProofShape,
+    PolynomialGroupLayout, ProjectedCells, ProjectedL2Levels, ProjectedL2Params,
+    ProjectedL2Placement, ProjectedResponseDigits, RingRelationMode, ScheduleLookupKey,
+    ScheduleSisBound, SegmentBound, SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId,
+    TerminalResponseShape,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
@@ -236,6 +234,8 @@ w2r3_projected_config!(
 mod direct;
 #[path = "projected_l2_e2e/every_recursive_fold.rs"]
 mod every_recursive_fold;
+#[path = "projected_l2_e2e/fp64_tensor.rs"]
+mod fp64_tensor;
 #[path = "projected_l2_e2e/image_check_retry.rs"]
 mod image_check_retry;
 #[path = "projected_l2_e2e/packed_shifts.rs"]
@@ -257,28 +257,28 @@ const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();
 /// Commitment digest, proof length and proof digest of the opening below,
 /// on the schedule with the cheapest suffix after the projected-L2 level.
 /// To regenerate, copy the `actual` line from the failure message.
-const GOLDEN: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=71005 proof=70be710d7b9886c3a74d9cdb727cfebeeb4bc3196e248f7cac450774a210f40b";
+const GOLDEN: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=71055 proof=b4e785cebedfb07f4e5f332658597630aafb7a3426749033910521c8fa71a374";
 
 /// Commitment digest, proof length and proof digest of the opening below on
 /// the schedule whose projected level shifts its response.
-const GOLDEN_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73955 proof=c5a24f48ce8f1e55d9b830a65b4e90d7e4da36e453c06db6562d5ee68427aebb";
+const GOLDEN_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73982 proof=0d7e50f3211a3dba78502a2fbcaa45d13dcb5e8b0fb13d302146341cf29c40e4";
 
 /// Commitment digest, proof length and proof digest of the opening below on
 /// the schedule whose projected level shifts its opening digits.
 const GOLDEN_OPENING_SHIFTED: &str =
-    "fp128_dense_projected_opening_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=74035 proof=58c9c795a85da1be2a697bba7ea4821ca61020f938c30a518985c30ab1703fa0";
+    "fp128_dense_projected_opening_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73992 proof=4ff2f9c1c10f9560988fa59c6d22f677805dab336bdee523da8555464cc80a04";
 
 /// [`GOLDEN`] for the schedule whose terminal reads the projected-L2
 /// witness.
-const GOLDEN_TERMINAL_AFTER_PROJECTED: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=87236 proof=b8ade1128c713dabcdbd17512902c875d03db08dd30a27308e6157c83c24f888";
+const GOLDEN_TERMINAL_AFTER_PROJECTED: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=83928 proof=35b1bf82eb46664de3896992c42f419ae7a877d6b332864bc1d55c7ee20512ba";
 
 /// [`GOLDEN_TERMINAL_AFTER_PROJECTED`] for the schedule whose projected level
 /// opens at radix 2^10 ([`LevelEdit::WideOpening`]).
-const GOLDEN_WIDE_OPENING: &str = "fp128_dense_projected_wide_opening final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=96383 proof=1a2fc073ecaf852d3ce8e50712f729d89c6875011c1dc67955ddadbcd0c20684";
+const GOLDEN_WIDE_OPENING: &str = "fp128_dense_projected_wide_opening final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=95756 proof=3011210caa2e59c3f0e226efe88ed53ce1e26a79d2328155b5d8795d77c36606";
 
 /// [`GOLDEN_SHIFTED`] for the schedule whose terminal reads the shifted
 /// projected-L2 witness.
-const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=87248 proof=358381edfc14dafb9ebeaa397a4fb4a86c4fa9465902c6906b9a6378bc414817";
+const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=87265 proof=4fb64ae565c0eff94d557b32d831438f0fe564054b0a37acac027797e3c467a6";
 
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the schedule whose packed fold 1 is projected.
@@ -290,7 +290,7 @@ const GOLDEN_PACKED_TWO_CHUNK: &str = "fp128_onehot_w2r3_packed_projected final=
 
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the planned two-chunk schedule whose packed fold 1 is projected.
-const GOLDEN_PLANNED_PACKED: &str = "fp128_onehot_w2r3_planned_projected final=16:1 commitments=2bcb30da993a1889b406176ae9bd030f6574fbf093ed85a67b19f8e43c6933c0 proof_len=73001 proof=a8764d63181d69ae4425131219892b2af39f0984430b306e960a4f6edbbe83dc";
+const GOLDEN_PLANNED_PACKED: &str = "fp128_onehot_w2r3_planned_projected final=16:1 commitments=a5ad8d85c307bb34b43589b417fa33d48ad48d220f8befff3471889f46647b9e proof_len=73378 proof=d4995a7de3f5c96ae4edf71fe4655ab41bdc52e673e3887c30383ebd7cec186f";
 
 /// What a test changes on the schedule's planned projected level.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -300,10 +300,10 @@ enum LevelEdit {
     /// acceptance cap, with A, B and D re-priced, carries its output into
     /// the terminal and re-prices the terminal ([`reprice_terminal`]).
     Unshifted,
-    /// Shifts the response ([`akita_params::ProjectedL2Params::shift_response`]).
+    /// Shifts the response ([`ProjectedL2Params::shift_response`]).
     Response,
     /// Shifts the opening digits `ê`
-    /// ([`akita_params::ProjectedL2Params::shift_field_segment`]).
+    /// ([`ProjectedL2Params::shift_field_segment`]).
     Opening,
     /// Opens at radix [`WIDE_OPENING_LOG_BASIS`] ([`open_projected_level_at`]).
     WideOpening,
@@ -479,8 +479,9 @@ fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
         schedule.fold_predecessor(producer).unwrap(),
     )
     .unwrap()
-    .projected_witness_energy()
-    .unwrap();
+    .projected_witness_energies()
+    .unwrap()
+    .witness;
     let witness_abs = schedule.witness_coeff_abs(producer).unwrap().abs();
     let rule = schedule.terminal_fold_challenge_rule();
     let terminal = &mut schedule.terminal;
@@ -497,7 +498,7 @@ fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
             .unwrap()
             .collision_operator_bound(),
         cap,
-        akita_params::PhysicalL2NormProofShape::Direct {
+        PhysicalL2NormProofShape::Direct {
             physical_response_len: a.input_width() * a.ring_dimension(),
         },
     )
@@ -745,15 +746,12 @@ fn assert_keeps_its_bytes<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
             tamper,
         );
         let layout = PolynomialGroupLayout::singleton(NV);
-        assert_golden(
-            &golden_line(edit.label(), layout, &commitment, &proof),
-            golden,
-        );
+        let actual = golden_line(edit.label(), layout, &commitment, &proof);
+        assert_golden(&actual, golden);
     });
 }
 
-/// The golden line labelled `label` of a proof of the openings of a group of
-/// `layout`.
+/// The golden line labelled `label` of a proof opening a group of `layout`.
 fn golden_line(
     label: &str,
     layout: PolynomialGroupLayout,
@@ -953,6 +951,7 @@ fn attach_stored_form(
             filter,
             HONEST_ABORT_BITS,
         )
+        .unwrap()
         .unwrap(),
     );
 }
@@ -1064,8 +1063,9 @@ fn honest_source(schedule: &FoldSchedule, policy: &PlannerPolicy, fold: usize) -
             schedule.fold_predecessor(fold).unwrap(),
         )
         .unwrap()
-        .projected_honest_witness_energy()
-        .unwrap(),
+        .projected_witness_energies()
+        .unwrap()
+        .honest,
     }
 }
 
@@ -1109,9 +1109,7 @@ fn open_projected_level_at(schedule: &mut FoldSchedule, policy: &PlannerPolicy, 
 
 /// Sets the output of `schedule.recursive_folds[fold]` to the length its
 /// geometry produces and carries it into its successor, a fold or the
-/// terminal, whose block count and group grow with it. A fold successor
-/// takes the chunk ends it inherits from the level's witness
-/// ([`inherited_chunks`]).
+/// terminal, whose block count and group grow with it.
 fn carry_output(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize) {
     let params = &schedule.recursive_folds[fold].params;
     let output = akita_schedules::planner_support::planned_next_witness_len(
@@ -1124,7 +1122,6 @@ fn carry_output(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize
     .unwrap()
     .unwrap();
     schedule.recursive_folds[fold].output_witness_len = output;
-    let producer = schedule.recursive_folds[fold].clone();
     let grow = |blocks: &mut BlockGeometry, ring_dimension: usize| {
         blocks.live_ring_elements_per_claim = output.div_ceil(ring_dimension);
         blocks.live_blocks = blocks
@@ -1133,10 +1130,7 @@ fn carry_output(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize
     };
     match schedule.recursive_folds.get_mut(fold + 1) {
         Some(successor) => {
-            let (input_witness_len, ends) = inherited_chunks(&producer, &successor.params, policy);
-            assert_eq!(input_witness_len, output);
             successor.input_witness_len = output;
-            successor.params.witness_chunk_ends = ends;
             let ring_dimension = successor.params.d_a();
             let profile = &mut successor.params.own_group_mut().profile;
             grow(&mut profile.blocks, ring_dimension);
@@ -1155,36 +1149,6 @@ fn carry_output(schedule: &mut FoldSchedule, policy: &PlannerPolicy, fold: usize
             grow(&mut terminal.blocks, ring_dimension);
         }
     }
-}
-
-/// The input length and chunk ends a fold of `successor`'s parameters
-/// inherits from the witness of `producer`, a recursive fold without a setup
-/// prefix: the producer's witness chunks aligned to the successor's source
-/// blocks, as the audit derives them.
-fn inherited_chunks(
-    producer: &FoldParams,
-    successor: &CommittedGroupParams,
-    policy: &PlannerPolicy,
-) -> (usize, Vec<usize>) {
-    let params = &producer.params;
-    let opening = suffix_opening_layout(producer.input_witness_len, None).unwrap();
-    WitnessLayout::new(
-        params,
-        &opening,
-        &RelationWitnessGeometry::for_level(params, &opening, policy.claim_ext_degree).unwrap(),
-        params.witness_chunk.num_chunks,
-        RelationQuotientPlan::for_field_bits(params, policy.decomposition.field_bits()).unwrap(),
-    )
-    .unwrap()
-    .chunk_shape()
-    .unwrap()
-    .align(
-        FoldSuccessor::Recursive(successor)
-            .source_block_len()
-            .unwrap(),
-        successor.witness_chunk.num_chunks,
-    )
-    .unwrap()
 }
 
 /// The checked-in `Base` catalog's schedule for a group of `layout`, edited

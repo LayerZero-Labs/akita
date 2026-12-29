@@ -40,7 +40,7 @@ fn combined_terminal_and_fold_views_match_independent_searches() {
             source_moment,
             relation_traversal_order: RelationTraversalOrder::Canonical,
             projected_ancestor: None,
-            projected_l2_offer: policy.projected_l2.and_then(|placement| {
+            projected_l2_offer: policy.projected_l2.map(|placement| {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
             guide: None,
@@ -97,9 +97,9 @@ fn guided_search_forces_a_split_outside_the_bounded_domain() {
         source_moment: crate::response_model::SourceMomentEstimate::new(1_000_000),
         relation_traversal_order: RelationTraversalOrder::Canonical,
         projected_ancestor: None,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     };
     let search = prepare_recursive_level_search(&base_request, RecursiveSetupPrefix::None)
@@ -191,7 +191,7 @@ fn guided_recursive_l2_survives_the_profitability_filter() {
                 source_moment: crate::response_model::SourceMomentEstimate::new(source_bound),
                 relation_traversal_order: RelationTraversalOrder::Canonical,
                 projected_ancestor: None,
-                projected_l2_offer: policy.projected_l2.and_then(|placement| {
+                projected_l2_offer: policy.projected_l2.map(|placement| {
                     crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
                 }),
                 guide: None,
@@ -299,7 +299,7 @@ fn universal_linf_fold_digit_model_sizes_recursive_linf_digits_by_the_universal_
             source_moment: crate::response_model::SourceMomentEstimate::new(source_bound),
             relation_traversal_order: RelationTraversalOrder::Canonical,
             projected_ancestor: None,
-            projected_l2_offer: typed_policy.projected_l2.and_then(|placement| {
+            projected_l2_offer: typed_policy.projected_l2.map(|placement| {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
             guide: None,
@@ -405,9 +405,9 @@ fn combined_relation_views_match_mode_specific_searches() {
         source_moment: crate::response_model::SourceMomentEstimate::new(1_000_000),
         relation_traversal_order: RelationTraversalOrder::Canonical,
         projected_ancestor: None,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     };
     let relation_domain = RelationSearchDomain::for_topology(
@@ -481,9 +481,9 @@ fn reduced_only_views_keep_quotient_terminal_and_exclusively_reduced_folds() {
         source_moment: crate::response_model::SourceMomentEstimate::new(1_000_000),
         relation_traversal_order: RelationTraversalOrder::Canonical,
         projected_ancestor: None,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     };
     let relation_domain = RelationSearchDomain::ReducedOnly;
@@ -535,7 +535,7 @@ fn combined_views_keep_a_noncontracting_terminal_candidate() {
                 source_moment: None,
                 relation_traversal_order: RelationTraversalOrder::Canonical,
                 projected_ancestor: None,
-                projected_l2_offer: policy.projected_l2.and_then(|placement| {
+                projected_l2_offer: policy.projected_l2.map(|placement| {
                     crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
                 }),
                 guide: None,
@@ -579,9 +579,9 @@ fn late_consumer_keeps_setup_prefix_slices_eligible() {
         source_moment: None,
         relation_traversal_order: RelationTraversalOrder::Canonical,
         projected_ancestor: None,
-        projected_l2_offer: policy.projected_l2.and_then(|placement| {
-            crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
-        }),
+        projected_l2_offer: policy
+            .projected_l2
+            .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     };
     let search = prepare_recursive_level_search(

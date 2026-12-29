@@ -26,7 +26,7 @@ use crate::layout::projected_l2::{self, ProjectedL2Shape};
 use crate::{
     CommitmentPayloadGeometry, CommitmentPayloadMode, CommittedGroupParams, DigitRangePlan,
     FoldPredecessor, FoldSuccessor, InnerCommitSecurityRoute, OpeningClaimsLayout,
-    RelationAddressGeometry,
+    ProjectedWitnessEnergies, RelationAddressGeometry,
 };
 use akita_error::AkitaError;
 use akita_sumcheck::SumcheckShape;
@@ -175,42 +175,16 @@ impl CheckedFoldLevel {
         })
     }
 
-    /// `E_w`, a bound on the squared norm of the witness this projected-L2
-    /// level emits, for every honest accepted attempt: the caps of its square
-    /// sets, which the verifier enforces and which partition `I_Z`, `I_E` and
-    /// `I_T`, plus `X²` for each other live cell at the level's witness bound
-    /// `X` ([`CommittedGroupParams::witness_coeff_abs`]). The fold reading
-    /// that witness derives its source energy `E_s` from it (`E_w` doubled
-    /// under the tensor subfield projection). `None` on a digit-range level.
+    /// `E_w` and `E_h` ([`ProjectedWitnessEnergies`]) of this projected-L2
+    /// level, from its level checks; `None` on a digit-range level.
     #[must_use]
-    pub fn projected_witness_energy(&self) -> Option<u128> {
+    pub fn projected_witness_energies(&self) -> Option<ProjectedWitnessEnergies> {
         match &self.norm_check {
             CheckedNormCheck::DigitRange { .. } => None,
-            CheckedNormCheck::ProjectedL2(level) => Some(level.witness_energy()),
-        }
-    }
-
-    /// `E_h`, a bound on the squared norm of the witness this projected-L2
-    /// level emits on an accepted attempt of its honest prover, for
-    /// completeness only: the caps of its square sets; for each
-    /// relation-quotient digit, the square of the balanced digit bound of
-    /// [`CommittedGroupParams::witness_log_basis`], which holds the balanced
-    /// digits of the opening radix the prover writes there; one for each
-    /// compression digit, in `{−1, 0}`; nothing for alignment, which the
-    /// prover writes as zero; and `X²` for each other live cell, `X` the
-    /// witness bound ([`CommittedGroupParams::witness_coeff_abs`]). The
-    /// verifier enforces none of the bounds outside the square sets except
-    /// the compression digits' `{−1, 0}`, so `E_h` binds no cheating prover.
-    /// It bounds the energy of the source a fold reading this witness commits
-    /// ([`CommittedGroupParams::honest_source_energy`] of
-    /// [`crate::HonestSource::ProjectedL2`]); the terminal's acceptance cap
-    /// reads [`Self::projected_witness_energy`]. `None` on a digit-range
-    /// level.
-    #[must_use]
-    pub fn projected_honest_witness_energy(&self) -> Option<u128> {
-        match &self.norm_check {
-            CheckedNormCheck::DigitRange { .. } => None,
-            CheckedNormCheck::ProjectedL2(level) => Some(level.honest_witness_energy()),
+            CheckedNormCheck::ProjectedL2(level) => Some(ProjectedWitnessEnergies {
+                witness: level.witness_energy(),
+                honest: level.honest_witness_energy(),
+            }),
         }
     }
 

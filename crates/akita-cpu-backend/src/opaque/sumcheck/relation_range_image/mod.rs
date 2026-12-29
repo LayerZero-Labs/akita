@@ -344,9 +344,9 @@ pub(crate) fn accumulate_relation_eval_coeffs_signed<E: Field + Unreduced>(
 
 /// Fused relation, structured-linear, and range-image sumcheck prover.
 ///
-/// Holds one witness state shared by the range-image, relation, and structured-linear
+/// Holds one witness state shared by the digit-range, relation, and structured-linear
 /// terms. The compact prefix is materialized once into the folded field suffix.
-/// The range-image term is pre-weighted by `batching_coeff` through `split_eq`, so
+/// The digit-range term is pre-weighted by `batching_coeff` through `split_eq`, so
 /// the round polynomial is:
 /// `batching_coeff * virtual_round(t) + relation_round(t)`.
 pub struct RelationRangeImageProver<E: Field> {

@@ -20,7 +20,7 @@ pub enum InnerBasisSource {
     /// ([`akita_params::CommittedGroupParams::witness_coeff_abs`]), which can
     /// exceed the balanced range of `log_basis`, and its squared norm on an
     /// honest accepted attempt within `honest_energy`
-    /// ([`akita_params::CheckedFoldLevel::projected_honest_witness_energy`]).
+    /// ([`ProjectedWitnessEnergies::honest`](akita_params::ProjectedWitnessEnergies::honest)).
     ProjectedCells {
         log_basis: u32,
         coeff_abs: u64,

@@ -207,7 +207,6 @@ dependencies = [
  "akita-schedules",
  "akita-sis-estimator",
  "akita-types",
- "libc",
  "libm",
  "serde_json",
 ]

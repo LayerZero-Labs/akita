@@ -71,7 +71,7 @@ pub(crate) struct RecursiveCandidateRequest<'a> {
     pub(crate) projected_ancestor: Option<crate::schedule_params::ProjectedAncestor>,
     /// Extension seam: projected L2 norm check (#538). The projected-L2
     /// forms the search offers; `None` without a placement.
-    pub(crate) projected_l2_offer: Option<crate::schedule_params::ProjectedL2Offer<'a>>,
+    pub(crate) projected_l2_offer: Option<crate::schedule_params::ProjectedL2Offer>,
     /// Optional structural replay constraint. Current lengths and security
     /// ranks are still derived; only the approved split and slicing remain.
     pub(crate) guide: Option<CandidateLayoutGuide>,
