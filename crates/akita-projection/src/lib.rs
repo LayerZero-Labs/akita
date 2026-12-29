@@ -5,10 +5,10 @@
 //! - [`ProjectionPlan`]: O(1) pre-certified exact-rational topology planner
 //!   supporting power-of-two domains with `nu_z ∈ 10..=26`, with 136-bit
 //!   integer-lift soundness and deterministic layer-by-layer `i64` bounds.
-//! - [`project_and_l2_sq_i32`]: forward pass directly on raw `&[i32]` inputs
-//!   fused with exact `B_z = sum z_a^2`.
-//! - [`TransposeEvaluator`], [`eval_transpose_slab`], and
-//!   [`eval_transpose_at_point`]: streaming transpose evaluation for fused
+//! - [`Projection::project_and_l2_sq_i32`]: forward pass directly on raw
+//!   `&[i32]` inputs fused with exact `B_z = sum z_a^2`.
+//! - [`TransposeEvaluator`] and [`eval_transpose_at_point`]: streaming
+//!   transpose evaluation for fused
 //!   sumchecks and verifier point evaluation in Akita's little-endian
 //!   multilinear bit order. The verifier avoids allocating a full-domain vector.
 //! - [`ProjectionResponse`]: canonical minimal-width packed `(y_Pi, B_z)` codec
@@ -47,11 +47,10 @@ pub use codec::ProjectionResponse;
 pub use core::{
     selector_coefficient, Projection, TernaryCore, CORE_DOMAIN_TAG, PROJECTION_CHACHA_ROUNDS,
 };
-pub use forward::project_and_l2_sq_i32;
 pub use kernels::Backend;
 pub use plan::{
     CertifiedTopology, HonestCapTier, ProjectionPlan, CAP_MULT_SHIFT, CERTIFIED_SOUNDNESS_BITS,
     HALF_Q128, MAX_HONEST_ABORT_BITS, MAX_LAYERS, MAX_NU_Z, MIN_NU_Z, Q128_MODULUS, Q64_MODULUS,
     RHO_LB_SHIFT, THREE_LAYER_MIN_NU_Z, TOPOLOGY_2L_4X_43_40, TOPOLOGY_3L_4X_43_43_40,
 };
-pub use transpose::{eval_transpose_at_point, eval_transpose_slab, TransposeEvaluator};
+pub use transpose::{eval_transpose_at_point, TransposeEvaluator};
