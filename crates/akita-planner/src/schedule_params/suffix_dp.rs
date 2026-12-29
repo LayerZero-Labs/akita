@@ -48,6 +48,7 @@ use source::attach_source_moments;
 use state::*;
 pub(crate) use state::{ScheduleMemo, SetupFieldBudget, SuffixCtx, SuffixState, SuffixTopology};
 pub(crate) use terminal::try_terminal_direct_suffix_cost;
+use terminal::TerminalGuide;
 
 const SETUP_AND_PAYLOAD_PROJECTIONS: &[Projection] =
     &[Projection::FirstDirectSetup, Projection::Payload];
@@ -878,9 +879,8 @@ fn price_terminal_candidate(
         state.level,
         state.source_moment,
         state.projected_source(),
-        ctx.adaptation_guide.map(|schedule| {
-            CandidateInnerRoute::of(schedule.terminal.inner.matrix.security_route())
-        }),
+        ctx.adaptation_guide
+            .map(|schedule| TerminalGuide::of(&schedule.terminal)),
     )?
     else {
         return Ok(());

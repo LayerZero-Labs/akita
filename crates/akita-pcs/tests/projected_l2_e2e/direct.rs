@@ -53,7 +53,12 @@ fn a_fold_reading_a_direct_projected_witness_proves_verifies_and_keeps_its_bytes
             |_| Vec::new(),
         );
         assert_golden(
-            &golden_line("fp128_dense_direct_projected", &commitment, &proof),
+            &golden_line(
+                "fp128_dense_direct_projected",
+                PolynomialGroupLayout::singleton(NV),
+                &commitment,
+                &proof,
+            ),
             GOLDEN_DIRECT,
         );
     });

@@ -203,7 +203,9 @@ struct OtherCells {
     /// Compression digits, in `{−1, 0}`.
     compression_digits: u128,
     /// Every other live cell but the compression alignment, which the
-    /// prover writes as zero.
+    /// prover writes as zero. None on an admitted level, whose witness
+    /// holds only the square sets and the classes above; a class the layout
+    /// adds later is bounded by the witness bound here.
     rest: u128,
 }
 

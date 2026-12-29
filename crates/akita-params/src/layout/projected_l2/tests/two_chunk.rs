@@ -16,6 +16,7 @@ fn two_chunk_fixture(fold_digits: usize, open_digits: usize) -> Fixture {
             PART.honest_abort_bits,
         )
         .unwrap()
+        .unwrap()
     };
     let mut fixture = Fixture::with_form(2, fold_digits, |fixture| {
         whole(&fixture.lp, &fixture.opening)

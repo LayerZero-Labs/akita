@@ -464,6 +464,16 @@ pub(crate) fn response_mean_coeff_sq(
         .map(|mean| mean.div_ceil(coefficients))
 }
 
+/// The witness energies of a projected-L2 level
+/// ([`CommittedGroupParams::projected_witness_energies`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectedWitnessEnergies {
+    /// `E_w` ([`CommittedGroupParams::projected_witness_energy`]).
+    pub witness: u128,
+    /// `E_h` ([`CommittedGroupParams::projected_honest_witness_energy`]).
+    pub honest: u128,
+}
+
 impl CommittedGroupParams {
     /// `E_w`, a bound on the squared norm of the witness this projected-L2
     /// level emits, for every honest accepted attempt: the caps of its square
@@ -484,28 +494,8 @@ impl CommittedGroupParams {
         extension_degree: usize,
         predecessor: crate::FoldPredecessor,
     ) -> Result<Option<u128>, AkitaError> {
-        let Some(stored) = &self.projected_l2 else {
-            return Ok(None);
-        };
-        let predecessor_coeff_abs = predecessor.witness_coeff_abs()?;
-        #[cfg(feature = "projected-l2")]
-        return check_level(
-            self,
-            stored,
-            opening_batch,
-            extension_degree,
-            predecessor_coeff_abs,
-        )
-        .map(|checked| Some(checked.witness_energy()));
-        #[cfg(not(feature = "projected-l2"))]
-        check_level(
-            self,
-            stored,
-            opening_batch,
-            extension_degree,
-            predecessor_coeff_abs,
-        )
-        .map(|()| None)
+        self.projected_witness_energies(opening_batch, extension_degree, predecessor)
+            .map(|energies| energies.map(|energies| energies.witness))
     }
 
     /// `E_h`, a bound on the squared norm of the witness this projected-L2
@@ -513,15 +503,15 @@ impl CommittedGroupParams {
     /// completeness only: the caps of its square sets; for each
     /// relation-quotient digit, the square of the balanced digit bound of
     /// [`Self::witness_log_basis`], which holds the balanced digits of the
-    /// opening radix the prover writes there; one for each compression
-    /// digit, in `{−1, 0}`; nothing for alignment, which the prover writes as
-    /// zero; and `X²` for each other live cell, `X` the witness bound
-    /// ([`Self::witness_coeff_abs`]). The verifier enforces none of the
-    /// bounds outside the square sets except the compression digits'
-    /// `{−1, 0}`, so `E_h` binds no cheating prover. It bounds the energy of
-    /// the source a fold reading this witness commits
-    /// ([`Self::honest_source_energy`] of [`crate::HonestSource::ProjectedL2`]);
-    /// the terminal's acceptance cap reads [`Self::projected_witness_energy`].
+    /// opening radix the prover writes there; one for each compression digit,
+    /// in `{−1, 0}`; nothing for alignment, which the prover writes as zero;
+    /// and `X²` for each other live cell, `X` the witness bound
+    /// ([`Self::witness_coeff_abs`]). The verifier enforces none of the bounds
+    /// outside the square sets except the compression digits' `{−1, 0}`, so
+    /// `E_h` binds no cheating prover. It bounds the energy of the source a
+    /// fold reading this witness commits ([`Self::honest_source_energy`] of
+    /// [`crate::HonestSource::ProjectedL2`]); the terminal's acceptance cap
+    /// reads [`Self::projected_witness_energy`].
     /// `None` for a level without the check.
     ///
     /// # Errors
@@ -533,6 +523,23 @@ impl CommittedGroupParams {
         extension_degree: usize,
         predecessor: crate::FoldPredecessor,
     ) -> Result<Option<u128>, AkitaError> {
+        self.projected_witness_energies(opening_batch, extension_degree, predecessor)
+            .map(|energies| energies.map(|energies| energies.honest))
+    }
+
+    /// `E_w` ([`Self::projected_witness_energy`]) and `E_h`
+    /// ([`Self::projected_honest_witness_energy`]) from one run of the level
+    /// checks; `None` for a level without the check.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::projected_witness_energy`].
+    pub fn projected_witness_energies(
+        &self,
+        opening_batch: &crate::OpeningClaimsLayout,
+        extension_degree: usize,
+        predecessor: crate::FoldPredecessor,
+    ) -> Result<Option<ProjectedWitnessEnergies>, AkitaError> {
         let Some(stored) = &self.projected_l2 else {
             return Ok(None);
         };
@@ -545,7 +552,12 @@ impl CommittedGroupParams {
             extension_degree,
             predecessor_coeff_abs,
         )
-        .map(|checked| Some(checked.honest_witness_energy()));
+        .map(|checked| {
+            Some(ProjectedWitnessEnergies {
+                witness: checked.witness_energy(),
+                honest: checked.honest_witness_energy(),
+            })
+        });
         #[cfg(not(feature = "projected-l2"))]
         check_level(
             self,

@@ -2,7 +2,7 @@ use crate::opaque::RecursiveWitnessFlat;
 use crate::sources::packed_digits::PackedSignedDigits;
 use crate::sources::witness_coeffs::{CoeffExtrema, CoeffKernel, CoeffView, WitnessCoeffs};
 use akita_error::{checked, AkitaError};
-use akita_types::SubfieldParams;
+use akita_types::{tensor_opening_split, SubfieldParams};
 use jolt_field::{ExtField, Field};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -15,22 +15,6 @@ const PARALLEL_TENSOR_PACK_THRESHOLD: usize = 1 << 16;
 #[cfg(feature = "parallel")]
 const TENSOR_PACK_RINGS_PER_TASK: usize = 64;
 
-fn tensor_extension_split<F, E>(context: &'static str) -> Result<(usize, usize), AkitaError>
-where
-    F: Field,
-    E: ExtField<F>,
-{
-    let split_bits = E::DEGREE.trailing_zeros() as usize;
-    let width = checked::pow2(split_bits)
-        .ok_or_else(|| AkitaError::InvalidInput("tensor extension width overflow".to_string()))?;
-    if width != E::DEGREE || !E::DEGREE.is_power_of_two() {
-        return Err(AkitaError::InvalidInput(format!(
-            "tensor extension {context} requires power-of-two extension degree"
-        )));
-    }
-    Ok((split_bits, width))
-}
-
 /// Pack a logical recursive witness into the canonical tensor extension
 /// ring-subfield layout.
 pub(crate) fn tensor_pack_recursive_witness<F, E, const D: usize>(
@@ -40,11 +24,10 @@ where
     F: Field,
     E: ExtField<F>,
 {
-    let (_split_bits, width) = tensor_extension_split::<F, E>("packing")?;
-    let coeffs = logical_w.coeffs().dispatch(TensorPack::<D> {
-        extension_degree: E::DEGREE,
-        width,
-    })?;
+    let (_, extension_degree) = tensor_opening_split::<F, E>()?;
+    let coeffs = logical_w
+        .coeffs()
+        .dispatch(TensorPack::<D> { extension_degree })?;
     RecursiveWitnessFlat::from_tensor_packed_coeffs(coeffs, logical_w.live_coeff_len())?
         .align_for_commitment_ring_dim(D)
 }
@@ -52,37 +35,21 @@ where
 /// Tensor-subfield projection of one witness store under ring dimension `D`.
 struct TensorPack<const D: usize> {
     extension_degree: usize,
-    width: usize,
 }
 
 impl<const D: usize> CoeffKernel for TensorPack<D> {
     type Output = Result<WitnessCoeffs, AkitaError>;
 
     fn run<S: CoeffView>(self, view: S) -> Self::Output {
-        if self.width == 0 || self.width > self.extension_degree {
-            return Err(AkitaError::InvalidInput(
-                "tensor pack width must be in 1..=extension_degree".to_string(),
-            ));
-        }
         if self.extension_degree == 1 {
-            if self.width != 1 {
-                return Err(AkitaError::InvalidInput(
-                    "degree-one tensor pack must have width 1".to_string(),
-                ));
-            }
             return Ok(S::store(view.iter().collect()));
         }
         let len = view.len();
-        if !len.is_multiple_of(self.width) {
+        if !len.is_multiple_of(self.extension_degree) {
             return Err(AkitaError::InvalidSize {
-                expected: self.width,
+                expected: self.extension_degree,
                 actual: len,
             });
-        }
-        if self.width != self.extension_degree {
-            return Err(AkitaError::InvalidInput(
-                "tensor pack requires full width equal to extension degree".to_string(),
-            ));
         }
         if D == 64 && self.extension_degree == 2 && view.extrema().fits_balanced_log_basis(7) {
             if let Some(packed) = view.try_map_packed_64(quadratic_64_ring) {
@@ -640,7 +607,6 @@ mod tests {
                     .coeffs()
                     .dispatch(TensorPack::<PACK_D> {
                         extension_degree: degree,
-                        width: degree,
                     })
                     .unwrap()
                     .packed()
@@ -669,7 +635,6 @@ mod tests {
         assert!(matches!(
             overflow_witness.coeffs().dispatch(TensorPack::<PACK_D> {
                 extension_degree: 4,
-                width: 4,
             }),
             Err(AkitaError::InvalidInput(_))
         ));
@@ -678,7 +643,6 @@ mod tests {
         assert_eq!(
             ragged.coeffs().dispatch(TensorPack::<PACK_D> {
                 extension_degree: 4,
-                width: 4,
             }),
             Err(AkitaError::InvalidSize {
                 expected: 4,
@@ -711,13 +675,11 @@ mod tests {
 
                     let from_packed = TensorPack::<PACK_D> {
                         extension_degree: degree,
-                        width: degree,
                     }
                     .run(packed.view())
                     .unwrap();
                     let from_i16 = TensorPack::<PACK_D> {
                         extension_degree: degree,
-                        width: degree,
                     }
                     .run(I16CoeffView::from_slice(&cells))
                     .unwrap();
@@ -786,7 +748,6 @@ mod tests {
                     }
                     let out = TensorPack::<PACK_D> {
                         extension_degree: degree,
-                        width: degree,
                     }
                     .run(I16CoeffView::from_slice(&cells))
                     .unwrap();
@@ -803,7 +764,6 @@ mod tests {
                     matches!(
                         TensorPack::<PACK_D> {
                             extension_degree: degree,
-                            width: degree,
                         }
                         .run(I16CoeffView::from_slice(&diff_overflow)),
                         Err(AkitaError::InvalidInput(m)) if m == "packed tensor digit overflow"
@@ -816,7 +776,6 @@ mod tests {
             mirror[PACK_D / 2 + degree - 1] = i16::MIN;
             let mirror_out = TensorPack::<PACK_D> {
                 extension_degree: degree,
-                width: degree,
             }
             .run(I16CoeffView::from_slice(&mirror))
             .unwrap();
@@ -828,7 +787,6 @@ mod tests {
             stays_packed[1] = 127;
             let packed_out = TensorPack::<PACK_D> {
                 extension_degree: degree,
-                width: degree,
             }
             .run(I16CoeffView::from_slice(&stays_packed))
             .unwrap();
@@ -841,7 +799,6 @@ mod tests {
             promotes_diff[1] = -128;
             let promoted_out = TensorPack::<PACK_D> {
                 extension_degree: degree,
-                width: degree,
             }
             .run(
                 PackedSignedDigits::from_i8_digits_auto(
@@ -857,7 +814,6 @@ mod tests {
             stays_i8_min[PACK_D / 2 + degree - 1] = -128;
             let stays_min_out = TensorPack::<PACK_D> {
                 extension_degree: degree,
-                width: degree,
             }
             .run(I16CoeffView::from_slice(&stays_i8_min))
             .unwrap();

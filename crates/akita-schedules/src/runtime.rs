@@ -759,18 +759,15 @@ pub(crate) fn walk_nonterminal_levels(
             successor,
             output_witness_len,
         )?;
-        if level == schedule.recursive_folds.len() {
-            last_witness_energy = params.projected_witness_energy(
-                &opening_layout,
-                policy.claim_ext_degree,
-                predecessor,
-            )?;
-        }
-        honest_witness_energies.push(params.projected_honest_witness_energy(
+        let energies = params.projected_witness_energies(
             &opening_layout,
             policy.claim_ext_degree,
             predecessor,
-        )?);
+        )?;
+        if level == schedule.recursive_folds.len() {
+            last_witness_energy = energies.map(|energies| energies.witness);
+        }
+        honest_witness_energies.push(energies.map(|energies| energies.honest));
         last_rounds = Some(payload.relation_geometry.relation_point_variable_count());
         payload_bytes = payload_bytes
             .checked_add(payload.direct)

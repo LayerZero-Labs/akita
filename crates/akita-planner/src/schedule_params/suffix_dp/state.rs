@@ -614,19 +614,16 @@ impl SuffixState<'_> {
                 ))
             }
         };
-        let missing =
-            || AkitaError::Internal("a projected-L2 fold without its witness energy".into());
-        let energy = params
-            .projected_witness_energy(opening_layout, extension_degree, predecessor)?
-            .ok_or_else(missing)?;
-        let honest_energy = params
-            .projected_honest_witness_energy(opening_layout, extension_degree, predecessor)?
-            .ok_or_else(missing)?;
+        let energies = params
+            .projected_witness_energies(opening_layout, extension_degree, predecessor)?
+            .ok_or_else(|| {
+                AkitaError::Internal("a projected-L2 fold without its witness energy".into())
+            })?;
         Ok(Some(ProjectedAncestor {
             source: Some(ProjectedSource {
                 abs: params.witness_coeff_abs(predecessor_abs)?.abs(),
-                energy,
-                honest_energy,
+                energy: energies.witness,
+                honest_energy: energies.honest,
             }),
             horizon: akita_params::AttemptMargin::horizon(params.projected_attempt_loss()?),
         }))
