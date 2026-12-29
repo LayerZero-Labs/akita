@@ -94,7 +94,5 @@ pub use sampler::{
     sample_gaussian_i32_vec, BASE_SIGMA_155, MAX_GAUSSIAN_SIGMA, MIN_GAUSSIAN_SIGMA,
 };
 #[cfg(test)]
-mod bench;
-#[cfg(test)]
 mod tests;
 pub(crate) mod transport;

@@ -205,61 +205,6 @@ fn transport_distribution() {
     }
 }
 
-/// The cut-3 J20 row, with the measured dimensions supplied by the catalog.
-#[test]
-#[ignore = "run separately with RAYON_NUM_THREADS=1 and 16 in release mode"]
-fn bench_transport_j20() {
-    use std::hint::black_box;
-    use std::time::Instant;
-    let parameter = |key: &str| std::env::var(key).unwrap().parse::<usize>().unwrap();
-    let n = parameter("TRANSPORT_N");
-    let pad = parameter("TRANSPORT_PAD");
-    let sigma = parameter("TRANSPORT_SIGMA") as u32;
-    let plan = SamplerPlan::for_sigma(f64::from(sigma)).unwrap();
-    let l2 = z_l2_sq_bound(sigma, n).unwrap();
-    let linf = z_linf_bound(sigma, n).unwrap();
-    let layout = RingLayout(vec![(0..n - pad, 256), (n - pad..n, 256)]);
-    run_secret(|| {
-        let mut rng = SecretRng::from_seed(&[0xab; 32]);
-        let s: Vec<i8> = (0..n).map(|_| (rng.next_u32() & 7) as i8 - 4).collect();
-        let t0 = Instant::now();
-        let sampler = TransportSampler::new(&s, layout, sigma).unwrap();
-        let setup = t0.elapsed();
-        let mut scalar = Vec::new();
-        let mut full = Vec::new();
-        let mut z = vec![0; n];
-        let mut y = vec![0; n];
-        for i in 0..12 {
-            let begin = Instant::now();
-            let c = start::sample(&mut rng);
-            plan.sample_into(&mut z, &mut rng).unwrap();
-            let d = sampler.windows.mask_and_correlations(&z, &c, &mut y);
-            let mut label = Label([0; 16]);
-            rng.fill_bytes(&mut label.0);
-            let before = Instant::now();
-            let (t, ok) = sampler.run_steps(&c, &d, &label, &mut rng);
-            let elapsed = before.elapsed();
-            let norms = sampler.windows.response_and_norms(&mut z, &t);
-            let lift = ChallengeLift(core::array::from_fn(|j| c[j] + t[j]));
-            black_box((accept(ok, &lift, norms, l2, linf), &y, &z));
-            if i != 0 {
-                full.push(begin.elapsed());
-                scalar.push(elapsed);
-            }
-        }
-        scalar.sort();
-        full.sort();
-        writeln!(
-            std::io::stdout().lock(),
-            "n={n} pad={pad} sigma={sigma} setup={setup:?} steps={:?} full={:?}",
-            scalar[5],
-            full[5]
-        )
-        .unwrap();
-    })
-    .unwrap();
-}
-
 #[test]
 fn response_caps_include_the_boundary_and_reject_each_violation() {
     let lift = ChallengeLift([1; 64]);
