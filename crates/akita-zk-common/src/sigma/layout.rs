@@ -23,13 +23,13 @@ impl SigmaParams {
     /// Validate the public caps against the selected schedule.
     pub fn from_l2_plan(plan: &AkitaZkL2Plan) -> Result<Self, AkitaError> {
         let params = Self {
-            sigma: plan.sigma,
-            z_l2_sq_bound: plan.z_l2_sq_bound,
-            z_linf_bound: plan.z_linf_bound,
+            sigma: plan.sigma(),
+            z_l2_sq_bound: plan.z_l2_sq_bound(),
+            z_linf_bound: plan.z_linf_bound(),
             max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
-            projection_plan: plan.projection,
-            n_z: plan.n_z,
-            sis_l2_key: Some(plan.sis_l2_key),
+            projection_plan: plan.projection(),
+            n_z: plan.n_z(),
+            sis_l2_key: Some(plan.sis_l2_key()),
         };
         params.validate()?;
         Ok(params)

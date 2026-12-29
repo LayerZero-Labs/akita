@@ -404,7 +404,7 @@ mod tests {
         let (plan, pad) =
             PadCommitmentParams::plan_for_residual(&geometry, logical, &layout).unwrap();
         let n_z = padded + (256 + 129) * 256 + pad.total_digits();
-        assert_eq!(plan.n_z, n_z);
+        assert_eq!(plan.n_z(), n_z);
         let bounds = |n| SigmaParams::from_bounds::<Q128Profile>(n, n as u128 * 64).unwrap();
         let sigma = SigmaParams::from_l2_plan(&plan).unwrap();
         let check = |g, len, params: &SigmaParams| Setup::preflight(&pad, Some((g, len)), params);

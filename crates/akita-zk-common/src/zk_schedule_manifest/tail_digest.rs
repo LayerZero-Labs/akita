@@ -23,21 +23,21 @@ pub fn compute_zk_tail_digest(
     push_sizes(
         &mut bytes,
         [
-            plan.ring_dimension,
-            plan.inner_rank,
-            plan.outer_rank,
-            plan.rank_p,
-            plan.residual_blinding_cols,
-            plan.pad_blinding_cols,
-            plan.n_z,
+            plan.ring_dimension(),
+            plan.inner_rank(),
+            plan.outer_rank(),
+            plan.rank_p(),
+            plan.residual_blinding_cols(),
+            plan.pad_blinding_cols(),
+            plan.n_z(),
         ],
     );
-    bytes.extend(plan.sigma.to_le_bytes());
-    bytes.extend(plan.z_l2_sq_bound.to_le_bytes());
-    bytes.extend(plan.collision_l2_sq.to_le_bytes());
-    push_sis_key(&mut bytes, plan.sis_l2_key);
-    bytes.extend(plan.z_linf_bound.to_le_bytes());
-    push_projection(&mut bytes, plan.projection);
+    bytes.extend(plan.sigma().to_le_bytes());
+    bytes.extend(plan.z_l2_sq_bound().to_le_bytes());
+    bytes.extend(plan.collision_l2_sq().to_le_bytes());
+    push_sis_key(&mut bytes, plan.sis_l2_key());
+    bytes.extend(plan.z_linf_bound().to_le_bytes());
+    push_projection(&mut bytes, plan.projection());
 
     push_sizes(
         &mut bytes,

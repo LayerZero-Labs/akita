@@ -141,15 +141,25 @@ fn rejects_invalid_geometry_and_out_of_table_collisions() {
         ));
     }
 
-    // The width still fits, but 1536² H_z exceeds the 2^84 table.
+    // The width still fits, but 1536² H_z exceeds the 2^84 table. The
+    // dimension search reports the failure at both dimensions.
     let large = AkitaZkL2Input {
         residual_witness_len: 1 << 25,
         residual_witness_abs_bound: 32,
         ..input
     };
-    assert!(
-        matches!(AkitaZkL2Plan::select(&large), Err(AkitaError::InvalidSetup(msg)) if msg.contains("collision_l2_sq"))
-    );
+    assert!(matches!(
+        AkitaZkL2Plan::select(&large),
+        Err(AkitaError::InvalidSetup(msg)) if msg.contains("collision_l2_sq")
+    ));
+    assert!(matches!(
+        AkitaZkL2Plan::select(&AkitaZkL2Input {
+            ring_dimension: None,
+            ..large
+        }),
+        Err(AkitaError::InvalidSetup(msg))
+            if msg.contains("collision_l2_sq") && msg.contains("d=256: ") && msg.contains("d=512: ")
+    ));
 }
 
 #[test]

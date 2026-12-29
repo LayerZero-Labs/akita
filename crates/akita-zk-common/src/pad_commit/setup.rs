@@ -193,21 +193,22 @@ impl PadCommitmentParams {
             shape.nonzero_digit_bound() - shape.blinding_cols * d,
             p.outer.matrix.output_rank(),
         )?;
-        if plan.residual_blinding_cols != p.blinding_cols {
+        if plan.residual_blinding_cols() != p.blinding_cols {
             return Err(invalid());
         }
-        Ok((plan, Self::from_l2_plan(&plan, layout)?))
+        let pad = Self::from_l2_plan(&plan, layout)?;
+        Ok((plan, pad))
     }
 
     /// Derive pad commitment geometry directly from a planner-selected [`AkitaZkL2Plan`].
     pub fn from_l2_plan(plan: &AkitaZkL2Plan, layout: &PadLayout) -> Result<Self, AkitaError> {
         let params = Self::new(
-            plan.sis_l2_key.modulus_profile,
-            plan.ring_dimension,
-            plan.rank_p,
+            plan.sis_l2_key().modulus_profile,
+            plan.ring_dimension(),
+            plan.rank_p(),
             layout,
         )?;
-        if params.blinding_cols != plan.pad_blinding_cols {
+        if params.blinding_cols != plan.pad_blinding_cols() {
             return Err(AkitaError::InvalidSetup(
                 "pad blinding geometry differs from the Akita ZK L2 plan".into(),
             ));

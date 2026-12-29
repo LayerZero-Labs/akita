@@ -204,7 +204,7 @@ fn tail_digest_binds_completion_mode_row_and_prefix() {
             &pad,
             &sigma,
             2048,
-            plan.projection.nu_z() as usize,
+            plan.projection().nu_z() as usize,
             20,
             1 << 18,
             mode,
