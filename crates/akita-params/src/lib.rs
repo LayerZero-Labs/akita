@@ -114,7 +114,7 @@ pub use witness::{
     WitnessLayout, WitnessQuotientRowLayout, WitnessRandomnessLayout, WitnessTailShape,
     WitnessUnitLayout, MAX_WITNESS_CHUNKS,
 };
-pub use zk::*;
+pub use zk::AkitaZkConfig;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_fixtures;

@@ -77,7 +77,3 @@ pub use norm_bound::{
     TERMINAL_RESPONSE_WIRE_LINF_LIMIT,
 };
 pub use physical_l2::{InnerCommitSecurityRoute, LimbGramLayout, PhysicalL2NormProofShape};
-pub use sigma_binding::{
-    sigma_binding_min_rank_for_digits, sigma_binding_radius, SIGMA_CHALLENGE_L1_NORM,
-    SIGMA_RESPONSE_LOG_BASIS,
-};

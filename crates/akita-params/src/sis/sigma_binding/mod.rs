@@ -3,19 +3,15 @@
 //! Extension seam: zero knowledge (akita#120). Each table row is certified at the
 //! exact `Q128Offset6A23801F` modulus under `Quantum169BitADPS16` (169-bit ADPS16
 //! quantum LGSA) for a fixed digit-based radius. These floors size the
-//! residual commitment before the pad geometry is known. The response
-//! planner and setup separately check the Euclidean collision bound for
-//! the transport lift.
+//! residual commitment before the pad geometry is known. Setup separately
+//! checks the Euclidean collision bound for the transport lift.
 
 mod generated;
 
 use super::ajtai_key::SisModulusProfileId;
 
-/// Base-2 logarithm of the balanced radix-16 gadget used for Σ responses.
-pub const SIGMA_RESPONSE_LOG_BASIS: u32 = 4;
-
 /// Reference ℓ₁-norm `κ₁ = 31 * 1 + 11 * 2 = 53` used to generate the rank floors.
-pub const SIGMA_CHALLENGE_L1_NORM: u128 = 53;
+const SIGMA_CHALLENGE_L1_NORM: u128 = 53;
 
 /// Reference collision coefficient `L∞` radius `4 * Γ_Δ * B(D) = 8 * κ₁ * B(D)`
 /// for a balanced radix-16 response with `response_digits` digits in `[-8, 7]`.
@@ -51,7 +47,7 @@ pub const fn sigma_binding_radius(response_digits: u32) -> Option<u128> {
 /// Returns `None` when `width == 0`, the modulus profile or ring dimension or
 /// digit depth has no certified table, or `width` exceeds the table's certified cap.
 #[must_use]
-pub fn sigma_binding_min_rank_for_digits(
+pub(crate) fn sigma_binding_min_rank_for_digits(
     profile: SisModulusProfileId,
     d: usize,
     width: usize,
@@ -87,10 +83,11 @@ pub fn sigma_binding_min_rank_for_digits(
 mod tests {
     use super::*;
     use crate::sis::balanced_digit_representable_bounds;
-    use crate::zk::AkitaZkConfig;
 
     const PROFILE: SisModulusProfileId = SisModulusProfileId::Q128Offset6A23801F;
     const SUPPORTED_DIMS: [usize; 4] = [64, 128, 256, 512];
+    /// Base-2 logarithm of the balanced radix-16 gadget used for Σ responses.
+    const SIGMA_RESPONSE_LOG_BASIS: u32 = 4;
 
     #[test]
     fn radius_formula_matches_certified_constants_and_balanced_bounds() {
@@ -203,10 +200,6 @@ mod tests {
             for width in probe_widths {
                 let r7 = sigma_binding_min_rank_for_digits(PROFILE, d, width, 7);
                 let r8 = sigma_binding_min_rank_for_digits(PROFILE, d, width, 8);
-                assert_eq!(
-                    r7,
-                    AkitaZkConfig::DEFAULT.sigma_binding_min_rank(PROFILE, d, width)
-                );
 
                 if let (Some(p), Some(curr)) = (prev_r7, r7) {
                     assert!(curr >= p, "d={d} width={width}: d7 rank decreased");

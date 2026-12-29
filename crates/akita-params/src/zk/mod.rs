@@ -9,32 +9,31 @@ pub mod transport;
 
 pub use hiding::{
     blinding_cols_for, eval_blinding_cols, outer_blinding_cols, DigitAlphabet, HiddenImage,
-    HiddenRows, HIDING_SECURITY_BITS,
+    HiddenRows,
 };
 
 use akita_error::AkitaError;
 
-use crate::sis::{
-    sigma_binding_min_rank_for_digits, sigma_binding_radius, FoldFailureTarget, SisModulusProfileId,
-};
+use crate::sis::sigma_binding::{sigma_binding_min_rank_for_digits, sigma_binding_radius};
+use crate::sis::{FoldFailureTarget, SisModulusProfileId};
 
 /// Base-two logarithm of the residual commitment's hiding alphabet (radix 16).
 pub const BLINDING_LOG_BASIS: u32 = 4;
 
 /// Minimum supported zero-knowledge cut level (3 masked levels `0..=2`).
-pub const MIN_ZK_CUT_LEVEL: u32 = 2;
+const MIN_ZK_CUT_LEVEL: u32 = 2;
 
 /// Maximum supported zero-knowledge cut level (8 masked levels `0..=7`).
-pub const MAX_ZK_CUT_LEVEL: u32 = 7;
+const MAX_ZK_CUT_LEVEL: u32 = 7;
 
 /// Default cut level (4 masked levels `0..=3`).
-pub const DEFAULT_ZK_CUT_LEVEL: u32 = 3;
+const DEFAULT_ZK_CUT_LEVEL: u32 = 3;
 
 /// Default balanced radix-16 Σ-response digit count.
-pub const DEFAULT_RESPONSE_DIGITS: u32 = 7;
+const DEFAULT_RESPONSE_DIGITS: u32 = 7;
 
 /// Default residual ring dimension `d`.
-pub const DEFAULT_RESIDUAL_RING_DIMENSION: usize = 128;
+const DEFAULT_RESIDUAL_RING_DIMENSION: usize = 128;
 
 /// Minimum Module-SIS output rank enforced on residual Σ-binding matrices
 /// (`A_res` and `[B_a | B′_a]`), preventing degenerate rank-1 Ring-SIS at
@@ -42,7 +41,7 @@ pub const DEFAULT_RESIDUAL_RING_DIMENSION: usize = 128;
 pub const MIN_RESIDUAL_SIGMA_BINDING_RANK: usize = 2;
 
 /// Target one-shot fold failure security level in bits (`2^-136`).
-pub const ZK_FOLD_SECURITY_BITS: u32 = 136;
+const ZK_FOLD_SECURITY_BITS: u32 = 136;
 
 /// Response sizes that a residual rank floor covers before the pad layout is
 /// known, and the collision bucket that covers them.
@@ -196,8 +195,7 @@ impl AkitaZkConfig {
     }
 
     /// Number of masked levels (`cut_level + 1`).
-    #[must_use]
-    pub const fn masked_level_count(&self) -> u32 {
+    const fn masked_level_count(&self) -> u32 {
         self.cut_level + 1
     }
 
@@ -212,28 +210,6 @@ impl AkitaZkConfig {
     pub const fn allows_setup_prefix_at(&self, target_level: usize) -> bool {
         let cut = self.cut_level as usize;
         target_level > 0 && target_level != cut && target_level != cut + 1
-    }
-
-    /// Radius in the Q128 schedule’s digit-based rank table. The response
-    /// planner independently certifies the actual Euclidean collision radius.
-    #[must_use]
-    pub const fn sigma_binding_radius(&self) -> u128 {
-        match sigma_binding_radius(self.response_digits) {
-            Some(radius) => radius,
-            None => 0,
-        }
-    }
-
-    /// Minimum certified 1-based Module-SIS rank for a Σ-binding matrix of ring
-    /// dimension `d` and module width `width` at this configuration's digit count.
-    #[must_use]
-    pub fn sigma_binding_min_rank(
-        &self,
-        profile: SisModulusProfileId,
-        d: usize,
-        width: usize,
-    ) -> Option<usize> {
-        sigma_binding_min_rank_for_digits(profile, d, width, self.response_digits)
     }
 
     /// Response range that the residual rank floor at `(profile, d)` covers,
@@ -271,7 +247,7 @@ impl AkitaZkConfig {
             DEFAULT_SIS_SECURITY_POLICY,
         };
         let Some(range) = self.residual_response_range(profile, d) else {
-            let rank = self.sigma_binding_min_rank(profile, d, width)?;
+            let rank = sigma_binding_min_rank_for_digits(profile, d, width, self.response_digits)?;
             return Some(rank.max(MIN_RESIDUAL_SIGMA_BINDING_RANK));
         };
         let key = sis_l2_table_key_for_collision_sq(
@@ -311,7 +287,7 @@ impl AkitaZkConfig {
     }
 
     /// One-shot fold failure target covering `(cut_level + 1) * witness_groups`
-    /// masked folds at [`ZK_FOLD_SECURITY_BITS`] bits of security.
+    /// masked folds at 136 bits of security (`ZK_FOLD_SECURITY_BITS`).
     pub fn one_shot_fold_target(
         &self,
         witness_groups: usize,

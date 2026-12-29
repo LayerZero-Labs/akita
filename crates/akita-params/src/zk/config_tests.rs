@@ -69,7 +69,10 @@ fn default_matches_locked_phase1_operating_point() {
     assert_eq!(cfg.response_digits(), 7);
     assert_eq!(cfg.residual_ring_dimension(), 128);
     assert_eq!(cfg.masked_level_count(), 4);
-    assert_eq!(cfg.sigma_binding_radius(), 60_702_204_224);
+    assert_eq!(
+        sigma_binding_radius(cfg.response_digits()),
+        Some(60_702_204_224)
+    );
     assert_eq!(
         cfg.one_shot_fold_target(1).unwrap(),
         FoldFailureTarget::OneShot {
@@ -90,7 +93,10 @@ fn valid_non_default_tuning_points_succeed() {
     assert_eq!(cfg.response_digits(), 8);
     assert_eq!(cfg.residual_ring_dimension(), 256);
     assert_eq!(cfg.masked_level_count(), 3);
-    assert_eq!(cfg.sigma_binding_radius(), 971_235_270_976);
+    assert_eq!(
+        sigma_binding_radius(cfg.response_digits()),
+        Some(971_235_270_976)
+    );
     assert_eq!(
         cfg.one_shot_fold_target(3).unwrap(),
         FoldFailureTarget::OneShot {
@@ -99,14 +105,20 @@ fn valid_non_default_tuning_points_succeed() {
         }
     );
     assert_eq!(
-        cfg.sigma_binding_min_rank(SisModulusProfileId::Q128Offset6A23801F, 256, 613),
+        sigma_binding_min_rank_for_digits(
+            SisModulusProfileId::Q128Offset6A23801F,
+            256,
+            613,
+            cfg.response_digits()
+        ),
         Some(4)
     );
     assert_eq!(
-        AkitaZkConfig::DEFAULT.sigma_binding_min_rank(
+        sigma_binding_min_rank_for_digits(
             SisModulusProfileId::Q128Offset6A23801F,
             128,
-            6_149
+            6_149,
+            AkitaZkConfig::DEFAULT.response_digits()
         ),
         Some(7)
     );
@@ -118,7 +130,12 @@ fn valid_non_default_tuning_points_succeed() {
     assert_eq!(cfg_512_d7.residual_ring_dimension(), 512);
     // Raw table gives rank 1 at narrow width 4, while residual rank enforces >= 2.
     assert_eq!(
-        cfg_512_d7.sigma_binding_min_rank(SisModulusProfileId::Q128Offset6A23801F, 512, 4),
+        sigma_binding_min_rank_for_digits(
+            SisModulusProfileId::Q128Offset6A23801F,
+            512,
+            4,
+            cfg_512_d7.response_digits()
+        ),
         Some(1)
     );
     assert_eq!(
@@ -145,7 +162,12 @@ fn valid_non_default_tuning_points_succeed() {
     let cfg_512_d8 = AkitaZkConfig::new(2, 8, 512).unwrap();
     assert_eq!(cfg_512_d8.residual_ring_dimension(), 512);
     assert_eq!(
-        cfg_512_d8.sigma_binding_min_rank(SisModulusProfileId::Q128Offset6A23801F, 512, 3),
+        sigma_binding_min_rank_for_digits(
+            SisModulusProfileId::Q128Offset6A23801F,
+            512,
+            3,
+            cfg_512_d8.response_digits()
+        ),
         Some(1)
     );
     assert_eq!(

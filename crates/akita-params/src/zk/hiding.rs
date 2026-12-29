@@ -4,7 +4,7 @@ use crate::{CommittedGroupParams, GroupOpenPhaseParams, SisModulusProfileId};
 use akita_error::{checked, AkitaError};
 
 /// Statistical security parameter λ for the leftover hash lemma.
-pub const HIDING_SECURITY_BITS: usize = 128;
+const HIDING_SECURITY_BITS: usize = 128;
 
 /// Slack bits added on top of `2λ` when sizing hiding randomness.
 const HIDING_SLACK_BITS: usize = 8;
