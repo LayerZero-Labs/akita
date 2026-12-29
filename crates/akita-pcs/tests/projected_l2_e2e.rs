@@ -18,8 +18,9 @@
 //! own W2R3 schedule with a `Direct` level at its compressed, two-chunk
 //! packed fold 1, drawing certified challenges at the packing subring,
 //! proves and verifies with a packed fold 2 reading the level's wide
-//! witness. Each submodule under `projected_l2_e2e/` holds the rows of one
-//! feature.
+//! witness. The 128-bit dense family of the projected-L2 schedule set proves
+//! and verifies its checked-in `2^26` row, in a test run on request. Each
+//! submodule under `projected_l2_e2e/` holds the rows of one feature.
 
 #![allow(missing_docs)]
 
@@ -240,6 +241,8 @@ mod image_check_retry;
 mod packed_shifts;
 #[path = "projected_l2_e2e/root.rs"]
 mod root;
+#[path = "projected_l2_e2e/schedule_set.rs"]
+mod schedule_set;
 
 type F = <fp128::Dense as CommitmentConfig>::Field;
 type E = <fp128::Dense as CommitmentConfig>::ExtField;
