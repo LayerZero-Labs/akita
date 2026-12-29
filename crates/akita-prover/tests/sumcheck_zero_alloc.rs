@@ -274,7 +274,6 @@ fn eq_factored_prover_performs_zero_per_round_driver_allocations() {
     let mut channel = RecordingNoAllocChannel::new(b"zero-alloc-eq", challenges);
     let (point, _) = prove_eq_factored_sumcheck::<F, F, _, _>(
         &mut kernel,
-        &equality,
         &mut channel,
         SumcheckShape::new(4, 3).unwrap(),
         2,
@@ -468,7 +467,6 @@ fn eq_factored_prover_zero_alloc_across_empty_short_and_full_outputs() {
     let mut channel = RecordingNoAllocChannel::new(b"zero-alloc-eq-interleaved", challenges);
     let (point, _) = prove_eq_factored_sumcheck::<F, F, _, _>(
         &mut kernel,
-        &equality,
         &mut channel,
         SumcheckShape::new(6, 3).unwrap(),
         4,

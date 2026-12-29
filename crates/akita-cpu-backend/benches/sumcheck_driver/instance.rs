@@ -156,10 +156,8 @@ pub(super) fn prove<E: ExtField<F>>(
     instance: &mut Instance<E>,
     channel: &mut Prover,
 ) -> (Vec<E>, E) {
-    let tau = instance.tau;
     prove_eq_factored_sumcheck::<F, E, _, _>(
         instance,
-        &tau,
         channel,
         SumcheckShape::new(ROUNDS, WIDTH).unwrap(),
         0,

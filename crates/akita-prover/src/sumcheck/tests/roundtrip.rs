@@ -220,7 +220,6 @@ fn eq_factored_sumcheck_roundtrip() {
     };
     let (prover_point, _) = prove_eq_factored_sumcheck::<F, F, _, _>(
         &mut InfallibleEqFactoredSumcheck(&mut instance),
-        &[tau],
         &mut prover,
         shape,
         12,
@@ -296,7 +295,6 @@ fn eq_factored_rejects_late_tampering_after_vanished_factor() {
     let shape = SumcheckShape::new(2, 1).unwrap();
     prove_eq_factored_sumcheck::<F, F, _, _>(
         &mut InfallibleEqFactoredSumcheck(&mut instance),
-        &equality,
         &mut prover,
         shape,
         23,
@@ -376,7 +374,6 @@ fn arithmetic_cutover_preserves_proof_and_challenges() {
     };
     let (normalized_point, _) = prove_eq_factored_sumcheck::<F, F, _, _>(
         &mut InfallibleEqFactoredSumcheck(&mut normalized),
-        &equality,
         &mut prover,
         SumcheckShape::new(2, degree).unwrap(),
         5,

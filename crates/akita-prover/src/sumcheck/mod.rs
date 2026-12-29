@@ -271,6 +271,9 @@ where
 }
 
 /// Prove one equality-factored sumcheck into the argument stream.
+///
+/// Each round reads `tau` from [`EqFactoredSumcheckKernel::current_tau`] before
+/// it asks the kernel for that round's polynomial.
 // Consumes full-width `OmittedConstantPoly` buffers in place and stages short
 // or empty outputs into one pre-reserved reusable padding buffer over
 // `jolt_poly::eval_round_wire` with zero per-round allocations, while
@@ -279,7 +282,6 @@ where
 // can delegate to it directly.
 pub fn prove_eq_factored_sumcheck<F, E, C, P>(
     prover: &mut P,
-    equality_point: &[E],
     channel: &mut C,
     shape: SumcheckShape,
     invocation: u32,
@@ -291,25 +293,24 @@ where
     P: EqFactoredSumcheckKernel<E> + ?Sized,
 {
     shape.validate_instance(prover.num_rounds(), prover.degree_bound())?;
-    shape.validate_eq_factored_len(equality_point.len())?;
+    // Reject a zero-round shape, as the verifier does: the kernel has one
+    // equality coordinate per round.
+    shape.validate_eq_factored_len(prover.num_rounds())?;
     let SumcheckBuffers {
         mut challenges,
         round_wire: mut padding_buf,
     } = shape.try_alloc_buffers::<F, E>()?;
+    let num_rounds = shape.num_rounds();
     let degree_bound = shape.degree_bound();
     let mut claim = prover.input_claim();
     let claim_site = channel.sumcheck_site(invocation, 0, SumcheckRole::Claim);
     channel.bind_input_claim::<F>(claim_site, &claim)?;
 
-    for (round, &tau) in equality_point.iter().enumerate() {
+    for round in 0..num_rounds {
         let round_id = u32::try_from(round).map_err(|_| {
             AkitaError::Internal("equality-factored sumcheck round index does not fit u32".into())
         })?;
-        if prover.current_tau() != tau {
-            return Err(AkitaError::Internal(
-                "equality-factored sumcheck tau disagrees with equality point".into(),
-            ));
-        }
+        let tau = prover.current_tau();
 
         let mut wire = prover.round_polynomial(round, claim)?.into_coefficients();
         if wire.len() > degree_bound {

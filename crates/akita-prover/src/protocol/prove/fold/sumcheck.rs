@@ -246,7 +246,6 @@ where
         );
         let (challenges, _output_claim) = crate::sumcheck::prove_eq_factored_sumcheck::<F, E, _, _>(
             &mut kernel,
-            &equality_coordinates,
             &mut channel,
             akita_params::SumcheckShape::new(rounds, shape.sumcheck_proof.1)?,
             0,
@@ -412,7 +411,6 @@ where
         );
         let (point, output_claim) = crate::sumcheck::prove_eq_factored_sumcheck::<F, E, _, _>(
             &mut kernel,
-            &equality_coordinates,
             &mut channel,
             akita_params::SumcheckShape::new(rounds, plan.digit_range_plan().leaf_degree())?,
             0,

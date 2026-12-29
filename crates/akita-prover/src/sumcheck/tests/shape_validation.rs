@@ -140,7 +140,6 @@ fn provers_reject_over_width_trailing_zeros_as_internal() {
     assert!(matches!(
         prove_eq_factored_sumcheck::<F, F, _, _>(
             &mut eq_kernel,
-            &[tau],
             &mut channel,
             SumcheckShape::new(1, 1).unwrap(),
             44,
@@ -261,7 +260,6 @@ fn prover_rejects_oversized_and_mismatched_shapes_before_touching_channel() {
 
     let mut channel = PanicProverChannel;
     let valid_shape = SumcheckShape::new(2, 1).unwrap();
-    let equality = [F::from_u64(3), F::from_u64(5)];
 
     for (rounds, degree) in [
         (usize::MAX, 1),
@@ -279,33 +277,12 @@ fn prover_rejects_oversized_and_mismatched_shapes_before_touching_channel() {
 
         let mut eq_kernel = DummyEqKernel { rounds, degree };
         assert!(matches!(
-            prove_eq_factored_sumcheck::<F, F, _, _>(
-                &mut eq_kernel,
-                &equality,
-                &mut channel,
-                valid_shape,
-                0,
-            ),
+            prove_eq_factored_sumcheck::<F, F, _, _>(&mut eq_kernel, &mut channel, valid_shape, 0),
             Err(AkitaError::InvalidSetup(_))
         ));
     }
 
-    // Eq-factored prover rejects mismatched or empty equality points before touching the channel.
-    let mut mismatched_eq = DummyEqKernel {
-        rounds: 2,
-        degree: 1,
-    };
-    assert!(matches!(
-        prove_eq_factored_sumcheck::<F, F, _, _>(
-            &mut mismatched_eq,
-            &[F::zero()],
-            &mut channel,
-            valid_shape,
-            0,
-        ),
-        Err(AkitaError::InvalidSetup(_))
-    ));
-
+    // The eq-factored prover rejects a zero-round shape before touching the channel.
     let mut empty_eq = DummyEqKernel {
         rounds: 0,
         degree: 1,
@@ -313,7 +290,6 @@ fn prover_rejects_oversized_and_mismatched_shapes_before_touching_channel() {
     assert!(matches!(
         prove_eq_factored_sumcheck::<F, F, _, _>(
             &mut empty_eq,
-            &[],
             &mut channel,
             SumcheckShape::new(0, 1).unwrap(),
             0,
