@@ -305,6 +305,9 @@ jobs:
           add-job-id-key: false
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Projected-L2 set generator plumbing on a small every-level row
+        run: |
+          cargo test --release -p akita-planner --features catalog-gen,projected-l2 --bin gen_schedule_artifacts
       - name: Trusted projected-L2 artifact guard
         run: |
           cargo test --release -p akita-config --features projected-l2 --test trusted_schedule_artifact -- projected_l2_set

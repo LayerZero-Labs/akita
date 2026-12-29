@@ -2021,6 +2021,10 @@ never reads `dev-protocol` (Invariant 2).
   and its snapshot:
   `scripts/generate-schedule-artifacts.sh --projected-l2 --catalog-snapshot artifacts/schedule-catalog-projected-l2.tsv`.
 - The CI job `test-projected-l2-drift`, beside `test-dev-protocol-drift`, runs
+  the generator's tests, among them a `2^8` dense every-level row of the set's
+  dense family, narrowed to B and D at 64 and opening radix `2^4`, planned with
+  its snapshot row, published and read back with a projected-L2 level
+  (`a_small_every_level_row_round_trips_through_the_projected_l2_set`); runs
   the trusted-artifact guard on the set (`trusted_schedule_artifact`
   `projected_l2_set`: every artifact in the directory is a family of the set,
   binds as trusted in canonical bytes, and is refused by policy under the
