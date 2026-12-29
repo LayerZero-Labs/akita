@@ -5,6 +5,7 @@ Agent hot-path summary: [`AGENTS.md`](../AGENTS.md).
 
 Verifier-reachable execution is a **no-panic boundary**.
 Any malformed verifier-facing proof, setup, schedule, public claim, opening point, commitment, direct witness, or transcript input must be rejected with `AkitaError` or `SerializationError`, not by panicking.
+`akita-zk-verifier` reports failures through `ZkError`.
 `InvalidProof` is for checks on proof bytes; statement, setup, and
 internal-consistency failures use their own error variants.
 `AkitaError` has one canonical definition in `akita-error`.
@@ -12,6 +13,7 @@ internal-consistency failures use their own error variants.
 ## In scope
 
 - `akita-verifier`
+- `akita-zk-verifier`
 - Public setup and completion arithmetic in `akita-zk-common`
 - Verifier-reachable code in `akita-types` (including SIS derivation and table materialization), `akita-serialization`, `akita-algebra`, `akita-transcript`, `akita-challenges`, and `akita-params` (sumcheck shape checks)
 - Verifier-reachable code in `jolt-field`, `jolt-sumcheck`, and `jolt-poly` (round evaluation)
