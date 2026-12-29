@@ -337,3 +337,37 @@ fn cdt_order_and_exact_sampler_boundaries() {
         assert_ne!(a.inv_base, b.inv_base);
     }
 }
+
+#[test]
+fn gaussian_tables_match_certified_generator() {
+    use std::process::Command;
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/gen_gaussian_tables.py"
+    );
+    let out = std::env::temp_dir().join(format!("akita-gaussian-tables-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+    let output = match Command::new("python3").arg(script).arg(&out).output() {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipping the Gaussian table check: python3 is not on PATH");
+            return;
+        }
+        Err(error) => panic!("cannot run python3: {error}"),
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let read = |name| std::fs::read_to_string(out.join(name)).unwrap();
+    let generated = [
+        read("cdt_tables.rs"),
+        read("exp_tables.rs"),
+        read("exp_vectors.rs"),
+    ];
+    std::fs::remove_dir_all(&out).unwrap();
+    assert_eq!(generated[0], include_str!("cdt_tables.rs"));
+    assert_eq!(generated[1], include_str!("exp_tables.rs"));
+    assert_eq!(generated[2], include_str!("exp_vectors.rs"));
+}
