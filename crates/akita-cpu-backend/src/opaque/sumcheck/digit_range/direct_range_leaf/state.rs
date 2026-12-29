@@ -66,7 +66,7 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
             8 => 4 * 65_536,
             _ => usize::MAX,
         };
-        let split_eq = GruenSplitEq::new(tau0)?;
+        let split_eq = gruen_split_eq(tau0, None)?;
         let range_image =
             if num_vars >= octet_prefix::OCTET_PREFIX_ROUNDS && expected >= octet_minimum_digits {
                 LowBasisRangeImageStorage::OctetPrefix(OctetPrefix::new(
