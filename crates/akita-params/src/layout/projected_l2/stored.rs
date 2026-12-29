@@ -409,7 +409,8 @@ impl ProjectedL2Params {
     ///
     /// Returns the errors of [`crate::WitnessLayout::new`], and
     /// [`AkitaError::InvalidSetup`] when `lp` has a witness unit other than
-    /// one per chunk or no fold digit, or a radix has no balanced digit bound.
+    /// one per chunk or no fold digit, a radix has no balanced digit bound, or
+    /// a segment offset or plane index overflows.
     pub fn whole_segments(
         lp: &CommittedGroupParams,
         opening_batch: &crate::OpeningClaimsLayout,
@@ -435,7 +436,8 @@ impl ProjectedL2Params {
                 "a projected-L2 level has one witness unit per chunk".into(),
             ));
         }
-        let overflow = || AkitaError::InvalidSetup("projected L2 offsets overflow".into());
+        let overflow =
+            || AkitaError::InvalidSetup("projected-L2 offset or plane index overflows".into());
         let digits = GadgetDigits::new(response_log_basis, lp.num_digits_fold());
         response_top_plane(digits)?;
         let own = lp.own_group();

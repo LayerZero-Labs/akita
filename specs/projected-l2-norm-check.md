@@ -938,7 +938,7 @@ version that carries its rows.
 - **Cap.** `cap_term` is the fold attempt's `Z_acc` for the terminal fold,
   `TerminalFoldParams::projected_acceptance_cap`, at the `κ₂²` of the
   terminal's draw and with `E_s` from the last fold's enforced caps
-  (Completeness: envelopes): `CommittedGroupParams::projected_witness_energy`
+  (Completeness: envelopes): `ProjectedWitnessEnergies::witness`
   sums that level's square-set caps and, for every live cell outside its
   projected segments, the square of `witness_coeff_abs()`, and the tensor
   subfield projection doubles the sum. One function,
@@ -1044,7 +1044,7 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   - After a fold without the check, every cell at that fold's coefficient
     bound `CommittedGroupParams::witness_coeff_abs()`.
   - After a projected-L2 fold, that fold's honest witness energy `E_h`
-    (`CommittedGroupParams::projected_honest_witness_energy`), doubled under
+    (`ProjectedWitnessEnergies::honest`), doubled under
     the tensor subfield projection: the caps its square sets store, which are
     the envelopes (below), and the honest bounds of its other cells. A
     shifted segment's square sets store its shifted envelopes, `N·u_B` per
@@ -1133,7 +1133,7 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   coefficients over every chunk and `E_s` the source energy from the level's
   honest witness energy `E_h`
   (`CommittedGroupParams::carries_projected_source_response`). `E_h`
-  (`CommittedGroupParams::projected_honest_witness_energy`) is the envelopes of
+  (`ProjectedWitnessEnergies::honest`) is the envelopes of
   the level's square sets plus the honest bounds of its other cells (Envelopes,
   below). The planner's suffix search drops a candidate below it and the audit
   refuses a schedule below it. It is a floor, not a completeness bound: above
@@ -1155,7 +1155,7 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   | any other live cell | not projected; `witness_coeff_abs()²` per cell |
 
   `E_h` sums these rows; the terminal's acceptance cap reads `E_w`
-  (`CommittedGroupParams::projected_witness_energy`), which bounds every
+  (`ProjectedWitnessEnergies::witness`), which bounds every
   cell outside the square sets by `witness_coeff_abs()` instead. The rows
   outside the square sets hold only for the honest prover: the verifier
   enforces `{−1, 0}` on compression digits and no bound on the other cells.

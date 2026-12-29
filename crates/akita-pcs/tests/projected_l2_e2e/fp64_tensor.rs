@@ -206,7 +206,12 @@ fn an_fp64_projected_level_tensor_packed_from_i16_cells_proves_verifies_and_keep
             .serialize_compressed(&mut commitment_bytes)
             .unwrap();
         assert_golden(
-            &golden_line("fp64_dense_tensor_projected", &commitment_bytes, &proof),
+            &golden_line(
+                "fp64_dense_tensor_projected",
+                PolynomialGroupLayout::singleton(NV),
+                &commitment_bytes,
+                &proof,
+            ),
             GOLDEN,
         );
     });

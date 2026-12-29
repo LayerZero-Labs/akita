@@ -104,8 +104,9 @@ fn a_two_chunk_level_bounds_its_witness_energy_over_every_chunk() {
     assert_eq!(
         fixture
             .lp
-            .projected_witness_energy(&fixture.opening, 1, FoldPredecessor::Root)
-            .unwrap(),
+            .projected_witness_energies(&fixture.opening, 1, FoldPredecessor::Root)
+            .unwrap()
+            .map(|energies| energies.witness),
         Some(TWO_CHUNK_WITNESS_ENERGY)
     );
 }
@@ -125,8 +126,9 @@ fn a_two_chunk_level_bounds_its_honest_witness_energy_at_its_digit_radix() {
     assert_eq!(
         fixture
             .lp
-            .projected_honest_witness_energy(&fixture.opening, 1, FoldPredecessor::Root)
-            .unwrap(),
+            .projected_witness_energies(&fixture.opening, 1, FoldPredecessor::Root)
+            .unwrap()
+            .map(|energies| energies.honest),
         Some(TWO_CHUNK_HONEST_WITNESS_ENERGY)
     );
 }

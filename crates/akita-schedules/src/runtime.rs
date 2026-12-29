@@ -708,13 +708,13 @@ pub(crate) struct NonterminalWalk {
     pub(crate) last_rounds: usize,
     /// Extension seam: projected L2 norm check (#538). `E_w` of the last
     /// nonterminal fold at the opening layout of this walk
-    /// ([`CommittedGroupParams::projected_witness_energy`]), when it is a
-    /// projected-L2 level.
+    /// ([`ProjectedWitnessEnergies::witness`](akita_params::ProjectedWitnessEnergies::witness)),
+    /// when it is a projected-L2 level.
     pub(crate) last_witness_energy: Option<u128>,
     /// Extension seam: projected L2 norm check (#538). `E_h` of each
     /// nonterminal fold, the root first, at the opening layout of this walk
-    /// ([`CommittedGroupParams::projected_honest_witness_energy`]), for each
-    /// projected-L2 level.
+    /// ([`ProjectedWitnessEnergies::honest`](akita_params::ProjectedWitnessEnergies::honest)),
+    /// for each projected-L2 level.
     pub(crate) honest_witness_energies: Vec<Option<u128>>,
 }
 

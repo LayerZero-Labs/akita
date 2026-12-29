@@ -453,13 +453,14 @@ fn reprice_terminal(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
     let producer = schedule.recursive_folds.len();
     let level = &schedule.recursive_folds.last().unwrap().params;
     let energy = level
-        .projected_witness_energy(
+        .projected_witness_energies(
             &level.opening_layout_for_final_group(level.group()).unwrap(),
             policy.claim_ext_degree,
             schedule.fold_predecessor(producer).unwrap(),
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .witness;
     let witness_abs = schedule.witness_coeff_abs(producer).unwrap().abs();
     let rule = schedule.terminal_fold_challenge_rule();
     let terminal = &mut schedule.terminal;
@@ -972,13 +973,14 @@ fn honest_source(schedule: &FoldSchedule, policy: &PlannerPolicy, fold: usize) -
                 .unwrap();
             HonestSource::ProjectedL2 {
                 honest_witness_energy: predecessor
-                    .projected_honest_witness_energy(
+                    .projected_witness_energies(
                         &opening,
                         policy.claim_ext_degree,
                         schedule.fold_predecessor(fold).unwrap(),
                     )
                     .unwrap()
-                    .unwrap(),
+                    .unwrap()
+                    .honest,
             }
         }
         _ => HonestSource::Coefficients(schedule.witness_coeff_abs(fold).unwrap().abs()),

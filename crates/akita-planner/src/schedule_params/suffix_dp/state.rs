@@ -448,12 +448,12 @@ pub(crate) struct ProjectedSource {
     /// level commits it in as one digit.
     pub(crate) abs: u64,
     /// `E_w`, the bound on its squared norm
-    /// ([`CommittedGroupParams::projected_witness_energy`]), which prices a
-    /// terminal reading it.
+    /// ([`ProjectedWitnessEnergies::witness`](akita_params::ProjectedWitnessEnergies::witness)),
+    /// which prices a terminal reading it.
     pub(crate) energy: u128,
     /// `E_h`, a bound on its squared norm on an honest accepted attempt
-    /// ([`CommittedGroupParams::projected_honest_witness_energy`]), which
-    /// sizes the response floor of a fold reading it.
+    /// ([`ProjectedWitnessEnergies::honest`](akita_params::ProjectedWitnessEnergies::honest)),
+    /// which sizes the response floor of a fold reading it.
     pub(crate) honest_energy: u128,
 }
 
