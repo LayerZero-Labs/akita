@@ -52,7 +52,6 @@ impl SumcheckShape {
             || u32::try_from(num_rounds).is_err()
             || num_rounds > MAX_SUMCHECK_ROUNDS
             || checked::product([num_rounds, degree_bound]).is_none()
-            || degree_bound.checked_add(1).is_none()
         {
             return Err(AkitaError::InvalidSetup(
                 "invalid native sumcheck shape".into(),
@@ -142,20 +141,13 @@ impl SumcheckShape {
     {
         let num_rounds = self.num_rounds();
         let degree_bound = self.degree_bound();
-        let round_atoms = checked::product([degree_bound, E::DEGREE])
-            .filter(|&count| u64::try_from(count).is_ok())
-            .ok_or_else(|| {
-                AkitaError::InvalidSetup("sumcheck round atom count overflows".into())
-            })?;
-        let round_bytes = checked::product([round_atoms, F::NUM_BYTES])
-            .filter(|&bytes| u64::try_from(bytes).is_ok())
-            .ok_or_else(|| {
-                AkitaError::InvalidSetup("sumcheck round encoded byte size overflows".into())
-            })?;
-        if checked::product([num_rounds, round_bytes])
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .is_none()
-        {
+        let round_atoms = checked::product([degree_bound, E::DEGREE]).ok_or_else(|| {
+            AkitaError::InvalidSetup("sumcheck round atom count overflows".into())
+        })?;
+        let round_bytes = checked::product([round_atoms, F::NUM_BYTES]).ok_or_else(|| {
+            AkitaError::InvalidSetup("sumcheck round encoded byte size overflows".into())
+        })?;
+        if checked::product([num_rounds, round_bytes]).is_none() {
             return Err(AkitaError::InvalidSetup(
                 "sumcheck total encoded byte size overflows".into(),
             ));
