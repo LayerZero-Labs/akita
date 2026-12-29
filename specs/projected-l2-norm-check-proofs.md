@@ -24,7 +24,7 @@ checks.
 
 | Claim | Result | Section |
 |---|---|---|
-| Projection soundness | Every topology pinned in `akita-projection` has `ε_Π ≤ 2^-136` by Whiteout's Lemma B.1, collapse term included, at its pinned constants. The primaries use Aerie's scalar (`K = 21/40`, `t = 3`); the five fallback topologies use FastBool's scalar (`K = 681/1250`, `t = 25123/10000`), which an exact certificate proves admissible. | §1 |
+| Projection soundness | Every topology pinned in `akita-projection` has `ε_Π ≤ 2^-136` by Whiteout's Lemma B.1, collapse term included, at its pinned constants. The primaries 4×(43,43,43,40), 4×(43,43,40) and 4×(43,40) and the six twelve-group topologies 12×(15,14), 12×(15,16,14), 12×(15,18,18,14), 12×(15,22,22,14), 12×(15,18,18,18,14) and 12×(15,22,22,22,22,14) use Aerie's scalar (`K = 21/40`, `t = 3`); the five fallback topologies use FastBool's scalar (`K = 681/1250`, `t = 25123/10000`), which an exact certificate proves admissible. | §1 |
 | Fiat–Shamir accounting | The seed is its level's checkpoint stage. The seed stage costs `ε_Π` per queried seed input, independent of `n_P`. For a schedule with projected-L2 levels, `ε_int(sch)` is eq. 194 with each such level's term `ε_h^sch` keeping its fold-challenge error `ε_cw,h` and its Stage 3 term, and with the rest replaced by the checkpoint segment's errors; a digit-range level that `setup_batch_level` names adds `N_SB/|E|` for its `SetupBatch` stage. | §2 |
 | B and D collisions | B: a comparison class needs the L2 key `max_{ν,ν'} (√C_ν + √C_ν')² = 4·max_ν C_ν`. D: `4·cap_E`. | §3 |
 | A collisions | `‖z_A‖² ≤ 64·min{κ₁², Γ²}·cap_Z2` holds at packing folds and at multi-chunk folds. | §4 |
@@ -83,9 +83,8 @@ FastBool's pair `Scalar::PAPER`.
 
 **Theorem 4.** Let `ProjectionPlan::select_with_layout` admit a plan, in any
 layout, with a topology `T` of `crates/akita-projection/src/plan/topologies.rs`,
-and let `w` be fixed
-before the seed with `‖w‖² ≥ Q_z` (`q_z_upper`). Then the projected image of
-`w` passes every group check of the verifier's image check with probability at
+and let `w` be fixed before the seed with `‖w‖² ≥ Q_z` (`q_z_upper`). Then
+the projected image of `w` passes every group check of the verifier's image check with probability at
 most the `ε_Π` of `T` below, and `ε_Π ≤ 2^-136` for every `T`.
 
 | Topology | `ρ` | `Q_z/H_z`, tier 40 | bound at `(21/40, 3)` | bound at `(681/1250, 25123/10000)` | `ε_Π` |
@@ -126,9 +125,11 @@ need (`cap_σ ≤ H_j < Q_j`). ∎
 
 The pinned grid exponents are what Lemma 2 gives at FastBool's scalar without
 the collapse term; `topology_bound.py` recomputes every one that way. With the
-term, the fallbacks' bounds are at most 2^-136.14, while for the primaries the
-grid certificate gives 2^-135.92 and 2^-135.95, above 2^-136, so the primaries
-are certified at Aerie's scalar. The comparison-chain non-clipping check of
+term, the fallbacks' bounds are at most 2^-136.14, while for the primaries and
+the twelve-group topologies the grid certificate gives 2^-131.79 to
+2^-135.95 (4×(43,43,43,40) 2^-135.88, 4×(43,43,40) 2^-135.92, 4×(43,40)
+2^-135.95, the twelve-group topologies 2^-131.79 to 2^-132.41), above
+2^-136, so they are certified at Aerie's scalar. The comparison-chain non-clipping check of
 `ProjectionPlan::certify` (`9·C_z < q²`, `9·Q_z·peak ≤ q²`) is a hypothesis of
 FastBool's clipped-energy argument, which no proof here uses; the integer-lift
 check implies it for every pinned topology at both moduli (`C_z < ρ·Q_z`; `9ρ`
