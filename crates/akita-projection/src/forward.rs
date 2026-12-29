@@ -146,7 +146,7 @@ fn run_layer0_i32(
     let threads = 1;
 
     #[cfg(feature = "parallel")]
-    if threads > 1 && active_fibers < threads * 4 && rows >= threads * 4 {
+    if split_rows(threads, rows, active_fibers) {
         use rayon::prelude::*;
         let row_tile = rows.div_ceil(threads * 2);
         let ((), (norm, max_abs)) = rayon::join(
@@ -211,6 +211,13 @@ fn run_layer0_i32(
     }
 
     (out, sum_sq_z_total, max_abs_total)
+}
+
+/// Whether layer 0 splits coefficient rows across threads: too few active
+/// fibers to give each thread four, and enough rows to give each thread four.
+#[cfg(feature = "parallel")]
+fn split_rows(threads: usize, rows: usize, active_fibers: usize) -> bool {
+    threads > 1 && active_fibers < threads * 4 && rows >= threads * 4
 }
 
 /// Execute a dense `i64 -> i64` ternary layer across all groups.
@@ -353,20 +360,71 @@ mod tests {
             .collect()
     }
 
+    /// `(nu_z, z.len(), cap)`: two- and three-layer plans with exact, partial,
+    /// short and empty inputs.
+    const CASES: [(u32, usize, i32); 9] = [
+        (10, 1024, 50_000),
+        (10, 777, 50_000),
+        (10, 0, 50_000),
+        (12, 3001, 500_000),
+        (12, 5, 500_000),
+        // Magnitudes near 70 million.
+        (14, 16_384, 70_000_000),
+        (14, 11_111, 70_000_000),
+        (14, 100, 70_000_000),
+        (15, 25_003, 70_000_000),
+    ];
+
+    /// Check every backend against the `i128` reference on one case. Return
+    /// the layer-0 `(rows, active fibers)` of each plan.
+    fn check_backends(case_idx: usize, nu_z: u32, len: usize, cap: i32) -> Vec<(usize, usize)> {
+        let mut shapes = Vec::new();
+        for (modulus, h_z) in [
+            (crate::Q128_MODULUS, 1u128 << 67),
+            (crate::Q64_MODULUS, 300_000),
+        ] {
+            let plan =
+                ProjectionPlan::select_for_modulus(modulus, nu_z, h_z, cap as u64, 40).unwrap();
+            let seed = [(case_idx as u8).wrapping_mul(37).wrapping_add(11); 32];
+            let proj = Projection::sample(plan, seed);
+            let z = deterministic_z(len, cap, 0xDEAD_BEEF ^ (case_idx as u64));
+            let core0 = &proj.cores()[0];
+            shapes.push((core0.groups * core0.c_out, len.div_ceil(core0.radix)));
+
+            let (ref_y, ref_bz) = reference_i128(&proj, &z);
+            let ref_y_i64: Vec<i64> = ref_y.iter().map(|&v| i64::try_from(v).unwrap()).collect();
+
+            let (port_y, port_bz) = proj
+                .project_and_l2_sq_i32_with_backend(&z, Backend::Portable)
+                .unwrap();
+            assert_eq!(port_y, ref_y_i64, "portable y mismatch at case {case_idx}");
+            assert_eq!(port_bz, ref_bz, "portable B_z mismatch at case {case_idx}");
+
+            for backend in BACKENDS {
+                if !backend.is_available() {
+                    assert!(matches!(
+                        proj.project_and_l2_sq_i32_with_backend(&z, backend),
+                        Err(AkitaError::InvalidInput(_))
+                    ));
+                    continue;
+                }
+                let (y, bz) = proj
+                    .project_and_l2_sq_i32_with_backend(&z, backend)
+                    .unwrap();
+                assert_eq!(y, port_y, "{backend:?} y mismatch at case {case_idx}");
+                assert_eq!(bz, port_bz, "{backend:?} B_z mismatch at case {case_idx}");
+            }
+
+            // Also verify free function matches.
+            let (free_y, free_bz) = project_and_l2_sq_i32(&plan, seed, &z).unwrap();
+            assert_eq!(free_y, ref_y_i64);
+            assert_eq!(free_bz, ref_bz);
+        }
+        shapes
+    }
+
     #[test]
     fn portable_simd_and_i128_reference_match_bit_for_bit() {
-        let cases = [
-            // 2-layer exact, partial, and empty inputs
-            (10u32, 1024usize, 50_000i32),
-            (10, 777, 50_000),
-            (10, 0, 50_000),
-            (12, 3001, 500_000),
-            // Three-layer exact and partial inputs with magnitudes near 70 million.
-            (14, 16_384, 70_000_000),
-            (14, 11_111, 70_000_000),
-            (15, 25_003, 70_000_000),
-        ];
-
         // Architecture jobs must fail if their intended kernel would be skipped.
         if let Ok(required) = std::env::var("AKITA_REQUIRE_PROJECTION_BACKEND") {
             assert!(
@@ -376,47 +434,42 @@ mod tests {
                 "required projection backend {required} unavailable"
             );
         }
-        for (case_idx, &(nu_z, len, cap)) in cases.iter().enumerate() {
-            for (modulus, h_z) in [
-                (crate::Q128_MODULUS, 1u128 << 67),
-                (crate::Q64_MODULUS, 300_000),
-            ] {
-                let plan =
-                    ProjectionPlan::select_for_modulus(modulus, nu_z, h_z, cap as u64, 40).unwrap();
-                let seed = [(case_idx as u8).wrapping_mul(37).wrapping_add(11); 32];
-                let proj = Projection::sample(plan, seed);
-                let z = deterministic_z(len, cap, 0xDEAD_BEEF ^ (case_idx as u64));
+        for (case_idx, &(nu_z, len, cap)) in CASES.iter().enumerate() {
+            check_backends(case_idx, nu_z, len, cap);
+        }
+    }
 
-                let (ref_y, ref_bz) = reference_i128(&proj, &z);
-                let ref_y_i64: Vec<i64> =
-                    ref_y.iter().map(|&v| i64::try_from(v).unwrap()).collect();
-
-                let (port_y, port_bz) = proj
-                    .project_and_l2_sq_i32_with_backend(&z, Backend::Portable)
-                    .unwrap();
-                assert_eq!(port_y, ref_y_i64, "portable y mismatch at case {case_idx}");
-                assert_eq!(port_bz, ref_bz, "portable B_z mismatch at case {case_idx}");
-
-                for backend in BACKENDS {
-                    if !backend.is_available() {
-                        assert!(matches!(
-                            proj.project_and_l2_sq_i32_with_backend(&z, backend),
-                            Err(AkitaError::InvalidInput(_))
-                        ));
-                        continue;
-                    }
-                    let (y, bz) = proj
-                        .project_and_l2_sq_i32_with_backend(&z, backend)
-                        .unwrap();
-                    assert_eq!(y, port_y, "{backend:?} y mismatch at case {case_idx}");
-                    assert_eq!(bz, port_bz, "{backend:?} B_z mismatch at case {case_idx}");
-                }
-
-                // Also verify free function matches.
-                let (free_y, free_bz) = project_and_l2_sq_i32(&plan, seed, &z).unwrap();
-                assert_eq!(free_y, ref_y_i64);
-                assert_eq!(free_bz, ref_bz);
-            }
+    /// Fix the Rayon thread count so that both layer-0 schedules (split rows
+    /// and fiber chunks) and the dense row tiles run on any machine.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn backends_match_with_fixed_thread_counts() {
+        for threads in [2, 3, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let shapes: Vec<_> = pool.install(|| {
+                CASES
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(case_idx, &(nu_z, len, cap))| {
+                        check_backends(case_idx, nu_z, len, cap)
+                    })
+                    .collect()
+            });
+            assert!(
+                shapes
+                    .iter()
+                    .any(|&(rows, active)| active > 0 && split_rows(threads, rows, active)),
+                "no case splits rows with {threads} threads: {shapes:?}"
+            );
+            assert!(
+                shapes
+                    .iter()
+                    .any(|&(rows, active)| active > 4 && !split_rows(threads, rows, active)),
+                "no case chunks fibers with {threads} threads: {shapes:?}"
+            );
         }
     }
 

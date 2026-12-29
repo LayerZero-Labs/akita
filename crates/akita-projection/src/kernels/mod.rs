@@ -23,6 +23,8 @@ pub mod chacha;
 #[cfg(all(feature = "simd", target_arch = "aarch64"))]
 mod neon;
 pub(crate) mod portable;
+#[cfg(test)]
+mod tests;
 
 use portable::Portable;
 
