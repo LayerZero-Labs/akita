@@ -155,7 +155,7 @@ fn challenge_weights<F: Field>(
     use crate::pad_commit::RingAdjointKernel;
 
     if !start.is_multiple_of(d) {
-        let mut out = mul_r64_challenge_transpose_on_rd_field(&challenge.0, d, weights);
+        let mut out = mul_r64_challenge_transpose_on_rd_field(&challenge.0, d, weights)?;
         for value in &mut out {
             *value = -*value;
         }
@@ -407,6 +407,11 @@ pub fn compute_affine_batch_weights<
 }
 /// Add the adjoint weights of `pad_terms` lifted via `w_r64` into the dense buffer for the pad segment of `s`
 /// (length `pad_setup.params().total_digits()`).
+///
+/// # Errors
+///
+/// Returns [`AkitaError::InvalidSize`] if `dst_s_p` is shorter than the pad
+/// segment, and [`AkitaError::InvalidInput`] if a pad index is out of range.
 pub fn add_pad_terms_adjoint_into<
     B: Field + CanonicalEncoding,
     F: jolt_field::ExtField<B>,
@@ -418,8 +423,15 @@ pub fn add_pad_terms_adjoint_into<
     pad_terms: &[(PadIndex, F)],
     w_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
     dst_s_p: &mut [F],
-) {
+) -> Result<(), AkitaError> {
     let params = pad_setup.params();
+    let required = params.total_digits();
+    if dst_s_p.len() < required {
+        return Err(AkitaError::InvalidSize {
+            expected: required,
+            actual: dst_s_p.len(),
+        });
+    }
     let d_p = params.ring_dim;
     let stride = params.stride_to_r64();
     let powers = pad_setup.radix_weights();
@@ -430,7 +442,7 @@ pub fn add_pad_terms_adjoint_into<
         if coeff.is_zero() {
             continue;
         }
-        match pad_setup.pad_location(pad).expect("validated pad index") {
+        match pad_location(pad_setup, pad)? {
             PadSlotLocation::ConstOp { op_index } => {
                 for (h, &power) in powers.iter().enumerate() {
                     let scale = coeff * power;
@@ -474,12 +486,28 @@ pub fn add_pad_terms_adjoint_into<
             .zip(reg_betas.par_chunks_exact(stride))
             .with_min_len(4)
             .for_each(add_column);
-        return;
+        return Ok(());
     }
     regular
         .chunks_exact_mut(d_p)
         .zip(reg_betas.chunks_exact(stride))
         .for_each(add_column);
+    Ok(())
+}
+
+fn pad_location<
+    B: Field + CanonicalEncoding,
+    F,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
+    pad: PadIndex,
+) -> Result<PadSlotLocation, AkitaError> {
+    pad_setup
+        .pad_location(pad)
+        .ok_or_else(|| AkitaError::InvalidInput("pad index out of range".into()))
 }
 
 fn pad_radix_dot<B: Field, F: jolt_field::ExtField<B>>(
@@ -647,12 +675,12 @@ impl<F: Field> PadAdjoint<F> {
         pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
         terms: &[(PadIndex, F)],
         weights: CyclotomicRing<F, CHALLENGE_RING_DIM>,
-    ) -> F
+    ) -> Result<F, AkitaError>
     where
         F: jolt_field::ExtField<B>,
     {
         if terms.is_empty() {
-            return F::zero();
+            return Ok(F::zero());
         }
         let params = pad_setup.params();
         let stride = self.slot.len();
@@ -671,7 +699,7 @@ impl<F: Field> PadAdjoint<F> {
             *weight = pad_radix_dot::<B, F>(&self.radix_powers, &lanes, 0);
         }
         let eval_term = |&(pad, coeff): &(PadIndex, F)| {
-            let value = match pad_setup.pad_location(pad).expect("validated pad index") {
+            let value = match pad_location(pad_setup, pad)? {
                 PadSlotLocation::ConstOp { op_index } => {
                     let base = params.const_op_scalar_offset(op_index, 0, 0);
                     const_dot * self.scalar_radix(base)
@@ -681,7 +709,7 @@ impl<F: Field> PadAdjoint<F> {
                         * pad_weights[regular_slot % pads_per_col]
                 }
             };
-            coeff * value
+            Ok(coeff * value)
         };
         #[cfg(feature = "parallel")]
         if terms.len() >= 128 {
@@ -690,9 +718,12 @@ impl<F: Field> PadAdjoint<F> {
                 .par_iter()
                 .with_min_len(64)
                 .map(eval_term)
-                .reduce(F::zero, |a, b| a + b);
+                .try_reduce(F::zero, |a, b| Ok(a + b));
         }
-        terms.iter().map(eval_term).fold(F::zero(), |a, b| a + b)
+        terms
+            .iter()
+            .map(eval_term)
+            .try_fold(F::zero(), |a, b| Ok(a + b?))
     }
 }
 
@@ -808,7 +839,8 @@ mod tests {
                         akita_algebra::eq_evals_mapped(&eta, |weight| weight * F::from_u64(17))
                             .unwrap();
                     let row = &table[start..start + 2 * d];
-                    let expected = mul_r64_challenge_transpose_on_rd_field(&challenge.0, d, row);
+                    let expected =
+                        mul_r64_challenge_transpose_on_rd_field(&challenge.0, d, row).unwrap();
                     let actual = challenge_weights(&challenge, d, start, row, &eta).unwrap();
                     assert_eq!(actual, expected.into_iter().map(|x| -x).collect::<Vec<_>>());
                 }

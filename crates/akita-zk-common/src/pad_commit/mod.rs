@@ -50,6 +50,7 @@ pub(crate) use compression::compression_matrix_elements;
 pub use compression::TwoLevelBinaryCompression;
 #[doc(hidden)]
 pub mod matrix;
+pub(crate) use matrix::prepare_cached;
 pub use matrix::PreparedMatrix;
 use matrix::{PadMatrixFixed, PadMatrixImpl};
 mod setup;

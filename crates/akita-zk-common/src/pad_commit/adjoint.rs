@@ -190,16 +190,32 @@ impl<F: Field, const D: usize> RingAdjointKernel<F, D> {
 }
 
 /// Coefficient-domain adjoint for public inputs, including verifier fallback.
+///
+/// # Errors
+///
+/// Returns [`AkitaError::InvalidSetup`] unless `row_weights` holds whole
+/// `R_D` rows and `rings` holds `cols` rings for each of them.
 pub fn eval_ring_mat_transpose<F: Field, E: MatrixWeight<F>, const D: usize>(
     rings: &[CyclotomicRing<F, D>],
     cols: usize,
     row_weights: &[E],
-) -> Vec<E> {
+) -> Result<Vec<E>, AkitaError> {
+    if cols == 0 {
+        return Ok(Vec::new());
+    }
+    if D == 0
+        || !row_weights.len().is_multiple_of(D)
+        || (row_weights.len() / D).checked_mul(cols) != Some(rings.len())
+    {
+        return Err(AkitaError::InvalidSetup(
+            "invalid ring adjoint dimensions".into(),
+        ));
+    }
     let weights: Vec<_> = row_weights
         .chunks_exact(D)
         .map(CyclotomicRing::from_slice)
         .collect();
-    (0..cols)
+    Ok((0..cols)
         .flat_map(|col| {
             let sum = rings.chunks_exact(cols).zip(&weights).fold(
                 CyclotomicRing::zero(),
@@ -211,7 +227,7 @@ pub fn eval_ring_mat_transpose<F: Field, E: MatrixWeight<F>, const D: usize>(
             );
             *sum.coefficients()
         })
-        .collect()
+        .collect())
 }
 
 /// Dot product of claim-field weights with base-field matrix coefficients.

@@ -103,24 +103,22 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         })
     }
 
-    pub fn k1_ntt(&self) -> &PreparedMatrix<D1, N> {
-        self.k1_ntt.get_or_init(|| {
-            let prefix = self
-                .expanded
-                .shared_matrix()
-                .ring_view::<D1>(1, self.k1_prefix_width)
-                .expect("validated shared compression prefix");
-            PreparedMatrix::new(prefix.as_slice(), self.primes)
-        })
+    pub fn k1_ntt(&self) -> Result<&PreparedMatrix<D1, N>, AkitaError> {
+        prepare_cached(
+            &self.k1_ntt,
+            || {
+                Ok(self
+                    .expanded
+                    .shared_matrix()
+                    .ring_view::<D1>(1, self.k1_prefix_width)?
+                    .as_slice())
+            },
+            self.primes,
+        )
     }
 
-    pub fn k2_ntt(&self) -> &PreparedMatrix<D2, N> {
-        self.k2_ntt.get_or_init(|| {
-            PreparedMatrix::new(
-                self.k2_rings().expect("validated compression view"),
-                self.primes,
-            )
-        })
+    pub fn k2_ntt(&self) -> Result<&PreparedMatrix<D2, N>, AkitaError> {
+        prepare_cached(&self.k2_ntt, || self.k2_rings(), self.primes)
     }
 
     /// The compression maps all view the same offset-zero coefficient stream.
@@ -215,11 +213,12 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
     /// Apply the transpose of `K_1` (`1 × w_1` over `R_32`) to 32 field weights,
     /// returning length `xi1_len` weights over `F`.
     pub fn apply_k1_transpose(&self, weights: &[F; D1]) -> Result<Vec<F>, AkitaError> {
+        let k1 = self.k1_ntt()?;
         eval_ring_mat_transpose_ntt(
-            &self.k1_ntt().rings[..self.map1.input_width()],
+            &k1.rings[..self.map1.input_width()],
             1,
             self.map1.input_width(),
-            &self.k1_ntt().params,
+            &k1.params,
             weights,
         )
     }
@@ -227,13 +226,8 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
     /// Apply the transpose of `K_2` (`1 × 256` over `R_16`) to 16 field weights,
     /// returning length `xi2_len` weights over `F`.
     pub fn apply_k2_transpose(&self, weights: &[F; D2]) -> Result<Vec<F>, AkitaError> {
-        eval_ring_mat_transpose_ntt(
-            &self.k2_ntt().rings,
-            1,
-            self.map2.input_width(),
-            &self.k2_ntt().params,
-            weights,
-        )
+        let k2 = self.k2_ntt()?;
+        eval_ring_mat_transpose_ntt(&k2.rings, 1, self.map2.input_width(), &k2.params, weights)
     }
 
     /// Succinct verifier MLE evaluation of `K_1^T weights` placed at `offset`

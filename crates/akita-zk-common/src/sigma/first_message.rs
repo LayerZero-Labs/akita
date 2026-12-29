@@ -1,4 +1,5 @@
 use super::*;
+use crate::pad_commit::prepare_cached;
 use akita_error::checked::{pow2, range};
 use akita_params::sis::{
     min_secure_rank, sis_table_key_for_linf_bound, SisMatrixRole, SisTableDigest,
@@ -101,13 +102,8 @@ impl<
             .as_slice())
     }
 
-    pub fn a_fm_ntt(&self) -> &PreparedMatrix<D, N> {
-        self.a_fm_ntt.get_or_init(|| {
-            PreparedMatrix::new(
-                self.rings().expect("validated first-message view"),
-                self.compression.primes,
-            )
-        })
+    pub fn a_fm_ntt(&self) -> Result<&PreparedMatrix<D, N>, AkitaError> {
+        prepare_cached(&self.a_fm_ntt, || self.rings(), self.compression.primes)
     }
 
     /// Number of field elements in `first_msg`.
@@ -144,7 +140,7 @@ impl<
             AkitaError::InvalidSetup("first-message adjoint size overflow".into())
         })?;
         let mut out = vec![F::zero(); len];
-        let matrix = self.a_fm_ntt();
+        let matrix = self.a_fm_ntt()?;
         matrix.add_transpose_with(
             0..matrix.rings.len(),
             self.slice_cols(),
@@ -164,7 +160,7 @@ impl<
         row_weights: &[E],
         out: &mut [E],
     ) -> Result<(), AkitaError> {
-        let matrix = self.a_fm_ntt();
+        let matrix = self.a_fm_ntt()?;
         matrix.add_transpose::<F, E>(
             0..matrix.rings.len(),
             self.slice_cols(),
@@ -312,7 +308,7 @@ mod tests {
         assert!(first_message_matrix_elements(profile, MAX_FIRST_MSG_V_LEN, 1).is_ok());
         let setup = Setup::new([37; 32], 12).unwrap();
         assert_eq!(setup.bin_first_msg_len(), 12 * 64);
-        assert_eq!(setup.a_fm_ntt().rings.len(), 2 * 12);
+        assert_eq!(setup.a_fm_ntt().unwrap().rings.len(), 2 * 12);
     }
 
     #[test]
