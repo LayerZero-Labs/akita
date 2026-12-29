@@ -407,6 +407,23 @@ Next-witness cells summed over levels (prover memory proxy):
 - A finer search grid plans the one-hot Base schedule at 74,719 B, 20 B below
   the Base column.
 
+**Projected-L2 schedule set.** The checked-in set (Architecture: schedule
+artifacts) holds the planner's own schedules for these three configurations,
+under each shipped preset's objective and setup with an every-level placement
+and the `I32CellsSearchedRiceV1` terminal. None plans yet (Known Limitations:
+every-level search time), so the set holds no artifact:
+
+| Family | Plans | Proof bytes | Setup field elements | `catalog_security --check` | Trusted guard |
+|---|---|---|---|---|---|
+| `fp128_dense_projected_l2`, `2^26` | not within 70 CPU-minutes | pending | pending | pending | pending |
+| `fp128_onehot_projected_l2`, `2^30` | not within 70 CPU-minutes | pending | pending | pending | pending |
+| `fp64_dense_projected_l2`, `2^26` | not within 70 CPU-minutes | pending | pending | pending | pending |
+
+Without a placement the same search plans these rows in 63 s, 18 s and 269 s
+on one core, at 77,707, 76,321 and 75,062 B (Current catalog) and setups of
+2,097,152, 2,097,152 and 1,441,792 field elements, which bound the
+every-level search's setup.
+
 Prove and verify times await measured runs of the end-to-end rows and the
 planner search (Known Limitations). Each projected part costs the verifier one
 transpose evaluation (measured 0.26–0.87 ms per evaluation for domains
@@ -2287,6 +2304,18 @@ cases within ±2%.
   the planner search. The Base and Filters column definitions are revised with
   the deterministic schedules, in which the Shifts and Filters schedules are
   byte-identical.
+- **Every-level search time.** Under an every-level placement the planner
+  search does not finish at the Performance configurations: none of the three
+  projected-L2 set families planned within 70 CPU-minutes on one core, where
+  the same search without a placement plans the 128-bit dense `2^26` row in
+  63 s, and the 128-bit dense family did not plan `2^14` within 15 minutes.
+  Stack samples hold the suffix search at its full recursion depth inside
+  projected-L2 candidate generation: a state after a projected-L2 level keys
+  its memo entry by that level's exact witness bounds (`ProjectedSource`), so
+  chains of projected-L2 levels share few entries. The projected-L2 schedule
+  set therefore holds no artifact, and its drift job fails, until the search
+  plans its families within the job's time (Performance: projected-L2
+  schedule set).
 
 ## Documentation
 
