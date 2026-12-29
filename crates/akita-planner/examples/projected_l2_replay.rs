@@ -108,6 +108,7 @@ fn replay_level(level: &Value) -> Result<(ReplayLevel, Vec<String>), String> {
                 outer: usize_at(level, &["ring_dims", "B"])?,
                 opening: usize_at(level, &["ring_dims", "D"])?,
             },
+            positions_per_block: Some(usize_at(level, &["positions"])?),
             opening,
             challenge_filter,
             payload_mode,

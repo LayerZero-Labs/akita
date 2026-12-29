@@ -1306,7 +1306,7 @@ fn a_planned_packed_projected_level_proves_and_verifies() {
         );
         assert_eq!(
             level.projected_l2.as_ref().unwrap().challenge_filter,
-            ChallengeFilter::Certified
+            ChallengeFilter::Unfiltered
         );
         assert!(!schedule.witness_coeff_abs(1).unwrap().fits_packed());
         let catalog: TrustedScheduleCatalog<Fp128OneHotW2R3Projected> =

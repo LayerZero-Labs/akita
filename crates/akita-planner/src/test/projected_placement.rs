@@ -317,7 +317,7 @@ fn a_packed_projected_level_hands_a_wide_witness_to_a_packed_fold() {
     );
     assert_eq!(
         level.projected_l2.as_ref().unwrap().challenge_filter,
-        ChallengeFilter::Certified
+        ChallengeFilter::Unfiltered
     );
     assert_eq!(level.witness_chunk.num_chunks, 2);
     assert_eq!(level.payload_mode, CommitmentPayloadMode::Compressed);

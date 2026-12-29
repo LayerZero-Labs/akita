@@ -202,6 +202,8 @@ pub struct ReplayLevel {
     pub log_basis_inner: Option<u32>,
     pub response_digits: ProjectedResponseDigits,
     pub dimensions: CommitmentRingDims,
+    /// The split's positions per block, when the replay names one.
+    pub positions_per_block: Option<usize>,
     pub opening: ReplayOpening,
     pub challenge_filter: ChallengeFilter,
     pub payload_mode: CommitmentPayloadMode,
@@ -237,6 +239,9 @@ impl ReplayLevel {
                 .log_basis_inner
                 .is_none_or(|log_basis| params.inner().digits.log_basis == log_basis)
             && params.role_dims() == self.dimensions
+            && self
+                .positions_per_block
+                .is_none_or(|positions| params.blocks().positions_per_block == positions)
             && stored.challenge_filter == self.challenge_filter
             && params.payload_mode == self.payload_mode
     }
