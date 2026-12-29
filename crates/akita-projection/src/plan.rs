@@ -474,11 +474,10 @@ impl ProjectionPlan {
     ///
     /// [`ProjectionLayout::FourGroup`] returns the plan of
     /// [`Self::select_for_modulus`]. [`ProjectionLayout::FourLayer`] covers
-    /// `nu_z ∈ MIN_NU_Z..=FOUR_LAYER_MAX_NU_Z` at modulus `Q128`, on the
-    /// radices of [`balanced_radices`]. [`ProjectionLayout::TwelveGroup`] covers `nu_z ∈ MIN_NU_Z..=MAX_NU_Z`
+    /// `nu_z ∈ MIN_NU_Z..=FOUR_LAYER_MAX_NU_Z` at modulus `Q128`, on balanced
+    /// radices. [`ProjectionLayout::TwelveGroup`] covers `nu_z ∈ MIN_NU_Z..=MAX_NU_Z`
     /// at both moduli; it tries its topologies for `nu_z` in order, each on
-    /// the radices that minimize the selector bytes the verifier streams
-    /// ([`verifier_radices`]).
+    /// the radices that minimize the selector bytes the verifier streams.
     ///
     /// # Errors
     ///
