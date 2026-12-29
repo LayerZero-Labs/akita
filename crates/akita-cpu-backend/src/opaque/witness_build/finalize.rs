@@ -103,7 +103,7 @@ impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
 }
 
 pub(crate) enum RelationDQuotientWitness<F: Field> {
-    QuotientLift(RingVec<F>),
+    QuotientLift(Secret<RingVec<F>>),
     ReducedEvaluation,
 }
 

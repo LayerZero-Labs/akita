@@ -248,9 +248,9 @@ where
     let d_planes: &[[i8; D]] = hidden.as_deref().map_or(base_planes, Vec::as_slice);
     if d_row_len == 0 {
         let quotients = match relation_mode {
-            akita_params::RingRelationMode::QuotientLift => {
-                RelationDQuotientWitness::QuotientLift(RingVec::from_coeffs(Vec::new()))
-            }
+            akita_params::RingRelationMode::QuotientLift => RelationDQuotientWitness::QuotientLift(
+                Secret::new(RingVec::from_coeffs(Vec::new()), secret),
+            ),
             akita_params::RingRelationMode::ReducedEvaluation => {
                 RelationDQuotientWitness::ReducedEvaluation
             }
@@ -267,7 +267,10 @@ where
     )? {
         d_rows::RelationDRows::QuotientLift { reduced, quotients } => Ok((
             RingVec::from_ring_elems(&reduced),
-            RelationDQuotientWitness::QuotientLift(RingVec::from_ring_elems(&quotients)),
+            RelationDQuotientWitness::QuotientLift(Secret::new(
+                RingVec::from_ring_elems(&quotients),
+                quotients.is_secret(),
+            )),
         )),
         d_rows::RelationDRows::ReducedEvaluation { reduced } => Ok((
             RingVec::from_ring_elems(&reduced),
