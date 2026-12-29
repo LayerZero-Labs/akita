@@ -4,7 +4,7 @@
 //! The same pass over the active chunks computes
 //! `B_z = sum_a z_a^2: u128` and checks `|z_a| <= plan.z_abs_cap()`.
 //! Subsequent layers execute exact `i64 -> i64` dense ternary contractions,
-//! provably overflow-free under [`ProjectionPlan::select`].
+//! provably overflow-free under [`crate::ProjectionPlan::select`].
 //!
 //! With the [certified radix bounds](crate::transpose), layer zero holds
 //! at most 16 MiB of expanded coefficients and a 128 KiB tail. Both the
@@ -19,30 +19,14 @@ use akita_error::AkitaError;
 
 use crate::core::Projection;
 use crate::kernels::{self, Backend};
-use crate::plan::ProjectionPlan;
-
-/// Evaluate `(y_Pi, B_z) = (Pi z, ||z||_2^2)` on raw `i32` coordinates `z`
-/// using the fastest available SIMD backend (and Rayon parallelism when
-/// `feature = "parallel"` is enabled).
-///
-/// Indices `z.len()..plan.domain_len()` are treated as zero without copying `z`.
-///
-/// # Errors
-///
-/// - Returns [`AkitaError::InvalidSize`] if `z.len() > plan.domain_len()`.
-/// - Returns [`AkitaError::InvalidInput`] if any coordinate exceeds
-///   `plan.z_abs_cap()` (preventing any possibility of `i64` overflow).
-pub fn project_and_l2_sq_i32(
-    plan: &ProjectionPlan,
-    seed: [u8; 32],
-    z: &[i32],
-) -> Result<(Vec<i64>, u128), AkitaError> {
-    let projection = Projection::sample(*plan, seed);
-    projection.project_and_l2_sq_i32(z)
-}
 
 impl Projection {
-    /// Evaluate `(y_Pi, B_z)` on raw `i32` coordinates using [`Backend::best_available`].
+    /// Evaluate `(y_Pi, B_z) = (Pi z, ||z||_2^2)` on raw `i32` coordinates
+    /// using [`Backend::best_available`] (and Rayon parallelism when the
+    /// `parallel` feature is enabled).
+    ///
+    /// Indices `z.len()..self.plan().domain_len()` are treated as zero without
+    /// copying `z`.
     ///
     /// # Errors
     ///
@@ -140,61 +124,30 @@ fn run_layer0_i32(
         return (out, 0, 0);
     }
 
-    let tail_len = z.len() % radix;
-    let tail = if tail_len == 0 {
-        Vec::new()
-    } else {
-        let mut tail = vec![0; radix];
-        tail[..tail_len].copy_from_slice(&z[z.len() - tail_len..]);
-        tail
-    };
-    let project_tile =
-        |coeffs: &[i8], f_start: usize, f_end: usize, stride: usize, out: &mut [i64]| {
-            let rows = coeffs.len() / radix;
-            let mut fiber = f_start;
-            while fiber + 4 <= f_end && (fiber + 4) * radix <= z.len() {
-                let fibers4 = core::array::from_fn(|i| &z[(fiber + i) * radix..][..radix]);
-                kernels::first_layer_i32_tile4(
-                    backend,
-                    coeffs,
-                    rows,
-                    radix,
-                    fibers4,
-                    out,
-                    stride,
-                    fiber - f_start,
-                );
-                fiber += 4;
-            }
-            for f in fiber..f_end {
-                let input = z.get(f * radix..(f + 1) * radix).unwrap_or(&tail);
-                kernels::first_layer_i32_single(
-                    backend,
-                    coeffs,
-                    rows,
-                    radix,
-                    input,
-                    out,
-                    stride,
-                    f - f_start,
-                );
-            }
-        };
-
     #[cfg(feature = "parallel")]
     let threads = rayon::current_num_threads();
     #[cfg(not(feature = "parallel"))]
     let threads = 1;
 
     #[cfg(feature = "parallel")]
-    if threads > 1 && active_fibers < threads * 4 && rows >= threads * 4 {
+    if split_rows(threads, rows, active_fibers) {
         use rayon::prelude::*;
         let row_tile = rows.div_ceil(threads * 2);
         let ((), (norm, max_abs)) = rayon::join(
             || {
                 out.par_chunks_mut(row_tile * fibers)
                     .zip(coeffs_i8.par_chunks(row_tile * radix))
-                    .for_each(|(out, coeffs)| project_tile(coeffs, 0, active_fibers, fibers, out))
+                    .for_each(|(out, coeffs)| {
+                        kernels::first_layer_i32(
+                            backend,
+                            coeffs,
+                            radix,
+                            z,
+                            0..active_fibers,
+                            out,
+                            fibers,
+                        );
+                    });
             },
             || kernels::l2_sq_and_max_abs_i32(backend, z),
         );
@@ -211,7 +164,7 @@ fn run_layer0_i32(
         let end = (start + chunk_fibers).min(active_fibers);
         let len = end - start;
         let mut local = vec![0; rows * len];
-        project_tile(coeffs_i8, start, end, len, &mut local);
+        kernels::first_layer_i32(backend, coeffs_i8, radix, z, start..end, &mut local, len);
         let (norm, max_abs) =
             kernels::l2_sq_and_max_abs_i32(backend, &z[start * radix..(end * radix).min(z.len())]);
         (start, len, local, norm, max_abs)
@@ -242,6 +195,13 @@ fn run_layer0_i32(
     }
 
     (out, sum_sq_z_total, max_abs_total)
+}
+
+/// Whether layer 0 splits coefficient rows across threads: too few active
+/// fibers to give each thread four, and enough rows to give each thread four.
+#[cfg(feature = "parallel")]
+fn split_rows(threads: usize, rows: usize, active_fibers: usize) -> bool {
+    threads > 1 && active_fibers < threads * 4 && rows >= threads * 4
 }
 
 /// Execute a dense `i64 -> i64` ternary layer across all groups.
@@ -276,14 +236,7 @@ fn run_dense_layer_i64(
                     let coeffs = &coeffs_i8[group * coeff_group_stride..][..coeff_group_stride];
                     let eval_rows = |(out, coeffs): (&mut [i64], &[i8])| {
                         kernels::dense_layer_i64_group(
-                            backend,
-                            c_in,
-                            out.len() / next,
-                            radix,
-                            remaining,
-                            coeffs,
-                            input,
-                            out,
+                            backend, c_in, radix, remaining, coeffs, input, out,
                         );
                     };
                     if groups < threads {
@@ -303,7 +256,6 @@ fn run_dense_layer_i64(
         kernels::dense_layer_i64_group(
             backend,
             c_in,
-            c_out,
             radix,
             remaining,
             &coeffs_i8[g * coeff_group_stride..][..coeff_group_stride],
@@ -316,6 +268,7 @@ fn run_dense_layer_i64(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plan::ProjectionPlan;
 
     const BACKENDS: [Backend; 4] = [
         Backend::Portable,
@@ -392,20 +345,71 @@ mod tests {
             .collect()
     }
 
+    /// `(nu_z, z.len(), cap)`: two- and three-layer plans with exact, partial,
+    /// short and empty inputs.
+    const CASES: [(u32, usize, i32); 9] = [
+        (10, 1024, 50_000),
+        (10, 777, 50_000),
+        (10, 0, 50_000),
+        (12, 3001, 500_000),
+        (12, 5, 500_000),
+        // Magnitudes near 70 million.
+        (14, 16_384, 70_000_000),
+        (14, 11_111, 70_000_000),
+        (14, 100, 70_000_000),
+        (15, 25_003, 70_000_000),
+    ];
+
+    /// Check every backend against the `i128` reference on one case. Return
+    /// the layer-0 `(rows, active fibers)` of each plan.
+    fn check_backends(case_idx: usize, nu_z: u32, len: usize, cap: i32) -> Vec<(usize, usize)> {
+        let mut shapes = Vec::new();
+        for (modulus, h_z) in [
+            (crate::Q128_MODULUS, 1u128 << 67),
+            (crate::Q64_MODULUS, 300_000),
+        ] {
+            let plan =
+                ProjectionPlan::select_for_modulus(modulus, nu_z, h_z, cap as u64, 40).unwrap();
+            let seed = [(case_idx as u8).wrapping_mul(37).wrapping_add(11); 32];
+            let proj = Projection::sample(plan, seed);
+            let z = deterministic_z(len, cap, 0xDEAD_BEEF ^ (case_idx as u64));
+            let core0 = &proj.cores()[0];
+            shapes.push((core0.groups * core0.c_out, len.div_ceil(core0.radix)));
+
+            let (ref_y, ref_bz) = reference_i128(&proj, &z);
+            let ref_y_i64: Vec<i64> = ref_y.iter().map(|&v| i64::try_from(v).unwrap()).collect();
+
+            let (port_y, port_bz) = proj
+                .project_and_l2_sq_i32_with_backend(&z, Backend::Portable)
+                .unwrap();
+            assert_eq!(port_y, ref_y_i64, "portable y mismatch at case {case_idx}");
+            assert_eq!(port_bz, ref_bz, "portable B_z mismatch at case {case_idx}");
+
+            for backend in BACKENDS {
+                if !backend.is_available() {
+                    assert!(matches!(
+                        proj.project_and_l2_sq_i32_with_backend(&z, backend),
+                        Err(AkitaError::InvalidInput(_))
+                    ));
+                    continue;
+                }
+                let (y, bz) = proj
+                    .project_and_l2_sq_i32_with_backend(&z, backend)
+                    .unwrap();
+                assert_eq!(y, port_y, "{backend:?} y mismatch at case {case_idx}");
+                assert_eq!(bz, port_bz, "{backend:?} B_z mismatch at case {case_idx}");
+            }
+
+            // The default entry point uses the best available backend.
+            let (best_y, best_bz) = proj.project_and_l2_sq_i32(&z).unwrap();
+            assert_eq!(best_y, ref_y_i64);
+            assert_eq!(best_bz, ref_bz);
+        }
+        shapes
+    }
+
     #[test]
     fn portable_simd_and_i128_reference_match_bit_for_bit() {
-        let cases = [
-            // 2-layer exact, partial, and empty inputs
-            (10u32, 1024usize, 50_000i32),
-            (10, 777, 50_000),
-            (10, 0, 50_000),
-            (12, 3001, 500_000),
-            // Three-layer exact and partial inputs with magnitudes near 70 million.
-            (14, 16_384, 70_000_000),
-            (14, 11_111, 70_000_000),
-            (15, 25_003, 70_000_000),
-        ];
-
         // Architecture jobs must fail if their intended kernel would be skipped.
         if let Ok(required) = std::env::var("AKITA_REQUIRE_PROJECTION_BACKEND") {
             assert!(
@@ -415,53 +419,48 @@ mod tests {
                 "required projection backend {required} unavailable"
             );
         }
-        for (case_idx, &(nu_z, len, cap)) in cases.iter().enumerate() {
-            for (modulus, h_z) in [
-                (crate::Q128_MODULUS, 1u128 << 67),
-                (crate::Q64_MODULUS, 300_000),
-            ] {
-                let plan =
-                    ProjectionPlan::select_for_modulus(modulus, nu_z, h_z, cap as u64, 40).unwrap();
-                let seed = [(case_idx as u8).wrapping_mul(37).wrapping_add(11); 32];
-                let proj = Projection::sample(plan, seed);
-                let z = deterministic_z(len, cap, 0xDEAD_BEEF ^ (case_idx as u64));
+        for (case_idx, &(nu_z, len, cap)) in CASES.iter().enumerate() {
+            check_backends(case_idx, nu_z, len, cap);
+        }
+    }
 
-                let (ref_y, ref_bz) = reference_i128(&proj, &z);
-                let ref_y_i64: Vec<i64> =
-                    ref_y.iter().map(|&v| i64::try_from(v).unwrap()).collect();
-
-                let (port_y, port_bz) = proj
-                    .project_and_l2_sq_i32_with_backend(&z, Backend::Portable)
-                    .unwrap();
-                assert_eq!(port_y, ref_y_i64, "portable y mismatch at case {case_idx}");
-                assert_eq!(port_bz, ref_bz, "portable B_z mismatch at case {case_idx}");
-
-                for backend in BACKENDS {
-                    if !backend.is_available() {
-                        assert!(matches!(
-                            proj.project_and_l2_sq_i32_with_backend(&z, backend),
-                            Err(AkitaError::InvalidInput(_))
-                        ));
-                        continue;
-                    }
-                    let (y, bz) = proj
-                        .project_and_l2_sq_i32_with_backend(&z, backend)
-                        .unwrap();
-                    assert_eq!(y, port_y, "{backend:?} y mismatch at case {case_idx}");
-                    assert_eq!(bz, port_bz, "{backend:?} B_z mismatch at case {case_idx}");
-                }
-
-                // Also verify free function matches.
-                let (free_y, free_bz) = project_and_l2_sq_i32(&plan, seed, &z).unwrap();
-                assert_eq!(free_y, ref_y_i64);
-                assert_eq!(free_bz, ref_bz);
-            }
+    /// Fix the Rayon thread count so that both layer-0 schedules (split rows
+    /// and fiber chunks) and the dense row tiles run on any machine.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn backends_match_with_fixed_thread_counts() {
+        for threads in [2, 3, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let shapes: Vec<_> = pool.install(|| {
+                CASES
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(case_idx, &(nu_z, len, cap))| {
+                        check_backends(case_idx, nu_z, len, cap)
+                    })
+                    .collect()
+            });
+            assert!(
+                shapes
+                    .iter()
+                    .any(|&(rows, active)| active > 0 && split_rows(threads, rows, active)),
+                "no case splits rows with {threads} threads: {shapes:?}"
+            );
+            assert!(
+                shapes
+                    .iter()
+                    .any(|&(rows, active)| active > 4 && !split_rows(threads, rows, active)),
+                "no case chunks fibers with {threads} threads: {shapes:?}"
+            );
         }
     }
 
     #[test]
     fn l2_sq_and_max_abs_handles_i32_min_cleanly() {
-        // Exercise a full AVX-512 vector as well as the scalar tail.
+        // Exercise full SIMD vectors as well as the scalar tail.
         let mut z = [i32::MIN; 19];
         z[..9].copy_from_slice(&[i32::MIN, i32::MAX, 0, -1, 1, i32::MIN, 42, -999, i32::MIN]);
         let expected = kernels::l2_sq_and_max_abs_i32(Backend::Portable, &z);
@@ -478,11 +477,11 @@ mod tests {
     #[test]
     fn forward_rejects_oversized_input_and_cap_violation() {
         let plan = ProjectionPlan::select(10, 1u128 << 50, 1000, 40).unwrap();
-        let seed = [0x5A; 32];
+        let projection = Projection::sample(plan, [0x5A; 32]);
         // Length > 2^10
         let too_long = vec![0i32; 1025];
         assert!(matches!(
-            project_and_l2_sq_i32(&plan, seed, &too_long),
+            projection.project_and_l2_sq_i32(&too_long),
             Err(AkitaError::InvalidSize {
                 expected: 1024,
                 actual: 1025
@@ -492,7 +491,7 @@ mod tests {
         let mut too_big = vec![0i32; 1024];
         too_big[513] = -1001;
         assert!(matches!(
-            project_and_l2_sq_i32(&plan, seed, &too_big),
+            projection.project_and_l2_sq_i32(&too_big),
             Err(AkitaError::InvalidInput(_))
         ));
     }
@@ -521,63 +520,6 @@ mod tests {
                     .unwrap();
                 assert_eq!(actual, expected, "{backend:?} modulus {modulus}");
             }
-        }
-    }
-
-    #[test]
-    #[ignore = "manual M4 Max release benchmark; run with --release -- --ignored --nocapture"]
-    fn bench_m4_max_nu22_and_nu24() {
-        use jolt_field::{Prime128Offset6A23801F as F, Ring, Zero};
-        use std::time::Instant;
-
-        for (nu_z, active_len, h_z, z_cap) in [
-            (22u32, 2_880_000usize, 1u128 << 67, 73_000_000u64),
-            (22u32, 1usize << 22, 1u128 << 67, 73_000_000u64),
-            (24u32, 13_490_000usize, 1u128 << 70, 113_000_000u64),
-            (24u32, 1usize << 24, 1u128 << 70, 113_000_000u64),
-        ] {
-            let plan = ProjectionPlan::select(nu_z, h_z, z_cap, 40).unwrap();
-            let seed = [0x42; 32];
-            let z = deterministic_z(active_len, 10_000_000, 0xCAFE_BABE);
-
-            // Warmup + measure end-to-end (including ChaCha12 sampling).
-            let _ = project_and_l2_sq_i32(&plan, seed, &z).unwrap();
-            let iters = 5;
-            let t0 = Instant::now();
-            let mut sink_bz = 0u128;
-            for _ in 0..iters {
-                let (y, bz) = project_and_l2_sq_i32(&plan, seed, &z).unwrap();
-                sink_bz ^= bz ^ (y[0] as u128);
-            }
-            let fwd_ms = t0.elapsed().as_secs_f64() * 1e3 / (iters as f64);
-
-            // Measure verifier eval_transpose_at_point (1T, including ChaCha12 sampling).
-            let lambda: Vec<F> = (0..plan.num_outputs())
-                .map(|i| F::from_u64(3 + 17 * (i as u64)))
-                .collect();
-            let r: Vec<F> = (0..nu_z)
-                .map(|i| F::from_u64(101 + 29 * (i as u64)))
-                .collect();
-            let _ = crate::eval_transpose_at_point(&plan, seed, &lambda, &r).unwrap();
-            let v_iters = 50;
-            let tv0 = Instant::now();
-            let mut v_acc = F::zero();
-            for _ in 0..v_iters {
-                v_acc += crate::eval_transpose_at_point(&plan, seed, &lambda, &r).unwrap();
-            }
-            let vfy_ms = tv0.elapsed().as_secs_f64() * 1e3 / (v_iters as f64);
-
-            // Also measure eval_transpose_at_point with pre-sampled cores.
-            let proj = Projection::sample(plan, seed);
-            let tv1 = Instant::now();
-            for _ in 0..v_iters {
-                v_acc += proj.eval_transpose_at_point(&lambda, &r).unwrap();
-            }
-            let vfy_nosample_ms = tv1.elapsed().as_secs_f64() * 1e3 / (v_iters as f64);
-
-            std::println!(
-                "nu_z={nu_z:2} active={active_len:10} | fwd={fwd_ms:7.2} ms | vfy_total={vfy_ms:6.3} ms (eval_only={vfy_nosample_ms:6.3} ms) | sink={sink_bz:#x} v={v_acc:?}"
-            );
         }
     }
 }
