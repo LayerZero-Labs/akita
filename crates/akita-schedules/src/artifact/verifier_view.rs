@@ -10,19 +10,23 @@
 //! selected row.
 
 use super::{
-    catalog_digest, policy_digest, AkitaError, CatalogCoverage, PlannerPolicy,
+    catalog_digest, policy_digest, AkitaError, CatalogCoverage, PlannerPolicy, ScheduleAdmission,
     ScheduleCatalogArtifactRowV1, SparseChallengeConfig, ValidatedScheduleCatalog,
     AKITA_INSTANCE_DESCRIPTOR_VERSION, MAX_TRUSTED_CATALOG_ROWS,
     MAX_TRUSTED_SCHEDULE_ARTIFACT_ROW_BYTES,
 };
+use akita_params::sis::CommittedSourceContract;
 use akita_params::{OpeningScheduleSelection, ScheduleRowDigest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// Format magic; its last byte is the binary view version. Version 2 added
-/// `FoldSchedule::root_accumulated_setup_prefix_len` to every carried row, so
-/// views written by an earlier version must be regenerated.
-const VERIFIER_MAGIC: [u8; 8] = *b"AKSCVFY2";
+/// `FoldSchedule::root_accumulated_setup_prefix_len` to every carried row.
+/// Version 3 adds the catalog's zero-knowledge root source and every carried
+/// row's zero-knowledge cut and hiding-randomness widths, which a clear
+/// catalog encodes as `None` and zero. Views written by an earlier version
+/// must be regenerated.
+const VERIFIER_MAGIC: [u8; 8] = *b"AKSCVFY3";
 
 /// Byte bound for a view: the full identity list plus one JSON row's budget
 /// for the carried rows. It bounds decoding before any count check runs.
@@ -43,6 +47,9 @@ struct BinaryVerifierCatalog {
     protocol_epoch: u32,
     policy_digest: [u8; 32],
     family_name: String,
+    /// The root producer contract of a zero-knowledge catalog, `None` for a
+    /// clear one.
+    zk_root_source: Option<CommittedSourceContract>,
     /// The ordered row digests, concatenated. A byte string encodes as a
     /// length and the raw bytes, so a guest copies it instead of decoding
     /// every byte as its own element.
@@ -97,6 +104,7 @@ impl ValidatedScheduleCatalog {
             protocol_epoch: AKITA_INSTANCE_DESCRIPTOR_VERSION,
             policy_digest: self.policy_digest,
             family_name: self.family_name.clone(),
+            zk_root_source: self.admission.zk_root_source(),
             row_digests,
             rows,
         };
@@ -128,6 +136,29 @@ impl ValidatedScheduleCatalog {
         policy: &PlannerPolicy,
         ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
     ) -> Result<Self, AkitaError> {
+        Self::from_verifier_view_admitting(
+            bytes,
+            expected_family_name,
+            policy,
+            ring_challenge_config,
+            ScheduleAdmission::Clear,
+        )
+    }
+
+    /// Load a verifier view whose carried rows `admission` accepts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for a malformed view, a
+    /// configuration mismatch, a row refused by `admission`, or a carried row
+    /// outside the commitment.
+    pub fn from_verifier_view_admitting(
+        bytes: &[u8],
+        expected_family_name: &str,
+        policy: &PlannerPolicy,
+        ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
+        admission: ScheduleAdmission,
+    ) -> Result<Self, AkitaError> {
         if bytes.len() > MAX_VERIFIER_VIEW_BYTES {
             return Err(AkitaError::InvalidSetup(
                 "verifier catalog exceeds byte limit".into(),
@@ -153,6 +184,12 @@ impl ValidatedScheduleCatalog {
             return Err(AkitaError::InvalidSetup(
                 "verifier catalog has trailing bytes".into(),
             ));
+        }
+        let decoded_admission = ScheduleAdmission::from_zk_root_source(artifact.zk_root_source);
+        if decoded_admission != admission {
+            return Err(AkitaError::InvalidSetup(format!(
+                "verifier catalog admission {decoded_admission:?} does not match expected admission {admission:?}"
+            )));
         }
         if artifact.family_name != expected_family_name
             || artifact.policy_digest != policy_digest(policy)
@@ -189,7 +226,13 @@ impl ValidatedScheduleCatalog {
             .collect::<Result<Vec<_>, _>>()?;
         // The JSON catalog's semantic audit owns the carried rows. No supplied
         // identity can replace the digest computed from a row's validated contents.
-        let mut catalog = Self::try_new(artifact.family_name, rows, policy, ring_challenge_config)?;
+        let mut catalog = Self::try_new_admitting(
+            artifact.family_name,
+            rows,
+            policy,
+            ring_challenge_config,
+            admission,
+        )?;
         for row in catalog.rows() {
             if row_digests
                 .binary_search(row.selection().row_digest.as_bytes())
@@ -203,6 +246,7 @@ impl ValidatedScheduleCatalog {
         catalog.catalog_digest = catalog_digest(
             &catalog.family_name,
             catalog.policy_digest,
+            admission,
             row_digests
                 .iter()
                 .copied()
