@@ -24,13 +24,15 @@ pub const DEFAULT_PROJECTION_HONEST_ABORT_BITS: u32 = 40;
 const MAX_FIXED_POINT_ITERS: usize = 16;
 
 /// Width and caps for the full response, including public coordinates.
+///
+/// The fields are private so that only [`Self::new`] can produce them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResponseBounds {
     modulus: u128,
     n_z: usize,
-    pub sigma: u32,
-    pub z_l2_sq_bound: u128,
-    pub z_linf_bound: u32,
+    sigma: u32,
+    z_l2_sq_bound: u128,
+    z_linf_bound: u32,
 }
 
 impl ResponseBounds {
@@ -67,6 +69,24 @@ impl ResponseBounds {
             z_l2_sq_bound,
             z_linf_bound,
         })
+    }
+
+    /// Gaussian standard deviation `σ = ⌈4 B⌉`.
+    #[must_use]
+    pub const fn sigma(&self) -> u32 {
+        self.sigma
+    }
+
+    /// Squared Euclidean cap `H_z < q`.
+    #[must_use]
+    pub const fn z_l2_sq_bound(&self) -> u128 {
+        self.z_l2_sq_bound
+    }
+
+    /// Coordinate cap `β_∞`.
+    #[must_use]
+    pub const fn z_linf_bound(&self) -> u32 {
+        self.z_linf_bound
     }
 
     /// Certify projection on the smallest supported domain covering `N`.
