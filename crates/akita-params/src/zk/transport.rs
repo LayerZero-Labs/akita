@@ -11,6 +11,9 @@ pub const LIFT_OP_NORM_BOUND: u64 = 192;
 pub const WEAK_OPENING_FACTOR: u64 = 8 * LIFT_OP_NORM_BOUND;
 /// Maximum payload dimension covered by the precision budget.
 pub const MAX_TRANSPORT_COORDINATES: usize = 1 << 27;
+/// Smallest admissible width. [`gaussian_width`] returns at least this for
+/// every positive squared witness bound, so every response has `σ ≥ 4`.
+pub const MIN_TRANSPORT_SIGMA: u32 = 4;
 /// Largest integral width covered by transport arithmetic.
 pub const MAX_TRANSPORT_SIGMA: u32 = (1 << 20) - 1;
 /// Maximum absolute witness coefficient in the signed rotation windows.
@@ -94,7 +97,7 @@ mod tests {
 
     #[test]
     fn integer_caps_round_outward() {
-        assert_eq!(gaussian_width(1), Some(4));
+        assert_eq!(gaussian_width(1), Some(MIN_TRANSPORT_SIGMA));
         assert_eq!(gaussian_width(2), Some(6));
         assert_eq!(gaussian_width(0), None);
         assert_eq!(gaussian_width(u128::MAX), None);

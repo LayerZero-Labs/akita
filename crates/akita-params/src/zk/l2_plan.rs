@@ -7,7 +7,7 @@ use akita_projection::{ProjectionPlan, MIN_NU_Z};
 
 use super::transport::{
     gaussian_width, z_l2_sq_bound, z_linf_bound, MAX_TRANSPORT_COORDINATES, MAX_TRANSPORT_SIGMA,
-    MAX_WITNESS_COEFF, WEAK_OPENING_FACTOR,
+    MAX_WITNESS_COEFF, MIN_TRANSPORT_SIGMA, WEAK_OPENING_FACTOR,
 };
 use super::{
     blinding_cols_for, DigitAlphabet, HiddenImage, HiddenRows, BLINDING_LOG_BASIS,
@@ -51,7 +51,7 @@ impl ResponseBounds {
             )));
         }
         let sigma = gaussian_width(b_sq)
-            .filter(|&width| (1..=MAX_TRANSPORT_SIGMA).contains(&width))
+            .filter(|&width| (MIN_TRANSPORT_SIGMA..=MAX_TRANSPORT_SIGMA).contains(&width))
             .ok_or_else(invalid)?;
         let z_l2_sq_bound = z_l2_sq_bound(sigma, n_z).ok_or_else(invalid)?;
         if z_l2_sq_bound >= modulus {
