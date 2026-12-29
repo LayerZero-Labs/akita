@@ -24,11 +24,17 @@ fn plans_and_admits_default_and_alternate_akita_zk_configs() {
     let policy = zk_policy_for::<OneHot>();
     let source = OneHot::committed_source_contract().unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
+    // Every cut level in 2..=7 and both response-digit counts. This key has
+    // no schedule with a residual ring dimension of 512.
     let configs = [
         AkitaZkConfig::DEFAULT,
         AkitaZkConfig::new(2, 7, 128).unwrap(),
         AkitaZkConfig::new(2, 8, 256).unwrap(),
         AkitaZkConfig::new(3, 8, 256).unwrap(),
+        AkitaZkConfig::new(4, 7, 256).unwrap(),
+        AkitaZkConfig::new(5, 8, 128).unwrap(),
+        AkitaZkConfig::new(6, 7, 256).unwrap(),
+        AkitaZkConfig::new(7, 7, 128).unwrap(),
     ];
 
     let mut descriptors = Vec::new();
@@ -51,7 +57,18 @@ fn plans_and_admits_default_and_alternate_akita_zk_configs() {
             zk
         );
 
+        // The level after the cut must be a fold, not the terminal.
         let cut = cfg.cut_level() as usize;
+        let mut too_short = schedule.clone();
+        too_short.recursive_folds.truncate(cut);
+        let err = ZkOpeningSchedule::admit(&too_short, source, policy.claim_ext_degree)
+            .expect_err("a cut that reaches the terminal");
+        assert!(
+            matches!(&err, AkitaError::InvalidSetup(msg)
+                if msg.contains(&format!("cut level {cut} reaches the terminal witness"))),
+            "{err:?}"
+        );
+
         let levels = std::iter::once(&schedule.root.params)
             .chain(schedule.recursive_folds.iter().map(|fold| &fold.params));
         for (level, params) in levels.enumerate() {
