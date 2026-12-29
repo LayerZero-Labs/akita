@@ -204,6 +204,10 @@ fn pad_round_wire<'a, E: Field>(
 ///
 /// `invocation` is the schedule-derived identity of this sumcheck within the
 /// enclosing Akita proof. The channel owns grinding and challenge context.
+///
+/// A round polynomial with no coefficients (`UnivariatePoly::zero()`) is sent
+/// as `degree_bound` zero coefficients, the same bytes as an explicit zero
+/// polynomial of that width.
 // Runs directly over `jolt_poly::eval_round_wire` so full-width kernel buffers
 // are compressed and exchanged in place, short or empty kernel outputs reuse
 // one pre-reserved padding buffer with zero per-round allocations, and channel
