@@ -44,7 +44,7 @@ fn select_exp(idx: u64, table: &[[u64; 4]; 16]) -> U256 {
 /// and truncation to Q192, the relative error below the cutoff is less
 /// than 2^-190.
 #[must_use]
-pub fn exp_neg_mantissa_shift_ct(x_q192: U256) -> (U192, u32) {
+pub(crate) fn exp_neg_mantissa_shift_ct(x_q192: U256) -> (U192, u32) {
     let [x0, x1, x2, x3] = x_q192;
     let x = [0, x0, x1, x2, x3];
     let overflow = 1 ^ sub(x, cutoff()).1;
@@ -78,9 +78,10 @@ pub fn exp_neg_mantissa_shift_ct(x_q192: U256) -> (U192, u32) {
     )
 }
 
-/// Evaluate exp(-x) for public diagnostic inputs in Q64.64.
+/// Evaluate exp(-x) for public test inputs in Q64.64.
+#[cfg(test)]
 #[must_use]
-pub fn exp_neg_ct_to_f64(x_q64: u128) -> f64 {
+pub(crate) fn exp_neg_ct_to_f64(x_q64: u128) -> f64 {
     let (mantissa, shift) = exp_neg_mantissa_shift_ct([0, 0, x_q64 as u64, (x_q64 >> 64) as u64]);
     (mantissa[2] as f64) * 2.0_f64.powi(-(64 + shift as i32))
 }

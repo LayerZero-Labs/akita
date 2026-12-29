@@ -86,7 +86,9 @@ mod exp_tables;
 mod exp_vectors;
 mod fixed;
 mod secret_rng;
-pub use exp_ct::{exp_neg_ct_to_f64, exp_neg_mantissa_shift_ct};
+#[cfg(test)]
+pub(crate) use exp_ct::exp_neg_ct_to_f64;
+pub(crate) use exp_ct::exp_neg_mantissa_shift_ct;
 pub(crate) use secret_rng::SecretRng;
 mod sampler;
 pub(crate) use sampler::SamplerPlan;
