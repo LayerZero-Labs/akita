@@ -4,12 +4,12 @@ use super::*;
 fn transport_prefix_buckets_cover_their_response_domains() {
     // Invert the coefficient cap at each ceil(log2 N). The norm
     // multiplier is monotone within a bin, so use its largest N.
-    for (bits, max_log_n, bucket) in [(19, 20, 71), (20, 27, 80)] {
-        let cap = (1u128 << (bits - 1)) - 1;
-        let largest = (0..=max_log_n)
+    for range in [Q64_RESIDUAL_RESPONSE, Q128_RESIDUAL_RESPONSE] {
+        let cap = (1u128 << (range.coeff_bits - 1)) - 1;
+        let largest = (0..=range.max_log_len)
             .map(|log_n| {
                 let n = 1usize << log_n;
-                let sigma_sq = cap.pow(2) * 256 / (355 * (41 + log_n as u128));
+                let sigma_sq = cap.pow(2) * 256 / (355 * (41 + u128::from(log_n)));
                 let sigma = sigma_sq.isqrt() as u32;
                 assert!(u128::from(transport::z_linf_bound(sigma, n).unwrap()) <= cap);
                 assert!(u128::from(transport::z_linf_bound(sigma + 1, n).unwrap()) > cap);
@@ -18,7 +18,7 @@ fn transport_prefix_buckets_cover_their_response_domains() {
             })
             .max()
             .unwrap();
-        assert_eq!(largest.next_power_of_two(), 1u128 << bucket);
+        assert_eq!(largest.next_power_of_two(), range.collision_sq);
     }
     let cfg = AkitaZkConfig::DEFAULT;
     assert_eq!(
@@ -32,6 +32,36 @@ fn transport_prefix_buckets_cover_their_response_domains() {
 }
 
 #[test]
+fn residual_responses_must_stay_inside_the_floor_range() {
+    let q64 = SisModulusProfileId::Q64Offset59;
+    let q128 = SisModulusProfileId::Q128Offset6A23801F;
+    let d7 = AkitaZkConfig::DEFAULT;
+    let d8 = AkitaZkConfig::new(3, 8, 128).unwrap();
+    for (config, profile, d, max_n, max_coeff) in [
+        (d7, q64, 128, 1 << 20, (1 << 18) - 1),
+        (d8, q64, 512, 1 << 20, (1 << 18) - 1),
+        (d7, q128, 128, 1 << 27, (1 << 19) - 1),
+        (d7, q128, 256, 1 << 27, (1 << 19) - 1),
+    ] {
+        assert!(config
+            .check_residual_response(profile, d, max_n, max_coeff)
+            .is_ok());
+        for (n_z, coeff) in [(max_n + 1, 1), (1, max_coeff + 1)] {
+            assert!(matches!(
+                config.check_residual_response(profile, d, n_z, coeff),
+                Err(AkitaError::InvalidSetup(message)) if message.contains("rank floor covers")
+            ));
+        }
+    }
+    // The coefficient-bound table covers any response.
+    for (config, d) in [(d7, 512), (d8, 128), (d8, 256), (d8, 512)] {
+        assert!(config
+            .check_residual_response(q128, d, usize::MAX, u32::MAX)
+            .is_ok());
+    }
+}
+
+#[test]
 fn default_matches_locked_phase1_operating_point() {
     let cfg = AkitaZkConfig::default();
     assert_eq!(cfg, AkitaZkConfig::DEFAULT);
@@ -39,7 +69,10 @@ fn default_matches_locked_phase1_operating_point() {
     assert_eq!(cfg.response_digits(), 7);
     assert_eq!(cfg.residual_ring_dimension(), 128);
     assert_eq!(cfg.masked_level_count(), 4);
-    assert_eq!(cfg.sigma_binding_radius(), 60_702_204_224);
+    assert_eq!(
+        sigma_binding_radius(cfg.response_digits()),
+        Some(60_702_204_224)
+    );
     assert_eq!(
         cfg.one_shot_fold_target(1).unwrap(),
         FoldFailureTarget::OneShot {
@@ -60,7 +93,10 @@ fn valid_non_default_tuning_points_succeed() {
     assert_eq!(cfg.response_digits(), 8);
     assert_eq!(cfg.residual_ring_dimension(), 256);
     assert_eq!(cfg.masked_level_count(), 3);
-    assert_eq!(cfg.sigma_binding_radius(), 971_235_270_976);
+    assert_eq!(
+        sigma_binding_radius(cfg.response_digits()),
+        Some(971_235_270_976)
+    );
     assert_eq!(
         cfg.one_shot_fold_target(3).unwrap(),
         FoldFailureTarget::OneShot {
@@ -69,14 +105,20 @@ fn valid_non_default_tuning_points_succeed() {
         }
     );
     assert_eq!(
-        cfg.sigma_binding_min_rank(SisModulusProfileId::Q128Offset6A23801F, 256, 613),
+        sigma_binding_min_rank_for_digits(
+            SisModulusProfileId::Q128Offset6A23801F,
+            256,
+            613,
+            cfg.response_digits()
+        ),
         Some(4)
     );
     assert_eq!(
-        AkitaZkConfig::DEFAULT.sigma_binding_min_rank(
+        sigma_binding_min_rank_for_digits(
             SisModulusProfileId::Q128Offset6A23801F,
             128,
-            6_149
+            6_149,
+            AkitaZkConfig::DEFAULT.response_digits()
         ),
         Some(7)
     );
@@ -88,7 +130,12 @@ fn valid_non_default_tuning_points_succeed() {
     assert_eq!(cfg_512_d7.residual_ring_dimension(), 512);
     // Raw table gives rank 1 at narrow width 4, while residual rank enforces >= 2.
     assert_eq!(
-        cfg_512_d7.sigma_binding_min_rank(SisModulusProfileId::Q128Offset6A23801F, 512, 4),
+        sigma_binding_min_rank_for_digits(
+            SisModulusProfileId::Q128Offset6A23801F,
+            512,
+            4,
+            cfg_512_d7.response_digits()
+        ),
         Some(1)
     );
     assert_eq!(
@@ -115,7 +162,12 @@ fn valid_non_default_tuning_points_succeed() {
     let cfg_512_d8 = AkitaZkConfig::new(2, 8, 512).unwrap();
     assert_eq!(cfg_512_d8.residual_ring_dimension(), 512);
     assert_eq!(
-        cfg_512_d8.sigma_binding_min_rank(SisModulusProfileId::Q128Offset6A23801F, 512, 3),
+        sigma_binding_min_rank_for_digits(
+            SisModulusProfileId::Q128Offset6A23801F,
+            512,
+            3,
+            cfg_512_d8.response_digits()
+        ),
         Some(1)
     );
     assert_eq!(

@@ -179,7 +179,7 @@ impl ZkOpeningSchedule {
             })?;
         }
         let modulus = schedule.root.params.inner().matrix.sis_modulus_profile();
-        if !super::l2_plan::supported_claim_field(modulus, claim_extension_degree) {
+        if !super::supported_claim_field(modulus, claim_extension_degree) {
             return Err(AkitaError::InvalidSetup(
                 "unsupported zero-knowledge claim field for the root matrix".into(),
             ));
@@ -405,7 +405,7 @@ fn validate_single_plane_predecessor_alphabet(
 /// The planner must choose both ranks before setup knows the pad layout.
 /// The floor covers the usual response sizes so planning can select a usable
 /// row. Setup must still check both fixed ranks against the actual response
-/// bound with [`super::AkitaZkL2Plan::select_for_residual`].
+/// bound once the pad layout is known.
 fn residual_binding(own: &GroupOpenPhaseParams, config: AkitaZkConfig) -> Result<(), String> {
     let inner = &own.profile.inner.matrix;
     if !matches!(inner.security_route(), InnerCommitSecurityRoute::Linf(_)) {
