@@ -137,10 +137,8 @@ impl ProjectedLevel<'_> {
         if filter.check_config(params.own_group()).is_err() {
             return Ok(None);
         }
-        let energy = match params.honest_source_energy(self.source) {
-            Ok(energy) => energy,
-            Err(AkitaError::InvalidSetup(_)) => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(energy) = params.honest_source_energy(self.source)? else {
+            return Ok(None);
         };
         let Some(acceptance_cap) = projected_acceptance_cap(config.challenge_l2_sq_max(), energy)
         else {
@@ -251,12 +249,7 @@ impl ProjectedLevel<'_> {
             if let (ProjectedResponseDigits::DigitNorm { .. }, Some(digits)) =
                 (self.response_digits, response_digits)
             {
-                let mut shifted = stored.clone();
-                match shifted.shift_response(digits) {
-                    Ok(()) => *stored = shifted,
-                    Err(AkitaError::InvalidSetup(_)) => {}
-                    Err(error) => return Err(error),
-                }
+                stored.shift_response(digits)?;
             }
         }
         for (cells, digits) in field_segments {
@@ -273,12 +266,8 @@ impl ProjectedLevel<'_> {
                 }
                 continue;
             }
-            let mut shifted = stored.clone();
-            match shifted.shift_field_segment(cells, digits, modulus) {
-                Ok(()) => *stored = shifted,
-                Err(AkitaError::InvalidSetup(_)) if !carries_a_plane => {}
-                Err(AkitaError::InvalidSetup(_)) => return Ok(false),
-                Err(error) => return Err(error),
+            if !stored.shift_field_segment(cells, digits, modulus)? && carries_a_plane {
+                return Ok(false);
             }
         }
         stored.shifts.compression_flip = compressed;
@@ -434,13 +423,8 @@ impl ProjectedLevel<'_> {
         if !prover_admits_fold_reading(level, &params, predecessor, self.policy.claim_ext_degree)? {
             return Ok(None);
         }
-        // A draw whose message exceeds the sampler's limit fits no level.
-        let loss = match params.projected_attempt_loss() {
-            Ok(loss) => loss,
-            Err(AkitaError::UnsupportedSchedule(_) | AkitaError::InvalidSetup(_)) => {
-                return Ok(None)
-            }
-            Err(error) => return Err(error),
+        let Some(loss) = params.projected_attempt_loss()? else {
+            return Ok(None);
         };
         // The terminal reads the level's witness at the earliest, so its
         // schedule has at least `level + 2` fold levels.

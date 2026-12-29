@@ -782,20 +782,20 @@ fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
 fn segment_shifted_level(mode: RingRelationMode) -> RingSwitchLevel {
     let fixture = ProjectedL2Fixture::with_form(4, 2, |fixture| {
         let mut stored = fixture.stored_shifted_planes();
-        stored
+        assert!(stored
             .shift_field_segment(
                 ProjectedCells::Opening,
                 fixture.lp.open().digits,
                 fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
             )
-            .unwrap();
-        stored
+            .unwrap());
+        assert!(stored
             .shift_field_segment(
                 ProjectedCells::InnerImage,
                 fixture.lp.outer().digits,
                 fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
             )
-            .unwrap();
+            .unwrap());
         stored
     });
     let mut lp = fixture.lp.clone();
@@ -886,13 +886,13 @@ fn carrying_level() -> RingSwitchLevel {
     let fixture = ProjectedL2Fixture::with_form(4, 2, ProjectedL2Fixture::stored_shifted_planes);
     let mut successor = fixture.lp.clone();
     let mut successor_form = fixture.lp.projected_l2.clone().unwrap();
-    successor_form
+    assert!(successor_form
         .shift_field_segment(
             ProjectedCells::InnerImage,
             fixture.lp.outer().digits,
             fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
         )
-        .unwrap();
+        .unwrap());
     successor.projected_l2 = Some(successor_form);
     RingSwitchLevel::between(
         fixture.lp.clone(),

@@ -176,7 +176,8 @@ impl CommittedGroupParams {
                 };
                 check(
                     piece,
-                    shifted_plane_cap(acceptance_cap, digits, cells, plane)?,
+                    shifted_plane_cap(acceptance_cap, digits, cells, plane)?
+                        .ok_or_else(shifted_envelope_overflow)?,
                 )?;
             }
             return shifted_response_norm_cap(acceptance_cap, digits, cells)
@@ -332,25 +333,24 @@ impl CommittedGroupParams {
     }
 }
 
-pub(super) fn shifted_envelope_overflow() -> AkitaError {
+fn shifted_envelope_overflow() -> AkitaError {
     AkitaError::InvalidSetup("projected L2 level: a shifted envelope overflows".into())
 }
 
 /// The shifted envelope of response plane `plane` of `cells` cells under the
 /// acceptance cap `acceptance_cap`: the top plane's carries the shift, every
-/// lower plane's is a balanced digit's.
+/// lower plane's is a balanced digit's. `None` when it overflows `u128`.
 pub(super) fn shifted_plane_cap(
     acceptance_cap: u128,
     digits: GadgetDigits,
     cells: u128,
     plane: u32,
-) -> Result<u128, AkitaError> {
-    if plane as usize == response_top_plane(digits)? {
+) -> Result<Option<u128>, AkitaError> {
+    Ok(if plane as usize == response_top_plane(digits)? {
         shifted_top_plane_cap(acceptance_cap, digits, cells)
     } else {
         shifted_lower_plane_cap(digits, cells)
-    }
-    .ok_or_else(shifted_envelope_overflow)
+    })
 }
 
 /// `N`, the cells of one plane of a shifted response, whose square sets are

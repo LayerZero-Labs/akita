@@ -175,29 +175,22 @@ pub(crate) struct PoolExhaustionTable(pub(crate) &'static [(u32, u64)]);
 #[cfg(feature = "projected-l2")]
 impl PoolExhaustionTable {
     /// The bound for `count` challenges drawn from a pool of `pool`
-    /// candidates.
+    /// candidates; `None` when `count` is past the table.
     ///
     /// # Errors
     ///
-    /// [`AkitaError::UnsupportedSchedule`] when `count` is past the table, and
     /// [`AkitaError::Internal`] when the table's pool is not `pool`.
-    pub(crate) fn bound(self, count: usize, pool: usize) -> Result<u64, AkitaError> {
-        let (table_pool, bound) = count
-            .checked_sub(1)
-            .and_then(|index| self.0.get(index))
-            .copied()
-            .ok_or_else(|| {
-                AkitaError::UnsupportedSchedule(format!(
-                    "a filtered draw of {count} challenges has no exhaustion bound within the \
-                     completeness margin"
-                ))
-            })?;
+    pub(crate) fn bound(self, count: usize, pool: usize) -> Result<Option<u64>, AkitaError> {
+        let Some(&(table_pool, bound)) = count.checked_sub(1).and_then(|index| self.0.get(index))
+        else {
+            return Ok(None);
+        };
         if usize::try_from(table_pool).ok() != Some(pool) {
             return Err(AkitaError::Internal(
                 "the pool-exhaustion table's pool disagrees with the sampler's".into(),
             ));
         }
-        Ok(bound)
+        Ok(Some(bound))
     }
 }
 
@@ -365,20 +358,17 @@ mod tests {
                     "D{}",
                     row.ring_dimension
                 );
-                assert_eq!(stream.exhaustion_bound(), Ok(bound));
+                assert_eq!(stream.exhaustion_bound(), Ok(Some(bound)));
             }
             let past = shell.stream(row.pool_exhaustion.0.len() + 1).unwrap();
-            assert!(matches!(
-                past.exhaustion_bound(),
-                Err(AkitaError::UnsupportedSchedule(_))
-            ));
+            assert_eq!(past.exhaustion_bound(), Ok(None));
         }
     }
 
     #[cfg(feature = "projected-l2")]
     #[test]
     fn an_exhaustion_table_pool_other_than_the_samplers_is_internal() {
-        assert_eq!(PoolExhaustionTable(&[(4, 1)]).bound(1, 4), Ok(1));
+        assert_eq!(PoolExhaustionTable(&[(4, 1)]).bound(1, 4), Ok(Some(1)));
         assert!(matches!(
             PoolExhaustionTable(&[(4, 1)]).bound(1, 5),
             Err(AkitaError::Internal(_))
