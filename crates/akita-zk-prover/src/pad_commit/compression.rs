@@ -5,8 +5,12 @@ use akita_types::zk::{ImageCompression, ImageCompressor};
 pub struct PreparedCompression<
     'a,
     F: Field + CanonicalEncoding,
-    const D1: usize = COMPRESSION_D1,
-    const D2: usize = COMPRESSION_D2,
+    const D1: usize = {
+        <akita_zk_common::Q128Profile as akita_zk_common::AkitaZkProfile>::COMPRESSION_D1
+    },
+    const D2: usize = {
+        <akita_zk_common::Q128Profile as akita_zk_common::AkitaZkProfile>::COMPRESSION_D2
+    },
     const N: usize = Q128_NUM_PRIMES,
 >(pub &'a TwoLevelBinaryCompression<F, D1, D2, N>);
 
@@ -18,15 +22,6 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
     }
     fn witness_len(&self, image_len: usize) -> Result<usize, AkitaError> {
         self.0.witness_len(image_len)
-    }
-    fn reconstruct(&self, image_len: usize, witness: &[i8]) -> Result<Vec<F>, AkitaError> {
-        self.0.reconstruct(image_len, witness)
-    }
-    fn reconstruct_transpose(&self, image_len: usize, weights: &[F]) -> Result<Vec<F>, AkitaError> {
-        self.0.reconstruct_transpose(image_len, weights)
-    }
-    fn check(&self, image_len: usize, payload: &[F], witness: &[i8]) -> Result<(), AkitaError> {
-        self.0.check(image_len, payload, witness)
     }
 }
 
@@ -65,7 +60,7 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
                 actual: xi1.len(),
             });
         }
-        apply_binary_ntt(self.0.k1_ntt(), self.0.map1().input_width(), xi1)
+        apply_binary_ntt(self.0.k1_ntt()?, self.0.map1().input_width(), xi1)
     }
 
     /// Apply `K_2` to `xi_2` (length `4096`, entries in `{-1, 0}`).
@@ -77,7 +72,7 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
                 actual: xi2.len(),
             });
         }
-        apply_binary_ntt(self.0.k2_ntt(), self.0.map2().input_width(), xi2)
+        apply_binary_ntt(self.0.k2_ntt()?, self.0.map2().input_width(), xi2)
     }
 }
 

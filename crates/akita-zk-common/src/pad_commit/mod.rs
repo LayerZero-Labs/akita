@@ -25,6 +25,7 @@ use akita_params::zk::{
     MIN_RESIDUAL_SIGMA_BINDING_RANK,
 };
 use akita_params::{CompressionMapPlan, SisModulusProfileId};
+use akita_types::zk::ImageCompression;
 use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};
 use alloc::sync::Arc;
 use alloc::{format, vec, vec::Vec};

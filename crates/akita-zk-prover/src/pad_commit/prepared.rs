@@ -49,7 +49,7 @@ fn apply_a_p<
     matrix: &PadMatrixFixed<F, D, N>,
     witness: &[T],
 ) -> Result<Vec<F>, AkitaError> {
-    let ntt = matrix.a_p_ntt();
+    let ntt = matrix.a_p_ntt()?;
     apply_ring_matrix(
         &ntt.rings[..matrix.rank_p * matrix.total_cols],
         matrix.rank_p,
@@ -73,7 +73,7 @@ fn apply_l<
             "blinding row count differs from extension degree".into(),
         ));
     }
-    let ntt = matrix.a_extra_ntt();
+    let ntt = matrix.a_extra_ntt()?;
     let full = crate::secret::SecretFields::new(apply_ring_matrix(
         &ntt.rings,
         matrix.extra_rows,

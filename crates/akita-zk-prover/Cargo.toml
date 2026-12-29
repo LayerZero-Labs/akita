@@ -39,6 +39,7 @@ akita-zk-common.workspace = true
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false, features = [
   "prover",
 ] }
+akita-zk-common = { workspace = true, features = ["test-support"] }
 akita-zk-verifier.workspace = true
 rand_chacha = { version = "0.3" }
 

@@ -160,7 +160,7 @@ fn apply_sliced_first_message<
             actual: slice.len(),
         });
     }
-    let matrix = setup.a_fm_ntt();
+    let matrix = setup.a_fm_ntt()?;
     for (s, output) in t_fm.chunks_exact_mut(FIRST_MSG_RANK * D).enumerate() {
         let coords: &[i8] = if S == 1 {
             bin_first_msg
@@ -186,7 +186,7 @@ fn apply_sliced_first_message<
 }
 
 /// Precomputes `e2 = Q_\mu(1, s)` and `L s = L r_p` once, then runs up to
-/// `params.max_attempts` Gaussian transport attempts using a
+/// `params.max_attempts()` Gaussian transport attempts using a
 /// non-mutating transcript oracle before committing only the accepted
 /// `(cm(t_fm), attempt_nonce, lift)` to `transcript`.
 ///
@@ -233,13 +233,13 @@ where
             "residual setup, commitment, and witness presence must match".into(),
         ));
     }
-    if !(1..=DEFAULT_MAX_SIGMA_ATTEMPTS).contains(&params.max_attempts) {
+    if !(1..=DEFAULT_MAX_SIGMA_ATTEMPTS).contains(&params.max_attempts()) {
         return Err(AkitaZkProverError::InvalidParameters(format!(
             "max_attempts must be in 1..={DEFAULT_MAX_SIGMA_ATTEMPTS}"
         )));
     }
 
-    if layout.n_z > params.n_z() || layout.n_z > params.projection_plan.domain_len() {
+    if layout.n_z > params.n_z() || layout.n_z > params.projection_plan().domain_len() {
         return Err(AkitaZkProverError::InvalidParameters(
             "response length exceeds the admitted Gaussian precision budget".into(),
         ));
@@ -320,7 +320,7 @@ where
                     a_setup,
                     &a_cm.eval_point_htl,
                     &s_i32[..layout.w_k_padded_len],
-                ),
+                )?,
                 _ => zero_r64,
             });
 
@@ -349,7 +349,7 @@ where
             let l_s_ring = SecretRing(CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
                 *pad_opening.cross_term_image(),
             ));
-            (
+            Ok::<_, AkitaError>((
                 s_i8,
                 xs_one,
                 ys_one,
@@ -357,9 +357,9 @@ where
                 l_s_ring,
                 residual_mle_s,
                 witness_satisfies_relation,
-            )
+            ))
         })
-        .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))?;
+        .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
 
     // Report only whether the caller supplied a valid witness for the relation.
     if !witness_satisfies_relation {
@@ -368,12 +368,13 @@ where
         }));
     }
 
-    let transport = run_secret(|| TransportSampler::new(&s_i8, layout.ring_layout(), params.sigma))
-        .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
+    let transport =
+        run_secret(|| TransportSampler::new(&s_i8, layout.ring_layout(), params.sigma()))
+            .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
     drop(s_i8);
-    let sampler = SamplerPlan::for_sigma(f64::from(params.sigma))?;
+    let sampler = SamplerPlan::for_sigma(f64::from(params.sigma()))?;
     let mut timings = SigmaTimings::default();
-    for attempt in 1..=params.max_attempts {
+    for attempt in 1..=params.max_attempts() {
         let mut seed = Zeroizing::new([0u8; 32]);
         rng.fill_bytes(&mut *seed);
         let accepted = run_secret(|| -> Result<_, AkitaZkProverError> {
@@ -424,7 +425,7 @@ where
                         a_setup,
                         &a_cm.eval_point_htl,
                         &y_full[..layout.w_k_padded_len],
-                    ),
+                    )?,
                     _ => zero_r64,
                 });
 
@@ -499,8 +500,8 @@ where
                 ok,
                 &lift,
                 (l2, linf),
-                params.z_l2_sq_bound,
-                params.z_linf_bound,
+                params.z_l2_sq_bound(),
+                params.z_linf_bound(),
             );
             // This is the only sampler decision disclosed by the attempt.
             if !core::hint::black_box(accepted) {
@@ -622,7 +623,7 @@ where
     }
 
     Err(AkitaZkProverError::AttemptsExhausted {
-        attempts: params.max_attempts,
+        attempts: params.max_attempts(),
     })
 }
 

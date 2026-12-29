@@ -47,52 +47,61 @@ fn r64_eval_adjoint_matches_direct_ring_product_eval() {
 
 #[test]
 fn sigma_prove_and_verify_transcript_on_product_and_affine_rows() {
-    check_sigma::<F, F, Q128Profile, 128, 32, 16, 6, FIRST_MSG_SLICES>(8);
+    check_sigma::<F, F, 128, 32, 16, 6, { Q128Profile::FIRST_MSG_SLICES }>(
+        Q128Profile::MODULUS_PROFILE,
+    );
 }
 
 #[test]
 fn q64_ext2_sigma_product_and_affine_transcript() {
     use jolt_field::{Ext2, Prime64Offset59};
-    for digit_bound in [8, 9] {
-        check_sigma::<Prime64Offset59, Ext2<Prime64Offset59>, Q64Ext2Profile, 64, 64, 32, 4, 1>(
-            digit_bound,
-        );
-    }
+    check_sigma::<
+        Prime64Offset59,
+        Ext2<Prime64Offset59>,
+        64,
+        64,
+        32,
+        4,
+        { Q64Ext2Profile::FIRST_MSG_SLICES },
+    >(Q64Ext2Profile::MODULUS_PROFILE);
 }
 
 fn check_sigma<
     B,
     E,
-    P,
     const D: usize,
     const D1: usize,
     const D2: usize,
     const N: usize,
     const S: usize,
 >(
-    digit_bound: u128,
+    profile: akita_params::SisModulusProfileId,
 ) where
     B: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
     E: jolt_field::ExtField<B>
         + jolt_field::Unreduced
         + jolt_transcript::ChallengeCodec
         + spongefish::Encoding,
-    P: AkitaZkProfile<Field = B, ExtField = E>,
     akita_transcript::ProverChannel: jolt_transcript::FieldTranscript<E>,
     for<'a> akita_transcript::VerifierChannel<'a>: jolt_transcript::FieldTranscript<E>,
 {
     let mut layout = PadLayout::new(6, 2).unwrap();
     layout.operand_pads = vec![PadIndex(0), PadIndex(2)];
-    let pad_setup =
-        PadCommitmentSetup::<B, E, D1, D2, N>::for_layout([0x11u8; 32], 256, 3, &layout).unwrap();
-    let first_msg_len = SigmaWitnessLayout::compute_first_msg_len(None, &pad_setup);
-    let first_msg_setup =
-        FirstMessageCommitSetup::<B, D, D1, D2, N, S>::new([0x22u8; 32], first_msg_len).unwrap();
-    let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
+    let pad_params = PadCommitmentParams::new(profile, 256, 6, &layout).unwrap();
+    let setup = ProfileSetup::<B, E, (), D, D1, D2, N, S>::new_verifier_only(
+        [0x11u8; 32].into(),
+        pad_params,
+        &layout,
+        None,
+        (),
+    )
+    .unwrap();
+    let (pad_setup, first_msg_setup) = (setup.pad_setup(), setup.first_msg_setup());
+    let (wit_layout, sigma_params) = (setup.layout(), setup.sigma_params());
 
     let mut rng = ChaCha20Rng::from_seed([0x33u8; 32]);
     let mut p_tr = new_prover_channel(b"akita-zk-sigma-unit-test");
-    let (committed, pad_cm) = commit_pads(&pad_setup, &layout, &mut p_tr, &mut rng).unwrap();
+    let (committed, pad_cm) = commit_pads(pad_setup, &layout, &mut p_tr, &mut rng).unwrap();
     let pads = committed.pads();
 
     // Build honest relation:
@@ -137,27 +146,23 @@ fn check_sigma<
     });
     assert_eq!(relation.first_violation(pads, &[]).unwrap(), None);
 
-    // Both the tight radix-16 bound and a looser public bound are valid.
-    let b_sq = wit_layout.n_z as u128 * digit_bound.pow(2);
-    let sigma_params = SigmaParams::from_bounds::<P>(wit_layout.n_z, b_sq).unwrap();
-
     absorb_sigma_statement::<B, E>(
         &mut p_tr,
         &pad_setup.seed(),
-        sigma_params.sigma,
+        sigma_params.sigma(),
         &pad_cm.payload,
         None,
     );
     let out = prove_sigma(
         &relation,
-        &pad_setup,
+        pad_setup,
         committed.opening(),
         None,
         None,
         None,
-        &first_msg_setup,
-        &wit_layout,
-        &sigma_params,
+        first_msg_setup,
+        wit_layout,
+        sigma_params,
         &mut p_tr,
         &mut rng,
     )
@@ -172,11 +177,11 @@ fn check_sigma<
         .iter()
         .map(|&v| (i64::from(v) * i64::from(v)) as u128)
         .sum();
-    assert!(z_norm_sq <= sigma_params.z_l2_sq_bound);
+    assert!(z_norm_sq <= sigma_params.z_l2_sq_bound());
     assert!(out
         .z
         .iter()
-        .all(|v| v.unsigned_abs() <= sigma_params.z_linf_bound));
+        .all(|v| v.unsigned_abs() <= sigma_params.z_linf_bound()));
     assert!(out.lift.is_admissible());
     assert_eq!(out.message.lift, out.lift.encode());
 
@@ -184,18 +189,18 @@ fn check_sigma<
     let wire = p_tr.narg_string().to_vec();
     let replay_prefix = || {
         let mut verifier = new_verifier_channel(b"akita-zk-sigma-unit-test", &wire);
-        receive_pad_commitment(&pad_setup, &layout, pad_cm.clone(), &mut verifier).unwrap();
+        receive_pad_commitment(pad_setup, &layout, pad_cm.clone(), &mut verifier).unwrap();
         absorb_sigma_statement::<B, E>(
             &mut verifier,
             &pad_setup.seed(),
-            sigma_params.sigma,
+            sigma_params.sigma(),
             &pad_cm.payload,
             None,
         );
         verifier
     };
     let mut v_tr = replay_prefix();
-    let v_state = verify_sigma_transcript(&relation, &pad_setup, false, &out.message, &mut v_tr)
+    let v_state = verify_sigma_transcript(&relation, pad_setup, false, &out.message, &mut v_tr)
         .expect("sigma verify transcript");
     assert_eq!(v_state.lift, out.lift);
     assert_eq!(v_state.quadratic.kappa_const, out.quadratic.kappa_const);
@@ -211,7 +216,7 @@ fn check_sigma<
     assert!(matches!(
         verify_sigma_transcript(
             &relation,
-            &pad_setup,
+            pad_setup,
             false,
             &malformed,
             &mut replay_prefix()
@@ -222,7 +227,7 @@ fn check_sigma<
     assert!(matches!(
         verify_sigma_transcript(
             &relation,
-            &pad_setup,
+            pad_setup,
             false,
             &malformed,
             &mut replay_prefix()
@@ -238,12 +243,13 @@ fn parallel_sigma_linear_map_matches_sequential() {
     pad_layout.operand_pads = vec![PadIndex(0), PadIndex(1)];
     let pad_setup = PadCommitmentSetup::<F>::for_layout([0x51; 32], 128, 2, &pad_layout).unwrap();
     assert!(pad_setup.params().total_cols > 16);
-    let first_msg_len = SigmaWitnessLayout::compute_first_msg_len(None, &pad_setup);
-    let first_message = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::new(
-        [0x52; 32],
-        first_msg_len,
-    )
-    .unwrap();
+    let first_msg_len = SigmaWitnessLayout::required_v_len(None, &pad_setup.params()).unwrap();
+    let first_message =
+        FirstMessageCommitSetup::<_, 128, 32, 16, 6, { Q128Profile::FIRST_MSG_SLICES }>::new(
+            [0x52; 32],
+            first_msg_len,
+        )
+        .unwrap();
     let layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_message).unwrap();
     let coords: Vec<i32> = (0..layout.n_z)
         .map(|i| (i as i32).wrapping_mul(1_234_567) >> 3)
@@ -267,9 +273,9 @@ fn standalone_sigma_transcript_rejects_residual_mutations() {
         .affine
         .push(AffineRow::masked(F::one(), PadIndex(0)));
 
-    let pad_payload = [F::one(); COMPRESSED_PAYLOAD_LEN];
+    let pad_payload = [F::one(); Q128Profile::COMPRESSION_D2];
     let residual = ResidualCommitment {
-        cm_u_res: vec![F::one(); COMPRESSED_PAYLOAD_LEN],
+        cm_u_res: vec![F::one(); Q128Profile::COMPRESSION_D2],
         eval_point_htl: vec![F::zero()],
     };
     let mut bad_cm = residual.clone();
@@ -289,7 +295,7 @@ fn standalone_sigma_transcript_rejects_residual_mutations() {
     prover.append_bytes(SIGMA_TRANSCRIPT_DOMAIN);
     let rho_pow_nonce = prover.public_grind(aggregation_rho_pow_bits(ell)).unwrap();
     let _: Vec<F> = prover.challenge_vector(ell).unwrap();
-    let cm_t_fm = vec![F::zero(); COMPRESSED_PAYLOAD_LEN];
+    let cm_t_fm = vec![F::zero(); Q128Profile::COMPRESSION_D2];
     prover.append_values(&cm_t_fm);
 
     let verify = |residual, message: &SigmaProofMessage<F>| {
@@ -347,34 +353,47 @@ fn standalone_sigma_transcript_rejects_residual_mutations() {
 #[test]
 fn exhausted_response_attempts_leave_only_the_public_prefix() {
     let layout = PadLayout::new(1, 0).unwrap();
-    let setup = PadCommitmentSetup::<F>::for_layout([5; 32], 128, 3, &layout).unwrap();
-    let len = SigmaWitnessLayout::compute_first_msg_len(None, &setup);
-    let first =
-        FirstMessageCommitSetup::<F, 128, 32, 16, 6, FIRST_MSG_SLICES>::new([6; 32], len).unwrap();
-    let witness = SigmaWitnessLayout::compute(None, &setup, &first).unwrap();
-    let mut params =
-        SigmaParams::from_bounds::<Q128Profile>(witness.n_z, 64 * witness.n_z as u128).unwrap();
+    let pad_params =
+        PadCommitmentParams::new(Q128Profile::MODULUS_PROFILE, 128, 6, &layout).unwrap();
+    let profile = AkitaZkSetup::<Q128Profile, ()>::new_verifier_only(
+        [5; 32].into(),
+        pad_params,
+        &layout,
+        None,
+        (),
+    )
+    .unwrap();
+    let (setup, first, witness) = (
+        profile.pad_setup(),
+        profile.first_msg_setup(),
+        profile.layout(),
+    );
     // Force rejection after nonce search, without changing the sampler or transcript.
-    params.max_attempts = 2;
-    params.z_linf_bound = 0;
+    let params = profile.sigma_params().clone().with_test_caps(2, 0);
     let mut rng = ChaCha20Rng::from_seed([7; 32]);
     let domain = b"akita-zk-exhaustion";
     let mut prover = new_prover_channel(domain);
-    let (pads, cm) = commit_pads(&setup, &layout, &mut prover, &mut rng).unwrap();
+    let (pads, cm) = commit_pads(setup, &layout, &mut prover, &mut rng).unwrap();
     let mut relation = ResidualRelation::new(layout.clone(), 0);
     relation
         .affine
         .push(AffineRow::masked(pads.pads()[0], PadIndex(0)));
-    absorb_sigma_statement::<F, F>(&mut prover, &setup.seed(), params.sigma, &cm.payload, None);
+    absorb_sigma_statement::<F, F>(
+        &mut prover,
+        &setup.seed(),
+        params.sigma(),
+        &cm.payload,
+        None,
+    );
     let Err(error) = prove_sigma(
         &relation,
-        &setup,
+        setup,
         pads.opening(),
         None,
         None,
         None,
-        &first,
-        &witness,
+        first,
+        witness,
         &params,
         &mut prover,
         &mut rng,
@@ -390,9 +409,15 @@ fn exhausted_response_attempts_leave_only_the_public_prefix() {
 
     let mut prefix = new_prover_channel(domain);
     let mut prefix_rng = ChaCha20Rng::from_seed([7; 32]);
-    let (_, prefix_cm) = commit_pads(&setup, &layout, &mut prefix, &mut prefix_rng).unwrap();
+    let (_, prefix_cm) = commit_pads(setup, &layout, &mut prefix, &mut prefix_rng).unwrap();
     assert_eq!(prefix_cm, cm);
-    absorb_sigma_statement::<F, F>(&mut prefix, &setup.seed(), params.sigma, &cm.payload, None);
+    absorb_sigma_statement::<F, F>(
+        &mut prefix,
+        &setup.seed(),
+        params.sigma(),
+        &cm.payload,
+        None,
+    );
     prefix.append_bytes(SIGMA_TRANSCRIPT_DOMAIN);
     let ell = compute_aggregation_ell(&relation, 0).unwrap();
     let _nonce = prefix.public_grind(aggregation_rho_pow_bits(ell)).unwrap();
@@ -403,7 +428,7 @@ fn exhausted_response_attempts_leave_only_the_public_prefix() {
     assert_eq!(expected, actual);
 
     let mut rerun = new_prover_channel(domain);
-    let (_, fresh) = commit_pads(&setup, &layout, &mut rerun, &mut rng).unwrap();
+    let (_, fresh) = commit_pads(setup, &layout, &mut rerun, &mut rng).unwrap();
     assert_ne!(cm.run_salt, fresh.run_salt);
     assert_ne!(cm.payload, fresh.payload);
 }
@@ -419,11 +444,13 @@ fn q64_residual_geometry() -> akita_params::zk::ResidualGeometry {
     let policy = DEFAULT_SIS_SECURITY_POLICY;
     let digest = SisTableDigest::CURRENT;
     let modulus = Q64Ext2Profile::MODULUS_PROFILE;
-    let inner = InnerCommitMatrixParams::new_unchecked(policy, digest, modulus, 2, 4, 8, 128);
-    // One block of two rows with 16 digits per row, plus eight blinding columns.
-    let outer = OuterCommitMatrixParams::new_unchecked(policy, digest, modulus, 2, 40, 8, 128);
+    // Rank 4 at ring dimension 256 is the smallest pair that passes the
+    // setup's SIS checks.
+    let inner = InnerCommitMatrixParams::new_unchecked(policy, digest, modulus, 4, 4, 8, 256);
+    // One block of four rows with 16 digits per row, plus eight blinding columns.
+    let outer = OuterCommitMatrixParams::new_unchecked(policy, digest, modulus, 4, 72, 8, 256);
     ResidualGeometry {
-        config: AkitaZkConfig::new(2, 7, 128).unwrap(),
+        config: AkitaZkConfig::new(2, 7, 256).unwrap(),
         cut_level: 2,
         witness_log_basis: 4,
         profile: GroupCommitPhaseParams {
@@ -444,28 +471,31 @@ fn q64_residual_geometry() -> akita_params::zk::ResidualGeometry {
 fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
     use akita_error::AkitaError;
     use akita_prover::ResidualOpening;
-    use akita_types::{residual_point, AkitaExpandedSetup, ImageCompressor};
+    use akita_types::{residual_point, ImageCompressor};
     use jolt_field::{Ext2, Prime64Offset59 as B};
     use jolt_zk::masking::ResidualVar;
-    use std::sync::Arc;
     use zeroize::Zeroizing;
     type E = Ext2<B>;
     type Pad = PadCommitmentSetup<B, E, 64, 32, 4>;
-    type First = FirstMessageCommitSetup<B, 64, 64, 32, 4, { Q64Ext2Profile::FIRST_MSG_SLICES }>;
 
     let geometry = q64_residual_geometry();
     let pads = PadLayout::new(1, 0).unwrap();
     let pad_params =
-        PadCommitmentParams::new(Q64Ext2Profile::MODULUS_PROFILE, 128, 3, &pads).unwrap();
-    let len = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad_params).unwrap();
-    let required = required_zk_shared_matrix_elements(Some(&geometry), &pad_params, len).unwrap();
-    let expanded = Arc::new(AkitaExpandedSetup::derive_stream([31; 32].into(), required).unwrap());
-    let pad = Pad::from_expanded(Arc::clone(&expanded), pad_params, Vec::new()).unwrap();
-    let first = First::from_expanded(Arc::clone(&expanded), len).unwrap();
-    let setup = ResidualCommitmentSetup::new(geometry, expanded, 256).unwrap();
-    let layout = SigmaWitnessLayout::compute(Some(&setup), &pad, &first).unwrap();
-    let params =
-        SigmaParams::from_bounds::<Q64Ext2Profile>(layout.n_z, layout.n_z as u128 * 64).unwrap();
+        PadCommitmentParams::new(Q64Ext2Profile::MODULUS_PROFILE, 256, 4, &pads).unwrap();
+    let profile = AkitaZkSetup::<Q64Ext2Profile, ()>::new_verifier_only(
+        [31; 32].into(),
+        pad_params,
+        &pads,
+        Some((geometry, 256)),
+        (),
+    )
+    .unwrap();
+    let (pad, first, setup) = (
+        profile.pad_setup(),
+        profile.first_msg_setup(),
+        profile.residual_setup().unwrap(),
+    );
+    let (layout, params) = (profile.layout().clone(), profile.sigma_params());
 
     // A zero witness and one nonzero blinding digit give a nontrivial compression witness.
     let mut outer_digits = vec![0; setup.t_hat_res_len() + setup.r_res_len()];
@@ -477,7 +507,7 @@ fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
     let opening = ResidualOpening {
         cut_level: setup.geometry().cut_level,
         point: residual_point(vec![E::from_u64(7); 9], setup.w_k_len()),
-        witness_eval: E::zero(),
+        witness_eval: akita_types::zk::Secret::new(vec![E::zero()], true),
         residual_commitment: image,
         residual_payload: compressed.payload,
         stage2_oracle_weights: None,
@@ -502,7 +532,7 @@ fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
     let domain = b"akita-zk-q64-residual";
     let mut rng = ChaCha20Rng::from_seed([32; 32]);
     let mut prover = new_prover_channel(domain);
-    let (committed, cm) = commit_pads(&pad, &pads, &mut prover, &mut rng).unwrap();
+    let (committed, cm) = commit_pads(pad, &pads, &mut prover, &mut rng).unwrap();
     let mut relation = ResidualRelation::new(pads.clone(), 1);
     relation
         .affine
@@ -513,7 +543,7 @@ fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
     absorb_sigma_statement(
         &mut prover,
         &pad.seed(),
-        params.sigma,
+        params.sigma(),
         &cm.payload,
         Some(&commitment),
     );
@@ -526,14 +556,14 @@ fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
                      offsets: &SigmaWitnessLayout| {
         prove_sigma(
             &relation,
-            &pad,
+            pad,
             opening,
-            Some(&setup),
+            Some(setup),
             Some(claim),
             Some(wit),
-            &first,
+            first,
             offsets,
-            &params,
+            params,
             &mut prover,
             &mut rng.clone(),
         )
@@ -564,7 +594,9 @@ fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
         &witness,
         &bad_layout,
     ));
-    for vars in [7, 10, usize::BITS as usize] {
+    // The point needs between log2(w_k_len) and log2(w_k_padded_len) variables.
+    let max_vars = setup.w_k_padded_len().next_power_of_two().ilog2() as usize;
+    for vars in [7, max_vars + 1, usize::BITS as usize] {
         let mut bad = commitment.clone();
         bad.eval_point_htl.resize(vars, E::zero());
         invalid(prove(committed.opening(), &bad, &witness, &layout));
@@ -572,7 +604,7 @@ fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
     // Two pads fit in the same ring as one. Seventeen need more rings.
     for count in [2, 17] {
         let other_pads = PadLayout::new(count, 0).unwrap();
-        let other_pad = Pad::for_layout(pad.seed(), 128, 3, &other_pads).unwrap();
+        let other_pad = Pad::for_layout(pad.seed(), 256, 4, &other_pads).unwrap();
         let (other, _) = commit_pads(
             &other_pad,
             &other_pads,
@@ -599,16 +631,15 @@ fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
     );
     let wire = prover.narg_string().to_vec();
     let mut verifier = new_verifier_channel(domain, &wire);
-    receive_pad_commitment(&pad, &pads, cm.clone(), &mut verifier).unwrap();
+    receive_pad_commitment(pad, &pads, cm.clone(), &mut verifier).unwrap();
     absorb_sigma_statement(
         &mut verifier,
         &pad.seed(),
-        params.sigma,
+        params.sigma(),
         &cm.payload,
         Some(&commitment),
     );
-    let state =
-        verify_sigma_transcript(&relation, &pad, true, &out.message, &mut verifier).unwrap();
+    let state = verify_sigma_transcript(&relation, pad, true, &out.message, &mut verifier).unwrap();
     assert_eq!(state.lift, out.lift);
     let next: E = prover.challenge().unwrap();
     let replayed: E = verifier.challenge().unwrap();

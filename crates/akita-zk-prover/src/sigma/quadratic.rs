@@ -123,7 +123,7 @@ pub(crate) fn eval_residual_mle_r64_i32<
     residual: &ResidualCommitmentSetup<B, D1, D2, N>,
     eval_point_htl: &[F],
     v_w: &[i32],
-) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
+) -> Result<CyclotomicRing<F, CHALLENGE_RING_DIM>, AkitaError> {
     let d = residual.ring_dim();
     let log_d = d.trailing_zeros() as usize;
     let stride = d / CHALLENGE_RING_DIM;
@@ -132,9 +132,9 @@ pub(crate) fn eval_residual_mle_r64_i32<
     // prove_sigma checked that the point covers the entire logical witness.
     let live = residual.w_k_len();
     point.resize(point.len().max(log_d), F::zero());
-    let eq_hi = akita_zk_common::sumcheck::eq_table_le(&point[log_d..]);
-    let eq_t = akita_zk_common::sumcheck::eq_table_le(&point[log_stride..log_d]);
-    let eq_r = akita_zk_common::sumcheck::eq_table_le(&point[..log_stride]);
+    let eq_hi = akita_algebra::eq_evals(&point[log_d..])?;
+    let eq_t = akita_algebra::eq_evals(&point[log_stride..log_d])?;
+    let eq_r = akita_algebra::eq_evals(&point[..log_stride])?;
 
     // Factor the tensor weights across complete rings before multiplying in R_64.
     let full = live / d;
@@ -198,7 +198,7 @@ pub(crate) fn eval_residual_mle_r64_i32<
             acc += super::ring::mul_r64(beta, CyclotomicRing::from_coefficients(*values));
         }
     }
-    acc
+    Ok(acc)
 }
 
 /// Evaluate `X_p(u, v)` and `Y_p(u, v)` in `R_64` for a compiled product pair.

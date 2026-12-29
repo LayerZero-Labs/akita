@@ -28,6 +28,8 @@ spongefish = { version = "=0.8.0", default-features = false }
 
 [features]
 default = ["transcript-keccak"]
+# Test-only `SigmaParams::with_test_caps`.
+test-support = []
 transcript-blake2b = [
   "akita-config/transcript-blake2b",
   "akita-params/transcript-blake2b",

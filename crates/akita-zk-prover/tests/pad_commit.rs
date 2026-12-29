@@ -1,7 +1,6 @@
 use akita_algebra::CyclotomicRing;
 use akita_error::AkitaError;
 use akita_transcript::{new_prover_channel, new_verifier_channel};
-use akita_types::zk::ImageCompression;
 use akita_zk_common::*;
 use akita_zk_prover::*;
 use akita_zk_verifier::*;
@@ -10,6 +9,13 @@ use jolt_transcript::FieldTranscript;
 use jolt_zk::masking::{PadIndex, PadLayout, ZkError};
 use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
+
+fn g1_transpose(weights: &[F]) -> Vec<F> {
+    let len = <F as jolt_field::CanonicalEncoding>::MODULUS_BITS as usize * weights.len();
+    let mut out = vec![F::zero(); len];
+    TwoLevelBinaryCompression::<F>::add_g1_transpose(weights, F::one(), &mut out).unwrap();
+    out
+}
 
 fn recompose_pad_digits(digits: &[i8]) -> F {
     digits.iter().rev().fold(F::zero(), |acc, &digit| {
@@ -33,7 +39,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
         let mut rng = ChaCha20Rng::from_seed([0x77u8; 32]);
         let mut p_tr = new_prover_channel(b"akita-zk-pad-commit-test");
         let (committed, commitment) = commit_pads(&setup, &layout, &mut p_tr, &mut rng).unwrap();
-        assert_eq!(commitment.payload.len(), COMPRESSED_PAYLOAD_LEN);
+        assert_eq!(commitment.payload.len(), Q128Profile::COMPRESSION_D2);
 
         // Mirror on verifier transcript and check identical post-commit challenge.
         let narg = p_tr.narg_string().to_vec();
@@ -82,8 +88,11 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
         comp.check(params.image_len, &commitment.payload, compression_witness)
             .unwrap();
         assert_eq!(
-            comp.reconstruct(params.image_len, compression_witness)
-                .unwrap(),
+            TwoLevelBinaryCompression::<F>::apply_g1(
+                params.image_len,
+                &compression_witness[..comp.xi1_len()]
+            )
+            .unwrap(),
             t_p
         );
         assert_eq!(
@@ -96,8 +105,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
             .map(|i| F::from_u64((i as u64) * 37 + 13))
             .collect();
         let sp_w = setup.eval_a_p_transpose(&img_w).unwrap();
-        let xi1_neg_w = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&img_w)
-            .unwrap()
+        let xi1_neg_w = g1_transpose(&img_w)
             .into_iter()
             .map(core::ops::Neg::neg)
             .collect::<Vec<_>>();
@@ -138,8 +146,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
 
         let j_w: [F; 32] = core::array::from_fn(|i| F::from_u64((i as u64) * 23 + 5));
         let k1_t = comp.apply_k1_transpose(&j_w).unwrap();
-        let g1_neg_t = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&j_w)
-            .unwrap()
+        let g1_neg_t = g1_transpose(&j_w)
             .into_iter()
             .map(core::ops::Neg::neg)
             .collect::<Vec<_>>();
@@ -411,7 +418,7 @@ fn q64_compression_roundtrip_checks_both_binary_maps() {
         .check(image.len(), &proof.payload, &proof.witness)
         .unwrap();
     assert_eq!(
-        setup.reconstruct(image.len(), &proof.witness).unwrap(),
+        Compressor::apply_g1(image.len(), &proof.witness[..setup.xi1_len()]).unwrap(),
         image
     );
     proof.payload[0] += Base::one();
@@ -486,7 +493,8 @@ fn q64_ext2_pad_commitment_opens_both_components() {
 
 #[test]
 fn pad_adjoint_handles_every_residual_column_offset() {
-    use akita_zk_common::completion::{eq_eval_le_index, weights::PadAdjoint};
+    use akita_algebra::offset_eq::eq_eval_at_index;
+    use akita_zk_common::completion::weights::PadAdjoint;
     let layout = PadLayout::new(8, 2).unwrap();
     let point: [F; 18] = core::array::from_fn(|i| F::from_u64(3 + i as u64));
     let lane_weights = core::array::from_fn(|i| F::from_u64(5 + i as u64));
@@ -498,7 +506,7 @@ fn pad_adjoint_handles_every_residual_column_offset() {
             for (h, radix) in setup.radix_weights().into_iter().enumerate() {
                 for (t, &weight) in lane_weights.iter().enumerate() {
                     let index = offset + params.mask_g_scalar_offset(h, t);
-                    expected += radix * weight * eq_eval_le_index(&point, index);
+                    expected += radix * weight * eq_eval_at_index(&point, index);
                 }
             }
             let got = PadAdjoint::components(&setup, offset, &point)

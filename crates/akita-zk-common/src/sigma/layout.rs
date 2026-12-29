@@ -90,6 +90,17 @@ impl SigmaParams {
     pub const fn n_z(&self) -> usize {
         self.n_z
     }
+
+    /// Lower the attempt count and the coordinate cap so that a test can
+    /// force the prover to exhaust its attempts. σ and `H_z` are unchanged,
+    /// and lower caps only make the prover reject more attempts.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_test_caps(mut self, max_attempts: usize, z_linf_bound: u32) -> Self {
+        self.max_attempts = max_attempts;
+        self.z_linf_bound = z_linf_bound;
+        self
+    }
 }
 
 /// Consecutive payload segments paired with their native polynomial degrees.
