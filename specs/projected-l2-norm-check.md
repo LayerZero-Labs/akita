@@ -449,8 +449,9 @@ after the pool decode.
     `12×(15,14)`, `12×(15,16,14)`, `12×(15,18,18,14)`, `12×(15,22,22,14)`,
     `12×(15,18,18,18,14)` and `12×(15,22,22,22,22,14)`, 168 outputs, for
     `ν ≤ 30`: by `ν`, two layers from 10, three from 14, four from 18, five
-    from 22 and six from 26, deeper first and then the four-layer ones, on the
-    radices that minimize the selector bytes the verifier streams.
+    from 22 and six from 26, then the four-layer ones with more lift headroom,
+    so that every band from 14 on admits what `12×(15,22,22,14)` admits, on
+    the radices that minimize the selector bytes the verifier streams.
 
   For `FourGroup`, `select_for_modulus` certifies the primary for `ν` first and, over
   `q = 2^64 − 59` and `ν ≤ 26` only, then the fallbacks in their fixed order
