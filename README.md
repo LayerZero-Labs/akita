@@ -13,7 +13,8 @@ The workspace is a family of focused `akita-*` crates under `crates/`. [`docs/cr
 
 - `akita-error` owns the shared protocol error and reusable checked integer formulas for exact sizes, offsets, and ranges.
 - Jolt's `jolt-field` package owns shared field arithmetic; `akita-serialization` and `akita-algebra` own Akita encoding, NTT, ring, and polynomial utilities.
-- `akita-transcript`, `akita-challenges`, and `akita-sumcheck` own Fiat-Shamir transcripts, challenge sampling, and generic sumcheck machinery.
+- `akita-transcript` and `akita-challenges` implement Fiat-Shamir transcripts and challenge sampling.
+- `akita-prover` runs both sumcheck prover loops. `akita-types` defines the proof containers and replay adapter. `jolt-sumcheck` supplies single-instance shapes and traverses the rounds during verification. `jolt-poly` evaluates each round.
 - `akita-params` owns parameter geometry, sizing, SIS tables, schedules, witness layout, dispatch, and grinding plans.
 - `akita-types` owns proof, setup, and claim wire values, shared protocol math, and native transcript replay used by both roles.
 - `akita-sis-estimator` owns offline scalar SIS attack-cost estimation and table certification.

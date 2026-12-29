@@ -15,6 +15,7 @@ mod stage2_sites;
 mod stage3_sites;
 mod stage_checks;
 mod subring_coefficient_packing;
+pub mod sumcheck;
 pub mod trace_weight;
 mod transcript_grinding;
 pub use eor_sites::{eor_final_claims, eor_prefix, EorPrefix, EOR_SUMCHECK_INVOCATION};
@@ -99,6 +100,11 @@ pub use stage3_sites::{stage3_claim, stage3_prefix_eval, stage3_public_slot};
 pub use stage_checks::{check_range_leaf, check_stage2_oracle, RangeLeaf, Stage2OracleWeights};
 pub use subring_coefficient_packing::{
     PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables,
+};
+pub use sumcheck::{
+    verify_eq_factored_sumcheck, verify_eq_factored_sumcheck_rounds, verify_sumcheck,
+    verify_sumcheck_rounds, EqFactoredSumcheckProof, SumcheckInstanceVerifier, SumcheckProof,
+    SumcheckProverChannel, SumcheckRole, SumcheckVerifierChannel,
 };
 pub use trace_weight::{
     ensure_trace_stage2_supported, prepare_evaluation_trace_group_parameters,

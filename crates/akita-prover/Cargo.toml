@@ -21,7 +21,6 @@ jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "
 ] }
 jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false }
 akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
-akita-sumcheck = { version = "0.1.0", path = "../akita-sumcheck", default-features = false }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false, features = [
   "prover",
 ] }
@@ -44,7 +43,6 @@ default = ["transcript-keccak"]
 transcript-blake2b = [
   "akita-challenges/transcript-blake2b",
   "akita-config/transcript-blake2b",
-  "akita-sumcheck/transcript-blake2b",
   "akita-transcript/transcript-blake2b",
   "akita-types/transcript-blake2b",
   "akita-params/transcript-blake2b",
@@ -52,7 +50,6 @@ transcript-blake2b = [
 transcript-keccak = [
   "akita-challenges/transcript-keccak",
   "akita-config/transcript-keccak",
-  "akita-sumcheck/transcript-keccak",
   "akita-transcript/transcript-keccak",
   "akita-types/transcript-keccak",
   "akita-params/transcript-keccak",
@@ -68,7 +65,6 @@ parallel = [
   "jolt-poly/parallel",
   "akita-challenges/parallel",
   "jolt-field/parallel",
-  "akita-sumcheck/parallel",
   "akita-types/parallel",
   "akita-params/parallel",
 ]

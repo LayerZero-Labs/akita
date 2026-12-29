@@ -1,10 +1,10 @@
 //! Inline Spongefish nonce replay for transcript grinding.
 
+#[cfg(feature = "prover")]
+use crate::sumcheck::SumcheckProverChannel;
+use crate::sumcheck::{SumcheckRole, SumcheckVerifierChannel};
 use akita_error::AkitaError;
 use akita_params::{FoldResponseSearch, GrindingPlan, GrindingQueryKind, GrindingSite};
-#[cfg(feature = "prover")]
-use akita_sumcheck::SumcheckProverChannel;
-use akita_sumcheck::{SumcheckRole, SumcheckVerifierChannel};
 use akita_transcript::{
     check_channel, ext_challenges, nonce_max_bytes, receive_nonce, reject, verifier_context,
     ChallengeCodec, ProofChannel, ProtocolContextRecord, ProtocolMessageKind, ProtocolSiteId,

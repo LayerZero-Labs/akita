@@ -20,7 +20,7 @@ orchestration lives in `akita-pcs`.
 | `akita-algebra` | Modules, NTTs, cyclotomic rings, polynomials |
 | `akita-transcript` | Fiat-Shamir transcript and descriptor preamble |
 | `akita-challenges` | Challenge sampling helpers |
-| `akita-sumcheck` | Sumcheck proofs, drivers, folding, batching |
+| `jolt-sumcheck` (external) | Shared single-instance sumcheck verifier traversal and shapes (`visit_single_rounds`, `SingleReduction`, `SumcheckShape`) |
 | `akita-params` | Parameter geometry, sizing, SIS tables, schedules, compression plans, witness layout, dispatch, and grinding plans |
 | `akita-types` | Proof, setup, and claim wire values, shared protocol math, and native transcript replay |
 | `akita-sis-estimator` | Offline scalar SIS attack-cost estimation and artifact certification |
@@ -44,7 +44,7 @@ graph TD
   Algebra["akita-algebra"]
   Transcript["akita-transcript"]
   Challenges["akita-challenges"]
-  Sumcheck["akita-sumcheck"]
+  Sumcheck["jolt-sumcheck (external)"]
   Params["akita-params"]
   Types["akita-types"]
   SisEstimator["akita-sis-estimator"]
@@ -66,11 +66,6 @@ graph TD
   Challenges --> Error
   Challenges --> Field
   Challenges --> Transcript
-  Sumcheck --> Error
-  Sumcheck --> Algebra
-  Sumcheck --> Field
-  Sumcheck --> Ser
-  Sumcheck --> Transcript
   Params --> Error
   Params --> Algebra
   Params --> Challenges
@@ -110,7 +105,6 @@ graph TD
   Verifier --> Config
   Verifier --> Field
   Verifier --> Ser
-  Verifier --> Sumcheck
   Verifier --> Transcript
   Verifier --> Types
   Prover --> Params
@@ -120,7 +114,6 @@ graph TD
   Prover --> Config
   Prover --> Field
   Prover --> Ser
-  Prover --> Sumcheck
   Prover --> Transcript
   Prover --> Types
   Cpu --> Prover
@@ -131,7 +124,6 @@ graph TD
   Cpu --> Config
   Cpu --> Field
   Cpu --> Ser
-  Cpu --> Sumcheck
   Cpu --> Transcript
   Cpu --> Types
   Setup --> Params
@@ -152,7 +144,6 @@ graph TD
   Pcs --> Cpu
   Pcs --> Ser
   Pcs --> Setup
-  Pcs --> Sumcheck
   Pcs --> Transcript
   Pcs --> Types
   Pcs --> Verifier
