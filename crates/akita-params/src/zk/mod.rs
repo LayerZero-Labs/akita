@@ -45,6 +45,56 @@ pub const MIN_RESIDUAL_SIGMA_BINDING_RANK: usize = 2;
 /// Target one-shot fold failure security level in bits (`2^-136`).
 pub const ZK_FOLD_SECURITY_BITS: u32 = 136;
 
+/// Response sizes that a residual rank floor covers before the pad layout is
+/// known, and the collision bucket that covers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ResidualResponseRange {
+    /// Signed bit width of every response coefficient (`β∞ < 2^(coeff_bits − 1)`).
+    coeff_bits: u32,
+    /// Base-two logarithm of the longest response (`N ≤ 2^max_log_len`).
+    max_log_len: u32,
+    /// Squared Euclidean collision bound `(8 × 192)² H_z` of the largest
+    /// response in the range, rounded up to a power of two.
+    collision_sq: u128,
+}
+
+/// Q64 floor: a signed 19-bit response with `N ≤ 2^20`, for either `D`.
+const Q64_RESIDUAL_RESPONSE: ResidualResponseRange = ResidualResponseRange {
+    coeff_bits: 19,
+    max_log_len: 20,
+    collision_sq: 1 << 71,
+};
+
+/// Q128 floor at `D = 7` and `d ∈ {128, 256}`: a signed 20-bit response with
+/// `N ≤ 2^27`.
+const Q128_RESIDUAL_RESPONSE: ResidualResponseRange = ResidualResponseRange {
+    coeff_bits: 20,
+    max_log_len: 27,
+    collision_sq: 1 << 80,
+};
+
+impl ResidualResponseRange {
+    fn check(
+        self,
+        profile: SisModulusProfileId,
+        n_z: usize,
+        z_linf_bound: u32,
+    ) -> Result<(), AkitaError> {
+        let max_len = 1usize << self.max_log_len;
+        let max_coeff = (1u32 << (self.coeff_bits - 1)) - 1;
+        if n_z > max_len || z_linf_bound > max_coeff {
+            return Err(AkitaError::InvalidSetup(format!(
+                "{} residual response (N {n_z}, coefficient cap {z_linf_bound}) exceeds the \
+                 signed {}-bit, N <= 2^{} range that its Σ-binding rank floor covers",
+                profile.name(),
+                self.coeff_bits,
+                self.max_log_len,
+            )));
+        }
+        Ok(())
+    }
+}
+
 // Compile-time check that every validated `response_digits` value has a defined radius.
 const _: () = {
     assert!(sigma_binding_radius(7).is_some());
@@ -187,10 +237,29 @@ impl AkitaZkConfig {
         sigma_binding_min_rank_for_digits(profile, d, width, self.response_digits)
     }
 
+    /// Response range that the residual rank floor at `(profile, d)` covers,
+    /// or `None` where the floor comes from the coefficient-bound table.
+    const fn residual_response_range(
+        &self,
+        profile: SisModulusProfileId,
+        d: usize,
+    ) -> Option<ResidualResponseRange> {
+        match (profile, self.response_digits, d) {
+            (SisModulusProfileId::Q64Offset59, _, _) => Some(Q64_RESIDUAL_RESPONSE),
+            (SisModulusProfileId::Q128Offset6A23801F, 7, 128 | 256) => Some(Q128_RESIDUAL_RESPONSE),
+            _ => None,
+        }
+    }
+
     /// Schedule rank floor for a residual commitment matrix (`A_res` or
     /// `[B_a | B′_a]`). The absolute minimum of two excludes rank-one
-    /// Ring-SIS at narrow widths. Setup must separately certify both
-    /// ranks for the actual collision bound once the pad layout is known.
+    /// Ring-SIS at narrow widths.
+    ///
+    /// Before the pad layout is known, Q64 and Q128 at `D = 7`, `d ∈ {128,
+    /// 256}` size the rank for every response in a fixed range (see
+    /// [`Self::check_residual_response`]). Setup must reject a response
+    /// outside that range and certify both ranks for the actual collision
+    /// bound once the pad layout is known.
     #[must_use]
     pub fn residual_sigma_binding_min_rank(
         &self,
@@ -202,27 +271,44 @@ impl AkitaZkConfig {
             min_secure_l2_rank, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
             DEFAULT_SIS_SECURITY_POLICY,
         };
-        // Before pad replay, size the usual transport profiles for a signed
-        // 19-bit response at N <= 2^20 (Q64) or 20 bits at N <= 2^27 (Q128).
-        // These are search floors only. For every profile, including larger
-        // boxes, setup independently checks 1536² H_z with the actual widths.
-        let collision_sq = match (profile, self.response_digits, d) {
-            (SisModulusProfileId::Q64Offset59, _, _) => 1u128 << 71,
-            (SisModulusProfileId::Q128Offset6A23801F, 7, 128 | 256) => 1u128 << 80,
-            _ => {
-                let rank = self.sigma_binding_min_rank(profile, d, width)?;
-                return Some(rank.max(MIN_RESIDUAL_SIGMA_BINDING_RANK));
-            }
+        let Some(range) = self.residual_response_range(profile, d) else {
+            let rank = self.sigma_binding_min_rank(profile, d, width)?;
+            return Some(rank.max(MIN_RESIDUAL_SIGMA_BINDING_RANK));
         };
         let key = sis_l2_table_key_for_collision_sq(
             DEFAULT_SIS_SECURITY_POLICY,
             SisL2TableDigest::CURRENT,
             profile,
             u32::try_from(d).ok()?,
-            collision_sq,
+            range.collision_sq,
         )?;
         let rank = min_secure_l2_rank(key, u64::try_from(width).ok()?)?;
         Some(rank.max(MIN_RESIDUAL_SIGMA_BINDING_RANK))
+    }
+
+    /// Check that a residual response sized at setup lies in the range that
+    /// [`Self::residual_sigma_binding_min_rank`] covered for `(profile, d)`.
+    ///
+    /// Q64 covers a signed 19-bit response with `N ≤ 2^20`. Q128 at `D = 7`
+    /// and `d ∈ {128, 256}` covers a signed 20-bit response with
+    /// `N ≤ 2^27`. Other configurations take their floor from the
+    /// coefficient-bound table and accept any response.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] naming the range when `n_z` or
+    /// `z_linf_bound` exceeds it.
+    pub fn check_residual_response(
+        &self,
+        profile: SisModulusProfileId,
+        d: usize,
+        n_z: usize,
+        z_linf_bound: u32,
+    ) -> Result<(), AkitaError> {
+        match self.residual_response_range(profile, d) {
+            Some(range) => range.check(profile, n_z, z_linf_bound),
+            None => Ok(()),
+        }
     }
 
     /// One-shot fold failure target covering `(cut_level + 1) * witness_groups`

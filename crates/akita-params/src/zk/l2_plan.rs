@@ -10,7 +10,7 @@ use super::transport::{
     MAX_WITNESS_COEFF, MIN_TRANSPORT_SIGMA, WEAK_OPENING_FACTOR,
 };
 use super::{
-    blinding_cols_for, DigitAlphabet, HiddenImage, HiddenRows, BLINDING_LOG_BASIS,
+    blinding_cols_for, AkitaZkConfig, DigitAlphabet, HiddenImage, HiddenRows, BLINDING_LOG_BASIS,
     MIN_RESIDUAL_SIGMA_BINDING_RANK,
 };
 use crate::sis::{
@@ -221,8 +221,11 @@ impl AkitaZkL2Plan {
     /// the block count times the cells per block. Count zero padding in the response
     /// length and SIS widths, but only live witness and pad digits in B².
     /// `pad_digits` includes the mask and operand constants, excluding blinding.
-    /// The committed ranks must cover the resulting collision bound.
+    /// The response must lie in the range that `config`'s residual rank floor
+    /// covered ([`AkitaZkConfig::check_residual_response`]), and the committed
+    /// ranks must cover the resulting collision bound.
     pub fn select_for_residual(
+        config: AkitaZkConfig,
         input: &AkitaZkL2Input,
         witness_len: usize,
         pad_digits: usize,
@@ -251,6 +254,7 @@ impl AkitaZkL2Plan {
             outer_rank,
         };
         let plan = solve_for_dimension(input, d, Some(layout))?;
+        config.check_residual_response(input.modulus, d, plan.n_z, plan.z_linf_bound)?;
         if plan.inner_rank != input.min_inner_rows / d || plan.outer_rank != outer_rank {
             return Err(AkitaError::InvalidSetup(
                 "committed residual ranks do not cover the transport collision bound".into(),

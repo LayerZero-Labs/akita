@@ -84,13 +84,15 @@ Reject arithmetic overflow.
 
 **Schedule search.** Before the pad layout is known,
 `residual_sigma_binding_min_rank` uses the following floors for each matrix
-width, with a minimum rank of two.
+width, with a minimum rank of two. A collision bucket covers every response
+in its range. `AkitaZkConfig::check_residual_response` rejects a response
+outside that range during setup.
 
-| Profile | Source of the floor |
-|---|---|
-| Q64, either D | Squared Euclidean collision bucket `2^71` |
-| Q128, D = 7, d = 128 or 256 | Squared Euclidean collision bucket `2^80` |
-| Other supported Q128 cases | Generated coefficient-bound table for D |
+| Profile | Source of the floor | Responses covered |
+|---|---|---|
+| Q64, either D | Squared Euclidean collision bucket `2^71` | Signed 19-bit coefficients, N ≤ 2^20 |
+| Q128, D = 7, d = 128 or 256 | Squared Euclidean collision bucket `2^80` | Signed 20-bit coefficients, N ≤ 2^27 |
+| Other supported Q128 cases | Generated coefficient-bound table for D | Any |
 
 The Q128 tables use the exact modulus and the local-minimum profile.
 The reference radius is `8 × 53 × 8 × (16^D − 1) / 15`. D selects a
@@ -123,7 +125,8 @@ Require `1 ≤ N ≤ 2^27`, `4 ≤ σ < 2^20`, `H < q` and `β < 2^31`.
 Use the current Euclidean Module-SIS table at squared collision bound
 `(8 × 192)² × H`, where 192 is the lift operator norm bound. Recompute
 blinding columns, dimensions, bounds and ranks until all three ranks
-stabilize. Reject after 16 iterations, on missing table coverage, or if the
+stabilize. Reject after 16 iterations, on missing table coverage, if the
+response leaves the range that the schedule floor covers, or if the
 residual inner or outer rank would have to change. Select a certified
 projection covering N with the default 40-bit honest-abort target.
 The general planner can search dimensions 256 and 512 when unspecified.
