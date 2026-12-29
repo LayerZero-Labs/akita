@@ -66,13 +66,6 @@ impl<F: Field + CanonicalEncoding, E: Field> PadOpening<F, E> {
         &self.witness_digits[..self.params.const_op_digit_offset()]
     }
 
-    /// Slice of `const_ops` digits (`operand_pad_cols * ring_dim`).
-    #[inline]
-    #[must_use]
-    pub fn const_op_digits(&self) -> &[i8] {
-        &self.witness_digits[self.params.const_op_digit_offset()..self.params.mask_g_digit_offset()]
-    }
-
     /// Slice of `dig(g)` digits (`g_mask_cols * ring_dim`).
     #[inline]
     #[must_use]
