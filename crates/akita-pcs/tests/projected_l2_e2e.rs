@@ -18,8 +18,10 @@
 //! own W2R3 schedule with a `Direct` level at its compressed, two-chunk
 //! packed fold 1, drawing certified challenges at the packing subring,
 //! proves and verifies with a packed fold 2 reading the level's wide
-//! witness. Each submodule under `projected_l2_e2e/` holds the rows of one
-//! feature.
+//! witness. The dense `2^26` and one-hot `2^30` schedules with a projected-L2
+//! level at every fold, replayed through the planner, prove and verify
+//! (ignored by default for their size). Each submodule under
+//! `projected_l2_e2e/` holds the rows of one feature.
 
 #![allow(missing_docs)]
 
@@ -240,6 +242,8 @@ mod image_check_retry;
 mod packed_shifts;
 #[path = "projected_l2_e2e/root.rs"]
 mod root;
+#[path = "projected_l2_e2e/study_rows.rs"]
+mod study_rows;
 
 type F = <fp128::Dense as CommitmentConfig>::Field;
 type E = <fp128::Dense as CommitmentConfig>::ExtField;
@@ -292,6 +296,10 @@ const GOLDEN_PLANNED_PACKED: &str = "fp128_onehot_w2r3_planned_projected final=1
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LevelEdit {
     Nothing,
+    /// Gives the level the terminal reads its unshifted stored form at its
+    /// acceptance cap, with A, B and D re-priced, carries its output into
+    /// the terminal and re-prices the terminal ([`reprice_terminal`]).
+    Unshifted,
     /// Shifts the response ([`akita_params::ProjectedL2Params::shift_response`]).
     Response,
     /// Shifts the opening digits `ê`
@@ -306,6 +314,7 @@ impl LevelEdit {
     fn label(self) -> &'static str {
         match self {
             Self::Nothing => "fp128_dense_projected",
+            Self::Unshifted => "fp128_dense_projected_unshifted",
             Self::Response => "fp128_dense_projected_shifted",
             Self::Opening => "fp128_dense_projected_opening_shifted",
             Self::WideOpening => "fp128_dense_projected_wide_opening",
@@ -408,6 +417,22 @@ fn planned_catalog<Cfg: CommitmentConfig>(
             reprice_terminal(&mut planned.schedule, &policy);
         }
     }
+    if edit == LevelEdit::Unshifted {
+        assert_eq!(suffix, ProjectedL2Suffix::Terminal);
+        // A shift lowers its segment's envelope, so the unshifted form
+        // re-prices A, B and D.
+        let params = &mut planned.schedule.recursive_folds[fold_level - 1].params;
+        let stored = params.projected_l2.clone().unwrap();
+        rebuild_stored_form(
+            params,
+            &policy,
+            stored.response_acceptance_cap,
+            stored.response_log_basis,
+            stored.challenge_filter,
+        );
+        carry_output(&mut planned.schedule, &policy, fold_level - 1);
+        reprice_terminal(&mut planned.schedule, &policy);
+    }
     if edit == LevelEdit::WideOpening {
         assert_eq!(suffix, ProjectedL2Suffix::Terminal);
         open_projected_level_at(&mut planned.schedule, &policy, WIDE_OPENING_LOG_BASIS);
@@ -504,6 +529,28 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The multilinear extension of `evals` at `point`, in the Lagrange basis:
+/// the little-endian equality table is the tensor of the tables of the
+/// point's low and high halves, so neither table outgrows the bound
+/// [`lagrange_weights`] enforces.
+fn lagrange_opening(evals: &[F], point: &[F]) -> F {
+    let (low, high) = point.split_at(point.len() / 2);
+    let low = lagrange_weights(low).unwrap();
+    let high = lagrange_weights(high).unwrap();
+    evals
+        .chunks(low.len())
+        .zip(high)
+        .fold(F::from_u64(0), |sum, (chunk, high)| {
+            let inner = chunk
+                .iter()
+                .zip(&low)
+                .fold(F::from_u64(0), |sum, (&value, &weight)| {
+                    sum + weight * value
+                });
+            sum + high * inner
+        })
+}
+
 /// The planned scheme, its prover setup and the CPU backend over it.
 struct Fixture<Cfg: CommitmentConfig> {
     scheme: AkitaCommitmentScheme<Cfg>,
@@ -545,10 +592,7 @@ impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
             )
             .unwrap();
         let commitment = output.committed_group;
-        let opening = evals
-            .iter()
-            .zip(lagrange_weights(&point).unwrap())
-            .fold(F::from_u64(0), |sum, (&value, weight)| sum + weight * value);
+        let opening = lagrange_opening(&evals, &point);
         let group =
             PolynomialGroupClaims::new(point.clone(), vec![opening], commitment.clone()).unwrap();
         let prover_data = SelectedProverOpeningData::from_committed_claims::<Cfg>(
@@ -615,35 +659,55 @@ impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
     }
 }
 
+/// The error of a verifier set up to check its setup obligations, under a
+/// deferred setup policy, on an empty proof of the fixture opening of
+/// `catalog`'s schedule; the policy's accumulator is left with no pending
+/// claim.
+fn deferred_setup_error<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
+    catalog: TrustedScheduleCatalog<Cfg>,
+) -> AkitaError {
+    let fixture = Fixture::<Cfg>::new(catalog);
+    let (commitment, point, opening, prover_data) = fixture.commit();
+    let polynomial = SetupPolynomialId::new::<F, E>(&fixture.setup.expanded, 32).unwrap();
+    let mut accumulator = SetupClaimAccumulator::new(polynomial);
+    let error = fixture
+        .verify(
+            &[],
+            prover_data.selection(),
+            (&commitment, &point, opening),
+            SetupPolicy::Defer(&mut accumulator),
+        )
+        .unwrap_err();
+    assert!(accumulator.into_pending().is_empty());
+    error
+}
+
 /// A verifier set up to check its setup obligations, replaying a level with
 /// its response or opening digits shifted under a deferred setup policy,
 /// refuses the schedule before it reads a proof byte: the level's `ω₀` reads
 /// the relation's setup share, which a deferred contribution leaves to an
-/// external claim. The unshifted schedule reaches the empty proof instead.
+/// external claim. The schedule ending at the level, with the level
+/// unshifted, reaches the empty proof instead.
 #[test]
 fn a_deferred_setup_policy_refuses_a_shifted_level_before_reading_the_proof() {
     common::run_on_large_stack(|| {
-        for edit in [LevelEdit::Nothing, LevelEdit::Response, LevelEdit::Opening] {
-            let shifted = edit != LevelEdit::Nothing;
-            let fixture =
-                Fixture::<Fp128DenseProjected>::new(planned_catalog(ProjectedL2Suffix::Raw, edit));
-            let (commitment, point, opening, prover_data) = fixture.commit();
-            let polynomial = SetupPolynomialId::new::<F, E>(&fixture.setup.expanded, 32).unwrap();
-            let mut accumulator = SetupClaimAccumulator::new(polynomial);
-            let error = fixture
-                .verify(
-                    &[],
-                    prover_data.selection(),
-                    (&commitment, &point, opening),
-                    SetupPolicy::Defer(&mut accumulator),
-                )
-                .unwrap_err();
-            assert_eq!(
-                matches!(error, AkitaError::UnsupportedSchedule(_)),
-                shifted,
-                "{error:?}"
+        let unshifted = deferred_setup_error(planned_catalog::<Fp128DenseProjectedI32Terminal>(
+            ProjectedL2Suffix::Terminal,
+            LevelEdit::Unshifted,
+        ));
+        assert!(
+            !matches!(unshifted, AkitaError::UnsupportedSchedule(_)),
+            "{unshifted:?}"
+        );
+        for edit in [LevelEdit::Response, LevelEdit::Opening] {
+            let shifted = deferred_setup_error(planned_catalog::<Fp128DenseProjected>(
+                ProjectedL2Suffix::Raw,
+                edit,
+            ));
+            assert!(
+                matches!(shifted, AkitaError::UnsupportedSchedule(_)),
+                "{shifted:?}"
             );
-            assert!(accumulator.into_pending().is_empty());
         }
     });
 }
@@ -846,13 +910,26 @@ fn projected_draw(
     );
     lp.own_group_mut().opening.fold_challenge_config = config;
     let acceptance_cap = projected_acceptance_cap(config.challenge_l2_sq_max(), energy).unwrap();
-    attach_stored_form(&mut lp, policy, acceptance_cap, log_basis, filter);
-    price_projected_keys(&mut lp, policy);
-    // A's rank and the level's block count size `t̂` and `ê`, so the stored
-    // form is rebuilt once A, B and D take their ranks and widths.
-    attach_stored_form(&mut lp, policy, acceptance_cap, log_basis, filter);
-    price_projected_keys(&mut lp, policy);
+    rebuild_stored_form(&mut lp, policy, acceptance_cap, log_basis, filter);
     lp
+}
+
+/// Gives `lp` the unshifted stored form of a projected-L2 level of one part
+/// at `acceptance_cap` ([`attach_stored_form`]) with its keys priced under it
+/// ([`price_projected_keys`]). A's rank and the level's block count size `t̂`
+/// and `ê`, so the stored form is rebuilt once A, B and D take their ranks and
+/// widths.
+fn rebuild_stored_form(
+    lp: &mut CommittedGroupParams,
+    policy: &PlannerPolicy,
+    acceptance_cap: u128,
+    log_basis: u32,
+    filter: ChallengeFilter,
+) {
+    for _ in 0..2 {
+        attach_stored_form(lp, policy, acceptance_cap, log_basis, filter);
+        price_projected_keys(lp, policy);
+    }
 }
 
 /// Gives `lp` the stored form of a projected-L2 level of one part at
@@ -994,10 +1071,10 @@ fn honest_source(schedule: &FoldSchedule, policy: &PlannerPolicy, fold: usize) -
 
 /// Makes the projected-L2 level of `schedule`, which its terminal reads,
 /// open at radix `2^log_basis`: the canonical opening depth there and D's
-/// segment width at that depth, the stored form rebuilt over the resized `ê` as one
-/// part ([`attach_stored_form`]) at the planned acceptance cap, response
-/// radix and challenge filter, its keys priced under that form
-/// ([`price_projected_keys`]), and the terminal fitted to the resized witness
+/// segment width at that depth, the unshifted stored form rebuilt over the
+/// resized `ê` as one part at the planned acceptance cap, response radix and
+/// challenge filter, with its keys priced under it ([`rebuild_stored_form`]),
+/// and the terminal fitted to the resized witness
 /// ([`carry_output`]) and re-priced ([`reprice_terminal`]). The level keeps
 /// its reduced evaluation relation, the one under which the prover admits
 /// `i16` opening digits.
@@ -1019,14 +1096,13 @@ fn open_projected_level_at(schedule: &mut FoldSchedule, policy: &PlannerPolicy, 
         ..policy.decomposition
     });
     lp.open_matrix = lp.open_matrix.with_input_width(d_width(lp));
-    attach_stored_form(
+    rebuild_stored_form(
         lp,
         policy,
         planned.response_acceptance_cap,
         planned.response_log_basis,
         planned.challenge_filter,
     );
-    price_projected_keys(lp, policy);
     carry_output(schedule, policy, fold);
     reprice_terminal(schedule, policy);
 }
