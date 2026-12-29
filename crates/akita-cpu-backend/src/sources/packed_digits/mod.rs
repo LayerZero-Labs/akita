@@ -13,6 +13,7 @@ pub(crate) use writer::PackedSignedDigitWriter;
 use std::{iter::FusedIterator, ops::Range};
 
 use akita_error::{checked, AkitaError};
+use akita_types::Secret;
 #[cfg(feature = "parallel")]
 use rayon::prelude::{IntoParallelIterator, ParallelIterator};
 use zeroize::Zeroize;
@@ -275,7 +276,7 @@ impl<'a> PackedSignedDigitView<'a> {
                 );
             }
             let mut bounds = SignedDigitBounds::ZERO;
-            let mut decoded = [0i8; 4096];
+            let mut decoded = Secret::new([0i8; 4096], self.secret);
             for offset in (start..end).step_by(decoded.len()) {
                 let count = (end - offset).min(decoded.len());
                 self.decode_validated_range(offset, &mut decoded[..count]);

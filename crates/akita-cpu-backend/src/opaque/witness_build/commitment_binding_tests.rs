@@ -203,7 +203,7 @@ fn d_hiding_randomness_randomizes_witness_assembly_and_leaves_clear_untouched() 
 
 #[test]
 fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
-    use super::super::assembly::finish_cpu_recursive_witness_with_geometry;
+    use super::super::assembly::finish_cpu_recursive_witness;
     use super::super::begin_cpu_recursive_witness;
     use crate::commitment::{
         CommitmentExecutionPlan, CommitmentExecutor, CommitmentSource, ResidentStatePolicy,
@@ -484,7 +484,7 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
         }
         let fold_input =
             RecursiveWitnessFoldInput::new(fold, GroupFoldChallenges::EvaluationTrace(challenges));
-        let witness = finish_cpu_recursive_witness_with_geometry(
+        let witness = finish_cpu_recursive_witness(
             &backend,
             prepared,
             build_handle,

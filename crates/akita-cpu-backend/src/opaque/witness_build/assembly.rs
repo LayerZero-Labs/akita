@@ -166,29 +166,10 @@ where
     ))
 }
 
+/// Finish the witness that `begin_cpu_recursive_witness` started.
+/// `expected_logical_len` and `commitment_ring_dimension` come from the
+/// validated recursive witness plan.
 pub(crate) fn finish_cpu_recursive_witness<F, E>(
-    backend: &crate::opaque::CpuBackend<F, E>,
-    prepared: &crate::opaque::CpuPreparedSetup<F>,
-    build_handle: crate::opaque::CpuWitnessBuildHandle<F>,
-    fold_inputs: Vec<crate::opaque::RecursiveWitnessFoldInput<crate::opaque::CpuAcceptedFold<F>>>,
-    relation: &RingRelationInstance<F>,
-    plan: &crate::opaque::ValidatedRecursiveWitnessPlan<'_, F>,
-) -> Result<crate::opaque::CpuWitnessHandle, AkitaError>
-where
-    F: Field + CanonicalEncoding + AkitaSerialize + Ring + Send + Sync + 'static,
-{
-    finish_cpu_recursive_witness_with_geometry(
-        backend,
-        prepared,
-        build_handle,
-        fold_inputs,
-        relation,
-        plan.logical_len(),
-        plan.commitment_ring_dimension(),
-    )
-}
-
-pub(super) fn finish_cpu_recursive_witness_with_geometry<F, E>(
     backend: &crate::opaque::CpuBackend<F, E>,
     prepared: &crate::opaque::CpuPreparedSetup<F>,
     build_handle: crate::opaque::CpuWitnessBuildHandle<F>,

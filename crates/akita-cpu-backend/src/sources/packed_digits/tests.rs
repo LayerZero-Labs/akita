@@ -583,3 +583,17 @@ fn secrecy_propagates_through_views_and_secret_bounds_ignore_observed_extrema() 
         assert_eq!(secret_out, clear_out, "bit_width={bit_width}");
     }
 }
+
+#[test]
+fn secret_storage_equality_matches_byte_equality() {
+    let bytes = |values: &[u8], secret: bool| {
+        let mut storage = storage::PackedStorage::allocate_zeroed(values.len(), secret);
+        storage.make_mut().copy_from_slice(values);
+        storage
+    };
+    for (left, right) in [(true, true), (true, false), (false, true), (false, false)] {
+        assert!(bytes(&[1, 2, 3], left) == bytes(&[1, 2, 3], right));
+        assert!(bytes(&[1, 2, 3], left) != bytes(&[1, 2, 4], right));
+        assert!(bytes(&[1, 2, 3], left) != bytes(&[1, 2], right));
+    }
+}

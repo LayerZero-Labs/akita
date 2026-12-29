@@ -308,7 +308,8 @@ where
             build_handle,
             fold_inputs,
             relation,
-            plan,
+            plan.logical_len(),
+            plan.commitment_ring_dimension(),
         )?;
         witness_handle.initialize_relation_plan(relation, &level)?;
         witness_handle.set_operation_binding(self.next_binding(parent_binding)?);
