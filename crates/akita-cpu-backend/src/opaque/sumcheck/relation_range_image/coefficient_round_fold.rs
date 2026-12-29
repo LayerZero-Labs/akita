@@ -82,7 +82,10 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         next_alpha_factor: &[E],
         challenge: E,
     ) -> (Vec<E>, NormRoundTerms<'_, E>, RoundMessage<E>) {
-        let recovery = self.split_eq.prepare_linear_q_recovery();
+        let recovery = self
+            .split_eq
+            .round()
+            .and_then(|round| round.prepare_linear_q_recovery());
         let (output, norm, relation) = if recovery.is_some() {
             self.fuse_folded_coefficients_with::<true, false>(
                 folded_witness,
@@ -112,7 +115,10 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         next_alpha_factor: &[E],
         challenge: E,
     ) -> (Vec<E>, NormRoundTerms<'_, E>) {
-        let recovery = self.split_eq.prepare_linear_q_recovery();
+        let recovery = self
+            .split_eq
+            .round()
+            .and_then(|round| round.prepare_linear_q_recovery());
         let (output, norm, _) = if recovery.is_some() {
             self.fuse_folded_coefficients_with::<true, true>(
                 folded_witness,
@@ -145,7 +151,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         debug_assert_eq!(next_alpha_factor.len(), next_coeff_count);
         debug_assert_eq!(folded_witness.len(), self.live_lane_count * old_coeff_count);
 
-        let (e_first, e_second) = self.split_eq.remaining_eq_tables();
+        let (e_first, e_second) = (self.split_eq.e_in_current(), self.split_eq.e_out_current());
         let first_bits = e_first.len().trailing_zeros() as usize;
         let next_coefficient_half = next_coeff_count / 2;
         let block_size = e_first.len().min(next_coefficient_half);

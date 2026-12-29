@@ -102,8 +102,8 @@ impl<E: Field> SetupQuery<E> {
                     .split_at_checked(bits)
                     .ok_or(AkitaError::InvalidProof)?;
                 vec![(
-                    EqPolynomial::evals(low)?,
-                    EqPolynomial::evals(high)?,
+                    eq_evals(low)?,
+                    eq_evals(high)?,
                     polynomial.field_len() / coefficient_len,
                 )]
             }

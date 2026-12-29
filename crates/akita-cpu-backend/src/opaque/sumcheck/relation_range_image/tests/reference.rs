@@ -108,7 +108,7 @@ fn check_configuration(coefficient_bits: usize, live_lanes: usize, mode: WeightM
             RelationWeightFactorization::new(common, lanes).unwrap(),
         ),
     };
-    let mut range = EqPolynomial::evals(&point).unwrap();
+    let mut range = eq_evals(&point).unwrap();
     for weight in &mut range {
         *weight *= gamma;
     }
@@ -127,7 +127,7 @@ fn check_configuration(coefficient_bits: usize, live_lanes: usize, mode: WeightM
         let binary_point = (0..num_vars)
             .map(|i| F::from_u64(71 + 11 * i as u64))
             .collect::<Vec<_>>();
-        let binary_eq = EqPolynomial::evals(&binary_point).unwrap();
+        let binary_eq = eq_evals(&binary_point).unwrap();
         let rho = F::from_u64(83);
         for interval in &intervals {
             for i in interval.clone() {
@@ -271,11 +271,11 @@ fn check_response_norm_source(basis: usize, with_trace: bool, wide_digits: bool)
     let relation_lane_weights = (0..1usize << lane_bits)
         .map(|index| F::from_u64(173 + 13 * index as u64))
         .collect::<Vec<_>>();
-    let coefficient_weights = EqPolynomial::evals(&point[..coefficient_bits]).unwrap();
+    let coefficient_weights = eq_evals(&point[..coefficient_bits]).unwrap();
     let norm_lane_weights = (0..live_lane_count)
         .map(|lane| {
             let high_point = &point[coefficient_bits..];
-            let equality = EqPolynomial::evals(high_point).unwrap();
+            let equality = eq_evals(high_point).unwrap();
             equality[lane]
         })
         .collect::<Vec<_>>();
@@ -320,7 +320,7 @@ fn check_response_norm_source(basis: usize, with_trace: bool, wide_digits: bool)
     for (weight, &linear_weight) in relation.iter_mut().zip(&linear) {
         *weight += linear_weight;
     }
-    let equality = EqPolynomial::evals(&point).unwrap();
+    let equality = eq_evals(&point).unwrap();
     let range_image_evaluation = padded_witness
         .iter()
         .zip(&equality)

@@ -1,6 +1,6 @@
 //! Prepared ring-switch relation evaluator and its public replay inputs.
 
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals_prefix;
 use akita_algebra::ring::scalar_powers;
 use akita_challenges::Challenges;
 use akita_error::AkitaError;
@@ -165,7 +165,7 @@ where
         return Err(AkitaError::InvalidProof);
     }
 
-    let eq_tau1: std::sync::Arc<[E]> = EqPolynomial::evals_prefix(tau1, rows)?.into();
+    let eq_tau1: std::sync::Arc<[E]> = eq_evals_prefix(tau1, rows)?.into();
 
     let order = opening_batch.root_group_order()?;
     if order
