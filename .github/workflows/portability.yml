@@ -113,11 +113,12 @@ jobs:
         run: |
           cargo test --release -p akita-cpu-backend --lib windowed_accum::tests
           cargo test --release -p akita-cpu-backend --lib poly_helpers::tests::partitioned_fold
+      # This step runs on every runner. The required-backend check fails the
+      # job, rather than skipping these tests, when the runner lacks AVX2.
       - name: Run native x86 projection tests
         env:
           AKITA_REQUIRE_PROJECTION_BACKEND: Avx2
           RUSTFLAGS: -D warnings -C target-cpu=native
-        if: steps.cpu.outputs.avx2 == 'true'
         run: cargo test --release -p akita-projection --features simd --lib
 
   avx512-ifma:

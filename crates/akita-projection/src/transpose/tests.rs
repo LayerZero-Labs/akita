@@ -373,50 +373,6 @@ fn batched_limb_kernels_match_portable_across_row_and_column_tails() {
 }
 
 #[test]
-#[ignore = "single-threaded release timing for the two verifier entry points"]
-fn bench_verifier_transpose() {
-    use core::hint::black_box;
-    use std::time::{Duration, Instant};
-
-    const SAMPLES: usize = 101;
-    for nu_z in [18, 20, 22, 24] {
-        let plan = ProjectionPlan::select(nu_z, 1u128 << 60, 1_000_000, 40).unwrap();
-        let seed = [0x42; 32];
-        let lambda = deterministic_field_vec(plan.num_outputs(), 1000);
-        let r = deterministic_field_vec(nu_z as usize, 2000);
-        let streaming =
-            || black_box(eval_transpose_at_point(&plan, black_box(seed), &lambda, &r).unwrap());
-        let materialized = || {
-            black_box(
-                Projection::sample(plan, black_box(seed))
-                    .eval_transpose_at_point(&lambda, &r)
-                    .unwrap(),
-            )
-        };
-        for _ in 0..10 {
-            assert_eq!(streaming(), materialized());
-        }
-        let mut stream_times = [Duration::ZERO; SAMPLES];
-        let mut sampled_times = [Duration::ZERO; SAMPLES];
-        for (stream_time, sample_time) in stream_times.iter_mut().zip(&mut sampled_times) {
-            let start = Instant::now();
-            streaming();
-            *stream_time = start.elapsed();
-            let start = Instant::now();
-            materialized();
-            *sample_time = start.elapsed();
-        }
-        stream_times.sort_unstable();
-        sampled_times.sort_unstable();
-        std::println!(
-            "nu_z={nu_z} streaming={:.3} us materialized={:.3} us",
-            stream_times[SAMPLES / 2].as_secs_f64() * 1e6,
-            sampled_times[SAMPLES / 2].as_secs_f64() * 1e6,
-        );
-    }
-}
-
-#[test]
 fn transpose_rejects_mismatched_dimensions() {
     let plan = ProjectionPlan::select(10, 1u128 << 50, 1000, 40).unwrap();
     let seed = [0x99; 32];
