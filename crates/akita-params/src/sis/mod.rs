@@ -35,6 +35,7 @@ mod l2_table;
 pub mod norm_bound;
 mod onehot_source;
 mod physical_l2;
+pub mod sigma_binding;
 
 pub use ajtai_key::{
     ceil_supported_linf_bound, min_secure_rank, sis_table_key_for_linf_bound,
