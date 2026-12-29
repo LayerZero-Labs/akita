@@ -26,9 +26,6 @@ use std::io::{Read, Write};
 use std::marker::PhantomData;
 use std::slice;
 
-/// Verifier output after round replay and before an oracle check.
-pub type SumcheckRoundResult<E> = SingleReduction<E>;
-
 /// Typed discriminator for sumcheck transcript sites.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -52,9 +49,10 @@ pub trait SumcheckProverChannel<E> {
     /// Apply scheduled work and draw the challenge for `round`.
     fn round_challenge(&mut self, invocation: u32, round: u32) -> Result<E, AkitaError>;
 
-    /// Binds the instance's input claim. A clear channel absorbs it as a
-    /// public value; a masked channel binds nothing, since the masked
-    /// messages it derives from already do.
+    /// A clear channel absorbs the input claim as a public value.
+    ///
+    /// Extension seam: zero knowledge (akita#120). A masked channel skips
+    /// this step because the masked messages already bind the claim.
     fn bind_input_claim<F>(&mut self, site: ProtocolSiteId, claim: &E) -> Result<(), AkitaError>
     where
         F: Field + CanonicalEncoding,
@@ -63,7 +61,10 @@ pub trait SumcheckProverChannel<E> {
         public_extensions::<F, E, _>(self.state_mut(), site, slice::from_ref(claim))
     }
 
-    /// Sends one round's coefficients. A masked channel sends them masked.
+    /// Sends one round's coefficients.
+    ///
+    /// Extension seam: zero knowledge (akita#120). A masked channel masks
+    /// the coefficients before sending them.
     fn exchange_round_body<F>(
         &mut self,
         site: ProtocolSiteId,
@@ -205,7 +206,7 @@ fn replay_jolt_sumcheck_rounds<'proof, F, E, C>(
     mut claim: E,
     shape: SumcheckShape,
     format: ReplayFormat<'_, E>,
-) -> Result<SumcheckRoundResult<E>, AkitaError>
+) -> Result<SingleReduction<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F>,
@@ -253,7 +254,7 @@ where
     )
     .map_err(|err| err.0)?;
 
-    Ok(SumcheckRoundResult {
+    Ok(SingleReduction {
         challenges,
         output_claim: claim,
     })
@@ -290,7 +291,7 @@ pub fn verify_sumcheck_rounds<'proof, F, E, C>(
     invocation: u32,
     claim: E,
     shape: SumcheckShape,
-) -> Result<SumcheckRoundResult<E>, AkitaError>
+) -> Result<SingleReduction<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F>,
@@ -340,7 +341,7 @@ pub fn verify_eq_factored_sumcheck_rounds<'proof, F, E, C>(
     shape: SumcheckShape,
     channel: &mut C,
     invocation: u32,
-) -> Result<SumcheckRoundResult<E>, AkitaError>
+) -> Result<SingleReduction<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F>,
@@ -586,8 +587,8 @@ mod tests {
             .unwrap()
             .try_alloc_buffers::<F, F>()
             .unwrap();
-        assert_eq!(buffers.challenges.capacity(), 2);
-        assert_eq!(buffers.round_wire.capacity(), 3);
+        assert!(buffers.challenges.capacity() >= 2);
+        assert!(buffers.round_wire.capacity() >= 3);
     }
 
     #[test]

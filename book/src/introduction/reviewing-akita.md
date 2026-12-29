@@ -58,13 +58,14 @@ or prover implementation.
 | external `jolt-field` and `akita-algebra` | Field, ring, transform, and polynomial arithmetic |
 | `akita-serialization` | Canonical encoding and checked decoding |
 | `akita-transcript` and `akita-challenges` | Instance binding and challenge derivation |
-| external `jolt-sumcheck` | Shared single-instance sumcheck drivers (wired through `akita-types` and `akita-prover`) |
-| `akita-types` | Public proof, setup, schedule, commitment, and claim shapes |
+| external `jolt-sumcheck` | Single-instance sumcheck shapes and verifier traversal |
+| external `jolt-poly` | Sumcheck round evaluation |
+| `akita-types` | Public proof, setup, schedule, commitment, and claim shapes. Sumcheck proof containers and replay adapter. |
 | `akita-planner` | Offline schedule search and cost evaluation |
 | `akita-schedules` | External schedule artifact decoding, admission, and lookup |
 | `akita-config` | Concrete policy and schedule admission |
 | `akita-setup` | Public setup construction and setup artifacts |
-| `akita-prover` | Commitment and proof generation |
+| `akita-prover` | Commitment and proof generation, including both sumcheck prover loops |
 | `akita-verifier` | Proof replay and rejection of invalid statements |
 | `akita-pcs` | End to end orchestration and broad public exports |
 
