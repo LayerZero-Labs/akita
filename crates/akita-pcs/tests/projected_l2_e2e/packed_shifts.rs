@@ -17,12 +17,12 @@ use akita_params::{
 /// Commitment digest, proof length and proof digest of the fixture opening on
 /// the checked-in dense schedule with its packed fold 1 and reduced fold 2
 /// shifted.
-const GOLDEN_PACKED_AND_REDUCED_SHIFTED: &str = "fp128_dense_packed_and_reduced_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=77150 proof=031b3a08fca847f34623c81b08cd4bbb6a9b38412074edac525e82efa1f09239";
+const GOLDEN_PACKED_AND_REDUCED_SHIFTED: &str = "fp128_dense_packed_and_reduced_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=77146 proof=0cb89bb7c98adad9520724a19b6073692a0d483dbc157a9150ab1e26d52df282";
 
 /// Commitment digest, proof length and proof digest of the fixture opening on
 /// the planned dense schedule with its projected root and packed fold 1
 /// shifted.
-const GOLDEN_ROOT_AND_PACKED_SHIFTED: &str = "fp128_dense_root_and_packed_shifted final=16:1 commitments=7eb0f43ee055e30c1a32a4dc60810f1a6c626b54b9cc539a3cb48d5a61a7ff39 proof_len=76328 proof=afc3fd0fbca55ccc605ba77f720738cf76c3a9f9fe36ea6ad1b117933cbed53c";
+const GOLDEN_ROOT_AND_PACKED_SHIFTED: &str = "fp128_dense_root_and_packed_shifted final=16:1 commitments=8ae7cc1af24acebcb8a098af80382b2afa9d4ccbde5f7f6651798b2d3c36aa20 proof_len=82444 proof=624beb1d83a738e0371df9dcf4a54acec89e0a5a74a92da5d1de8f677da08734";
 
 /// Commitment digest, proof length and proof digest of the opening on the
 /// checked-in dense nv14 schedule with its fold-2 `ê` and `t̂` shifted under
