@@ -80,12 +80,22 @@ fn direct_response_shape(d_a: usize, width: usize) -> Result<PhysicalL2NormProof
 /// Whether a projected-L2 form takes the shifts and flip bit its level
 /// admits ([`ProjectedLevel::shift`]), each shifted field segment at the
 /// depth it stores ([`ProjectedLevel::field_depths`]). The planner offers
-/// each form both ways: a shift lowers its segment's envelope, and its
+/// each form every way: a shift lowers its segment's envelope, and its
 /// message, and a carry plane's digits, cost bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FormShifts {
     Unshifted,
+    /// Every shift the level admits except a field segment's that needs a
+    /// carry plane: that segment stays unshifted at its canonical depth.
+    CanonicalDepths,
     Admitted,
+}
+
+impl FormShifts {
+    /// Whether the form takes shifts.
+    fn shifts(self) -> bool {
+        self != Self::Unshifted
+    }
 }
 
 /// The digit counts a level's opening digits `ê` and inner-image digits
@@ -165,7 +175,7 @@ impl ProjectedLevel<'_> {
             }
             Err(error) => return Err(error),
         };
-        if shifts == FormShifts::Admitted && !self.shift(params)? {
+        if shifts.shifts() && !self.shift(params)? {
             return Ok(None);
         }
         Ok(Some(()))
@@ -200,8 +210,8 @@ impl ProjectedLevel<'_> {
     /// digits of the opening radix: a segment the level may shift stores
     /// [`shifted_field_segment_digits`] in a shifted form, a carry plane past
     /// the canonical depth where a top-carry shift leaves the balanced range;
-    /// every other segment, and every segment of an unshifted form, the
-    /// canonical depth.
+    /// every other segment, and every segment of an unshifted or a
+    /// canonical-depth form, the canonical depth.
     fn field_depths(&self, shifts: FormShifts, canonical: GadgetDigits) -> FieldDepths {
         let modulus = self.policy.sis_modulus_profile.modulus();
         let depth = |cells| match shifts {
@@ -471,10 +481,19 @@ impl RecursiveCandidateContext<'_, '_> {
         };
         let canonical = GadgetDigits::new(self.request.log_basis_open, geometry.num_digits_open);
         let mut projected = Vec::new();
-        for shifts in [FormShifts::Unshifted, FormShifts::Admitted] {
-            let Some(geometry) =
-                self.geometry_at_field_depths(geometry, level.field_depths(shifts, canonical))
-            else {
+        let canonical_depths = level.field_depths(FormShifts::Unshifted, canonical);
+        for shifts in [
+            FormShifts::Unshifted,
+            FormShifts::CanonicalDepths,
+            FormShifts::Admitted,
+        ] {
+            let depths = level.field_depths(shifts, canonical);
+            // Where no shifted segment carries a plane, the canonical-depth
+            // form is the admitted one.
+            if shifts == FormShifts::Admitted && depths == canonical_depths {
+                continue;
+            }
+            let Some(geometry) = self.geometry_at_field_depths(geometry, depths) else {
                 continue;
             };
             let probe_core = geometry.clone().into_core(fold_digits, probe_inner);

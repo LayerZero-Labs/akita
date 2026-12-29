@@ -405,6 +405,37 @@ fn a_shifted_form_stores_a_carry_plane_where_a_top_carry_shift_is_unbalanced() {
     }
 }
 
+/// Beside the carry-plane form, a level offers the form that takes every
+/// other shift and leaves the segment that would carry a plane unshifted at
+/// its canonical depth: at opening radix `2^4` over fp128, a form that shifts
+/// the response but not the opening digits, which stores 32 of them.
+#[test]
+fn a_level_offers_its_shifts_without_a_carry_plane() {
+    let Some(policy) = placed_policy(
+        ProjectedResponseDigits::DigitNorm {
+            fold_digits: 2,
+            log_basis: 8,
+        },
+        2,
+    ) else {
+        return;
+    };
+    let forms = projected(planned_folds(RecursiveCandidateRequest {
+        log_basis_open: 4,
+        ..level_request(&policy, 2, 494_848, None)
+    }));
+    let canonical_depth_shifted = forms.iter().filter(|fold| {
+        let shifts = fold.params.projected_l2.as_ref().unwrap().shifts;
+        shifts.response && !shifts.opening
+    });
+    let mut offered = false;
+    for fold in canonical_depth_shifted {
+        offered = true;
+        assert_eq!(fold.params.open().digits.num_digits, 32);
+    }
+    assert!(offered);
+}
+
 /// Both fold paths and the combined view plan the same projected-L2 forms at
 /// a placed level, whichever split retention the search asks for.
 #[test]
