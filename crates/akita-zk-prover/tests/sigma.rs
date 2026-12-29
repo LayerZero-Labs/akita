@@ -247,33 +247,6 @@ fn check_sigma<
     ));
 }
 
-#[cfg(feature = "parallel")]
-#[test]
-fn parallel_sigma_linear_map_matches_sequential() {
-    let mut pad_layout = PadLayout::new(4, 1).unwrap();
-    pad_layout.operand_pads = vec![PadIndex(0), PadIndex(1)];
-    let pad_setup = PadCommitmentSetup::<F>::for_layout([0x51; 32], 128, 2, &pad_layout).unwrap();
-    assert!(pad_setup.params().total_cols > 16);
-    let first_msg_len = SigmaWitnessLayout::required_v_len(None, &pad_setup.params()).unwrap();
-    let first_message =
-        FirstMessageCommitSetup::<_, 128, 32, 16, 6, { Q128Profile::FIRST_MSG_SLICES }>::new(
-            [0x52; 32],
-            first_msg_len,
-        )
-        .unwrap();
-    let layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_message).unwrap();
-    let coords: Vec<i32> = (0..layout.n_z)
-        .map(|i| (i as i32).wrapping_mul(1_234_567) >> 3)
-        .collect();
-    let sequential = apply_linear_map_n_i32(&coords, &layout, None, &pad_setup).unwrap();
-    let parallel = akita_constant_time::run_secret(|| {
-        apply_linear_map_n_i32(&coords, &layout, None, &pad_setup)
-    })
-    .unwrap()
-    .unwrap();
-    assert_eq!(parallel, sequential);
-}
-
 #[test]
 fn standalone_sigma_transcript_rejects_residual_mutations() {
     let domain = b"akita-zk-residual-binding";

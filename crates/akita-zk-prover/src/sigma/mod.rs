@@ -24,6 +24,4 @@ mod quadratic;
 use quadratic::eval_lambda_tot_r64;
 pub(crate) use quadratic::{eval_pair_xy_r64, eval_residual_mle_r64_i32, PadRingValues};
 mod prover;
-#[doc(hidden)]
-pub use prover::apply_linear_map_n_i32;
 pub use prover::{prove_sigma, SigmaProverOutput, SigmaTimings};

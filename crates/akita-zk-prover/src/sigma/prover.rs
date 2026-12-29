@@ -41,7 +41,7 @@ pub struct SigmaTimings {
 }
 
 /// Compute `f = opening_matrix * v_full` (`f_res_inner || f_res_outer || f_pad`) on a full Group-0 vector `v_full: &[i32]`.
-pub fn apply_linear_map_n_i32<
+pub(crate) fn apply_linear_map_n_i32<
     F: Field + CanonicalEncoding,
     E: jolt_field::ExtField<F>,
     const D1: usize,
@@ -700,6 +700,35 @@ mod tests {
             F::dot_product(&weights, &actual),
             F::dot_product(&adjoint, &x)
         );
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn parallel_sigma_linear_map_matches_sequential() {
+        use akita_zk_common::{AkitaZkProfile, Q128Profile};
+        use jolt_zk::masking::PadLayout;
+        type F = Prime128Offset6A23801F;
+        let mut pad_layout = PadLayout::new(4, 1).unwrap();
+        pad_layout.operand_pads = vec![PadIndex(0), PadIndex(1)];
+        let pad_setup =
+            PadCommitmentSetup::<F>::for_layout([0x51; 32], 128, 2, &pad_layout).unwrap();
+        assert!(pad_setup.params().total_cols > 16);
+        let first_msg_len = SigmaWitnessLayout::required_v_len(None, &pad_setup.params()).unwrap();
+        let first_message =
+            FirstMessageCommitSetup::<_, 128, 32, 16, 6, { Q128Profile::FIRST_MSG_SLICES }>::new(
+                [0x52; 32],
+                first_msg_len,
+            )
+            .unwrap();
+        let layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_message).unwrap();
+        let coords: Vec<i32> = (0..layout.n_z)
+            .map(|i| (i as i32).wrapping_mul(1_234_567) >> 3)
+            .collect();
+        let sequential = apply_linear_map_n_i32(&coords, &layout, None, &pad_setup).unwrap();
+        let parallel = run_secret(|| apply_linear_map_n_i32(&coords, &layout, None, &pad_setup))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parallel, sequential);
     }
 
     #[test]
