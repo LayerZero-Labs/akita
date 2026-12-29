@@ -20,7 +20,7 @@ use akita_params::OpeningScheduleSelection;
 use akita_transcript::{CommitmentDigest, ProverChannel};
 use akita_types::zk::{ImageCompressor, Secret, Wipe};
 use akita_types::{
-    check_range_leaf, AkitaSetupDescriptor, FoldedStage2Weights, MaskedOpeningClaims,
+    check_range_leaf, AkitaSetupDescriptor, BoundMaskedClaims, FoldedStage2Weights,
     MaskedProverChannel, ProverGrinding,
 };
 use jolt_field::AdditiveGroup;
@@ -170,9 +170,9 @@ impl<F: Field> SuccessorPayload<F> for CutPayload<'_, F> {
 /// sending every witness-dependent message masked by `pads` on `state`, and
 /// stops after the cut level's Stage 2.
 ///
-/// `openings` are the statement claims as affine forms over the pads, in
-/// group order; each must decode under `pads` to the claim in `opening`. The
-/// result is the cut's [`ResidualOpening`] and Akita's auxiliary values in a
+/// `masked` holds the statement claims that [`akita_types::mask_and_bind_claims`]
+/// bound into `state` right after `pads` absorbed the pad commitment; each
+/// must decode under `pads` to the claim in `opening`. The result is the cut's [`ResidualOpening`] and Akita's auxiliary values in a
 /// wiping [`Secret`], in slot order: the Stage-1 leaf check's one
 /// auxiliary slot per masked level.
 ///
@@ -186,7 +186,7 @@ impl<F: Field> SuccessorPayload<F> for CutPayload<'_, F> {
 /// [`AkitaError::InvalidSetup`] or [`AkitaError::UnsupportedSchedule`] if the
 /// selected schedule is not an admitted zero-knowledge schedule,
 /// [`AkitaError::InvalidInput`] if `opening` carries a nonempty setup batch
-/// or `openings` do not decode to the claims,
+/// or `masked` does not decode to the claims,
 /// [`AkitaError::Internal`] on a caught prover panic, and the fold prover's
 /// errors otherwise.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -196,7 +196,7 @@ pub fn prove_masked_prefix<Cfg, B, O>(
     backend: &B,
     prefixes: &SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
     opening: SelectedProverOpeningData<'_, Cfg::ExtField, B::CommitmentHandle, Cfg::Field>,
-    openings: &MaskedOpeningClaims<Cfg::ExtField>,
+    masked: &BoundMaskedClaims<Cfg::ExtField>,
     pads: &mut CommittedPads<Cfg::ExtField, O>,
     state: &mut ProverChannel,
     compression: &dyn ImageCompressor<Cfg::Field>,
@@ -255,6 +255,7 @@ where
             )
             .into());
         }
+        let openings = masked.openings();
         let base_pads = pads.layout().auxiliary.start;
         let entry_cursor = pads.mask(&[])?.0.start;
         if entry_cursor > base_pads {

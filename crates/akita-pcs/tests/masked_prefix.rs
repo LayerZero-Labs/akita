@@ -26,8 +26,8 @@ use akita_transcript::{new_prover_channel, new_verifier_channel, PadSlots, Proto
 use akita_types::opening_claims::wiped_evaluations;
 use akita_types::zk::{CompressedImage, ImageCompression, ImageCompressor, Wipe};
 use akita_types::{
-    FoldedStage2Weights, GroupBatchStatement, MaskedOpeningClaims, OpeningClaims,
-    PolynomialGroupClaims,
+    bind_masked_claims, mask_and_bind_claims, FoldedStage2Weights, GroupBatchStatement,
+    MaskedOpeningClaims, OpeningClaims, PolynomialGroupClaims,
 };
 use akita_verifier::{MaskedPrefixLayout, SetupPolicy};
 use jolt_field::{CanonicalEncoding, One, Ring, Zero};
@@ -476,24 +476,24 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             .collect();
         let run_salt = [0x35u8; 32];
         let pad_commitment = [0x42u8; 32];
-        let mut pads = CommittedPads::uncommitted(layout.clone(), pad_values).unwrap();
-        let (prover_claim_slots, masked_evals) = pads.mask(&evaluations).unwrap();
-        assert_eq!(prover_claim_slots, claim_slots);
+        let mut prover_state = new_prover_channel(DOMAIN);
+        JoltTranscript::append(&mut prover_state, &run_salt);
+        let mut pads = CommittedPads::commit(
+            layout.clone(),
+            pad_values,
+            (),
+            &pad_commitment,
+            &mut prover_state,
+        )
+        .unwrap();
+        let (masked_claims, masked_evals) =
+            mask_and_bind_claims::<F, F, _, _>(&mut prover_state, &mut pads, &evaluations).unwrap();
         let masked_openings: MaskedOpeningClaims<F> = masked_evals
             .iter()
             .enumerate()
-            .map(|(i, &m)| AffineRow::masked(m, PadIndex(prover_claim_slots.start + i)))
+            .map(|(i, &m)| AffineRow::masked(m, PadIndex(claim_slots.start + i)))
             .collect();
-
-        let mut prover_state = new_prover_channel(DOMAIN);
-        JoltTranscript::append(&mut prover_state, &run_salt);
-        JoltTranscript::append(&mut prover_state, &pad_commitment);
-        akita_transcript::public_extensions::<F, F, _>(
-            &mut prover_state,
-            ProtocolSiteId::default(),
-            &masked_evals,
-        )
-        .unwrap();
+        assert_eq!(masked_claims.openings(), &masked_openings);
         // Verify that masked proving emits zero witness-energy or response-model
         // diagnostics, even under an INFO subscriber.
         let energy_events = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -526,7 +526,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 &backend,
                 &prefixes,
                 opening_data,
-                &masked_openings,
+                &masked_claims,
                 &mut pads,
                 &mut prover_state,
                 &compressor,
@@ -645,14 +645,9 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         let read_statement = |state: &mut akita_transcript::VerifierChannel<'_>, layout| {
             JoltTranscript::append(state, &run_salt);
             let mut view = CommittedPadsView::receive(layout, pad_commitment, state);
-            assert_eq!(view.take(NUM_POLYS).unwrap(), prover_claim_slots);
-            akita_transcript::public_extensions::<F, F, _>(
-                state,
-                ProtocolSiteId::default(),
-                &masked_evals,
-            )
-            .unwrap();
-            view
+            let masked = bind_masked_claims::<F, F, _, _>(state, &mut view, &masked_evals).unwrap();
+            assert_eq!(masked, masked_claims);
+            (view, masked)
         };
         let read_auxiliary = |state: &mut akita_transcript::VerifierChannel<'_>| {
             akita_transcript::receive_field_group::<F>(
@@ -662,13 +657,13 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             )
         };
         let replay = |state: &mut akita_transcript::VerifierChannel<'_>| {
-            let mut view = read_statement(state, layout.clone());
+            let (mut view, masked) = read_statement(state, layout.clone());
             let prefix = verifier
                 .verify_masked_prefix(
                     state,
                     &mut view,
                     make_verify_statement(),
-                    masked_openings.clone(),
+                    masked,
                     &compressor,
                     BasisMode::Lagrange,
                 )
@@ -703,12 +698,12 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         assert_eq!(weights.levels().len(), zk_cfg.cut_level() as usize + 1);
         let lower = |weights: &FoldedStage2Weights<E>| {
             let mut state = new_verifier_channel(DOMAIN, &proof_bytes);
-            let mut view = read_statement(&mut state, layout.clone());
+            let (mut view, masked) = read_statement(&mut state, layout.clone());
             let prefix = verifier.lower_proved_masked_prefix(
                 &mut state,
                 &mut view,
                 make_verify_statement(),
-                masked_openings.clone(),
+                masked,
                 &compressor,
                 BasisMode::Lagrange,
                 weights,
@@ -810,13 +805,13 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             let mut shifted_layout = layout.clone();
             shifted_layout.auxiliary.start -= 1;
             let mut bad_state = new_verifier_channel(DOMAIN, &proof_bytes);
-            let mut bad_pads = read_statement(&mut bad_state, shifted_layout);
+            let (mut bad_pads, masked) = read_statement(&mut bad_state, shifted_layout);
             let err = verifier
                 .verify_masked_prefix(
                     &mut bad_state,
                     &mut bad_pads,
                     make_verify_statement(),
-                    masked_openings.clone(),
+                    masked,
                     &compressor,
                     BasisMode::Lagrange,
                 )
@@ -893,13 +888,13 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         {
             let truncated = &proof_bytes[..prefix_len - 1];
             let mut state = new_verifier_channel(DOMAIN, truncated);
-            let mut view = read_statement(&mut state, layout.clone());
+            let (mut view, masked) = read_statement(&mut state, layout.clone());
             assert!(verifier
                 .verify_masked_prefix(
                     &mut state,
                     &mut view,
                     make_verify_statement(),
-                    masked_openings.clone(),
+                    masked,
                     &compressor,
                     BasisMode::Lagrange,
                 )
@@ -914,12 +909,12 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             let last = prefix_len - 1;
             mutated[last] ^= 0x01;
             let mut mut_state = new_verifier_channel(DOMAIN, &mutated);
-            let mut mut_pads = read_statement(&mut mut_state, layout.clone());
+            let (mut mut_pads, masked) = read_statement(&mut mut_state, layout.clone());
             match verifier.verify_masked_prefix(
                 &mut mut_state,
                 &mut mut_pads,
                 make_verify_statement(),
-                masked_openings.clone(),
+                masked,
                 &compressor,
                 BasisMode::Lagrange,
             ) {
@@ -945,11 +940,46 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             }
         }
 
+        // A verifier that binds other masked evaluations must reject: the
+        // claims and the challenges both change.
+        {
+            let mut other_evals = masked_evals.clone();
+            other_evals[0] += F::one();
+            let mut state = new_verifier_channel(DOMAIN, &proof_bytes);
+            JoltTranscript::append(&mut state, &run_salt);
+            let mut view = CommittedPadsView::receive(layout.clone(), pad_commitment, &mut state);
+            let masked =
+                bind_masked_claims::<F, F, _, _>(&mut state, &mut view, &other_evals).unwrap();
+            if let Ok(prefix) = verifier.verify_masked_prefix(
+                &mut state,
+                &mut view,
+                make_verify_statement(),
+                masked,
+                &compressor,
+                BasisMode::Lagrange,
+            ) {
+                let received = read_auxiliary(&mut state).unwrap();
+                let slots = view.take(layout.auxiliary.len()).unwrap();
+                let mut relation = ResidualRelation::new(layout.clone(), 1);
+                prefix
+                    .rows(&received, slots)
+                    .append_rows(&mut relation)
+                    .unwrap();
+                assert!(
+                    relation
+                        .first_violation(pads.pads(), &[residual.witness_eval])
+                        .unwrap()
+                        .is_some(),
+                    "other masked evaluations must violate the residual relation"
+                );
+            }
+        }
+
         // (d) Statement-to-prefix pad reuse must be rejected on both prover
         //     and verifier (and counting) when a statement form references
         //     `PadIndex(cursor)` (the next unconsumed pad) or beyond.
         {
-            // Prover: only advance cursor by 1 while `masked_openings` references
+            // Prover: only advance cursor by 1 while the bound claims reference
             // PadIndex(0) and PadIndex(1); prover must reject before emitting any byte.
             let mut reuse_pads =
                 CommittedPads::uncommitted(layout.clone(), pads.pads().to_vec()).unwrap();
@@ -961,7 +991,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 &backend,
                 &prefixes,
                 make_opening(),
-                &masked_openings,
+                &masked_claims,
                 &mut reuse_pads,
                 &mut reuse_prover_state,
                 &compressor,
@@ -978,7 +1008,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 "prover must not emit any proof bytes on pad-reuse rejection"
             );
 
-            // Verifier: only consume 1 pad while `masked_openings` references PadIndex(1).
+            // Verifier: only consume 1 pad while the bound claims reference PadIndex(1).
             let mut reuse_verifier_state = new_verifier_channel(DOMAIN, &proof_bytes);
             JoltTranscript::append(&mut reuse_verifier_state, &run_salt);
             let mut reuse_view = CommittedPadsView::receive(
@@ -992,7 +1022,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                     &mut reuse_verifier_state,
                     &mut reuse_view,
                     make_verify_statement(),
-                    masked_openings.clone(),
+                    masked_claims.clone(),
                     &compressor,
                     BasisMode::Lagrange,
                 )
@@ -1079,13 +1109,13 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 );
 
                 let mut huge_vstate = new_verifier_channel(DOMAIN, &proof_bytes);
-                let mut huge_vpads = read_statement(&mut huge_vstate, layout.clone());
+                let (mut huge_vpads, masked) = read_statement(&mut huge_vstate, layout.clone());
                 let err = verifier
                     .verify_masked_prefix(
                         &mut huge_vstate,
                         &mut huge_vpads,
                         make_verify_statement(),
-                        masked_openings.clone(),
+                        masked,
                         &codec,
                         BasisMode::Lagrange,
                     )
@@ -1105,7 +1135,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                     &backend,
                     &prefixes,
                     make_opening(),
-                    &masked_openings,
+                    &masked_claims,
                     &mut huge_ppads,
                     &mut huge_pstate,
                     &codec,

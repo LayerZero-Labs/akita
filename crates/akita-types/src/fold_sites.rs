@@ -24,6 +24,9 @@ pub enum FoldSite {
     RootCommitment { group: usize, ring_dimension: usize },
     /// Root opening point for one opening group.
     RootPoint { group: usize },
+    /// Masked statement claims of a zero-knowledge opening, bound right
+    /// after the pad commitment ([`crate::BoundMaskedClaims`]).
+    MaskedClaims,
     /// Protocol opening point for one group at a fold level.
     GroupPoint { level: u32, group: usize },
     /// Scalar openings bound before a non-terminal fold's relation.
@@ -76,6 +79,7 @@ impl FoldSite {
                 group: usize_to_u32(group, "fold site group index")?,
                 ..site(SITE_FAMILY_ROOT_STATEMENT, 0, 2)
             },
+            Self::MaskedClaims => site(SITE_FAMILY_ROOT_STATEMENT, 0, 3),
             Self::GroupPoint { level, group } => ProtocolSiteId {
                 group: usize_to_u32(group, "fold site group index")?,
                 ..site(SITE_FAMILY_FOLD_BINDING, level, 1)

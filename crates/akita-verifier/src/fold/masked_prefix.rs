@@ -19,9 +19,10 @@ use akita_serialization::{AkitaSerialize, Valid};
 use akita_transcript::{PrivateProofChannel, VerifierChannel};
 use akita_types::zk::ImageCompression;
 use akita_types::{
-    CommittedGroup, CountingGrinding, FoldResponseReplay, FpExtEncoding, GroupBatchStatement,
-    MaskedOpeningClaims, MaskedVerifierChannel, OpeningClaims, Stage2OracleWeights,
-    VerifierGrinding, VerifierGrindingChannel, MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS,
+    BoundMaskedClaims, CommittedGroup, CountingGrinding, FoldResponseReplay, FpExtEncoding,
+    GroupBatchStatement, MaskedOpeningClaims, MaskedVerifierChannel, OpeningClaims,
+    Stage2OracleWeights, VerifierGrinding, VerifierGrindingChannel,
+    MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, PseudoMersenne, Ring};
 use jolt_zk::masking::{CommittedPadsView, ResidualVar};
@@ -58,12 +59,9 @@ where
     /// arrived, and the [`ResidualClaim`] at the cut.
     ///
     /// `statement` supplies the commitments, points, and schedule selection;
-    /// its evaluations are not read. The claims are `openings`, affine forms
-    /// over pads strictly before `pads.used()` in group order.
-    ///
-    /// Before calling this method, absorb the pad commitment and then the
-    /// masked statement claims into `state`. Consume the statement pads from
-    /// `pads` in the same order.
+    /// its evaluations are not read. The claims are `masked`, which
+    /// [`akita_types::bind_masked_claims`] bound into `state` over pads that
+    /// `pads` took right after it received the pad commitment.
     ///
     /// A successful replay leaves the stage checks and the residual opening
     /// pending. The caller must verify both before accepting the opening.
@@ -85,11 +83,11 @@ where
         state: &mut VerifierChannel<'_>,
         pads: &mut CommittedPadsView<C>,
         statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
-        openings: MaskedOpeningClaims<Cfg::ExtField>,
+        masked: BoundMaskedClaims<Cfg::ExtField>,
         compression: &dyn ImageCompression<Cfg::Field>,
         basis: BasisMode,
     ) -> Result<MaskedPrefix<Cfg::ExtField, Cfg::Field>, AkitaError> {
-        self.replay_masked_prefix(state, pads, statement, openings, compression, basis, None)
+        self.replay_masked_prefix(state, pads, statement, masked, compression, basis, None)
     }
 
     /// Lowers the local prover's own masked prefix into the same checks as
@@ -112,7 +110,7 @@ where
         state: &mut VerifierChannel<'_>,
         pads: &mut CommittedPadsView<C>,
         statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
-        openings: MaskedOpeningClaims<Cfg::ExtField>,
+        masked: BoundMaskedClaims<Cfg::ExtField>,
         compression: &dyn ImageCompression<Cfg::Field>,
         basis: BasisMode,
         weights: &akita_types::FoldedStage2Weights<Cfg::ExtField>,
@@ -121,7 +119,7 @@ where
             state,
             pads,
             statement,
-            openings,
+            masked,
             compression,
             basis,
             Some(weights.levels()),
@@ -137,11 +135,12 @@ where
         state: &mut VerifierChannel<'_>,
         pads: &mut CommittedPadsView<C>,
         statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
-        openings: MaskedOpeningClaims<Cfg::ExtField>,
+        masked: BoundMaskedClaims<Cfg::ExtField>,
         compression: &dyn ImageCompression<Cfg::Field>,
         basis: BasisMode,
         proved_stage2: Option<&[Stage2OracleWeights<Cfg::ExtField>]>,
     ) -> Result<MaskedPrefix<Cfg::ExtField, Cfg::Field>, AkitaError> {
+        let openings = masked.into_openings();
         let selection = statement.selection();
         let claims = statement.into_claims();
         let (opening, cut) =

@@ -6,6 +6,7 @@ pub mod field_reduction;
 mod fold_sites;
 pub mod instance_descriptor;
 mod l2_sites;
+mod masked_claims;
 pub mod ntt_cache;
 pub mod opening_claims;
 pub mod proof;
@@ -36,6 +37,9 @@ pub use instance_descriptor::{
     TranscriptGrindingBinding,
 };
 pub use l2_sites::{l2_prefix, l2_virtual_evaluations};
+#[cfg(feature = "prover")]
+pub use masked_claims::mask_and_bind_claims;
+pub use masked_claims::{bind_masked_claims, BoundMaskedClaims};
 pub use ntt_cache::{
     build_riscv64_scalar_q128_cache_artifact, centered_quotient_requires_i16_tail,
     centered_quotient_requires_i16_tail_for_field, crt_profile_selectable,
@@ -149,9 +153,9 @@ pub use zk::{CompressedImage, ImageCompression, ImageCompressor};
 pub use zk::{Secret, Wipe};
 
 /// The statement claims of a zero-knowledge opening's masked root, in group
-/// order: each an affine form over the committed pads, built by the caller
-/// (such as Jolt's masked stage-8 claims). They replace the clear evaluations
-/// a clear root absorbs.
+/// order: each an affine form over the committed pads. They replace the clear
+/// evaluations a clear root absorbs. The masked prefix prover and verifier
+/// take them as [`BoundMaskedClaims`], after the transcript bound them.
 pub type MaskedOpeningClaims<F> = Vec<jolt_zk::masking::AffineRow<F>>;
 
 /// The residual witness's evaluation point at a zero-knowledge cut: the cut
