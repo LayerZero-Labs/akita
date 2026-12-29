@@ -7,7 +7,7 @@ pub use reduced::{build_reduced_compression_relation_weights, ReducedCompression
 
 use factored::push_recomposition;
 
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals_prefix;
 use akita_algebra::offset_eq::{
     eval_boolean_pair_tensor_families, EqPairTensorAxis, EqPairTensorFamily, OffsetEqWindow,
 };
@@ -686,7 +686,7 @@ where
     )?;
     let relation_layout = relation_geometry.rhs_layout();
     let row_families = relation_layout.row_families()?;
-    let row_weights = EqPolynomial::evals_prefix(tau1, row_families.len())?;
+    let row_weights = eq_evals_prefix(tau1, row_families.len())?;
     let coefficient_block_len = lp
         .compression_relation_address_geometry(
             opening_batch,
@@ -911,7 +911,7 @@ mod tests {
         let point = (0..6)
             .map(|index| F::from_u64(23 + index as u64))
             .collect::<Vec<_>>();
-        let equality = EqPolynomial::evals(&equality_point).unwrap();
+        let equality = akita_algebra::eq_evals(&equality_point).unwrap();
         let restricted = support
             .materialize::<F>()
             .into_iter()
@@ -938,7 +938,7 @@ mod tests {
             .evaluate_restricted_equality_at_point(&equality_point, &point)
             .unwrap();
         let factored = multilinear_eval(&support.materialize::<F>(), &point).unwrap()
-            * EqPolynomial::mle(&equality_point, &point).unwrap();
+            * akita_algebra::eq_mle(&equality_point, &point).unwrap();
         assert_eq!(
             restricted,
             (F::one() - equality_point[0]) * (F::one() - point[0])

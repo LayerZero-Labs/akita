@@ -14,7 +14,7 @@
 
 #[cfg(test)]
 mod constant_time_tests;
-pub mod eq_poly;
+pub mod eq;
 pub mod fft;
 mod lift;
 pub mod ntt;
@@ -22,10 +22,13 @@ pub mod offset_eq;
 pub mod poly;
 pub mod ring;
 pub mod row_batch;
-pub mod split_eq;
 
 // Flat re-exports for convenience.
-pub use eq_poly::{EqPolynomial, SplitEqEvals};
+pub use eq::{
+    eq_evals, eq_evals_mapped, eq_evals_prefix, eq_mle, eq_prefix_sum, eq_table_error,
+    gruen_split_eq, tensor_eq_table, Budget, EqTableError, GruenSplitEqPolynomial,
+    PreparedLinearRecovery, TensorEqTable, EQ_TABLE_BUDGET, MAX_MATERIALIZED_EQ_TABLE_BYTES,
+};
 pub use fft::SmoothFftField;
 pub use jolt_field::{
     cfg_chunks, cfg_chunks_mut, cfg_fold_reduce, cfg_into_iter, cfg_iter, cfg_iter_mut, cfg_join,
@@ -43,7 +46,6 @@ pub use ring::{
     CrtNttParamSet, CyclotomicCrtNtt, CyclotomicRing, DigitMontLut, I16TailParams, Ifma52NttMatrix,
     Ifma52Params, ResidueKernelPoint, RADIX_SUM_BITS, RADIX_SUM_PLANES,
 };
-pub use split_eq::GruenSplitEq;
 
 /// Fallible parallel fold-reduce over a range.
 ///

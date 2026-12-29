@@ -1,7 +1,7 @@
 use super::utils::{accumulate_left_round, fold_dense_left_round, fold_factor_in_place};
 #[cfg(test)]
 use super::utils::{accumulate_right_round, fold_left_round, fold_right_round, product_claim};
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals;
 use jolt_poly::UnivariatePoly;
 
 use akita_error::{checked, AkitaError};
@@ -248,7 +248,7 @@ where
             return Err(AkitaError::InvalidProof);
         }
         self.terms.clear();
-        let equality = EqPolynomial::evals(&self.coefficient_challenges)?;
+        let equality = eq_evals(&self.coefficient_challenges)?;
         let _span = tracing::info_span!(
             "stage3_setup_index_pass",
             kernel = "rectangular_base_field",

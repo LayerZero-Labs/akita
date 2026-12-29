@@ -45,7 +45,7 @@ use super::range_poly::{
     LinearSum, OctetClassTerms, RangePoly, TaylorSums, MAX_DIRECT_RANGE_COEFFICIENTS,
 };
 use crate::opaque::sumcheck::fold_prefix_pair_with_zero_padding;
-use akita_algebra::split_eq::GruenSplitEq;
+use akita_algebra::{gruen_split_eq, GruenSplitEqPolynomial};
 use akita_error::AkitaError;
 use akita_params::DigitRangePlan;
 use akita_sumcheck::{fold_evals_in_place, EqFactoredSumcheckInstanceProver};
@@ -58,11 +58,11 @@ use std::ops::Range;
 use crate::sources::packed_digits::PackedSignedDigits;
 
 fn compute_range_round_polynomial_from_range_image<E: Field + Ring + Unreduced>(
-    split_eq: &GruenSplitEq<E>,
+    split_eq: &GruenSplitEqPolynomial<E>,
     range_poly: &RangePoly,
     range_image_pair: impl Fn(usize) -> (E, E) + Sync,
 ) -> OmittedConstantPoly<E> {
-    let (e_first, e_second) = split_eq.remaining_eq_tables();
+    let (e_first, e_second) = (split_eq.e_in_current(), split_eq.e_out_current());
     let num_first = e_first.len();
     let num_coeffs_q = range_poly.num_coefficients();
 
@@ -165,7 +165,7 @@ enum DirectRangePrefixState<E: Field> {
 /// `DigitRangeProver` wrapper.
 pub struct LowBasisRangeCheckProver<E: Field> {
     range_image: LowBasisRangeImageStorage<E>,
-    split_eq: GruenSplitEq<E>,
+    split_eq: GruenSplitEqPolynomial<E>,
     range_poly: RangePoly,
     live_x_cols: usize,
     col_bits: usize,
