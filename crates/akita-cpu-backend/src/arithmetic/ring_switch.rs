@@ -54,7 +54,7 @@ fn cached_b_a_rows<F: Field + CanonicalEncoding, const D: usize>(
                 t_hat,
                 &[],
                 0,
-                plan.log_basis_outer,
+                plan.outer_digit_bound,
             )?;
             return Ok(rows);
         }
@@ -79,7 +79,7 @@ fn cached_b_a_rows<F: Field + CanonicalEncoding, const D: usize>(
                         t_hat,
                         &[],
                         0,
-                        plan.log_basis_outer,
+                        plan.outer_digit_bound,
                     )?;
                     let a_quotients = centered_quotient_rows_with_i16_tail(
                         negacyclic_ntt,
@@ -103,7 +103,7 @@ fn cached_b_a_rows<F: Field + CanonicalEncoding, const D: usize>(
                 t_hat,
                 z,
                 z_inf_norm,
-                plan.log_basis_outer,
+                plan.outer_digit_bound,
             )?;
             Ok(rows)
         })
@@ -139,7 +139,7 @@ pub(crate) fn relation_b_a_rows<F: Field + CanonicalEncoding, E, const D: usize>
         t_hat,
         z,
         z_inf_norm,
-        plan.log_basis_outer,
+        plan.outer_digit_bound,
     )
 }
 
@@ -182,7 +182,7 @@ where
                     view.as_slice(),
                     plan.n_d,
                     source.e_hat,
-                    plan.log_basis_open,
+                    plan.open_digit_bound,
                 )?
             };
             let rows = relation_b_a_rows(self, prepared, source.t_hat, &[], 0, plan)?;
@@ -219,7 +219,7 @@ where
                         cyclic_ntt,
                         plan.n_d,
                         source.e_hat,
-                        plan.log_basis_open,
+                        plan.open_digit_bound,
                     )
                 })
             })?

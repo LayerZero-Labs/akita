@@ -134,24 +134,25 @@ pub(crate) fn mat_vec_mul_ntt_blocks_i8<
 ///
 /// This uses one inner digit per coefficient. It skips the `CyclotomicRing -> i8 digit plane`
 /// decomposition entirely because the caller already holds each coefficient as a
-/// balanced digit plane for a validated `log_basis <= 8`.
+/// digit plane with every coefficient in `[−β, β)` for `β = digit_bound ≤ 128`:
+/// balanced digits of radix `2β`, or a shifted segment's wider top digit.
 #[tracing::instrument(skip_all, name = "mat_vec_mul_ntt_digits_i8")]
 pub fn mat_vec_mul_ntt_digits_i8<F: Field + CanonicalEncoding, const D: usize>(
     slot: &PreparedNttCache<D>,
     num_rows: usize,
     num_cols: usize,
     blocks: &[&[[i8; D]]],
-    log_basis: u32,
+    digit_bound: u64,
 ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
-    validate_i8_log_basis(log_basis)?;
     for block in blocks {
-        validate_digit_rows_for_log_basis(
+        validate_digit_rows(
             block,
             num_cols.min(block.len()),
-            log_basis,
+            digit_bound,
             "for predecomposed digit mat-vec",
         )?;
     }
+    validate_i8_digit_bound(digit_bound)?;
     dispatch_slot!(
         F,
         slot,
@@ -159,6 +160,6 @@ pub fn mat_vec_mul_ntt_digits_i8<F: Field + CanonicalEncoding, const D: usize>(
         num_cols,
         mat_vec_mul_digits_i8_with_params,
         blocks,
-        log_basis
+        digit_bound
     )
 }

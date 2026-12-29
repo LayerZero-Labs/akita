@@ -544,7 +544,7 @@ macro_rules! block_parallel_matches_column_tiled_wide_rows_test {
                             mat_vec_mul_digits_i8_with_params::<F, $width, $num_primes, D>(
                                 &ntt_mat[..n_a],
                                 &digit_block_slices,
-                                log_basis,
+                                super::balanced_digit_abs_bound(log_basis),
                                 &params,
                             )
                             .unwrap();

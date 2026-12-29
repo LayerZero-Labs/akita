@@ -126,7 +126,7 @@ fn i8_matvec<const D: usize>(
     log_basis: u32,
 ) -> Vec<CyclotomicRing<F, D>> {
     let blocks = [digits];
-    mat_vec_mul_ntt_digits_i8(cache, rank, width, &blocks, log_basis)
+    mat_vec_mul_ntt_digits_i8(cache, rank, width, &blocks, 1 << (log_basis - 1))
         .expect("i8 benchmark matvec")
         .into_iter()
         .next()
@@ -438,7 +438,7 @@ fn bench_q32_one_core_traversal_shape<const D: usize>(
                     rank,
                     WIDTH,
                     black_box(&blocks),
-                    6,
+                    32,
                 )
                 .expect("Q32 one-core traversal matvec"),
             )

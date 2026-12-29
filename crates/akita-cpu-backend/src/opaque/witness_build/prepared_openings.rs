@@ -273,6 +273,7 @@ pub(super) fn prepare_opening_relation_rows<F, RB, const D: usize>(
     has_preceding_groups: bool,
     d_row_len: usize,
     log_basis: u32,
+    digit_bound: u64,
     relation_mode: akita_params::RingRelationMode,
     randomness: &[i8],
 ) -> Result<(RingVec<F>, RelationDQuotientWitness<F>), AkitaError>
@@ -328,6 +329,7 @@ where
         ring_switch_ctx,
         d_row_len,
         log_basis,
+        digit_bound,
         e_hat,
         relation_mode,
     )? {

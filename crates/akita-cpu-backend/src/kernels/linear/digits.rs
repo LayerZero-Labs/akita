@@ -21,12 +21,12 @@ pub(super) fn mat_vec_mul_digits_i8_with_params<
 >(
     ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
     blocks: &[&[[i8; D]]],
-    log_basis: u32,
+    digit_bound: u64,
     params: &CrtNttParamSet<W, K, D>,
 ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
     let source = DigitRows {
         blocks,
-        digit_abs_bound: balanced_digit_abs_bound(log_basis),
+        digit_abs_bound: digit_bound,
     };
     let mut start = 0;
     let ranges = blocks
@@ -41,9 +41,11 @@ pub(super) fn mat_vec_mul_digits_i8_with_params<
         ntt_mat,
         &source,
         &ranges,
+        // The dense policy reads the bound from `source`; the shape names the
+        // least radix whose balanced digits cover it.
         DigitShape {
             num_digits: 1,
-            log_basis,
+            log_basis: digit_bound.next_power_of_two().ilog2() + 1,
         },
         I8CommitPolicy::Dense,
         "digit matvec CRT capacity cannot fit a single term",

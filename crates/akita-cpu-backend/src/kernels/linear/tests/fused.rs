@@ -29,9 +29,10 @@ fn fused_split_eq_quotients_uses_all_cyclic_role_rows() {
         .map(|j| std::array::from_fn(|k| ((j + k) % 3) as i32 - 1))
         .collect();
 
-    let log_basis = 3;
-    let expected_b = mat_vec_mul_ntt_single_i8_cyclic::<F, D>(&slot, rows, cols, &t_hat, log_basis)
-        .expect("expected B rows");
+    let digit_bound = 4;
+    let expected_b =
+        mat_vec_mul_ntt_single_i8_cyclic::<F, D>(&slot, rows, cols, &t_hat, digit_bound)
+            .expect("expected B rows");
     let fused = fused_split_eq_quotients::<F, D>(&slot, rows, 1, &t_hat, &z_pre, 1)
         .expect("fused split-eq rows");
 
@@ -165,7 +166,7 @@ fn fused_split_eq_q128_cyclic_i8_chunks_before_crt_wrap() {
     let e_hat = vec![[-32i8; D]; cols];
 
     let d_rows = crate::kernels::linear::digit_relation_rows_cached_prover_bounds::<F, D>(
-        &slot, &slot, 1, &e_hat, 6,
+        &slot, &slot, 1, &e_hat, 32,
     )
     .expect("D relation rows")
     .cyclic;
@@ -217,9 +218,9 @@ fn fused_split_eq_quotients_uses_role_local_packed_widths() {
         })
         .collect();
 
-    let log_basis = 3;
+    let digit_bound = 4;
     let expected_b =
-        mat_vec_mul_ntt_single_i8_cyclic::<F, D>(&slot, n_b, b_width, &t_hat, log_basis)
+        mat_vec_mul_ntt_single_i8_cyclic::<F, D>(&slot, n_b, b_width, &t_hat, digit_bound)
             .expect("expected B rows");
     let expected_a = (0..n_a)
         .map(|row_idx| {
@@ -299,7 +300,7 @@ fn assert_fused_quotient_runs_match_schoolbook<F: Field + CanonicalEncoding, con
 
     let (one_shot, t_chunk, z_chunk, tile_width, dot_batch) =
         super::super::fused_quotients::fused_test_plan_route::<F, D>(
-            &t_hat, &z_pre, n_b, n_a, z_max_abs, 6,
+            &t_hat, &z_pre, n_b, n_a, z_max_abs, 32,
         );
     assert!(one_shot, "fixture must use the production one-shot route");
     assert!(t_chunk.is_some_and(|width| width >= b_width));
@@ -365,7 +366,7 @@ fn assert_fused_quotient_runs_match_schoolbook<F: Field + CanonicalEncoding, con
     assert_eq!(fused.a_quotients, expected_a);
 
     let streamed = crate::kernels::linear::fused_split_eq_quotients_streamed_prover_bounds::<F, D>(
-        &flat_rows, n_b, n_a, &t_hat, &z_pre, z_max_abs, 6,
+        &flat_rows, n_b, n_a, &t_hat, &z_pre, z_max_abs, 32,
     )
     .expect("streamed fused rows");
     assert_eq!(streamed.b_cyclic, expected_b);
@@ -510,7 +511,7 @@ fn fused_quotient_q128_wide_one_shot_runs_match_schoolbook() {
     let (one_shot, t_chunk, z_chunk, _, _) = super::super::fused_quotients::fused_test_plan_route::<
         F,
         D,
-    >(&t_hat, &z_pre, 1, 1, 32_768, 6);
+    >(&t_hat, &z_pre, 1, 1, 32_768, 32);
     assert!(one_shot, "six-prime Q128 must use its one-shot route here");
     assert!(t_chunk.is_some_and(|width| width >= b_width));
     assert!(z_chunk.is_some_and(|width| width >= a_width));
@@ -540,7 +541,7 @@ fn fused_quotient_q128_wide_one_shot_runs_match_schoolbook() {
     assert_eq!(fused.a_quotients, vec![expected_a]);
 
     let streamed = crate::kernels::linear::fused_split_eq_quotients_streamed_prover_bounds::<F, D>(
-        &flat_rows, 1, 1, &t_hat, &z_pre, 32_768, 6,
+        &flat_rows, 1, 1, &t_hat, &z_pre, 32_768, 32,
     )
     .expect("streamed fused rows");
     assert_eq!(streamed.b_cyclic, vec![expected_b]);

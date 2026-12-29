@@ -168,7 +168,7 @@ fn cpu_i8<F: Field + CanonicalEncoding, const D: usize>(
         .map(|plane| plane.map(|digit| digit as i8))
         .collect::<Vec<_>>();
     let blocks = digits.chunks_exact(cols).collect::<Vec<_>>();
-    mat_vec_mul_ntt_digits_i8::<F, D>(cache, rows, cols, &blocks, log_basis)
+    mat_vec_mul_ntt_digits_i8::<F, D>(cache, rows, cols, &blocks, 1 << (log_basis - 1))
         .expect("cpu matvec")
         .into_iter()
         .flatten()

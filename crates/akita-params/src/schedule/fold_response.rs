@@ -7,8 +7,8 @@ use akita_error::{checked, AkitaError};
 
 use super::{CommittedSourceEncoding, FoldPredecessor, FoldSchedule, FoldSuccessor};
 use crate::layout::projected_l2::{
-    field_segment_shift_stays_balanced, projected_digit_abs, response_mean_coeff_sq,
-    response_top_plane, FieldSegmentShiftForm, ResponsePlaneWeights,
+    projected_digit_abs, response_mean_coeff_sq, response_top_plane, FieldSegmentShiftForm,
+    ResponsePlaneWeights,
 };
 use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{
@@ -237,6 +237,8 @@ pub const PROVER_CAPACITY: ProverCapacity = ProverCapacity {
     exact_product_fits: portable_exact_product_fits,
 };
 
+/// The bound `β` of the digits `[−β, β)` an 8-bit digit plane holds.
+const I8_DIGIT_BOUND: u64 = 1 << 7;
 const ACCEPTED: &str = "an honest accepted fold response";
 const BLOCK: &str = "one block's worst-case fold contribution";
 
@@ -317,27 +319,31 @@ impl ProverCapacity {
                 )))
             }
         }
-        if let Some(stored) = &params.projected_l2 {
-            let modulus = params.inner().matrix.sis_modulus_profile().modulus();
-            for (shifted, segment, digits) in [
-                (stored.shifts.opening, "opening", params.open().digits),
-                (
-                    stored.shifts.inner_image,
-                    "inner-image",
-                    params.outer().digits,
-                ),
-            ] {
-                if shifted && !field_segment_shift_stays_balanced(digits, modulus) {
-                    let GadgetDigits {
-                        log_basis,
-                        num_digits,
-                    } = digits;
-                    return Err(AkitaError::UnsupportedSchedule(format!(
-                        "{fold}: its shifted {segment} digits, {num_digits} of radix \
-                         2^{log_basis}, can leave the balanced range of the prover backend's \
-                         digit kernels"
-                    )));
-                }
+        // The backend's digit kernels read a shifted segment in 8-bit planes
+        // at the bound its shift keeps every digit within.
+        for (cells, segment, digits) in [
+            (ProjectedCells::Opening, "opening", params.open().digits),
+            (
+                ProjectedCells::InnerImage,
+                "inner-image",
+                params.outer().digits,
+            ),
+        ] {
+            let fits_i8_planes = match params.shifted_digit_bound(cells) {
+                Ok(bound) => bound.is_none_or(|bound| bound <= I8_DIGIT_BOUND),
+                Err(AkitaError::InvalidSetup(_)) => false,
+                Err(error) => return Err(error),
+            };
+            if !fits_i8_planes {
+                let GadgetDigits {
+                    log_basis,
+                    num_digits,
+                } = digits;
+                return Err(AkitaError::UnsupportedSchedule(format!(
+                    "{fold}: its shifted {segment} digits, {num_digits} of radix \
+                     2^{log_basis}, can leave the 8-bit digit planes of the prover \
+                     backend's digit kernels"
+                )));
             }
         }
         if level > 0 {

@@ -30,8 +30,8 @@ use jolt_field::{CanonicalEncoding, ExtField, One, Zero};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-type F = <fp64::Dense as CommitmentConfig>::Field;
-type E = <fp64::Dense as CommitmentConfig>::ExtField;
+pub(super) type F = <fp64::Dense as CommitmentConfig>::Field;
+pub(super) type E = <fp64::Dense as CommitmentConfig>::ExtField;
 
 const FOLD_LEVEL: usize = 3;
 
@@ -143,8 +143,21 @@ fn planned_catalog() -> TrustedScheduleCatalog<Fp64DenseProjected> {
 
 #[test]
 fn an_fp64_projected_level_tensor_packed_from_i16_cells_proves_verifies_and_keeps_its_bytes() {
+    prove_verify_and_keep_bytes(planned_catalog(), "fp64_dense_tensor_projected", GOLDEN);
+}
+
+/// Opens a random dense fp64 polynomial of `NV` variables under `catalog` at
+/// a random point; the proof verifies, a wrong claim is rejected, and the
+/// commitment and proof keep the bytes `golden` pins under `label`.
+pub(super) fn prove_verify_and_keep_bytes<Cfg>(
+    catalog: TrustedScheduleCatalog<Cfg>,
+    label: &'static str,
+    golden: &'static str,
+) where
+    Cfg: CommitmentConfig<Field = F, ExtField = E> + 'static,
+{
     common::run_on_large_stack(|| {
-        let scheme = AkitaCommitmentScheme::<Fp64DenseProjected>::new(planned_catalog());
+        let scheme = AkitaCommitmentScheme::<Cfg>::new(catalog);
         let setup = scheme.setup_prover(NV, 1).unwrap();
         let backend = CpuBackend::<F, E>::new(setup.expanded.clone()).unwrap();
         let mut rng = StdRng::seed_from_u64(0x9a01_0064);
@@ -178,7 +191,7 @@ fn an_fp64_projected_level_tensor_packed_from_i16_cells_proves_verifies_and_keep
             .unwrap();
         let group =
             PolynomialGroupClaims::new(point.clone(), vec![opening], commitment.clone()).unwrap();
-        let prover_data = SelectedProverOpeningData::from_committed_claims::<Fp64DenseProjected>(
+        let prover_data = SelectedProverOpeningData::from_committed_claims::<Cfg>(
             OpeningClaims::from_groups(vec![group]).unwrap(),
             vec![private_handle],
             scheme.schedules(),
@@ -212,12 +225,12 @@ fn an_fp64_projected_level_tensor_packed_from_i16_cells_proves_verifies_and_keep
             .unwrap();
         assert_golden(
             &golden_line(
-                "fp64_dense_tensor_projected",
+                label,
                 PolynomialGroupLayout::singleton(NV),
                 &commitment_bytes,
                 &proof,
             ),
-            GOLDEN,
+            golden,
         );
     });
 }

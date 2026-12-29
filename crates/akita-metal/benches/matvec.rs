@@ -225,7 +225,7 @@ mod bench {
         let mut out = DeviceBuffer::<F>::zeroed(metal.device(), blocks * D).expect("out");
         let cpu = || {
             let slices = x.chunks_exact(cols).collect::<Vec<_>>();
-            mat_vec_mul_ntt_digits_i8::<F, D>(&cache, 1, cols, &slices, 3)
+            mat_vec_mul_ntt_digits_i8::<F, D>(&cache, 1, cols, &slices, 1 << (3 - 1))
                 .expect("cpu")
                 .into_iter()
                 .flat_map(coefficients)

@@ -292,10 +292,13 @@ pub(crate) struct RingSwitchRelationPlan {
     pub n_b: usize,
     /// Number of A-side quotient rows to produce.
     pub n_a: usize,
-    /// Logarithm of the D/opening gadget basis used to produce `e_hat`.
-    pub log_basis_open: u32,
-    /// Logarithm of the B/outer gadget basis used to produce `t_hat`.
-    pub log_basis_outer: u32,
+    /// The bound `β` of `e_hat`'s digits, every one in `[−β, β)`: half the
+    /// D/opening gadget basis, more for a shifted segment whose top digit
+    /// leaves the balanced range.
+    pub open_digit_bound: u64,
+    /// The bound `β` of `t_hat`'s digits, as for `open_digit_bound` over the
+    /// B/outer gadget basis.
+    pub outer_digit_bound: u64,
 }
 
 /// Scalar operation parameters for an inner Ajtai commit.
@@ -366,8 +369,6 @@ impl<F: Field> FoldEvaluationTracePlan<'_, F> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ValidatedFoldRelationPlan<'a, F: Field> {
     n_a: usize,
-    log_basis_open: u32,
-    log_basis_outer: u32,
     evaluation_trace: Option<FoldEvaluationTracePlan<'a, F>>,
 }
 
@@ -375,8 +376,6 @@ impl<'a, F: Field> ValidatedFoldRelationPlan<'a, F> {
     pub(crate) fn new(
         opening_method: akita_params::OpeningMethod,
         n_a: usize,
-        log_basis_open: u32,
-        log_basis_outer: u32,
         evaluation_trace: Option<(&'a RingMultiplierOpeningPoint<F>, usize, usize, u32)>,
     ) -> Result<Self, AkitaError> {
         let expects_trace = matches!(opening_method, akita_params::OpeningMethod::EvaluationTrace);
@@ -404,20 +403,12 @@ impl<'a, F: Field> ValidatedFoldRelationPlan<'a, F> {
             .transpose()?;
         Ok(Self {
             n_a,
-            log_basis_open,
-            log_basis_outer,
             evaluation_trace,
         })
     }
 
     pub(crate) const fn n_a(&self) -> usize {
         self.n_a
-    }
-    pub(crate) const fn log_basis_open(&self) -> u32 {
-        self.log_basis_open
-    }
-    pub(crate) const fn log_basis_outer(&self) -> u32 {
-        self.log_basis_outer
     }
     pub(crate) const fn evaluation_trace(&self) -> Option<FoldEvaluationTracePlan<'a, F>> {
         self.evaluation_trace

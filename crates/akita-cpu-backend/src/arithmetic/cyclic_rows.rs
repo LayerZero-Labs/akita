@@ -16,7 +16,7 @@ where
         prepared: &Self::PreparedSetup,
         row_len: usize,
         digits: &[[i8; D]],
-        log_basis: u32,
+        digit_bound: u64,
     ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
         validate_digit_row_request(
             row_len,
@@ -25,7 +25,7 @@ where
         )?;
         prepared.with_shared_ntt::<D, _>(
             NttCacheKey::from_matrix_shape(D, row_len, digits.len(), NttTransformDomain::Cyclic)?,
-            |ntt| mat_vec_mul_ntt_single_i8_cyclic(ntt, row_len, digits.len(), digits, log_basis),
+            |ntt| mat_vec_mul_ntt_single_i8_cyclic(ntt, row_len, digits.len(), digits, digit_bound),
         )
     }
 }

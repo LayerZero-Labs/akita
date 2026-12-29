@@ -131,6 +131,13 @@ where
         ));
     }
     let d_randomness = Vec::new();
+    let d_log_basis = level.shared_d_digit_log_basis();
+    let d_digit_bound = match level.shifted_digit_bound(akita_params::ProjectedCells::Opening)? {
+        Some(bound) => bound,
+        None => akita_params::balanced_signed_digit_abs_bound(d_log_basis).ok_or_else(|| {
+            AkitaError::InvalidSetup("opening basis has no balanced digits".into())
+        })?,
+    };
     let (v, d_quotients) = dispatch_for_field!(
         ProtocolDispatchSlot::Role(RingRole::Opening),
         F,
@@ -141,7 +148,8 @@ where
             &group_openings,
             level.has_preceding_groups(),
             level.open().matrix.output_rank(),
-            level.shared_d_digit_log_basis(),
+            d_log_basis,
+            d_digit_bound,
             level.ring_relation_mode,
             &d_randomness,
         )

@@ -25,8 +25,10 @@ use jolt_field::Field;
 /// Returns [`AkitaError::Internal`] when `planes` is not whole groups of
 /// `depth` planes, the radix has no 8-bit digit kernel
 /// ([`is_i8_log_basis`]), or a top digit leaves `i8`. Prover admission takes
-/// a shifted segment only where every shifted digit stays balanced
-/// (`ProverCapacity::admit_fold`), so an admitted level never leaves `i8`.
+/// a shifted segment only where the bound its shift keeps every digit within
+/// fits 8-bit digit planes (`ProverCapacity::admit_fold`,
+/// `CommittedGroupParams::shifted_digit_bound`), so an admitted level never
+/// leaves `i8`, and the digit kernels read the segment at that bound.
 pub fn shift_field_planes<F: Field, const D: usize>(
     planes: &mut [[i8; D]],
     depth: usize,

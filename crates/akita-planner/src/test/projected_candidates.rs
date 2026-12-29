@@ -376,12 +376,13 @@ fn a_placed_level_offers_its_forms_unshifted_and_shifted() {
     }
 }
 
-/// Where a top-carry shift would leave the balanced range, a shifted form
-/// stores a carry plane: at opening radix `2^4`, whose 32 digits span the
-/// 128-bit fp128 field, a form that shifts its opening digits stores 33 of
-/// them, and every other form 32.
+/// Where a top-carry shift would leave the balanced range, a level offers its
+/// shifted forms at both depths that shift admits: at opening radix `2^4`,
+/// whose 32 digits span the 128-bit fp128 field, a form that shifts its
+/// opening digits stores 32 of them, its top digit widened, or 33, with a
+/// carry plane, and every other form 32.
 #[test]
-fn a_shifted_form_stores_a_carry_plane_where_a_top_carry_shift_is_unbalanced() {
+fn a_shifted_form_stores_a_widened_top_digit_or_a_carry_plane() {
     let Some(policy) = placed_policy(
         ProjectedResponseDigits::DigitNorm {
             fold_digits: 2,
@@ -397,43 +398,17 @@ fn a_shifted_form_stores_a_carry_plane_where_a_top_carry_shift_is_unbalanced() {
     }));
     let shifts_opening =
         |fold: &FoldCandidate| fold.params.projected_l2.as_ref().unwrap().shifts.opening;
-    assert!(forms.iter().any(shifts_opening));
+    let mut shifted_depths = std::collections::BTreeSet::new();
     for fold in &forms {
-        let expected = if shifts_opening(fold) { 33 } else { 32 };
-        assert_eq!(fold.params.open().digits.num_digits, expected);
+        let depth = fold.params.open().digits.num_digits;
+        if shifts_opening(fold) {
+            shifted_depths.insert(depth);
+        } else {
+            assert_eq!(depth, 32);
+        }
         assert_eq!(fold.params.outer().digits.num_digits, 32);
     }
-}
-
-/// Beside the carry-plane form, a level offers the form that takes every
-/// other shift and leaves the segment that would carry a plane unshifted at
-/// its canonical depth: at opening radix `2^4` over fp128, a form that shifts
-/// the response but not the opening digits, which stores 32 of them.
-#[test]
-fn a_level_offers_its_shifts_without_a_carry_plane() {
-    let Some(policy) = placed_policy(
-        ProjectedResponseDigits::DigitNorm {
-            fold_digits: 2,
-            log_basis: 8,
-        },
-        2,
-    ) else {
-        return;
-    };
-    let forms = projected(planned_folds(RecursiveCandidateRequest {
-        log_basis_open: 4,
-        ..level_request(&policy, 2, 494_848, None)
-    }));
-    let canonical_depth_shifted = forms.iter().filter(|fold| {
-        let shifts = fold.params.projected_l2.as_ref().unwrap().shifts;
-        shifts.response && !shifts.opening
-    });
-    let mut offered = false;
-    for fold in canonical_depth_shifted {
-        offered = true;
-        assert_eq!(fold.params.open().digits.num_digits, 32);
-    }
-    assert!(offered);
+    assert_eq!(shifted_depths.into_iter().collect::<Vec<_>>(), [32, 33]);
 }
 
 /// Both fold paths and the combined view plan the same projected-L2 forms at

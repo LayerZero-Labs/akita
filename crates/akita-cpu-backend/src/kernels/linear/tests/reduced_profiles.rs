@@ -11,7 +11,7 @@ use jolt_field::{
 use super::prepare_both_transforms;
 
 fn assert_single_i8_chunk_paths<F: Field + CanonicalEncoding, const D: usize>(cols: usize) {
-    let log_basis = 6;
+    let digit_bound = 32;
     let modulus = (-F::one())
         .to_u128_checked()
         .expect("Akita field element must fit in u128")
@@ -28,9 +28,9 @@ fn assert_single_i8_chunk_paths<F: Field + CanonicalEncoding, const D: usize>(co
     .expect("CRT+NTT dispatch should support this field and ring dimension");
     let digits = vec![[-32i8; D]; cols];
 
-    let negacyclic = mat_vec_mul_ntt_single_i8::<F, D>(&slot, 1, cols, &digits, log_basis)
+    let negacyclic = mat_vec_mul_ntt_single_i8::<F, D>(&slot, 1, cols, &digits, digit_bound)
         .expect("single predecomposed digit mat-vec");
-    let cyclic = mat_vec_mul_ntt_single_i8_cyclic::<F, D>(&slot, 1, cols, &digits, log_basis)
+    let cyclic = mat_vec_mul_ntt_single_i8_cyclic::<F, D>(&slot, 1, cols, &digits, digit_bound)
         .expect("single cyclic predecomposed digit mat-vec");
 
     let negacyclic_product = row * digit_ring;
@@ -88,7 +88,7 @@ fn mat_vec_mul_ntt_single_i8_chunks_q128() {
     type F = Prime128Offset275;
     const D: usize = 64;
     let cols = 2_050;
-    let log_basis = 6;
+    let digit_bound = 32;
     let modulus = (-F::one())
         .to_u128_checked()
         .expect("Akita field element must fit in u128")
@@ -105,7 +105,7 @@ fn mat_vec_mul_ntt_single_i8_chunks_q128() {
     .expect("Q128 dispatch should support this field and ring dimension");
     let digits = vec![[-32i8; D]; cols];
 
-    let got = mat_vec_mul_ntt_single_i8::<F, D>(&slot, 1, cols, &digits, log_basis)
+    let got = mat_vec_mul_ntt_single_i8::<F, D>(&slot, 1, cols, &digits, digit_bound)
         .expect("single predecomposed digit mat-vec");
 
     let product = row * digit_ring;
@@ -122,7 +122,7 @@ fn mat_vec_mul_ntt_single_i8_cyclic_chunks_q128() {
     type F = Prime128Offset275;
     const D: usize = 64;
     let cols = 2_050;
-    let log_basis = 6;
+    let digit_bound = 32;
     let modulus = (-F::one())
         .to_u128_checked()
         .expect("Akita field element must fit in u128")
@@ -139,7 +139,7 @@ fn mat_vec_mul_ntt_single_i8_cyclic_chunks_q128() {
     .expect("Q128 dispatch should support this field and ring dimension");
     let digits = vec![[-32i8; D]; cols];
 
-    let got = mat_vec_mul_ntt_single_i8_cyclic::<F, D>(&slot, 1, cols, &digits, log_basis)
+    let got = mat_vec_mul_ntt_single_i8_cyclic::<F, D>(&slot, 1, cols, &digits, digit_bound)
         .expect("single cyclic predecomposed digit mat-vec");
 
     let product = cyclic_product(&row, &digit_ring);

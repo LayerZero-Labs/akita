@@ -28,12 +28,12 @@ pub(crate) fn digit_relation_rows_cached_prover_bounds<
     cyclic_slot: &PreparedNttCache<D>,
     num_rows: usize,
     digits: &[[i8; D]],
-    log_basis: u32,
+    digit_bound: u64,
 ) -> Result<DigitRelationRows<F, D>, AkitaError> {
     let negacyclic =
-        mat_vec_mul_ntt_single_i8(negacyclic_slot, num_rows, digits.len(), digits, log_basis)?;
+        mat_vec_mul_ntt_single_i8(negacyclic_slot, num_rows, digits.len(), digits, digit_bound)?;
     let cyclic =
-        mat_vec_mul_ntt_single_i8_cyclic(cyclic_slot, num_rows, digits.len(), digits, log_basis)?;
+        mat_vec_mul_ntt_single_i8_cyclic(cyclic_slot, num_rows, digits.len(), digits, digit_bound)?;
     Ok(DigitRelationRows { negacyclic, cyclic })
 }
 
@@ -45,9 +45,9 @@ pub(crate) fn digit_relation_rows_streamed_prover_bounds<
     source: &[CyclotomicRing<F, D>],
     num_rows: usize,
     digits: &[[i8; D]],
-    log_basis: u32,
+    digit_bound: u64,
 ) -> Result<DigitRelationRows<F, D>, AkitaError> {
-    validate_i8_log_basis(log_basis)?;
+    validate_i8_digit_bound(digit_bound)?;
     let width = digits.len();
     if num_rows != 0 && width == 0 {
         return Err(AkitaError::InvalidInput(
@@ -61,16 +61,15 @@ pub(crate) fn digit_relation_rows_streamed_prover_bounds<
             source.len()
         )));
     }
-    let digit_abs_bound = balanced_digit_abs_bound(log_basis);
-    if !digit_rows_within_digit_bound::<D>(digits, width, digit_abs_bound) {
+    if !digit_rows_within_digit_bound::<D>(digits, width, digit_bound) {
         return Err(AkitaError::InvalidInput(
-            "D-role digits exceed the configured opening basis".into(),
+            "D-role digits exceed their digit range".into(),
         ));
     }
 
     macro_rules! run {
         ($params:expr) => {{
-            digit_relation_rows_with_params(source, num_rows, digits, digit_abs_bound, &$params)
+            digit_relation_rows_with_params(source, num_rows, digits, digit_bound, &$params)
         }};
     }
     match select_crt_ntt_params::<F, D>()? {

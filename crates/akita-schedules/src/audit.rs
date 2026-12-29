@@ -9,7 +9,7 @@ use akita_params::sis::{
 #[cfg(test)]
 use akita_params::TerminalResponseShape;
 use akita_params::{
-    projected_acceptance_cap, shared_d_digit_log_basis, shifted_field_segment_digits,
+    projected_acceptance_cap, shared_d_digit_log_basis, shifted_field_segment_depths,
     validate_role_dims, CommitmentSliceGeometry, CommittedGroupBatchProfile, CommittedGroupParams,
     DecompositionParams, FoldChallengeRule, FoldSchedule, GadgetDigits, GroupOpenPhaseParams,
     HonestSource, ProjectedCells, ProjectedShifts, SegmentBound, SisL2TableDigest,
@@ -67,7 +67,7 @@ fn audit_digit_ranges(schedule: &FoldSchedule, field_bits: u32) -> Result<(), Ak
         };
         let opening = &params.opening;
         // A shifted field segment may store a carry plane past the field
-        // decomposition (`shifted_field_segment_digits`); its exact depth is
+        // decomposition (`shifted_field_segment_depths`); its exact depth is
         // audited with the canonical depths.
         let segment = |role: &str, digits: GadgetDigits, shifted: bool| {
             let carries = usize::from(shifted);
@@ -352,36 +352,35 @@ fn audit_committed_params(
         },
         fold_level == 0,
     );
-    // A shifted field segment stores the depth its shift needs.
+    // A shifted field segment stores one of the depths its shift admits.
     let shifts = params
         .projected_l2
         .as_ref()
         .map(|stored| stored.shifts)
         .unwrap_or_default();
     let modulus = params.inner().matrix.sis_modulus_profile().modulus();
-    let stored_depth = |log_basis: u32, canonical: usize, shifted: bool| {
+    let stored_depth = |stored: GadgetDigits, canonical: usize, shifted: bool| {
         if !shifted {
             return Ok(canonical);
         }
-        shifted_field_segment_digits(GadgetDigits::new(log_basis, canonical), modulus)
-            .map(|digits| digits.num_digits)
-            .ok_or_else(|| {
-                invalid(
-                    label,
-                    "a shifted field segment has no balanced stored depth",
-                )
-            })
+        let depths =
+            shifted_field_segment_depths(GadgetDigits::new(stored.log_basis, canonical), modulus);
+        match depths.first() {
+            None => Err(invalid(
+                label,
+                "a shifted field segment has no stored depth",
+            )),
+            Some(_) if depths.contains(&stored) => Ok(stored.num_digits),
+            Some(depth) => Ok(depth.num_digits),
+        }
     };
     let expected_outer_digits = stored_depth(
-        params.outer().digits.log_basis,
+        params.outer().digits,
         expected_outer_digits,
         shifts.inner_image,
     )?;
-    let expected_open_digits = stored_depth(
-        params.open().digits.log_basis,
-        expected_open_digits,
-        shifts.opening,
-    )?;
+    let expected_open_digits =
+        stored_depth(params.open().digits, expected_open_digits, shifts.opening)?;
     if params.inner().digits.num_digits != expected_inner_digits
         || params.outer().digits.num_digits != expected_outer_digits
         || params.open().digits.num_digits != expected_open_digits

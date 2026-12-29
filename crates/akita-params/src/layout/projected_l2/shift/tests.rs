@@ -186,9 +186,11 @@ const Q128: u128 = 340_282_366_920_938_463_463_374_607_429_987_500_001;
 const Q64: u128 = 18_446_744_073_709_551_557;
 
 /// At `q = 2^128 − 1,780,711,455` and `q = 2^64 − 59`, a shifted field
-/// segment of radix `b ≥ 4` stores one digit past its canonical depth exactly
-/// where `log₂ b` divides `⌈log₂ q⌉`, and its top plane there holds a carry.
-/// A binary segment, whose balanced digits are `{−1, 0}`, has no stored depth.
+/// segment of radix `b ≥ 4` may store one digit past its canonical depth
+/// exactly where `log₂ b` divides `⌈log₂ q⌉`, its top plane there holding a
+/// carry, beside the canonical depth with a widened top digit. Elsewhere it
+/// stores the canonical depth alone. A binary segment, whose balanced digits
+/// are `{−1, 0}`, has no stored depth.
 #[test]
 fn a_shifted_field_segment_stores_a_carry_plane_where_the_radix_divides_the_field_width() {
     for (modulus, field_bits, canonical) in [
@@ -211,25 +213,54 @@ fn a_shifted_field_segment_stores_a_carry_plane_where_the_radix_divides_the_fiel
             [(2, 32), (3, 22), (4, 16), (5, 13), (6, 11), (7, 10), (8, 8)],
         ),
     ] {
-        assert_eq!(
-            shifted_field_segment_digits(GadgetDigits::new(1, field_bits as usize), modulus),
-            None
+        assert!(
+            shifted_field_segment_depths(GadgetDigits::new(1, field_bits as usize), modulus)
+                .is_empty()
         );
         for (log_basis, depth) in canonical {
-            let carry = field_bits % log_basis == 0;
-            let stored = GadgetDigits::new(log_basis, depth + usize::from(carry));
+            let canonical = GadgetDigits::new(log_basis, depth);
+            let carry = GadgetDigits::new(log_basis, depth + 1);
+            let expected = if field_bits % log_basis == 0 {
+                vec![canonical, carry]
+            } else {
+                vec![canonical]
+            };
             assert_eq!(
-                shifted_field_segment_digits(GadgetDigits::new(log_basis, depth), modulus),
-                Some(stored),
+                shifted_field_segment_depths(canonical, modulus),
+                expected,
                 "{field_bits} bits, radix 2^{log_basis}"
             );
-            if carry {
+            if field_bits % log_basis == 0 {
                 assert_eq!(
-                    FieldSegmentShiftForm::of(stored, modulus),
+                    FieldSegmentShiftForm::of(carry, modulus),
                     FieldSegmentShiftForm::CarryPlane
                 );
             }
         }
+    }
+}
+
+/// A shifted segment's digits stay in `[−b/2, b/2)` where the shift keeps
+/// them balanced, at the carry plane's depth too; a top-carry segment whose
+/// top digit leaves that range by one stays in `[−b/2 − 2, b/2 + 2)`. At
+/// `q = 2^64 − 59`: radix `2^4` at 16 digits widens, and at 17 stays
+/// balanced; radix `2^5` at 13 stays balanced; radix `2^8` at 8 widens past
+/// the 8-bit planes, `[−128, 128)`; a binary segment has no bound.
+#[test]
+fn a_top_carry_segment_widens_its_digit_bound_by_one_past_the_balanced_range() {
+    for (log_basis, num_digits, bound) in [
+        (4, 16, Some(10)),
+        (4, 17, Some(8)),
+        (5, 13, Some(16)),
+        (8, 8, Some(130)),
+        (8, 9, Some(128)),
+        (1, 64, None),
+    ] {
+        assert_eq!(
+            shifted_field_segment_digit_bound(GadgetDigits::new(log_basis, num_digits), Q64),
+            bound,
+            "radix 2^{log_basis}, {num_digits} digits"
+        );
     }
 }
 

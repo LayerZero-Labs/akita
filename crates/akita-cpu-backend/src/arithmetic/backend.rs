@@ -166,13 +166,15 @@ pub(crate) trait DigitRowsComputeBackend<F>:
 where
     F: Field + CanonicalEncoding,
 {
-    /// Negacyclic digit mat-vec rows for an equal-width input batch.
+    /// Negacyclic digit mat-vec rows for an equal-width input batch, every
+    /// digit in `[−β, β)` for `β = digit_bound`: half the radix of balanced
+    /// digits, more for a shifted segment whose top digit leaves that range.
     fn digit_rows<const D: usize>(
         &self,
         prepared: &Self::PreparedSetup,
         row_len: usize,
         digit_vectors: &[&[[i8; D]]],
-        log_basis: u32,
+        digit_bound: u64,
     ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>;
 
     /// Negacyclic mat-vec rows of one vector of balanced 16-bit digits of
@@ -192,12 +194,13 @@ pub(crate) trait CyclicRowsComputeBackend<F>: DigitRowsComputeBackend<F>
 where
     F: Field + CanonicalEncoding,
 {
-    /// Cyclic single-input digit mat-vec rows.
+    /// Cyclic single-input digit mat-vec rows, every digit in `[−β, β)` for
+    /// `β = digit_bound`.
     fn cyclic_digit_rows<const D: usize>(
         &self,
         prepared: &Self::PreparedSetup,
         row_len: usize,
         digits: &[[i8; D]],
-        log_basis: u32,
+        digit_bound: u64,
     ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError>;
 }

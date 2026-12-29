@@ -52,7 +52,6 @@ pub use params::{
     OuterCommitMatrixParams, PrecommittedGroupAdmissionPolicy, SisModulusProfileId,
 };
 pub use prefix::NttPrefixRequirement;
-pub use projected_l2::shifted_field_segment_digits;
 #[cfg(feature = "projected-l2")]
 pub use projected_l2::SquareSetCells;
 pub use projected_l2::{
@@ -63,6 +62,7 @@ pub use projected_l2::{
     ProjectedSquareSet, ProjectedWitnessEnergies, ResponsePlanes, ResponseShift,
     ShiftedResponseSums, TerminalSource,
 };
+pub use projected_l2::{shifted_field_segment_depths, shifted_field_segment_digit_bound};
 pub use proof_size::{
     extension_opening_reduction_level_bytes, extension_opening_reduction_proof_bytes, field_bytes,
     padded_boolean_opening_vars, sumcheck_rounds, terminal_response_max_bytes,

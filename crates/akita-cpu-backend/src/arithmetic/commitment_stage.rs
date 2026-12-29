@@ -59,7 +59,7 @@ where
         // commits has a zero randomness width.
         &[],
         outer_plan.geometry(),
-        outer_plan.log_basis_outer(),
+        outer_plan.digit_bound()?,
     )?;
     let u = RingVec::from_ring_elems(&typed_u);
     let expected_coefficients = outer_plan.output_coefficient_len()?;
@@ -132,7 +132,7 @@ fn commit_outer_slices<'a, F, B, const D_B: usize>(
     polynomial_digits: impl IntoIterator<Item = &'a DigitBlocks>,
     randomness: &[[i8; D_B]],
     geometry: &akita_params::CommitmentSliceGeometry,
-    log_basis: u32,
+    digit_bound: u64,
 ) -> Result<Vec<CyclotomicRing<F, D_B>>, AkitaError>
 where
     F: Field + CanonicalEncoding,
@@ -172,7 +172,7 @@ where
         owned = slices;
         owned.iter().map(Vec::as_slice).collect()
     };
-    let row_batches = backend.digit_rows::<D_B>(prepared, n_b, &input_refs, log_basis)?;
+    let row_batches = backend.digit_rows::<D_B>(prepared, n_b, &input_refs, digit_bound)?;
     if row_batches.len() != expected_batches || row_batches.iter().any(|rows| rows.len() != n_b) {
         return Err(AkitaError::Internal(format!(
             "backend returned B commitment row shape {:?}, expected {expected_batches} batches of {n_b} rows",

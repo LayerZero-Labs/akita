@@ -26,12 +26,14 @@ pub(crate) enum RelationDRows<F: Field, const D: usize> {
 /// Compute the private D-block rows `v = D * e_hat` and their relation quotients.
 ///
 /// D-role kernel: `d_row_len` is the D-matrix row count and `e_hat` carries
-/// the opening digits at the D-role ring dimension. Callers extract both from
-/// the schedule; this function must not read schedule types.
+/// the opening digits at the D-role ring dimension, of radix `2^log_basis`,
+/// each 8-bit digit in `[−β, β)` for `β = digit_bound`. Callers extract them
+/// from the schedule; this function must not read schedule types.
 pub(crate) fn compute_relation_d_rows<F, RB, const D: usize>(
     ring_switch_ctx: &OperationCtx<'_, F, RB>,
     d_row_len: usize,
     log_basis: u32,
+    digit_bound: u64,
     e_hat: &OpeningDigits,
     relation_mode: RingRelationMode,
 ) -> Result<RelationDRows<F, D>, AkitaError>
@@ -51,7 +53,7 @@ where
                         prepared,
                         d_row_len,
                         &[digits.typed_planes::<D>()?],
-                        log_basis,
+                        digit_bound,
                     )?;
                     let [reduced] = rows.try_into().map_err(|rows: Vec<_>| {
                         AkitaError::Internal(format!(
@@ -90,8 +92,8 @@ where
             n_d: d_row_len,
             n_b: 0,
             n_a: 0,
-            log_basis_open: log_basis,
-            log_basis_outer: log_basis,
+            open_digit_bound: digit_bound,
+            outer_digit_bound: digit_bound,
         },
     )?;
     if rows.d_negacyclic.len() != d_row_len
@@ -146,6 +148,7 @@ mod tests {
         let rows = compute_relation_d_rows::<F, CpuBackend<F, F>, D>(
             &ctx,
             2,
+            1,
             1,
             &e_hat,
             RingRelationMode::ReducedEvaluation,

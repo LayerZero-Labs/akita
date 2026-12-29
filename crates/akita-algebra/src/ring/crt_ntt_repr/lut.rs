@@ -143,7 +143,9 @@ impl<W: PrimeWidth, const K: usize> DigitMontLut<W, K> {
         );
     }
 
-    /// Build a lookup table for the active balanced range `[-bound, bound)`.
+    /// Build a lookup table for the active range `[-bound, bound)`, `bound`
+    /// rounded up to a power of two: balanced digits of radix `2·bound`, or a
+    /// shifted segment whose top digit leaves that range.
     ///
     /// This keeps the fixed non-monomorphized LUT type while avoiding needless
     /// Montgomery conversions for common small bases (`log_basis` 2, 3, or 4).
@@ -151,7 +153,6 @@ impl<W: PrimeWidth, const K: usize> DigitMontLut<W, K> {
         params: &CrtNttParamSet<W, K, D>,
         digit_abs_bound: u64,
     ) -> Self {
-        debug_assert!(digit_abs_bound.is_power_of_two());
         debug_assert!((1..=DIGIT_LUT_OFFSET as u64).contains(&digit_abs_bound));
         let digit_abs_bound = digit_abs_bound
             .max(1)

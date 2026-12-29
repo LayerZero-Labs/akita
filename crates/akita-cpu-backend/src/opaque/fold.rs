@@ -317,8 +317,6 @@ impl<F: Field> CpuAcceptedFold<F> {
         backend: &crate::opaque::CpuBackend<F, impl Sized>,
         prepared: &crate::opaque::CpuPreparedSetup<F>,
         n_a: usize,
-        log_basis_open: u32,
-        log_basis_outer: u32,
     ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError>
     where
         F: CanonicalEncoding,
@@ -341,8 +339,9 @@ impl<F: Field> CpuAcceptedFold<F> {
                 n_d: 0,
                 n_b: 0,
                 n_a,
-                log_basis_open,
-                log_basis_outer,
+                // No D or B row reads a digit.
+                open_digit_bound: 1,
+                outer_digit_bound: 1,
             },
         )?;
         if !rows.b_cyclic.is_empty() || rows.a_quotients.len() != n_a {
@@ -435,13 +434,7 @@ where
         let prepared = prepared
             .ok_or_else(|| AkitaError::Internal("fold relation requires prepared setup".into()))?;
         let a_quotients = fold
-            .a_relation_quotients::<D>(
-                self,
-                prepared,
-                plan.n_a(),
-                plan.log_basis_open(),
-                plan.log_basis_outer(),
-            )?
+            .a_relation_quotients::<D>(self, prepared, plan.n_a())?
             .into_iter()
             .map(|row| {
                 RelationQuotientRow::new(

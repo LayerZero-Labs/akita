@@ -496,9 +496,9 @@ pub(crate) fn fused_split_eq_quotients_streamed_prover_bounds<
     t_hat: &[[i8; D]],
     z_folded_rings: &[[i32; D]],
     z_folded_max_abs: u32,
-    log_basis_outer: u32,
+    t_digit_bound: u64,
 ) -> Result<FusedQuotientRows<F, D>, AkitaError> {
-    let t_digit_abs_bound = fused_quotient_digit_bound(log_basis_outer)?;
+    let t_digit_abs_bound = fused_quotient_digit_bound(t_digit_bound)?;
     macro_rules! run {
         ($params:expr) => {{
             let params = $params;
@@ -727,9 +727,9 @@ pub fn fused_split_eq_quotients_prover_bounds<F: Field + CanonicalEncoding, cons
     t_hat: &[[i8; D]],
     z_folded_rings: &[[i32; D]],
     z_folded_max_abs: u32,
-    log_basis_outer: u32,
+    t_digit_bound: u64,
 ) -> Result<FusedQuotientRows<F, D>, AkitaError> {
-    let t_digit_abs_bound = fused_quotient_digit_bound(log_basis_outer)?;
+    let t_digit_abs_bound = fused_quotient_digit_bound(t_digit_bound)?;
     fused_split_eq_quotients_with_digit_bound(
         negacyclic_slot,
         cyclic_slot,

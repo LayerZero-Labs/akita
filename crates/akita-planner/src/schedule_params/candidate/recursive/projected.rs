@@ -7,7 +7,7 @@ use akita_params::sis::{
     collision_bound, sis_l2_table_key_for_collision_sq, CommittedSourceContract, SisL2TableKey,
 };
 use akita_params::{
-    projected_acceptance_cap, shifted_field_segment_digits, AttemptMargin, ChallengeFilter,
+    projected_acceptance_cap, shifted_field_segment_depths, AttemptMargin, ChallengeFilter,
     CheckedFoldLevel, FoldPredecessor, GadgetDigits, HonestSource, OuterCommitMatrixParams,
     PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params, ProjectedResponseDigits,
     ScheduleSisBound, WitnessCoeffBound,
@@ -78,17 +78,20 @@ fn direct_response_shape(d_a: usize, width: usize) -> Result<PhysicalL2NormProof
 }
 
 /// Whether a projected-L2 form takes the shifts and flip bit its level
-/// admits ([`ProjectedLevel::shift`]), each shifted field segment at the
-/// depth it stores ([`ProjectedLevel::field_depths`]). The planner offers
+/// admits ([`ProjectedLevel::shift`]), and at which depth each shifted field
+/// segment is stored ([`ProjectedLevel::field_depths`]). The planner offers
 /// each form every way: a shift lowers its segment's envelope, and its
-/// message, and a carry plane's digits, cost bytes.
+/// message, a widened top digit raises the envelope, and a carry plane's
+/// digits cost bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FormShifts {
     Unshifted,
-    /// Every shift the level admits except a field segment's that needs a
-    /// carry plane: that segment stays unshifted at its canonical depth.
-    CanonicalDepths,
-    Admitted,
+    /// Every shift the level admits, each shifted field segment at its
+    /// canonical depth, where a top-carry shift may widen its top digit.
+    CanonicalDepth,
+    /// Every shift the level admits, each shifted field segment with a
+    /// carry plane where it may store one.
+    CarryPlane,
 }
 
 impl FormShifts {
@@ -205,16 +208,17 @@ impl ProjectedLevel<'_> {
     }
 
     /// The digits `ê` and `t̂` store under `shifts`, over `canonical`
-    /// digits of the opening radix: a segment the level may shift stores
-    /// [`shifted_field_segment_digits`] in a shifted form, a carry plane past
-    /// the canonical depth where a top-carry shift leaves the balanced range;
-    /// every other segment, and every segment of an unshifted or a
-    /// canonical-depth form, the canonical depth.
+    /// digits of the opening radix: under [`FormShifts::CarryPlane`], a
+    /// segment the level may shift stores the deepest of
+    /// [`shifted_field_segment_depths`], a carry plane past the canonical
+    /// depth where a top-carry shift leaves the balanced range; every other
+    /// segment, and every segment of another form, the canonical depth.
     fn field_depths(&self, shifts: FormShifts, canonical: GadgetDigits) -> FieldDepths {
         let modulus = self.policy.sis_modulus_profile.modulus();
         let depth = |cells| match shifts {
-            FormShifts::Admitted if self.admits_field_shift(cells) => {
-                shifted_field_segment_digits(canonical, modulus)
+            FormShifts::CarryPlane if self.admits_field_shift(cells) => {
+                shifted_field_segment_depths(canonical, modulus)
+                    .last()
                     .map_or(canonical.num_digits, |digits| digits.num_digits)
             }
             _ => canonical.num_digits,
@@ -275,7 +279,7 @@ impl ProjectedLevel<'_> {
             }
             let canonical = canonical(digits);
             let carries_a_plane = digits != canonical;
-            if shifted_field_segment_digits(canonical, modulus) != Some(digits) {
+            if !shifted_field_segment_depths(canonical, modulus).contains(&digits) {
                 if carries_a_plane {
                     return Err(AkitaError::Internal(
                         "a projected-L2 form stores a field segment past its depth".into(),
@@ -482,13 +486,13 @@ impl RecursiveCandidateContext<'_, '_> {
         let canonical_depths = level.field_depths(FormShifts::Unshifted, canonical);
         for shifts in [
             FormShifts::Unshifted,
-            FormShifts::CanonicalDepths,
-            FormShifts::Admitted,
+            FormShifts::CanonicalDepth,
+            FormShifts::CarryPlane,
         ] {
             let depths = level.field_depths(shifts, canonical);
-            // Where no shifted segment carries a plane, the canonical-depth
-            // form is the admitted one.
-            if shifts == FormShifts::Admitted && depths == canonical_depths {
+            // Where no shifted segment may carry a plane, the carry-plane
+            // form is the canonical-depth one.
+            if shifts == FormShifts::CarryPlane && depths == canonical_depths {
                 continue;
             }
             let Some(geometry) = self.geometry_at_field_depths(geometry, depths) else {
@@ -572,7 +576,7 @@ pub(crate) fn projected_root_forms(
         probe.own_group_mut().opening.num_digits_fold = response_digits.fold_digits();
         // The root shifts neither field segment, so both choices store the
         // canonical depths.
-        for shifts in [FormShifts::Unshifted, FormShifts::Admitted] {
+        for shifts in [FormShifts::Unshifted, FormShifts::CanonicalDepth] {
             for route in level.inner_routes(&probe, opening, shifts)? {
                 let mut params = probe.clone();
                 let own = params.own_group().profile;

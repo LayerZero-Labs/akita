@@ -19,10 +19,12 @@ pub(crate) struct OuterCommitPlan {
     log_basis_outer: u32,
     /// Canonical slicing and padding geometry.
     geometry: CommitmentSliceGeometry,
-    /// Whether the digits `t̂` committed here decompose `x̄ + T_T·1`, for a
-    /// successor projected-L2 level that shifts its inner image.
+    /// Where the digits `t̂` committed here decompose `x̄ + T_T·1`, for a
+    /// successor projected-L2 level that shifts its inner image, the bound
+    /// `β` of its digits, every one in `[−β, β)`
+    /// ([`CommittedGroupParams::shifted_digit_bound`]).
     #[cfg(feature = "projected-l2")]
-    shifts_inner_image: bool,
+    inner_image_shift_digit_bound: Option<u64>,
 }
 
 impl OuterCommitPlan {
@@ -55,7 +57,7 @@ impl OuterCommitPlan {
             log_basis_outer,
             geometry,
             #[cfg(feature = "projected-l2")]
-            shifts_inner_image: false,
+            inner_image_shift_digit_bound: None,
         })
     }
 
@@ -98,7 +100,19 @@ impl OuterCommitPlan {
     /// ([`OuterCommitOutput`](crate::commitment::OuterCommitOutput)).
     #[cfg(feature = "projected-l2")]
     pub(crate) const fn shifts_inner_image(&self) -> bool {
-        self.shifts_inner_image
+        self.inner_image_shift_digit_bound.is_some()
+    }
+
+    /// The bound `β` of the committed digits `t̂`, every one in `[−β, β)`:
+    /// half the outer basis, or the bound a shift keeps them within.
+    pub(crate) fn digit_bound(&self) -> Result<u64, AkitaError> {
+        #[cfg(feature = "projected-l2")]
+        if let Some(bound) = self.inner_image_shift_digit_bound {
+            return Ok(bound);
+        }
+        akita_params::balanced_signed_digit_abs_bound(self.log_basis_outer).ok_or_else(|| {
+            AkitaError::InvalidSetup("outer commitment basis has no balanced digits".into())
+        })
     }
 }
 
@@ -221,10 +235,8 @@ impl CommitmentExecutionPlan {
         let plan = {
             let mut plan = plan;
             if let Some(uncompressed) = plan.uncompressed.as_mut() {
-                uncompressed.outer.shifts_inner_image = params
-                    .projected_l2
-                    .as_ref()
-                    .is_some_and(|form| form.shifts.inner_image);
+                uncompressed.outer.inner_image_shift_digit_bound =
+                    params.shifted_digit_bound(akita_params::ProjectedCells::InnerImage)?;
             }
             plan
         };

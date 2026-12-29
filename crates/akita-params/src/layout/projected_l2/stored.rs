@@ -525,7 +525,7 @@ impl ProjectedL2Params {
     /// the segment's scalars, whose top plane holds a carry in `{−1, 0, 1}`
     /// where every centered value lies within the top digit's weight and
     /// otherwise moves by at most one. The depth to store is
-    /// [`crate::shifted_field_segment_digits`] of the canonical one.
+    /// one of [`crate::shifted_field_segment_depths`] of the canonical one.
     ///
     /// # Errors
     ///

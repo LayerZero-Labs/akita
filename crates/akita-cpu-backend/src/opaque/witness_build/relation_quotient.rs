@@ -3,6 +3,7 @@
 use super::compression_witness::{CompressionSourceId, CompressionWitnessMaterialization};
 use super::finalize::PreparedRingSwitchGroup;
 use crate::commitment::{for_each_outer_slice_input, randomness_planes};
+use crate::kernels::linear::balanced_digit_abs_bound;
 use crate::opaque::RelationQuotientRow;
 use crate::opaque::RingSwitchRelationView;
 use crate::opaque::{
@@ -433,8 +434,6 @@ where
     }
     let n_a = group.params.a_rows_len();
     let inner_width = group.params.a_col_len();
-    let log_basis_outer = group.params.log_basis_outer();
-    let log_basis_open = group.params.log_basis_open();
     let challenges = group_opening.ambient_a_challenges();
     if group.fold.response_coefficient_len() != inner_width * D {
         return Err(AkitaError::Internal(
@@ -472,8 +471,6 @@ where
     let plan = crate::opaque::ValidatedFoldRelationPlan::new(
         group.params.opening_method(),
         n_a,
-        log_basis_open,
-        log_basis_outer,
         evaluation_trace,
     )?;
     // A small-modulus group never runs the shared-matrix kernel: both halves
@@ -714,6 +711,11 @@ where
         let inner_width = group.params.a_col_len();
         validate_i8_setup_log_basis(log_basis_outer, "for multi-group relation quotient")?;
         validate_i8_setup_log_basis(log_basis_open, "for multi-group relation quotient")?;
+        // A projected-L2 level opens its own group alone, so a shifted `t̂`
+        // is that group's; every other group's digits are balanced.
+        let t_hat_digit_bound = lp
+            .shifted_digit_bound(akita_params::ProjectedCells::InnerImage)?
+            .unwrap_or_else(|| balanced_digit_abs_bound(log_basis_outer));
         if group_layout.num_polynomials() == 0 {
             return Err(AkitaError::Internal(
                 "validated relation quotient group has no polynomial".into(),
@@ -968,8 +970,8 @@ where
                                 n_d: 0,
                                 n_b: physical_n_b,
                                 n_a: 0,
-                                log_basis_open,
-                                log_basis_outer,
+                                open_digit_bound: balanced_digit_abs_bound(log_basis_open),
+                                outer_digit_bound: t_hat_digit_bound,
                             },
                         )?;
                         if b_rows.b_cyclic.len() != physical_n_b

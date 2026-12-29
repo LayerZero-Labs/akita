@@ -28,7 +28,7 @@ fn predecomposed_digit_api_rejects_digits_outside_log_basis_range() {
     let blocks: Vec<&[[i8; D]]> = vec![bad_digits.as_slice()];
 
     assert!(matches!(
-        mat_vec_mul_ntt_digits_i8::<F, D>(&slot, 1, 1, &blocks, 3),
+        mat_vec_mul_ntt_digits_i8::<F, D>(&slot, 1, 1, &blocks, 4),
         Err(akita_error::AkitaError::InvalidInput(_))
     ));
 }
@@ -90,21 +90,21 @@ fn i8_kernels_reject_crt_parameters_too_small_for_the_field() {
     );
     let digit_blocks: [&[[i8; D]]; 1] = [&digits];
     rejected(
-        mat_vec_mul_digits_i8_with_params::<F, _, 1, D>(&matrix, &digit_blocks, 4, &params)
+        mat_vec_mul_digits_i8_with_params::<F, _, 1, D>(&matrix, &digit_blocks, 8, &params)
             .map(drop),
         "digit matvec CRT capacity cannot fit a single term",
     );
     // A call with no blocks returns before it needs any CRT capacity.
     assert_eq!(
-        mat_vec_mul_digits_i8_with_params::<F, _, 1, D>(&matrix, &[], 4, &params).unwrap(),
+        mat_vec_mul_digits_i8_with_params::<F, _, 1, D>(&matrix, &[], 8, &params).unwrap(),
         Vec::<Vec<CyclotomicRing<F, D>>>::new(),
     );
     rejected(
-        mat_vec_mul_single_i8_with_params::<F, _, 1, D>(&matrix, &digits, 4, &params).map(drop),
+        mat_vec_mul_single_i8_with_params::<F, _, 1, D>(&matrix, &digits, 8, &params).map(drop),
         "single i8 CRT capacity cannot fit a single term",
     );
     rejected(
-        mat_vec_mul_single_i8_cyclic_with_params::<F, _, 1, D>(&matrix, &digits, 4, &params)
+        mat_vec_mul_single_i8_cyclic_with_params::<F, _, 1, D>(&matrix, &digits, 8, &params)
             .map(drop),
         "cyclic i8 CRT capacity cannot fit a single term",
     );

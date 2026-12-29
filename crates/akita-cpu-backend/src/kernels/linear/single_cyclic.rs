@@ -3,7 +3,8 @@ use super::*;
 /// Column-tiled mat-vec for a single pre-decomposed i8 digit vector.
 ///
 /// Same tiling strategy as [`mat_vec_mul_ntt_blocks_i8`] but for a single
-/// input vector of i8 digit planes (already decomposed with `log_basis <= 8`).
+/// input vector of i8 digit planes, every coefficient in `[−β, β)` for
+/// `β = digit_bound` (balanced digits of radix `2β`, or a wider top digit).
 /// Tiles the matrix columns to keep each tile in L2, eliminating the full `ntt_vec`
 /// materialization of the non-tiled path.
 /// Tile width is auto-computed from ring parameters and target L2 cache size.
@@ -13,13 +14,12 @@ pub(crate) fn mat_vec_mul_ntt_single_i8<F: Field + CanonicalEncoding, const D: u
     num_rows: usize,
     num_cols: usize,
     vec: &[[i8; D]],
-    log_basis: u32,
+    digit_bound: u64,
 ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
-    validate_i8_log_basis(log_basis)?;
-    validate_digit_rows_for_log_basis(
+    validate_digit_rows(
         vec,
         num_cols.min(vec.len()),
-        log_basis,
+        digit_bound,
         "for single predecomposed digit mat-vec",
     )?;
     macro_rules! run_base {
@@ -31,7 +31,7 @@ pub(crate) fn mat_vec_mul_ntt_single_i8<F: Field + CanonicalEncoding, const D: u
             let rows: Vec<&[_]> = (0..num_rows)
                 .map(|i| &domain[i * num_cols..(i + 1) * num_cols])
                 .collect();
-            return mat_vec_mul_single_i8_with_params(&rows, vec, log_basis, base.params());
+            return mat_vec_mul_single_i8_with_params(&rows, vec, digit_bound, base.params());
         }};
     }
     if FieldCrtBases::<F>::Q32 {
@@ -61,13 +61,12 @@ pub(crate) fn mat_vec_mul_ntt_single_i8_cyclic<F: Field + CanonicalEncoding, con
     num_rows: usize,
     num_cols: usize,
     vec: &[[i8; D]],
-    log_basis: u32,
+    digit_bound: u64,
 ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
-    validate_i8_log_basis(log_basis)?;
-    validate_digit_rows_for_log_basis(
+    validate_digit_rows(
         vec,
         num_cols.min(vec.len()),
-        log_basis,
+        digit_bound,
         "for cyclic single predecomposed digit mat-vec",
     )?;
     macro_rules! run_base {
@@ -79,7 +78,12 @@ pub(crate) fn mat_vec_mul_ntt_single_i8_cyclic<F: Field + CanonicalEncoding, con
             let rows: Vec<&[_]> = (0..num_rows)
                 .map(|i| &domain[i * num_cols..(i + 1) * num_cols])
                 .collect();
-            return mat_vec_mul_single_i8_cyclic_with_params(&rows, vec, log_basis, base.params());
+            return mat_vec_mul_single_i8_cyclic_with_params(
+                &rows,
+                vec,
+                digit_bound,
+                base.params(),
+            );
         }};
     }
     if FieldCrtBases::<F>::Q32 {
@@ -110,7 +114,7 @@ pub(super) fn mat_vec_mul_single_i8_with_params<
 >(
     ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
     vec: &[[i8; D]],
-    log_basis: u32,
+    digit_bound: u64,
     params: &CrtNttParamSet<W, K, D>,
 ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
     let n_a = ntt_mat.len();
@@ -123,11 +127,10 @@ pub(super) fn mat_vec_mul_single_i8_with_params<
     if vec_len == 0 {
         return Ok(vec![CyclotomicRing::<F, D>::zero(); n_a]);
     }
-    let digit_bound = balanced_digit_abs_bound(log_basis);
     let lut = DigitMontLut::<W, K>::new_with_digit_bound(params, digit_bound);
     debug_assert!(
         digit_rows_within_digit_bound::<D>(vec, vec_len, digit_bound),
-        "single digit vector contains digits outside its log_basis range"
+        "single digit vector contains digits outside its digit range"
     );
     let chunk_width =
         safe_crt_chunk_width::<F, W, K, D>(params, vec_len, digit_bound).ok_or_else(|| {
@@ -164,7 +167,7 @@ pub(super) fn mat_vec_mul_single_i8_cyclic_with_params<
 >(
     ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
     vec: &[[i8; D]],
-    log_basis: u32,
+    digit_bound: u64,
     params: &CrtNttParamSet<W, K, D>,
 ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
     let n_a = ntt_mat.len();
@@ -177,11 +180,10 @@ pub(super) fn mat_vec_mul_single_i8_cyclic_with_params<
     if vec_len == 0 {
         return Ok(vec![CyclotomicRing::<F, D>::zero(); n_a]);
     }
-    let digit_bound = balanced_digit_abs_bound(log_basis);
     let lut = DigitMontLut::<W, K>::new_with_digit_bound(params, digit_bound);
     debug_assert!(
         digit_rows_within_digit_bound::<D>(vec, vec_len, digit_bound),
-        "single cyclic digit vector contains digits outside its log_basis range"
+        "single cyclic digit vector contains digits outside its digit range"
     );
     let chunk_width =
         safe_crt_chunk_width::<F, W, K, D>(params, vec_len, digit_bound).ok_or_else(|| {

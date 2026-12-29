@@ -1,6 +1,7 @@
 use akita_challenges::FoldChallengeDistribution;
 
 use super::*;
+use crate::shifted_field_segment_digit_bound;
 use crate::test_fixtures::{sample_level_params, ProjectedL2Fixture};
 use crate::{
     FoldParams, PolynomialGroupLayout, ProjectedCellBounds, ProjectedPiece, SisModulusProfileId,
@@ -545,6 +546,41 @@ fn sixteen_bit_opening_digits_need_an_unshifted_reduced_evaluation_projected_lev
     assert!(
         refusal(&wide_digit_range, &open_at(&digit_range, 9)).ends_with("on a digit-range level")
     );
+}
+
+/// A shifted opening segment at its canonical depth is admitted where the
+/// bound its shift keeps every digit within fits the backend's 8-bit digit
+/// planes: at radix `2^4`, whose top digit widens to `[−9, 9]`, it does; at
+/// radix `2^8`, whose top digit can reach `±129`, it does not. Both radices
+/// divide the field width, so both top digits widen.
+#[test]
+fn a_shifted_segment_is_admitted_while_its_widened_top_digit_fits_8_bit_planes() {
+    let (_, projected) = projected(1);
+    let modulus = projected.inner().matrix.sis_modulus_profile().modulus();
+    let field_bits = u128::BITS - (modulus - 1).leading_zeros();
+    let shifted_at = |log_basis: u32| {
+        let mut level = projected.clone();
+        let opening = &mut level.own_group_mut().opening;
+        opening.log_basis_open = log_basis;
+        opening.num_digits_open = field_bits.div_ceil(log_basis) as usize;
+        level.projected_l2.as_mut().unwrap().shifts.opening = true;
+        schedule(sample_level_params(), vec![level])
+    };
+    let leaves_planes = "can leave the 8-bit digit planes of the prover backend's digit kernels";
+    for (log_basis, bound) in [(4, 10), (8, 130)] {
+        let digits = GadgetDigits::new(log_basis, field_bits.div_ceil(log_basis) as usize);
+        assert_eq!(
+            shifted_field_segment_digit_bound(digits, modulus),
+            Some(bound)
+        );
+    }
+    match shifted_at(4).validate_fold_response_capacity(1, &PROVER_CAPACITY) {
+        Err(AkitaError::UnsupportedSchedule(message)) => {
+            assert!(!message.contains(leaves_planes), "{message}");
+        }
+        other => other.unwrap(),
+    }
+    assert!(refusal(&PROVER_CAPACITY, &shifted_at(8)).ends_with(leaves_planes));
 }
 
 #[test]

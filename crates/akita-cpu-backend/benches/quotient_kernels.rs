@@ -50,7 +50,7 @@ fn bench_b_cyclic_rows(c: &mut Criterion) {
                     black_box(&t_hat),
                     &[],
                     0,
-                    LOG_BASIS_OUTER,
+                    1 << (LOG_BASIS_OUTER - 1),
                 )
                 .expect("B rows"),
             )

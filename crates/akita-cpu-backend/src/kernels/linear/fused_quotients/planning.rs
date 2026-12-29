@@ -49,9 +49,11 @@ pub(crate) fn fused_quotient_matrix_extent(
         .ok_or_else(|| AkitaError::InvalidSetup("fused quotient matrix extent overflow".into()))
 }
 
-pub(super) fn fused_quotient_digit_bound(log_basis_outer: u32) -> Result<u64, AkitaError> {
-    validate_i8_log_basis(log_basis_outer)?;
-    Ok(balanced_digit_abs_bound(log_basis_outer))
+/// The bound `β` of `t̂`'s digits, every one in `[−β, β)`, checked for the
+/// i8 kernels.
+pub(super) fn fused_quotient_digit_bound(t_digit_bound: u64) -> Result<u64, AkitaError> {
+    validate_i8_digit_bound(t_digit_bound)?;
+    Ok(t_digit_bound)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -73,7 +75,7 @@ pub(super) fn plan_fused_quotients<
     let z_len = if n_a != 0 { z_folded_rings.len() } else { 0 };
     if !digit_rows_within_digit_bound::<D>(t_hat, t_len, t_digit_abs_bound) {
         return Err(AkitaError::InvalidInput(
-            "fused quotient t_hat contains digits outside its log_basis range".to_string(),
+            "fused quotient t_hat contains digits outside its digit range".to_string(),
         ));
     }
 
@@ -122,7 +124,7 @@ pub(in crate::kernels::linear) fn fused_test_plan_route<
     n_b: usize,
     n_a: usize,
     z_folded_max_abs: u32,
-    log_basis_outer: u32,
+    t_digit_bound: u64,
 ) -> (bool, Option<usize>, Option<usize>, usize, usize) {
     macro_rules! route {
         ($params:expr) => {{
@@ -133,7 +135,7 @@ pub(in crate::kernels::linear) fn fused_test_plan_route<
                 n_b,
                 n_a,
                 z_folded_max_abs,
-                fused_quotient_digit_bound(log_basis_outer).expect("valid digit bound"),
+                fused_quotient_digit_bound(t_digit_bound).expect("valid digit bound"),
                 &params,
             )
             .expect("valid fused quotient plan");

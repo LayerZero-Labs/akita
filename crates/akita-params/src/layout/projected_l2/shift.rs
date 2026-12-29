@@ -106,27 +106,105 @@ pub(crate) fn field_segment_shift_stays_balanced(digits: GadgetDigits, modulus: 
         && within_top_reach(digits, positive, half - 1) == Some(true)
 }
 
-/// The digits a shifted field segment, `ê` or `t̂`, stores over the canonical
-/// `canonical` (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip
-/// bits): `canonical` where every shifted digit stays balanced, and
-/// otherwise `canonical` with a carry plane, one more digit, where every
-/// centered value lies within the carry plane's weight `b^{δ'}`, so that it
-/// holds `{−1, 0, 1}` and every lower digit stays balanced. At a radix
+/// The depths a shifted field segment, `ê` or `t̂`, may store over the
+/// canonical `canonical` (`specs/projected-l2-norm-check.md`, Protocol:
+/// shifts and flip bits), the canonical depth first. Where every shifted
+/// digit stays balanced, the canonical depth alone. Otherwise, at a radix
+/// `b ≥ 4`, the canonical depth under a top-carry shift, whose top digit
+/// leaves the balanced range by at most one
+/// ([`shifted_field_segment_digit_bound`]), and one more digit where that
+/// carry plane holds `{−1, 0, 1}` and keeps every lower digit balanced. At
 /// `b ≥ 4` the carry plane appears exactly where `log₂ b` divides
-/// `k = ⌈log₂ q⌉` and `⌊q/2⌋ > (1/2 − 1/b)·2^k`, past the top digit's reach
-/// at the canonical depth, as at the 128- and 64-bit fields. `None` where
-/// neither applies, as at `b = 2`, whose balanced digits are `{−1, 0}`.
-pub fn shifted_field_segment_digits(
-    canonical: GadgetDigits,
-    modulus: u128,
-) -> Option<GadgetDigits> {
+/// `⌈log₂ q⌉`. Empty where none applies, as at radix 2.
+pub fn shifted_field_segment_depths(canonical: GadgetDigits, modulus: u128) -> Vec<GadgetDigits> {
     if field_segment_shift_stays_balanced(canonical, modulus) {
-        return Some(canonical);
+        return vec![canonical];
     }
-    let carry = GadgetDigits::new(canonical.log_basis, canonical.num_digits.checked_add(1)?);
-    (field_segment_shift_stays_balanced(carry, modulus)
-        && FieldSegmentShiftForm::of(carry, modulus) == FieldSegmentShiftForm::CarryPlane)
-        .then_some(carry)
+    let mut depths = Vec::with_capacity(2);
+    if shifted_field_segment_digit_bound(canonical, modulus).is_some() {
+        depths.push(canonical);
+    }
+    if let Some(carry) = canonical
+        .num_digits
+        .checked_add(1)
+        .map(|num_digits| GadgetDigits::new(canonical.log_basis, num_digits))
+        .filter(|&carry| {
+            field_segment_shift_stays_balanced(carry, modulus)
+                && FieldSegmentShiftForm::of(carry, modulus) == FieldSegmentShiftForm::CarryPlane
+        })
+    {
+        depths.push(carry);
+    }
+    depths
+}
+
+/// The bound `β` with every digit of a shifted field segment over `digits`
+/// in `[−β, β)`, the range a digit kernel reading the segment must take:
+/// `b/2` where every shifted digit stays balanced
+/// ([`field_segment_shift_stays_balanced`]), the carry plane's depth
+/// included; `b/2 + 2` for a top-carry segment at a radix `b ≥ 4` whose top
+/// digit, within `[−b/2, b/2]` unshifted, moves by at most one. `None`
+/// otherwise, as at radix 2.
+#[must_use]
+pub fn shifted_field_segment_digit_bound(digits: GadgetDigits, modulus: u128) -> Option<u64> {
+    let half = balanced_signed_digit_abs_bound(digits.log_basis)?;
+    if field_segment_shift_stays_balanced(digits, modulus) {
+        return Some(half);
+    }
+    (digits.log_basis >= 2
+        && digits.num_digits > 0
+        && FieldSegmentShiftForm::of(digits, modulus) == FieldSegmentShiftForm::TopCarry)
+        .then(|| half.checked_add(2))
+        .flatten()
+}
+
+impl crate::CommittedGroupParams {
+    /// The bound `β` with every digit of the field segment `cells`, the
+    /// opening digits `ê` or the inner-image digits `t̂`, in `[−β, β)`,
+    /// where the level shifts that segment
+    /// ([`shifted_field_segment_digit_bound`] of its stored digits); `None`
+    /// where it does not, its digits balanced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for cells other than `ê` and
+    /// `t̂`, or a shifted segment with no bound.
+    pub fn shifted_digit_bound(
+        &self,
+        cells: super::ProjectedCells,
+    ) -> Result<Option<u64>, AkitaError> {
+        let (shifted, digits) = match cells {
+            super::ProjectedCells::Opening => (
+                self.projected_l2
+                    .as_ref()
+                    .is_some_and(|stored| stored.shifts.opening),
+                self.open().digits,
+            ),
+            super::ProjectedCells::InnerImage => (
+                self.projected_l2
+                    .as_ref()
+                    .is_some_and(|stored| stored.shifts.inner_image),
+                self.outer().digits,
+            ),
+            _ => {
+                return Err(AkitaError::InvalidSetup(
+                    "only the opening and inner-image digits take a field-segment shift".into(),
+                ))
+            }
+        };
+        if !shifted {
+            return Ok(None);
+        }
+        let modulus = self.inner().matrix.sis_modulus_profile().modulus();
+        shifted_field_segment_digit_bound(digits, modulus)
+            .map(Some)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup(format!(
+                    "a shifted segment of {} digits of radix 2^{} has no digit bound",
+                    digits.num_digits, digits.log_basis
+                ))
+            })
+    }
 }
 
 /// How the top digit plane of a shifted field segment, `ê` or `t̂`, absorbs

@@ -16,15 +16,15 @@ use akita_types::{NttCacheKey, NttTransformDomain};
 fn cpu_digit_rows_match_direct_kernel() {
     let prepared = prepared();
     let digits = vec![[1i8; D], [-1i8; D], [2i8; D]];
-    let log_basis = 3;
+    let digit_bound = 4;
     let via_backend = CpuBackend::<F, F>::for_arithmetic_tests()
-        .digit_rows::<D>(&prepared, 2, &[digits.as_slice()], log_basis)
+        .digit_rows::<D>(&prepared, 2, &[digits.as_slice()], digit_bound)
         .expect("backend digit rows");
     let direct = prepared
         .with_shared_ntt::<D, _>(
             NttCacheKey::from_matrix_shape(D, 2, digits.len(), NttTransformDomain::Negacyclic)
                 .unwrap(),
-            |ntt| mat_vec_mul_ntt_single_i8(ntt, 2, digits.len(), &digits, log_basis),
+            |ntt| mat_vec_mul_ntt_single_i8(ntt, 2, digits.len(), &digits, digit_bound),
         )
         .expect("direct digit rows");
     assert_eq!(via_backend, vec![direct]);
@@ -34,15 +34,15 @@ fn cpu_digit_rows_match_direct_kernel() {
 fn cpu_digit_rows_accept_logical_input_longer_than_stride() {
     let prepared = prepared();
     let digits = vec![[1i8; D]; 12];
-    let log_basis = 3;
+    let digit_bound = 4;
     let via_backend = CpuBackend::<F, F>::for_arithmetic_tests()
-        .digit_rows::<D>(&prepared, 2, &[digits.as_slice()], log_basis)
+        .digit_rows::<D>(&prepared, 2, &[digits.as_slice()], digit_bound)
         .expect("backend digit rows");
     let direct = prepared
         .with_shared_ntt::<D, _>(
             NttCacheKey::from_matrix_shape(D, 2, digits.len(), NttTransformDomain::Negacyclic)
                 .unwrap(),
-            |ntt| mat_vec_mul_ntt_single_i8(ntt, 2, digits.len(), &digits, log_basis),
+            |ntt| mat_vec_mul_ntt_single_i8(ntt, 2, digits.len(), &digits, digit_bound),
         )
         .expect("direct digit rows");
     assert_eq!(via_backend, vec![direct]);
@@ -53,13 +53,13 @@ fn cpu_digit_row_batch_matches_independent_single_kernels() {
     let prepared = prepared();
     let first = vec![[1i8; D], [-1i8; D], [2i8; D]];
     let second = vec![[-2i8; D], [0i8; D], [3i8; D]];
-    let log_basis = 3;
+    let digit_bound = 4;
     let via_backend = CpuBackend::<F, F>::for_arithmetic_tests()
         .digit_rows::<D>(
             &prepared,
             2,
             &[first.as_slice(), second.as_slice()],
-            log_basis,
+            digit_bound,
         )
         .expect("backend digit row batch");
     let direct = prepared
@@ -70,7 +70,7 @@ fn cpu_digit_row_batch_matches_independent_single_kernels() {
                 [first.as_slice(), second.as_slice()]
                     .into_iter()
                     .map(|digits| {
-                        mat_vec_mul_ntt_single_i8(ntt, 2, digits.len(), digits, log_basis)
+                        mat_vec_mul_ntt_single_i8(ntt, 2, digits.len(), digits, digit_bound)
                     })
                     .collect::<Result<Vec<_>, _>>()
             },
@@ -84,7 +84,7 @@ fn cpu_digit_row_batch_rejects_empty_or_ragged_inputs() {
     let prepared = prepared();
     let empty: [&[[i8; D]]; 0] = [];
     assert!(matches!(
-        CpuBackend::<F, F>::for_arithmetic_tests().digit_rows::<D>(&prepared, 2, &empty, 3),
+        CpuBackend::<F, F>::for_arithmetic_tests().digit_rows::<D>(&prepared, 2, &empty, 4),
         Err(AkitaError::InvalidInput(_))
     ));
 
@@ -95,7 +95,7 @@ fn cpu_digit_row_batch_rejects_empty_or_ragged_inputs() {
             &prepared,
             2,
             &[wide.as_slice(), narrow.as_slice()],
-            3,
+            4,
         ),
         Err(AkitaError::InvalidInput(_))
     ));
@@ -138,7 +138,7 @@ fn packed_recursive_commit_matches_predecoded_block_parallel_kernel() {
     let expected = prepared
         .with_shared_ntt::<D, _>(
             NttCacheKey::from_matrix_shape(D, 1, 2, NttTransformDomain::Negacyclic).unwrap(),
-            |ntt| mat_vec_mul_ntt_digits_i8(ntt, 1, 2, &blocks, 3),
+            |ntt| mat_vec_mul_ntt_digits_i8(ntt, 1, 2, &blocks, 4),
         )
         .unwrap();
     assert_eq!(got, expected);
@@ -200,14 +200,14 @@ fn packed_recursive_raw_commit_matches_predecoded_kernel() {
 fn cpu_cyclic_digit_rows_match_direct_kernel() {
     let prepared = prepared();
     let digits = vec![[1i8; D], [0i8; D], [-2i8; D], [3i8; D]];
-    let log_basis = 3;
+    let digit_bound = 4;
     let via_backend = CpuBackend::<F, F>::for_arithmetic_tests()
-        .cyclic_digit_rows::<D>(&prepared, 2, &digits, log_basis)
+        .cyclic_digit_rows::<D>(&prepared, 2, &digits, digit_bound)
         .expect("backend cyclic digit rows");
     let direct = prepared
         .with_shared_ntt::<D, _>(
             NttCacheKey::from_matrix_shape(D, 2, digits.len(), NttTransformDomain::Cyclic).unwrap(),
-            |ntt| mat_vec_mul_ntt_single_i8_cyclic(ntt, 2, digits.len(), &digits, log_basis),
+            |ntt| mat_vec_mul_ntt_single_i8_cyclic(ntt, 2, digits.len(), &digits, digit_bound),
         )
         .expect("direct cyclic digit rows");
     assert_eq!(via_backend, direct);
@@ -230,8 +230,8 @@ fn cpu_ring_switch_relation_rows_use_distinct_open_and_outer_bases() {
                 n_d: 1,
                 n_b: 1,
                 n_a: 0,
-                log_basis_open: 2,
-                log_basis_outer: 3,
+                open_digit_bound: 2,
+                outer_digit_bound: 4,
             },
         )
         .expect("backend ring-switch relation rows");
@@ -257,7 +257,7 @@ fn cpu_ring_switch_relation_rows_use_distinct_open_and_outer_bases() {
                             &t_hat,
                             &z_segment,
                             3,
-                            3,
+                            4,
                         )
                     },
                 )

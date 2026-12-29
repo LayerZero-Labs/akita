@@ -99,9 +99,24 @@ pub(super) fn validate_i8_log_basis(log_basis: u32) -> Result<(), AkitaError> {
 }
 
 #[inline]
-pub(super) fn balanced_digit_abs_bound(log_basis: u32) -> u64 {
+pub(crate) fn balanced_digit_abs_bound(log_basis: u32) -> u64 {
     debug_assert!(is_i8_log_basis(log_basis));
     1u64 << (log_basis - 1)
+}
+
+/// Check that `digit_bound`, the bound `β` of digit rows whose every
+/// coefficient lies in `[−β, β)`, is one an i8 digit kernel reads: `β` in
+/// `1..=128`. Balanced digits of radix `b` have `β = b/2`; a shifted segment
+/// whose top digit leaves the balanced range has a wider one.
+#[inline]
+pub(super) fn validate_i8_digit_bound(digit_bound: u64) -> Result<(), AkitaError> {
+    if (1..=1 << 7).contains(&digit_bound) {
+        Ok(())
+    } else {
+        Err(AkitaError::InvalidInput(format!(
+            "i8 digit kernels read digits in [-128, 128), not a digit bound of {digit_bound}"
+        )))
+    }
 }
 
 #[inline]
@@ -133,15 +148,18 @@ pub(crate) fn centered_rows_abs_bound<const D: usize>(rows: &[[i32; D]], len: us
     )
 }
 
+/// Check the first `len` digit rows against `digit_bound`, the bound `β`
+/// with every coefficient in `[−β, β)` ([`validate_i8_digit_bound`]).
 #[inline]
-pub(super) fn validate_digit_rows_for_log_basis<const D: usize>(
+pub(super) fn validate_digit_rows<const D: usize>(
     rows: &[[i8; D]],
     len: usize,
-    log_basis: u32,
+    digit_bound: u64,
     context: &str,
 ) -> Result<(), AkitaError> {
-    let bound = 1i16 << (log_basis - 1);
-    if digit_rows_within_digit_bound(rows, len, bound as u64) {
+    validate_i8_digit_bound(digit_bound)?;
+    let bound = i16::try_from(digit_bound).unwrap_or(i16::MAX);
+    if digit_rows_within_digit_bound(rows, len, digit_bound) {
         Ok(())
     } else {
         let offending = rows
@@ -156,7 +174,7 @@ pub(super) fn validate_digit_rows_for_log_basis<const D: usize>(
             })
             .find(|&(_, _, coeff)| !(-bound..bound).contains(&i16::from(coeff)));
         Err(AkitaError::InvalidInput(format!(
-            "predecomposed digit row contains a coefficient outside the balanced log_basis range {context}: log_basis={log_basis}, offending={offending:?}"
+            "predecomposed digit row contains a coefficient outside its digit range {context}: digit_bound={digit_bound}, offending={offending:?}"
         )))
     }
 }
