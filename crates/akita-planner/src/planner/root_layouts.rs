@@ -21,12 +21,15 @@ impl PreparedRootFinalGroup {
         candidate_log_basis_inner: u32,
         candidate_log_basis_open: u32,
         guide: Option<crate::schedule_params::CandidateLayoutGuide>,
-        masking: crate::schedule_params::LevelMasking,
+        masking: akita_params::zk::ZkLevel,
     ) -> Result<Self, AkitaError> {
         dimensions.validate_role_projection()?;
-        // A masked root opens every group at base 8; admission refuses anything
-        // else.
-        if masking.hiding() && candidate_log_basis_open != akita_params::zk::MASKED_LOG_BASIS {
+        // A masked root opens every group at the level's basis; admission
+        // refuses anything else.
+        if masking
+            .open_log_basis()
+            .is_some_and(|log_basis| candidate_log_basis_open != log_basis)
+        {
             return Ok(Self {
                 candidates_by_split: Vec::new(),
                 opening_batch: key.opening_layout()?,
@@ -192,7 +195,7 @@ pub(super) struct MultiGroupRootCandidateCtx<'a> {
     pub(super) final_num_vars: usize,
     pub(super) main_num_polys: usize,
     pub(super) source: crate::InnerBasisSource,
-    pub(super) masking: crate::schedule_params::LevelMasking,
+    pub(super) masking: akita_params::zk::ZkLevel,
 }
 
 pub(super) struct RootFinalGroupCandidateInput {

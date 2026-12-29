@@ -1,8 +1,8 @@
 use akita_config::{proof_optimized::fp128::OneHot, CommitmentConfig, RecursiveCommitmentConfig};
 use akita_error::AkitaError;
 use akita_params::zk::{
-    eval_blinding_cols, outer_blinding_cols, AkitaZkConfig, ZkOpeningSchedule,
-    BLINDING_LOG_BASIS, MASKED_LOG_BASIS,
+    eval_blinding_cols, outer_blinding_cols, AkitaZkConfig, ZkOpeningSchedule, BLINDING_LOG_BASIS,
+    MASKED_LOG_BASIS,
 };
 use akita_params::{
     derive_transcript_grinding_plan_from_public_shape, CommitmentPayloadMode, CommitmentSliceCount,
@@ -350,4 +350,29 @@ fn zk_schedule_estimate_matches_bound_grinding_plan_and_expanded_estimator() {
             "cut_level={cut_level}: cached proof bytes must match expanded estimator"
         );
     }
+}
+
+#[test]
+fn zk_planning_rejects_a_multi_chunk_policy_before_the_search() {
+    use akita_config::proof_optimized::fp128::OneHotMultiChunkW8R3;
+
+    let policy = akita_config::policy_of::<OneHotMultiChunkW8R3>(
+        akita_params::MultiChunkProfileId::W8R3.cfg(),
+    );
+    assert!(policy.chunks_at_level(0) > 1);
+    let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
+    let error = find_zk_schedule(
+        &key,
+        OneHot::committed_source_contract().unwrap(),
+        &[],
+        &policy,
+        OneHot::ring_challenge_config,
+        ZkOpeningSchedule::DEFAULT,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::UnsupportedSchedule(message)
+            if message.contains("zero-knowledge level 0 folds")),
+        "{error:?}"
+    );
 }

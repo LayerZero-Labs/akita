@@ -142,6 +142,31 @@ pub fn blinding_cols_for(image: HiddenImage, alphabet: DigitAlphabet) -> Result<
     checked::div_ceil(needed, per_column).ok_or_else(overflow)
 }
 
+/// Hiding-randomness columns for a commitment image of `rows` rings of
+/// `ring_dim` coefficients that hides no further rows, drawn from the
+/// balanced `2^log_basis` alphabet. Every B slice and D image of a
+/// zero-knowledge schedule is sized this way.
+///
+/// # Errors
+///
+/// Returns the sizing errors of [`blinding_cols_for`].
+pub fn image_blinding_cols(
+    rows: usize,
+    ring_dim: usize,
+    modulus: SisModulusProfileId,
+    log_basis: u32,
+) -> Result<usize, AkitaError> {
+    blinding_cols_for(
+        HiddenImage {
+            rows,
+            ring_dim,
+            modulus,
+            hidden: HiddenRows::None,
+        },
+        DigitAlphabet { log_basis },
+    )
+}
+
 /// Hiding-randomness columns of every B slice of `group`'s commitment.
 ///
 /// The randomness hides one slice image and is drawn from the open alphabet
@@ -153,16 +178,11 @@ pub fn blinding_cols_for(image: HiddenImage, alphabet: DigitAlphabet) -> Result<
 /// Returns the sizing errors of [`blinding_cols_for`].
 pub fn outer_blinding_cols(group: &GroupOpenPhaseParams) -> Result<usize, AkitaError> {
     let outer = &group.profile.outer.matrix;
-    blinding_cols_for(
-        HiddenImage {
-            rows: outer.output_rank(),
-            ring_dim: outer.ring_dimension(),
-            modulus: outer.sis_modulus_profile(),
-            hidden: HiddenRows::None,
-        },
-        DigitAlphabet {
-            log_basis: group.opening.log_basis_open,
-        },
+    image_blinding_cols(
+        outer.output_rank(),
+        outer.ring_dimension(),
+        outer.sis_modulus_profile(),
+        group.opening.log_basis_open,
     )
 }
 
@@ -175,15 +195,10 @@ pub fn outer_blinding_cols(group: &GroupOpenPhaseParams) -> Result<usize, AkitaE
 pub fn eval_blinding_cols(params: &CommittedGroupParams) -> Result<usize, AkitaError> {
     params.validate_group_topology()?;
     let open = params.open();
-    blinding_cols_for(
-        HiddenImage {
-            rows: open.matrix.output_rank(),
-            ring_dim: open.matrix.ring_dimension(),
-            modulus: open.matrix.sis_modulus_profile(),
-            hidden: HiddenRows::None,
-        },
-        DigitAlphabet {
-            log_basis: open.digits.log_basis,
-        },
+    image_blinding_cols(
+        open.matrix.output_rank(),
+        open.matrix.ring_dimension(),
+        open.matrix.sis_modulus_profile(),
+        open.digits.log_basis,
     )
 }
