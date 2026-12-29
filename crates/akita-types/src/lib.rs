@@ -17,9 +17,6 @@ mod stage_checks;
 mod subring_coefficient_packing;
 pub mod sumcheck;
 pub mod trace_weight;
-pub use akita_transcript::{
-    field_digest, receive_field_digest, send_field_digest, FIELD_DIGEST_BYTES,
-};
 mod transcript_grinding;
 pub use eor_sites::{eor_final_claims, eor_prefix, EorPrefix, EOR_SUMCHECK_INVOCATION};
 pub use extension_opening_reduction::{
