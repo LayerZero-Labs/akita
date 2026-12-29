@@ -172,13 +172,6 @@ fn check_sigma<
     });
     assert_eq!(relation.first_violation(pads, &[]).unwrap(), None);
 
-    absorb_sigma_statement::<B, E>(
-        &mut p_tr,
-        &pad_setup.seed(),
-        sigma_params.sigma(),
-        &pad_cm.payload,
-        None,
-    );
     let out = prove_sigma(
         &relation,
         pad_setup,
@@ -217,18 +210,21 @@ fn check_sigma<
     let replay_prefix = || {
         let mut verifier = new_verifier_channel(b"akita-zk-sigma-unit-test", &wire);
         receive_pad_commitment(pad_setup, &layout, pad_cm.clone(), &mut verifier).unwrap();
-        absorb_sigma_statement::<B, E>(
-            &mut verifier,
-            &pad_setup.seed(),
-            sigma_params.sigma(),
-            &pad_cm.payload,
-            None,
-        );
         verifier
     };
     let mut v_tr = replay_prefix();
-    let v_state = verify_sigma_transcript(&relation, pad_setup, false, &out.message, &mut v_tr)
-        .expect("sigma verify transcript");
+    let verify = |message: &SigmaProofMessage<B>, transcript: &mut _| {
+        verify_sigma_transcript(
+            &relation,
+            pad_setup,
+            sigma_params,
+            &pad_cm.payload,
+            None,
+            message,
+            transcript,
+        )
+    };
+    let v_state = verify(&out.message, &mut v_tr).expect("sigma verify transcript");
     assert_eq!(v_state.lift, out.lift);
     assert_eq!(v_state.quadratic.kappa_const, out.quadratic.kappa_const);
     let next: E = p_tr.challenge().unwrap();
@@ -241,24 +237,12 @@ fn check_sigma<
     // outside the admissible norm for every possible residue label.
     malformed.lift.fill(0);
     assert!(matches!(
-        verify_sigma_transcript(
-            &relation,
-            pad_setup,
-            false,
-            &malformed,
-            &mut replay_prefix()
-        ),
+        verify(&malformed, &mut replay_prefix()),
         Err(ZkError::ChallengeRejected)
     ));
     malformed.cm_t_fm.pop();
     assert!(matches!(
-        verify_sigma_transcript(
-            &relation,
-            pad_setup,
-            false,
-            &malformed,
-            &mut replay_prefix()
-        ),
+        verify(&malformed, &mut replay_prefix()),
         Err(ZkError::InvalidRelation { .. })
     ));
 }
@@ -294,7 +278,17 @@ fn parallel_sigma_linear_map_matches_sequential() {
 fn standalone_sigma_transcript_rejects_residual_mutations() {
     let domain = b"akita-zk-residual-binding";
     let layout = PadLayout::new(1, 0).unwrap();
-    let pad_setup = PadCommitmentSetup::<F>::for_layout([0; 32], 128, 3, &layout).unwrap();
+    let pad_params =
+        PadCommitmentParams::new(Q128Profile::MODULUS_PROFILE, 128, 6, &layout).unwrap();
+    let profile = AkitaZkSetup::<Q128Profile, ()>::new_verifier_only(
+        [0; 32].into(),
+        pad_params,
+        &layout,
+        None,
+        (),
+    )
+    .unwrap();
+    let (pad_setup, params) = (profile.pad_setup(), profile.sigma_params());
     let mut relation = ResidualRelation::new(layout, 1);
     relation
         .affine
@@ -315,11 +309,10 @@ fn standalone_sigma_transcript_rejects_residual_mutations() {
     absorb_sigma_statement(
         &mut prover,
         &pad_setup.seed(),
-        4096,
+        params.sigma(),
         &pad_payload,
         Some(&residual),
     );
-    prover.append_bytes(SIGMA_TRANSCRIPT_DOMAIN);
     let rho_pow_nonce = prover.public_grind(aggregation_rho_pow_bits(ell)).unwrap();
     let _: Vec<F> = prover.challenge_vector(ell).unwrap();
     let cm_t_fm = vec![F::zero(); Q128Profile::COMPRESSION_D2];
@@ -327,14 +320,15 @@ fn standalone_sigma_transcript_rejects_residual_mutations() {
 
     let verify = |residual, message: &SigmaProofMessage<F>| {
         let mut verifier = new_verifier_channel(domain, &[]);
-        absorb_sigma_statement(
-            &mut verifier,
-            &pad_setup.seed(),
-            4096,
+        verify_sigma_transcript(
+            &relation,
+            pad_setup,
+            params,
             &pad_payload,
             Some(residual),
-        );
-        verify_sigma_transcript(&relation, &pad_setup, true, message, &mut verifier)
+            message,
+            &mut verifier,
+        )
     };
 
     // Classify each nonce with the prover oracle before replay. A changed
@@ -405,13 +399,6 @@ fn exhausted_response_attempts_leave_only_the_public_prefix() {
     relation
         .affine
         .push(AffineRow::masked(pads.pads()[0], PadIndex(0)));
-    absorb_sigma_statement::<F, F>(
-        &mut prover,
-        &setup.seed(),
-        params.sigma(),
-        &cm.payload,
-        None,
-    );
     let Err(error) = prove_sigma(
         &relation,
         setup,
@@ -445,7 +432,6 @@ fn exhausted_response_attempts_leave_only_the_public_prefix() {
         &cm.payload,
         None,
     );
-    prefix.append_bytes(SIGMA_TRANSCRIPT_DOMAIN);
     let ell = compute_aggregation_ell(&relation, 0).unwrap();
     let _nonce = prefix.public_grind(aggregation_rho_pow_bits(ell)).unwrap();
     let _: Vec<F> = prefix.challenge_vector(ell).unwrap();
@@ -565,16 +551,9 @@ fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
             &AffineRow::masked(committed.pads()[0], PadIndex(0)),
             -E::one(),
         ));
-    absorb_sigma_statement(
-        &mut prover,
-        &pad.seed(),
-        params.sigma(),
-        &cm.payload,
-        Some(&commitment),
-    );
 
     // Use the same coins for each call. A rejected input must leave the
-    // statement prefix intact for the successful proof and verifier replay.
+    // transcript untouched for the successful proof and verifier replay.
     let mut prove = |opening: &PadOpening<B, E>,
                      claim: &ResidualCommitment<B, E>,
                      wit: &ResidualWitness<B>,
@@ -657,14 +636,16 @@ fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
     let wire = prover.narg_string().to_vec();
     let mut verifier = new_verifier_channel(domain, &wire);
     receive_pad_commitment(pad, &pads, cm.clone(), &mut verifier).unwrap();
-    absorb_sigma_statement(
-        &mut verifier,
-        &pad.seed(),
-        params.sigma(),
+    let state = verify_sigma_transcript(
+        &relation,
+        pad,
+        params,
         &cm.payload,
         Some(&commitment),
-    );
-    let state = verify_sigma_transcript(&relation, pad, true, &out.message, &mut verifier).unwrap();
+        &out.message,
+        &mut verifier,
+    )
+    .unwrap();
     assert_eq!(state.lift, out.lift);
     let next: E = prover.challenge().unwrap();
     let replayed: E = verifier.challenge().unwrap();

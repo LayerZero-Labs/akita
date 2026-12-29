@@ -39,9 +39,9 @@ pub(crate) fn slices_for_profile(profile: SisModulusProfileId) -> Result<usize, 
     }
 }
 
-/// Transcript domain for the sliced Sigma first message and its challenges.
-#[doc(hidden)]
-pub const SIGMA_TRANSCRIPT_DOMAIN: &[u8] = b"akita/zk-sigma/v4";
+/// Transcript domain for the sliced Sigma first message and its challenges,
+/// appended by [`crate::absorb_sigma_statement`].
+pub(crate) const SIGMA_TRANSCRIPT_DOMAIN: &[u8] = b"akita/zk-sigma/v4";
 
 /// Degree-62 polynomial quotient `\theta` coefficient count (`d - 1 = 63`).
 pub const QUOTIENT_THETA_LEN: usize = CHALLENGE_RING_DIM - 1;

@@ -2,6 +2,7 @@ use super::*;
 use akita_constant_time::run_secret;
 use akita_error::checked::ceil_log2;
 use akita_types::zk::ImageCompression;
+use akita_zk_common::absorb_sigma_statement;
 
 use crate::completion::SharedCompletionCoordinates;
 use crate::profile::Stopwatch;
@@ -195,8 +196,9 @@ fn apply_sliced_first_message<
 /// non-mutating transcript oracle before committing only the accepted
 /// `(cm(t_fm), attempt_nonce, lift)` to `transcript`.
 ///
-/// Before calling, bind the public statement with
-/// [`akita_zk_common::absorb_sigma_statement`] using the same inputs as the verifier.
+/// It first binds the statement with
+/// [`akita_zk_common::absorb_sigma_statement`]: the pad setup seed, σ from
+/// `params`, the pad payload of `pad_opening` and `residual_commitment`.
 ///
 /// # Errors
 ///
@@ -291,7 +293,13 @@ where
     // Step 1: Draw rho with local PoW pricing.
     let ell = compute_aggregation_ell(relation, pad_setup.params().num_operand_pads)?;
     let rho_pow_bits = aggregation_rho_pow_bits(ell);
-    transcript.append_bytes(SIGMA_TRANSCRIPT_DOMAIN);
+    absorb_sigma_statement::<F, E>(
+        transcript,
+        &pad_setup.seed(),
+        params.sigma(),
+        &pad_opening.compressed().payload,
+        residual_commitment,
+    );
     let rho_pow_nonce = transcript
         .public_grind(rho_pow_bits)
         .map_err(|_| AkitaError::InvalidProof)?;

@@ -21,7 +21,11 @@ pub struct AkitaZkProof<F, C, P, E = F> {
     pub completion: CompletionProof<E, C, P>,
 }
 
-/// Bind the pad payload and optional cut-level residual to the Σ transcript.
+/// Bind the Σ statement (setup seed, σ, pad payload and optional cut-level
+/// residual), then the Σ domain label, to the transcript.
+///
+/// `prove_sigma` and `verify_sigma_transcript` call this on entry with the
+/// statement they check, so callers must not absorb it themselves.
 pub fn absorb_sigma_statement<
     F: Field + CanonicalEncoding + spongefish::Encoding,
     E: spongefish::Encoding,
@@ -39,6 +43,7 @@ pub fn absorb_sigma_statement<
         transcript.append_values(&residual.cm_u_res);
         transcript.append_values(&residual.eval_point_htl);
     }
+    transcript.append_bytes(crate::sigma::SIGMA_TRANSCRIPT_DOMAIN);
 }
 
 /// Complete serialized proof for a standalone Akita ZK polynomial opening
