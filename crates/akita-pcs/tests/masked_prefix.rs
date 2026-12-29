@@ -25,7 +25,10 @@ use akita_prover::{
 use akita_transcript::{new_prover_channel, new_verifier_channel, PadSlots, ProtocolSiteId};
 use akita_types::opening_claims::wiped_evaluations;
 use akita_types::zk::{CompressedImage, ImageCompression, ImageCompressor, Wipe};
-use akita_types::{GroupBatchStatement, MaskedOpeningClaims, OpeningClaims, PolynomialGroupClaims};
+use akita_types::{
+    FoldedStage2Weights, GroupBatchStatement, MaskedOpeningClaims, OpeningClaims,
+    PolynomialGroupClaims,
+};
 use akita_verifier::{MaskedPrefixLayout, SetupPolicy};
 use jolt_field::{CanonicalEncoding, One, Ring, Zero};
 use jolt_transcript::Transcript as JoltTranscript;
@@ -695,10 +698,10 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         // verification scans the setup. Both must record identical checks.
         let weights = residual
             .stage2_oracle_weights
-            .as_deref()
+            .as_ref()
             .expect("CPU weights");
-        assert_eq!(weights.len(), zk_cfg.cut_level() as usize + 1);
-        let lower = |weights: &[akita_types::Stage2OracleWeights<E>]| {
+        assert_eq!(weights.levels().len(), zk_cfg.cut_level() as usize + 1);
+        let lower = |weights: &FoldedStage2Weights<E>| {
             let mut state = new_verifier_channel(DOMAIN, &proof_bytes);
             let mut view = read_statement(&mut state, layout.clone());
             let prefix = verifier.lower_proved_masked_prefix(
@@ -721,9 +724,27 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         };
         assert_eq!(lower(weights).unwrap(), verified_prefix);
         assert!(matches!(
-            lower(&weights[1..]),
+            lower(&FoldedStage2Weights::from_folded_tables(
+                weights.levels()[1..].to_vec()
+            )),
             Err(AkitaError::InvalidInput(_))
         ));
+        // The lowering trusts the weights it is given. Perturbed weights
+        // record a Stage 2 check that the honest pads and auxiliary values
+        // fail, so only the prover's own folded tables may supply them.
+        {
+            let mut perturbed = weights.levels().to_vec();
+            perturbed[0].linear += E::one();
+            let prefix = lower(&FoldedStage2Weights::from_folded_tables(perturbed)).unwrap();
+            assert_ne!(prefix, verified_prefix);
+            let mut values = ValuesDomain::default();
+            let lowered = prefix.lower(&mut values, |form| form.evaluate(pads.pads(), &[]));
+            values.auxiliary.wipe();
+            assert!(
+                lowered.is_err(),
+                "perturbed Stage 2 weights must fail the honest values"
+            );
+        }
 
         // 4. Cross-check ResidualClaim, auxiliary values, ResidualRelation, and MLE of w_k.
         let claim = verified_prefix.residual_claim();

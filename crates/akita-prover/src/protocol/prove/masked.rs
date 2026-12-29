@@ -20,8 +20,8 @@ use akita_params::OpeningScheduleSelection;
 use akita_transcript::{CommitmentDigest, ProverChannel};
 use akita_types::zk::{ImageCompressor, Secret, Wipe};
 use akita_types::{
-    check_range_leaf, AkitaSetupDescriptor, MaskedOpeningClaims, MaskedProverChannel,
-    ProverGrinding,
+    check_range_leaf, AkitaSetupDescriptor, FoldedStage2Weights, MaskedOpeningClaims,
+    MaskedProverChannel, ProverGrinding,
 };
 use jolt_field::AdditiveGroup;
 use jolt_poly::{Point, HIGH_TO_LOW};
@@ -49,8 +49,10 @@ pub struct ResidualOpening<F, E> {
     pub residual_commitment: Vec<F>,
     /// `cm(u_res)`, the cut level's message for `u_res`.
     pub residual_payload: Vec<F>,
-    /// Public Stage 2 oracle weights, in level order, if the backend exports them.
-    pub stage2_oracle_weights: Option<Vec<akita_types::Stage2OracleWeights<E>>>,
+    /// The Stage 2 oracle weights from the folded tables, if the backend
+    /// exports them. Only this prover may pass them to
+    /// `AkitaVerifier::lower_proved_masked_prefix`.
+    pub stage2_oracle_weights: Option<FoldedStage2Weights<E>>,
     /// The short signed witness returned by the same `compression.compress(u_res)`
     /// call that produced [`Self::residual_payload`].
     pub u_res_compression_witness: Zeroizing<Vec<i8>>,
@@ -395,7 +397,10 @@ where
                 witness_eval: public.opening,
                 residual_commitment: residual_commitment.coeffs().to_vec(),
                 residual_payload,
-                stage2_oracle_weights: oracle_weights.into_iter().collect(),
+                stage2_oracle_weights: oracle_weights
+                    .into_iter()
+                    .collect::<Option<Vec<_>>>()
+                    .map(FoldedStage2Weights::from_folded_tables),
                 u_res_compression_witness,
                 w_k,
                 w_k_log_basis: geometry.witness_log_basis,

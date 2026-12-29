@@ -198,7 +198,9 @@ where
         claim: Self::Claim,
     ) -> Result<(), AkitaError>;
 
-    /// Weights supplied by the local prover when lowering a proof it just made.
+    /// The local prover's folded Stage 2 weights for the next level, which only
+    /// the prover-side `lower_proved_masked_prefix` supplies. `None` makes
+    /// Stage 2 recompute the weights from the public setup.
     fn next_proved_stage2_weights(&mut self) -> Option<Stage2OracleWeights<E>> {
         None
     }
