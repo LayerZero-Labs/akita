@@ -18,15 +18,15 @@ pub struct CompiledStage2Weights<E: Field> {
     /// Sparse `ω₀` weights by increasing cell: `−ω_C` under a projected-L2
     /// flip bit `f = 1`, empty otherwise.
     pub(crate) public: Vec<(usize, E)>,
-    /// The recomposed `ê` and `t̂` lanes under the factored relation's common
-    /// alpha factor ([`RelationLaneWeights::take_recomposed_et`]), or one per
-    /// cell under reduced evaluation, on a projected-L2 level that shifts
-    /// either.
+    /// The recomposed `ê` and `t̂` weights on their shifted cells, in lanes
+    /// under the factored relation's common alpha factor
+    /// ([`RelationLaneWeights::take_recomposed_et`]), or one per cell under
+    /// reduced evaluation, on a projected-L2 level that shifts either.
     #[cfg_attr(
         not(feature = "projected-l2"),
         expect(dead_code, reason = "only the projected-L2 Stage 2 reads the lanes")
     )]
-    pub(crate) recomposed_et: Option<Vec<E>>,
+    pub(crate) recomposed_et: Option<RecomposedSegments<E>>,
     /// Present exactly on compressed folds.
     pub(crate) binary: Option<PreparedCompressionBinaryTerm<E>>,
 }
@@ -269,6 +269,21 @@ where
             ));
         }
         let flipped = terms.compression_flipped();
+        #[cfg(feature = "projected-l2")]
+        let shifted_segments: Vec<Range<usize>> = terms
+            .projected_l2()
+            .map(|projected| {
+                let shape = projected.shape;
+                shape
+                    .opening_shift()
+                    .into_iter()
+                    .chain(shape.inner_image_shift())
+                    .map(akita_params::FieldSegmentShift::span)
+                    .collect()
+            })
+            .unwrap_or_default();
+        #[cfg(not(feature = "projected-l2"))]
+        let shifted_segments: Vec<Range<usize>> = Vec::new();
         let (ordinary, linear, public, recomposed_et) = match parameters.ring_relation_mode {
             akita_params::RingRelationMode::QuotientLift => {
                 let mut weights = build_relation_lane_weights(RelationLaneWeightInputs {
@@ -287,6 +302,7 @@ where
                         }
                         Stage2OpeningDescription::EvaluationTrace { .. } => None,
                     },
+                    shifted_segments: &shifted_segments,
                 })?;
                 let recomposed_et = weights.take_recomposed_et();
                 let ordinary =
@@ -333,6 +349,7 @@ where
                     request.opening_source_len,
                     request.opening_ring_dimension,
                     request.relation_plan,
+                    &shifted_segments,
                     flipped,
                 )?;
                 (

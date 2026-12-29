@@ -234,6 +234,8 @@ w2r3_projected_config!(
 mod direct;
 #[path = "projected_l2_e2e/every_recursive_fold.rs"]
 mod every_recursive_fold;
+#[path = "projected_l2_e2e/fp64_tensor.rs"]
+mod fp64_tensor;
 #[path = "projected_l2_e2e/image_check_retry.rs"]
 mod image_check_retry;
 #[path = "projected_l2_e2e/packed_shifts.rs"]

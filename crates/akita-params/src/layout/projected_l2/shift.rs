@@ -113,7 +113,9 @@ pub(crate) fn field_segment_shift_stays_balanced(digits: GadgetDigits, modulus: 
 /// centered value lies within the carry plane's weight `b^{δ'}`, so that it
 /// holds `{−1, 0, 1}` and every lower digit stays balanced. At a radix
 /// `b ≥ 4` the carry plane appears exactly where `log₂ b` divides
-/// `⌈log₂ q⌉`. `None` where neither applies.
+/// `k = ⌈log₂ q⌉` and `⌊q/2⌋ > (1/2 − 1/b)·2^k`, past the top digit's reach
+/// at the canonical depth, as at the 128- and 64-bit fields. `None` where
+/// neither applies, as at `b = 2`, whose balanced digits are `{−1, 0}`.
 pub fn shifted_field_segment_digits(
     canonical: GadgetDigits,
     modulus: u128,

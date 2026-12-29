@@ -28,7 +28,7 @@
 use super::relation_range_image::{
     PreparedCompressionBinaryTerm, PreparedProverLinearTerms, ProductSum,
 };
-use crate::opaque::relation_weights::RelationWeightFactorization;
+use crate::opaque::relation_weights::{RecomposedSegments, RelationWeightFactorization};
 use crate::opaque::{CompiledStage2Weights, RelationWeightDescription};
 use crate::projected_l2::{
     add_projection_weights, add_square_set_weights, PartCells, ProjectionBoundary,
@@ -186,7 +186,7 @@ where
         let fill = Stage2Fill::new(
             shape,
             relation,
-            recomposed_et.map(|lanes| (lanes, domain_len)),
+            recomposed_et,
             opening,
             Stage2Sparse {
                 linear: sparse_linear,
@@ -385,10 +385,10 @@ struct Stage2Fill<'a, E: Field + 'static> {
     /// Factored relation weights, written into `ω₁`; `None` when `ω₁`
     /// starts as the reduced relation table.
     relation: Option<RelationWeightFactorization<E>>,
-    /// The recomposed `ê` and `t̂` lanes under `relation`'s common alpha
-    /// factor, one per cell under the reduced relation table, on a level
-    /// that shifts either.
-    recomposed_et: Option<Vec<E>>,
+    /// The recomposed `ê` and `t̂` weights on their shifted cells, in lanes
+    /// under `relation`'s common alpha factor or one per cell under the
+    /// reduced relation table, on a level that shifts either.
+    recomposed_et: Option<RecomposedSegments<E>>,
     opening: PreparedProverLinearTerms<E>,
     /// Sparse `ω₁` weights, by increasing cell.
     sparse_linear: Vec<(usize, E)>,
@@ -417,12 +417,10 @@ struct Stage2Sparse<E> {
 }
 
 impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
-    /// `recomposed_et` holds the recomposed lanes with the Stage 2 domain's
-    /// length.
     fn new(
         shape: &'a ProjectedL2Shape,
         relation: Option<RelationWeightFactorization<E>>,
-        recomposed_et: Option<(Vec<E>, usize)>,
+        recomposed_et: Option<RecomposedSegments<E>>,
         opening: PreparedProverLinearTerms<E>,
         sparse: Stage2Sparse<E>,
         projected: ProjectedL2NormCheckInputs<'_, E>,
@@ -466,19 +464,17 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
         let opening_shift = segment_shift(shape.opening_shift(), scales.opening)?;
         let inner_image_shift = segment_shift(shape.inner_image_shift(), scales.inner_image)?;
         let shifts_et = opening_shift.is_some() || inner_image_shift.is_some();
-        let lanes_match = match (&relation, &recomposed_et) {
-            (Some(relation), Some((lanes, _))) => {
-                lanes.len() == relation.relation_lane_weights().len()
-            }
-            (None, Some((cells, domain_len))) => cells.len() == *domain_len,
-            (_, None) => true,
-        };
+        let lanes_match = recomposed_et.as_ref().is_none_or(|segments| {
+            segments.lane_len()
+                == relation
+                    .as_ref()
+                    .map_or(1, |relation| relation.common_alpha_factor().len())
+        });
         if shifts_et != recomposed_et.is_some() || !lanes_match {
             return Err(AkitaError::Internal(
                 "recomposed relation lanes differ from the level's segment shifts".into(),
             ));
         }
-        let recomposed_et = recomposed_et.map(|(lanes, _)| lanes);
         let response_shift = scales
             .response
             .map(|scale| {
@@ -565,24 +561,29 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
                 }
             }
             let recomposed = |public: &mut [E], (span, scale): &(Range<usize>, E)| {
-                if let Some(lanes) = &self.recomposed_et {
-                    for cell in within(span) {
-                        let weight = match &self.relation {
-                            Some(relation) => {
-                                let alpha = relation.common_alpha_factor();
-                                lanes[cell / alpha.len()] * alpha[cell % alpha.len()]
-                            }
-                            None => lanes[cell],
-                        };
-                        public[cell - start] += *scale * weight;
-                    }
+                let Some(segments) = &self.recomposed_et else {
+                    return Ok(());
+                };
+                for cell in within(span) {
+                    let lane = segments.lane(cell).ok_or_else(|| {
+                        AkitaError::Internal("a shifted cell has no recomposed weight".into())
+                    })?;
+                    let weight = match &self.relation {
+                        Some(relation) => {
+                            let alpha = relation.common_alpha_factor();
+                            lane * alpha[cell % alpha.len()]
+                        }
+                        None => lane,
+                    };
+                    public[cell - start] += *scale * weight;
                 }
+                Ok::<_, AkitaError>(())
             };
             if let Some(shift) = &self.inner_image_shift {
-                recomposed(public, shift);
+                recomposed(public, shift)?;
             }
             if let (Some(shift @ (span, scale)), Some(weights)) = (&self.opening_shift, &opening) {
-                recomposed(public, shift);
+                recomposed(public, shift)?;
                 for cell in within(span) {
                     public[cell - start] += *scale * weights[cell - start];
                 }

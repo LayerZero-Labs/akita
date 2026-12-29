@@ -71,16 +71,19 @@ impl Shifts {
     /// Gives each field segment of `lp` that `self` shifts the depth its
     /// shift stores ([`shifted_field_segment_digits`]): one more digit, a
     /// carry plane, where the canonical depth leaves no room above the field.
-    /// B's and D's widths follow when their keys are priced.
+    /// A segment with no stored depth, as at radix `2`, keeps its own for the
+    /// audit to refuse. B's and D's widths follow when their keys are priced.
     fn deepen(self, lp: &mut CommittedGroupParams) {
         let modulus = lp.inner().matrix.sis_modulus_profile().modulus();
         if self.opening {
-            let digits = shifted_field_segment_digits(lp.open().digits, modulus).unwrap();
-            lp.own_group_mut().opening.num_digits_open = digits.num_digits;
+            if let Some(digits) = shifted_field_segment_digits(lp.open().digits, modulus) {
+                lp.own_group_mut().opening.num_digits_open = digits.num_digits;
+            }
         }
         if self.inner_image {
-            let digits = shifted_field_segment_digits(lp.outer().digits, modulus).unwrap();
-            lp.own_group_mut().profile.outer.digits = digits;
+            if let Some(digits) = shifted_field_segment_digits(lp.outer().digits, modulus) {
+                lp.own_group_mut().profile.outer.digits = digits;
+            }
         }
     }
 
@@ -367,7 +370,8 @@ fn carry_plane_segments_prove_and_verify() {
 /// The audit admits a carry plane only on a shifted segment whose canonical
 /// depth needs one: the carry-plane schedule with its fold-2 `ê` shift dropped
 /// stores `ê` past the field decomposition, and that fold with `ê` shifted at
-/// the canonical depth stores one digit too few.
+/// the canonical depth stores one digit too few. A shifted binary `t̂`, whose
+/// balanced digits `{−1, 0}` hold no shift, has no stored depth at all.
 #[test]
 fn the_audit_admits_a_carry_plane_only_where_a_shift_needs_it() {
     common::run_on_large_stack(|| {
@@ -395,5 +399,11 @@ fn the_audit_admits_a_carry_plane_only_where_a_shift_needs_it() {
             stored.unwrap().shifts.opening = true;
         });
         assert!(shallow.contains("noncanonical"), "{shallow}");
+        let binary = refusal(|schedule, policy| {
+            let profile = &mut schedule.recursive_folds[1].params.own_group_mut().profile;
+            profile.outer.digits = GadgetDigits::new(1, 128);
+            carry_plane_edit(schedule, policy);
+        });
+        assert!(binary.contains("no balanced stored depth"), "{binary}");
     });
 }

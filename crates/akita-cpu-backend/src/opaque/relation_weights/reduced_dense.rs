@@ -154,20 +154,39 @@ fn add_scaled_kernel<E: Field>(
     Ok(())
 }
 
-/// The D and B setup kernels of a reduced group, `None` for the table of the
-/// weights that read `ê` and `t̂` recomposed.
-#[derive(Clone, Copy)]
-struct ReducedEtSetup<'a, E> {
-    d: &'a SetupColumnValues<E>,
-    b: &'a SetupColumnValues<E>,
-}
-
 struct ReducedEtSink<'w, 'a, E> {
     e_weights: LaneWindow<'w, E>,
     t_weights: LaneWindow<'w, E>,
+    /// The recomposed `ê` and `t̂` weights of the task's addresses, on a level
+    /// that shifts them: the challenge terms alone.
+    recomposed_e: Option<LaneWindow<'w, E>>,
+    recomposed_t: Option<LaneWindow<'w, E>>,
     plan: &'a compiler::RelationWeightGroupPlan<E>,
     challenge_kernels: &'a [Vec<E>],
-    setup: Option<ReducedEtSetup<'a, E>>,
+    d_setup: &'a SetupColumnValues<E>,
+    b_setup: &'a SetupColumnValues<E>,
+}
+
+impl<'a, E: Field> ReducedEtSink<'_, 'a, E> {
+    /// The challenge kernel of block `challenge_index` under subcolumn
+    /// `role_subcolumn` of a `role_ring_dim` address.
+    fn challenge_kernel(
+        &self,
+        challenge_index: usize,
+        role_subcolumn: usize,
+        role_ring_dim: usize,
+    ) -> Result<&'a [E], AkitaError> {
+        let start = role_subcolumn * role_ring_dim;
+        let kernels: &'a [Vec<E>] = self.challenge_kernels;
+        kernels
+            .get(challenge_index)
+            .and_then(|kernel| kernel.get(start..start + role_ring_dim))
+            .ok_or_else(|| {
+                AkitaError::Internal(
+                    "reduced relation challenge kernel does not cover the subcolumn".into(),
+                )
+            })
+    }
 }
 
 impl<E: Field> EtWeightSink<E> for ReducedEtSink<'_, '_, E> {
@@ -179,31 +198,22 @@ impl<E: Field> EtWeightSink<E> for ReducedEtSink<'_, '_, E> {
         setup_column: usize,
         constraint_scale: E,
     ) -> Result<(), AkitaError> {
-        let kernel = self.challenge_kernels.get(challenge_index).ok_or_else(|| {
-            AkitaError::Internal("reduced opening scatter has no challenge kernel".into())
-        })?;
-        let kernel_start = role_subcolumn * self.plan.roles.d_d;
+        let kernel = self.challenge_kernel(challenge_index, role_subcolumn, self.plan.roles.d_d)?;
         add_scaled_kernel(
             &mut self.e_weights,
             physical_start,
-            kernel
-                .get(kernel_start..kernel_start + self.plan.roles.d_d)
-                .ok_or_else(|| {
-                    AkitaError::Internal(
-                        "reduced opening challenge kernel does not cover the subcolumn".into(),
-                    )
-                })?,
+            kernel,
             constraint_scale,
         )?;
-        match self.setup {
-            Some(setup) => add_scaled_kernel(
-                &mut self.e_weights,
-                physical_start,
-                setup.d.get(0, setup_column)?,
-                E::one(),
-            ),
-            None => Ok(()),
+        if let Some(recomposed) = &mut self.recomposed_e {
+            add_scaled_kernel(recomposed, physical_start, kernel, constraint_scale)?;
         }
+        add_scaled_kernel(
+            &mut self.e_weights,
+            physical_start,
+            self.d_setup.get(0, setup_column)?,
+            E::one(),
+        )
     }
 
     fn add_t(
@@ -215,31 +225,22 @@ impl<E: Field> EtWeightSink<E> for ReducedEtSink<'_, '_, E> {
         setup_column: usize,
         constraint_scale: E,
     ) -> Result<(), AkitaError> {
-        let kernel = self.challenge_kernels.get(challenge_index).ok_or_else(|| {
-            AkitaError::Internal("reduced commitment scatter has no challenge kernel".into())
-        })?;
-        let kernel_start = role_subcolumn * self.plan.roles.d_b;
+        let kernel = self.challenge_kernel(challenge_index, role_subcolumn, self.plan.roles.d_b)?;
         add_scaled_kernel(
             &mut self.t_weights,
             physical_start,
-            kernel
-                .get(kernel_start..kernel_start + self.plan.roles.d_b)
-                .ok_or_else(|| {
-                    AkitaError::Internal(
-                        "reduced commitment challenge kernel does not cover the subcolumn".into(),
-                    )
-                })?,
+            kernel,
             constraint_scale,
         )?;
-        match self.setup {
-            Some(setup) => add_scaled_kernel(
-                &mut self.t_weights,
-                physical_start,
-                setup.b.get(slice_index, setup_column)?,
-                E::one(),
-            ),
-            None => Ok(()),
+        if let Some(recomposed) = &mut self.recomposed_t {
+            add_scaled_kernel(recomposed, physical_start, kernel, constraint_scale)?;
         }
+        add_scaled_kernel(
+            &mut self.t_weights,
+            physical_start,
+            self.b_setup.get(slice_index, setup_column)?,
+            E::one(),
+        )
     }
 }
 
@@ -278,9 +279,10 @@ where
 }
 
 /// Compile the complete padded ordinary and compression relation-weight MLE
-/// for one reduced-evaluation fold and, on a projected-L2 level that shifts
-/// `ê` or `t̂`, the table of the consistency rows' weights on `ê` and the
-/// inner rows' weights on `t̂`, which read those segments recomposed.
+/// for one reduced-evaluation fold and, on the cells `shifted_segments` of
+/// the field segments a projected-L2 level shifts, the consistency rows'
+/// weights on `ê` and the inner rows' weights on `t̂`, which read those
+/// segments recomposed.
 ///
 /// A compression flip bit `f = 1` stores the compression rows' weights `ω_C`,
 /// which lie on the compression digits alone, as `−ω_C` in the relation table
@@ -296,6 +298,7 @@ pub(crate) fn build_reduced_dense_relation_weights<F, E>(
     opening_source_len: usize,
     opening_ring_dim: usize,
     relation_plan: &RelationRangeImagePlan,
+    shifted_segments: &[Range<usize>],
     compression_flipped: bool,
 ) -> Result<ReducedDenseRelationWeights<E>, AkitaError>
 where
@@ -319,11 +322,7 @@ where
         AkitaError::Internal("reduced relation requires direct setup rows".into())
     })?;
     let mut dense = vec![E::zero(); compilation.physical_field_len];
-    let mut recomposed_et = lp
-        .projected_l2
-        .as_ref()
-        .is_some_and(|form| form.shifts.opening || form.shifts.inner_image)
-        .then(|| vec![E::zero(); compilation.physical_field_len]);
+    let mut recomposed_et = RecomposedSegments::new(shifted_segments, 1)?;
 
     for group_plan in &compilation.plan.groups {
         let group_index = group_plan.group_index;
@@ -367,27 +366,31 @@ where
             )?
         };
 
-        let et_setup = ReducedEtSetup {
-            d: &d_setup_kernels,
-            b: &b_setup_kernels,
-        };
-        let tables = std::iter::once((&mut dense, Some(et_setup)))
-            .chain(recomposed_et.as_mut().map(|recomposed| (recomposed, None)));
-        for (table, setup) in tables {
+        {
             let _span = tracing::info_span!("reduced_et_scatter").entered();
-            let tasks = group_plan.et_scatter_tasks(&compilation.witness_layout, table, 1)?;
+            let tasks = group_plan.et_scatter_tasks(
+                &compilation.witness_layout,
+                &mut dense,
+                1,
+                recomposed_et.as_mut(),
+            )?;
             cfg_into_iter!(tasks).try_for_each(
                 |schedule::EtScatterTask {
                      range,
                      e: e_weights,
                      t: t_weights,
+                     recomposed_e,
+                     recomposed_t,
                  }| {
                     let mut sink = ReducedEtSink {
                         e_weights,
                         t_weights,
+                        recomposed_e,
+                        recomposed_t,
                         plan: group_plan,
                         challenge_kernels: &challenge_kernels,
-                        setup,
+                        d_setup: &d_setup_kernels,
+                        b_setup: &b_setup_kernels,
                     };
                     compile_et_block_range(group_plan, &range, &mut sink)
                 },
@@ -479,9 +482,11 @@ where
             compilation.physical_field_len,
         )?;
         if compression_flipped {
-            let mut flipped = vec![E::zero(); compilation.physical_field_len];
-            compression.accumulate_dense(setup, &mut flipped)?;
-            for (cell, (slot, weight)) in dense.iter_mut().zip(flipped).enumerate() {
+            let (cells, weights) = compression.support_weights(setup)?;
+            let slots = dense.get_mut(cells.clone()).ok_or_else(|| {
+                AkitaError::Internal("reduced compression support exceeds the relation".into())
+            })?;
+            for ((cell, slot), weight) in cells.zip(slots).zip(weights) {
                 if !weight.is_zero() {
                     *slot -= weight;
                     public.push((cell, -weight));
@@ -512,9 +517,9 @@ pub(crate) struct ReducedDenseRelationWeights<E: Field> {
     /// Sparse `ω₀` weights by increasing cell: `−ω_C` under a flip bit
     /// `f = 1`, empty otherwise.
     pub(crate) public: Vec<(usize, E)>,
-    /// The weights that read `ê` and `t̂` recomposed, one per cell, on a level
-    /// that shifts either.
-    pub(crate) recomposed_et: Option<Vec<E>>,
+    /// The weights that read `ê` and `t̂` recomposed, one lane per cell, on a
+    /// level that shifts either.
+    pub(crate) recomposed_et: Option<RecomposedSegments<E>>,
 }
 
 /// Add the setup kernel of every hiding-randomness ring in one witness span:
