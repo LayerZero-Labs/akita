@@ -50,82 +50,20 @@ fn no_plan(detail: impl Display) -> AkitaError {
     AkitaError::UnsupportedSchedule(format!("projected L2 level: {detail}"))
 }
 
-/// The level's `I_Z`, `I_E` and `I_T`, each as its chunks' segments in
-/// chunk order, which stored offsets address.
+/// The level's `I_Z`, `I_E` and `I_T`.
 struct Segments {
-    response: Vec<Range<usize>>,
-    opening: Vec<Range<usize>>,
-    inner_image: Vec<Range<usize>>,
-}
-
-/// Where a stored piece lies: its chunk, its offsets from that chunk's
-/// segment start, and its cells' witness span.
-struct Located {
-    chunk: usize,
-    offsets: Range<usize>,
-    span: Range<usize>,
+    response: Range<usize>,
+    opening: Range<usize>,
+    inner_image: Range<usize>,
 }
 
 impl Segments {
-    fn of(&self, cells: ProjectedCells) -> &[Range<usize>] {
+    fn of(&self, cells: ProjectedCells) -> &Range<usize> {
         match cells {
             ProjectedCells::Response | ProjectedCells::ResponsePlane { .. } => &self.response,
             ProjectedCells::Opening => &self.opening,
             ProjectedCells::InnerImage => &self.inner_image,
         }
-    }
-
-    /// Cells of the segment of `cells`, over its chunks.
-    fn len(&self, cells: ProjectedCells) -> usize {
-        self.of(cells).iter().map(Range::len).sum()
-    }
-
-    /// The chunk whose segment holds offset `offset` of the segment of
-    /// `cells`, and the offset of that chunk's segment.
-    fn chunk_at(&self, cells: ProjectedCells, offset: usize) -> Option<(usize, usize)> {
-        let mut base = 0usize;
-        for (chunk, range) in self.of(cells).iter().enumerate() {
-            let end = base.checked_add(range.len())?;
-            if offset < end {
-                return Some((chunk, base));
-            }
-            base = end;
-        }
-        None
-    }
-
-    /// Where `piece` lies, unless it leaves one chunk's segment.
-    fn locate(&self, piece: &ProjectedPiece) -> Result<Located, AkitaError> {
-        let (chunk, base) = self
-            .chunk_at(piece.cells, piece.start)
-            .ok_or_else(|| reject(format!("piece {piece:?} lies past its segment")))?;
-        let range = self
-            .of(piece.cells)
-            .get(chunk)
-            .ok_or_else(|| AkitaError::Internal("a located piece has no chunk".into()))?;
-        let leaves = || {
-            reject(format!(
-                "piece {piece:?} does not lie in one chunk's segment"
-            ))
-        };
-        let offsets = piece
-            .start
-            .checked_sub(base)
-            .zip(piece.end.checked_sub(base))
-            .map(|(start, end)| start..end)
-            .filter(|offsets| offsets.start < offsets.end && offsets.end <= range.len())
-            .ok_or_else(leaves)?;
-        let span = range
-            .start
-            .checked_add(offsets.start)
-            .zip(range.start.checked_add(offsets.end))
-            .map(|(start, end)| start..end)
-            .ok_or_else(leaves)?;
-        Ok(Located {
-            chunk,
-            offsets,
-            span,
-        })
     }
 }
 
@@ -174,7 +112,6 @@ pub(crate) struct CheckedLevel {
     parts: Vec<PartPlanInputs>,
     square_sets: Vec<ProjectedSquareSet>,
     planes: ResponsePlanes,
-    num_chunks: usize,
     cap_z2: u128,
     response_shift: Option<ResponseShift>,
     compression_flip: bool,
@@ -276,22 +213,10 @@ pub(crate) fn check_level(
             "the level opens a precommitted or setup-prefix group",
         ));
     }
-    // On several chunks the shifted caps and `T_max` would size one chunk's
-    // response, and `ê` and `t̂` are one segment per chunk, where a field
-    // segment's shift and its Stage 2 correction cover one span
-    // (`FieldSegmentShift`).
-    if lp.witness_chunk.num_chunks > 1 {
-        for (shifted, segment) in [
-            (stored.shifts.response, "response"),
-            (stored.shifts.opening, "opening segment"),
-            (stored.shifts.inner_image, "inner-image segment"),
-        ] {
-            if shifted {
-                return Err(reject(format!(
-                    "a shifted {segment} on several witness chunks"
-                )));
-            }
-        }
+    if lp.witness_chunk.num_chunks != 1 {
+        return Err(AkitaError::UnsupportedSchedule(
+            "a projected L2 level with several witness chunks".into(),
+        ));
     }
     check_compression_flip(lp, stored)?;
     // Integer quotient digits have no projected bound.
@@ -303,12 +228,11 @@ pub(crate) fn check_level(
     }
     let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
     let relation = RelationWitnessGeometry::for_level(lp, opening_batch, extension_degree)?;
-    let num_chunks = lp.witness_chunk.num_chunks;
     let layout = WitnessLayout::new(
         lp,
         opening_batch,
         &relation,
-        num_chunks,
+        1,
         RelationQuotientPlan::for_field_bits(lp, field_bits)?,
     )?;
     // Only a small-modulus group, refused above, has integer quotient rows.
@@ -317,18 +241,15 @@ pub(crate) fn check_level(
             "a projected L2 level without a small-modulus group has integer quotient rows".into(),
         ));
     }
-    // Under the precommit exclusion the level has one group, so its units
-    // are its chunks.
-    let units = layout.units();
-    if units.len() != num_chunks {
+    let [unit] = layout.units() else {
         return Err(AkitaError::Internal(
-            "a level of one group has one witness unit per chunk".into(),
+            "a level of one group and one chunk has one witness unit".into(),
         ));
-    }
+    };
     let segments = Segments {
-        response: units.iter().map(|unit| unit.z_range()).collect(),
-        opening: units.iter().map(|unit| unit.e_range()).collect(),
-        inner_image: units.iter().map(|unit| unit.t_range()).collect(),
+        response: unit.z_range(),
+        opening: unit.e_range(),
+        inner_image: unit.t_range(),
     };
     let (a_cap, norm_proof_shape) = check_key_kinds(lp)?;
     check_a_norm_proof_shape(lp, norm_proof_shape)?;
@@ -341,16 +262,10 @@ pub(crate) fn check_level(
         .projected_response_digits()
         .and_then(|digits| ResponsePlanes::new(digits, lp.d_a()))
         .ok_or_else(|| reject("the response radix or the plane stride overflows"))?;
-    let response_len =
-        segments.response.iter().map(Range::len).max().unwrap_or(0) / planes.count().max(1);
-    check_response_sets(stored, planes, &segments)?;
+    let response_len = segments.response.len() / planes.count().max(1);
+    check_response_sets(stored, planes)?;
     check_partition(stored, planes, &segments)?;
-    let located = stored
-        .pieces
-        .iter()
-        .map(|piece| segments.locate(piece))
-        .collect::<Result<Vec<_>, _>>()?;
-    check_plane_layout(stored, planes, &located)?;
+    check_plane_layout(stored, planes, segments.response.start)?;
     let cell_bounds = lp
         .projected_cell_bounds(predecessor_coeff_abs)?
         .ok_or_else(|| AkitaError::Internal("projected L2 level without a stored form".into()))?;
@@ -362,7 +277,7 @@ pub(crate) fn check_level(
     let cap_z2 = lp
         .projected_response_cap()?
         .ok_or_else(|| AkitaError::Internal("projected L2 level without a stored form".into()))?;
-    check_intermediates(stored, planes, num_chunks, &located, response_len, cap_z2)?;
+    check_intermediates(stored, planes, response_len, cap_z2)?;
     // A is priced at its stored cap, so it must be the cap the response-norm
     // check enforces.
     if a_cap != cap_z2 {
@@ -407,16 +322,11 @@ pub(crate) fn check_level(
     let field_segment = |shifted: bool, cells: ProjectedCells, digits: GadgetDigits| {
         shifted
             .then(|| {
-                let [span] = segments.of(cells) else {
-                    return Err(AkitaError::Internal(
-                        "a shifted field segment lies in one witness chunk".into(),
-                    ));
-                };
                 derive_field_segment_shift(
                     stored,
                     FieldSegment {
                         cells,
-                        span: span.clone(),
+                        span: segments.of(cells).clone(),
                         digits,
                     },
                     modulus,
@@ -438,27 +348,30 @@ pub(crate) fn check_level(
     let square_sets = stored
         .pieces
         .iter()
-        .zip(located)
-        .map(|(piece, located)| ProjectedSquareSet {
-            cells: piece.cells,
-            span: located.span,
-            chunk: located.chunk,
-            part: piece.part as usize,
-            cap: piece.cap,
+        .map(|piece| {
+            let start = segments.of(piece.cells).start;
+            Ok(ProjectedSquareSet {
+                cells: piece.cells,
+                span: start
+                    .checked_add(piece.start)
+                    .zip(start.checked_add(piece.end))
+                    .map(|(start, end)| start..end)
+                    .ok_or_else(|| reject("a piece span overflows"))?,
+                part: piece.part as usize,
+                cap: piece.cap,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, AkitaError>>()?;
     // The square sets partition `I_Z`, `I_E` and `I_T`; every other live cell
     // is bounded by the witness bound alone.
-    let unprojected = [
-        ProjectedCells::Response,
-        ProjectedCells::Opening,
-        ProjectedCells::InnerImage,
-    ]
-    .into_iter()
-    .try_fold(layout.live_coeff_len(), |rest, cells| {
-        rest.checked_sub(segments.len(cells))
-    })
-    .ok_or_else(|| AkitaError::Internal("the projected segments exceed the live witness".into()))?;
+    let unprojected = [&segments.response, &segments.opening, &segments.inner_image]
+        .into_iter()
+        .try_fold(layout.live_coeff_len(), |rest, segment| {
+            rest.checked_sub(segment.len())
+        })
+        .ok_or_else(|| {
+            AkitaError::Internal("the projected segments exceed the live witness".into())
+        })?;
     let witness_abs = u128::from(lp.witness_coeff_abs(predecessor_coeff_abs)?.abs());
     let overflow = || reject("the witness energy overflows");
     let square_set_caps = pieces_cap(stored.pieces.iter()).ok_or_else(overflow)?;
@@ -504,7 +417,6 @@ pub(crate) fn check_level(
         parts,
         square_sets,
         planes,
-        num_chunks,
         cap_z2,
         response_shift,
         compression_flip: stored.shifts.compression_flip,
@@ -720,7 +632,6 @@ impl CheckedLevel {
             parts,
             square_sets: self.square_sets.clone(),
             response_planes: self.planes,
-            num_chunks: self.num_chunks,
             cap_z2: self.cap_z2,
             response_shift: self.response_shift.clone(),
             compression_flip: self.compression_flip,
@@ -864,14 +775,12 @@ pub(super) fn check_domain(
 }
 
 /// The response's square sets are those of the route `δ` fixes: under the
-/// direct route, `I_Z` or pieces of it, at most one per chunk and part, a
-/// piece counting in the chunk that holds its start; under the digit-norm
-/// route, pieces of the planes `I_{Z,k}`, `k < δ`. The stored form names no
-/// response-norm engine.
+/// direct route, `I_Z` or pieces of it, at most one per part; under the
+/// digit-norm route, pieces of the planes `I_{Z,k}`, `k < δ`. The stored form
+/// names no response-norm engine.
 fn check_response_sets(
     stored: &ProjectedL2Params,
     planes: ResponsePlanes,
-    segments: &Segments,
 ) -> Result<(), AkitaError> {
     let response_pieces = || {
         stored.pieces.iter().filter(|piece| {
@@ -882,23 +791,20 @@ fn check_response_sets(
         })
     };
     if planes.is_single() {
-        let mut held = Vec::new();
+        let mut parts = Vec::new();
         for piece in response_pieces() {
             if piece.cells != ProjectedCells::Response {
                 return Err(reject(
                     "the direct route's square sets are pieces of the whole response",
                 ));
             }
-            let chunk = segments
-                .chunk_at(piece.cells, piece.start)
-                .map(|(chunk, _)| chunk);
-            if held.contains(&(chunk, piece.part)) {
+            if parts.contains(&piece.part) {
                 return Err(reject(format!(
-                    "part {} holds two pieces of one chunk's response",
+                    "part {} holds two pieces of the response",
                     piece.part
                 )));
             }
-            held.push((chunk, piece.part));
+            parts.push(piece.part);
         }
     } else if !response_pieces().all(|piece| {
         matches!(piece.cells, ProjectedCells::ResponsePlane { plane }
@@ -912,14 +818,13 @@ fn check_response_sets(
 }
 
 /// `δ` is a power of two and, on a level with plane pieces, so is `a`; every
-/// plane piece starts and ends at a multiple of `δ·a` from its chunk's
-/// response start. A plane piece's cells are read from their offset to the
-/// piece's start ([`SquareSetCells`](super::SquareSetCells)), so they are
-/// then the chunk's plane cells.
-fn check_plane_layout(
+/// plane piece starts and ends at a multiple of `δ·a` in witness addresses,
+/// with the response at `response_start`, so that a plane's cells are fixed
+/// bits of their addresses.
+pub(super) fn check_plane_layout(
     stored: &ProjectedL2Params,
     planes: ResponsePlanes,
-    located: &[Located],
+    response_start: usize,
 ) -> Result<(), AkitaError> {
     if !planes.count().is_power_of_two() {
         return Err(reject(format!(
@@ -927,7 +832,12 @@ fn check_plane_layout(
             planes.count()
         )));
     }
-    for (piece, located) in stored.pieces.iter().zip(located) {
+    let aligned = |offset: usize| {
+        response_start
+            .checked_add(offset)
+            .is_some_and(|address| address.is_multiple_of(planes.stride()))
+    };
+    for piece in &stored.pieces {
         if !matches!(piece.cells, ProjectedCells::ResponsePlane { .. }) {
             continue;
         }
@@ -937,12 +847,10 @@ fn check_plane_layout(
                 planes.width()
             )));
         }
-        let stride = planes.stride();
-        if !(located.offsets.start.is_multiple_of(stride)
-            && located.offsets.end.is_multiple_of(stride))
-        {
+        if !(aligned(piece.start) && aligned(piece.end)) {
             return Err(reject(format!(
-                "plane piece {piece:?} is off the plane stride {stride} in its chunk's response"
+                "plane piece {piece:?} is off the plane stride {} in witness addresses",
+                planes.stride()
             )));
         }
     }
@@ -975,7 +883,7 @@ fn check_partition(
             .map(|piece| piece.start..piece.end)
             .collect::<Vec<_>>();
         spans.sort_by_key(|span| span.start);
-        let len = segments.len(cells);
+        let len = segments.of(cells).len();
         let end = spans.iter().try_fold(0, |covered, span| {
             (span.start == covered && span.start < span.end).then_some(span.end)
         });
@@ -1017,14 +925,12 @@ fn pieces_cap<'a>(mut pieces: impl Iterator<Item = &'a ProjectedPiece>) -> Optio
     pieces.try_fold(0u128, |sum, piece| sum.checked_add(piece.cap))
 }
 
-/// `N·cap_σ` and `N·cap_Z2` stay below 2^127, with `N` a chunk's response
-/// cells per plane, and so does the response-norm check's bound at the caps
+/// `N·cap_σ` and `N·cap_Z2` stay below 2^127, with `N` the response cells
+/// per plane, and so does the response-norm check's bound at the caps
 /// ([`response_norm_bound`]).
 fn check_intermediates(
     stored: &ProjectedL2Params,
     planes: ResponsePlanes,
-    num_chunks: usize,
-    located: &[Located],
     response_len: usize,
     cap_z2: u128,
 ) -> Result<(), AkitaError> {
@@ -1039,14 +945,9 @@ fn check_intermediates(
     }
     let bound = response_plane_sums(
         planes,
-        num_chunks,
-        stored
-            .pieces
-            .iter()
-            .zip(located)
-            .map(|(piece, located)| (piece.cells, located.chunk, piece.cap)),
+        stored.pieces.iter().map(|piece| (piece.cells, piece.cap)),
     )?
-    .and_then(|chunk_sums| response_norm_bound(planes, &chunk_sums));
+    .and_then(|plane_sums| response_norm_bound(planes, &plane_sums));
     if !bound.is_some_and(|bound| bound < INTERMEDIATE_LIMIT) {
         return Err(reject("the response-norm check's bound reaches 2^127"));
     }

@@ -1,4 +1,4 @@
-use super::checks::{cell_abs_bound, check_domain, check_topology};
+use super::checks::{cell_abs_bound, check_domain, check_plane_layout, check_topology};
 use super::*;
 use crate::sis::{
     InnerCommitMatrixParams, OpenCommitMatrixParams, OuterCommitMatrixParams, SisKey,
@@ -9,15 +9,14 @@ use crate::test_fixtures::{
     ProjectedL2Fixture,
 };
 use crate::{
-    CheckedFoldLevel, ChunkedWitnessCfg, CommittedGroupParams, FoldPredecessor, FoldProofShape,
-    GadgetDigits, InnerCommitSecurityRoute, OpeningClaimsLayout, PhysicalL2NormProofShape,
+    CheckedFoldLevel, CommittedGroupParams, FoldPredecessor, FoldProofShape, GadgetDigits,
+    InnerCommitSecurityRoute, OpeningClaimsLayout, PhysicalL2NormProofShape,
 };
 use akita_challenges::{FoldChallengeDistribution, D64_SELECTIVE_L2_CHALLENGE_CONFIG};
 use akita_error::AkitaError;
 use akita_projection::{ProjectionPlan, Q64_MODULUS};
 
 mod layouts;
-mod two_chunk;
 
 const RING: usize = ProjectedL2Fixture::RING;
 const RESPONSE_CAP: u128 = ProjectedL2Fixture::RESPONSE_CAP;
@@ -220,7 +219,7 @@ fn direct_route_response_pieces_lie_in_distinct_parts() {
     });
     assert_rejects(
         fixture.derive(stored.clone()),
-        "part 0 holds two pieces of one chunk's response",
+        "part 0 holds two pieces of the response",
     );
 
     stored.parts.push(PART);
@@ -439,6 +438,18 @@ fn rejects_a_fold_digit_count_off_a_power_of_two() {
 }
 
 #[test]
+fn refuses_a_level_of_several_witness_chunks() {
+    let fixture = Fixture::new(1);
+    let mut lp = fixture.lp.clone();
+    lp.witness_chunk.num_chunks = 2;
+    lp.projected_l2 = Some(fixture.stored());
+    assert!(matches!(
+        fixture.derive_level(&lp),
+        Err(AkitaError::UnsupportedSchedule(message)) if message.contains("several witness chunks")
+    ));
+}
+
+#[test]
 fn rejects_a_blinded_inner_image() {
     let fixture = Fixture::new(1);
     let mut lp = fixture.lp.clone();
@@ -488,6 +499,19 @@ fn rejects_a_modulus_without_a_projection_plan() {
     .unwrap();
     lp.projected_l2 = Some(fixture.stored());
     assert_rejects(fixture.derive_level(&lp), "no projection plan");
+}
+
+#[test]
+fn rejects_a_plane_piece_off_the_plane_stride_in_witness_addresses() {
+    let fixture = digit_norm_fixture(0);
+    let stored = digit_norms(&fixture);
+    let planes = ResponsePlanes::new(GadgetDigits::new(3, 2), RING).unwrap();
+    check_plane_layout(&stored, planes, 2 * RING).unwrap();
+    let error = check_plane_layout(&stored, planes, RING).unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::InvalidSetup(message) if message.contains("off the plane stride")),
+        "{error:?}"
+    );
 }
 
 /// [`digit_norms`] with its top plane split in two pieces, each at the
@@ -581,32 +605,26 @@ const FOUR_DIGIT_TOP_PLANE_CAP: u128 = 5_915;
 /// Square sums of `z`'s cells on each square set of `shape`: the whole
 /// response, or its planes in balanced digits of radix 8 below the top one
 /// and the carry in the top digit. Every other set is empty.
-fn response_square_sums(shape: &ProjectedL2Shape, planes: usize, chunks: &[&[i64]]) -> Vec<u128> {
-    let plane_sums = chunks
-        .iter()
-        .map(|z| {
-            let mut plane_sums = vec![0u128; planes];
-            for &c in *z {
-                let mut rest = c;
-                for (plane, sum) in plane_sums.iter_mut().enumerate() {
-                    let digit = if plane + 1 == planes {
-                        rest
-                    } else {
-                        (rest + 4).rem_euclid(8) - 4
-                    };
-                    *sum += (digit * digit) as u128;
-                    rest = (rest - digit) / 8;
-                }
-            }
-            plane_sums
-        })
-        .collect::<Vec<_>>();
+fn response_square_sums(shape: &ProjectedL2Shape, planes: usize, z: &[i64]) -> Vec<u128> {
+    let mut plane_sums = vec![0u128; planes];
+    for &c in z {
+        let mut rest = c;
+        for (plane, sum) in plane_sums.iter_mut().enumerate() {
+            let digit = if plane + 1 == planes {
+                rest
+            } else {
+                (rest + 4).rem_euclid(8) - 4
+            };
+            *sum += (digit * digit) as u128;
+            rest = (rest - digit) / 8;
+        }
+    }
     shape
         .square_sets()
         .iter()
         .map(|set| match set.cells() {
-            ProjectedCells::Response => chunks[set.chunk].iter().map(|c| (c * c) as u128).sum(),
-            ProjectedCells::ResponsePlane { plane } => plane_sums[set.chunk][plane as usize],
+            ProjectedCells::Response => z.iter().map(|c| (c * c) as u128).sum(),
+            ProjectedCells::ResponsePlane { plane } => plane_sums[plane as usize],
             ProjectedCells::Opening | ProjectedCells::InnerImage => 0,
         })
         .collect()
@@ -666,7 +684,7 @@ fn an_accepted_response_passes_the_response_norm_check() {
                 z.iter().map(|c| (c * c) as u128).sum::<u128>(),
                 RESPONSE_CAP
             );
-            let sums = response_square_sums(shape, digits, &[&z]);
+            let sums = response_square_sums(shape, digits, &z);
             for (set, &sum) in shape.square_sets().iter().zip(&sums) {
                 assert!(
                     sum <= set.cap(),
@@ -929,7 +947,7 @@ fn a_greedily_shifted_accepted_response_passes_the_shifted_checks() {
         assert!(norm <= RESPONSE_CAP, "{norm}");
         let shift = choose_response_shift(&z, digits).unwrap();
         let shifted: Vec<i64> = z.iter().map(|&c| c + shift as i64).collect();
-        let sums = response_square_sums(&shape, 2, &[&shifted]);
+        let sums = response_square_sums(&shape, 2, &shifted);
         let mut linear = [0i128; 2];
         for &c in &shifted {
             let low = (c + 4).rem_euclid(8) - 4;

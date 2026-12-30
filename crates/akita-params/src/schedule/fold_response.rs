@@ -19,8 +19,9 @@ use crate::sis::{
 use crate::{
     balanced_signed_digit_abs_bound, is_i8_log_basis, CommittedGroupParams, GadgetDigits,
     GroupOpenPhaseParams, InnerCommitMatrixParams, InnerRoleParams, OpeningMethod,
-    ProjectedCellBounds, ProjectedCells, RingRelationMode, SignedDigitKernel, SisModulusProfileId,
-    TerminalCoeffWidth, TerminalFoldParams, TerminalResponsePolicyId, MAX_I16_LOG_BASIS,
+    ProjectedCellBounds, ProjectedCells, ProjectedL2Params, RingRelationMode, SignedDigitKernel,
+    SisModulusProfileId, TerminalCoeffWidth, TerminalFoldParams, TerminalResponsePolicyId,
+    MAX_I16_LOG_BASIS,
 };
 
 fn overflow() -> AkitaError {
@@ -800,12 +801,9 @@ impl CommittedGroupParams {
     /// A group's accepted response is within both its worst case and the
     /// range the fold acceptance check enforces on each chunk response. A
     /// chunked fold also carries the sum of its chunk responses. The own
-    /// group of a projected-L2 fold accepts on `Σ_i ‖z^{(i)}‖² ≤ Z_acc`
-    /// instead, with no digit range: the sum of its `C` chunk responses is
-    /// within `min(β_∞, ⌊√(C·Z_acc)⌋)`
-    /// ([`ProjectedL2Params::accepted_response_coeff_abs`]).
-    ///
-    /// [`ProjectedL2Params::accepted_response_coeff_abs`]: crate::ProjectedL2Params::accepted_response_coeff_abs
+    /// group of a projected-L2 fold accepts on `‖z‖² ≤ Z_acc` instead, with
+    /// no digit range: its response is within
+    /// [`ProjectedCellBounds::response`], `min(β_∞, ⌊√Z_acc⌋)`.
     fn accepted_fold_response_abs(
         &self,
         predecessor_coeff_abs: Option<u64>,
@@ -821,19 +819,27 @@ impl CommittedGroupParams {
         let Some(stored) = &self.projected_l2 else {
             return self.max_over_groups(predecessor_coeff_abs, digit_range_abs);
         };
+        let own_abs = self.projected_response_abs(stored, predecessor_coeff_abs)?;
+        self.preceding_group_iter().try_fold(own_abs, |max, group| {
+            Ok(max.max(digit_range_abs(group, inner_digit_abs(group)?)?))
+        })
+    }
+
+    /// `min(β_∞, ⌊√Z_acc⌋)`, the bound on a response coefficient of this
+    /// projected-L2 fold of stored form `stored`
+    /// ([`ProjectedCellBounds::response`]).
+    fn projected_response_abs(
+        &self,
+        stored: &ProjectedL2Params,
+        predecessor_coeff_abs: Option<u64>,
+    ) -> Result<u128, AkitaError> {
         let own = self.own_group();
-        let accepted_sum = stored
-            .accepted_response_coeff_abs(self.witness_chunk.num_chunks)
-            .ok_or_else(overflow)?;
-        let own_abs = group_response_abs(
+        Ok(group_response_abs(
             own,
             own.num_live_blocks(),
             self.own_source_abs(predecessor_coeff_abs)?,
         )?
-        .min(accepted_sum);
-        self.preceding_group_iter().try_fold(own_abs, |max, group| {
-            Ok(max.max(digit_range_abs(group, inner_digit_abs(group)?)?))
-        })
+        .min(stored.accepted_response_coeff_abs()))
     }
 
     /// The deterministic bounds on the honest cells of this fold, or `None`
@@ -872,14 +878,7 @@ impl CommittedGroupParams {
         else {
             return Ok(None);
         };
-        let own = self.own_group();
-        // A cell holds one chunk's response.
-        let response = group_response_abs(
-            own,
-            own.num_live_blocks(),
-            self.own_source_abs(predecessor_coeff_abs)?,
-        )?
-        .min(stored.accepted_response_coeff_abs(1).ok_or_else(overflow)?);
+        let response = self.projected_response_abs(stored, predecessor_coeff_abs)?;
         let planes = digits.num_digits;
         let top_plane = response_top_plane(digits)?;
         let low = projected_digit_abs(digits.log_basis)?;

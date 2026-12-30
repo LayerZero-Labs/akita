@@ -20,9 +20,9 @@ use crate::InnerBasisSource;
 /// shares its chunk shape with the suffix memo; a form takes 464 bytes plus
 /// its parameters' heap. The keys of a full cache, with the map's and the
 /// queue's slots, take about 140 MiB. A key keeps its chunk shape alive after
-/// the suffix memo evicts the state that planned it; only a multi-chunk level
-/// under a placement keys one, so at most `2^19` shapes stay alive, 800 bytes
-/// each with the `Arc`'s counts: 400 MiB.
+/// the suffix memo evicts the state that planned it; only a level reading a
+/// multi-chunk witness under a placement keys one, so at most `2^19` shapes
+/// stay alive, 800 bytes each with the `Arc`'s counts: 400 MiB.
 const MAX_CACHED_WEIGHT: usize = 1 << 19;
 
 /// What the projected-L2 forms of an eligible level read of its request, and

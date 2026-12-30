@@ -104,9 +104,7 @@ impl ProjectedCells {
 /// One stored piece: the cells of `cells` whose offset from the start of their
 /// segment lies in `[start, end)`, in projected part `part`, with squared-norm
 /// cap `cap`. A [`ProjectedCells::ResponsePlane`] piece covers only its
-/// plane's cells inside that span. On a level of several witness chunks a
-/// segment is its chunks' segments in chunk order, and the level checks
-/// require every piece to lie in one chunk's.
+/// plane's cells inside that span.
 ///
 /// Every piece is a square set, whose exact squared norm the level proves and
 /// the verifier holds to `cap`.
@@ -480,25 +478,25 @@ impl<'de> serde::Deserialize<'de> for ProjectedL2Params {
 
 impl ProjectedL2Params {
     /// The stored form of `lp` as a projected-L2 level of one part, whose
-    /// pieces each cover one chunk's whole response plane, opening digits
-    /// `ê` or inner-image digits `t̂`, chunk by chunk, each at its envelope: a
-    /// response plane's from `response_acceptance_cap`
+    /// pieces each cover a whole response plane, the opening digits `ê` or
+    /// the inner-image digits `t̂`, each at its envelope: a response plane's
+    /// from `response_acceptance_cap`
     /// ([`CommittedGroupParams::projected_response_cap`]), and `n·(b/2)²`
     /// for the `n` balanced digits of radix `b` of `ê` and of `t̂`.
     ///
-    /// `lp` is a level of one group whose fold-digit count is the
-    /// response's `δ`. The level checks run on the level this form
+    /// `lp` is a level of one group and one chunk whose fold-digit count is
+    /// the response's `δ`. The level checks run on the level this form
     /// completes, not here.
     ///
-    /// `None` when `lp` has no such form: a chunk's response cells do not
-    /// split into its planes, or an envelope overflows `u128`.
+    /// `None` when `lp` has no such form: its response cells do not split
+    /// into its planes, or an envelope overflows `u128`.
     ///
     /// # Errors
     ///
     /// Returns the errors of [`crate::WitnessLayout::new`], and
-    /// [`AkitaError::InvalidSetup`] when `lp` has a witness unit other than
-    /// one per chunk or no fold digit, a radix has no balanced digit bound, or
-    /// a segment offset or plane index overflows.
+    /// [`AkitaError::InvalidSetup`] when `lp` has several witness units or no
+    /// fold digit, a radix has no balanced digit bound, or a plane index
+    /// overflows.
     pub fn whole_segments(
         lp: &CommittedGroupParams,
         opening_batch: &crate::OpeningClaimsLayout,
@@ -511,21 +509,19 @@ impl ProjectedL2Params {
         let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
         let relation =
             crate::RelationWitnessGeometry::for_level(lp, opening_batch, extension_degree)?;
-        let num_chunks = lp.witness_chunk.num_chunks;
         let layout = crate::WitnessLayout::new(
             lp,
             opening_batch,
             &relation,
-            num_chunks,
+            1,
             crate::RelationQuotientPlan::for_field_bits(lp, field_bits)?,
         )?;
-        if layout.units().len() != num_chunks {
+        let [unit] = layout.units() else {
             return Err(AkitaError::InvalidSetup(
-                "a projected-L2 level has one witness unit per chunk".into(),
+                "a projected-L2 level has one witness unit".into(),
             ));
-        }
-        let overflow =
-            || AkitaError::InvalidSetup("projected-L2 offset or plane index overflows".into());
+        };
+        let overflow = || AkitaError::InvalidSetup("projected-L2 plane index overflows".into());
         let digits = GadgetDigits::new(response_log_basis, lp.num_digits_fold());
         response_top_plane(digits)?;
         let own = lp.own_group();
@@ -536,68 +532,58 @@ impl ProjectedL2Params {
         ] {
             projected_digit_abs(log_basis)?;
         }
-        let mut pieces = Vec::new();
-        let mut offsets = [0usize; 3];
-        for unit in layout.units() {
-            let [response_offset, inner_image_offset, opening_offset] = &mut offsets;
-            let response = unit.z_range().len();
-            if !response.is_multiple_of(digits.num_digits) {
+        let response = unit.z_range().len();
+        if !response.is_multiple_of(digits.num_digits) {
+            return Ok(None);
+        }
+        let plane_cells = response / digits.num_digits;
+        let mut pieces = Vec::with_capacity(digits.num_digits + 2);
+        for plane in 0..digits.num_digits {
+            let cells = if digits.num_digits == 1 {
+                ProjectedCells::Response
+            } else {
+                ProjectedCells::ResponsePlane {
+                    plane: u32::try_from(plane).map_err(|_| overflow())?,
+                }
+            };
+            let Some(cap) = response_plane_envelope(
+                response_acceptance_cap,
+                digits,
+                plane,
+                plane_cells as u128,
+            ) else {
                 return Ok(None);
-            }
-            let plane_cells = response / digits.num_digits;
-            let response_end = response_offset.checked_add(response).ok_or_else(overflow)?;
-            for plane in 0..digits.num_digits {
-                let cells = if digits.num_digits == 1 {
-                    ProjectedCells::Response
-                } else {
-                    ProjectedCells::ResponsePlane {
-                        plane: u32::try_from(plane).map_err(|_| overflow())?,
-                    }
-                };
-                let Some(cap) = response_plane_envelope(
-                    response_acceptance_cap,
-                    digits,
-                    plane,
-                    plane_cells as u128,
-                ) else {
-                    return Ok(None);
-                };
-                pieces.push(ProjectedPiece {
-                    cells,
-                    start: *response_offset,
-                    end: response_end,
-                    part: 0,
-                    cap,
-                });
-            }
-            *response_offset = response_end;
-            for (cells, offset, len, log_basis) in [
-                (
-                    ProjectedCells::InnerImage,
-                    inner_image_offset,
-                    unit.t_range().len(),
-                    own.log_basis_outer(),
-                ),
-                (
-                    ProjectedCells::Opening,
-                    opening_offset,
-                    unit.e_range().len(),
-                    own.log_basis_open(),
-                ),
-            ] {
-                let Some(cap) = digit_range_cap(log_basis, len as u128) else {
-                    return Ok(None);
-                };
-                let end = offset.checked_add(len).ok_or_else(overflow)?;
-                pieces.push(ProjectedPiece {
-                    cells,
-                    start: *offset,
-                    end,
-                    part: 0,
-                    cap,
-                });
-                *offset = end;
-            }
+            };
+            pieces.push(ProjectedPiece {
+                cells,
+                start: 0,
+                end: response,
+                part: 0,
+                cap,
+            });
+        }
+        for (cells, len, log_basis) in [
+            (
+                ProjectedCells::InnerImage,
+                unit.t_range().len(),
+                own.log_basis_outer(),
+            ),
+            (
+                ProjectedCells::Opening,
+                unit.e_range().len(),
+                own.log_basis_open(),
+            ),
+        ] {
+            let Some(cap) = digit_range_cap(log_basis, len as u128) else {
+                return Ok(None);
+            };
+            pieces.push(ProjectedPiece {
+                cells,
+                start: 0,
+                end: len,
+                part: 0,
+                cap,
+            });
         }
         Ok(Some(Self {
             response_acceptance_cap,
@@ -692,17 +678,11 @@ impl ProjectedL2Params {
         Ok(true)
     }
 
-    /// `⌊√(C·Z_acc)⌋` for `C = num_chunks`: no coefficient of the sum
-    /// `Σ_i z^{(i)}` of `C` chunk responses whose `Σ_i ‖z^{(i)}‖²` the
-    /// acceptance cap `Z_acc` admits exceeds it in magnitude, since
-    /// `|Σ_i z^{(i)}_j|² ≤ C·Σ_i (z^{(i)}_j)²`. At `C = 1` it bounds every
-    /// chunk response. `None` when `C·Z_acc` overflows `u128`.
+    /// `⌊√Z_acc⌋`: no coefficient of a response whose `‖z‖²` the acceptance
+    /// cap `Z_acc` admits exceeds it in magnitude.
     #[must_use]
-    pub fn accepted_response_coeff_abs(&self, num_chunks: usize) -> Option<u128> {
-        u128::try_from(num_chunks)
-            .ok()?
-            .checked_mul(self.response_acceptance_cap)
-            .map(u128::isqrt)
+    pub const fn accepted_response_coeff_abs(&self) -> u128 {
+        self.response_acceptance_cap.isqrt()
     }
 
     /// The bound the verifier enforces on the square sets of `cells`: the sum

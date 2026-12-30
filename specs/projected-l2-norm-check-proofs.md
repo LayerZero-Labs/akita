@@ -13,7 +13,7 @@
 This note proves the security claims of
 [`projected-l2-norm-check.md`](projected-l2-norm-check.md) (the spec):
 projection soundness, the Fiat–Shamir accounting of the seed, the B and D
-collision bound, and the A collision bound at packing and multi-chunk folds.
+collision bound, and the A collision bound at packing folds.
 Notation and the integer lift lemma are the spec's. "Akita" is ePrint
 2026/1983, "Whiteout" ePrint 2026/3534 and "Aerie" ePrint 2026/2501. Every
 proof lists its premises and what discharges each: a paper result, a code
@@ -27,7 +27,7 @@ checks.
 | Projection soundness | Every topology pinned in `akita-projection` has `ε_Π ≤ 2^-136` by Whiteout's Lemma B.1, collapse term included, at its pinned constants. The primaries 4×(43,43,43,40), 4×(43,43,40) and 4×(43,40) and the six twelve-group topologies 12×(15,14), 12×(15,16,14), 12×(15,18,18,14), 12×(15,22,22,14), 12×(15,18,18,18,14) and 12×(15,22,22,22,22,14) use Aerie's scalar (`K = 21/40`, `t = 3`); the five fallback topologies use FastBool's scalar (`K = 681/1250`, `t = 25123/10000`), which an exact certificate proves admissible. | §1 |
 | Fiat–Shamir accounting | The seed is its level's checkpoint stage. The seed stage costs `ε_Π` per queried seed input, independent of `n_P`. For a schedule with projected-L2 levels, `ε_int(sch)` is eq. 194 with each such level's term `ε_h^sch` keeping its fold-challenge error `ε_cw,h` and its Stage 3 term, and with the rest replaced by the checkpoint segment's errors; a digit-range level that `setup_batch_level` names adds `N_SB/|E|` for its `SetupBatch` stage. | §2 |
 | B and D collisions | B: a comparison class needs the L2 key `max_{ν,ν'} (√C_ν + √C_ν')² = 4·max_ν C_ν`. D: `4·cap_E`. | §3 |
-| A collisions | `‖z_A‖² ≤ 64·min{κ₁², Γ²}·cap_Z2` holds at packing folds and at multi-chunk folds. | §4 |
+| A collisions | `‖z_A‖² ≤ 64·min{κ₁², Γ²}·cap_Z2` holds at packing folds. | §4 |
 
 ## 1. Projection soundness
 
@@ -169,17 +169,14 @@ satisfies the projected exact branch relation of `ξ` if:
   `y = (1 − 2f)·y' − f`;
 - (iii′) **(L)** `‖w_j‖² < Q_j` for every part `j`; **(S)** `‖w_σ‖² ≤ cap_σ`
   for every `σ ∈ Σ`; **(Z)** `‖z‖² ≤ cap_Z2` for `z = Σ_k B^k ẑ_k − T·1` read
-  from `w`, and on a multi-chunk level `(Σ_i ‖z^{(i)}‖)² ≤ cap_Z2`.
+  from `w`.
 
 Here `cap_Z2` is the cap schedule validation derives (the spec's
-derived-response-cap check), and A's stored response cap must equal it. Under
-route (a) (`δ = 1`) the square sets on `I_Z` are `I_Z` or pieces of it, one per
-chunk and per part, each with cap `Z_acc`. On one chunk `cap_Z2` is `Z_acc`
-under route (a), and under route (b) (`δ ≥ 2`) it follows from the plane caps
-as the response-norm check combines them. On `C ≥ 2` chunks, under either
-route, it is the chunked cap the check derives from `Z_acc`:
-`⌈(√(C·Z_acc) + C)²⌉` under route (a), and under route (b) the spec's
-`⌈(√(C·Z_acc) + C·ε)²⌉` rounded up by at most 2. (L) follows from
+derived-response-cap check), and A's stored response cap must equal it. A
+projected-L2 level folds one witness chunk. Under route (a) (`δ = 1`) the
+square sets on `I_Z` are `I_Z` or pieces of it, one per part, each with cap
+`Z_acc`, and `cap_Z2` is `Z_acc`; under route (b) (`δ ≥ 2`) it follows from
+the plane caps as the response-norm check combines them. (L) follows from
 (S): the parts lie in square-set-partitioned `L2Squared` segments, so
 `‖w_j‖² ≤ Σ_{σ⊆P_j} cap_σ = H_j < Q_j` by Theorem 4's lift slack. Lemma 5
 tests (L) first all the same, because its square-sum argument needs every (L)
@@ -282,9 +279,7 @@ shift, `L_k ≡ ⟨ẑ_k, 1⟩ (mod q)`.
   `‖z‖ ≤ Σ_k B^k‖ẑ_k‖ ≤ U`; shifted, with `ẑ_k^⊥ := ẑ_k − (L_k/N)·1`,
   `z = Σ_k B^k ẑ_k^⊥ + (Δ/N)·1`, so
   `N‖z‖² = N‖Σ_k B^k ẑ_k^⊥‖² + Δ² ≤ U² + Δ²` because
-  `N‖ẑ_k^⊥‖² = N·S_k − L_k²`; on a multi-chunk level each chunk gets
-  `V_i ≥ ‖z^{(i)}‖²` in the same way, so `(Σ_i ⌈√V_i⌉)² ≥ (Σ_i ‖z^{(i)}‖)²`.
-  Each contradicts (Z) failing, so the response-norm check fails or a sum claim
+  `N‖ẑ_k^⊥‖² = N·S_k − L_k²`. Each contradicts (Z) failing, so the response-norm check fails or a sum claim
   is false.
 
 Every bad set accounts for one false claim, so the stage's error is
@@ -376,13 +371,13 @@ of the premises Akita draws from its admissible family (Def. 9.2):
   (Lemma 7.1(2), §2.2);
 - F1's norm-method clause (one recursive-witness response, at an
   evaluation-trace fold after the schedule's setup openings and response
-  chunking have ended), by: §4 for packing and multi-chunk folds; the spec's
-  schedule validation, which keeps precommitted and setup-prefix groups off a
-  projected-L2 level, so the level has one group, whose A key schedule
-  validation requires to be L2 (every key's norm kind matches its segment's
-  bound, A included); Akita's Lemma 10.39(ii) for any offloaded edge out of or
-  after the level; and Thm 11.2 for a chunked fold after the level, or Lemma 8
-  if that fold is projected-L2;
+  chunking have ended), by: §4 for packing folds; the spec's schedule
+  validation, which keeps precommitted and setup-prefix groups and several
+  witness chunks off a projected-L2 level, so the level has one group on one
+  chunk, whose A key schedule validation requires to be L2 (every key's norm
+  kind matches its segment's bound, A included); Akita's Lemma 10.39(ii) for
+  any offloaded edge out of or after the level; and Thm 11.2 for a chunked fold
+  after the level;
 - Table 3's B and D entries by §3's L2 keys.
 
 So the Fiat–Shamir knowledge error is at most
@@ -412,7 +407,7 @@ Premises of §2:
 | the table `w` is fixed before the seed | the spec's order invariant |
 | `ε_{Π,j}` | Theorem 4 |
 | `cap_σ ≤ H_j < Q_j < q` | the definition of `H_j`; Theorem 4's lift slack; `certify`'s integer-lift check |
-| `cap_Z2` derived by the derived-response-cap check and equal to A's stored cap; route (a) has no shift; `ν ≤ 30`, or `ν ≤ 34` in the four-layer layout; no integer-quotient rows; the level opens no precommitted or setup-prefix group; every key's norm kind matches its segment's bound, A included (`FoldProofShape::derive`'s norm-kind check, in the spec's Architecture section); square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
+| `cap_Z2` derived by the derived-response-cap check and equal to A's stored cap; route (a) has no shift; `ν ≤ 30`, or `ν ≤ 34` in the four-layer layout; no integer-quotient rows; the level opens no precommitted or setup-prefix group; every key's norm kind matches its segment's bound, A included (`FoldProofShape::derive`'s norm-kind check, in the spec's Architecture section); square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; one witness chunk, its segments in projected parts | schedule validation in the spec |
 | the setup-claim statement is bound before `SetupBatch`'s coefficients, one independent coefficient per claim | `specs/external-setup-accumulation.md` (Protocol); `prepare_outer_setup` (`crates/akita-verifier/src/setup_batch/outer.rs`) and `batch_coefficients` (`crates/akita-types/src/setup_claims/transcript.rs`) |
 | the image, square-sum, linear-sum, shift and response-norm checks reject in release builds | the spec's typed-rejection invariant |
 | seeds | read from the random oracle, their ChaCha12 expansion modeled as ideal |
@@ -453,9 +448,7 @@ L2 form of eq. 167, is therefore
 
 attained by the diagonal pair, which covers two extractions at one occurrence.
 D is local to one opening occurrence (Akita, Table 3), so
-`η²_D = 4·cap_E` with `cap_E := Σ_{σ⊆I_E} cap_σ`; on a multi-chunk level every
-chunk's `ê^{(i)}` lies in a projected part, which the square sets cover. F and
-H keep norm 1. An L∞ occurrence also certifies the L2 radius above, while an
+`η²_D = 4·cap_E` with `cap_E := Σ_{σ⊆I_E} cap_σ`. F and H keep norm 1. An L∞ occurrence also certifies the L2 radius above, while an
 L2 occurrence certifies only `√C_ν` in L∞, so a class with a projected-L2
 occurrence prices B in L2. Lemma 10.20 reduces each instance in its own norm
 `p_I`, so L2 B and D keys enter the inventory unchanged, and schedule
@@ -468,11 +461,11 @@ key is never smaller there; Euclidean pricing pays off only by freeing the
 radix. This is an observation about the estimator, not a soundness claim.
 
 Premises of §3: (S) through §2's checkpoint; the square-set partition, radius
-pricing and chunk placement of schedule validation; Remark 10.24 for
+pricing and segment placement of schedule validation; Remark 10.24 for
 digit-range occurrences; the registered canonical alphabet for reference
 occurrences; Cor. 10.25; Lemma 10.20.
 
-## 4. A collisions at packing and multi-chunk folds
+## 4. A collisions at packing folds
 
 For one occurrence, Cor. 10.26 and Cor. 10.35(ii) give
 `‖z_A‖² ≤ 64·min{κ₁², Γ²}·cap_Z2` under three premises: (A1) every accepted
@@ -482,9 +475,9 @@ with both responses inside the enforced bound. Here `cap_Z2` is the derived
 cap of §2.2, which (Z) enforces and at which A is priced, since schedule
 validation requires A's stored response cap to equal it. Akita's family scope
 (§9.3, F1) keeps the Euclidean route at unchunked evaluation-trace folds as a
-simplification of the analysis, not a requirement, so the two cases below
-check the premises; §2.4 discharges F1's schedule-wide ordering: setup
-openings and later chunked folds.
+simplification of the analysis, not a requirement, so the case below checks
+the premises; §2.4 discharges F1's schedule-wide ordering: setup openings and
+later chunked folds.
 
 **Lemma 7 (packing).** Let `ι : S = Z[Y]/(Y^s + 1) → R = Z[X]/(X^{d_A} + 1)`,
 `Y ↦ X^{d_A/s}`, and let `P` be the permutation of coefficient indices
@@ -521,22 +514,12 @@ bounds both responses. Lemma 10.23, eq. 177, gives
 (`crates/akita-params/src/sis/norm_bound.rs`) prices A at `64·Γ²·cap_Z2`, at
 least this bound, with no embedding factor.
 
-**Lemma 8 (multi-chunk).** On a fold with `C` response chunks,
-`ι(c̄_q)s_q = z_Σ^{(q,1)} − z_Σ^{(q,0)}` with `z_Σ := Σ_i z^{(i)}` (Thm 11.2,
-eq. 246). By (Z), `‖z_Σ‖ ≤ Σ_i ‖z^{(i)}‖ ≤ √cap_Z2` on each branch, so
-`‖ι(c̄)s‖ ≤ 2√cap_Z2` and Lemma 10.23 gives the same
-`64·min{κ₁², Γ²}·cap_Z2`. The B, D, F and H radii are those of the unchunked
-fold (Thm 11.2), with §3's L2 radii covering every chunk.
-
-The multi-chunk response-norm check discharges (Z) through Lemma 5. Unlike the
-L∞ radius of eq. 243, the collision carries no chunk-count factor beyond the
-one in `cap_Z2`, which under route (a) is `⌈(√(C·Z_acc) + C)²⌉`. Across a
-comparison class, eq. 166 applies with `p = 2` and the envelopes of eq. 165,
-whose diagonal is the bound above; schedule validation requires an L2 route for
-every pair of the class.
+Across a comparison class, eq. 166 applies with `p = 2` and the envelopes of
+eq. 165, whose diagonal is the bound above; schedule validation requires an L2
+route for every pair of the class.
 
 Premises of §4: (A1) by the code above; (A2) by Akita §3.2 and Lemma 7; (A3)
-by Thm 10.31 or Thm 11.2 and (Z) of §2.2.
+by Thm 10.31 and (Z) of §2.2.
 
 ## References
 
@@ -545,7 +528,7 @@ by Thm 10.31 or Thm 11.2 and (Z) of §2.2.
   Lemma 10.23 (eqs. 174–177), Remark 10.24, Cor. 10.25, eqs. 165–167,
   Cor. 10.26, Thm 10.31, Cor. 10.32, Cor. 10.35, Lemma 10.39, Thm 10.40,
   Lemma 10.42, Remark 10.43, Prop. 10.44, Thms 10.45–10.46, eqs. 188–190,
-  194, 195, 205, 206, 210 and 211, Thm 11.2 (eqs. 243–246), Table 3.
+  194, 195, 205, 206, 210 and 211, Thm 11.2, Table 3.
 - Whiteout, ePrint 2026/3534: Appendix B (eqs. 13–14, facts 1–5, Lemma B.1).
 - Aerie, ePrint 2026/2501: Lemmas A.1–A.5.
 - Code: `crates/akita-projection/src/plan.rs`,
