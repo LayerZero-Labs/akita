@@ -101,10 +101,10 @@ use std::mem;
 use crate::opaque::relation_weights::RelationWeightFactorization;
 use crate::opaque::sumcheck::add_assign_all;
 use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits};
-use crate::sources::witness_coeffs::{fold_compact_pairs, CoeffKernel, CoeffView, WitnessCoeffs};
+use crate::sources::witness_coeffs::{fold_compact_pairs, CoeffView};
 
 enum WitnessState<E: Field> {
-    CompactPrefix(WitnessCoeffs),
+    CompactPrefix(PackedSignedDigits),
     FoldedSuffix(Vec<E>),
 }
 
