@@ -73,6 +73,8 @@
    q128 d=1024: keys today 100 | on the ladder 604 | largest 1752346656564 | sha256 of the comma-separated list 5b982d1111fc00acf5c65ee63c3bf5d631fd3f789f3db3f5488954bbc7d7c381
    all cells: keys today 983 | on the ladder 5839
    response differences of the first three octaves: 7, 9, 11, 13, 15, 19, 22, 26, 31, 38, 45, 53
+   rounding loss of a response difference D with 6 <= D <= 8589934591: at most 0.250000 bits, at D = 4294967296, which rounds up to 5107605667
+   below that interval: D = 1 loses 2.807 bits, D = 2 loses 1.807 bits, D = 3 loses 1.222 bits, D = 4 loses 0.807 bits, D = 5 loses 0.485 bits
    golden list, q32 d=128, first 16 keys: 868, 1116, 1364, 1612, 1860, 2356, 2728, 3224, 3844, 4712, 5580, 6572, 7812, 9424, 11160, 13268
    golden list, q32 d=128, last 4 keys: 154624776, 183880840, 218672388, 260046724
    golden list, q128 d=64, first 12 keys: 1428, 1484, 1836, 1908, 2244, 2332, 2652, 2756, 3060, 3180, 3876, 4028

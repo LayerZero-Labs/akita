@@ -42,16 +42,25 @@ Every number in this spec carries one of these labels:
 - **measured**: read from proofs that the prover of `main` produced and the
   verifier accepted;
 - **model**: computed from a model that the text states;
+- **static**: computed on the schedules of `main` with every shape fixed and
+  one quantity changed. It is not what a re-plan gives. Where it reads a
+  table, the text says which: *ladder-derived* as above, or *current-key*,
+  the infinity-norm table of `main` at the keys of `main`;
+- **re-encoded**: an existing payload of a measured proof of `main`, encoded
+  again by a script under the new format. It is not a proof of the new
+  protocol;
 - **to be measured**: not known until the part is implemented. Each such
   number has an acceptance rule in
   [Acceptance Criteria](#acceptance-criteria).
 
 A size in bytes is one of three quantities, and the text names which:
 
-- the **parser maximum**: the largest proof that the verifier accepts for a
-  schedule. It counts the terminal `z` payload at its scheduled byte budget
-  `z_payload_bytes` (`expanded_schedule_proof_bound` in
-  `crates/akita-schedules/src/runtime.rs`);
+- the **parser maximum**: the value of `expanded_schedule_proof_bound`
+  (`crates/akita-schedules/src/runtime.rs`), an upper bound on the length of
+  a proof that the verifier accepts for a schedule. It counts every message
+  at its scheduled maximum, and the terminal `z` payload at its byte budget
+  `z_payload_bytes`. It is a scheduled bound: this spec does not show that a
+  proof of that length exists;
 - the **estimate**: what the planner minimizes and what the catalog column
   `proof_bytes` holds (`expanded_schedule_proof_estimate_bytes`). It equals
   the parser maximum except for `z` on a Euclidean-route terminal with one
@@ -66,7 +75,8 @@ writes each nonce in canonical LEB128
 bytes that the value needs. This spec therefore compares a measured payload
 with the estimate of the same payload in the proof's own schedule, and
 never a whole measured proof with a catalog row. A *re-plan* number is an
-estimate.
+estimate. This is the one definition of the three quantities; Part 6 states
+how each changes ([Budget and planner](#budget-and-planner)).
 
 The scripts, the prototype patch, and the output behind every number are in
 [`specs/evidence/tier1-proof-size-optimizations/`](evidence/tier1-proof-size-optimizations/README.md).
@@ -99,9 +109,11 @@ by 1,634 B with `1543/100` on the terminal
 (`ladder8-trunc-stride-c256-t1543`); Invariant 4 says what the generator
 does on such a row.
 
-Part 6 is not in that re-plan. It lowers the estimate of every
-Euclidean-route row by a further 57 to 1,022 B (model), because the planner
-then counts `z` at the best Rice parameter of the window.
+Part 6 is not in that re-plan. On the schedules of `main`, with nothing else
+changed, it lowers the estimate of every Euclidean-route row by 57 to
+1,022 B (static), because the planner then counts `z` at the parameter of
+the window that minimizes the formula `E`. What it adds on the re-planned
+schedules above is to be measured.
 
 The six parts, with what each gives when the planner re-plans with it:
 
@@ -109,10 +121,10 @@ The six parts, with what each gives when the planner re-plans with it:
 |---|---|---|
 | 1 | SIS tables on a ladder with eight keys per octave | alone: 22 of 88 fp128 rows and 11 of 18 fp64 rows shrink, by up to 2.23% and 3.43% (re-plan) |
 | 2 | Extraction constant `256/9`, and `1543/100` on narrow folds | with Part 1: fp32 median -3.23%, fp64 -3.00%, and 38 fp128 rows by up to 6.47% (re-plan) |
-| 3 | Euclidean pricing of infinity-norm folds | on the checked-in schedules with their digits fixed: no lower rank at `64` or `256/9`. Together with a stride of Part 4, on the nonterminal folds that can carry one: a lower rank than the infinity route on 32 fp128 fold matrices at `256/9` and on none of fp32 and fp64, and on 133, 18 and 23 (fp128, fp32, fp64) at `1543/100`, of which 21 have `F <= 8` (ladder-derived). Not in the prototype; the re-plan is to be measured |
+| 3 | Euclidean pricing of infinity-norm folds | on the checked-in schedules with their digits fixed: no lower rank at `64` or `256/9`. Together with a stride from a sampled set, on the nonterminal folds with `b >= 4` and at least two digits: a lower rank than the infinity route on 32 fp128 fold matrices at `256/9` and on none of fp32 and fp64, and on 133, 18 and 23 (fp128, fp32, fp64) at `1543/100`, of which 21 have `F <= 8` (static, ladder-derived). These count opportunities at the sampled strides, not candidates that pass the eligibility rules of Parts 3 and 4. Not in the prototype; the re-plan is to be measured |
 | 4 | Stride gadget for the fold response | with Part 1: the four rows above, and medians of -0.55% on fp32, -0.71% on fp64, -0.02% on fp128 (re-plan) |
 | 5 | Truncated terminal inner images | with Part 1: fp32 median -5.77%, fp64 -3.29%, fp128 -1.37% (re-plan) |
-| 6 | Per-proof Rice parameter | estimate: -57 to -378 B on fp32 rows, -900 to -1,022 B on fp64, -480 to -651 B on fp128 (model). Measured size: 218 to 265 B shorter on each of three fp64 proofs, one byte longer on five fp32 and fp128 proofs (measured) |
+| 6 | Per-proof Rice parameter | estimate, on the schedules of `main`: -57 to -378 B on fp32 rows, -900 to -1,022 B on fp64, -480 to -651 B on fp128 (static). The `z` payloads of eight measured proofs of `main`, encoded again with the header: 218 to 265 B shorter on each of three fp64 payloads, one byte longer on five fp32 and fp128 payloads (re-encoded). Proofs of the new protocol: to be measured |
 
 The parts add up less than their sum, because Parts 1, 2 and 5 draw on the
 same gap between a matrix's collision bound and the next table threshold.
@@ -183,24 +195,55 @@ estimate.
 
 ### Invariants
 
-1. **Off means today's protocol, under a new protocol domain.** The *off
-   state* is: the constant `64` on every fold, no fold on the `L2FromLinf`
-   route, `top_stride = b^(digits-1)` on every group, and
-   `inner_image_drop_bits = 0`. Compatibility with `main` holds at two
-   levels.
+1. **Off means today's algebra on common inputs, under a new protocol
+   domain.** The *off state* is: the constant `64` on every fold, no fold on
+   the `L2FromLinf` route, `top_stride = b^(digits-1)` on every group, and
+   `inner_image_drop_bits = 0`. This invariant is the one statement of
+   compatibility with `main`. Other sections refer to it and do not restate
+   it.
 
-   *Same algebra.* For the same schedule shape, the same inputs and the same
-   challenge values, the prover and verifier in the off state MUST compute
-   the bounds, weights, caps, widths, admission predicates and message
-   encodings of `main`, except for this list: the header byte and the Rice
-   parameter of the `z` body (Part 6); the stored `z_payload_bytes`, which
-   grows by one (Part 6); the two mode bytes of Part 5, the `top_stride` of
-   Part 4 and the constant tag of Part 2 in the descriptor; the table
-   digests of Part 1; and the version constants. Each implementation PR adds
-   two tests over every catalog schedule in the off state: one compares each
-   derived quantity with the formula of `main`, and one compares the
-   transcript event sequence (the site and length of every message) with
-   that of `main` apart from the sites of the list.
+   *Same algebra on common admissible inputs.* Fix a schedule that `main`
+   and the new code both admit with the same algebraic parameters: ring
+   dimensions, ranks, widths, table keys, bases, digit counts, challenge
+   families and caps. Fix the same inputs, and script the challenge values
+   and the nonce attempts. In the off state the prover and the verifier MUST
+   then compute the folded witnesses, responses, commitments, bounds,
+   weights and norm checks of `main`, and the message bodies of `main` apart
+   from the encodings of the last row below. The new code differs from
+   `main` in these places on purpose, and in no other:
+
+   | Difference | Part | Relative to `main` |
+   |---|---|---|
+   | Key selection | 1 | a bound rounds up to the next key of the finer ladder. A matrix that the planner sizes again can get a key that `main` does not have |
+   | Explicit-rank predicate | 1 | a stored rank is admitted by the effective row at that rank ([explicit-rank admission](#effective-rows)). `main` reads the generated row |
+   | Terminal cap policy | 4 | a fresh infinity-route terminal takes the smallest key that covers `8 omega tau_T`, in place of the half-target rule ([The terminal](#the-terminal)) |
+   | Signed endpoint | 6 | an uncapped terminal accepts the coordinate `-32,768` at every Rice parameter. `main` rejects it at parameter 0 ([Wire format](#wire-format)) |
+   | Adaptive Rice admission | 6 | a `z` is admitted when its shortest encoding over the window fits the budget. `main` admits only at the scheduled parameter |
+   | Encodings | 2, 4, 5, 6 | the header byte and the Rice parameter of the `z` body; `z_payload_bytes`, one larger; in the descriptor the mode bytes of Part 5, `top_stride` and the modeled cap of Part 4 and the constant tag of Part 2; the table digests; the version constants |
+
+   The sets of admitted responses are therefore not equal, and this
+   invariant does not claim that they are. It requires containment: every
+   `z` that `main` admits for a schedule MUST be admitted for the same
+   schedule in the off state. The new code admits further vectors. An
+   example on the terminal of `fp32_dense_recursive` at 20 variables (8,192
+   coordinates, cap 1,981, scheduled parameter 8, budget 12,288 B): the
+   vector with every coordinate `+512` takes 13,312 B at parameter 8, which
+   `main` rejects, and 12,288 B at parameter 9, which with the header is the
+   new budget of 12,289 B (census,
+   [`rice_parameter_check.py`](evidence/tier1-proof-size-optimizations/rice_parameter_check.py)).
+
+   Each implementation PR keeps three tests in the off state. The
+   *equivalence test* runs over every catalog schedule of the base commit
+   that the new code admits with unchanged algebraic parameters. It replays
+   scripted challenges and nonce attempts through a test transcript and
+   compares each derived quantity and each message body with a fixture
+   generated at the base commit, apart from the encodings of the table. The
+   *containment test* checks, on every terminal shape of the catalog, that
+   a response at the largest length `main` admits is admitted, and that the
+   example above is admitted here and rejected by the rule of `main`. The
+   *event test* compares the transcript event sequence (the site and length
+   of every message) with that of the base commit apart from the sites of
+   the table.
 
    *New domain.* The prover and verifier bind the instance descriptor, the
    table digests and the protocol tag before the first challenge
@@ -209,7 +252,8 @@ estimate.
    Under the new domain the prover and verifier MUST produce matching
    transcript events, each wire-format PR replaces the known-answer vectors,
    and the verifier MUST reject a descriptor or a proof of the previous
-   version.
+   version. The known-answer vectors of the new domain are separate from the
+   three tests above, which script their challenges.
 2. **One bound for the verifier and for sizing.** Each bound that Module-SIS
    sizing reads MUST be the value the verifier enforces: the caps `S` and
    `R` (or `R_inf`) of Part 5 and their sum `J`, the stride `g` of Part 4,
@@ -226,25 +270,20 @@ estimate.
    effective row never has a smaller width than its generated row, and on the
    Euclidean table the two are equal. A lookup under Part 1 therefore never
    returns a higher rank than today's lookup, and on the 924 matrices of the
-   catalog the effective rows alone change no rank (census).
+   catalog the effective rows alone change no rank (census). A rank that a
+   schedule stores is checked by
+   [explicit-rank admission](#effective-rows) and not by the lookup.
 4. **No row gets longer.** `proof_bytes` here is the estimate that the
    generator recomputes for a schedule under the code of the PR. For every
    row, matched by `(family, logical_key)`, the catalog of the PR's base
-   commit fixes a byte limit:
-
-   ```text
-   limit = base.proof_bytes + allowance
-   ```
-
-   `base.proof_bytes` is the row's value in the base catalog. `allowance` is
-   zero, except in the PR that adds the header byte of Part 6, where it is
-   one byte for each terminal `z` payload that the base catalog counts at its
-   byte budget. On the catalog of `72d0519a4` those are the 12
-   infinity-route rows and the 18 fp64 rows, and the fp64 rows fall by 900 B
-   or more all the same (census). A regenerated catalog MUST show
-   `proof_bytes <= limit` on every row. Maintainers have no override of the
-   limit. A regeneration that cannot meet it on some row fails, and the PR
-   changes the code until it does.
+   commit fixes a byte limit, and a regenerated catalog MUST show
+   `proof_bytes <= limit` on every row.
+   [Keeping the previous schedule](#keeping-the-previous-schedule) holds the
+   one definition of the limit, of its allowance for the header byte of
+   Part 6, of the migrated schedule and of the choice between it and the
+   planner's schedule. Maintainers have no override of the limit. A
+   regeneration that cannot meet it on some row fails, and the PR changes
+   the code until it does.
 
    The planner's order does not give this by itself. The planner returns the
    candidate with the smallest objective, and `proof_bytes` is not the first
@@ -252,15 +291,11 @@ estimate.
    before it. In the prototype's stride re-plan four rows grow. One of them
    has half the first direct setup capacity of its schedule on `main`, which
    the objective prefers. Three have the same capacity and a larger exact
-   score, which means that the schedule of `main` was not among the
-   candidates that the search compared ([Performance](#performance)).
-
-   The generator therefore builds two candidates for every row: the
-   schedule of the base commit, migrated to the new code, and the planner's
-   schedule. It judges each against the limit and against the schedule
-   audit of the new code, and compares the objective only between
-   candidates that pass both
-   ([Keeping the previous schedule](#keeping-the-previous-schedule)).
+   score in the printed terms. Why the search returned them is unresolved
+   until a complete objective trace or a migrated candidate shows it
+   ([Performance](#performance)). The generator therefore builds two
+   candidates for every row, the migrated schedule of the base commit and
+   the planner's schedule.
 5. **Verifier no-panic.** Every new decoding path rejects malformed input
    with `AkitaError` or `SerializationError`. The verifier checks every
    length against a scheduled budget before it allocates, bounds every unary
@@ -272,12 +307,16 @@ estimate.
    `W - d_t` bits, padding bits are zero, the carry payload of an accepted
    proof is unique, and the Rice parameter of an accepted `z` payload is
    unique.
-7. **Completeness.** The check on `z` of a truncated terminal is the check of
-   `main`. Its failure rate does not change. An honest terminal attempt that
-   passes it MUST pass the new gate on the folded residual with probability
-   at least `1 - 10^-3`. In the model the gate fails on 13 of 100,000
-   trials on the Euclidean route, each with residuals sampled directly and
-   uniformly (model). The model has no population of proofs. The rate on
+7. **Completeness.** The *baseline* of a truncated terminal is the same
+   schedule under the new code, with the `z` admission of Part 6 and every
+   other check, and with only the residual gate of Part 5 disabled. Part 5
+   does not change the checks on `z`. The failure rate of the baseline
+   therefore does not change. The baseline differs from `main` only as Invariant 1
+   lists. An honest terminal attempt that passes the baseline MUST pass the
+   gate on the folded residual with probability at least `1 - 10^-3`. In
+   the model the gate fails on 13 of 100,000 trials on the Euclidean route,
+   each with residuals sampled directly and uniformly (model). The model
+   has no population of proofs. The rate on
    real proofs is to be measured, one observation per independently seeded
    proof, and the acceptance criterion uses the same `10^-3` target. A
    rejected attempt is retried by the existing fold-response nonce search.
@@ -332,28 +371,34 @@ Part 1:
 
 - [ ] Every key of today's tables is a key of the new tables with a
   bit-identical generated row.
-- [ ] A test pins the key lists: for the Euclidean table the 336 keys of the
-  ladder, and for each of the 17 role-A cells the count and the SHA-256 of
+- [ ] A test pins the key lists: for the Euclidean table the 287 keys of
+  fp32 and the 336 keys of fp64 and of fp128, and for each of the 17 role-A
+  cells the count and the SHA-256 of
   [`table-structure-output.txt`](evidence/tier1-proof-size-optimizations/table-structure-output.txt).
 - [ ] Both lookups read effective rows. A test asserts that, at every rank,
   the effective width does not rise with the key, that it is at least the
   generated width, that it equals the suffix maximum of the generated
   widths, and that it equals the generated width on the Euclidean table.
   The test does not assert monotonicity in the rank, which the
-  infinity-norm table does not have: it pins the count of table entries
-  whose effective width falls at the next rank (13 on fp32, 27 on fp64,
-  none on fp128, none on the Euclidean table).
+  infinity-norm table does not have. On a fixture of the table of `main`
+  it pins the count of entries whose effective width falls at the next
+  rank (13 on fp32, 27 on fp64, none on fp128, none on the Euclidean
+  table). On the regenerated tables it pins the counts that the PR
+  reports (to be measured).
 - [ ] The explicit-rank admission of [Effective rows](#effective-rows) is
   one function, used by the constructors, the rebuild of a stored schedule
   and the schedule audit. The fixture of that section (fp32, ring
   dimension 128, key 260046724) passes in the table test and in the
-  explicit-rank test: the minimum-rank search returns 7 at width 8 and 11
-  at width 14; the explicit ranks 8 and 12 are rejected; the explicit ranks
-  9 and 13 are admitted.
-- [ ] A test of the Euclidean lookup covers both ends of the dense interval
-  (the keys next to `2^32` and next to `2^68`), a bound above `2^68`, which
-  is priced on the power-of-two keys, and for each profile a ring dimension
-  and a rank that its table does not have, where the lookup returns `None`.
+  explicit-rank test.
+- [ ] The five fixtures of [Matrix admission](#matrix-admission) pass in
+  the audit, in the rebuild and in the migration.
+- [ ] A test of the Euclidean lookup covers the lower end of the dense
+  interval (the keys next to `2^32`) on every profile. On fp64 and fp128
+  it covers the keys next to `2^68` and a bound above `2^68`, which is
+  priced on the power-of-two keys. On fp32 it covers the largest key,
+  `key(63, 7)`, and a bound above it, where the lookup returns `None`. For
+  each profile it covers a ring dimension and a rank that the table does
+  not have, where the lookup returns `None`.
 - [ ] `crates/akita-pcs/tests/golden_proof_digests.rs` is run and its
   fixtures are updated in the PR. The rule holds for every later PR that
   changes the bytes of a bound instance.
@@ -365,17 +410,16 @@ Part 1:
 
 Part 2:
 
-- [ ] Maintainers have accepted, in writing in this spec, items 1 to 10 of
-  the [review list](#review-list) before the allowed set contains `256/9`,
-  and all twelve before it contains `1543/100`.
+- [ ] Maintainers have accepted, in writing in this spec, the items that
+  the [review list](#review-list) requires for a constant, and its record
+  lists every combination that the shipped policy admits, before the
+  allowed-constant mask contains that constant.
 - [ ] A test asserts the collision bound under each tag against its
   formula. The schedule audit recomputes the bound from the stored tag and
   rejects a tag outside the allowed set.
-- [ ] The tests of [Policy and selection](#policy-and-selection) pass: the
-  fold with `F = 8`, the fold with `F = 9`, the two groups with 4 and 5
-  challenges, the mixed families, the unknown tag, the mismatched loss
-  factor, and the matrix on which two allowed tags give the same rank,
-  where tag 0 is selected.
+- [ ] The tests of [Policy and selection](#policy-and-selection) pass, and
+  the byte fixtures and rejections of the policy fields in
+  [Serialized layouts](#serialized-layouts).
 - [ ] The PR reports prover time and the number of nonce attempts at each
   grinding site.
 
@@ -388,11 +432,11 @@ Part 3:
   level 0, on one at absolute level 1, and on a fold with several chunks.
 - [ ] The schedule audit rejects that route on a fold whose challenge family
   is not operator-norm filtered, and at a geometry that the policy tag does
-  not admit. Under tag 1 it rejects the route on every packing fold.
-- [ ] The tests of the [commitment contract](#commitment-contract) pass: one
-  frozen commitment opened under two schedules, and the rejection of a
-  consuming schedule whose route, stride or family the commitment's matrix
-  does not admit.
+  not admit ([Honest caps and selection](#honest-caps-and-selection)).
+  Under tag 1 it rejects the route on every packing fold.
+- [ ] The tests of the [commitment contract](#commitment-contract) pass,
+  with the byte fixtures of version 5 of the commit-phase parameters
+  ([Serialized layouts](#serialized-layouts)).
 - [ ] The descriptor bytes of the route are pinned by a known-answer test,
   and a proof made under the preceding `PROTOCOL_VERSION` is rejected.
 - [ ] The PR reports the re-plan with the route on, for the three constants
@@ -414,13 +458,18 @@ Part 4:
 - [ ] The function that derives the stride returns an error for a cap that
   `L` digits do not cover, and the audit rejects a stride of zero, a stride
   above `b^(L-1)`, and a stride where the stride is off.
-- [ ] The tests of [Stride selection](#stride-selection) pass: the two
-  candidates of a fold, the tie that keeps the ordinary gadget, and the
-  fold on the physical Euclidean route, which keeps the ordinary weights.
-- [ ] The digit moments of the response model are computed from the clamped
-  decomposition. At `g = b^(L-1)` they equal the moments of `main` on every
-  fold of the catalog, and the small example of
-  [Digit moments](#digit-moments) is pinned.
+- [ ] The audit checks the stored stride and the stored modeled cap as
+  [The cap](#the-cap) states, without running the response model, and the
+  byte fixtures of the opening parameters pass
+  ([Serialized layouts](#serialized-layouts)).
+- [ ] The tests of [Stride selection](#stride-selection) pass. They cover
+  the nonterminal selection order across constant, route and stride.
+- [ ] The tests of [The terminal](#the-terminal) pass, at the targets
+  32,767, 32,768, 65,534 and 65,535.
+- [ ] The digit moments of the response model are computed as
+  [Digit moments](#digit-moments) states. At `g = b^(L-1)` they equal the
+  moments of `main` on every fold of the catalog, and the small example of
+  that section is pinned.
 - [ ] The measured acceptance rate meets the rule of
   [Measurements every PR reports](#measurements-every-pr-reports), with the
   populations, the sample size and the rule on a miss that it states.
@@ -432,8 +481,9 @@ Part 4:
 Part 5:
 
 - [ ] Maintainers have accepted, in writing in this spec, every item of the
-  [review list of Part 5](#binding-argument). The second PR of Part 5 does
-  not merge before that.
+  [review list of Part 5](#binding-argument), and its record lists every
+  combination that the shipped value of `inner_image_modes` admits. The
+  second PR of Part 5 does not merge before that.
 - [ ] A round trip passes on at least one fp32, one fp64 and one fp128
   Euclidean-route schedule and one infinity-route schedule with `d_t > 0`,
   covering both carry variants and the `Sent` mode.
@@ -446,36 +496,41 @@ Part 5:
   coefficients; the reserved mode bytes; and a schedule outside each
   precondition.
 - [ ] The boundary tests of [Arithmetic](#arithmetic) pass for each field
-  and each carry variant the field admits, the carry vectors at both cap
-  endpoints encode within the budget, and the boundary matrix of that
-  section separates a drop count that preconditions 1 to 4 admit and
-  precondition 6 rejects from one that all six admit.
+  and each carry variant the field admits, and the carry vectors at both
+  cap endpoints encode within the budget. Every row of the boundary matrix
+  of that section gives its stated result, and the tests keep the four
+  results of [Preconditions](#preconditions) apart: a drop count where the
+  arithmetic passes and the table has no key is rejected by the schedule
+  audit and is not a round-trip case.
 - [ ] `sis_occurrences`, the catalog security report, the schedule audit and
   every rebuild of a stored schedule read the pricing width and the pricing
   bound of a truncated terminal. The audit fixture of
-  [Pricing](#pricing-width-and-bound) passes: the same terminal with and
-  without truncation, on each of the three routes.
+  [Pricing](#pricing-width-and-bound) passes on each route, with the bound
+  of that route.
 - [ ] The event sequence and the challenge bytes of one fixed proof are
   pinned on each field in each of the three modes, and a test vector fixes
   the dither bits for one schedule.
 - [ ] The grinding plan has the dither entry at its place, the planner cost
   counts it at zero, and a plan with the entry under another kind or with a
   nonzero field is rejected.
-- [ ] The completeness rule of [Gates](#gates) holds: for every (field,
-  route, mode, carry variant) that the catalog selects, over independently
-  seeded proofs with one eligible observation each, the one-sided 95%
-  Clopper–Pearson upper bound on the failure rate of the gate on `f` is at
-  most `10^-3`, and no proof exhausts `FOLD_RESPONSE_ATTEMPTS`.
+- [ ] The completeness rule of [Gates](#gates) holds on its population and
+  with its eligible observation: for every (field, route, mode, carry
+  variant) that the catalog selects, the one-sided 95% Clopper–Pearson
+  upper bound on the failure rate of the gate on `f` is at most `10^-3`,
+  and no proof exhausts `FOLD_RESPONSE_ATTEMPTS`.
 - [ ] The terminal search of [Planner rule](#planner-rule) is one function.
-  Its fixture passes: the terminal on which the lowest secure rank and the
-  fewest bytes differ, where the search returns the fewest bytes. The audit
+  Its restricted fixture and its complete fixture pass. The audit
   reconstructs the stored route, rank, constant, drop count and mode from
   the schedule and rejects a stored tuple that the search does not admit.
+- [ ] The policy field `inner_image_modes` is 0 in the first PR of Part 5,
+  and a schedule with a nonzero drop count is rejected from every source
+  under that value.
 
 Part 6:
 
 - [ ] The tests of [Wire format](#wire-format) pass, including the signed
-  endpoints of each route, and the schedule audit rejects `k_s > 61`.
+  endpoints of each route, and the schedule audit rejects `k_s > 61`. The
+  containment test of Invariant 1 passes.
 - [ ] Over at least 20 proofs with distinct witness seeds per mode, on the
   five measured modes and `onehot_fp128`, the `z` payload is never longer
   than under the scheduled parameter plus the header byte. The PR reports
@@ -485,9 +540,9 @@ Part 6:
   parameter differs from the minimizer of the response model. If it differs
   on none, maintainers choose in the PR between the header and
   Alternative 1.
-- [ ] The regenerated catalog shows the estimate changes of
-  [Budget and planner](#budget-and-planner), or the PR explains each
-  difference.
+- [ ] The PR reports the estimate change of every row of the regenerated
+  catalog next to the static figures of
+  [Budget and planner](#budget-and-planner), and explains each difference.
 
 All parts:
 
@@ -495,13 +550,15 @@ All parts:
   pass.
 - [ ] The PR is atomic in the sense of
   [What every PR contains](#what-every-pr-contains), and passes the drift
-  job and the workspace test pass at its head commit.
-- [ ] Every row is within its byte limit (Invariant 4). The PR lists every
-  row where the planner's schedule was not written, and every row whose
-  migrated schedule failed the audit or the limit
+  job, the base-limit check and the workspace test pass at its head commit.
+- [ ] Every row of the base catalog is present and within its byte limit
+  (Invariant 4). The PR lists every row where the planner's schedule was
+  not written, and every row whose migrated schedule failed the audit or
+  the limit
   ([Keeping the previous schedule](#keeping-the-previous-schedule)). The
   tests of that section pass.
-- [ ] The two off-state tests of Invariant 1 pass on every catalog schedule.
+- [ ] The three off-state tests of Invariant 1 pass on the populations that
+  the invariant names.
 - [ ] Verifier time, prover time and recursion-verifier cycles are measured
   as [Measurements every PR reports](#measurements-every-pr-reports) says.
   A regression above 2% on any case blocks the PR until maintainers accept
@@ -534,38 +591,40 @@ New tests:
 
 - Part 1: the key-list and effective-row tests of the acceptance criteria;
   the explicit-rank fixture in the table test and in the explicit-rank
-  test; a test of both ladder key functions against their definitions on
-  both sides of every multiplier; the boundary between the dense interval
-  and the power-of-two keys; the lookup's `None` cases, per profile; a
-  round trip of the total-dimension storage against the per-cell rows, if
-  the PR adopts that storage.
-- Part 2: the formula test, the audit test and the seven cases of
+  test; the fixtures of [Matrix admission](#matrix-admission); a test of
+  both ladder key functions against their definitions on both sides of
+  every multiplier; the boundary between the dense interval and the
+  power-of-two keys on fp64 and fp128, and the last key on fp32; the
+  lookup's `None` cases, per profile; a round trip of the total-dimension
+  storage against the per-cell rows, if the PR adopts that storage.
+- Part 2: the formula test, the audit test and the tests of
   [Policy and selection](#policy-and-selection).
 - Part 3: the route round trips of each policy tag, the audit rejections,
   the descriptor bytes, the resolver's family for each `(s, route)` pair on
   the terminal dispatch and on the nonterminal dispatch, and the tests of
   the commitment contract.
 - Part 4: an exhaustive small-parameter test of coverage, diameter and
-  decomposition; the feasibility error; the differential tests; the
-  selection tests; the digit moments.
+  decomposition; the feasibility error; the differential tests; the tests
+  of [Stride selection](#stride-selection), of [The cap](#the-cap) and of
+  [The terminal](#the-terminal); the digit moments.
 - Part 5: a unit test of the inverse modulo `2^w` against a product check on
   every challenge family of the catalog; a property test that the verifier's
   recovery of the last block equals the prover's truncation on random inner
   images, for both carry variants, including coefficients in the top `Delta`
   values below `q` and all-zero blocks; the round-trip, negative, boundary
-  and transcript tests; a schedule audit test for each precondition; the
+  and transcript tests; a schedule audit test for each precondition and
+  for each of the four results of [Preconditions](#preconditions); the
   explicit-rank constructor on a rank above the minimum and on a rank that
-  the table does not admit while a lower one is admitted; the terminal
-  search fixture; the pricing-width audit fixture.
+  the table does not admit while a lower one is admitted; the two fixtures
+  of the terminal search; the pricing audit fixture of each route.
 - Part 6: a unit test of the canonical parameter against a direct search,
   with ties; the wire-format tests, with the endpoint `-32,768` on an
-  uncapped Euclidean terminal.
-- Serialization: the known-answer tests of
+  uncapped Euclidean terminal; the containment test of Invariant 1.
+- Serialization: the known-answer tests and byte fixtures of
   [Serialized layouts](#serialized-layouts).
-- Execution: the tests of
-  [Keeping the previous schedule](#keeping-the-previous-schedule): every
-  combination of its table, equal objective tuples, the allowance, and the
-  fixed point over the entire output.
+- Execution: the generator tests of
+  [Keeping the previous schedule](#keeping-the-previous-schedule).
+- Off state: the equivalence, containment and event tests of Invariant 1.
 
 Feature combinations: the three Clippy configurations of `AGENTS.md`. No
 part adds a Cargo feature.
@@ -621,11 +680,13 @@ How to read the table:
   and 5 (`ladder8-trunc-stride`), by 1,794 B with `256/9`
   (`ladder8-trunc-stride-c256`), and by 1,634 B in the two variants with
   `1543/100` (`ladder8-trunc-stride-c256-t1543` and
-  `ladder8-trunc-stride-c1543`). Part 4 gives the objective terms of the
-  four. Under Invariant 4 such a schedule is above its byte limit, and the
-  generator writes the migrated schedule
-  ([Keeping the previous schedule](#keeping-the-previous-schedule)). The
-  regenerated catalog therefore has no growing row.
+  `ladder8-trunc-stride-c1543`). Part 4 gives the printed objective terms
+  of the four. Under Invariant 4 such a schedule is above its byte limit.
+  The generator then writes the migrated schedule when that schedule
+  passes the audit and the limit, and the regeneration fails when it does
+  not ([Keeping the previous schedule](#keeping-the-previous-schedule)). A
+  regenerated catalog therefore has no growing row. Whether the migrated
+  schedule of each of these rows passes is to be measured.
 - **fp64 terminals move.** Under `1543/100` on the terminal the planner puts
   all 18 fp64 terminals at ring dimension 128 with rank 3, in place of ring
   dimension 64 with rank 8.
@@ -641,18 +702,28 @@ design's figures:
   the existing schedules, at the current key of each terminal, gives a
   saving of 28 B to 31,964 B there on 9 of the 11 shapes, which cover 10 of
   the 12 rows: 2,916, 28 (two rows), 188, 284, 13,692, 31,964, 8,316, 668
-  and 1,004 B, and nothing on two shapes (exact). It is not a re-plan, and
-  it does not raise the key as the terminal search of Part 5 can.
-- It forces the stride, rounds the stride bound to today's infinity-norm
-  keys, and turns off every comparison of the schedule audit that goes
-  through `audit_bound`.
+  and 1,004 B, and nothing on two shapes (static, current-key). It is not a
+  re-plan, and it does not raise the key as the terminal search of Part 5
+  can. On a Euclidean-route terminal the prototype does compute the key
+  from the bound with the residual.
+- It applies the stride without the selection order of Part 4. On an
+  infinity-route fold whose modeled cap selected the digit count, it
+  prices the matrix at the smaller of the ordinary bound and the stride
+  bound, and no candidate keeps the ordinary gadget there. It does not
+  apply the stored-cap and frozen-commitment rules. It rounds the stride
+  bound to today's infinity-norm keys, and it turns off every comparison
+  of the schedule audit that goes through `audit_bound`.
 - It does not price the grinding bits that `1543/100` adds, the dither
   entry, or the per-matrix constant tag.
 - For the variants with Part 5 the bytes are the planner's schedule with
   the saving that the formulas of Part 5 give at the planned terminal rank,
   applied after planning (`replan/apply_truncation.py`). The script
-  computes at the planned rank and asserts on every row that a search over
-  every rank gives the same choice. The inputs and the result of each row
+  computes at the planned rank and at the planned constant. Over the five
+  catalogs with Part 5 it truncates 581 rows with a Euclidean-route
+  terminal, and on each it asserts that a search over every rank from 1 to
+  20 gives the same choice. It leaves the other 49 rows, which have an
+  infinity-route terminal, untruncated, and it does not search the
+  constant. The inputs and the result of each row
   are checked in (`replan/truncation-rows-<variant>.tsv`). The carry is
   priced by the estimate of Part 5. Inside the planner the prototype tests
   carry eligibility with an approximation of `theta` by its bit length;
@@ -660,11 +731,14 @@ design's figures:
 
 The evidence README lists every difference.
 
-The three byte quantities, on the Euclidean-route terminals with 16,384
-coordinates. The parser maximum counts `z` at 24,576 B. The estimate counts
-21,238 to 22,644 B on fp32, the budget on fp64 and 23,490 to 23,833 B on
-fp128: the catalog counts the formula on 96 of the 114 Euclidean-route
-terminals and the budget on the 18 of fp64 (census). On eight proofs of
+The three byte quantities, on the 114 Euclidean-route terminals, which all
+have 16,384 coordinates. The parser maximum counts `z` at its budget:
+24,576 B on 110 of them and 22,528 B on the four fp32 terminals of rank 7
+with 7 blocks. It is a scheduled upper bound, and this spec does not show
+that a valid proof reaches it. The estimate counts 21,238 to 22,644 B on
+fp32, the budget on fp64 and 23,490 to 23,833 B on fp128: the catalog
+counts the formula on 96 of the 114 terminals and the budget on the 18 of
+fp64 (census). On eight proofs of
 `main` the measured `z` payload is 2,386 to 3,903 B below the budget. Each
 payload is below the estimate of the same payload in its own schedule: by
 1,953 to 1,971 B on the three fp32 proofs, by 2,386 to 2,488 B on the three
@@ -675,15 +749,19 @@ lands, which is to be measured.
 
 #### Part 6
 
-On the eight measured proofs the canonical parameter is one above the
-scheduled parameter on the three fp64 proofs, which get 218, 260 and 265 B
-shorter with the header byte. It equals the scheduled parameter on the
-three fp32 and two fp128 proofs, which get one byte longer (measured,
-`replan/rice-measured.txt`). The response model predicted 287 to 386 B on
-fp64 after the header byte (model). The estimate of every Euclidean-route
-row falls by 57 to 1,022 B ([Budget and planner](#budget-and-planner),
-census). That figure is computed on the fixed schedules of `72d0519a4`,
-not on a re-plan.
+On the eight measured proofs of `main`, the canonical parameter of the
+decoded `z` payload is one above the scheduled parameter on the three fp64
+proofs. Re-encoded with the header byte, those payloads are 218, 260 and
+265 B shorter. It equals the scheduled parameter on the three fp32 and two
+fp128 proofs, whose payloads are one byte longer (re-encoded,
+`replan/rice-measured.txt`). These are payloads of proofs of `main`
+written again under the new format. The size of a proof generated under
+the new protocol domain is to be measured. The response model predicted
+287 to 386 B on fp64 after the header byte (model). The estimate of every
+Euclidean-route row falls by 57 to 1,022 B
+([Budget and planner](#budget-and-planner), static). That figure is
+computed on the fixed schedules of `72d0519a4`. It is not a re-plan, and
+it is not a reduction on top of the combined re-plan of the table above.
 
 #### Time
 
@@ -764,8 +842,9 @@ direction. The acceptance criteria require the measurements.
    tried.
 9. **Keeping the previous schedule adds a generator input and a migration
    path.** A bug in the migration would silently keep an old schedule. The
-   full audit of the migrated schedule, the byte limit against the base
-   catalog and the fixed-point check in CI are the guards. The limit has no
+   full audit of the migrated schedule, the byte limit, the base-limit
+   check of CI against the merge base and the fixed-point check are the
+   guards. The limit has no
    override. A planner change that lengthens a row whose migrated schedule
    no longer passes the audit therefore stops the regeneration.
 
@@ -787,13 +866,21 @@ runs every script below and compares its output with the saved file:
   static calculation. Section 4 reads the eighth-octave table for the
   Euclidean price and estimator rows for the infinity-route rank at a stride.
   Section 5 reads estimator rows for the folds and the table of `main` for
-  the terminals. Section 6 is integer arithmetic. It samples a stride only on
-  the nonterminal folds that can carry one, and it sizes a direct terminal
-  from its scheduled cap.
+  the terminals. Sections 4 and 5 sample a stride only on the nonterminal
+  folds that can carry one, and they size a direct terminal from its
+  scheduled cap. A sampled stride shows an opportunity at that stride. It
+  does not show that the fold is eligible under the modeled cap and the
+  frozen-commitment rules of the design. Section 6 computes the four
+  results of [Preconditions](#preconditions): (a) and (b) are integer
+  arithmetic, and (c) and (d) read the ladder of Part 1 for a Euclidean
+  terminal and the infinity-norm table of `main` for an infinity-route
+  terminal.
 - **Table structure.** `table_structure_check.py` checks the counts on the
   generated rows, the effective rows and their fixtures, the explicit-rank
-  fixture, the total-dimension pairs, the two ladders, and the precision
-  and key counts of the Euclidean ladder, and it derives the role-A key
+  fixture, the total-dimension pairs, the two ladders, the precision, the
+  rounding loss and the key counts of the Euclidean ladder, and the
+  rounding loss of the infinity ladder on the interval that Part 1 states.
+  It derives the role-A key
   lists from a port of `derive_inner_coeff_linf_bounds` that it checks
   against the generated table.
 - **Byte quantities.** `byte_quantities.py` computes the budget, the
@@ -812,13 +899,18 @@ runs every script below and compares its output with the saved file:
   work term. The re-planned artifacts themselves are not checked in, only
   their catalogs and, for the five variants with Part 5, the per-row
   truncation inputs and results. `replan/apply_truncation.py --check`
-  recomputes every saving from those inputs. The run time of a re-plan was
-  not recorded by a script.
+  recomputes every saving from those inputs: 581 rows with a
+  Euclidean-route terminal, truncated and compared with the search over
+  every rank, and 49 rows with an infinity-route terminal, left as they
+  are. The run time of a re-plan was not recorded by a script.
 - **Part 2 arithmetic.** `extraction_constants_check.py` checks the
-  inequalities and the gains of 1.170 and 2.052 bits. It does not check the
-  extraction argument.
+  inequalities, the gains of 1.170 and 2.052 bits and the nonce lengths of
+  the grinding example. It does not check the extraction argument.
 - **Part 4.** `stride_gadget_check.py` checks coverage, diameter and
-  decomposition exhaustively on 364 triples of base, digits and stride.
+  decomposition exhaustively on 364 triples of base, digits and stride,
+  the identity of the decomposition with the ordinary one at the ordinary
+  stride, and the digit table of the example of
+  [Digit moments](#digit-moments).
 - **Part 5.** `truncation_model.py` checks, on twelve cases: the residual
   range and the boundary inputs; the integer identity; the caps; the
   recovery of the last block for both carry variants; that every other wrap
@@ -828,19 +920,22 @@ runs every script below and compares its output with the saved file:
   on none of 6,000 over the two infinity-route cases. A residual trial
   samples uniform residuals directly. The six arithmetic trials of a case
   share one set of inner images and one dither, and the 300 response
-  trials of a Euclidean case share one witness and one set of residuals;
-  both vary only the challenges. Every filtered challenge comes from a pool
-  of 1,500 draws per family, accepted by a floating-point predicate. None
-  of the three is a population of proofs
-  ([Gates](#gates)).
+  trials of a Euclidean case share one witness, drawn from a rounded
+  Gaussian, and one set of residuals; both vary only the challenges. The
+  residual and response trials of a Euclidean case take their challenges
+  from a filtered pool of 1,500 draws per family, accepted by a
+  floating-point predicate. The trials of an infinity-route case, the
+  arithmetic trials and the zero-image trials draw unfiltered challenges.
+  None of these is a population of proofs ([Gates](#gates)).
 - **Part 6.** `rice_parameter_check.py` checks the rule at 80 sampled
-  values and uniqueness on 52 sampled responses, and that the integer rule
+  values and uniqueness on 52 sampled responses, that the integer rule
   at the model variance is the census minimizer on all 114 Euclidean-route
-  terminals. Eight proofs of `main` were measured.
+  terminals, and the admission example of Invariant 1. Eight proofs of
+  `main` were measured, and their decoded payloads were re-encoded.
 - **Reproduction.** The saved outputs are tied to `72d0519a4`.
   `check_outputs.py --root DIR` reads the artifacts, the catalog and the
   SIS tables of the tree `DIR`, so that the check still runs against the
-  pinned base after a part lands. It also asserts 38 summary lines that the
+  pinned base after a part lands. It also asserts 41 summary lines that the
   spec quotes and that the scripts only print.
 
 What was not checked:
@@ -851,6 +946,11 @@ What was not checked:
   verifier.
 - Part 3 in a re-plan, the quarter-octave infinity ladder in a re-plan, and
   the infinity-route case of Part 5 in a re-plan.
+- The terminal search over the constant and over the grinding bytes: the
+  scripts fix the constant in turn and compare terminal payload bytes.
+- The nonterminal selection order of Part 4, the stored modeled cap and
+  the frozen-commitment rules: the static stride figures are sampled
+  opportunities.
 - The rank of a direct terminal at its cap bound `8 omega tau_T` on the
   ladder of Part 1. The estimator rows of this spec do not cover those
   bounds.
@@ -858,7 +958,8 @@ What was not checked:
   that grow under the prototype's stride pricing. The cause is unresolved.
 - The pairing of each score line with its catalog row, and the work term of
   the objective, in the comparison with `main`.
-- The migration of a previous schedule.
+- The migration of a previous schedule, the generator's order over
+  producers and consumers, and the base-limit check.
 - Time, memory and recursion cost.
 
 ## Design
@@ -1039,14 +1140,21 @@ larger of the two because a bound is an integer and lies at least one above
 the key below it.
 
 Outside the dense interval the ladder is the one of `main`: the powers of
-two `2^1` to `2^31` below it, and `2^68` to the profile's largest exponent
-above it. The largest dense key is `key(67, 7)`. A bound above it and at
-most `2^68` takes the key `2^68`, and a larger bound takes the next power
-of two.
+two `2^1` to `2^31` below it and, on fp64 and fp128, `2^68` to `2^84` above
+it. On those two profiles the largest dense key is `key(67, 7)`. A bound
+above it and at most `2^68` takes the key `2^68`, and a larger bound takes
+the next power of two.
 
-A profile's table has keys up to its largest exponent today: 63 keys on fp32
-(`2^1` to `2^63`) and 84 on fp64 and fp128. The ladder has 287 keys on fp32
-and 336 on fp64 and fp128 (census).
+The fp32 table of `main` ends at `2^63`, inside the interval. The fp32
+ladder ends with the eight keys of exponent 63. Its largest key is
+`key(63, 7) = 16,915,738,899,559,481,344`, about `2^63.875`, and a larger
+bound has no key. The seven keys above `2^63` are bounds at which the fp32
+table of `main` has no row.
+
+A profile's table has 63 keys on fp32 today (`2^1` to `2^63`) and 84 on
+fp64 and fp128. The ladder has 287 keys on fp32 (31 below the interval and
+256 in the octaves 32 to 63) and 336 on fp64 and fp128 (31 below, 288 in
+the octaves 32 to 67, and 17 from `2^68` to `2^84`) (census).
 
 The dense interval `[2^32, 2^68)` contains every bound of the
 Euclidean-route matrices of the catalog, which lie between `2^39.46` and
@@ -1065,11 +1173,13 @@ tag 2 reports the bounds of its regenerated catalog. If a selected
 `L2FromLinf` matrix is priced on a power-of-two key above `2^68`, that PR
 extends the dense interval upward and regenerates the Euclidean rows.
 
-Boundary tests of the lookup: a bound of `2^32 - 1`, `2^32` and `2^32 + 1`
-(keys `2^32`, `2^32` and `key(32, 1)`); a bound equal to `key(67, 7)`, and
-that bound plus one (key `2^68`); a bound of `2^68 + 1` (key `2^69`); a
-bound equal to the largest key of the profile, and that bound plus one
-(`None`); and for each profile a ring dimension without a cell (`None`).
+Boundary tests of the lookup. On every profile: a bound of `2^32 - 1`,
+`2^32` and `2^32 + 1` (keys `2^32`, `2^32` and `key(32, 1)`); a bound equal
+to the largest key of the profile, and that bound plus one (`None`); and a
+ring dimension without a cell (`None`). On fp64 and fp128: a bound equal to
+`key(67, 7)`, and that bound plus one (key `2^68`); and a bound of
+`2^68 + 1` (key `2^69`). On fp32: a bound of `2^63 + 1` (key `key(63, 1)`),
+and a bound equal to `key(63, 7)`, which is the largest key.
 
 A rounding step of one eighth of an octave loses at most 0.125 bits of
 squared norm, up to the rounding of the integer multipliers. On the catalog
@@ -1106,10 +1216,12 @@ a power-of-`b` gadget reaches, and adds the entries of
 `Q128_MULTI_CHUNK_INNER_REFINEMENTS`. `ceil_supported_linf_bound` rounds a
 bound up to the next registered one.
 
-On the catalog these keys lose nothing today: none of the 546
-infinity-route A matrices has a lower rank at its exact bound than at its
-key (exact). They do lose when Part 4 moves a response difference between
-two powers of the base, where the registry has gaps of up to three octaves.
+On the catalog these keys lose nothing at the bound of `main`: none of the
+546 infinity-route A matrices has a lower rank at its exact bound, which is
+the digit-based bound `4 omega (b^L - 1) h`, than at its key (exact). The
+statement covers that bound only. The keys do lose when Part 4 moves a
+response difference between two powers of the base, where the registry has
+gaps of up to three octaves, and at the terminal bounds of Parts 4 and 5.
 Part 1 therefore replaces the exponent list by a quarter-octave ladder of
 response differences over every octave:
 
@@ -1167,8 +1279,13 @@ change in the same PR: the key generator of the estimator example, which
 accepts only a complete profile configuration, and the tests that assert the
 key set and the count of `sis_role_cells`.
 
-A quarter-octave step loses at most 0.25 bits of the bound, which is 0.5
-bits of squared norm. Acceptance rule for a denser ladder: the PR of Part 4
+The rounding loss of a response difference `D` is `log2(D' / D)`, where `D'`
+is the registered difference that `D` rounds up to. It is at most 0.25 bits
+of the bound, which is 0.5 bits of squared norm, for every integer `D` from
+6 to `D_max` (model, `table-structure-output.txt`; 6 is the smallest
+difference of a stride gadget, at `b = 4`, two digits and `g = 1`). A
+difference below 6 rounds up to 7, as on `main`, and can lose up to
+`log2(7)` bits. Acceptance rule for a denser ladder: the PR of Part 4
 reports, for every infinity-route matrix of the regenerated catalog, the
 rank at the stride's exact bound next to the rank at its key. If more than
 5% of them have a lower rank at the exact bound, the PR moves the list to
@@ -1198,7 +1315,10 @@ monotone in the key at each rank: the width does not rise when the key
 rises. It is not monotone in the rank. On 40 entries of today's
 infinity-norm table the effective width at one rank is larger than at the
 next rank: 13 on fp32, 27 on fp64 and none on fp128. The Euclidean table
-has none (census).
+has none (census). These are counts on the tables of `main`. The counts on
+the regenerated tables are to be measured: the PR of Part 1 reports them,
+pins the counts above on a fixture of the base table, and pins its own
+counts on the regenerated file.
 
 Two lookups read the effective rows, and they are different functions.
 
@@ -1256,6 +1376,81 @@ Rules:
   on every pair of registered key and width, and lists every lookup that
   changes.
 
+##### Matrix admission
+
+This subsection is the one rule by which an A matrix of a schedule is
+admitted. The schedule audit, every rebuild of a stored schedule, the
+migration and `GroupOpenPhaseParams::admit` apply it. Parts 2 to 5 define
+the bound of their route and refer here.
+
+A matrix is *fresh* when the schedule that contains it sizes it: the planner
+chooses its route, constant, key and rank for the one fold that consumes
+it. A matrix is *frozen* when a commitment made under other parameters
+fixed them before this schedule opens it. The frozen positions are the root
+precommitted groups and the setup prefixes of the recursive levels
+(`RootPrecommitted` and `RecursiveSetupPrefix` in
+`crates/akita-schedules/src/traversal.rs`). The root final group, the
+recursive final groups and the terminal are fresh: one schedule holds their
+commit-phase parameters and their opening, and the planner sizes both.
+
+A frozen matrix has a *producer*, the commitment, and one or more
+*consumers*, the folds that open it: the root fold for a root precommitted
+group, and the recursive fold of its level for a setup prefix. The
+[commitment contract](#commitment-contract) lists what each holds. The
+chunk count of a consumer is that of the consuming level, and the
+decomposition parameters of the commitment and those of an opening are
+separate values.
+
+The audit recomputes the bound `beta` of the consuming fold from the
+schedule and applies one row. The pricing width is `m`, or `m + n'` on a
+terminal with `d_t >= 1`
+([Pricing width and bound](#pricing-width-and-bound)).
+
+| Matrix | Bound `beta` | Key rule | Rank rule |
+|---|---|---|---|
+| Fresh, Euclidean route | `ceil(C Gamma^2 S)`, or `ceil(C Gamma^2 J)` on a terminal with `d_t >= 1` | the stored key MUST equal the smallest ladder key that is at least `beta` | [explicit-rank admission](#effective-rows) at the stored key and the pricing width |
+| Fresh, `L2FromLinf` | the same with `S = N Z_inf^2` ([The bound](#the-bound)) | as above | as above |
+| Fresh, infinity route | nonterminal fold: `4 omega ((b^(L-1) - 1) + (b - 1) g) h`. Terminal: `8 omega tau_T`, or `8 omega max(tau_T, R_inf)` with `d_t >= 1` | as above, on the infinity-norm table | as above |
+| Frozen, infinity route or `L2FromLinf` | the bound of the consuming fold on the stored route, with the stored constant and the consumer's chunk count, digit counts and family | `beta` MUST be at most the stored key. The stored key is kept and is not recomputed | explicit-rank admission at the stored key and the pricing width of the consuming fold |
+
+Further rules for a frozen matrix:
+
+- No consumer changes the stored route, key, rank or constant. On
+  `L2FromLinf` the coordinate bound `Z_inf` of the consumer MUST be at most
+  the stored `coeff_linf_cap`. The family and gadget conditions are those of
+  the [commitment contract](#commitment-contract).
+- A frozen commitment with constant tag 2 admits only a consuming fold with
+  `F <= 8` ([Policy and selection](#policy-and-selection)), and the loss
+  factor of that fold counts the tag. An opening that gives the fold
+  `F = 9` is rejected as incompatible with the commitment.
+- A commitment cannot be on the Euclidean route with a norm proof, as on
+  `main`.
+
+No terminal is frozen. The terminal of `main` is one scalar flat fold with
+no preceding group (`derive_terminal` rejects any other shape,
+`crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs`), and the
+frozen positions above are nonterminal. The audit rejects a terminal at a
+frozen position. The terminal rows of the table are therefore always fresh:
+`J` and `R_inf` never meet a frozen key, and the terminal search of Part 5
+always derives the key from its candidate.
+
+Fixtures, each run through the audit, the rebuild and the migration:
+
+1. a frozen commitment whose consumer has a bound with a smaller ladder key
+   than the stored key: admitted, and the stored key is unchanged;
+2. two consumers of one frozen commitment with different chunk counts and
+   digit counts: each bound is recomputed from the consumer's counts, one
+   at most the key and admitted, one above it and rejected;
+3. a hand-built terminal at a frozen position, with `d_t >= 1` and `J` (on
+   the infinity route `8 omega max(tau_T, R_inf)`) above the frozen key:
+   rejected as a frozen terminal; and a fresh terminal with `d_t >= 1`
+   whose stored key is the key of `S`: rejected, because the key of `J`
+   differs;
+4. a frozen `L2FromLinf` commitment with tag 2, opened by a fold with
+   `F = 8`, admitted, and by an opening that changes `F` to 9, rejected;
+5. a fresh matrix whose stored key is one ladder step above the key of its
+   bound: rejected.
+
 ##### Storing one row per total dimension
 
 On the infinity-norm table the widths are a function of the total dimension
@@ -1294,7 +1489,8 @@ with and without the compression, and maintainers choose in the PR.
 
 The estimator, its cost model, the security target, and the direction of
 every lookup. A schedule audit that recomputes a key calls the same two
-functions as the planner.
+functions as the planner, under the rule of
+[Matrix admission](#matrix-admission).
 
 #### Part 2: extraction constant
 
@@ -1402,7 +1598,16 @@ maintainers accept the items that the value needs: items 1 to 10 for
 7. The expected number of extractor calls, with its derivation. An earlier
    proposal stated 1.504 times the calls of the pairwise extractor. That
    figure is historical: this spec has no derivation of it and does not
-   rely on it. The review accepts a figure only with its derivation.
+   rely on it. The review accepts a figure only with its derivation. The
+   derivation covers the whole tree: the product of the branching factors
+   over every fold of a schedule, with the arity that this extractor needs
+   at each coordinate, and an expected-cost argument for the adaptive calls.
+   It separates the challenges that are fixed within the compared line from
+   the later transcript groups whose messages change with that coordinate.
+   It shows that the product meets the polynomial-time condition that
+   `specs/transcript-grinding.md` states for tree extraction (section "Fold
+   extraction from accepting children"), for every schedule depth and every
+   `F` that a schedule may select.
 8. The knowledge error over the complete transcript tree. The extractor asks
    for up to 49 accepting children at one coordinate and chooses its calls
    adaptively, and the accounting of `specs/transcript-grinding.md` prices a
@@ -1435,6 +1640,15 @@ maintainers accept the items that the value needs: items 1 to 10 for
 12. For `1543/100`: the factor `2^(F+1)`, with `F` as defined below, and
     that the fold's proof-of-work entry carries it as `F + 1` added bits.
 
+The review approves combinations, not a constant alone. Its record lists
+every supported combination of constant tag, route (Euclidean or
+`L2FromLinf` with its policy tag), fold geometry of item 10 and, at a
+terminal, truncation mode of Part 5. A schedule selects a constant only in
+a combination that the record lists, and the allowed sets of the planner
+policy encode exactly those combinations: the allowed-constant mask below,
+the `l2_from_linf` tag of Part 3 and the field `inner_image_modes` of
+Part 5.
+
 ##### Policy and selection
 
 The constants have stable tags, which are never reused:
@@ -1455,24 +1669,30 @@ argument and is the only place that computes this bound.
 
 Two things are kept apart:
 
-- **The allowed set** is a field of the planner policy: one byte with bit
-  `i` set when tag `i` may be selected. It enters the policy digest. It is
-  `{0}` until maintainers accept the review items, then `{0, 1}`, then
-  `{0, 1, 2}`.
+- **The allowed set** is a field of the planner policy: one byte, the
+  *allowed-constant mask*, with bit `i` set when tag `i` may be selected.
+  The valid masks are 1 (`{0}`), 3 (`{0, 1}`) and 7 (`{0, 1, 2}`). Every
+  other value is rejected where a policy is built or read, including a mask
+  without bit 0 and a mask with a bit above 2. The policy digest absorbs
+  the mask as a `u64`, zero-extended, like its other integer fields. The
+  mask is 1 until maintainers accept the review items, then 3, then 7.
 - **The selected value** belongs to one A matrix. The Euclidean route and the
   `L2FromLinf` route of `InnerCommitSecurityRoute` gain the field
   `extraction: ExtractionConstant`. The instance descriptor serializes it as
   one byte, the tag, as the last byte of the route's body
   ([Serialized layouts](#serialized-layouts)). The selection is thereby
-  part of the trusted schedule bytes, and
-  `AKITA_INSTANCE_DESCRIPTOR_VERSION` advances.
+  part of the trusted schedule bytes. The
+  [version table](#what-every-pr-contains) lists the constants that
+  advance.
 
 One rule selects the constant, before and after every review:
 
 - On a nonterminal matrix the planner takes, among the allowed tags that
   the matrix admits, the one with the smallest pair `(rank, tag)`. A larger
   tag is selected only where it gives a strictly lower rank. On equal ranks
-  tag 0 wins.
+  tag 0 wins. The rule is applied once for each route and each stride of
+  the matrix, as step 2 of the
+  [nonterminal selection order](#stride-selection).
 - At a terminal the constant is one coordinate of the candidate of the
   terminal search ([Planner rule](#planner-rule) of Part 5), which compares
   bytes and breaks a tie toward the smaller tag.
@@ -1482,8 +1702,8 @@ that lowers no rank and shortens no terminal changes no byte of a schedule,
 and it is not selected.
 
 The schedule audit recomputes the bound from the stored tag and rejects a
-schedule when the tag is not in the policy's allowed set, when the
-recomputed key differs from the stored key, or when a rule below fails. It
+schedule when the tag is not in the policy's allowed set, when the matrix
+fails [Matrix admission](#matrix-admission), or when a rule below fails. It
 does not reject a stored tag that is larger than the rule would select,
 for the reason given for stored terminal candidates in Part 5.
 
@@ -1517,9 +1737,8 @@ runs do not change. The validation of a run already recomputes the target
 from the stored loss factor and set size; the schedule audit also
 recomputes the loss factor from the descriptor's tags.
 
-`GRINDING_QUERY_POLICY_REVISION` advances in the PR that first lets a
-schedule select tag 2, and again whenever the reviewed accounting of a
-constant changes.
+The [version table](#what-every-pr-contains) says when
+`GRINDING_QUERY_POLICY_REVISION` advances for a constant.
 
 Tests: a fold with `F = 8` and tag 2 is accepted and its entry has the loss
 factor `8 * 2^9`; the same fold with `F = 9` is rejected by the planner and
@@ -1535,8 +1754,14 @@ Tag 2 adds `F + 1` grinding bits to the fold that carries it
 ([Performance](#performance)). The planner prices the grinding plan of
 every candidate with the function of `main`
 (`transcript_grinding_cost_for_planner_edge`). The wider nonce of that
-fold is therefore in the bytes that the planner compares. The added search time of
-the prover is measured and reported by the PR
+fold is therefore in the bytes that the planner compares, on a nonterminal
+fold and in the terminal search alike. Example (model,
+`extraction_constants_check.py`): a terminal with `F = 5` and a challenge set of
+128 bits has a target of 3 bits under tags 0 and 1 and of 9 bits under tag
+2. With the 7 slack bits of `pow_nonce_bits` the nonce has 10 or 16 bits,
+which is 2 or 3 bytes in its LEB128 encoding. Tag 2 costs that terminal
+one byte, and it is selected there only when it saves more elsewhere. The
+added search time of the prover is measured and reported by the PR
 ([Measurements every PR reports](#measurements-every-pr-reports)).
 
 Both values are current-protocol policy on `main`, not an opt-in extension:
@@ -1564,9 +1789,14 @@ collision_l2_sq = ceil( num * Gamma^2 * S_implied / den )
 the gadget weights (Part 4; `(b^digits - 1) / (b - 1)` without a stride).
 Because the response is the sum over the chunks, the chunk count enters
 `Z_inf` once and does not enter `N`. A direct terminal has no transmitted
-digits: its verifier checks every coordinate of `z` against the scheduled cap
-(`validate_terminal_linf_cap`), and that cap is `Z_inf`. All products are
-checked `u128` products, and an overflow rejects the candidate.
+digits: its verifier checks every coordinate of `z` against the scheduled
+cap while it decodes the payload (`decode_terminal_z_golomb_payload`,
+`crates/akita-types/src/proof/tail_segments.rs`), and that cap is `Z_inf`.
+`TerminalFoldParams::validate_terminal_linf_cap` is a different check: it
+validates the cap as schedule metadata. The cap of a direct terminal
+satisfies `1 <= Z_inf <= 32767` on both coordinate-capped routes
+([The terminal](#the-terminal)). All products are checked `u128` products,
+and an overflow rejects the candidate.
 
 `Gamma` is the operator-norm threshold of the filtered family in the ring
 where the fold draws its challenges: 18 at `s = 64`, 13 at `s = 128`. With
@@ -1593,8 +1823,8 @@ no Euclidean norm on this route. On a nonterminal fold the verifier checks
 the digit range as on the infinity route, and on a direct terminal the
 coordinate cap. The descriptor serializes the variant under its own domain
 string `akita-l2-from-linf-route-v1`;
-[Serialized layouts](#serialized-layouts) gives the bytes.
-`AKITA_INSTANCE_DESCRIPTOR_VERSION` advances.
+[Serialized layouts](#serialized-layouts) gives the bytes, and the
+[version table](#what-every-pr-contains) lists the constants that advance.
 
 One constructor builds it,
 `InnerCommitMatrixParams::try_new_l2_from_linf_with_min_rank`, and one
@@ -1614,13 +1844,12 @@ conditions are:
 - the Euclidean table has a key for the bound and a secure rank at the
   width.
 
-For a matrix that the schedule sizes, the schedule audit recomputes `Z_inf`,
-`N`, the bound, the key and the rank from the schedule and requires them to
-equal the stored route. For a matrix that a commitment froze it applies the
-admission of the [commitment contract](#commitment-contract). It rejects
-the route on a fold whose challenge family is not the filtered family of
-its draw dimension, and it rejects a terminal whose scheduled cap differs
-from `coeff_linf_cap`.
+The schedule audit recomputes `Z_inf` and `N` from the schedule and applies
+[Matrix admission](#matrix-admission), fresh or frozen. On a fresh matrix
+the stored `coeff_linf_cap` MUST equal the recomputed `Z_inf`. The audit
+rejects the route on a fold whose challenge family is not the filtered
+family of its draw dimension, and it rejects a terminal whose scheduled cap
+differs from `coeff_linf_cap`.
 
 ##### Commitment contract
 
@@ -1637,24 +1866,21 @@ keep that split:
 | the opening plan of each consuming schedule | the opening method, the bases, the digit counts, `top_stride`, the chunk count and the challenge family |
 
 `GroupOpenPhaseParams::admit`, in the same file, is the one place that
-joins them. It recomputes the collision bound of the consuming fold from
-the opening plan and requires:
+joins them. It applies the frozen row of
+[Matrix admission](#matrix-admission) to the consuming fold, and it
+requires:
 
-- on an infinity-route commitment, the unfiltered family, the ordinary
-  gadget `g = b^(L-1)` ([The cap](#the-cap)), and the collision bound
-  `4 omega D` of the consuming fold at most the commitment's key, as
-  today;
+- on an infinity-route commitment, the unfiltered family and the ordinary
+  gadget `g = b^(L-1)` ([The cap](#the-cap)), as today;
 - on an `L2FromLinf` commitment, the filtered family of the consuming
-  fold's draw dimension, the ordinary gadget, `Z_inf <= coeff_linf_cap`,
-  and `ceil(num Gamma^2 N Z_inf^2 / den)` at most the commitment's key,
-  with the commitment's constant and the `Gamma` of the consuming fold's
-  draw dimension;
+  fold's draw dimension and the ordinary gadget. The bound uses the
+  commitment's constant and the `Gamma` of the consuming fold's draw
+  dimension;
 - that the policy tag admits the geometry of the consuming fold.
 
-A consuming schedule cannot change the route, the rank or the constant of a
-frozen commitment. One commitment therefore serves every schedule whose
-opening plan passes the admission, and two such schedules may differ in
-their digit counts and chunk counts.
+One commitment therefore serves every schedule whose opening plan passes
+the admission, and two such schedules may differ in their digit counts and
+chunk counts.
 
 On `main`, `admit` requires the infinity route for a precommitted matrix,
 and the commitment codec (`GroupCommitPhaseParams::VERSION` is 4;
@@ -1663,17 +1889,16 @@ table key and has no encoding for another route. Under policy tag 1 that
 stays true: the route is admitted at fold level 3 or later only, on
 matrices that the schedule commits inside the proof, and no frozen
 commitment is on `L2FromLinf`. The PR that sets tag 2 moves the
-commit-phase parameters to version 5. Version 5 writes a route byte before
-the route's body: 0 for the infinity route with the body of version 4, and
-1 for `L2FromLinf` with the Euclidean key, `coeff_linf_cap` and the
-constant's tag. It rejects every other byte. A commitment cannot carry the
+commit-phase parameters to version 5. Version 5 writes a route byte in
+front of the inner matrix key: 0 for the infinity route, 1 for
+`L2FromLinf`. It rejects every other byte. A commitment cannot carry the
 Euclidean route with a norm proof, and version 5 has no byte for it.
+[Serialized layouts](#serialized-layouts) gives the complete byte sequence.
 
-Tests: one frozen commitment opened by two schedules whose digit counts
-differ, both admitted; a third opening plan whose bound exceeds the key,
-rejected; an unfiltered family on an `L2FromLinf` commitment, rejected; a
-stride below `b^(L-1)` on a frozen commitment, rejected; a round trip of
-each route byte of version 5; and a route byte of 2, rejected.
+Tests: the fixtures of [Matrix admission](#matrix-admission); an unfiltered
+family on an `L2FromLinf` commitment, rejected; a stride below `b^(L-1)` on
+a frozen commitment, rejected; a round trip of each route byte of version
+5 against a byte fixture written by hand; and a route byte of 2, rejected.
 
 ##### The challenge family
 
@@ -1754,7 +1979,9 @@ the same resolver for the Euclidean route on packing folds. There is one
 implementation: the PR that lands first adds the resolver, and the other
 uses it. Part 3 does not wait for that spec.
 
-`PROTOCOL_VERSION` advances with Part 3. Its documentation on `main` says
+Part 3 is in the `PROTOCOL_VERSION` row of the
+[version table](#what-every-pr-contains) for this reason. The
+documentation of the constant on `main` says
 that the fold draw absorbs no payload: the version alone binds the
 operator-norm rejection constants and the meaning of the coefficient-packing
 draw domain.
@@ -1777,10 +2004,10 @@ Eligibility:
 - the terminal is eligible. With Part 5 on an `L2FromLinf` terminal the
   gates are the Euclidean ones with `S = S_implied`.
 
-Selection among the routes of one nonterminal matrix: the lowest rank wins.
-On equal ranks the order is the infinity route, then the Euclidean route,
-then `L2FromLinf`. `L2FromLinf` is therefore selected only where its rank
-is strictly lower than both. At a terminal the route is one coordinate of
+Selection among the routes of one nonterminal matrix is step 4 of the
+[nonterminal selection order](#stride-selection). By that order
+`L2FromLinf` is selected only where its rank is strictly lower than the
+rank of both other routes. At a terminal the route is one coordinate of
 the candidate of the terminal search ([Planner rule](#planner-rule) of
 Part 5), which compares bytes and uses the same order of routes on a tie.
 
@@ -1790,7 +2017,7 @@ digest:
 | Tag | Meaning |
 |---|---|
 | 0 | off: no matrix uses the route |
-| 1 | the route is admitted at the geometry of today's Euclidean route: fold level 3 or later, one claim, one chunk, fold basis at least 8, `s = d_A` |
+| 1 | the route is admitted at the geometry of today's Euclidean route: fold level 3 or later, one claim, one chunk, fold basis at least 8, and an `EvaluationTrace` opening, which draws in the matrix ring (`s = d_A`) |
 | 2 | the route is admitted at every geometry |
 
 Tag 1 uses the Euclidean bound of
@@ -1805,9 +2032,15 @@ maintainers accept items 3 and 10 of the
 chunks and precommitted groups, and on a packing fold with `s < d_A` under
 the embedding.
 
+Tag 1 names the opening method, because `s = d_A` alone does not exclude a
+coefficient-packing fold: the packing geometry accepts every `s` with
+`extension_degree * s` dividing `d_A`
+(`crates/akita-params/src/layout/subring_packing_geometry.rs`), which
+includes `s = d_A` at extension degree one.
+
 The first PR of Part 3 allows tags 0 and 1 only. Its audit rejects tag 2 in
-a policy, and it rejects the route on every packing fold, because tag 1
-requires `s = d_A`. The filtered packing family of the route, its round
+a policy, and it rejects the route on every fold whose opening is not
+`EvaluationTrace`. The filtered packing family of the route, its round
 trip, the root and the frozen commitments of the
 [commitment contract](#commitment-contract) land with the PR that sets
 tag 2.
@@ -1831,22 +2064,29 @@ scheduled cap. One of the five fp32 matrices of the last line is a direct
 terminal, the one with 58 blocks. On 30 of the 258 the fold draws in a
 subring (`s = 64`, `d_A = 128`): 10 on fp128 and 20 on fp64.
 
-Eight fp64 matrices, at fold levels 1 and 2 with `d_A = 128`, would get rank
-5 in place of 6 at `256/9` if their threshold were 13. Their folds draw at
-`s = 64`, where the threshold is 18. A packing fold on fp64 cannot draw at
-`s = 128` in a matrix ring of dimension 128, because the packing geometry
-requires `2 s` to divide `d_A`. An `EvaluationTrace` fold at `d = 128` is
-not available there either: folds at levels 0 and 1 and folds with several
-chunks always pack. Those eight are therefore reachable only by a schedule
-that the planner changes to a packing fold with `d_A = 256`. Whether such a
-schedule is shorter is to be measured by the re-plan.
+Eight fp64 matrices with `d_A = 128` would get rank 5 in place of 6 at
+`256/9` if their threshold were 13 (ladder-derived). Their folds draw at
+`s = 64`, where the threshold is 18. They are of two kinds
+(`exact-pricing-output.txt`, section 4):
+
+- One is at fold level 1, where every fold packs. On fp64 the packing
+  geometry requires `2 s` to divide `d_A`, and a packing fold that draws at
+  `s = 128` therefore needs `256 | d_A`.
+- Seven are at fold level 2 with one chunk. `main` permits an
+  `EvaluationTrace` opening there, and such a fold draws at `s = d_A = 128`
+  with threshold 13. Policy tag 2 admits that geometry.
+
+Which geometry the planner selects for either kind, and whether the
+schedule is shorter, is to be measured by the re-plan. This spec does not
+claim that either change is necessary.
 
 With the stride of Part 4 the picture changes, because the stride shrinks
 `Z_inf` and the Euclidean bound falls with its square. A stride exists only
 on a nonterminal fold with `b >= 4` and at least two digits, which leaves
 183, 30 and 33 of the candidates. Over the strides that the static script
 samples, `L2FromLinf` gives a lower rank than the infinity route gives at
-the same stride on:
+the same stride on the following numbers of matrices. They are
+opportunities at sampled strides, not eligible candidates:
 
 | Constant | fp128 (of 183) | fp32 (of 30) | fp64 (of 33) |
 |---|---|---|---|
@@ -1855,10 +2095,14 @@ the same stride on:
 | `1543/100` | 133, of which 13 with `F <= 8` | 18, of which 6 | 23, of which 2 |
 
 These counts say that a rank reduction exists at some sampled stride
-(ladder-derived, with the infinity-route rank exact). They do not check
-that the honest cap of the fold allows that stride, and they keep the
-schedule fixed. Counted by the blocks of the one matrix in place of `F`,
-the fp128 figures are 10 and 14; the other four do not change.
+(static, ladder-derived, with the infinity-route rank exact). The sample
+applies two conditions only, `b >= 4` and at least two digits. It does not
+check that the honest cap of the fold allows the stride, it does not apply
+the frozen-commitment rule of [Matrix admission](#matrix-admission), which
+keeps the ordinary gadget on a frozen matrix, and it keeps the schedule
+fixed. Three of the 183 fp128 matrices are at fold level 0. Counted by the
+blocks of the one matrix in place of `F`, the fp128 figures are 10 and 14;
+the other four do not change.
 
 The planner prototype does not implement the route. Its effect on
 `proof_bytes` is to be measured: a lower rank at an early fold shortens the
@@ -1942,47 +2186,135 @@ of Part 1. On the `L2FromLinf` route the stride enters through `Z_inf`
 It sets the digit count to the smaller of the universal count and
 `num_digits_for_linf_cap(modeled_linf_cap)`.
 
-The stride uses `tau = modeled_linf_cap`, and only when that cap is present
-and its digit count is the one selected. Then `L` digits cover `tau` by
-construction, and the feasibility check of claim 4 holds. Otherwise the fold
-keeps `g = b^(L-1)`. A matrix that a precommitted group has already frozen
-keeps its rank and its gadget. The stride applies only to matrices that the
-planner sizes for the schedule at hand.
+The modeled cap is *eligible* when
+`num_digits_for_linf_cap(modeled_linf_cap)` is at most the universal count.
+A tie counts as eligible: the modeled depth is the selected one. The stride
+uses `tau = modeled_linf_cap`, and only when the cap is eligible. Then `L`
+digits cover `tau` by construction, and the feasibility check of claim 4
+holds. Otherwise the fold keeps `g = b^(L-1)`. A frozen matrix keeps its
+rank and its gadget ([Matrix admission](#matrix-admission)). The stride
+applies only to fresh matrices.
+
+On `main` the candidate builder consumes the cap and returns the digit
+count and the matrix, and nothing stores the cap. Neither the reach nor
+the digit count determines it. Part 4 therefore stores it: the opening
+parameters of a group gain the optional field `modeled_linf_cap`
+([Encoding and consumers](#encoding-and-consumers)). The field is present
+exactly on a *stride-eligible* group: a fresh matrix on the infinity route
+or on `L2FromLinf`, with `b >= 4`, `L >= 2` and an eligible modeled cap. It
+is absent on every other group, and on every group while the stride is
+off.
+
+The schedule audit requires, of a group with a stored cap `tau`: the group
+is stride-eligible by its matrix, route, basis and digit count; `tau >= 1`;
+`num_digits_for_linf_cap(tau)` equals the stored fold digit count `L`; and
+`top_stride` is `b^(L-1)` or the `g_min` of claim 4 at `tau`. Of a group
+without a stored cap it requires `top_stride = b^(L-1)`. It rejects every
+other combination of cap, digit count and stride. The audit does not
+re-run the response model. No verifier bound reads the cap: the collision
+bound and the digit range read `top_stride`. A stored cap below the model's
+would only lower the prover's acceptance rate. The catalog generator
+recomputes the model, and the catalog check of CI compares its output with
+the checked-in schedules, which pins the stored caps.
+
+A schedule of the previous schema has no stored cap. Its migration
+([Keeping the previous schedule](#keeping-the-previous-schedule)) writes
+the field as absent and `top_stride = b^(L-1)` on every group. A migrated
+schedule therefore keeps the ordinary gadget everywhere.
 
 ##### Stride selection
 
-A group that may carry a stride has two candidates, and no others:
+A group that may carry a stride has two strides, and no others:
 
 - *ordinary*: `g = b^(L-1)`, the gadget of `main`;
 - *minimum*: `g_min`, the smallest covering stride of claim 4 for
   `tau = modeled_linf_cap`.
-
-The candidate builder prices the group's A matrix under both, on the
-group's route. If the minimum stride does not give a strictly lower rank,
-the builder emits the ordinary candidate alone. Otherwise it emits both,
-and the planner's search compares the complete schedules that contain them
-with its objective, as it compares any two candidates. If two complete
-schedules have equal objective tuples, the one with the larger `top_stride`
-at the first fold where they differ wins. A fold therefore keeps the
-ordinary gadget unless the stride lowers a rank and the schedule with it is
-strictly better.
 
 A fold on the Euclidean route with a norm proof keeps the ordinary gadget.
 Its matrix is priced at `C Gamma^2 S`, which does not depend on the reach
 of the digits. A stride therefore cannot lower its rank. The stride applies on
 the infinity route and on `L2FromLinf`.
 
-The schedule audit recomputes `g_min` from the stored cap and requires the
-stored `top_stride` to be `b^(L-1)` or `g_min`. It requires `b^(L-1)` on a
-fold without a modeled cap, on a frozen matrix, on the Euclidean route with
-a norm proof, and where `b < 4` or `L < 2`.
+**Nonterminal selection order.** This is the one statement of how the
+planner selects the route, the constant and the stride of a nonterminal A
+matrix. Parts 2 and 3 define the constants and the routes and refer here.
+The terminal has its own search ([Planner rule](#planner-rule)). For one
+group of one fold candidate, with its opening method, bases and chunk
+count fixed, the candidate builder does the following.
+
+1. *Per route.* For each route that the group admits (the infinity route,
+   the Euclidean route with a norm proof where `main` admits it, and
+   `L2FromLinf` where its policy tag admits the geometry), it derives the
+   modeled cap, the universal digit count and the digit count `L` with the
+   challenge family of that route
+   ([Honest caps and selection](#honest-caps-and-selection)). The three
+   values can differ between routes. A frozen matrix has one route, the
+   stored one.
+2. *Per stride.* Within each route it evaluates the ordinary stride and,
+   on a stride-eligible group ([The cap](#the-cap)), the minimum stride,
+   each on its own. At each stride it takes the constant with the smallest
+   pair `(rank, tag)` ([Policy and selection](#policy-and-selection)); the
+   infinity route has no constant, and its pair is `(rank, 0)`. A stride at
+   which no rank from 1 to `SIS_MAX_MODULE_RANK` passes
+   [Matrix admission](#matrix-admission) is infeasible, and its rank counts
+   as infinite.
+3. *Minimum against ordinary.* Within each route it keeps the
+   minimum-stride branch only when its rank is strictly lower than the
+   ordinary rank of the same route. An infeasible ordinary branch has
+   infinite rank: a feasible minimum-stride branch is then kept, and the
+   ordinary branch of that route is dropped.
+4. *Across routes.* Among the feasible ordinary branches it selects the
+   lowest rank, and on equal ranks the first route in the order infinity,
+   Euclidean, `L2FromLinf`. That is the group's *ordinary alternative*.
+   Among the kept minimum-stride branches it selects by the same rule. That
+   is the group's *minimum-stride alternative*, and the builder emits it
+   only when its rank is strictly lower than the rank of the ordinary
+   alternative, or when there is no ordinary alternative. A group thus
+   contributes at most two candidates. The two may be on different routes:
+   a route that loses at the ordinary stride can win at the minimum stride.
+5. *Complete schedules.* The planner's search compares the complete
+   schedules that contain the emitted candidates, in this order: the
+   numeric components of the objective, as on `main` (the setup
+   capacities, the exact score, the bytes and the legacy tie-break); then
+   the *stride vector*, the list of `top_stride` over the folds in level
+   order and the groups in group order, compared lexicographically, where
+   the schedule with the larger entry at the first difference wins; then
+   the canonical descriptor bytes, as on `main`.
+
+The stride vector precedes the descriptor because `CompleteScheduleScore`
+(`crates/akita-planner/src/schedule_params/objective.rs`) compares the
+descriptor last, and two schedules with different strides always have
+different descriptors. A tie-break after the descriptor would never apply.
+A fold therefore keeps the ordinary gadget unless the stride lowers a rank
+and the numeric objective of the schedule with it is strictly better.
+
+The same comparison applies wherever two schedules are compared:
+
+- *Frontier pruning.* The suffix search prunes a partial schedule only on
+  the numeric components, and only when they are strictly worse, as on
+  `main`. Where it chooses between two partial schedules with equal
+  numeric components, it compares the stride vector of the suffix before
+  the descriptor.
+- *Migration.* The choice between a migrated schedule and a planned
+  schedule has its own rule, which does not use the stride vector or the
+  descriptor
+  ([Keeping the previous schedule](#keeping-the-previous-schedule)).
+
+The stored `top_stride` is audited as [The cap](#the-cap) states.
 
 Tests: a fold where the minimum stride lowers the rank, with both
-candidates emitted; a fold where it does not, with the ordinary candidate
-alone; two complete schedules of equal objective, where the ordinary gadget
-wins; a fold on the Euclidean route with a norm proof and a stored stride
-below `b^(L-1)`, rejected by the audit; and a stored stride between `g_min`
-and `b^(L-1)`, rejected.
+alternatives emitted; a fold where it does not, with the ordinary
+alternative alone; a route reversal, where the infinity route has the lower
+rank at the ordinary stride and `L2FromLinf` has the lower rank at the
+minimum stride, with the two alternatives on different routes; a group
+whose ordinary stride is infeasible on every route and whose minimum
+stride is feasible, with the minimum-stride alternative alone; two
+complete schedules with equal numeric components and one different stride,
+built so that the descriptor bytes alone would order them the other way,
+where the larger stride wins; a fold on the Euclidean route with a norm
+proof and a stored stride below `b^(L-1)`, rejected by the audit; a stored
+stride between `g_min` and `b^(L-1)`, rejected; and a stored cap whose
+digit count differs from the stored `L`, rejected.
 
 The prover rejects a fold-response attempt whose extrema leave the
 representable interval (`admit_fold_response`,
@@ -2006,16 +2338,31 @@ keeps both:
 
 ##### Digit moments
 
-The response model changes with the stride. `gaussian_response_digit_energy`
-(`crates/akita-planner/src/response_model.rs`) models the digits of `main`,
-which come from successive division by the basis. With a stride the digits
-are those of the decomposition of claim 3, and the clamp of that claim
-matters. Where the clamp does not bind, the top digit is the rounded
-quotient by `g` and the remainder lies in a window of `g` consecutive
-values. Where it binds, the remainder takes what the top digit cannot, and
-it reaches both ends of the range of the lower digits,
-`[-(b/2) S_low, (b/2 - 1) S_low]`. The smallest example, `b = 4`, `L = 2`,
-`g = 1`, with reach `[-4, 2]`:
+The response model changes with the stride. On `main`,
+`compute_gaussian_response_digit_moments`
+(`crates/akita-planner/src/response_model.rs`) does not decompose one
+response distribution. For digit plane `j` it evaluates
+`rounded_normal_digit_second_moment(sigma / b^j, b)`: the second moment of
+the centered residue modulo `b` of a rounded normal variable with standard
+deviation `sigma / b^j`. That function returns zero when the deviation is
+at most `f64::EPSILON`, the moment of the uniform residue when it is at
+least `b`, and otherwise a sum over the integers up to
+`ceil(8 sigma + 0.5)`. The energy is the coefficient count times the sum
+over the planes at `sigma = sqrt(response_l2_sq / count)`, rounded up with
+`checked_ceil_f64`. The peak is a separate value: the largest plane moment
+at `sigma = sqrt(peak_response_second_moment_ppm / MOMENT_PPM)`, converted
+with `moment_to_ppm`.
+
+With a stride the digits are those of the decomposition of claim 3, and
+both the clamp and the correction of that claim matter. The rounded
+quotient by `g` is not always the top digit, even where the clamp does not
+bind: at `b = 4`, `L = 3`, `g = 15` and `z = 6` the quotient is 0, the
+remainder 6 exceeds the positive range 5 of the lower digits, and the
+correction gives the top digit 1 and the remainder -9, with digits
+`(-1, -2, 1)` from low to high. Where the clamp binds, the remainder takes
+what the top digit cannot, and it reaches both ends of the range of the
+lower digits, `[-(b/2) S_low, (b/2 - 1) S_low]`. The smallest example,
+`b = 4`, `L = 2`, `g = 1`, with reach `[-4, 2]`:
 
 | Coordinate | -4 | -3 | -2 | -1 | 0 | 1 | 2 |
 |---|---|---|---|---|---|---|---|
@@ -2025,34 +2372,58 @@ it reaches both ends of the range of the lower digits,
 The low digit takes all four values of its range, where a window of `g`
 values would hold one
 ([`stride_gadget_check.py`](evidence/tier1-proof-size-optimizations/stride_gadget_check.py)
-asserts the table).
+asserts the table and the example before it).
 
-The function therefore takes the stride and returns the second moment of
-each digit of the decomposition of claim 3, applied to the same model
-variable that the function of `main` uses for the response coordinate, with
-the same truncation to the reach. Two conditions fix it:
+The function takes the stride. Two rules fix it:
 
-- At `g = b^(L-1)` the decomposition of claim 3 is the balanced
-  decomposition of `main`, because a balanced representation with weights
-  `1, b, ..., b^(L-1)` is unique. The function MUST return the value of
-  `main` there, bit for bit. A test compares the two on every fold of the
+- *Ordinary weights.* At `g = b^(L-1)` it is the function of `main`,
+  unchanged: the same plane moments, the same floating-point operations
+  and the same result, bit for bit. The definition below is not evaluated
+  at the ordinary stride. A test compares the two on every fold of the
   catalog.
-- At `g < b^(L-1)` a test compares the function, on the example above and
-  on every `(b, L, g)` with `b` in `{4, 8}` and `L = 2`, with a direct sum
-  over the integers of the reach of the squared digits of claim 3, weighted
-  by the model's probability of each integer.
+- *Reduced stride.* At `g < b^(L-1)` it is the following sum.
+  - *Mass.* For a standard deviation `sigma` above `f64::EPSILON`, each
+    integer `z` of the reach of claim 1 with `|z| <= ceil(8 sigma + 0.5)`
+    has the rounded-normal mass
+    `w(z) = Phi((z + 1/2) / sigma) - Phi((z - 1/2) / sigma)`, computed with
+    `libm::erfc` as the masses of `main` are. Every other integer has mass
+    zero.
+  - *Normalization.* `p(z) = w(z) / sum_z w(z)`. The model conditions on
+    the reach, because the prover's admission rejects a response outside
+    it.
+  - *Digits.* `x_0(z), ..., x_(L-1)(z)` are the digits of claim 3, with
+    its clamp and its correction.
+  - *Per-digit moment.* `m_j = sum_z p(z) x_j(z)^2`.
+  - *Energy.* `checked_ceil_f64(count * sum_j m_j)` at
+    `sigma = sqrt(response_l2_sq / count)`.
+  - *Peak.* `moment_to_ppm(max_j m_j)` at
+    `sigma = sqrt(peak_response_second_moment_ppm / MOMENT_PPM)`: the peak
+    keeps its own input variance and the conversion of `main`.
+  - For `sigma` at most `f64::EPSILON` every moment is zero, as on `main`.
+
+A test compares the reduced-stride function with a reference written
+independently: an exhaustive sum over the integers of the reach, on the two
+examples above and on every `(b, L, g)` with `b` in `{4, 8}`, `L` in
+`{2, 3}` and `g < b^(L-1)`. The script checks the same construction on
+`b` in `{4, 8, 16}`: for every stride and three deviations, the second
+moment of the coordinate equals the weighted sum of the digit cross
+moments (model).
 
 Everything that reads the digit moments is recalculated with the selected
-stride: the source moment of the next fold, the terminal admission, and
-every cache whose key holds the basis and the digit count, which gains the
-stride.
+stride: the source moment of the next fold and the terminal admission. Both
+moment caches of the response model gain the stride in their keys,
+`FIELD_DIGIT_SHAPES` and `GAUSSIAN_RESPONSE_DIGIT_MOMENTS`. A test
+evaluates two strides of one basis and digit count on one thread and gets
+the two different values.
 
 ##### The terminal
 
-A direct terminal has no transmitted fold-response digits and therefore no
-stride. Its verifier checks every coordinate of `z` against a scheduled cap
-(`TerminalFoldParams`, `validate_terminal_linf_cap`), and that cap is at most
-the capacity of the matrix:
+This subsection is the one statement of how the coordinate cap of a
+terminal is built. A direct terminal has no transmitted fold-response
+digits and therefore no stride. On the infinity route and on `L2FromLinf`
+its verifier checks every coordinate of `z` against a scheduled cap while
+it decodes the payload ([The bound](#the-bound) names the function). On the
+infinity route that cap is at most the capacity of the matrix:
 
 ```text
 certified cap = min( floor(K / (8 omega)), 32767 )
@@ -2079,21 +2450,54 @@ the matrix first and derives the cap from it:
 - the planner clips the modeled cap to the certified cap
   (`crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs`).
 
-In the terminal search of [Part 5](#planner-rule) the cap comes first:
-`tau_T` is the modeled cap of the response, or the unconstrained target
-when the planner has no model, and the key follows from it. The certified
-cap is then at least `tau_T`. The clip is the identity on such a matrix,
-and the planner asserts that. The half-target rule stays as it is for a
-terminal whose matrix a commitment froze, where the matrix still comes
-first. For a matrix that the search sizes, the exact condition
-`tau_T <= certified cap` replaces it: where the modeled cap is below the
-certified cap, `tau_T` is the cap that a terminal of `main` already
-schedules, and the nonce search already meets it.
+In the terminal search of [Part 5](#planner-rule) the cap comes first, and
+the key follows from it. Every terminal is fresh
+([Matrix admission](#matrix-admission)), and the construction below
+applies to every terminal.
+
+1. *Per-family target.* For each coordinate-capped route of the search the
+   planner computes `tau_family`: the modeled cap of the response, or the
+   unconstrained target of `fold_witness_linf_cap` when the planner has no
+   model, with the challenge family of that route. The two families differ:
+   at dimension 64 the infinity route has `kappa = 71` and `omega = 51`,
+   and `L2FromLinf` has `kappa = 75` and `omega = 53`.
+2. *Wire range.* `tau_T = min(tau_family, 32767)`. A larger key cannot
+   raise a cap above the wire limit. Where the minimum binds, the
+   half-target rule of `main` applies to it: the candidate is rejected
+   unless `2 * 32767` is at least the unconstrained target. A candidate
+   with `tau_T = 0` is rejected. Hence `1 <= tau_T <= 32767` holds before
+   any table lookup.
+3. *Key.* On the infinity route the matrix is priced at the smallest key
+   `K >= 8 omega tau_T`, and the certified cap `floor(K / (8 omega))` is at
+   least `tau_T`. On `L2FromLinf` the matrix is priced at
+   `ceil(C Gamma^2 N tau_T^2)` with `Z_inf = tau_T`. Part 5 raises the
+   bound of either route for a residual
+   ([Pricing width and bound](#pricing-width-and-bound)).
+4. *Scheduled cap.* The scheduled cap is `tau_T`. The clip of `main` is the
+   identity on it, and the planner asserts that. The condition
+   `1 <= tau_T <= min(certified cap, 32767)` replaces the half-target rule
+   except in step 2: where the modeled cap is below the certified cap,
+   `tau_T` is the cap that a terminal of `main` already schedules, and the
+   nonce search already meets it.
+
+A terminal on the Euclidean route with a norm proof has no coordinate cap,
+as on `main`. Its verifier checks `||z||_2^2 <= S` and accepts every
+coordinate of the signed range of the encoding
+([Wire format](#wire-format) of Part 6).
+
+The schedule audit recomputes steps 2 to 4 from the stored cap and rejects
+a stored cap of 0 or above 32,767 on either coordinate-capped route. Tests:
+a target of 32,767, scheduled as it is; a target of 32,768 with an
+unconstrained target of at most 65,534, scheduled at 32,767; the same with
+an unconstrained target of 65,535, rejected; a stored cap of 32,768,
+rejected by the audit; and at dimension 64 the two routes of one terminal,
+whose targets differ.
 
 On the 12 direct terminals of the catalog, priced from the scheduled cap on
 the keys of `main`, no rank falls, and two fp128 terminals (caps 182 and
-196) move from the key 208,692 to the key 104,244 at the same rank (exact,
-static). The rank at the bound `8 omega tau_T` itself, and on the
+196) move from the key 208,692 to the key 104,244 at the same rank
+(static, current-key: a lookup on the keys of `main` with the new cap
+formula). The rank at the bound `8 omega tau_T` itself, and on the
 quarter-octave ladder of Part 1, is to be measured: the estimator rows of
 this spec do not cover those bounds.
 
@@ -2107,10 +2511,14 @@ the instance descriptor
 (`crates/akita-params/src/layout/params/descriptor.rs`) and
 `GroupOpeningPlan::append_descriptor_bytes`
 (`crates/akita-params/src/layout/params/precommitted.rs`). A test compares
-the bytes of the two paths on one group. The commit-phase parameters do not
-hold the stride. `AKITA_INSTANCE_DESCRIPTOR_VERSION` advances. The schedule
-audit rejects `top_stride = 0`, `top_stride > b^(L-1)`, and a stride other
-than `b^(L-1)` where the stride is off.
+the bytes of the two paths on one group. Both paths write the stored cap
+of [The cap](#the-cap) directly after `top_stride`: one presence byte, 0
+or 1, followed when it is 1 by the cap as a `u128` in little-endian order.
+A reader rejects any other presence byte. The commit-phase parameters hold
+neither field. The [version table](#what-every-pr-contains) lists
+the constants that advance. The schedule
+audit rejects `top_stride = 0`, `top_stride > b^(L-1)`, and the
+combinations that [The cap](#the-cap) excludes.
 
 One function returns the fold-response weights of a group from
 `(L, log_basis, top_stride)`, and every consumer calls it. Power-of-`b`
@@ -2146,11 +2554,11 @@ recursive verification of a proof whose fold uses a stride.
 
 With an unrestricted stride, the rank falls by one, for some sampled stride
 that still has `L` digits, on 174 of 391 nonterminal infinity-route
-matrices on fp128, 38 of 72 on fp32 and 38 of 71 on fp64 (exact). Every one
-of those folds has `b >= 4` and at least two digits. These counts say that
-a rank reduction exists under the sampled strides. They do not check that
-the honest cap allows the stride. The 12 direct terminals have no stride;
-[The terminal](#the-terminal) gives their figures.
+matrices on fp128, 38 of 72 on fp32 and 38 of 71 on fp64 (static, exact).
+Every one of those folds has `b >= 4` and at least two digits. These counts
+are opportunities at sampled strides. They do not check that the honest
+cap allows the stride or that the matrix is fresh. The 12 direct terminals
+have no stride; [The terminal](#the-terminal) gives their figures.
 
 Re-planned with the stride and the eighth-octave ladder, 15 of 20 fp32
 rows, 16 of 18 fp64 rows and 49 of 88 fp128 rows change `proof_bytes`. The
@@ -2179,22 +2587,22 @@ runs is in
 The fp32 row grows because the planner prefers the halved setup capacity,
 which ranks before the bytes. The three fp128 rows have the same capacity
 and a larger exact score than on `main`. Under the stride every matrix of
-the schedule of `main` is priced at the same bound or a smaller one, so
-that schedule is still admissible and has an objective no larger than
-before. The search did not return it, and the cause is unresolved. The
-search is a dynamic program over suffixes with pruned frontiers, and a
-lower rank at one fold changes the next witness and with it the partial
-schedules that the search compares. That is a possible cause, not an
-established one. The print does not record which comparison differs, and
-the padded setup envelope of the recursive policy is not in the print. The
-PR of Part 4 reports that comparison for every row where the planner's
-schedule is not written ([Keeping the previous
+the schedule of `main` is priced at the same bound or a smaller one. That
+does not show that the schedule of `main` stayed available with the same
+or a smaller complete score: the prototype rebuilds the ranks, a lower
+rank changes the geometry of every later fold, and the print omits the
+padded setup envelope of the recursive policy. Why the search returned
+these three rows is unresolved until a complete objective trace or a
+migrated candidate shows it. The PR of Part 4 reports that trace for every
+row where the planner's schedule is not written ([Keeping the previous
 schedule](#keeping-the-previous-schedule)). One of the four rows,
 `fp128_onehot_multi_chunk_w8r3`, does not have a recursive setup.
 
-The prototype forces the smallest covering stride wherever the modeled cap
-selected the digit count. It rounds the stride bound up to a key of today's
-infinity-norm table, and its patch to `audit_bound` turns off every
+The prototype applies the smallest covering stride to an infinity-route
+fold only where the modeled digit count is the selected one, the basis is
+at least 4 and the fold has at least two digits, and only where the stride
+bound is below the ordinary bound. It rounds the stride bound up to a key
+of today's infinity-norm table, and its patch to `audit_bound` turns off every
 comparison of a declared bound with a required bound through that helper,
 not only the stride's. It also keeps the response model of `main`. The PR
 of Part 4 therefore reports the same logical rows with every audit on, the
@@ -2264,8 +2672,9 @@ coefficient `j < d`:
   the fold queries of that level and before its `RingSwitchAlpha` entry
   (`append_nonterminal`,
   `crates/akita-params/src/transcript_grinding/plan.rs`). The planner's cost
-  of the plan counts it at zero bytes and zero work.
-  `GRINDING_QUERY_POLICY_REVISION` advances.
+  of the plan counts it at zero bytes and zero work. The revision of the
+  query catalog records the new kind
+  ([version table](#what-every-pr-contains)).
 - With `d_t = 0` there is no site, no plan entry and no squeeze.
 
 No soundness step uses the dither. It makes the residual below nearly
@@ -2463,9 +2872,10 @@ mode only.
 5. The challenge family has an odd number of coefficients equal to `+1` or
    `-1`, and every other nonzero coefficient is even.
 6. Every scheduled quantity of this part is representable: the checked
-   arithmetic of [Arithmetic](#arithmetic) does not overflow. On the
-   infinity route, the terminal's A matrix is priced at a key
-   `K >= 8 omega R_inf`.
+   arithmetic of [Arithmetic](#arithmetic) does not overflow. The pricing
+   bound of step 6 of the [planner rule](#planner-rule) is one of these
+   quantities: `ceil(C Gamma^2 J)` on the Euclidean route and on
+   `L2FromLinf`, and `8 omega max(tau_T, R_inf)` on the infinity route.
 
 A variant is *admissible* when preconditions 2 and 3 hold for its cap, and
 precondition 4 too for carry and wrap. The variant is derived, not stored:
@@ -2473,28 +2883,76 @@ it is the admissible variant with the smaller planner estimate of the carry
 payload (below), and carry only on a tie. A `Recomputed` terminal with no
 admissible variant is rejected.
 
-Which drop counts are admissible depends on the field, the challenge
-family, the block count and `f_max`. The table gives them on the terminal
-shapes of the catalog (exact, section 6 of `exact-pricing-output.txt`). Its
-first two columns apply preconditions 1 to 4 alone, with unbounded
-integers. The third is the largest `d_t` at which every checked `u128`
-quantity of precondition 6 is representable, computed with the largest
-numerator of Part 2. The last two are what a schedule can select.
+The preconditions are not the whole admission. A terminal with `d_t >= 1`
+is admitted when four separate results hold:
 
-| Field and shapes | 1 to 4: carry only | 1 to 4: carry and wrap | Largest `d_t` under 6 | Admissible: carry only | Admissible: carry and wrap |
+- **(a) Carry inequalities.** Preconditions 1 to 4 hold for a carry
+  variant. Only the `Recomputed` mode needs this result.
+- **(b) Checked arithmetic.** Precondition 6 holds. The limit depends on
+  the constant of Part 2, which enters through `num Gamma^2 J`.
+- **(c) Table coverage.** The pricing bound is at most the largest key of
+  the profile's table.
+- **(d) Complete admission.** The explicit-rank admission of
+  [Effective rows](#effective-rows) holds at the key of the pricing bound,
+  the rank `n'` and the pricing width `m + n'` (step 7 of the
+  [planner rule](#planner-rule)). Result (d) implies (c).
+
+`Sent` needs (b) and (d). `Recomputed` needs (a), (b) and (d). The table
+gives each result on the terminal shapes of the catalog (model, section 6
+of `exact-pricing-output.txt`). Columns (a) use unbounded integers. A cell
+with three values gives them for the constants `64`, `256/9` and
+`1543/100`, in that order. Column (d) is at the scheduled rank of the
+shape, and `Sent` and `Recomputed` have the same range on every shape. The
+Euclidean rows of (c) and (d) are on the eighth-octave ladder
+(ladder-derived). The infinity-route rows are on the infinity-norm keys of
+`main`; the same calculation on the quarter-octave ladder of Part 1 is to
+be measured.
+
+| Shapes | (a) carry only | (a) carry and wrap | (b) largest `d_t` | (c) largest `d_t` | (d) admitted `d_t` |
 |---|---|---|---|---|---|
-| fp32 (`theta = 99`), every shape | 1 to 16 | none | 16 | 1 to 16 | none |
-| fp64 (`theta = 59`), Euclidean shapes | 1 to 48 | none | 47 | 1 to 47 | none |
-| fp128 (`theta` about `2^30.7`), Euclidean shapes | 21 to 112 | 1 to 14 | 47 | 21 to 47 | 1 to 14 |
-| fp128, infinity route, shell `(31, 10)`, 22 blocks | 21 to 112 | 1 to 14 | 57 | 21 to 57 | 1 to 14 |
-| fp128, infinity route, shell `(31, 10)`, 6 and 7 blocks | 21 to 112 | 1 to 14 | 58 | 21 to 58 | 1 to 14 |
-| fp128, infinity route, shell `(31, 10)`, 4 blocks | 21 to 112 | 1 to 14 | 59 | 21 to 59 | 1 to 14 |
-| fp128, infinity route, shell `(31, 0)` at `d = 128` | 20 to 112 | 1 to 14 | 59 | 20 to 59 | 1 to 14 |
+| fp32 (`theta = 99`), Euclidean, rank 7, 7 blocks | 1 to 16 | none | 16, 16, 16 | 16, 16, 16 | 1 to 7, 1 to 8, 1 to 8 |
+| fp32, Euclidean, rank 8, 5 blocks | 1 to 16 | none | 16, 16, 16 | 16, 16, 16 | 1 to 9, 1 to 10, 1 to 10 |
+| fp32, infinity route, five shapes | 1 to 16 | none | 16 | 13 to 15 | 1 to 3 on four shapes, 1 to 4 on the shape with 58 blocks |
+| fp64 (`theta = 59`), Euclidean, rank 8, 5 and 6 blocks | 1 to 48 | none | 48, 48, 47 | 27, 28, 28 | 1 to 8, 1 to 9, 1 to 9 |
+| fp128 (`theta` about `2^30.7`), Euclidean, rank 4, 6 blocks | 21 to 112 | 1 to 14 | 49, 48, 47 | 27, 28, 29 | 1 to 8, 1 to 9, 1 to 10 |
+| fp128, Euclidean, rank 4, 7 blocks | 21 to 112 | 1 to 14 | 49, 48, 47 | 27, 28, 28 | 1 to 8, 1 to 9, 1 to 10 |
+| fp128, infinity route, shell `(31, 10)`, rank 5, width 512, 22 blocks | 21 to 112 | 1 to 14 | 57 | 25 | 1 to 4 |
+| fp128, infinity route, shell `(31, 10)`, rank 4, width 512, 6 blocks | 21 to 112 | 1 to 14 | 58 | 26 | 1 to 2 |
+| fp128, infinity route, shell `(31, 10)`, rank 4, width 256, 6 and 7 blocks | 21 to 112 | 1 to 14 | 58 | 26 | 1 to 3 |
+| fp128, infinity route, shell `(31, 10)`, rank 4, width 512, 4 blocks | 21 to 112 | 1 to 14 | 59 | 27 | 1 to 3 |
+| fp128, infinity route, shell `(31, 0)` at `d = 128`, rank 2, 4 blocks | 20 to 112 | 1 to 14 | 59 | 28 | 1 to 4 |
 
-The normative rule is the inequalities, not this table. On the fp128
-shapes with 11 or 10 coefficients of `+-2`, no variant is admissible for
-`d_t` from 15 to 20. No Euclidean-route terminal of the catalog reaches
-`d_t = 15` on fp128 under any constant of Part 2 (ladder-derived).
+The normative rule is the four results, not this table. Results (a) and
+(b) alone do not make a drop count selectable: on every shape (d) ends far
+below them. On fp128 no carry variant satisfies (a) for `d_t` from 15 to
+20 on the shapes with 11 or 10 coefficients of `+-2`, and from 15 to 19 on
+the shell `(31, 0)`. At the scheduled rank every admitted `d_t` on fp128 is
+at most 10, and the variant there is carry and wrap. The carry-only
+variant on fp128 needs `d_t >= 21`, where the residual raises the key. On
+the two fp128 Euclidean shapes `d_t = 21` is admitted from rank 10 at `64`
+and at `256/9` (keys `2^72` and `2^71`, pricing width 266), and at
+`1543/100` from rank 9 on 6 blocks (key `2^69`, pricing width 265) and from
+rank 10 on 7 blocks (key `2^70`) (ladder-derived).
+
+The terminal search over every rank selects the candidates below, all in
+the `Recomputed` mode (ladder-derived, the "selected" lines of the same
+section). Each meets the four results, and each is a fixture of the audit
+test with its key and rank:
+
+| Shape | Constant | Rank | `d_t` | Variant | `S` | `R` | Pricing bound | Key | Pricing width |
+|---|---|---|---|---|---|---|---|---|---|
+| fp128, 6 blocks | `64` | 4 | 8 | carry and wrap | 1,668,080,247 | 855,270,900 | 52,324,209,384,192 | 54,261,719,520,608 (`2^45.625`) | 260 |
+| fp128, 6 blocks | `256/9` | 4 | 9 | carry and wrap | 1,668,080,247 | 3,421,005,300 | 46,901,012,401,152 | 49,758,216,191,616 (`2^45.5`) | 260 |
+| fp128, 6 blocks | `1543/100` | 4 | 10 | carry and wrap | 1,668,080,247 | 13,683,942,900 | 76,749,676,359,261 | 83,683,011,249,920 (`2^46.25`) | 260 |
+| fp64, 5 blocks | `64` | 8 | 8 | carry only | 2,417,093,711 | 1,310,760,000 | 77,300,774,551,296 | 83,683,011,249,920 (`2^46.25`) | 264 |
+| fp64, 5 blocks | `256/9` | 8 | 9 | carry only | 2,417,093,711 | 5,242,920,000 | 70,594,686,360,576 | 76,737,659,663,744 (`2^46.125`) | 264 |
+| fp64, 5 blocks | `1543/100` | 8 | 9 | carry only | 2,417,093,711 | 5,242,920,000 | 38,294,859,745,677 | 38,368,829,831,872 (`2^45.125`) | 264 |
+| fp32, 7 blocks | `64` | 7 | 7 | carry only | 376,929,884 | 316,462,818 | 7,499,735,464,832 | 8,066,052,865,772 (`2^42.875`) | 135 |
+| fp32, 7 blocks | `256/9` | 7 | 8 | carry only | 376,929,884 | 1,265,735,394 | 7,896,474,509,711 | 8,066,052,865,772 (`2^42.875`) | 135 |
+| fp32, 7 blocks | `1543/100` | 6 | 6 | carry only | 376,929,884 | 68,769,904 | 1,162,237,966,174 | 1,199,025,932,246 (`2^40.125`) | 134 |
+| fp32, 5 blocks | `64` | 8 | 9 | carry only | 1,135,350,370 | 4,090,351,420 | 56,521,190,560,640 | 59,172,824,724,928 (`2^45.75`) | 136 |
+| fp32, 5 blocks | `256/9` | 7 | 8 | carry only | 1,135,350,370 | 904,096,710 | 9,803,848,718,792 | 10,460,376,406,240 (`2^43.25`) | 135 |
+| fp32, 5 blocks | `1543/100` | 7 | 8 | carry only | 1,135,350,370 | 904,096,710 | 5,318,204,967,104 | 5,703,560,678,796 (`2^42.375`) | 135 |
 
 ##### Arithmetic
 
@@ -2514,39 +2972,93 @@ shift rejects the schedule in the audit or the proof in the verifier.
   unreduced product in a type of `W + 8` bits is therefore not allowed.
 - The ring `(Z / M)[X] / (X^d + 1)` and the unit test of step 6 need `d` to
   be a power of two (precondition 1).
+- The truncation does not form `t + u` in a type of `W` bits, where the sum
+  can exceed `2^W`. `(t + u) mod q` is `t + u` when `t < q - u`, and
+  `t - (q - u)` otherwise. Both values lie in `[0, q)`, and `q - u` is
+  positive because `u < Delta < q`.
+- `Delta M = 2^W` is never formed. It occurs only in the identity
+  `q = Delta M - theta` of the derivation, which no implementation
+  evaluates. `Delta M / 2 = 2^(W-1)` fits `W` bits.
+- `p_last = 2^(W-1) + Delta/2 - u_last` lies in
+  `(2^(W-1) - Delta/2, 2^(W-1) + Delta/2]`. Because
+  `Delta/2 <= 2^(W-17)`, it is positive, fits `W` bits and is below `q`.
+- A sent value `v = Delta g + Delta/2 - u` is formed from a `w`-bit `g`.
+  `Delta g` is at most `2^W - Delta`, which fits `W` bits and can be `q` or
+  more when `Delta <= theta`; one conditional subtraction of `q` reduces
+  it. `Delta/2 - u` lies in `(-Delta/2, Delta/2]` and is added as a field
+  element.
+- The prover derives the wrap from the signed numerator
+  `Delta (c_last h) + f - Y`. Here `c_last h` is the integer product of
+  `c_last` and the centered `h` in `Z[X]/(X^d + 1)`, not its residue modulo
+  `M`. The numerator is below `(omega + 2) 2^(W-1)` in magnitude:
+  `|Delta (c_last h)| <= omega 2^(W-1)`,
+  `|f| <= B omega Delta / 2 < 2^(W-1)` by precondition 2, and
+  `|Y| <= q/2 < 2^(W-1)`. A checked signed type of
+  `W + bitlen(omega + 2)` bits holds it. On the shapes of the catalog that
+  is 134 bits on fp128, 70 on fp64 and 38 on fp32 (model, section 6 of
+  `exact-pricing-output.txt`): a 256-bit integer, an `i128` and an `i64`. A
+  type of `W + 2` bits does not hold it. For an honest input `q` divides
+  the numerator and `|Q| <= Q_cap` ([The carry](#the-carry)); the prover
+  checks both and returns an internal error otherwise. The verifier never
+  forms the numerator: it reads `Q` from the payload, and `Y - theta Q`
+  stays within `W + 2` bits.
+- Both sides of the comparison of `rice`, `x * 10^8` and `12863^2 * 4^k`,
+  are checked `u128` products. The search over `k` rejects the schedule
+  when the right side overflows.
+- An implementation may use any representation that gives the same
+  integers. The reference of the tests computes every quantity of this
+  list in arbitrary-precision integers and compares.
 - `Delta^2`, `mean`, `R`, `R_inf`, `J`, the caps and `V` are checked `u128`
   values. The rational collision bound `ceil(num Gamma^2 J / den)` is a
   checked `u128` product followed by one division. Precondition 6 is the
   statement that none of the following reaches `2^128`: `Delta^2 + 2`; the
   product `B kappa a (Delta^2 + 2)` behind `mean`; `4 mean isqrt_ceil(2 a)`;
   `R`; `J = S + R`; `num Gamma^2 J`; on the infinity route
-  `3 B kappa (Delta^2 + 2)` and `8 omega R_inf`; `theta Q_cap + f_max +
-  Delta`, behind the carry cap; and `theta^2 kappa`, behind the Rice
-  parameter of the carry. `Delta^2` alone ends the domain at `d_t = 63`.
-  The table of [Preconditions](#preconditions) gives the domain on the
-  shapes of the catalog. On the Euclidean route the table of Part 1 binds
-  first: it ends at `2^84`.
+  `3 B kappa (Delta^2 + 2)` and `8 omega max(tau_T, R_inf)`;
+  `theta Q_cap + f_max + Delta`, behind the carry cap; and `theta^2 kappa`
+  and the two sides of the comparison of `rice`, behind the Rice parameter
+  of the carry. `Delta^2` alone ends the domain at `d_t = 63`. Column (b)
+  of the table of [Preconditions](#preconditions) gives the domain for
+  each constant on the shapes of the catalog. Table coverage and the
+  complete admission, columns (c) and (d), end earlier on every shape.
 - Byte and bit counts (`B a w`, the carry budget) are checked `usize`
   products, formed before any division by 8.
 
 Boundary tests, for each field and each carry variant that the field
-admits: `Y` at both ends of its range, a carry and a wrap at both caps,
-`d_t = 1`, the largest admissible `d_t`, a coefficient `t = q - 1`, and an
-inner image that is zero. The audit test runs this matrix on the Euclidean
-shapes of the catalog, and pins which precondition rejects:
+admits: `Y` at both ends of its range, a carry and a wrap at both caps, a
+wrap numerator at both ends of its range, `d_t = 1`, the largest admitted
+`d_t`, a coefficient `t = q - 1`, a received `g` with `Delta g >= q`, and
+an inner image that is zero. The audit test runs the matrix below on the
+Euclidean shapes of the catalog and pins the result that rejects. The rank
+is the scheduled rank unless the row names another. "Arithmetic passes"
+means that results (a) and (b) hold; such a row is an arithmetic test and
+a schedule that the audit rejects, and no key exists for it where (c)
+fails (model, section 6 of `exact-pricing-output.txt`):
 
-| Field | `d_t` | Result |
-|---|---|---|
-| fp32 | 1 and 16 | admitted, carry only |
-| fp32 | 17 | rejected by precondition 1 (`w = 15`) |
-| fp64 | 1 and 47 | admitted, carry only |
-| fp64 | 48 | rejected by precondition 6; preconditions 1 to 4 hold |
-| fp64 | 49 | rejected by precondition 1 |
-| fp128 | 1 and 14 | admitted, carry and wrap; carry only fails precondition 3 |
-| fp128 | 15 and 20 | rejected: no admissible variant |
-| fp128 | 21 and 47 | admitted, carry only |
-| fp128 | 48 | rejected by precondition 6; preconditions 1 to 4 hold for carry only |
-| fp128 | 113 | rejected by precondition 1 |
+| Shape | Constant | `d_t` | Result |
+|---|---|---|---|
+| fp32, rank 7, 7 blocks | `64` | 1 and 7 | admitted, carry only |
+| fp32, rank 7, 7 blocks | `256/9`, `1543/100` | 8 | admitted, carry only |
+| fp32, rank 7, 7 blocks | `64` | 8 | arithmetic passes; rejected by (d) |
+| fp32, rank 7, 7 blocks | each | 16 | arithmetic passes and the table has the key; rejected by (d) |
+| fp32 | each | 17 | rejected by precondition 1 (`w = 15`) |
+| fp64, rank 8, 5 blocks | `64` | 1 and 8 | admitted, carry only |
+| fp64, rank 8, 5 blocks | `256/9`, `1543/100` | 9 | admitted, carry only |
+| fp64, rank 8, 5 blocks | `64` | 9 | arithmetic passes; rejected by (d) |
+| fp64, rank 8, 5 blocks | `1543/100` | 28 | arithmetic passes and the table has the key; rejected by (d) |
+| fp64, rank 8, 5 blocks | `1543/100` | 47 | arithmetic passes; the bound `2^120.575` is above the largest key, `2^84`: rejected by (c) |
+| fp64 | `1543/100` | 48 | rejected by precondition 6; preconditions 1 to 4 hold |
+| fp64 | `64`, `256/9` | 48 | arithmetic passes; rejected by (c) |
+| fp64 | each | 49 | rejected by precondition 1 |
+| fp128, rank 4, 6 blocks | `64` | 1 and 8 | admitted, carry and wrap; carry only fails precondition 3 |
+| fp128, rank 4, 6 blocks | `1543/100` | 10 | admitted, carry and wrap |
+| fp128, rank 4, 6 blocks | `1543/100` | 11 and 14 | arithmetic passes for carry and wrap; rejected by (d) |
+| fp128, rank 4, 6 blocks | each | 15 and 20 | `Recomputed` rejected by (a): no carry variant; `Sent` rejected by (d) |
+| fp128, rank 4, 6 blocks | each | 21 | arithmetic passes for carry only; rejected by (d) |
+| fp128, rank 10, 6 blocks | `64` | 21 | admitted, carry only, at the key `2^72` and the pricing width 266 |
+| fp128, rank 4, 6 blocks | `1543/100` | 47 | arithmetic passes for carry only; the bound `2^119.959` is above the largest key, `2^84`: rejected by (c) |
+| fp128 | `1543/100`; `256/9`; `64` | 48; 49; 50 | rejected by precondition 6; preconditions 1 to 4 hold for carry only |
+| fp128 | each | 113 | rejected by precondition 1 |
 
 ##### Carry payload
 
@@ -2612,7 +3124,8 @@ For a terminal with `d_t >= 1` in the `Recomputed` mode the verifier:
 
 1. unpacks `g_b` for `b < last`, rejects a nonzero padding bit, and forms
    the sent values `v_b` with the dither;
-2. decodes `z` and applies today's checks to it: the scheduled coordinate
+2. decodes `z` ([Wire format](#wire-format) of Part 6) and applies the
+   checks of the baseline to it ([Invariant 7](#invariants)): the scheduled coordinate
    cap on the infinity route and on `L2FromLinf`; and on the Euclidean
    route, which schedules no coordinate cap, the 16-bit range of the wire
    and `||z||_2^2 <= S`;
@@ -2640,8 +3153,8 @@ inverse to modulus `2^w`, doubling the precision at each step.
 
 ##### Gates
 
-The terminal keeps its checks on `z` exactly as on `main`, and gains a
-separate check on `f`. `S` is the terminal's response cap, frozen by the
+The terminal keeps the checks on `z` of its baseline
+([Invariant 7](#invariants)) and gains a separate check on `f`. `S` is the terminal's response cap, frozen by the
 schedule as today (`TerminalFoldParams::response_l2_sq_cap`).
 
 **Euclidean route.** The verifier rejects unless `||z||_2^2 <= S`, as today
@@ -2713,23 +3226,33 @@ its three populations is a population of proofs:
 
 - *Residual trials*, 10,000 per Euclidean case and 3,000 per infinity-route
   case. Each samples the residuals directly, uniform and independent, with
-  no inner image and no dither behind them, and fresh challenges. The gate
+  no inner image and no dither behind them, and fresh challenges: from the
+  pool of the filtered family on the Euclidean cases, and unfiltered on
+  the infinity-route cases. The gate
   on `f` fails on 0 to 3 trials per Euclidean case, 13 of 100,000 over the
   ten Euclidean cases, and on none of the 6,000 trials of the two
   infinity-route cases.
-- *Response trials*, 300 per Euclidean case. They share one witness and one
-  set of residuals and differ in the challenges, as the attempts of one
-  proof do. None fails either check. They are attempts on one input, not
-  300 inputs.
+- *Response trials*, 300 per Euclidean case. They share one witness, which
+  the model draws from a rounded Gaussian, and one set of residuals. They
+  differ in the challenges, drawn from the filtered pool, as the attempts
+  of one proof do. None fails either check. They are attempts on one
+  input, not 300 inputs.
 - *Arithmetic trials*, 6 per case. They share one set of inner images and
-  one dither and differ in the challenges.
+  one dither and differ in the challenges, which are unfiltered. The check
+  of zero inner images also uses unfiltered challenges.
 
 Every filtered challenge of every trial comes from one pool of 1,500 draws
 per family, accepted by a floating-point predicate. The fixed-point
-predicate and the candidate stream of the real sampler are not modeled.
+predicate and the candidate stream of the real sampler are not modeled. The
+fraction of candidates that the model rejects is a fraction of its sampled
+shell candidates, not the rejection rate of the sampler's stream.
 
 Given the residuals of one proof, the mean of `||f||^2` over the challenges
-is `kappa sum_b ||r_b||^2`. Over uniform residuals the gate `R` is 14.1 to
+is `kappa sum_b ||r_b||^2`. The identity holds for the ideal distribution
+that derives it: independent challenges of the unfiltered family, whose
+coefficients are uncorrelated. It is not exact for the filtered family, for
+the finite pool of the model, or for the challenges that a nonce search
+keeps. Over uniform residuals the gate `R` is 14.1 to
 17.1 standard deviations of that conditional mean above its mean. The
 figure says that the residuals of one proof rarely move the mean of
 `||f||^2` near the gate. It is not a bound on the failure rate of the
@@ -2738,14 +3261,19 @@ attempts of one proof.
 The PR of Part 5 MUST measure the real event, as follows.
 
 - *Tuples.* One experiment for each (field, route, mode, carry variant)
-  that a schedule of the catalog selects. The proofs of a tuple may use the
-  smallest catalog row that has it.
+  that a schedule of the catalog selects. Each tuple has one representative
+  schedule, fixed and listed before the run: among the catalog rows of the
+  tuple with the largest `d_t`, the row with the fewest variables, and on a
+  tie the first by family name and logical key. Every proof of the tuple
+  uses that schedule. The result is a result for that schedule, and the
+  report lists the other terminal shapes of the tuple, which the experiment
+  does not cover.
 - *Proofs.* Each proof has its own witness seed and its own transcript
   seed. The seeds and the number of proofs are fixed and listed before the
   run. A run is not extended after its result is seen.
 - *The eligible observation.* A proof contributes one observation: its
-  first fold-response attempt at the terminal that passes the unchanged
-  admission of `z`, that is, every check of `main`. The observation is a
+  first fold-response attempt at the terminal that passes the baseline of
+  [Invariant 7](#invariants). The observation is a
   failure when that attempt fails the gate on `f`. `n` is the number of
   proofs with an eligible observation and `x` the number of failures.
 - *What is recorded apart.* The later attempts of a proof share its
@@ -2760,9 +3288,13 @@ The PR of Part 5 MUST measure the real event, as follows.
   `FOLD_RESPONSE_ATTEMPTS`. With `x = 0` this needs `n >= 2,995`; a run
   with `x >= 1` needs more. The report lists `n`, `x` and the separate
   records per tuple.
-- *On a miss.* The part does not merge as specified. The formula of `R` is
-  widened (Risk 7), the figures of this spec that depend on `J` are
-  recomputed, and the experiment is repeated with new seeds.
+- *On a miss.* The part does not merge as specified. The cap of the route
+  that missed is widened: `R` on the Euclidean route and on `L2FromLinf`,
+  `R_inf` on the infinity route (Risk 7). Every figure that depends on the
+  widened cap is recomputed: `J`, the pricing bound and its key, the four
+  results of [Preconditions](#preconditions), and the carry caps and
+  budgets. The experiment is repeated with new seeds, fixed and listed
+  before the new run.
 
 ##### Binding argument
 
@@ -2817,8 +3349,9 @@ norm of `z`, and `J = S_implied + R`:
    holds for `z'` with `J` in place of `S`.
 3. On the infinity route, the exact bound on a coordinate of the difference
    of two accepted `z'`: the review states it for the `z` part and for the
-   `f` part, and confirms that the key `K` with `8 omega R_inf <= K` covers
-   both.
+   `f` part, and confirms that the key `K` with
+   `8 omega max(tau_T, R_inf) <= K` covers both, in the case where `tau_T`
+   is the larger and in the case where `R_inf` is.
 4. The weak opening `(s_b, r_b)` of the sent value projects to the source
    opening `s_b` that the unchanged `e` relation and the consistency check
    use.
@@ -2829,6 +3362,10 @@ norm of `z`, and `J = S_implied + R`:
    The sent `g_b`, the dither and the digest of `g_last` are the same in
    every accepting child of one fold, and the data that differ between
    children (`z`, `f`, the carry and the wrap) do not enter the induction.
+   The review states the exact common prefix of the transcript that fixes
+   the dither and the sent values in every terminal child, up to and
+   including the absorb of the truncated inner images and, in the
+   `Recomputed` mode, of the digest.
 6. No other step uses the equation `t_b = A s_b` exactly. Every step that
    reads `S` or the width for this terminal is in the table of
    [Pricing width and bound](#pricing-width-and-bound): the check on `z`,
@@ -2838,15 +3375,25 @@ norm of `z`, and `J = S_implied + R`:
    terminal at `S` or at width `m`.
 7. The digest of `g_last` binds the last block as the digest of `t_last`
    does today, with the collision-resistance term that the terminal spec
-   already counts. In the `Sent` mode no digest is needed.
+   already counts. This obligation exists only in the `Recomputed` mode.
+   In the `Sent` mode the proof carries the last block and has no digest.
 8. The other accepted data determine the carry and the wrap (preconditions 3
    and 4), which therefore give a prover no freedom.
 9. The dither needs no grinding: no soundness step uses it.
-10. The total security accounting of a schedule with Part 5 on, with every
+10. A matrix that several openings or folds use has one binding target.
+    The review confirms that every consumer prices it at the same key,
+    rank and width ([Matrix admission](#matrix-admission)), and that the
+    pricing width `m + n'` of a truncated terminal applies to a matrix
+    that no other consumer prices at `m`.
+11. The total security accounting of a schedule with Part 5 on, with every
     term above.
 
-The review records the disposition of every item. No schedule selects a
-nonzero drop count before maintainers accept the list.
+The review records the disposition of every item, and it approves
+combinations: each supported combination of route, extraction constant,
+mode and carry variant. No schedule selects a nonzero drop count before
+maintainers accept the list, and the shipped policy allows truncation only
+where every combination that its fields admit is approved
+([Schedule, audit and versions](#schedule-audit-and-versions)).
 
 ##### Pricing width and bound
 
@@ -2865,12 +3412,34 @@ pricing width there. With Part 5 it reports the pricing width and the
 pricing bound, so that the security report prices what the audit prices.
 `InnerCommitMatrixParams` exposes the two widths under two names.
 
-Audit fixture, on each of the three routes: one terminal stored twice, once
-without truncation and once with `d_t >= 1`, at the same rank `n'`. The
-audit accepts the first at width `m` and the bound from `S`. It accepts the
-second only at width `m + n'` and the bound from `J`. It rejects a copy of
-the second whose rank is admitted at width `m` and not at `m + n'`.
-`sis_occurrences` and the security report give `m + n'` for the second.
+Audit fixture, on each of the three routes: one fresh terminal
+([Matrix admission](#matrix-admission)) stored twice, once without
+truncation and once with `d_t >= 1`, at the same rank `n'`.
+
+- On the Euclidean route and on `L2FromLinf` the audit accepts the first
+  at width `m` and the bound `ceil(C Gamma^2 S)`, and the second only at
+  width `m + n'` and the bound `ceil(C Gamma^2 J)`.
+- On the infinity route the audit accepts the first at width `m` and the
+  key of `8 omega tau_T`, and the second only at width `m + n'` and the key
+  of `8 omega max(tau_T, R_inf)`.
+
+On each route the audit rejects a copy of the second whose rank is
+admitted at width `m` and not at `m + n'`, and a copy priced at the bound
+of the first. `sis_occurrences` and the security report give `m + n'` and
+the second bound for the second.
+
+The infinity-route fixture has both cases of the maximum, on two fp128
+terminals of the catalog at the keys of `main` (model, section 6 of
+`exact-pricing-output.txt`):
+
+| Terminal | `d_t` | `R_inf` | `8 omega max(tau_T, R_inf)` | Key | Effective width at the rank | Pricing width | Result |
+|---|---|---|---|---|---|---|---|
+| rank 5, width 512, 22 blocks, `tau_T = 1437` | 0 | | 586,296 | 835,380 | 1,391 | 512 | admitted |
+| the same | 4 | 1,100 | 586,296 | 835,380 | 1,391 | 517 | admitted: `R_inf <= tau_T`, the key does not change |
+| the same | 5 | 2,193 | 894,744 | 1,670,760 | 245 | 517 | rejected by (d) |
+| rank 4, width 256, 6 blocks, `tau_T = 182` | 0 | | 74,256 | 104,244 | 2,144 | 256 | admitted |
+| the same | 3 | 291 | 118,728 | 208,692 | 388 | 260 | admitted: the residual raises the key |
+| the same | 4 | 575 | 234,600 | 417,384 | 58 | 260 | rejected by (d) |
 
 ##### Planner rule
 
@@ -2893,21 +3462,25 @@ candidate is a tuple
 
 and the search runs in this order.
 
-1. **Caps.** Compute the caps of the response. No later step changes them.
-   `tau_T` is the coordinate cap ([The terminal](#the-terminal)). On the
+1. **Caps.** Compute the caps of the response for each route, from the
+   challenge family of that route. No later step changes them. `tau_T` is
+   the coordinate cap of the infinity route and of `L2FromLinf`, and
+   [The terminal](#the-terminal) of Part 4 holds its construction. On the
    Euclidean route `S` is the cap of `main`, `response_l2_sq_cap` of the
-   source moment at the filtered family.
+   source moment at the filtered family, and there is no coordinate cap.
 2. **Routes.** Take each route that the policy and the geometry admit: the
    infinity route; the Euclidean route where `main` admits it; and
-   `L2FromLinf` where the policy tag of Part 3 admits the geometry. A
-   terminal whose matrix a commitment froze has the route, the rank and the
-   constant of the commitment, and the search runs steps 5 to 9 for it.
+   `L2FromLinf` where the policy tag of Part 3 admits the geometry. Every
+   terminal matrix is fresh: no commitment freezes a terminal, and the
+   audit rejects a terminal at a frozen position
+   ([Matrix admission](#matrix-admission)).
 3. **Constants.** On the Euclidean route and on `L2FromLinf`, take each
    extraction constant of the allowed set that the terminal admits; tag 2
    needs `B <= 8`. The infinity route has no constant.
 4. **Ranks.** Take each rank `n'` from 1 to `SIS_MAX_MODULE_RANK` (20).
-5. **Truncation.** Take `d_t = 0`, and, where the policy allows truncation,
-   every `d_t` from 1 to `W - 16` in both modes.
+5. **Truncation.** Take `d_t = 0`, and every `d_t` from 1 to `W - 16` in
+   each mode that the policy field `inner_image_modes` allows
+   ([Schedule, audit and versions](#schedule-audit-and-versions)).
 6. **Pricing bound.** For the candidate:
    - on the Euclidean route, the Euclidean key of `ceil(C Gamma^2 S)` when
      `d_t = 0`, and of `ceil(C Gamma^2 J)` otherwise;
@@ -2917,22 +3490,34 @@ and the search runs in this order.
      otherwise. The search raises the key for the residual. It does not
      reject a drop count because the key of the untruncated terminal is too
      small for `R_inf`.
-7. **Admission.** The candidate is admissible when the preconditions hold,
-   the table has the key, and the explicit-rank admission of
-   [Effective rows](#effective-rows) holds at the key, the rank `n'` and
-   the pricing width, which is `m` when `d_t = 0` and `m + n'` otherwise.
-   The test reads the effective row of the selected rank. It is not the
-   test that the minimum secure rank is at most `n'`: the two differ on the
+7. **Admission.** The candidate is admissible when the four results of
+   [Preconditions](#preconditions) hold; with `d_t = 0` only the last
+   applies. Result (d) is the explicit-rank admission of
+   [Effective rows](#effective-rows) at the key, the rank `n'` and the
+   pricing width, which is `m` when `d_t = 0` and `m + n'` otherwise. It
+   reads the effective row of the selected rank. It is not the test that
+   the minimum secure rank is at most `n'`: the two differ on the
    infinity-norm table.
-8. **Bytes.** Compute the complete terminal bytes of each admissible
-   candidate with the canonical function
-   (`terminal_response_planner_bytes`): the `z` payload at its estimate,
-   the `e` section, the `t` section at rank `n'` and `w` bits, the digest,
-   and the carry estimate with its four-byte length.
+8. **Bytes.** Compute the comparison bytes of each admissible candidate:
+   - the terminal payload of the canonical function
+     (`terminal_response_planner_bytes`): the `z` payload at the estimate
+     of Part 6 ([Budget and planner](#budget-and-planner)), the `e`
+     section, the `t` section at rank `n'` and `w` bits, the digest, and
+     the carry estimate with its four-byte length;
+   - the grinding bytes that depend on the candidate: the largest nonce
+     length of the fold entry of the terminal's challenges, whose loss
+     factor depends on the constant
+     ([Policy and selection](#policy-and-selection) of Part 2).
+
+   The complete schedule charges the grinding bytes once. The terminal
+   search returns the payload bytes and the grinding plan of the chosen
+   candidate apart, and the suffix search adds the cost of the plan as it
+   does on `main` (`crates/akita-planner/src/schedule_params/suffix_dp.rs`).
+   It does not add the comparison figure of this step.
 9. **Choice.** Take the admissible candidate with the smallest tuple
 
    ```text
-   ( terminal bytes, n', d_t, mode byte, route order, constant tag )
+   ( comparison bytes, n', d_t, mode byte, route order, constant tag )
    ```
 
    The route order is 0 for the infinity route, 1 for the Euclidean route
@@ -2945,10 +3530,13 @@ inadmissible terminal is today.
 
 The objective is the bytes of the terminal, not its rank. On `main` the
 terminal takes the route with the lower rank, and the infinity route on a
-tie. The two objectives can disagree, and a fixture pins the case. On an
-fp32 terminal with `d = 128`, `m = 128`, 5 blocks, the shell `(31, 0)`,
-`C = 64` and `S = 100,000,000`, on the eighth-octave ladder, the `t`
-section, the digest and the carry take:
+tie. The two objectives can disagree, and two fixtures pin the search.
+
+The first is a restricted fixture: the Euclidean route only, the constant
+fixed at `64`, and only the bytes that depend on the rank and on `d_t`. On
+an fp32 terminal with `d = 128`, `m = 128`, 5 blocks, the shell `(31, 0)`
+and `S = 100,000,000`, on the eighth-octave ladder, the `t` section, the
+digest and the carry take:
 
 | Rank | Best `d_t` and mode | Bytes |
 |---|---|---|
@@ -2962,6 +3550,18 @@ The lowest secure rank is 6 and the fewest bytes are at rank 7
 returns rank 7. On the terminals of the catalog the two objectives agree:
 no row selects a rank above its smallest secure rank, at any constant, on
 the ladders of 1, 4 and 8 keys per octave (ladder-derived).
+
+The second is a complete fixture, built in the PR of Part 5 and extended in
+the PRs of Parts 2 and 3 as the constants and the route arrive. It has one
+terminal geometry on which all of these compete: the three routes, the
+allowed constants, at least two ranks, `d_t = 0` and both modes. Its
+expected result pins the comparison bytes of every admissible candidate,
+term by term, and the winner. It includes two candidates whose terminal
+payloads differ by at most one byte and whose constants differ in the nonce
+length of step 8, so that the grinding bytes decide the order, and the
+pair of nonce lengths of 2 and 3 bytes of
+[Policy and selection](#policy-and-selection). The geometry and its byte
+values are to be measured.
 
 The rank of the terminal also enters the setup size, which the planner's
 objective ranks before the bytes. The terminal search does not look at it.
@@ -2991,18 +3591,25 @@ planner builds every terminal matrix through it, and the schedule audit
 rebuilds the matrix through it from the stored tuple. The minimum-rank
 constructors remain for matrices without truncation.
 
-What the static scripts cover (exact, ladder-derived where a ladder is
+What the static scripts cover (model, ladder-derived where a ladder is
 named): for every Euclidean terminal shape, every rank from 1 to 20, every
-admissible `d_t` and both modes; no shape selects a rank above its smallest
-secure rank, and none selects `Sent`. For the eleven infinity-route
-terminal shapes, every rank from the terminal's rank to 20 and both modes,
-at the current key of each terminal. The re-plans apply the rule at the
-planned rank
-([`replan/apply_truncation.py`](evidence/tier1-proof-size-optimizations/replan/apply_truncation.py)),
-and the script asserts on every row that the search over every rank gives
-the same choice. The scripts do not cover a terminal on `L2FromLinf`, the
-raised key of step 6 on the infinity route, or the infinity-route key sized
-from the cap in a re-plan. Those are to be measured.
+admissible `d_t` and both modes, with the constant fixed at each of the
+three values in turn; no shape selects a rank above its smallest secure
+rank, and none selects `Sent`. For the eleven infinity-route terminal
+shapes, section 6 gives the four results of
+[Preconditions](#preconditions) at the scheduled rank with the raised key
+of step 6, and the static search of section 3 covers every rank from the
+terminal's rank to 20 and both modes at the current key of each terminal.
+The re-plans apply the rule at the planned rank and at the constant that
+the re-plan selected
+([`replan/apply_truncation.py`](evidence/tier1-proof-size-optimizations/replan/apply_truncation.py)).
+They truncate the 581 rows whose terminal is on the Euclidean route, and
+the script asserts on those rows that the search over every rank gives the
+same choice. The 49 rows whose terminal is on the infinity route stay
+untruncated in the re-plans. The scripts do not cover the search over the
+constant, the grinding bytes of step 8, a terminal on `L2FromLinf`, or the
+infinity-route key sized from the cap in a re-plan. Those are to be
+measured.
 
 ##### Schedule, audit and versions
 
@@ -3025,12 +3632,18 @@ from the cap in a re-plan. Those are to be measured.
   count the truncated `t` section and the carry payload with its four-byte
   length. The parser maximum (`expanded_schedule_proof_bound`) counts the
   carry at its budget.
-- `PROTOCOL_VERSION` (8 on `main`) advances by one. The versioned transcript
-  and digest tags hold the version as a literal on `main`. They change in
-  the same PR, through the one function of
-  [What every PR contains](#what-every-pr-contains).
-- `GRINDING_QUERY_POLICY_REVISION` (5 on `main`) advances, for the dither
-  entry.
+- The planner policy gains `inner_image_modes`, one byte: bit 0 allows the
+  `Recomputed` mode and bit 1 the `Sent` mode. The valid values are 0 to 3,
+  every other value is rejected where a policy is built or read, and 0 is
+  the off state of [Invariant 1](#invariants). The search takes `d_t >= 1`
+  only in an allowed mode, and the audit rejects a truncated terminal in a
+  mode that the policy does not allow. The policy digest absorbs the byte
+  as a `u64`, zero-extended ([Serialized layouts](#serialized-layouts)).
+- The [version table](#what-every-pr-contains) lists the constants
+  that advance and the PR of Part 5 in which each does. The versioned
+  transcript and digest tags hold the version as a literal on `main`. They
+  change in the PR that advances `PROTOCOL_VERSION`, through the one
+  function of that section.
 
 ##### Affected code
 
@@ -3141,10 +3754,13 @@ trailing byte.
 The budget `z_payload_bytes` grows by one, for the header. Because the
 descriptor stores `z_payload_bytes` and `z_rice_low_bits`
 (`TailSegmentLayout::append_descriptor_bytes`), the descriptor bytes of every
-schedule change and `AKITA_INSTANCE_DESCRIPTOR_VERSION` advances.
-`PROTOCOL_VERSION` advances, for the wire format. The canonical parameter is
-never longer than `k_s` for the same `z`. Hence a response that fits today's
-budget fits the new one, and the prover's retry rate does not rise.
+schedule change, and so does the wire format
+([version table](#what-every-pr-contains)). The encoding of a `z` at
+its canonical parameter is never longer than its encoding at `k_s`. Hence a
+response that fits today's budget fits the new one, and the prover's retry
+rate does not rise. The new admission also accepts responses that `main`
+rejects; [Invariant 1](#invariants) states the containment and gives an
+example.
 
 The three byte quantities change as follows.
 
@@ -3159,15 +3775,18 @@ The three byte quantities change as follows.
   ```
 
   and every other terminal at the new budget. `E` is evaluated on the
-  scheduled cap `S` with the integer rounding of its definition; there is no
-  separate variance model. An infinity-route terminal has no `S`. Its count
-  is the budget and grows by the header byte.
+  scheduled cap `S` with the integer rounding of its definition. It is a
+  bound from the Cauchy–Schwarz inequality over the vectors with
+  `||z||_2^2 <= S` and assumes no distribution
+  (`crates/akita-params/src/tail_golomb_rice_low_bits.rs`); there is no
+  variance model behind it. An infinity-route terminal has no `S`. Its
+  count is the budget and grows by the header byte.
 - *Measured size.* The payload of a proof is its header byte and its
   encoding at the canonical parameter.
 
-On the catalog (census, `byte-quantities-output.txt`), the estimate of
-every Euclidean-route row falls, and the smallest estimate is always at
-`k_s + 1`:
+On the fixed schedules of the catalog at `72d0519a4` (static,
+`byte-quantities-output.txt`), the estimate of every Euclidean-route row
+falls, and the smallest estimate is always at `k_s + 1`:
 
 | Profile | Euclidean-route rows | Change of `proof_bytes` | Mean | Median |
 |---|---|---|---|---|
@@ -3175,9 +3794,12 @@ every Euclidean-route row falls, and the smallest estimate is always at
 | fp64 | 18 | -900 to -1,022 B | -1,006 B | -1,022 B |
 | fp128 | 81 | -480 to -651 B | -505 B | -504 B |
 
-The 12 infinity-route rows grow by one byte each. Because the estimate
-changes the planner's comparison between terminal shapes, a regenerated
-catalog may change schedules, not only byte counts.
+The 12 infinity-route rows grow by one byte each. These are calculations
+on the schedules of the base. They are not a reduction on top of a re-plan,
+whose schedules differ: because the estimate changes the planner's
+comparison between terminal shapes, a regenerated catalog may change
+schedules, not only byte counts. The change on a regenerated catalog is to
+be measured.
 
 `TerminalResponseShape::derive` has callers outside the planner. Each of them
 keeps passing an encoding scale. No caller gains an argument, because the
@@ -3200,9 +3822,11 @@ Eight proofs of `main` were measured, with the profile example's fixed
 seed: `dense_fp32` at 20 and 30 variables, `onehot_fp32` at 31,
 `dense_fp64` at 20 and 29, `onehot_fp64` at 32, and `dense_fp128` at 24 and
 28. That is five modes; neither fp128 proof is `onehot`. In each, the `z`
-payload has 16,384 coordinates and a scheduled parameter of 8 (measured):
+payload has 16,384 coordinates and a scheduled parameter of 8 (measured).
+The last two columns re-encode the decoded payload of each proof under
+Part 6 (re-encoded):
 
-| Profile | Proofs | Payload at the scheduled parameter | Canonical parameter | Change with the header |
+| Profile | Proofs | Payload at the scheduled parameter | Canonical parameter of the decoded payload | Change when re-encoded with the header |
 |---|---|---|---|---|
 | fp32 | 3 | 20,673 to 20,691 B | 8 | +1 B |
 | fp64 | 3 | 22,088 to 22,190 B | 9 | -218 to -265 B |
@@ -3215,10 +3839,14 @@ and 23,538 B on the two fp128 proofs; and the measured payloads are 1,953
 to 1,971 B, 2,386 to 2,488 B and 2,256 to 2,282 B below those estimates
 (measured, `byte-quantities-output.txt`).
 
-So Part 6 shortens three of the eight measured proofs by 218 to 265 B and
-lengthens five by one byte. On the fixed schedules of `72d0519a4` it lowers
-the catalog estimate of every Euclidean-route row by 57 to 1,022 B. The
-measured dump records byte sizes. The PR of Part 6 repeats the measurement on
+Re-encoded under Part 6, the `z` payload of three of the eight measured
+proofs is 218 to 265 B shorter and that of five is one byte longer
+(re-encoded). These are differences on the payloads of proofs of `main`.
+They are not sizes of proofs generated under the new protocol domain, whose
+challenges and responses differ; those are to be measured. On the fixed
+schedules of `72d0519a4` Part 6 lowers the catalog estimate of every
+Euclidean-route row by 57 to 1,022 B (static). The measured dump records
+byte sizes. The PR of Part 6 repeats the measurement on
 its own build with distinct seeds, over at least these five modes and
 `onehot_fp128`, and records for each proof the unpadded bit count at every
 parameter of the window, the identity of the generated schedule, and that the
@@ -3233,18 +3861,29 @@ known-answer test: a fixed input, the expected bytes written out in the
 test, and the expected digest where the bytes enter one.
 
 **Planner policy digest** (domain `AKITA-PLANNER-POLICY-V1`). The fields of
-`main` keep their order and width. Two fields are appended after the last
-field of `main`, `min_offloaded_witness_contraction`, each as a `u64`:
+`main` keep their order and width. Three fields are appended after the
+last field of `main`, `min_offloaded_witness_contraction`, in the order in
+which their PRs land. Each is one logical byte, absorbed as a `u64` with
+the upper 56 bits zero:
 
-| Order | Field | Value | Added by |
-|---|---|---|---|
-| 1 | allowed extraction constants | the bit set of Part 2: bit `i` for tag `i` | Part 2 |
-| 2 | `l2_from_linf` | the policy tag of Part 3: 0, 1 or 2 | Part 3 |
+| Order | Field | Valid values | Off value | Added by |
+|---|---|---|---|---|
+| 1 | `inner_image_modes` | 0 to 3: bit 0 `Recomputed`, bit 1 `Sent` ([Schedule, audit and versions](#schedule-audit-and-versions)) | 0 | the first PR of Part 5 |
+| 2 | allowed-constant mask | 1, 3 and 7 ([Policy and selection](#policy-and-selection)): mask 3 from the first PR of Part 2, mask 7 from its second | 1 | the first PR of Part 2 |
+| 3 | `l2_from_linf` | 0, 1 and 2: tags 0 and 1 from the first PR of Part 3, tag 2 from its second | 0 | the first PR of Part 3 |
 
-A policy of `main` has neither field. The PR that adds a field writes it
-for every policy, also at its off value. The digest of every policy
-therefore changes once per field. The `SelectionPolicyId` tags 16 and 17 enter at the
-position that the selection policy tag has today.
+A value outside the column, including a reserved bit, is rejected where a
+policy is built or read, and so is a value that the PR at hand does not yet
+implement. A policy of `main` has none of the fields. The PR that adds a
+field writes it for every policy, also at its off value. The digest of
+every policy therefore changes once per field. The `SelectionPolicyId` tag
+is a `u32` at the position it has today; its values 16 and 17 replace 14
+and 15 ([Keeping the previous schedule](#keeping-the-previous-schedule)).
+
+Byte fixtures: the digest input of one policy at the off values, and of one
+policy with `inner_image_modes = 3`, mask 7 and `l2_from_linf = 2`, written
+out in the test; and a rejection for each of mask 0, mask 2, mask 8,
+`inner_image_modes = 4` and `l2_from_linf = 3`.
 
 **A matrix on the Euclidean route.** The body of `main`
 (`crates/akita-params/src/sis/ajtai_key.rs`), then one byte:
@@ -3275,16 +3914,26 @@ extraction constant tag                               1 byte
 ```
 
 The key is the rounded table key, as on the Euclidean route. The raw bound
-`ceil(num Gamma^2 N Z_inf^2 / den)` is not written: the audit recomputes it
-from the schedule and checks that the stored key is its key. The route has
-no norm-proof shape. The width is the physical width on every route; the
+`ceil(num Gamma^2 N Z_inf^2 / den)` is not written.
+[Matrix admission](#matrix-admission) states how the audit checks the
+stored key against the recomputed bound, for a fresh and for a frozen
+matrix. The route has no norm-proof shape. The width is the physical width on every route; the
 pricing width of a truncated terminal is derived from the terminal's mode
 bytes below.
 
-**Opening parameters of a group.** `push_usize(top_stride)` directly after
-`num_digits_fold`, in the instance descriptor and in
-`GroupOpeningPlan::append_descriptor_bytes`, for every group
-([Encoding and consumers](#encoding-and-consumers) of Part 4).
+**Opening parameters of a group.** Directly after `num_digits_fold`, in
+the instance descriptor and in `GroupOpeningPlan::append_descriptor_bytes`,
+for every group ([Encoding and consumers](#encoding-and-consumers) of
+Part 4):
+
+```text
+push_usize(top_stride)                                8 bytes     new, Part 4
+modeled cap present                                   1 byte      0 or 1; any other value is rejected
+push_u128(modeled_linf_cap)                           16 bytes    only when the byte above is 1
+```
+
+Byte fixtures: one group without a stored cap (9 new bytes) and one with a
+cap (25 new bytes).
 
 **Terminal layout.** `TailSegmentLayout::append_descriptor_bytes` writes on
 `main` the ring dimension, the group count, six fields per group
@@ -3324,10 +3973,42 @@ multiplicity = 1                                      u64
 
 It has no `challenge_set_bits` field, which only a fold-challenge-work run
 writes. The plan's policy bytes change with
-`GRINDING_QUERY_POLICY_REVISION`.
+`GRINDING_QUERY_POLICY_REVISION`. `GRINDING_ENCODING_VERSION` (5 on `main`)
+does not advance in any part: no part changes the byte layout of a run or
+of the 17 policy bytes. The dither run has the layout of the existing runs
+with a new site tag, and the revision of the query catalog records the new
+kind and the loss factor of Part 2.
 
-**Commit-phase parameters, version 5** (the second PR of Part 3). The route
-byte and the bodies of the [commitment contract](#commitment-contract).
+**Commit-phase parameters, version 5** (the second PR of Part 3). The
+codec is `GroupCommitPhaseParams` in
+`crates/akita-types/src/proof/commitment.rs`. Version 5 inserts one route
+byte directly after the inner digit count and gives route 1 two more
+fields after the key. Everything else is the sequence of version 4:
+
+```text
+version = 5                                           u8
+num_vars, num_polynomials, the three block counts,
+  outer_slice_count                                   u64 each, as in version 4
+inner log_basis                                       u32
+inner num_digits                                      u64
+route                                                 u8          new: 0 infinity route, 1 L2FromLinf
+modulus-profile tag, security-policy tag, role tag    u8 each     the role is Inner
+table digest                                          32 bytes    of the table of the route
+ring dimension                                        u32
+rank, width                                           u64 each
+key                                                   u128        coeff_linf_bound on route 0, the Euclidean table key on route 1
+coeff_linf_cap                                        u128        route 1 only
+extraction constant tag                               u8          route 1 only
+outer log_basis, outer num_digits, the outer matrix
+  key and the commitment rows                         as in version 4
+```
+
+The domain strings of the instance descriptor (`akita-l2-route-v1`,
+`akita-l2-from-linf-route-v1`) are not part of this codec. The reader
+rejects a version other than 5, a route byte other than 0 or 1, a constant
+tag that the policy does not allow, and trailing bytes. Byte fixtures: one
+commitment on each route, with the expected bytes written out, and a
+version-4 byte string that the reader rejects.
 
 **Proof bytes.** The carry payload and the `z` payload have a four-byte
 length in the native proof stream and an eight-byte length in
@@ -3342,21 +4023,28 @@ one terminal response in each framing, for each mode of Part 5.
    planner can store the model's minimizer in place of the cap-based rule.
    The *model's minimizer* of a Euclidean-route terminal is the parameter
    with the fewest expected Rice bits for a centered discrete Gaussian of
-   variance `39 S / (40 * 1.03 * N)`, the model behind the estimate `E`.
-   The census computes it with the variance rounded to three decimals and
-   a search of three parameters on each side of the scheduled one. The
+   variance `39 S / (40 * 1.03 * N)`, the Gaussian model of the response in
+   the census. The estimate `E` does not use that model: `E` is a
+   Cauchy–Schwarz bound ([Budget and planner](#budget-and-planner)). The
+   census computes the minimizer with the variance rounded to the nearest
+   thousandth, where a value halfway between two thousandths goes to the
+   even one, and with a search of three parameters on each side of the
+   scheduled one. On equal model costs it takes the smallest parameter. The
    integer rule `rice(ceil(3900 S / (4120 N)))` of Part 5 gives the same
-   parameter on all 114 Euclidean-route terminals
-   ([`rice_parameter_check.py`](evidence/tier1-proof-size-optimizations/rice_parameter_check.py)),
-   and the alternative would store that integer rule. An infinity-route
-   terminal has no `S` and no such model, and would keep the cap-based
-   parameter. The alternative costs no byte and no verifier work, and it
+   parameter on all 114 Euclidean-route terminals (model,
+   [`rice_parameter_check.py`](evidence/tier1-proof-size-optimizations/rice_parameter_check.py)),
+   and the alternative would store that integer rule, which has no rounding
+   and takes the smallest parameter by its definition. An infinity-route
+   terminal has no `S` and no such model. It would keep the cap-based
+   parameter, and every comparison of this alternative counts an
+   infinity-route terminal at its unchanged scheduled parameter. The
+   alternative costs no byte and no verifier work, and it
    fixes the fp64 terminals, where the scheduled parameter is one below the
    model's minimizer on all 18 (model). It cannot follow a proof whose
    response is spread differently from the model. On the eight measured
-   proofs the canonical parameter
-   equals the model's minimizer. There this alternative would save the same
-   bytes, and one byte more on every proof (measured). Those proofs use one
+   proofs the canonical parameter of the decoded payload equals the
+   model's minimizer. There this alternative would save the same bytes, and
+   one byte more on every proof (re-encoded). Those proofs use one
    seed per mode. The acceptance criteria measure at least 20 proofs per mode
    with distinct seeds. If the canonical parameter equals the model's
    minimizer on every one of them, the implementation PR reports it, and
@@ -3413,7 +4101,7 @@ one terminal response in each framing, for each mode of Part 5.
    six-standard-deviation cap `R_inf`, which tends to `omega sqrt(B) / (2
    sqrt(3 kappa))` for a large `Delta`. It leaves room for a dropped bit on 2
    of the 11 infinity-route terminal shapes, where it saves 396 B and 7,052 B
-   (exact); `R_inf` saves bytes on 9 of the 11.
+   (static, current-key); `R_inf` saves bytes on 9 of the 11.
 7. **Averaging challenge L1 norms on the infinity route.** The lines of
    Part 2 could be extended to dense challenge shells to tighten the
    infinity-norm extraction constant below 8. This spec has no calculation
@@ -3514,12 +4202,12 @@ affects in the same PR, so that every merged commit passes CI:
   changes.
 - **Part 4** updates the descriptor version and the artifacts.
 - **The first PR of Part 5** changes serialized schedule data with truncation
-  off (the two mode bytes and the dither kind's revision). It therefore
-  updates the descriptor version, `GRINDING_QUERY_POLICY_REVISION` and the
-  artifacts. The second updates `PROTOCOL_VERSION`, the vectors and the
-  artifacts.
-- **Part 2** changes the policy digest in the PR that adds the policy field,
-  so that PR regenerates the artifacts too.
+  off (the two mode bytes, the dither kind's revision and the policy field
+  `inner_image_modes` at 0). It therefore updates the descriptor version,
+  `GRINDING_QUERY_POLICY_REVISION`, the policy digest and the artifacts.
+  The second updates `PROTOCOL_VERSION`, the vectors and the artifacts.
+- **Part 2.** The PR that adds the policy field changes the policy digest
+  and therefore regenerates the artifacts too.
 - **Part 3** updates `PROTOCOL_VERSION`, the descriptor version, the policy
   digest and the artifacts in its first PR. Its second PR updates
   `PROTOCOL_VERSION` again, because the meaning of the coefficient-packing
@@ -3549,16 +4237,21 @@ after it, and it is the longest of the six. A test formats the six tags at
 versions 9, 10 and 99, and the tests that pin the tags pin them at the
 current version.
 
-The version constants, by part:
+The version constants and tags, by part. This table is the one statement
+of which constant advances with which part; the parts refer to it:
 
 | Constant | Advances with |
 |---|---|
 | `PROTOCOL_VERSION` (8) | Part 6, the second PR of Part 5, and each of the two PRs of Part 3, by one each |
-| `GroupCommitPhaseParams::VERSION` (4) | the second PR of Part 3 |
+| `GroupCommitPhaseParams::VERSION` (4) | the second PR of Part 3, to 5 |
 | `AKITA_INSTANCE_DESCRIPTOR_VERSION` (6) | Parts 2, 3, 4, 5 and 6 |
-| `GRINDING_QUERY_POLICY_REVISION` (5) | Part 5, and the value `1543/100` of Part 2 |
+| `GRINDING_QUERY_POLICY_REVISION` (5) | the first PR of Part 5, for the dither entry; the PR of Part 2 that first lets a schedule select `1543/100`; and again whenever the reviewed accounting of a constant changes |
+| `GRINDING_ENCODING_VERSION` (5) | no part ([Serialized layouts](#serialized-layouts)) |
 | table digests | Part 1 |
-| policy digest | Part 1 (the new `SelectionPolicyId` values below), and Parts 2 and 3 (new policy fields) |
+| policy digest | Part 1 (the new `SelectionPolicyId` values below), and Parts 5, 2 and 3 (one new policy field each) |
+| `SelectionPolicyId` tags 14 and 15 | Part 1: tag 16 replaces 14 and tag 17 replaces 15 ([Keeping the previous schedule](#keeping-the-previous-schedule)) |
+| grinding site tag 17 and site family 117 | the first PR of Part 5 ([Dither](#dither)) |
+| extraction constant tags 0, 1, 2 | Part 2 ([Policy and selection](#policy-and-selection)) |
 
 Each such PR regenerates with the snapshot options named, since the
 default invocation of `scripts/generate-schedule-artifacts.sh` writes
@@ -3592,12 +4285,24 @@ This is the mechanism behind Invariant 4. For each `(family, logical_key)`
 the generator has a limit and two candidates.
 
 **The limit.** `limit = base.proof_bytes + allowance`. `base.proof_bytes`
-is the row's value in the catalog of the PR's base commit. The allowance is
-zero, except in the PR of the Part 6 header, where it is one byte for each
-terminal `z` payload that the base catalog counts at its budget
-(Invariant 4). No maintainer override of the limit exists: a row above the
-limit fails the regeneration, and the PR changes the code or the policy
-until the row is within it.
+is the row's value in the previous catalog that the regeneration reads.
+The allowance is nonzero in one case only: the regeneration crosses from
+the schema without the header of Part 6 to the schema with it. There it is
+one byte for each terminal `z` payload that the previous catalog counts at
+its budget. In every other regeneration it is zero, including every
+regeneration whose previous artifacts already have the header. The
+generator takes the case from the schema of the artifacts that it reads,
+not from an option.
+
+Example. A row has 100 B at the base, M takes 101 B, and the objective
+prefers a P of 102 B. In the header PR the limit is 101 B, P is above it,
+and the generator writes M. A later regeneration reads that output: the
+limit is 101 B with allowance zero, and P stays above it. An allowance
+applied a second time would give 102 B and admit P.
+
+No maintainer override of the limit exists: a row above the limit fails
+the regeneration, and the PR changes the code or the policy until the row
+is within it.
 
 **M, the migrated schedule.** The generator reads the row's schedule from
 the previous artifacts and rebuilds it under the new code.
@@ -3606,12 +4311,20 @@ the previous artifacts and rebuilds it under the new code.
   tree: `schedules/*.aks` and `schedule-catalog.tsv`. The generator reads
   it completely before it writes any output, so that the directory may be
   the output directory.
-- *Reader.* A PR that changes the artifact schema keeps a read-only decoder
-  of the schema of its base commit, and no older one. The decoder yields
-  the skeleton below. An option that the old schema lacks takes its off
-  value: the ordinary gadget, `d_t = 0`, constant tag 0, and the route as
-  stored. The decoder is used by the migration only. No prover or verifier
-  path reads it, and the next PR that changes the schema replaces it.
+- *Reader.* The migration reads two schemas: the current one, for a
+  regeneration from artifacts of the same schema, and its immediate
+  predecessor, the schema of the base commit of a PR that changes the
+  schema. It rejects every older one. The predecessor decoder is read-only
+  and yields the skeleton below. An option that the old schema lacks takes
+  its off value: the ordinary gadget with no stored modeled cap, `d_t = 0`,
+  constant tag 0, and the route as stored. The decoder is used by the
+  migration and by the base-limit check below. No prover or verifier path
+  reads it, and the next PR that changes the schema replaces it.
+- *Policy identity.* A previous artifact is accepted under the current
+  policy identity, or under its predecessor image: the digest that the
+  base commit computes for the same policy, without the fields that the PR
+  adds, and in the PR of Part 1 the selection tag 14 for 16 and 15 for 17.
+  An artifact under any other policy digest or selection tag is rejected.
 - *Skeleton.* Frozen: the fold levels, the ring dimensions, the block
   split, the bases, the digit counts, the opening methods, the challenge
   families, the routes, and every per-schedule option of this spec at the
@@ -3619,13 +4332,18 @@ the previous artifacts and rebuilds it under the new code.
 - *Rebuild.* Everything else is rebuilt level by level by the canonical
   functions, first the ranks and then what follows from them: lengths,
   witness dimensions of the next level, setup sizes, response caps,
-  descriptors, grinding plan and byte estimate. A matrix is rebuilt at its
-  minimum rank under the new tables; a terminal with `d_t >= 1` is rebuilt
-  at its stored rank through the explicit-rank constructor.
+  descriptors, grinding plan and byte estimate. A fresh matrix is rebuilt
+  at its minimum rank under the new tables; a terminal with `d_t >= 1` is
+  rebuilt at its stored rank through the explicit-rank constructor. A
+  frozen matrix is not rebuilt: it takes the key, the rank, the route and
+  the constant of the producer row that the generator wrote (see
+  *Producers first* below), and [Matrix admission](#matrix-admission)
+  decides whether the consuming fold admits it.
 - *Validity.* If a frozen value is infeasible after the rebuild (a digit
   count that no longer covers a cap, a matrix with no secure rank, a
-  witness that no longer fits its level), M is invalid. The migration does
-  not repair it by changing the skeleton. M is also invalid when the full
+  witness that no longer fits its level, a frozen matrix that the
+  consuming fold does not admit), M is invalid. The migration does not
+  repair it by changing the skeleton. M is also invalid when the full
   schedule audit rejects it.
 
 This is new code. `find_adapted_schedule`
@@ -3637,41 +4355,88 @@ search finds nothing. The migration searches nothing.
 **P, the planner's schedule** for the row under the new policy, audited as
 today.
 
+**Producers first.** Some rows depend on another row. The generator builds
+a grouped request with the commitment that a scalar producer row planned
+(`crates/akita-planner/src/generated_families.rs`), and the
+materialization attaches the preplanned producer schedule
+(`crates/akita-planner/src/emit/mod.rs`). The generator therefore works in
+dependency order:
+
+1. It chooses between M and P for every producer row first.
+2. It builds the request of every dependent row from the producer
+   descriptor that it wrote. Both candidates of a consumer use that
+   descriptor: P is planned against it, and M takes its frozen matrices
+   from it.
+3. M of a consumer is invalid when the written producer is incompatible
+   with the consumer's skeleton, that is, when
+   [Matrix admission](#matrix-admission) rejects a frozen matrix of the
+   producer under the consumer's stored digit counts, chunk count, family
+   or route. The generator does not go back and change the producer.
+4. No written row refers to a producer descriptor that the generator did
+   not write.
+
+**Every base row stays.** Every `(family, logical_key)` of the previous
+catalog MUST be present in the output. On `main` the materialization drops
+some rows whose planning returns `UnsupportedSchedule`
+(`crates/akita-planner/src/emit/materialize.rs`). That filter applies only
+to a row that is new in the PR. For a row of the previous catalog the
+generator writes M or P, or fails.
+
 **Choice.** Each candidate is judged alone, against the limit and the
-audit. The objective is compared only between candidates that pass.
+audit. The objective is compared only between candidates that pass, and
+only on its numeric components (the setup capacities, the exact score, the
+bytes and the legacy tie-break). The stride vector and the descriptor
+bytes, which order the planner's own candidates
+([Stride selection](#stride-selection)), do not decide between M and P.
 
 | M | P | Written | Reported in the PR |
 |---|---|---|---|
-| valid, within the limit | within the limit | the one with the smaller objective tuple; M on equal tuples | |
+| valid, within the limit | within the limit | the one with the smaller numeric components; M when they are equal | |
 | valid, within the limit | above the limit | M | the row, both tuples, both byte counts |
 | invalid, or above the limit | within the limit | P | the row, the check that M failed, both byte counts |
 | invalid, or above the limit | above the limit | nothing: the regeneration fails | the row and both reasons |
 
-A row where the planner finds no schedule, or where P fails the audit,
-fails the regeneration as it does on `main`, also when M is valid.
-A row that is new in the PR has no base row, no M and no limit, and the
+A row of the previous catalog where the planner finds no schedule, or
+where P fails the audit, fails the regeneration, also when M is valid. A
+row that is new in the PR has no base row, no M and no limit, and the
 generator writes P.
 
-On equal tuples the generator writes M, so that a row does not change
-without a gain. The rule also turns down a schedule that the objective
+On equal numeric components the generator writes M, so that a row does not
+change without a gain. The rule also turns down a schedule that the objective
 prefers and that is longer than the limit, such as the one with half the
 first direct setup capacity on `fp32_dense_recursive` at 28 variables
 (+815 B, re-plan).
 
 `SelectionPolicyId` (`crates/akita-schedules/src/runtime.rs`) gains two
-values with new tags, 16 and 17, for the two existing objectives with this
-rule; tags 14 and 15 retire, since a tag is never reused. The tags, the
-option and the migration land in the PR of Part 1, which is the first to
+values with new tags for the two existing objectives with this rule: tag 16
+for the objective of tag 14
+(`MinFirstDirectSetupThenExactProofAndWorkV5`) and tag 17 for the objective
+of tag 15 (`MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6`).
+Tags 14 and 15 retire, since a tag is never reused. The tags, the option
+and the migration land in the PR of Part 1, which is the first to
 regenerate artifacts.
 
 **Which input.** A PR regenerates with `--previous-schedules` set to the
-`artifacts` tree of its base commit. CI regenerates with the checked-in
-artifacts of the PR's head as that input. A checked-in schedule migrates to
-itself, and the limit of CI's run is the checked-in value, which the
-schedule meets. The checked-in artifacts are therefore a fixed point, and
-the `diff` of the drift job stays empty. Because the limit only falls or
-stays from one regeneration to the next, repeated regeneration cannot grow
-a row.
+`artifacts` tree of its base commit. CI runs two jobs.
+
+- *Fixed point.* The drift job regenerates with the checked-in artifacts
+  of the PR's head as the previous artifacts. That is a regeneration from
+  the same schema, with allowance zero. A checked-in schedule migrates to
+  itself, and the limit of the run is the checked-in value, which the
+  schedule meets. The checked-in artifacts are therefore a fixed point, and
+  the `diff` of the drift job stays empty. This job shows that the output
+  is reproducible. It cannot show that the PR met the limit of its base,
+  because its input is the PR's own output.
+- *Base-limit check.* A separate job reads the artifacts of the merge base
+  with the migration's reader and the catalog of the head. For every
+  `(family, logical_key)` of the base it requires that the row is present
+  at the head and that `proof_bytes(head) <= proof_bytes(base) + allowance`,
+  with the allowance of **The limit** for the pair of schemas of base and
+  head. It runs no planner.
+
+Apart from the one allowance of the header, the limit only falls or stays
+from one regeneration to the next. Repeated regeneration therefore cannot
+grow a row.
 
 The rule also gives the fallback per option. M carries only values that an
 earlier accepted PR selected. The planner's search for P is limited to the
@@ -3684,19 +4449,38 @@ Tests of the generator, each on a small fixture catalog:
 
 1. each of the four lines of the table, with the written schedule and the
    report asserted;
-2. equal tuples: M is written and the output bytes equal the input bytes;
+2. equal numeric components: M is written. In a regeneration from the
+   same schema the output bytes equal the input bytes. In a regeneration
+   that crosses a schema the bytes change, and the test compares the
+   decoded skeleton;
 3. P fails the audit while M is valid: the regeneration fails;
 4. M with an infeasible frozen digit count: M is invalid and is not
    repaired;
 5. the fixed point: a regeneration whose previous artifacts are its own
    output reproduces the entire output byte for byte, the schedules, the
    catalog and the planner-cost snapshot;
-6. a previous artifact in the schema of the base commit is read, and one
-   in an older schema is rejected;
+6. a previous artifact in the current schema and one in the schema of the
+   base commit are read, and one in an older schema is rejected; an
+   artifact under the selection tag 14 or 15 is read in the PR of Part 1,
+   and one under an unknown policy digest is rejected;
 7. in the Part 6 header PR, a row at the limit with its allowance is
-   accepted and a row one byte above it fails;
+   accepted and a row one byte above it fails; and the example of
+   **The limit** (100, 101 and 102 B): the header regeneration writes M,
+   and a regeneration from its own output does not write the 102 B
+   schedule;
 8. the previous directory equal to the output directory gives the same
-   output as a separate directory.
+   output as a separate directory;
+9. a migrated producer with two consumers, one of them with a planned
+   candidate that was built against a different producer descriptor: both
+   written consumers refer to the written producer descriptor;
+10. a consumer whose stored skeleton the written producer does not admit:
+    its M is invalid and P is written, or the regeneration fails when P is
+    above the limit;
+11. a row of the previous catalog whose planning returns
+    `UnsupportedSchedule` and whose M is invalid: the regeneration fails
+    and does not drop the row;
+12. the base-limit check: it fails on a head catalog that lacks a base row,
+    and on one with a row one byte above its limit.
 
 ### Measurements every PR reports
 
@@ -3734,9 +4518,25 @@ The 2% rule of the acceptance criteria is measured as follows.
     build evaluates every group of every probe and records, per group,
     whether its own admission passed. Those per-group rates are
     diagnostics. The rule below uses the joint rate.
+  - *Path of a group and of a fold.* A group is *modeled* when its
+    modeled cap is eligible ([The cap](#the-cap)); a tie between the modeled
+    and the universal digit count counts as modeled. A group is
+    *universal* when it has no modeled cap, or when it has one and the
+    universal digit count is smaller. The target of a modeled group is
+    1/40 and that of a universal group is 1/8. A fold is *modeled* when
+    every group is, *universal* when every group is, and *mixed*
+    otherwise. The target of a fold is the product of the targets of its
+    groups. For a fold with one group that is the target of `main`. For
+    several groups `main` states a target per group and none for the joint
+    event. The product is the bound that the argument of
+    `compute_whole_response_normal_quantile`
+    (`crates/akita-planner/src/response_model.rs`), the Gaussian
+    correlation inequality for symmetric slabs, gives for the intersection
+    of the events of modeled groups. The experiment uses the product for
+    universal groups too.
   - *Configurations.* A configuration is a fold of a catalog row together
-    with its path (modeled or universal), whether a group of it has a
-    stride below `b^(L-1)`, its group count and its chunk count. The
+    with its path (modeled, universal or mixed), whether a group of it has
+    a stride below `b^(L-1)`, its group count and its chunk count. The
     experiment covers every fold of the base cases of the profile
     benchmark. For each combination of profile, path, stride on or off,
     one group or several, and one chunk or several that the regenerated
@@ -3744,21 +4544,32 @@ The 2% rule of the acceptance criteria is measured as follows.
     row with such a fold. Folds on the universal path are included: they
     keep the ordinary gadget, and they check the measurement against the
     target of 1/8.
-  - *Proofs.* At least 200 proofs per configuration, each with its own
-    witness seed and transcript seed, fixed and listed before the run. Each
-    proof gives one success per fold. With 200 proofs the relative
-    standard error of a rate is about 7% (`1 / sqrt(200)`).
-  - *What is reported.* Per configuration: the number of probes `n`, the
-    number of successes `x`, the pooled joint rate `x / n`, the largest
-    number of probes of one proof, the number of proofs that exhausted the
-    attempts, and the per-group diagnostic rates. The same on the merge
-    base with the same seeds, as a reference.
+  - *Proofs and the observation.* Each configuration has `n` proofs, each
+    with its own witness seed and transcript seed, fixed and listed before
+    the run. A proof contributes one observation: whether its first probe
+    at the fold succeeds. The observations of different proofs are
+    independent, and `n` is fixed before the run, so that `x`, the number
+    of proofs whose first probe succeeds, is binomial. Before the run the
+    PR fixes `n` for each configuration, at least 200, such that the rule
+    below rejects a true rate of half the target with probability at
+    least 0.9, and it lists the computation.
+  - *Diagnostics.* The later probes of a proof share its witness, and
+    their count is random, because the search stops at the first success.
+    They are reported and do not enter `n` or `x`: per configuration the pooled
+    joint rate over all probes, the largest number of probes of one proof,
+    the number of proofs that exhausted the attempts, and the per-group
+    rates. Each proof gives one success per fold; with 200 proofs the
+    relative standard error of the pooled rate is about 7%
+    (`1 / sqrt(200)`). The same is reported on the merge base with the
+    same seeds, as a reference.
   - *Rule.* A configuration passes when no proof exhausts the attempts and
     the one-sided 95% Clopper–Pearson upper bound on `x / n` is at least
-    the target of its path: 1/40 on the modeled path and 1/8 on the
-    universal path. The rule tests the model's claim that the rate is at
-    least the target. It does not ask the rate to exceed the target,
-    because a stride can bring the rate down to the target by design.
+    the target of the fold. This is a non-rejection criterion: the
+    configuration passes when the data do not contradict the model's claim
+    that the rate is at least the target. It does not certify a lower
+    confidence bound on the rate. A lower bound would ask the rate to
+    exceed the target by a margin, and a stride can bring the rate down to
+    the target by design.
   - *On a miss.* The part does not merge with a stride on the folds of
     that kind. The cap that the stride reads is corrected in the response
     model, the catalog is regenerated, and the experiment is repeated with

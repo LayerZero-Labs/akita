@@ -31,7 +31,10 @@ This script measures what those rules rest on:
      (crates/akita-params/src/sis/coverage.rs) and checks them against the
      generated table. It then derives the keys of Part 1, where the response
      differences lie on a quarter-octave ladder, and prints their counts, a
-     golden list and a SHA-256 of every list.
+     golden list and a SHA-256 of every list. It also prints the largest
+     rounding loss of an integer response difference D, log2(D' / D) for the
+     registered difference D' that D rounds up to, over 6 <= D <= 2^33 - 1,
+     and the loss of the differences below 6.
 
 It needs only the Python standard library.
 
@@ -39,6 +42,7 @@ It needs only the Python standard library.
 """
 import collections
 import csv
+from fractions import Fraction
 import hashlib
 import math
 import os
@@ -330,6 +334,15 @@ def section_infinity_ladder(linf):
                   f"largest {new[-1]} | sha256 of the comma-separated list {digest}")
     print(f"   all cells: keys today {total_today} | on the ladder {total_new}")
     print("   response differences of the first three octaves: " + ", ".join(map(str, differences[:12])))
+    # The worst integer of a gap (a, b] is a + 1. Below the first registered
+    # difference every D rounds up to 7.
+    worst = max((Fraction(b, a + 1), a + 1, b) for a, b in zip(differences, differences[1:]))
+    worst = max(worst, (Fraction(differences[0], 6), 6, differences[0]))
+    assert worst[0] ** 4 <= 2
+    print(f"   rounding loss of a response difference D with 6 <= D <= {MAX_DIFFERENCE}: at most "
+          f"{math.log2(worst[0]):.6f} bits, at D = {worst[1]}, which rounds up to {worst[2]}")
+    print("   below that interval: " + ", ".join(
+        f"D = {x} loses {math.log2(differences[0] / x):.3f} bits" for x in range(1, 6)))
     golden = inner_keys("q32", 128, differences)
     print("   golden list, q32 d=128, first 16 keys: " + ", ".join(map(str, golden[:16])))
     print("   golden list, q32 d=128, last 4 keys: " + ", ".join(map(str, golden[-4:])))

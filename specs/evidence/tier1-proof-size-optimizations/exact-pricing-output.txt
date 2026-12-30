@@ -109,32 +109,32 @@
     q64 3 lower rank Gamma(s), the fold's draw ring 1543/100 of those, at most 8 blocks 0
     q64 3 lower rank Gamma(s), the fold's draw ring 1543/100 of those, direct terminals 0
     q64 4 with s in {64, 128} and d in {256, 512} 14
-    Gamma(d), a candidate that draws in the matrix ring 1543/100 (profile, level, d, s, width, b, digits, rank, new rank): count
-       ('q64', '1', 128, 64, 1024, 16, 3, 6, 5) 1
-       ('q64', '2', 128, 64, 1024, 8, 4, 6, 5) 5
-       ('q64', '2', 128, 64, 1024, 16, 3, 6, 5) 2
-       ('q64', '2', 128, 64, 2048, 8, 4, 6, 5) 2
-    Gamma(d), a candidate that draws in the matrix ring 256/9 (profile, level, d, s, width, b, digits, rank, new rank): count
-       ('q64', '1', 128, 64, 1024, 16, 3, 6, 5) 1
-       ('q64', '2', 128, 64, 1024, 8, 4, 6, 5) 5
-       ('q64', '2', 128, 64, 1024, 16, 3, 6, 5) 2
-    Gamma(s), the fold's draw ring 1543/100 (profile, level, d, s, width, b, digits, rank, new rank): count
-       ('q128', '1', 64, 64, 512, 32, 2, 6, 5) 1
-       ('q128', '2', 64, 64, 512, 64, 2, 6, 5) 2
-       ('q128', '2', 64, 64, 1024, 32, 3, 7, 6) 1
-       ('q128', '2', 64, 64, 2048, 8, 4, 6, 5) 12
-       ('q128', '2', 64, 64, 2048, 16, 3, 6, 5) 1
-       ('q128', '2', 64, 64, 4096, 8, 4, 7, 6) 1
-       ('q128', '3', 64, 64, 512, 64, 3, 8, 7) 1
-       ('q128', '3', 64, 64, 2048, 8, 4, 6, 5) 4
-       ('q128', '3', 64, 64, 2048, 16, 3, 6, 5) 1
-       ('q128', '4', 64, 64, 1024, 32, 3, 7, 6) 1
-       ('q32', '2', 128, 128, 256, 16, 3, 10, 9) 1
-       ('q32', '3', 128, 128, 256, 16, 3, 10, 9) 3
-       ('q32', 'T', 128, 128, 64, 64, 2, 9, 8) 1
-       ('q64', '1', 128, 64, 1024, 16, 3, 6, 5) 1
-       ('q64', '2', 128, 64, 1024, 8, 4, 6, 5) 5
-       ('q64', '2', 128, 64, 1024, 16, 3, 6, 5) 2
+    Gamma(d), a candidate that draws in the matrix ring 1543/100 (profile, level, d, s, width, b, digits, chunks, rank, new rank): count
+       ('q64', '1', 128, 64, 1024, 16, 3, 1, 6, 5) 1
+       ('q64', '2', 128, 64, 1024, 8, 4, 1, 6, 5) 5
+       ('q64', '2', 128, 64, 1024, 16, 3, 1, 6, 5) 2
+       ('q64', '2', 128, 64, 2048, 8, 4, 1, 6, 5) 2
+    Gamma(d), a candidate that draws in the matrix ring 256/9 (profile, level, d, s, width, b, digits, chunks, rank, new rank): count
+       ('q64', '1', 128, 64, 1024, 16, 3, 1, 6, 5) 1
+       ('q64', '2', 128, 64, 1024, 8, 4, 1, 6, 5) 5
+       ('q64', '2', 128, 64, 1024, 16, 3, 1, 6, 5) 2
+    Gamma(s), the fold's draw ring 1543/100 (profile, level, d, s, width, b, digits, chunks, rank, new rank): count
+       ('q128', '1', 64, 64, 512, 32, 2, 8, 6, 5) 1
+       ('q128', '2', 64, 64, 512, 64, 2, 2, 6, 5) 2
+       ('q128', '2', 64, 64, 1024, 32, 3, 1, 7, 6) 1
+       ('q128', '2', 64, 64, 2048, 8, 4, 1, 6, 5) 12
+       ('q128', '2', 64, 64, 2048, 16, 3, 1, 6, 5) 1
+       ('q128', '2', 64, 64, 4096, 8, 4, 4, 7, 6) 1
+       ('q128', '3', 64, 64, 512, 64, 3, 1, 8, 7) 1
+       ('q128', '3', 64, 64, 2048, 8, 4, 1, 6, 5) 4
+       ('q128', '3', 64, 64, 2048, 16, 3, 1, 6, 5) 1
+       ('q128', '4', 64, 64, 1024, 32, 3, 1, 7, 6) 1
+       ('q32', '2', 128, 128, 256, 16, 3, 1, 10, 9) 1
+       ('q32', '3', 128, 128, 256, 16, 3, 1, 10, 9) 3
+       ('q32', 'T', 128, 128, 64, 64, 2, 1, 9, 8) 1
+       ('q64', '1', 128, 64, 1024, 16, 3, 1, 6, 5) 1
+       ('q64', '2', 128, 64, 1024, 8, 4, 1, 6, 5) 5
+       ('q64', '2', 128, 64, 1024, 16, 3, 1, 6, 5) 2
    with a stride (Part 4), Gamma(s), nonterminal folds with b >= 4 and at least two digits:
    L2FromLinf rank below the infinity-route rank at the same sampled stride
     q128 1543/100 133
@@ -147,6 +147,7 @@
     q128 64 of those, F at most 8 0
     q128 64 of those, at most 8 blocks 0
     q128 matrices 183
+    q128 matrices at fold level 0 3
     q32 1543/100 18
     q32 1543/100 of those, F at most 8 6
     q32 1543/100 of those, at most 8 blocks 6
@@ -157,6 +158,7 @@
     q32 64 of those, F at most 8 0
     q32 64 of those, at most 8 blocks 0
     q32 matrices 30
+    q32 matrices at fold level 0 0
     q64 1543/100 23
     q64 1543/100 of those, F at most 8 2
     q64 1543/100 of those, at most 8 blocks 2
@@ -167,6 +169,7 @@
     q64 64 of those, F at most 8 0
     q64 64 of those, at most 8 blocks 0
     q64 matrices 33
+    q64 matrices at fold level 0 0
 
 5  infinity-route matrices: exact bound against key, and an unrestricted stride (static)
    a stride is sampled on the nonterminal folds with b >= 4 and at least two digits; a direct terminal has none
@@ -204,25 +207,161 @@
        ('q32', 128, 8, 512, 25, 378, 93744, 126852, 126852, 8)
        ('q32', 128, 9, 64, 58, 1981, 491288, 507780, 507780, 9)
 
-6  Part 5: drop counts d_t at which each carry variant meets preconditions 1 to 4,
-   computed with unbounded integers; then precondition 6, the checked u128 arithmetic
-   one line per terminal shape of the census; f_max is isqrt(R) or R_inf of that d_t
-   q128 L2 d=64 rank=4 blocks=6 family=31+11: preconditions 1 to 4: carry 21..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 47: carry 21..47 | carry and wrap 1..14
-   q128 Linf d=64 rank=5 blocks=22 family=31+10: preconditions 1 to 4: carry 21..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 57: carry 21..57 | carry and wrap 1..14
-   q128 Linf d=64 rank=4 blocks=6 family=31+10: preconditions 1 to 4: carry 21..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 58: carry 21..58 | carry and wrap 1..14
-   q128 Linf d=64 rank=4 blocks=7 family=31+10: preconditions 1 to 4: carry 21..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 58: carry 21..58 | carry and wrap 1..14
-   q128 Linf d=128 rank=2 blocks=4 family=31+0: preconditions 1 to 4: carry 20..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 59: carry 20..59 | carry and wrap 1..14
-   q128 Linf d=64 rank=4 blocks=4 family=31+10: preconditions 1 to 4: carry 21..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 59: carry 21..59 | carry and wrap 1..14
-   q128 L2 d=64 rank=4 blocks=7 family=31+11: preconditions 1 to 4: carry 21..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 47: carry 21..47 | carry and wrap 1..14
-   q32 L2 d=128 rank=7 blocks=7 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
-   q32 L2 d=128 rank=8 blocks=5 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
-   q32 Linf d=128 rank=8 blocks=39 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
-   q32 Linf d=128 rank=9 blocks=58 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
-   q32 Linf d=128 rank=8 blocks=25 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
-   q32 Linf d=128 rank=7 blocks=5 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
-   q32 Linf d=128 rank=7 blocks=6 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
-   q64 L2 d=64 rank=8 blocks=5 family=31+11: preconditions 1 to 4: carry 1..48 | carry and wrap none || checked u128 holds up to d_t = 47: carry 1..47 | carry and wrap none
-   q64 L2 d=64 rank=8 blocks=6 family=31+11: preconditions 1 to 4: carry 1..48 | carry and wrap none || checked u128 holds up to d_t = 47: carry 1..47 | carry and wrap none
+6  Part 5: four separate results per terminal shape of the census, for d_t from 1 to W - 16
+   (a) carry inequalities: the d_t at which each carry variant meets preconditions 1 to 4, computed
+       with unbounded integers; f_max is isqrt(R) or R_inf of that d_t
+   (b) checked arithmetic: the largest d_t at which every checked u128 quantity of precondition 6 is
+       below 2^128, for each constant of Part 2 (the constant enters through num Gamma^2 J)
+   (c) table coverage: the largest d_t at which the pricing bound is at most the largest key of the
+       profile's table; Euclidean route: ceil(num Gamma^2 (S + R) / den) on the eighth-octave ladder;
+       infinity route: 8 omega max(tau_T, R_inf) on the keys of main
+   (d) complete admission: the d_t at which the scheduled rank n' is admitted at the key of that
+       bound and the width m + n' (explicit-rank admission of Part 1); Sent needs (b) to (d),
+       Recomputed also a carry variant of (a)
+   then, per constant, the candidate that the terminal search selects over every rank, with its key;
+   'wrap numerator' is the signed width W + bitlen(omega + 2) that holds Delta (c_last h) + f - Y
+   q128 L2 d=64 rank=4 width=256 blocks=6 family=31+11 rows=80 wrap numerator 134 bits
+      (a) carry 21..112 | carry and wrap 1..14
+      (b) C = 64 up to d_t = 49 | C = 256/9 up to d_t = 48 | C = 1543/100 up to d_t = 47
+      (c) largest key 2^84.000: C = 64 up to d_t = 27 | C = 256/9 up to d_t = 28 | C = 1543/100 up to d_t = 29
+      (d) rank 4, width 260: C = 64: Sent 1..8, Recomputed 1..8 | C = 256/9: Sent 1..9, Recomputed 1..9 | C = 1543/100: Sent 1..10, Recomputed 1..10
+      selected, C = 64: rank 4 d_t 8 Recomputed, carry and wrap; S = 1668080247, R = 855270900, bound = 52324209384192 (2^45.573), key = 54261719520608 (2^45.625), pricing width 260, effective width 6400000000000
+      selected, C = 256/9: rank 4 d_t 9 Recomputed, carry and wrap; S = 1668080247, R = 3421005300, bound = 46901012401152 (2^45.415), key = 49758216191616 (2^45.500), pricing width 260, effective width 6400000000000
+      selected, C = 1543/100: rank 4 d_t 10 Recomputed, carry and wrap; S = 1668080247, R = 13683942900, bound = 76749676359261 (2^46.125), key = 83683011249920 (2^46.250), pricing width 260, effective width 6400000000000
+      d_t = 21, the smallest d_t of the carry-only variant: ranks from 1 to 20 that admit it at width m + n': C = 64: 10..20 (rank 10: R = 129302567426516400, bound 2^71.183, key 2^72.000, pricing width 266) | C = 256/9: 10..20 (rank 10: R = 129302567426516400, bound 2^70.013, key 2^71.000, pricing width 266) | C = 1543/100: 9..20 (rank 9: R = 117427841846530200, bound 2^68.992, key 2^69.000, pricing width 265)
+      d_t = 47, C = 1543/100: (a) holds for carry, (b) holds, bound 2^119.959 is above the largest key: (c) fails and the schedule audit rejects
+   q128 Linf d=64 rank=5 width=512 blocks=22 family=31+10 rows=1 wrap numerator 134 bits
+      (a) carry 21..112 | carry and wrap 1..14
+      (b) up to d_t = 57
+      (c) largest key 1821066133292: up to d_t = 25
+      (d) rank 5, width 517: Sent 1..4, Recomputed 1..4
+      d_t = 0: tau_T = 1437, 8 omega tau_T = 586296, key = 835380, effective width at rank 5 = 1391, pricing width 512
+      d_t = 4: R_inf = 1100, 8 omega R_inf = 448800, 8 omega max(tau_T, R_inf) = 586296, key = 835380, effective width at rank 5 = 1391, pricing width 517: admitted
+      d_t = 5: R_inf = 2193, 8 omega R_inf = 894744, 8 omega max(tau_T, R_inf) = 894744, key = 1670760, effective width at rank 5 = 245, pricing width 517: rejected
+   q128 Linf d=64 rank=4 width=512 blocks=6 family=31+10 rows=2 wrap numerator 134 bits
+      (a) carry 21..112 | carry and wrap 1..14
+      (b) up to d_t = 58
+      (c) largest key 1821066133292: up to d_t = 26
+      (d) rank 4, width 516: Sent 1..2, Recomputed 1..2
+      d_t = 0: tau_T = 190, 8 omega tau_T = 77520, key = 104244, effective width at rank 4 = 2144, pricing width 512
+      d_t = 2: R_inf = 152, 8 omega R_inf = 62016, 8 omega max(tau_T, R_inf) = 77520, key = 104244, effective width at rank 4 = 2144, pricing width 516: admitted
+      d_t = 3: R_inf = 291, 8 omega R_inf = 118728, 8 omega max(tau_T, R_inf) = 118728, key = 208692, effective width at rank 4 = 388, pricing width 516: rejected
+   q128 Linf d=64 rank=4 width=256 blocks=6 family=31+10 rows=1 wrap numerator 134 bits
+      (a) carry 21..112 | carry and wrap 1..14
+      (b) up to d_t = 58
+      (c) largest key 1821066133292: up to d_t = 26
+      (d) rank 4, width 260: Sent 1..3, Recomputed 1..3
+      d_t = 0: tau_T = 182, 8 omega tau_T = 74256, key = 104244, effective width at rank 4 = 2144, pricing width 256
+      d_t = 3: R_inf = 291, 8 omega R_inf = 118728, 8 omega max(tau_T, R_inf) = 118728, key = 208692, effective width at rank 4 = 388, pricing width 260: admitted
+      d_t = 4: R_inf = 575, 8 omega R_inf = 234600, 8 omega max(tau_T, R_inf) = 234600, key = 417384, effective width at rank 4 = 58, pricing width 260: rejected
+   q128 Linf d=64 rank=4 width=256 blocks=7 family=31+10 rows=1 wrap numerator 134 bits
+      (a) carry 21..112 | carry and wrap 1..14
+      (b) up to d_t = 58
+      (c) largest key 1821066133292: up to d_t = 26
+      (d) rank 4, width 260: Sent 1..3, Recomputed 1..3
+      d_t = 0: tau_T = 196, 8 omega tau_T = 79968, key = 104244, effective width at rank 4 = 2144, pricing width 256
+      d_t = 3: R_inf = 314, 8 omega R_inf = 128112, 8 omega max(tau_T, R_inf) = 128112, key = 208692, effective width at rank 4 = 388, pricing width 260: admitted
+      d_t = 4: R_inf = 621, 8 omega R_inf = 253368, 8 omega max(tau_T, R_inf) = 253368, key = 417384, effective width at rank 4 = 58, pricing width 260: rejected
+   q128 Linf d=128 rank=2 width=256 blocks=4 family=31+0 rows=1 wrap numerator 134 bits
+      (a) carry 20..112 | carry and wrap 1..14
+      (b) up to d_t = 59
+      (c) largest key 1752346656564: up to d_t = 28
+      (d) rank 2, width 258: Sent 1..4, Recomputed 1..4
+      d_t = 0: tau_T = 103, 8 omega tau_T = 25544, key = 31620, effective width at rank 2 = 16870, pricing width 256
+      d_t = 4: R_inf = 310, 8 omega R_inf = 76880, 8 omega max(tau_T, R_inf) = 76880, key = 104244, effective width at rank 2 = 1072, pricing width 258: admitted
+      d_t = 5: R_inf = 618, 8 omega R_inf = 153264, 8 omega max(tau_T, R_inf) = 153264, key = 208692, effective width at rank 2 = 194, pricing width 258: rejected
+   q128 Linf d=64 rank=4 width=512 blocks=4 family=31+10 rows=1 wrap numerator 134 bits
+      (a) carry 21..112 | carry and wrap 1..14
+      (b) up to d_t = 59
+      (c) largest key 1821066133292: up to d_t = 27
+      (d) rank 4, width 516: Sent 1..3, Recomputed 1..3
+      d_t = 0: tau_T = 155, 8 omega tau_T = 63240, key = 104244, effective width at rank 4 = 2144, pricing width 512
+      d_t = 3: R_inf = 238, 8 omega R_inf = 97104, 8 omega max(tau_T, R_inf) = 97104, key = 104244, effective width at rank 4 = 2144, pricing width 516: admitted
+      d_t = 4: R_inf = 469, 8 omega R_inf = 191352, 8 omega max(tau_T, R_inf) = 191352, key = 208692, effective width at rank 4 = 388, pricing width 516: rejected
+   q128 L2 d=64 rank=4 width=256 blocks=7 family=31+11 rows=1 wrap numerator 134 bits
+      (a) carry 21..112 | carry and wrap 1..14
+      (b) C = 64 up to d_t = 49 | C = 256/9 up to d_t = 48 | C = 1543/100 up to d_t = 47
+      (c) largest key 2^84.000: C = 64 up to d_t = 27 | C = 256/9 up to d_t = 28 | C = 1543/100 up to d_t = 28
+      (d) rank 4, width 260: C = 64: Sent 1..8, Recomputed 1..8 | C = 256/9: Sent 1..9, Recomputed 1..9 | C = 1543/100: Sent 1..10, Recomputed 1..10
+      selected, C = 64: rank 4 d_t 8 Recomputed, carry and wrap; S = 1866692136, R = 997816050, bound = 59398441744896 (2^45.755), key = 64528422926176 (2^45.875), pricing width 260, effective width 6400000000000
+      selected, C = 256/9: rank 4 d_t 9 Recomputed, carry and wrap; S = 1866692136, R = 3991172850, bound = 53986083710976 (2^45.618), key = 54261719520608 (2^45.625), pricing width 260, effective width 6400000000000
+      selected, C = 1543/100: rank 4 d_t 10 Recomputed, carry and wrap; S = 1866692136, R = 15964600050, bound = 89144335651314 (2^46.341), key = 91256970860736 (2^46.375), pricing width 260, effective width 6400000000000
+      d_t = 21, the smallest d_t of the carry-only variant: ranks from 1 to 20 that admit it at width m + n': C = 64: 10..20 (rank 10: R = 150852995330935800, bound 2^71.406, key 2^72.000, pricing width 266) | C = 256/9: 10..20 (rank 10: R = 150852995330935800, bound 2^70.236, key 2^71.000, pricing width 266) | C = 1543/100: 10..20 (rank 10: R = 150852995330935800, bound 2^69.353, key 2^70.000, pricing width 266)
+      d_t = 47, C = 1543/100: (a) holds for carry, (b) holds, bound 2^120.182 is above the largest key: (c) fails and the schedule audit rejects
+   q32 L2 d=128 rank=7 width=128 blocks=7 family=31+0 rows=4 wrap numerator 38 bits
+      (a) carry 1..16 | carry and wrap none
+      (b) C = 64 up to d_t = 16 | C = 256/9 up to d_t = 16 | C = 1543/100 up to d_t = 16
+      (c) largest key 2^63.875: C = 64 up to d_t = 16 | C = 256/9 up to d_t = 16 | C = 1543/100 up to d_t = 16
+      (d) rank 7, width 135: C = 64: Sent 1..7, Recomputed 1..7 | C = 256/9: Sent 1..8, Recomputed 1..8 | C = 1543/100: Sent 1..8, Recomputed 1..8
+      selected, C = 64: rank 7 d_t 7 Recomputed, carry; S = 376929884, R = 316462818, bound = 7499735464832 (2^42.770), key = 8066052865772 (2^42.875), pricing width 135, effective width 6400000000000
+      selected, C = 256/9: rank 7 d_t 8 Recomputed, carry; S = 376929884, R = 1265735394, bound = 7896474509711 (2^42.844), key = 8066052865772 (2^42.875), pricing width 135, effective width 6400000000000
+      selected, C = 1543/100: rank 6 d_t 6 Recomputed, carry; S = 376929884, R = 68769904, bound = 1162237966174 (2^40.080), key = 1199025932246 (2^40.125), pricing width 134, effective width 6400000000000
+   q32 L2 d=128 rank=8 width=128 blocks=5 family=31+0 rows=11 wrap numerator 38 bits
+      (a) carry 1..16 | carry and wrap none
+      (b) C = 64 up to d_t = 16 | C = 256/9 up to d_t = 16 | C = 1543/100 up to d_t = 16
+      (c) largest key 2^63.875: C = 64 up to d_t = 16 | C = 256/9 up to d_t = 16 | C = 1543/100 up to d_t = 16
+      (d) rank 8, width 136: C = 64: Sent 1..9, Recomputed 1..9 | C = 256/9: Sent 1..10, Recomputed 1..10 | C = 1543/100: Sent 1..10, Recomputed 1..10
+      selected, C = 64: rank 8 d_t 9 Recomputed, carry; S = 1135350370, R = 4090351420, bound = 56521190560640 (2^45.684), key = 59172824724928 (2^45.750), pricing width 136, effective width 6400000000000
+      selected, C = 256/9: rank 7 d_t 8 Recomputed, carry; S = 1135350370, R = 904096710, bound = 9803848718792 (2^43.156), key = 10460376406240 (2^43.250), pricing width 135, effective width 6400000000000
+      selected, C = 1543/100: rank 7 d_t 8 Recomputed, carry; S = 1135350370, R = 904096710, bound = 5318204967104 (2^42.274), key = 5703560678796 (2^42.375), pricing width 135, effective width 6400000000000
+   q32 Linf d=128 rank=8 width=256 blocks=39 family=31+0 rows=1 wrap numerator 38 bits
+      (a) carry 1..16 | carry and wrap none
+      (b) up to d_t = 16
+      (c) largest key 260046724: up to d_t = 14
+      (d) rank 8, width 264: Sent 1..3, Recomputed 1..3
+      d_t = 0: tau_T = 453, 8 omega tau_T = 112344, key = 126852, effective width at rank 8 = 664, pricing width 256
+      d_t = 3: R_inf = 490, 8 omega R_inf = 121520, 8 omega max(tau_T, R_inf) = 121520, key = 126852, effective width at rank 8 = 664, pricing width 264: admitted
+      d_t = 4: R_inf = 968, 8 omega R_inf = 240064, 8 omega max(tau_T, R_inf) = 240064, key = 507780, effective width at rank 8 = 16, pricing width 264: rejected
+   q32 Linf d=128 rank=9 width=64 blocks=58 family=31+0 rows=1 wrap numerator 38 bits
+      (a) carry 1..16 | carry and wrap none
+      (b) up to d_t = 16
+      (c) largest key 260046724: up to d_t = 13
+      (d) rank 9, width 73: Sent 1..4, Recomputed 1..4
+      d_t = 0: tau_T = 1981, 8 omega tau_T = 491288, key = 507780, effective width at rank 9 = 243, pricing width 64
+      d_t = 4: R_inf = 1180, 8 omega R_inf = 292640, 8 omega max(tau_T, R_inf) = 491288, key = 507780, effective width at rank 9 = 243, pricing width 73: admitted
+      d_t = 5: R_inf = 2353, 8 omega R_inf = 583544, 8 omega max(tau_T, R_inf) = 583544, key = 4063108, effective width at rank 9 = 16, pricing width 73: rejected
+   q32 Linf d=128 rank=8 width=512 blocks=25 family=31+0 rows=1 wrap numerator 38 bits
+      (a) carry 1..16 | carry and wrap none
+      (b) up to d_t = 16
+      (c) largest key 260046724: up to d_t = 14
+      (d) rank 8, width 520: Sent 1..3, Recomputed 1..3
+      d_t = 0: tau_T = 378, 8 omega tau_T = 93744, key = 126852, effective width at rank 8 = 664, pricing width 512
+      d_t = 3: R_inf = 392, 8 omega R_inf = 97216, 8 omega max(tau_T, R_inf) = 97216, key = 126852, effective width at rank 8 = 664, pricing width 520: admitted
+      d_t = 4: R_inf = 775, 8 omega R_inf = 192200, 8 omega max(tau_T, R_inf) = 192200, key = 507780, effective width at rank 8 = 16, pricing width 520: rejected
+   q32 Linf d=128 rank=7 width=256 blocks=5 family=31+0 rows=1 wrap numerator 38 bits
+      (a) carry 1..16 | carry and wrap none
+      (b) up to d_t = 16
+      (c) largest key 260046724: up to d_t = 15
+      (d) rank 7, width 263: Sent 1..3, Recomputed 1..3
+      d_t = 0: tau_T = 162, 8 omega tau_T = 40176, key = 63364, effective width at rank 7 = 286, pricing width 256
+      d_t = 3: R_inf = 176, 8 omega R_inf = 43648, 8 omega max(tau_T, R_inf) = 43648, key = 63364, effective width at rank 7 = 286, pricing width 263: admitted
+      d_t = 4: R_inf = 347, 8 omega R_inf = 86056, 8 omega max(tau_T, R_inf) = 86056, key = 126852, effective width at rank 7 = 45, pricing width 263: rejected
+   q32 Linf d=128 rank=7 width=128 blocks=6 family=31+0 rows=1 wrap numerator 38 bits
+      (a) carry 1..16 | carry and wrap none
+      (b) up to d_t = 16
+      (c) largest key 260046724: up to d_t = 15
+      (d) rank 7, width 135: Sent 1..3, Recomputed 1..3
+      d_t = 0: tau_T = 170, 8 omega tau_T = 42160, key = 63364, effective width at rank 7 = 286, pricing width 128
+      d_t = 3: R_inf = 192, 8 omega R_inf = 47616, 8 omega max(tau_T, R_inf) = 47616, key = 63364, effective width at rank 7 = 286, pricing width 135: admitted
+      d_t = 4: R_inf = 380, 8 omega R_inf = 94240, 8 omega max(tau_T, R_inf) = 94240, key = 126852, effective width at rank 7 = 45, pricing width 135: rejected
+   q64 L2 d=64 rank=8 width=256 blocks=5 family=31+11 rows=15 wrap numerator 70 bits
+      (a) carry 1..48 | carry and wrap none
+      (b) C = 64 up to d_t = 48 | C = 256/9 up to d_t = 48 | C = 1543/100 up to d_t = 47
+      (c) largest key 2^84.000: C = 64 up to d_t = 27 | C = 256/9 up to d_t = 28 | C = 1543/100 up to d_t = 28
+      (d) rank 8, width 264: C = 64: Sent 1..8, Recomputed 1..8 | C = 256/9: Sent 1..9, Recomputed 1..9 | C = 1543/100: Sent 1..9, Recomputed 1..9
+      selected, C = 64: rank 8 d_t 8 Recomputed, carry; S = 2417093711, R = 1310760000, bound = 77300774551296 (2^46.136), key = 83683011249920 (2^46.250), pricing width 264, effective width 6400000000000
+      selected, C = 256/9: rank 8 d_t 9 Recomputed, carry; S = 2417093711, R = 5242920000, bound = 70594686360576 (2^46.005), key = 76737659663744 (2^46.125), pricing width 264, effective width 6400000000000
+      selected, C = 1543/100: rank 8 d_t 9 Recomputed, carry; S = 2417093711, R = 5242920000, bound = 38294859745677 (2^45.122), key = 38368829831872 (2^45.125), pricing width 264, effective width 6400000000000
+      d_t = 47, C = 1543/100: (a) holds for carry, (b) holds, bound 2^120.575 is above the largest key: (c) fails and the schedule audit rejects
+   q64 L2 d=64 rank=8 width=256 blocks=6 family=31+11 rows=3 wrap numerator 70 bits
+      (a) carry 1..48 | carry and wrap none
+      (b) C = 64 up to d_t = 48 | C = 256/9 up to d_t = 48 | C = 1543/100 up to d_t = 47
+      (c) largest key 2^84.000: C = 64 up to d_t = 27 | C = 256/9 up to d_t = 28 | C = 1543/100 up to d_t = 28
+      (d) rank 8, width 264: C = 64: Sent 1..8, Recomputed 1..8 | C = 256/9: Sent 1..9, Recomputed 1..9 | C = 1543/100: Sent 1..9, Recomputed 1..9
+      selected, C = 64: rank 8 d_t 8 Recomputed, carry; S = 2613109367, R = 1572912000, bound = 86801339066112 (2^46.303), key = 91256970860736 (2^46.375), pricing width 264, effective width 6400000000000
+      selected, C = 256/9: rank 8 d_t 9 Recomputed, carry; S = 2613109367, R = 6291504000, bound = 82064916790272 (2^46.222), key = 83683011249920 (2^46.250), pricing width 264, effective width 6400000000000
+      selected, C = 1543/100: rank 8 d_t 9 Recomputed, carry; S = 2613109367, R = 6291504000, bound = 44517011697911 (2^45.339), key = 45628485430368 (2^45.375), pricing width 264, effective width 6400000000000
+      d_t = 47, C = 1543/100: (a) holds for carry, (b) holds, bound 2^120.838 is above the largest key: (c) fails and the schedule audit rejects
 
 7  figures the spec derives (static)
    rounding loss of the key, bits of squared norm, 378 Euclidean-route matrices at C = 64: power-of-two keys mean 0.315 max 0.996 | eight keys per octave mean 0.051 max 0.125 | mean recovered 0.264

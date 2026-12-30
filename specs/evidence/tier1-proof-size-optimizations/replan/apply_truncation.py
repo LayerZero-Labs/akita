@@ -107,6 +107,7 @@ def check(rows_path, out_path):
     with open(out_path, newline="") as handle:
         written = {(r["family"], r["logical_key"]): int(r["proof_bytes"]) for r in csv.DictReader(handle, delimiter="\t")}
     assert len(rows) == len(written), (len(rows), len(written))
+    searched = sum(1 for row in rows if row["route"] == "L2")
     for row in rows:
         num, den = CONSTANTS[row["constant"]]
         inputs = {name: row[name] for name in ROW_FIELDS[3:12]}
@@ -114,8 +115,10 @@ def check(rows_path, out_path):
         for name in ("off_bytes", "best_bytes", "d_t", "mode", "saving"):
             assert str(again[name]) == row[name], (row["family"], row["logical_key"], name)
         assert written[(row["family"], row["logical_key"])] == int(row["planner_proof_bytes"]) - int(row["saving"]), row
-    print(f"{len(rows)} rows: every saving follows from its inputs at the planned rank, the search over every "
-          f"rank agrees, and proof_bytes is the planner's value minus the saving")
+    print(f"{len(rows)} rows: {searched} Euclidean-route rows, where the saving follows from the inputs at the "
+          f"planned rank and the search over every rank from 1 to 20 agrees; {len(rows) - searched} infinity-route "
+          f"rows, which the prototype leaves untruncated and does not search; on every row proof_bytes is the "
+          f"planner's value minus the saving")
 
 
 def main():

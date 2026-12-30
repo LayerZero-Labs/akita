@@ -38,10 +38,17 @@ Sections printed:
      gadget with an unrestricted stride on the nonterminal folds where Part
      4 allows one; and the direct terminals priced from their scheduled cap
      on the keys of main (Parts 1 and 4)
-  6  the drop counts at which each carry variant of Part 5 meets
-     preconditions 1 to 4, computed with unbounded integers, and the largest
-     drop count at which every checked u128 quantity of precondition 6 is
-     representable
+  6  Part 5 admission, as four separate results per terminal shape: (a) the
+     drop counts at which each carry variant meets preconditions 1 to 4,
+     computed with unbounded integers; (b) the largest drop count at which
+     every checked u128 quantity of precondition 6 is representable, for
+     each constant of Part 2; (c) the largest drop count at which the
+     pricing bound has a key in the profile's table; (d) the drop counts
+     at which the scheduled rank is admitted at that key and the width
+     m + n'. Then the candidate that the terminal search selects, with its
+     bound, key and rank, and for an infinity-route terminal the bound
+     8 omega tau_T without truncation and 8 omega max(tau_T, R_inf) at the
+     last admitted and the first rejected drop count
   7  figures that the spec derives from the above: the rounding loss of the
      Euclidean keys, the range of the Euclidean bounds, the rank frontier of
      the terminal shapes on the eighth-octave ladder, and the savings of
@@ -59,7 +66,10 @@ result. Section 4 reads the eighth-octave table for the Euclidean price
 (ladder-derived) and the estimator rows for the infinity-route rank at a
 stride (exact). Section 5 reads the estimator rows (exact) for the folds and
 the generated table of main for the terminals. Section 6 is arithmetic on
-the census shapes.
+the census shapes for (a) and (b); (c) and (d) read the eighth-octave table
+on the Euclidean route (ladder-derived) and the generated infinity-norm
+table of main, through its effective rows, on the infinity route (the keys
+of main, not the ladder of Part 1).
 
 Two counts stand for "a fold that tag 2 of Part 2 can reach". `F` is the
 number of fold challenges of the fold (census column `fold_challenges`), and
@@ -145,6 +155,12 @@ def exact_min_rank(norm, profile, d, bound, width):
 def ladder(profile, d, steps):
     """The Euclidean table with `steps` keys per octave (1, 2, 4 or 8)."""
     return [(key, widths) for key, step, widths in LADDER[(profile, d)] if step % (8 // steps) == 0]
+
+
+def spec_ladder(profile, d):
+    """The ladder of Part 1: eight keys per octave in [2^32, 2^68), powers of two outside."""
+    return [(key, widths) for key, step, widths in LADDER[(profile, d)]
+            if step % 8 == 0 or 1 << 32 <= key < 1 << 68]
 
 
 def ladder_min_rank(profile, d, bound, width, steps):
@@ -476,11 +492,11 @@ def section_4():
                     counts[(profile, "3 lower rank", gamma_name, name, "of those, at most 8 blocks")] += few_blocks
                     counts[(profile, "3 lower rank", gamma_name, name, "of those, F at most 8")] += few_challenges
                     counts[(profile, "3 lower rank", gamma_name, name, "of those, direct terminals")] += r["level"] == "T"
-                    wins[(gamma_name, name)][(profile, r["level"], d, s, width, basis, digits, rank, priced)] += 1
+                    wins[(gamma_name, name)][(profile, r["level"], d, s, width, basis, digits, int(r["chunks"]), rank, priced)] += 1
     for key in sorted(counts):
         print("   ", *key, counts[key])
     for key, shapes in sorted(wins.items()):
-        print("   ", *key, "(profile, level, d, s, width, b, digits, rank, new rank): count")
+        print("   ", *key, "(profile, level, d, s, width, b, digits, chunks, rank, new rank): count")
         for shape, count in sorted(shapes.items()):
             print("      ", shape, count)
     # Parts 3 and 4 together, on the nonterminal folds where Part 4 allows a
@@ -504,6 +520,9 @@ def section_4():
         top = basis ** (digits - 1)
         low = (top - 1) // (basis - 1)
         stride_counts[(profile, "matrices")] += 1
+        # the sample applies b >= 4 and two digits only; it does not apply the
+        # eligibility rules of Parts 3 and 4, and it includes root-level matrices
+        stride_counts[(profile, "matrices at fold level 0")] += r["level"] == "0"
         for name, num, den in CONSTANTS:
             lower = False
             for stride in sampled_strides(top):
@@ -589,14 +608,15 @@ def intervals(values):
 U128 = 1 << 128
 
 
-def checked_u128_limit(profile, route, d, rank, blocks, omega, kappa, cap_s):
+def checked_u128_limit(profile, route, d, rank, blocks, omega, kappa, cap_s, num):
     """Largest d_t at which every checked u128 quantity of Part 5 is representable.
 
     The quantities are those of the Arithmetic subsection: Delta^2 + 2, the
     product behind `mean`, R (with its intermediate product), R_inf (the
     argument of the square root), J = S + R, the collision bound
-    num * Gamma^2 * J for the largest numerator of Part 2, and the carry
-    caps. A value at or above 2^128 at any step ends the supported domain.
+    num * Gamma^2 * J for the numerator `num` of the constant, the carry
+    caps, and both sides of the last comparison of `rice`. A value at or
+    above 2^128 at any step ends the supported domain.
     """
     width_bits, theta = MODULUS[profile]
     coefficients = rank * d
@@ -610,51 +630,170 @@ def checked_u128_limit(profile, route, d, rank, blocks, omega, kappa, cap_s):
             spread = 4 * mean * isqrt_ceil(2 * coefficients)
             residual = mean + ceil_div(spread, coefficients)
             joint = cap_s + residual
-            values += [product, spread, residual, joint, 1543 * OPERATOR_BOUND[d] ** 2 * joint]
+            values += [product, spread, residual, joint, num * OPERATOR_BOUND[d] ** 2 * joint]
             f_max = math.isqrt(residual)
         else:
             argument = 3 * blocks * kappa * (delta * delta + 2)
             f_max = isqrt_ceil(argument)
             values += [argument, 8 * omega * f_max]
         q_cap = omega // 2 + 1
-        values += [theta * q_cap + f_max + delta, theta * theta * kappa]
+        variance = ceil_div((blocks + 1) * kappa, 12) + 1 + ceil_div(theta * theta * kappa, 12 * delta * delta)
+        values += [theta * q_cap + f_max + delta, theta * theta * kappa,
+                   variance * 10**8, 12863**2 * 4 ** rice_parameter(variance)]
         if max(values) >= U128:
             break
         limit = drop
     return limit
 
 
+def effective_width(profile, d, key, rank):
+    """Effective width of the eighth-octave ladder at `key` and `rank`: the largest raw width at a key >= `key`."""
+    return max((widths[rank - 1] for other, widths in ladder(profile, d, 8) if other >= key and rank <= len(widths)),
+               default=0)
+
+
 def section_6():
-    print("6  Part 5: drop counts d_t at which each carry variant meets preconditions 1 to 4,")
-    print("   computed with unbounded integers; then precondition 6, the checked u128 arithmetic")
-    print("   one line per terminal shape of the census; f_max is isqrt(R) or R_inf of that d_t")
+    import table_structure_check
+
+    print("6  Part 5: four separate results per terminal shape of the census, for d_t from 1 to W - 16")
+    print("   (a) carry inequalities: the d_t at which each carry variant meets preconditions 1 to 4, computed")
+    print("       with unbounded integers; f_max is isqrt(R) or R_inf of that d_t")
+    print("   (b) checked arithmetic: the largest d_t at which every checked u128 quantity of precondition 6 is")
+    print("       below 2^128, for each constant of Part 2 (the constant enters through num Gamma^2 J)")
+    print("   (c) table coverage: the largest d_t at which the pricing bound is at most the largest key of the")
+    print("       profile's table; Euclidean route: ceil(num Gamma^2 (S + R) / den) on the eighth-octave ladder;")
+    print("       infinity route: 8 omega max(tau_T, R_inf) on the keys of main")
+    print("   (d) complete admission: the d_t at which the scheduled rank n' is admitted at the key of that")
+    print("       bound and the width m + n' (explicit-rank admission of Part 1); Sent needs (b) to (d),")
+    print("       Recomputed also a carry variant of (a)")
+    print("   then, per constant, the candidate that the terminal search selects over every rank, with its key;")
+    print("   'wrap numerator' is the signed width W + bitlen(omega + 2) that holds Delta (c_last h) + f - Y")
+    generated = table_structure_check.load("generated_sis_table")
     shapes = collections.OrderedDict()
     for r in CENSUS:
         if r["level"] != "T":
             continue
-        key = (PROFILE[r["profile"]], r["route"], int(r["d"]), int(r["rank"]), int(r["blocks"]), r["challenge"])
+        key = (PROFILE[r["profile"]], r["route"], int(r["d"]), int(r["rank"]), int(r["width"]), int(r["blocks"]),
+               r["challenge"])
         shapes.setdefault(key, []).append(r)
-    for (profile, route, d, rank, blocks, family), rows in shapes.items():
-        r = rows[0]
-        omega, kappa = challenge(r)
+    for (profile, route, d, rank, width, blocks, family), rows in shapes.items():
+        omega, kappa = challenge(rows[0])
         width_bits, theta = MODULUS[profile]
         coefficients = rank * d
-        admissible = collections.defaultdict(list)
-        for drop in range(1, width_bits - 15):
+        drops = range(1, width_bits - 15)
+        carry = collections.defaultdict(list)
+        for drop in drops:
             if omega * (theta + (blocks << drop)) >= (1 << width_bits) - theta:
                 break
             f_max = math.isqrt(residual_cap(blocks, kappa, coefficients, drop)) if route == "L2" \
                 else residual_cap_inf(blocks, kappa, drop)
             for _, name in carry_variants(profile, drop, blocks, omega, kappa, f_max):
-                admissible[name].append(drop)
-        cap_s = max(int(x["response_l2_sq_cap"]) for x in rows) if route == "L2" else 0
-        limit = checked_u128_limit(profile, route, d, rank, blocks, omega, kappa, cap_s)
-        supported = {name: [x for x in drops if x <= limit] for name, drops in admissible.items()}
-        print(f"   {profile} {route} d={d} rank={rank} blocks={blocks} family={family}: "
-              f"preconditions 1 to 4: carry {intervals(admissible['carry'])} | "
-              f"carry and wrap {intervals(admissible['carry and wrap'])} || "
-              f"checked u128 holds up to d_t = {limit}: carry {intervals(supported.get('carry', []))} | "
-              f"carry and wrap {intervals(supported.get('carry and wrap', []))}")
+                carry[name].append(drop)
+        any_variant = set(carry["carry"]) | set(carry["carry and wrap"])
+        print(f"   {profile} {route} d={d} rank={rank} width={width} blocks={blocks} family={family} rows={len(rows)} "
+              f"wrap numerator {width_bits + (omega + 2).bit_length()} bits")
+        print(f"      (a) carry {intervals(carry['carry'])} | carry and wrap {intervals(carry['carry and wrap'])}")
+        if route == "L2":
+            cap_s = max(int(x["response_l2_sq_cap"]) for x in rows)
+            gamma = OPERATOR_BOUND[d]
+            largest = max(key for key, _ in ladder(profile, d, 8))
+            arithmetic, coverage, admission, selected = [], [], [], []
+            for name, num, den in CONSTANTS:
+                limit = checked_u128_limit(profile, route, d, rank, blocks, omega, kappa, cap_s, num)
+                arithmetic.append(f"C = {name} up to d_t = {limit}")
+                price = {drop: ceil_div(num * gamma * gamma * (cap_s + residual_cap(blocks, kappa, coefficients, drop)), den)
+                         for drop in drops}
+                covered = [drop for drop in drops if price[drop] <= largest]
+                coverage.append(f"C = {name} up to d_t = {max(covered, default=0)}")
+                budget = ladder_max_key(profile, d, rank, width + rank, 8)
+                admitted = [drop for drop in covered if drop <= limit and price[drop] <= budget]
+                admission.append(f"C = {name}: Sent {intervals(admitted)}, Recomputed "
+                                 f"{intervals(x for x in admitted if x in any_variant)}")
+                total, new_rank, drop, mode = best_truncation(profile, d, width, blocks, omega, kappa, cap_s, num, den, 8)
+                residual = residual_cap(blocks, kappa, new_rank * d, drop) if drop else 0
+                bound = ceil_div(num * gamma * gamma * (cap_s + residual), den)
+                keys = [key for key, _ in ladder(profile, d, 8)]
+                key = keys[bisect.bisect_left(keys, bound)]
+                pricing_width = width + new_rank if drop else width
+                supported = effective_width(profile, d, key, new_rank)
+                assert supported >= pricing_width
+                variant = ""
+                if mode == "Recomputed":
+                    variant = ", " + min(carry_variants(profile, drop, blocks, omega, kappa, math.isqrt(residual)))[1]
+                selected.append(f"      selected, C = {name}: rank {new_rank} d_t {drop} {mode}{variant}; S = {cap_s}, "
+                                f"R = {residual}, bound = {bound} (2^{math.log2(bound):.3f}), key = {key} "
+                                f"(2^{math.log2(key):.3f}), pricing width {pricing_width}, effective width {supported}")
+            print("      (b) " + " | ".join(arithmetic))
+            print(f"      (c) largest key 2^{math.log2(largest):.3f}: " + " | ".join(coverage))
+            print(f"      (d) rank {rank}, width {width + rank}: " + " | ".join(admission))
+            for line in selected:
+                print(line)
+            if carry["carry and wrap"]:
+                # the carry-only variant on this field: its smallest d_t, over every rank
+                first = min(carry["carry"])
+                found = []
+                for name, num, den in CONSTANTS:
+                    ranks = []
+                    for new_rank in range(1, 21):
+                        residual = residual_cap(blocks, kappa, new_rank * d, first)
+                        names = [x for _, x in carry_variants(profile, first, blocks, omega, kappa, math.isqrt(residual))]
+                        bound = ceil_div(num * gamma * gamma * (cap_s + residual), den)
+                        # the bound is above 2^68, where the ladder of Part 1 has powers of two only
+                        table = spec_ladder(profile, d)
+                        index = bisect.bisect_left([key for key, _ in table], bound)
+                        if ("carry" in names and index < len(table) and new_rank <= len(table[index][1])
+                                and table[index][1][new_rank - 1] >= width + new_rank
+                                and first <= checked_u128_limit(profile, route, d, new_rank, blocks, omega, kappa, cap_s, num)):
+                            ranks.append(new_rank)
+                    found.append(f"C = {name}: {intervals(ranks)}")
+                    if ranks:
+                        residual = residual_cap(blocks, kappa, ranks[0] * d, first)
+                        bound = ceil_div(num * gamma * gamma * (cap_s + residual), den)
+                        keys = [key for key, _ in spec_ladder(profile, d)]
+                        key = keys[bisect.bisect_left(keys, bound)]
+                        found[-1] += (f" (rank {ranks[0]}: R = {residual}, bound 2^{math.log2(bound):.3f}, "
+                                      f"key 2^{math.log2(key):.3f}, pricing width {width + ranks[0]})")
+                print(f"      d_t = {first}, the smallest d_t of the carry-only variant: ranks from 1 to 20 that admit it "
+                      f"at width m + n': " + " | ".join(found))
+            if width_bits - 16 >= 47:
+                name, num, den = CONSTANTS[-1]
+                bound = ceil_div(num * gamma * gamma * (cap_s + residual_cap(blocks, kappa, coefficients, 47)), den)
+                assert 47 in carry["carry"] and bound > largest
+                assert checked_u128_limit(profile, route, d, rank, blocks, omega, kappa, cap_s, num) >= 47
+                print(f"      d_t = 47, C = {name}: (a) holds for carry, (b) holds, bound 2^{math.log2(bound):.3f} is above "
+                      f"the largest key: (c) fails and the schedule audit rejects")
+        else:
+            tau = int(rows[0]["z_linf_cap"])
+            assert all(int(x["z_linf_cap"]) == tau for x in rows)
+            limit = checked_u128_limit(profile, route, d, rank, blocks, omega, kappa, 0, 0)
+            keys = sorted(generated[profile][d])
+            effective = table_structure_check.effective_rows(generated[profile][d])
+            bound = {drop: 8 * omega * max(tau, residual_cap_inf(blocks, kappa, drop)) for drop in drops}
+            covered = [drop for drop in drops if bound[drop] <= keys[-1]]
+
+            def admit(value):
+                key = keys[bisect.bisect_left(keys, value)]
+                return key, effective[key][rank - 1]
+
+            admitted = [drop for drop in covered if drop <= limit and admit(bound[drop])[1] >= width + rank]
+            print(f"      (b) up to d_t = {limit}")
+            print(f"      (c) largest key {keys[-1]}: up to d_t = {max(covered, default=0)}")
+            print(f"      (d) rank {rank}, width {width + rank}: Sent {intervals(admitted)}, Recomputed "
+                  f"{intervals(x for x in admitted if x in any_variant)}")
+            key, supported = admit(8 * omega * tau)
+            print(f"      d_t = 0: tau_T = {tau}, 8 omega tau_T = {8 * omega * tau}, key = {key}, "
+                  f"effective width at rank {rank} = {supported}, pricing width {width}")
+            for drop in sorted({max(admitted, default=0), max(admitted, default=0) + 1} - {0}):
+                r_inf = residual_cap_inf(blocks, kappa, drop)
+                line = (f"      d_t = {drop}: R_inf = {r_inf}, 8 omega R_inf = {8 * omega * r_inf}, "
+                        f"8 omega max(tau_T, R_inf) = {bound[drop]}, ")
+                if drop in covered:
+                    key, supported = admit(bound[drop])
+                    line += (f"key = {key}, effective width at rank {rank} = {supported}, pricing width {width + rank}: "
+                             + ("admitted" if drop in admitted else "rejected"))
+                else:
+                    line += "above the largest key: rejected"
+                print(line)
 
 
 def section_7():

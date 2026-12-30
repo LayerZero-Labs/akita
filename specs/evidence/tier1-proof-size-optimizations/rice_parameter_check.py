@@ -39,7 +39,13 @@ scheduled parameter. The script
      schedule, gives the same parameter on every one of those terminals;
   8. reads the measured payloads and checks that the canonical parameter of
      each proof is the integer rule at the measured mean square,
-     rice(ceil(||z||^2 / N)).
+     rice(ceil(||z||^2 / N));
+  9. checks the example of Invariant 1 on one infinity-route terminal of the
+     census (8,192 coordinates, cap 1,981, scheduled parameter 8, budget
+     12,288 B): the response with every coordinate equal to 512 takes
+     13,312 B at the scheduled parameter, which `main` rejects, and
+     12,288 B at parameter 9, which is canonical and fits the budget of
+     Part 6 with its header byte.
 
 It needs only the Python standard library.
 
@@ -244,11 +250,34 @@ def check_measured():
                   f"budget minus payload {budget - payload} B")
 
 
+def check_admission_example():
+    rows = []
+    with open(CENSUS) as handle:
+        for row in csv.DictReader(handle, delimiter="\t"):
+            if (row["level"], row["route"], row["z_coords"], row["z_rice_low_bits"]) == ("T", "Linf", "8192", "8"):
+                rows.append(row)
+    assert len(rows) == 1
+    row = rows[0]
+    cap, budget = int(row["z_linf_cap"]), int(row["z_bytes"])
+    assert (cap, budget) == (1981, 12288)
+    z = [512] * 8192
+    assert all(abs(v) <= cap for v in z)
+    low, high = window(8)
+    size = {k: -(-bits(z, k) // 8) for k in range(low, high + 1)}
+    assert size[8] == 13312 > budget
+    assert canonical(z, 8) == 9 and size[9] == size[10] == 12288 == budget
+    assert size[9] + 1 == budget + 1
+    print(f"{row['logical_key']}: every coordinate 512, {size[8]} B at the scheduled parameter 8 "
+          f"(budget {budget} B), {size[9]} B at the canonical parameter 9, "
+          f"{size[9] + 1} B with the header against the budget {budget + 1} B of Part 6")
+
+
 def main():
     check_threshold()
     check_canonical()
     check_census()
     check_measured()
+    check_admission_example()
     print("all checks hold")
 
 

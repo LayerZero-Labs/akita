@@ -32,6 +32,20 @@ def k(s):
     return 2 * s / (s - 1)
 
 
+def fold_nonce(set_bits, loss, security_bits=128, slack_bits=7):
+    """Target, nonce width and largest LEB128 nonce length of a fold entry.
+
+    The target is the least b with 2^set_bits * 2^b >= loss * 2^security_bits
+    (`grind_bits_for_loss`), the nonce has b + 7 bits (`pow_nonce_bits`), and
+    its LEB128 encoding has at most ceil(bits / 7) bytes (`nonce_max_bytes`).
+    """
+    target = 0
+    while (1 << (set_bits + target)) < (loss << security_bits):
+        target += 1
+    nonce = target + slack_bits if target else 0
+    return target, nonce, -(-nonce // 7)
+
+
 def main():
     rng = random.Random(7)
     for s in (2, 3, 4, 9, 49):
@@ -67,6 +81,11 @@ def main():
     print(f"sqrt(k_49) (2 + sqrt 3) = {mantel:.4f} <= 16/3 = {16 / 3:.4f}")
     print(f"max(I_9, (18/8) sqrt 3) = {three_slopes:.4f}, squared {three_slopes**2:.4f} <= 15.43")
     print(f"log2(64 / (256/9)) = {gains[0]:.3f}, log2(64 / 15.43) = {gains[1]:.3f}")
+    # Part 2: the loss factor is F, or F * 2^(F + 1) under tag 2
+    assert fold_nonce(128, 5) == (3, 10, 2) and fold_nonce(128, 5 * 2**6) == (9, 16, 3)
+    assert fold_nonce(128, 8 * 2**9)[0] - fold_nonce(128, 8)[0] == 9
+    print("fold entry, challenge set of 128 bits, F = 5: target, nonce bits, nonce bytes = "
+          f"{fold_nonce(128, 5)} at loss F and {fold_nonce(128, 320)} at loss F * 2^(F + 1)")
     print("all checks hold")
 
 

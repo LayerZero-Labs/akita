@@ -31,7 +31,10 @@ exists, that the standard output equals the saved file byte for byte:
   replan/apply_truncation.py --check
                                 replan/truncation-rows-<variant>.tsv against
                                 replan/catalog-<variant>.tsv, for the five
-                                variants with truncation
+                                variants with truncation: 581 Euclidean-route
+                                rows, searched over every rank, and 49
+                                infinity-route rows, which the prototype
+                                leaves untruncated
   extraction_constants_check.py, stride_gadget_check.py,
   rice_parameter_check.py       exit status only
 
@@ -96,6 +99,17 @@ PINNED = (
     ("exact-pricing-output.txt", "q128 terminal priced from the scheduled cap, lower rank on the keys of main 0"),
     ("exact-pricing-output.txt", "q32 terminal priced from the scheduled cap, lower rank on the keys of main 0"),
     ("exact-pricing-output.txt", "of the d in {256, 512} matrices, with a bound of 2^68 or more at some constant: 5"),
+    ("exact-pricing-output.txt", "(b) C = 64 up to d_t = 49 | C = 256/9 up to d_t = 48 | C = 1543/100 up to d_t = 47"),
+    (
+        "exact-pricing-output.txt",
+        "d_t = 47, C = 1543/100: (a) holds for carry, (b) holds, bound 2^119.959 is above the largest key: "
+        "(c) fails and the schedule audit rejects",
+    ),
+    (
+        "exact-pricing-output.txt",
+        "d_t = 5: R_inf = 2193, 8 omega R_inf = 894744, 8 omega max(tau_T, R_inf) = 894744, key = 1670760, "
+        "effective width at rank 5 = 245, pricing width 517: rejected",
+    ),
     ("byte-quantities-output.txt", "all profiles: the catalog counts the estimate on 96 of 114 terminals and the budget on 18"),
     ("byte-quantities-output.txt", "fp32: measured payload below its own row's estimate by 1953 to 1971 B"),
     ("byte-quantities-output.txt", "fp64: measured payload below its own row's estimate by 2386 to 2488 B"),
@@ -168,14 +182,22 @@ def main():
     print("ok  replan/compare_catalogs.py reproduces the 12 comparisons of replan/results.txt")
 
     # the truncation catalogs follow from the per-row inputs at the planned rank
+    searched = skipped = 0
     for variant in TRUNCATED:
-        run(
+        words = run(
             "replan/apply_truncation.py",
             "--check",
             os.path.join(HERE, "replan", f"truncation-rows-{variant}.tsv"),
             os.path.join(HERE, "replan", f"catalog-{variant}.tsv"),
-        )
-    print(f"ok  replan/apply_truncation.py --check reproduces the {len(TRUNCATED)} truncation catalogs from their rows")
+        ).split()
+        # "<rows> rows: <n> Euclidean-route rows, ...; <k> infinity-route rows, ..."
+        searched += int(words[2])
+        skipped += int(words[words.index("infinity-route") - 1])
+    assert (searched, skipped) == (581, 49), (searched, skipped)
+    print(
+        f"ok  replan/apply_truncation.py --check reproduces the {len(TRUNCATED)} truncation catalogs from their rows: "
+        f"{searched} Euclidean-route rows searched over every rank, {skipped} infinity-route rows left untruncated"
+    )
 
     # summary figures that the spec and the README quote
     pinned = PINNED + (() if skip_model else PINNED_MODEL)
