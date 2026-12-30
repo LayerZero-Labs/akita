@@ -436,7 +436,21 @@ fn audit_committed_params(
             ),
         )?,
         InnerCommitSecurityRoute::L2 { .. } if params.projected_l2.is_some() => {
-            audit_projected_l2_a_matrix(label, params, expected_a_width, dims.d_a(), policy)?;
+            let cap_z2 = params
+                .projected_response_cap()?
+                .ok_or_else(|| invalid(label, "projected L2 level without a stored form"))?;
+            let family = params
+                .own_group()
+                .fold_challenge_family(params.fold_challenge_rule())?;
+            audit_direct_l2_a_matrix(
+                label,
+                &params.inner().matrix,
+                policy,
+                dims.d_a(),
+                expected_a_width,
+                family.collision_operator_bound(),
+                cap_z2,
+            )?;
         }
         InnerCommitSecurityRoute::L2 {
             response_l2_sq_cap, ..
@@ -519,31 +533,27 @@ fn audit_committed_params(
     )
 }
 
-/// A projected-L2 level prices A at the collision operator bound of the
-/// family its stored filter draws, at the `cap_Z2` derived from its
-/// acceptance cap, over its one `Direct` shape.
-fn audit_projected_l2_a_matrix(
+/// A projected-L2 level, and a terminal reading its witness, price A at the
+/// collision operator bound `gamma` of the family they draw, at the response
+/// cap `cap`, over their one `Direct` shape.
+fn audit_direct_l2_a_matrix(
     label: &str,
-    params: &CommittedGroupParams,
-    expected_a_width: usize,
-    d_a: usize,
+    matrix: &InnerCommitMatrixParams,
     policy: &PlannerPolicy,
+    d_a: usize,
+    a_width: usize,
+    gamma: u128,
+    cap: u128,
 ) -> Result<(), AkitaError> {
-    let cap_z2 = params
-        .projected_response_cap()?
-        .ok_or_else(|| invalid(label, "projected L2 level without a stored form"))?;
-    let family = params
-        .own_group()
-        .fold_challenge_family(params.fold_challenge_rule())?;
-    let physical_response_len = expected_a_width
+    let physical_response_len = a_width
         .checked_mul(d_a)
         .ok_or_else(|| invalid(label, "A physical response length overflow"))?;
     let expected = l2_inner_matrix(
         policy,
         d_a,
-        expected_a_width,
-        family.collision_operator_bound(),
-        cap_z2,
+        a_width,
+        gamma,
+        cap,
         akita_params::PhysicalL2NormProofShape::Direct {
             physical_response_len,
         },
@@ -551,10 +561,10 @@ fn audit_projected_l2_a_matrix(
     .ok_or_else(|| {
         invalid(
             label,
-            "L2 A matrix has no secure Euclidean row at the level's response cap",
+            "L2 A matrix has no secure Euclidean row at its response cap",
         )
     })?;
-    if params.inner().matrix != expected {
+    if *matrix != expected {
         return Err(invalid(
             label,
             "L2 A matrix disagrees with canonical cap, proof shape, table, or rank",
@@ -676,28 +686,15 @@ fn audit_terminal(
             ));
         }
         let family = params.fold_challenge_family(model_state.rule)?;
-        let expected = l2_inner_matrix(
+        audit_direct_l2_a_matrix(
+            label,
+            &params.inner.matrix,
             policy,
             d,
             expected_width,
             family.collision_operator_bound(),
             cap,
-            akita_params::PhysicalL2NormProofShape::Direct {
-                physical_response_len: expected_z_coords,
-            },
-        )?
-        .ok_or_else(|| {
-            invalid(
-                label,
-                "L2 A matrix has no secure Euclidean row at the terminal's acceptance cap",
-            )
-        })?;
-        if params.inner.matrix != expected {
-            return Err(invalid(
-                label,
-                "L2 A matrix disagrees with canonical cap, proof shape, table, or rank",
-            ));
-        }
+        )?;
     } else if l2_route {
         if sparse.operator_norm_rejection(d).is_none() {
             return Err(invalid(label, "terminal L2 challenge is not certified"));

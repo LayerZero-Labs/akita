@@ -1,11 +1,5 @@
-//! The acceptance cap `Z_acc` of a projected-L2 level and the response caps
-//! derived from it: [`projected_acceptance_cap`], which defines `Z_acc` from
-//! the draw and the source energy; the plane envelopes, `cap_Z2`, the
-//! shifted envelopes and `T_max`; the honest prover's fold acceptance; and
-//! the energy `E_w` of the witness the level emits
-//! ([`ProjectedWitnessEnergies::witness`]), which the level's
-//! checks derive and from which the fold reading that witness derives its
-//! source energy `E_s` (`E_w` doubled under the tensor subfield projection).
+//! The acceptance cap `Z_acc` of a projected-L2 level, the response caps
+//! derived from it, and the energies of the witness the level emits.
 
 use super::{
     digit_norm_bound, response_shift_bound, shifted_lower_plane_cap, shifted_response_norm_cap,
@@ -88,9 +82,7 @@ impl ResponsePlaneWeights {
 impl CommittedGroupParams {
     /// The response digits `ẑ` of a projected-L2 level: `δ`, the fold-digit
     /// count, digits of the stored radix [`ProjectedL2Params::response_log_basis`];
-    /// `None` on a fold without the projected L2 norm check. The level's
-    /// shape carries them as [`ResponsePlanes`](super::ResponsePlanes), which the steps that
-    /// decompose and recompose `ẑ` read.
+    /// `None` on a fold without the projected L2 norm check.
     #[must_use]
     pub fn projected_response_digits(&self) -> Option<GadgetDigits> {
         self.projected_l2
@@ -117,11 +109,8 @@ impl CommittedGroupParams {
     /// enforces ([`ProjectedL2Shape::check_response_norm`]), or `None` on a
     /// fold without the projected L2 norm check. Every response cap derives
     /// from the stored acceptance cap `Z_acc`, and a piece whose cap is not
-    /// its envelope is rejected. It reads only the stored form and the
-    /// response digits ([`Self::projected_response_digits`]); whether the
-    /// level is admissible, one chunk and the plane partition included, is
-    /// the level checks'. The level's checks and trusted catalog admission
-    /// both read it.
+    /// its envelope is rejected. Whether the level is admissible, the plane
+    /// partition included, is the level checks'.
     ///
     /// Under the direct route every response piece's cap is `Z_acc`, and
     /// `cap_Z2 = Z_acc`. Under the digit-norm route, with `B` the response
@@ -147,11 +136,8 @@ impl CommittedGroupParams {
     /// Returns [`AkitaError::InvalidSetup`] when the level has no fold digit,
     /// its response radix is below 2 under the digit-norm route, a shifted
     /// response is on the direct route or its square sets are not whole
-    /// planes (one piece per plane, all of one span the planes divide), a
-    /// response piece's cap is not its envelope, a piece names a plane
-    /// outside the fold, or an envelope overflows `u128`, the top-plane cap's
-    /// exact cross term `4·H_low²·Z_acc·N` first. Such a level fails closed:
-    /// it has no shape and no admitted schedule carries it.
+    /// planes, a response piece's cap is not its envelope, a piece names a
+    /// plane outside the fold, or an envelope overflows `u128`.
     ///
     /// [`ProjectedL2Shape::check_response_norm`]: super::ProjectedL2Shape::check_response_norm
     pub fn projected_response_cap(&self) -> Result<Option<u128>, AkitaError> {
@@ -258,15 +244,13 @@ impl CommittedGroupParams {
     /// `T_max`, the largest `|T|` the verifier's shift check admits for the
     /// response shift of a projected-L2 level, from the stored acceptance cap
     /// `Z_acc` and the response digits; `None` on a fold without a response
-    /// shift. The level's shape, its cell bounds and trusted catalog
-    /// admission read it.
+    /// shift.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the shifted response is on
-    /// the direct route, its square sets are not whole planes (one piece per
-    /// plane, all of one span the planes divide), or the bound overflows
-    /// `u128`.
+    /// the direct route, its square sets are not whole planes, or the bound
+    /// overflows `u128`.
     pub fn projected_response_shift_bound(&self) -> Result<Option<u128>, AkitaError> {
         let (Some(stored), Some(digits)) = (&self.projected_l2, self.projected_response_digits())
         else {
@@ -313,9 +297,7 @@ pub(super) fn shifted_plane_cap(
 /// # Errors
 ///
 /// Returns [`AkitaError::InvalidSetup`] on the direct route, which has no
-/// shift, when a plane has no piece or several, a piece names a plane
-/// outside the fold, the planes' spans differ or the planes do not divide
-/// it, or a plane has no cell.
+/// shift, and when the square sets are not such planes.
 pub(super) fn shifted_plane_cells(
     stored: &ProjectedL2Params,
     digits: GadgetDigits,
@@ -422,8 +404,7 @@ pub struct ProjectedWitnessEnergies {
     /// every honest accepted attempt: the caps of its square sets, which the
     /// verifier enforces and which partition `I_Z`, `I_E` and `I_T`, plus `X²`
     /// for each other live cell at the level's witness bound `X`
-    /// ([`CommittedGroupParams::witness_coeff_abs`]). The terminal's
-    /// acceptance cap reads it.
+    /// ([`CommittedGroupParams::witness_coeff_abs`]).
     pub witness: u128,
     /// `E_h`, a bound on the squared norm of the witness the level emits on an
     /// accepted attempt of its honest prover, for completeness only: the caps

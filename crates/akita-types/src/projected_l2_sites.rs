@@ -24,8 +24,10 @@ use akita_transcript::{
 };
 use jolt_field::{CanonicalEncoding, Field};
 
-/// The stage of a level's shift message within its projected-L2 sites; the
-/// level's later message keeps stage 0.
+/// The stage of a level's message within its projected-L2 sites.
+const MESSAGE_STAGE: u32 = 0;
+
+/// The stage of a level's shift message within its projected-L2 sites.
 const SHIFT_MESSAGE_STAGE: u32 = 1;
 
 /// The stage of a level's opening shift `T_E` within its projected-L2 sites.
@@ -354,7 +356,7 @@ where
         ));
     }
     let len = u64::try_from(bytes.len())
-        .map_err(|_| AkitaError::InvalidInput("projected L2 shift length overflow".into()))?;
+        .map_err(|_| AkitaError::InvalidInput("projected L2 message length overflow".into()))?;
     state.context(ProtocolContextRecord::new(
         ProtocolSiteId {
             family: SITE_FAMILY_PROJECTED_L2,
@@ -442,13 +444,7 @@ where
     F: Field + CanonicalEncoding,
     G: GrindingReplay<State: PrivateProofChannel<F>>,
 {
-    let state = grinding.state_mut();
-    if state.is_masked() {
-        return Err(AkitaError::InvalidInput(
-            "projected L2 norm check requires a clear channel".into(),
-        ));
-    }
-    let mut bytes = match message {
+    let bytes = match message {
         Some(message) => message.encode(shape, shift)?,
         None => vec![0; shape.message_bytes()],
     };
@@ -457,23 +453,9 @@ where
             "projected L2 message is not its shape's length".into(),
         ));
     }
-    let len = u64::try_from(bytes.len())
-        .map_err(|_| AkitaError::InvalidInput("projected L2 message length overflow".into()))?;
-    state.context(ProtocolContextRecord::new(
-        ProtocolSiteId {
-            family: SITE_FAMILY_PROJECTED_L2,
-            level,
-            ..ProtocolSiteId::default()
-        }
-        .to_bytes(),
-        ProtocolMessageKind::ProofAtoms as u32,
-        len,
-        len,
-        0,
-    ));
-    state.exchange(&mut bytes)?;
-    let decoded = ProjectedL2Message::decode(shape, &bytes, shift);
-    state.guard(decoded)
+    exchange_checked(grinding, level, MESSAGE_STAGE, bytes, |bytes| {
+        ProjectedL2Message::decode(shape, bytes, shift)
+    })
 }
 
 #[cfg(all(test, feature = "prover"))]

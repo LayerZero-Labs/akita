@@ -1144,14 +1144,11 @@ mod tests {
     /// `i16` digits up to `i16::MIN` (the complement plane off x86-64), up to
     /// `i16::MAX`, and the `i8` kernel. Every challenge, one with a zero term,
     /// plans wide shifted when the shifted kernels run, so the default-tiled
-    /// fold runs the wide accumulator. Small digits also match the 8-bit
-    /// narrow path.
+    /// fold runs the wide accumulator.
     #[test]
-    fn wide_shifted_fold_matches_scalar_reference_and_8bit_path() {
+    fn wide_shifted_fold_matches_scalar_reference() {
         use super::super::sparse_mul_acc_i16_scalar;
         use crate::sources::block_digits::I16CoeffRings;
-        use crate::sources::packed_digits::PackedSignedDigits;
-        use crate::sources::witness_coeffs::CoeffView;
         use rand::{rngs::StdRng, Rng, SeedableRng};
 
         /// The fold of `blocks` blocks of `positions` rings of `cells`, with
@@ -1308,26 +1305,6 @@ mod tests {
                         wide_shifted_mul_acc(&plane.map(|v| v as i8), &i8_plans[block], acc)
                     });
                     assert_eq!(i8_got, expected, "D={D} i8 kernel");
-
-                    let packed = PackedSignedDigits::from_i8_digits_auto(
-                        cells.iter().map(|&v| v as i8).collect(),
-                    );
-                    let packed_source = packed.view().block_digits::<D>(num_rings).unwrap();
-                    let packed_got = element_partitioned_decompose_fold::<_, D>(
-                        &packed_source,
-                        &challenges,
-                        std::slice::from_ref(&(0..blocks)),
-                        positions,
-                        DigitShape {
-                            num_digits: 1,
-                            log_basis: 8,
-                        },
-                    )
-                    .unwrap()
-                    .pop()
-                    .unwrap()
-                    .centered_coeffs_owned::<D>();
-                    assert_eq!(got, packed_got, "D={D} i16 vs 8-bit path");
                 }
             }
         }

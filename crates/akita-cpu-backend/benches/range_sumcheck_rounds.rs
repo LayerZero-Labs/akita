@@ -3,7 +3,7 @@
 use akita_algebra::eq_poly::EqPolynomial;
 use akita_cpu_backend::benchmark_support::{
     DenseRelationWeights, LowBasisRangeCheckProver, PackedSignedDigits, PreparedProverLinearTerms,
-    RelationRangeImageProver, RelationWeightOracle, WitnessCoeffs,
+    RelationRangeImageProver, RelationWeightOracle,
 };
 use akita_cpu_backend::standalone::{
     recursive_witness_first_bind, recursive_witness_from_i16_coeffs,
@@ -77,7 +77,7 @@ impl Fixture {
     fn relation(&self) -> RelationRangeImageProver<F> {
         RelationRangeImageProver::new(
             F::from_u64(RELATION_BATCHING),
-            WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(self.digits.clone())),
+            PackedSignedDigits::from_i8_digits_auto(self.digits.clone()),
             &self.point,
             self.range_claim,
             BASIS,

@@ -288,12 +288,11 @@ fn stage1_prefix_aware_rounds_match_explicit_zero_padding() {
 
 #[test]
 fn stage1_prefix_x_rounds_allow_ring_bits_at_least_col_bits() {
-    // Regression test: the live-x-prefix round kernels used to assert
-    // rounds_completed < col_bits, but they run in the x phase where
-    // rounds_completed >= ring_bits, so the assert fired spuriously on the
-    // first x-phase round whenever ring_bits >= col_bits (the true invariant
-    // is rounds_completed < num_vars). Ring dimension 128 (ring_bits = 7)
-    // with 100 live columns (col_bits = 7) hits exactly that round.
+    // The live-x-prefix round kernels run in the x phase, where
+    // rounds_completed >= ring_bits, so their invariant is
+    // rounds_completed < num_vars, not < col_bits. Ring dimension 128
+    // (ring_bits = 7) with 100 live columns (col_bits = 7) reaches the first
+    // x-phase round with ring_bits >= col_bits.
     let ring_bits = 7usize;
     let live_x_cols = 100usize;
     let col_bits = live_x_cols.next_power_of_two().trailing_zeros() as usize;

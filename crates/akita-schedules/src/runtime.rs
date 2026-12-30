@@ -627,24 +627,6 @@ pub struct NonterminalLevelPayloadBytes {
     pub relation_geometry: akita_params::RelationAddressGeometry,
 }
 
-/// The relation geometry at which [`nonterminal_level_payload_bytes`]
-/// derives the proof shape of the fold `params` before `successor`.
-#[doc(hidden)]
-pub fn nonterminal_level_relation_geometry(
-    policy: &PlannerPolicy,
-    params: &CommittedGroupParams,
-    opening_layout: &OpeningClaimsLayout,
-    successor: FoldSuccessor<'_>,
-    output_witness_len: usize,
-) -> Result<akita_params::RelationAddressGeometry, AkitaError> {
-    params.relation_address_geometry(
-        opening_layout,
-        policy.claim_ext_degree,
-        successor.ring_dimension(),
-        output_witness_len,
-    )
-}
-
 /// The payload of the fold `params`, checked as a level under
 /// `opening_layout` ([`CheckedFoldLevel::new`]) as `checked_level`, before
 /// `successor`.
@@ -662,11 +644,10 @@ pub fn nonterminal_level_payload_bytes(
         FoldSuccessor::Recursive(params) => Some(params),
         FoldSuccessor::Terminal(_) => None,
     };
-    let relation_geometry = nonterminal_level_relation_geometry(
-        policy,
-        params,
+    let relation_geometry = params.relation_address_geometry(
         opening_layout,
-        successor,
+        policy.claim_ext_degree,
+        successor.ring_dimension(),
         output_witness_len,
     )?;
     let direct = checked_level
