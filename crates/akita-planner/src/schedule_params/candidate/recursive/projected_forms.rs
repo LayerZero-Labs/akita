@@ -114,7 +114,8 @@ impl ProjectedFormsCache {
         };
         // A level reading a projected-L2 witness would key that witness's
         // exact bound and energy, which states the suffix memo tells apart
-        // do not share, so its forms would never be looked up again.
+        // do not share, so a cached entry would almost never be hit (none of
+        // 33,248 lookups in `an_every_level_placement_never_worsens_the_objective`).
         if level.reads_projected_witness() {
             return derive_projected_forms(request, &level);
         }

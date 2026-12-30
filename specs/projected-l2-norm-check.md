@@ -99,7 +99,7 @@ their digits.
    verifier-side check depends on a prover storage width; the prover picks
    storage at run time from exact extrema (Prover storage). The only width rule
    is the prover admission, which limits cell bounds to the widest store:
-   `2^15 − 1`, or `2^31 − 1` with the `I32` store.
+   `2^15 − 1` (an `I32` store is remaining work, Execution).
 
 ### Non-Goals
 
@@ -123,9 +123,9 @@ their digits.
       records a proof-byte comparison against `main`.
 - [ ] A build with `projected-l2` on and only existing schedules produces no
       projected-L2 level.
-- [ ] Both end-to-end rows (Testing Strategy: `δ = 1` with `I16` cells, and
-      `δ = 2` under route (b)) prove and verify; each proof's length equals
-      `FoldProofShape::proof_bytes()`; one new golden digest row each.
+- [ ] The end-to-end schedules (Testing Strategy: End to end) prove and
+      verify; each proof's length equals `FoldProofShape::proof_bytes()`; each
+      has a golden digest row.
 - [ ] Each verifier check has a rejection test (Testing Strategy).
 - [ ] Prover weight tables equal the verifier evaluators at a random point
       (interval indicator, plane indicator, compression weight, `Πᵀλ`, the
@@ -144,8 +144,8 @@ their digits.
 - [ ] Every filtered draw of a projected-L2 level and of a terminal that
       reads a projected-L2 witness is symmetrized (Completeness: mean identity), and every other
       draw reads no trailer and keeps its challenges.
-- [ ] The route-(a) end-to-end row ends in an `I32` terminal with the
-      searched Rice width, each row's terminal width being the one the terminal
+- [ ] An end-to-end schedule ends in an `I32` terminal with the searched
+      Rice width, each schedule's terminal width being the one the terminal
       route-and-width check derives, and a schedule with shifts on `ẑ`, `ê` and
       `t̂` and a flip bit proves and verifies.
 - [ ] Guardrails hold for existing configurations (Architecture).
@@ -164,7 +164,7 @@ their digits.
   (route (a) with two pieces of `I_Z`, route (b) with a split top plane, and a
   shifted level); a linear sum violating the linear-sum check; a shift above
   `T_max`; a flip byte other than `0` or `1`; a noncanonical `T_E` or `T_T`;
-  and an altered `T`, `T_E`, `T_T` or `f` (fails Stage 2). To build: a
+  and an altered `T`, `T_E`, `T_T` or `f`. To build: a
   compression cell outside `{−1, 0}` on a compressed level.
 - **Admissibility:** one crafted schedule per admissibility check
   (Architecture) and per projected-L2 step of the audit (Audit rule), each
@@ -185,8 +185,7 @@ their digits.
   and `16`, with spec vectors of the trailer layout.
 - **Verifier contract:** decoders of the new fields under the existing fuzz
   and proptest harnesses.
-- **Storage:** `I16` and `I32` kernels against the same cells lifted to `i64`
-  or `F`, at the extreme cell values and odd lengths; transfer round trips and
+- **Storage:** `I16` kernels against the same cells lifted to `i64` or `F`, at the extreme cell values and odd lengths; transfer round trips and
   decoder refusals; the prover admission at `±X` and `X + 1`, and its refusal
   of a wide witness to every packed-only reader.
 - **Terminal encoding:** at `coeff_width = I32`, the encoding round trip, the
@@ -276,7 +275,7 @@ Next-witness cells summed over levels (prover memory proxy):
 - A finer search grid plans the one-hot Base schedule at 74,719 B, 20 B below
   the Base column.
 
-Prove and verify times await measured runs of the end-to-end rows and the
+Prove and verify times await measured runs of the end-to-end schedules and the
 planner search (Known Limitations). Each projected part costs the verifier one
 transpose evaluation (measured 0.26–0.87 ms per evaluation for domains
 2^12–2^22 on a 4-core x86 machine at the 128-bit field) and the proof one
@@ -1100,9 +1099,8 @@ accumulator, through the prover admission.
   which the `coefficient_packing` benchmark measures. Schedules whose packing
   fold reads a projected-L2 producer's witness need it (fold 1 after a
   projected-L2 fold 0, as in every provisional Storage to Shifts schedule of
-  Performance). The Stage-1 digit-range prover and the binary root have no
-  `I16` kernel; the compact quotient prefix is skipped for a non-packed store,
-  and the ordinary coefficient round serves it; tensor packing has a kernel for
+  Performance). The digit-range Stage-1 and Stage-2 provers and the binary root
+  have no `I16` kernel; tensor packing has a kernel for
   Fp64 producers. A consumer without a kernel for a store returns a typed unsupported
   error, and the prover admission keeps an `I16` store away from it. Transfer
   appends `SuccessorEncoding::SignedI16` (little endian, two bytes per
@@ -1121,16 +1119,16 @@ accumulator, through the prover admission.
   `−B ≤ c < B` (`SignedDigitBounds::fits_balanced_abs`), and every check against
   a projected-L2 producer's bound, the `I16` transfer decoder and the import of
   either store alike, is closed, `|c| ≤ X`.
-- **Wider cells.** An `I32` store with `i64` fold accumulators admits
-  deterministic cell bounds up to `2^31 − 1`. No Performance schedule needs it:
+- **Wider cells.** An `I32` store with `i64` fold accumulators would admit
+  deterministic cell bounds up to `2^31 − 1`; it is not built (Execution). No
+  Performance schedule needs it:
   the largest deterministic response-cell bound in the provisional schedules is
   29,366 (64-bit dense, Terminal width); it is needed only by a schedule whose
   deterministic cell bound exceeds `2^15 − 1`.
 - **Prover admission** holds the only width rules left, and the verifier never
   checks them. It is one comparison function in `akita-params` between those
   bounds and a capacity declared there: the widest cell store (`i16`, which
-  holds `−2^15 ≤ c < 2^15` and so a closed bound up to `2^15 − 1`, or
-  `2^31 − 1` with the `I32` store and `i64` fold accumulators), the consumers
+  holds `−2^15 ≤ c < 2^15` and so a closed bound up to `2^15 − 1`), the consumers
   without a kernel for each store, and the `i32` fold accumulator. A schedule
   is admitted only if every bound fits the widest store, a witness whose bound
   leaves the packed range reaches only consumers with a kernel for its store,
@@ -1707,8 +1705,8 @@ otherwise the group's `log_basis_open` with `num_digits_fold`. `ê` keeps
 crossing the backend trait are plain data. A projected-L2 level opens no Stage-1
 session and runs no physical-L2 engine; the binary root's shared Stage-1 and
 Stage-2 transports are not modified. Stage-2 compact kernels are exact up to
-`|w| ≤ 2^30` and bypass their pair-fold lookup table for wide coefficients; the
-`I32` store keeps cells above `2^30` off them. The audit prices a projected-L2
+`|w| ≤ 2^30` and bypass their pair-fold lookup table for wide coefficients; no
+store holds cells above `2^30`. The audit prices a projected-L2
 level's A through `collision_bound`, and its B and D at the radii of the B and
 D radii check (Audit rule). A projected root's commitment carries its
 Euclidean A and B keys in the Euclidean profile form (Commitment profile). New
@@ -1751,7 +1749,7 @@ never reads `dev-protocol` (Invariant 2).
   diffs it, and runs `catalog_security --check` on it. Step 3 of the `main` sync
   procedure in `docs/branches.md` runs the `--projected-l2` regeneration,
   because a `main` change to shared pricing can move these bytes.
-- The end-to-end rows store their one-row catalogs beside their tests, as
+- The end-to-end schedules store their one-row catalogs beside their tests, as
   `crates/akita-pcs/tests/small_modulus_root/schedule_row.json` does, and do not
   depend on the set.
 
@@ -2036,8 +2034,8 @@ cases within ±2%.
 - **Performance figures.** The Base to Shifts columns are provisional until
   re-planned with deterministic cell bounds; the Filters to Rice width columns,
   for all three configurations and with the pool-exhaustion limit enforced, are
-  pending; prove and verify times await measured runs of the end-to-end rows and
-  the planner search. The Base and Filters column definitions are revised with
+  pending; prove and verify times await measured runs of the end-to-end schedules
+  and the planner search. The Base and Filters column definitions are revised with
   the deterministic schedules, in which the Shifts and Filters schedules are
   byte-identical.
 
@@ -2064,8 +2062,10 @@ prepare. They stay on `dev` and are not proposed to `main`, an exception to
 `docs/branches.md` "Land seams on `main` first" that #538 records.
 
 The seams and the extension steps are on `dev`, behind `projected-l2` where
-they change behaviour; References lists their pull requests. Remaining:
+they change behaviour; #538 tracks their pull requests. Remaining:
 
+- the `I32` cell store, needed only by a schedule whose deterministic cell
+  bound exceeds `2^15 − 1` (Prover storage: wider cells);
 - the projected-L2 schedule set, its configs and set argument, its CI drift
   job and the sync-procedure step (Architecture: schedule artifacts);
 - the planner's rank test for packed same-shell filters and, optionally,

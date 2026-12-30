@@ -574,6 +574,35 @@ fn flipped_level(mode: RingRelationMode) -> RingSwitchLevel {
     RingSwitchLevel::new(lp, &fixture.opening)
 }
 
+/// The flip byte follows the shift and precedes the seeds:
+/// `ProjectedL2Received::receive` hands on the honest shifts, and rejects a
+/// changed byte, under which the seeds' proof of work no longer verifies, and
+/// a byte other than 0 or 1.
+#[test]
+fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
+    let level = flipped_level(RingRelationMode::QuotientLift);
+    let shape = level.shape();
+    let proven = level.prove(1);
+    let width = shape.response_shift().unwrap().shift_bytes();
+    assert_eq!(proven.proof[width], 1);
+    let receive = |tamper: &dyn Fn(&mut Vec<u8>)| {
+        let mut proof = proven.proof.clone();
+        tamper(&mut proof);
+        let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
+        let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
+        ProjectedL2Received::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
+    };
+    let honest = receive(&|_| {}).unwrap();
+    assert_eq!(honest.shifts, shifts_of(shape));
+    assert_eq!(honest.seeds, proven.seeds);
+    for byte in [0, 2] {
+        assert!(matches!(
+            receive(&|proof| proof[width] = byte),
+            Err(AkitaError::InvalidProof)
+        ));
+    }
+}
+
 /// Under `f = 1` the compression digits `y'` stand for `−y' − 1`: at each
 /// vertex of the binary check's support `I_C`, `ω₀` and `ω₁` hold minus the
 /// unflipped compression weight; off it they hold `0` and the unflipped
@@ -731,5 +760,57 @@ fn the_opening_and_inner_image_shares_are_the_relation_weight_on_their_cells() {
                 "{on_opening} {on_inner_image}"
             );
         });
+    }
+}
+
+/// The fixture's shifted level whose successor shifts its inner-image digits.
+fn carrying_level() -> RingSwitchLevel {
+    let fixture = ProjectedL2Fixture::with_form(4, 2, ProjectedL2Fixture::stored_shifted_planes);
+    let mut successor = fixture.lp.clone();
+    let mut successor_form = fixture.lp.projected_l2.clone().unwrap();
+    assert!(successor_form
+        .shift_field_segment(
+            ProjectedCells::InnerImage,
+            fixture.lp.outer().digits,
+            ProjectedL2Fixture::SEGMENT_MODULUS,
+        )
+        .unwrap());
+    successor.projected_l2 = Some(successor_form);
+    RingSwitchLevel::between(
+        fixture.lp.clone(),
+        &fixture.opening,
+        FoldPredecessor::Root,
+        Some(&successor),
+    )
+}
+
+/// The successor's `T_T` follows the shift and precedes the seeds:
+/// `ProjectedL2Received::receive` hands on the honest value, and rejects a
+/// changed one, under which the seeds' proof of work no longer verifies, and
+/// a non-canonical one.
+#[test]
+fn a_carrying_level_reads_its_successors_inner_image_shift_before_its_seeds() {
+    let level = carrying_level();
+    let shape = level.shape();
+    let proven = level.prove(1);
+    let at = shape.response_shift().unwrap().shift_bytes();
+    let receive = |tamper: &dyn Fn(&mut Vec<u8>)| {
+        let mut proof = proven.proof.clone();
+        tamper(&mut proof);
+        let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
+        let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
+        ProjectedL2Received::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
+    };
+    let honest = receive(&|_| {}).unwrap();
+    assert_eq!(
+        honest.successor_inner_image_shift(),
+        Some(F::from_u64(INNER_IMAGE_SHIFT))
+    );
+    assert_eq!(honest.seeds, proven.seeds);
+    for tamper in [
+        &(|proof: &mut Vec<u8>| proof[at] ^= 1) as &dyn Fn(&mut Vec<u8>),
+        &|proof| proof[at..at + 16].copy_from_slice(&[0xff; 16]),
+    ] {
+        assert!(matches!(receive(tamper), Err(AkitaError::InvalidProof)));
     }
 }
