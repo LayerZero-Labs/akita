@@ -57,9 +57,10 @@ pub struct Fp128DenseProjectedL2;
 
 /// [`fp128::OneHot`] with a projected-L2 placement at every fold level, B and
 /// D placed at ring dimensions 32 and 128 and offered at 32, 64 and 128, and
-/// the `I32` terminal policy. A placed level is offered its placement's
-/// rings beside the policy's B and D domains, which already hold 64, so
-/// leaving 64 out of the placement changes only the policy digest.
+/// the `I32` terminal policy. A placed level takes B and D from the policy's
+/// domains, which hold 64, up to its predecessor's rings, and from its
+/// placement's rings above them too; leaving 64 out of the placement stops a
+/// placed level from widening B or D to 64 after a narrower predecessor.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fp128OneHotProjectedL2;
 
