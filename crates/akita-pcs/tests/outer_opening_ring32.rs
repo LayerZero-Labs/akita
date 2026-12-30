@@ -60,7 +60,10 @@ impl FamilySpec for Fp64Spec {
 type Fp128Ring32 = TestFamily<Fp128Spec>;
 type Fp64Ring32 = TestFamily<Fp64Spec>;
 
-const NV: usize = 14;
+/// The fp128 case's variable count.
+const FP128_NV: usize = 14;
+/// The fp64 case's variable count; at `2^10` its plan has one level.
+const FP64_NV: usize = 12;
 const SESSION: &[u8] = b"outer-opening-ring32-e2e";
 const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();
 
@@ -70,9 +73,11 @@ type PlannedLevel = (CommitmentRingDims, CommitmentPayloadMode);
 /// Plans the single-group schedule of `Cfg`, checks that it places no
 /// projected-L2 level, and returns its folds with the trusted catalog
 /// holding it.
-fn planned_catalog<Cfg: CommitmentConfig>() -> (Vec<PlannedLevel>, TrustedScheduleCatalog<Cfg>) {
+fn planned_catalog<Cfg: CommitmentConfig>(
+    num_vars: usize,
+) -> (Vec<PlannedLevel>, TrustedScheduleCatalog<Cfg>) {
     validate_config_policy::<Cfg>(CHUNKING).unwrap();
-    let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(NV));
+    let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(num_vars));
     let policy = policy_of::<Cfg>(CHUNKING);
     assert_eq!(
         policy.sis_table_digest,
@@ -115,7 +120,8 @@ fn planned_catalog<Cfg: CommitmentConfig>() -> (Vec<PlannedLevel>, TrustedSchedu
 /// Commits one dense polynomial under `$cfg`, proves one opening, and checks
 /// that the verifier accepts it and rejects a shifted claim.
 macro_rules! roundtrip {
-    ($cfg:ty, $catalog:expr) => {{
+    ($cfg:ty, $catalog:expr, $num_vars:expr) => {{
+        const NV: usize = $num_vars;
         type Cfg = $cfg;
         type F = <Cfg as CommitmentConfig>::Field;
         type E = <Cfg as CommitmentConfig>::ExtField;
@@ -181,7 +187,7 @@ macro_rules! roundtrip {
 #[test]
 fn fp128_ring32_outer_and_opening_commit_open_and_verify() {
     common::run_on_large_stack(|| {
-        let (levels, catalog) = planned_catalog::<Fp128Ring32>();
+        let (levels, catalog) = planned_catalog::<Fp128Ring32>(FP128_NV);
         assert!(
             levels.iter().any(|(dims, _)| dims.d_b() == 32),
             "{levels:?}"
@@ -190,7 +196,7 @@ fn fp128_ring32_outer_and_opening_commit_open_and_verify() {
             levels.iter().any(|(dims, _)| dims.d_d() == 32),
             "{levels:?}"
         );
-        roundtrip!(Fp128Ring32, catalog);
+        roundtrip!(Fp128Ring32, catalog, FP128_NV);
     });
 }
 
@@ -200,7 +206,7 @@ fn fp128_ring32_outer_and_opening_commit_open_and_verify() {
 #[test]
 fn fp64_ring32_outer_and_opening_use_raw_payloads_and_verify() {
     common::run_on_large_stack(|| {
-        let (levels, catalog) = planned_catalog::<Fp64Ring32>();
+        let (levels, catalog) = planned_catalog::<Fp64Ring32>(FP64_NV);
         let narrow = |(dims, _): &PlannedLevel| dims.d_b() == 32 || dims.d_d() == 32;
         assert!(levels.iter().skip(2).any(narrow), "{levels:?}");
         assert!(!levels.iter().take(2).any(narrow), "{levels:?}");
@@ -211,6 +217,6 @@ fn fp64_ring32_outer_and_opening_use_raw_payloads_and_verify() {
                 .all(|&(_, mode)| mode == CommitmentPayloadMode::Raw),
             "{levels:?}"
         );
-        roundtrip!(Fp64Ring32, catalog);
+        roundtrip!(Fp64Ring32, catalog, FP64_NV);
     });
 }
