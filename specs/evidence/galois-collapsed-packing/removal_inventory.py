@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""File inventory and identifier check for step 6 of the spec, which removes
+"""File inventory and removal check for step 6 of the spec, which removes
 `EvaluationTrace`, the tensor source encoding, and the extension opening
 reduction.
+
+Scope. Every mode reads the tracked Rust files of the whole repository: the
+crates under `crates/`, the fuzz targets under `fuzz/`, the profiling
+harnesses under `profile/`, and any other tracked `*.rs` file. It does not
+read files that are not Rust (the Book, the specs, scripts); the doc
+guardrails check those for dead symbols.
 
 Default mode: the inventory. It lists every file the removal deletes or
 partly deletes, with its line count on the checked-out commit and its class:
@@ -9,18 +15,31 @@ partly deletes, with its line count on the checked-out commit and its class:
   whole   a source file the removal deletes whole;
   test    a test, bench, or benchmark-support file the removal deletes whole;
   shared  a file that also holds code that stays. Its line count is an upper
-          bound on what the removal takes from it.
+          bound on what the removal takes from it. Step 6 renames it to the
+          path that `RENAMED` gives.
 
-It fails if a listed file is missing, or if a tracked file under `crates/`
-whose path has one of the removed module names is not listed. Branches inside
-other shared files (schedule validation, the grinding plan, proof-size
-pricing, the planner) are not counted.
+It fails if a listed file is missing, if a tracked Rust file whose path has
+one of the removed module names is not listed, or if the rename target of a
+shared file already exists. Branches inside other shared files (schedule
+validation, the grinding plan, proof-size pricing, the planner) are not
+counted.
 
 `--identifiers`: the removed names, matched as whole identifier components,
 never as substrings. `eor` matches `eor_sites`, `append_eor`, and `EorPlan`,
 and does not match `reordered`. It prints, per name, how many identifiers in
-tracked Rust files contain it. `--check-removed` runs the same search and
-fails if any is left; it is the check step 6 must pass.
+tracked Rust files contain it.
+
+`--check-removed`: the check step 6 must pass. It prints the same table and
+fails unless all of these hold:
+
+- no removed name is left in any identifier of a tracked Rust file;
+- every `whole` and `test` file of the inventory is deleted;
+- every `shared` file is gone from its old path, and its rename target
+  exists;
+- no tracked Rust file has a removed module name in its path.
+
+A file counts as present when git tracks it and it exists in the working
+tree.
 
 Run from anywhere inside the repository:
 
@@ -53,6 +72,15 @@ INVENTORY = [
     ("shared", "crates/akita-cpu-backend/src/opaque/sumcheck/relation_range_image/evaluation_trace.rs"),
     ("shared", "crates/akita-cpu-backend/src/opaque/sumcheck/relation_range_image/evaluation_trace/tests.rs"),
 ]
+
+# Step 6 keeps the packing code of each shared file and moves it to the path
+# on the right, named after `PreparedProverLinearTerms`, which stays.
+RELATION_RANGE_IMAGE = "crates/akita-cpu-backend/src/opaque/sumcheck/relation_range_image"
+RENAMED = {
+    f"{RELATION_RANGE_IMAGE}/evaluation_trace.rs": f"{RELATION_RANGE_IMAGE}/prepared_linear_terms.rs",
+    f"{RELATION_RANGE_IMAGE}/evaluation_trace/tests.rs":
+        f"{RELATION_RANGE_IMAGE}/prepared_linear_terms/tests.rs",
+}
 
 # A path belongs to the removal when one of its components, without `.rs`,
 # is one of these module names.
@@ -107,12 +135,14 @@ def is_removal_path(path):
     )
 
 
-def tracked(root, *patterns):
+def tracked_rust_files(root):
+    """Tracked `*.rs` files of the whole repository that exist in the
+    working tree."""
     out = subprocess.run(
-        ["git", "-C", root, "ls-files", "--", *patterns],
+        ["git", "-C", root, "ls-files", "--", "*.rs"],
         check=True, capture_output=True, text=True,
     ).stdout
-    return [line for line in out.splitlines() if line]
+    return [line for line in out.splitlines() if line and os.path.exists(os.path.join(root, line))]
 
 
 def line_count(root, path):
@@ -120,11 +150,36 @@ def line_count(root, path):
         return sum(1 for _ in handle)
 
 
-def inventory(root):
+def unlisted_removal_paths(paths):
+    """Paths with a removed module name that the inventory does not list."""
     listed = {path for _, path in INVENTORY}
-    unlisted = [path for path in tracked(root, "crates") if is_removal_path(path) and path not in listed]
+    return [path for path in paths if is_removal_path(path) and path not in listed]
+
+
+def file_failures(paths):
+    """What `--check-removed` reports about files, given the present Rust
+    files: a listed file that is still there, a shared file whose rename
+    target is missing, and any other path with a removed module name."""
+    present = set(paths)
+    failures = []
+    for _, path in INVENTORY:
+        if path in present:
+            failures.append(f"still present: {path}")
+        target = RENAMED.get(path)
+        if target is not None and target not in present:
+            failures.append(f"rename target missing: {target}")
+    failures += [f"removed module name in a path: {path}" for path in unlisted_removal_paths(paths)]
+    return failures
+
+
+def inventory(root):
+    paths = tracked_rust_files(root)
+    unlisted = unlisted_removal_paths(paths)
     if unlisted:
         sys.exit("not in the inventory: " + ", ".join(unlisted))
+    taken = [target for target in RENAMED.values() if target in paths]
+    if taken:
+        sys.exit("rename target already exists: " + ", ".join(taken))
     totals = {}
     print("class\tlines\tpath")
     for kind, path in INVENTORY:
@@ -144,7 +199,7 @@ def inventory(root):
 def identifier_census(root):
     """name -> (identifier occurrences, files, a few distinct identifiers)."""
     found = {name: [0, set(), set()] for name in REMOVED_NAMES}
-    for path in tracked(root, "*.rs"):
+    for path in tracked_rust_files(root):
         with open(os.path.join(root, path), encoding="utf-8", errors="replace") as handle:
             text = handle.read()
         for identifier in IDENTIFIER.findall(text):
@@ -163,9 +218,14 @@ def identifiers(root, fail_if_present):
         occurrences, files, distinct = found[name]
         examples = ", ".join(sorted(distinct)[:4])
         print(f"{name}\t{occurrences}\t{len(files)}\t{len(distinct)}\t{examples}")
+    if not fail_if_present:
+        return
+    failures = file_failures(tracked_rust_files(root))
     left = sum(occurrences for occurrences, _, _ in found.values())
-    if fail_if_present and left:
-        sys.exit(f"{left} removed identifiers are still present")
+    if left:
+        failures.append(f"{left} removed identifiers are still present")
+    if failures:
+        sys.exit("\n".join(failures))
 
 
 def self_test():
@@ -212,7 +272,37 @@ def self_test():
     assert not is_removal_path("crates/a/src/offset_eq/tensor_pair/mod.rs")
     assert not is_removal_path("crates/a/src/reorder.rs")
     assert not is_removal_path("crates/a/src/trace_weight/mod.rs")
+    assert not is_removal_path("fuzz/src/targets/challenges.rs")
+    assert is_removal_path("fuzz/src/targets/eor.rs")
+    assert is_removal_path("profile/akita-recursion/glue/src/wire/evaluation_trace.rs")
     assert len({path for _, path in INVENTORY}) == len(INVENTORY)
+
+    # the rename covers exactly the shared files, and no target would itself
+    # be a removal path or collide with a listed file
+    listed = [path for _, path in INVENTORY]
+    shared = [path for kind, path in INVENTORY if kind == "shared"]
+    assert sorted(RENAMED) == sorted(shared)
+    for target in RENAMED.values():
+        assert not is_removal_path(target) and target not in listed, target
+    assert len(set(RENAMED.values())) == len(RENAMED)
+
+    # the file part of `--check-removed`
+    kept = ["crates/a/src/lib.rs", "fuzz/src/targets/challenges.rs"]
+    renamed = sorted(RENAMED.values())
+    assert file_failures(kept + renamed) == []
+    # nothing done yet: every listed file is present and no target exists
+    failures = file_failures(kept + listed)
+    assert len(failures) == len(listed) + len(RENAMED), failures
+    # one deleted file left behind
+    assert file_failures(kept + renamed + [listed[0]]) == [f"still present: {listed[0]}"]
+    # a shared file deleted and not renamed, or copied and not moved
+    assert file_failures(kept + renamed[1:]) == [f"rename target missing: {renamed[0]}"]
+    assert file_failures(kept + renamed + [shared[0]]) == [f"still present: {shared[0]}"]
+    # a new file under a removed module name, inside or outside `crates/`
+    for path in ("crates/a/src/eor_plans.rs", "fuzz/src/targets/evaluation_trace.rs"):
+        assert file_failures(kept + renamed + [path]) == [f"removed module name in a path: {path}"]
+        assert unlisted_removal_paths([path]) == [path]
+    assert unlisted_removal_paths(listed) == []
     print("self-test ok")
 
 

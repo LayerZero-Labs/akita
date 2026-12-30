@@ -92,6 +92,12 @@ proportional partition. An artifact stores its rows in row-digest order;
 the script takes each row's logical key from the catalog rows of the same
 family sorted by `row_digest` and checks the counts.
 
+Two columns describe padding under the collapsed layout. `padding` is 1
+when some D source unit of the fold has an unused block slot and 0
+otherwise. `unused_slots` counts them: the block slots of the D source
+units that hold no block, summed over the fold's groups, claims, chunks,
+and digits. Each unused slot is `s` zero coordinates of the D source.
+
 It needs only the Python standard library:
 
 ```text
@@ -101,8 +107,9 @@ python3 specs/evidence/galois-collapsed-packing/d_width_census.py --self-test
 
 The self-test covers inherited chunk ends that differ from the
 proportional partition (75 blocks in 8 chunks with two slots per unit: 41
-units against 40), a geometry where `d_D` does not divide `k s`, and
-padding in a single chunk.
+units against 40), a geometry where `d_D` does not divide `k s`, padding
+in a single chunk, and the unused-slot count (the units of a chunk times
+the slots per unit, less the unused slots, is the chunk's block count).
 
 `d-width-census-72d0519a4.tsv` is its output on `main` at `72d0519a4`. On
 that commit:
@@ -113,6 +120,7 @@ that commit:
 | Artifact width equals the historical layout | 38 | 54 | 186 |
 | Artifact width equals the collapsed layout | 0 | 0 | 186 |
 | Folds with padding under the collapsed layout | 10 | 11 | 0 |
+| Unused block slots under the collapsed layout, summed | 148 | 212 | 0 |
 | Multi-chunk packing folds | 0 | 0 | 80 |
 | D ring columns in the artifact, summed | 113,162 | 284,092 | 32,479,331 |
 | D ring columns under the collapsed layout, summed | 28,332 | 142,152 | 32,479,331 |
@@ -123,7 +131,7 @@ exercised only by the self-test.
 
 `--summary` prints, per profile, what the spec's Performance section
 quotes: the number of packing folds and of folds with padding, the summed
-D ring columns under both layouts, the smallest and largest per-fold ratio
+unused block slots, the summed D ring columns under both layouts, the smallest and largest per-fold ratio
 of the two widths, and, for the terminals of each security route, the
 A-ring dimension, the live block counts, and the partial-opening payload
 that the terminal sends today in base-field elements and bytes. It also
@@ -141,29 +149,90 @@ for `B` live blocks. The spec's packing terminal sends `(B - 1) s`.
 ## Opening-method census
 
 `opening_method_census.py` reads the `policy` column of
-`artifacts/schedule-catalog.tsv`. It parses every level, every group
-record (`witness=`, `preN=`, `prefix=`), and the terminal record on its
-own, and rejects a record with a missing, repeated, or unknown field. It
-checks the catalog against one of three formats, which the spec's
-"Catalog report" section defines:
+`artifacts/schedule-catalog.tsv` and joins every row to its schedule in
+`artifacts/schedules/*.aks`. It parses every level, every group record
+(`witness=`, `preN=`, `prefix=`), and the terminal record on its own, and
+rejects a record with a missing, repeated, or unknown field.
+
+*The join.* An artifact stores its rows in row-digest order. The script
+sorts the catalog rows of each family by `row_digest` and pairs them with
+the artifact's rows in order. From the artifact row it reads what the
+policy text does not print: per level, the witness lengths, the chunk
+count, the number of groups, the fold basis, and the aggregate opening.
+The aggregate opening follows `catalog_policy_report`: one claim of arity
+`ceil(log2(in))` for the level's own witness, plus every polynomial of
+every preceding group at that group's arity. Every mode then requires:
+
+- a catalog with at least one row and no repeated `(family, logical_key)`;
+- the same families in the catalog and in the artifact directory, and the
+  same number of rows per family;
+- the artifact `protocol_epoch` of the mode: 6 for the base catalog,
+  `N + 5` after step `N` for `N` from 2 to 5, and 11 after step 6. The
+  record formats of steps 2, 3, and 4 are the same text, and the epoch is
+  what makes each step's mode reject the catalog of another step;
+- per level, `in`, `out`, the chunk count, and the number of group records
+  equal to the artifact's; the terminal's `input` equal to the artifact's;
+  and the `fold_levels` column equal to the number of levels plus one;
+- a chunk count of at least one at every level;
+- `eor=` equal to the reduction's price for the aggregate opening of an
+  evaluation-trace consumer with `k > 1`, and zero otherwise. The price is
+  `16 (claims (k + 1) + 2 (arity - log2 k))` bytes
+  (`extension_opening_reduction_proof_bytes`). An fp32 level that opens
+  its witness and a setup prefix at arity 18 has two claims and costs 672
+  bytes, and not the one-claim 592;
+- for a record on the L2 route, the conditions of
+  `selective_l2_inner_matrix` and a certified family: level 3 or later,
+  one chunk, one claim, a fold basis of at least 8, and a route dimension
+  of 64 or 128. A terminal's level is the number of nonterminal levels,
+  so an L2 terminal that follows only levels 0 and 1 is rejected.
+
+*The formats.* It checks the catalog against one of three formats, which
+the spec's "Catalog report" section defines:
 
 | Mode | Catalog | What it requires beyond the format |
 |---|---|---|
 | `--mode historical` (default) | the base commit | `k s` divides `d_A` at a packing record; every reduced-evaluation fold is an evaluation-trace fold; every packing fold is on the Linf route; the terminal is an evaluation-trace terminal |
-| `--mode transition --step N`, `N` in 2 to 5 | after step `N` of the spec | step 2: `k s` divides `d_A`; from step 3: `s` divides `d_A`; from step 4: a packing fold may use reduced evaluation (`quotient=0`) and the L2 route; step 5: the terminal may be a packing terminal and its record carries `s=`. The `src=` and `eor=` fields must match the record's own method |
+| `--mode transition --step N`, `N` in 2 to 5 | after step `N` of the spec | step 2: `k s` divides `d_A`; from step 3: `s` divides `d_A`; from step 4: a packing fold may use reduced evaluation (`quotient=0`) and the L2 route; step 5: the terminal may be a packing terminal and its record carries `s=`. The `src=` field must match the record's own method |
 | `--mode final` | after step 6 | every group and the terminal use packing; no `src=` and no `eor=` field |
 
-`--packing-only`, with `--mode transition`, also fails if any group or
-terminal still selects the evaluation trace. The spec requires that check
-on the step-5 catalog before step 6 starts. `--catalog PATH` reads another
-catalog file.
+`--catalog PATH` reads another catalog file and `--schedules DIR` another
+artifact directory.
 
-In historical mode the script prints a summary. Per row it counts the
-folds of each opening method and relation mode, sums the fixed message
-bytes of the extension opening reduction at nonterminal folds and at the
-terminal (the `eor=` fields), and subtracts the largest collapse charge:
-one collapse message per fold and one at the terminal (98 bytes at
-`k = 4`, 34 at `k = 2`, each with the largest nonce). The summary line
+*The step-6 precondition.* `--packing-only`, with `--mode transition`, is
+the one acceptance rule for the step-5 catalog before step 6 starts. It
+passes exactly when the rows that still have an evaluation-trace record
+are the rows of the exception list. `--exceptions FILE` names the list;
+without it the list is empty. The checked-in list is
+`step6-exceptions.tsv`. It has a header and no row at this revision, and
+the step-6 PR adds a row only for a decision a maintainer has recorded.
+Its columns:
+
+| Column | Content |
+|---|---|
+| `family`, `logical_key` | the catalog row |
+| `step5_proof_bytes` | the row's `proof_bytes` in the step-5 catalog |
+| `forced_packing_proof_bytes` | the planner's proof bytes for the same key when it may select only packing |
+| `decision` | where the maintainer recorded the decision, for example the PR comment's URL |
+
+The check fails on a row with an evaluation-trace record that the list
+does not name, on a listed row that is not in the catalog or no longer
+has an evaluation-trace record, on a `step5_proof_bytes` that differs
+from the catalog's `proof_bytes`, on a repeated row, on a size that is
+not a number, on an empty `decision`, and on a file whose columns are
+not these five.
+
+`--mode final --exceptions FILE` checks the same list against the step-6
+catalog. Every listed row must be in that catalog, and its `proof_bytes`
+must equal the entry's `forced_packing_proof_bytes`. A difference means
+the maintainer decided on a size that step 6 did not produce, and the
+check fails.
+
+*The summary.* In historical mode the script prints a summary. Per row it
+counts the folds of each opening method and relation mode, sums the fixed
+message bytes of the extension opening reduction at nonterminal folds and
+at the terminal (the `eor=` fields), and subtracts the largest collapse
+charge: one collapse message per fold and one at the terminal (98 bytes
+at `k = 4`, 34 at `k = 2`, each with the largest nonce). The summary line
 "net bytes saved at unchanged geometry" is that difference. It is not a
 net proof-size change: the `eor=` field does not include the reduction's
 own grinding nonces, and the planner re-selects every geometry after the
@@ -171,32 +240,58 @@ change.
 
 `--grinding-entries` counts those nonces. Per profile it prints how many
 grinding-plan entries of the reduction the spec removes (one for the
-opening point and one per sum-check round, each with one nonce in the
-proof) and how many collapse entries it adds. It counts entries and does
-not price their nonce bytes.
+opening point, one for the claim batch when the opening has several
+claims, and one per sum-check round, each with one nonce in the proof)
+and how many collapse entries it adds. It counts entries and does not
+price their nonce bytes.
 
 ```text
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --rows
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --grinding-entries
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 4
-python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 5 --packing-only
-python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode final
+python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 5 --packing-only --exceptions specs/evidence/galois-collapsed-packing/step6-exceptions.tsv
+python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode final --exceptions specs/evidence/galois-collapsed-packing/step6-exceptions.tsv
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --self-test
 ```
 
 `opening-method-census-72d0519a4.txt` is the summary and
 `opening-method-grinding-entries-72d0519a4.txt` the `--grinding-entries`
-output on `main` at `72d0519a4`. On that commit the transition and final
-modes reject the catalog, as they must, because it is in the base format.
+output on `main` at `72d0519a4`. No evaluation-trace level of that
+catalog opens a setup prefix; every reduction there therefore has one
+claim. On that commit the transition and final modes reject the catalog, as they
+must: its artifacts carry epoch 6.
 
-The self-test builds catalogs in every format and runs accepting and
-rejecting fixtures for every mode, including a reduced-evaluation packing
-fold, a packing fold on the L2 route, a packing terminal with `s = d_A`
-and with `s < d_A`, a leftover `src=` or `eor=` field in final mode, and a
-catalog of one step read in the mode of another. The transition and final
-modes are tested on these fixtures only, because no catalog of steps 2 to
-6 exists yet.
+The self-test builds catalog rows and matching artifact rows in every
+format and runs accepting and rejecting fixtures for every mode. Besides
+the format checks (a reduced-evaluation packing fold, a packing fold on
+the L2 route, a packing terminal with `s = d_A` and with `s < d_A`, a
+leftover `src=` or `eor=` field in final mode) it has these fixtures:
+
+| Fixture | Result |
+|---|---|
+| Step-5 packing terminal on the L2 route after only levels 0 and 1 | rejected: the terminal's level is 2 |
+| The same terminal on the Linf route | accepted |
+| A packing level with `chunks=0@0` | rejected |
+| A valid step-2 catalog read as step 3 or as step 4 | rejected: artifact epoch 7 |
+| Every step's catalog read as each other step | rejected |
+| A catalog with a header and no row, under `--packing-only` | rejected |
+| fp32 evaluation-trace witness and setup prefix, arity 18, two claims, `eor=592` | rejected |
+| The same level with `eor=672` | accepted |
+| The same level with a prefix of arity 19 (`eor=704`) or three prefix polynomials (`eor=832`) | accepted |
+| An L2 record with fold basis 4, at a fold and at the terminal | rejected |
+| An L2 level that also opens a setup prefix (two claims) | rejected |
+| A level whose `in`, group count, or level count differs from its artifact row | rejected |
+| A repeated logical key, a family with no artifact or no catalog row, a wrong `fold_levels`, a repeated row digest | rejected |
+| Artifact rows in catalog order and not in digest order | rejected |
+| `--packing-only` with one evaluation-trace row and no exception | rejected |
+| The same with that row listed and the right `step5_proof_bytes` | accepted |
+| An exception with wrong bytes, no decision, a size that is not a number, a repeated row, or a row with no evaluation-trace record | rejected |
+| Final mode with a listed row whose `forced_packing_proof_bytes` equals the catalog's `proof_bytes` | accepted |
+| Final mode with a listed row whose predicted size differs, a listed row that is not in the catalog, or a repeated row | rejected |
+
+The transition and final modes are tested on these fixtures only, because
+no catalog of steps 2 to 6 exists yet.
 
 ## Removal inventory
 
@@ -204,9 +299,22 @@ modes are tested on these fixtures only, because no catalog of steps 2 to
 counts their lines at the checked-out commit. Each file has a class:
 `whole` (deleted whole), `test` (tests and benchmarks of the removed code,
 deleted whole), or `shared` (a file that packing also uses, from which only
-the evaluation-trace items leave). It fails if a listed file is missing,
-or if a tracked file under `crates/` has a removed module name in its path
-and is not listed.
+the evaluation-trace items leave). Step 6 renames each shared file after
+`PreparedProverLinearTerms`, which stays:
+
+| Shared file under `crates/akita-cpu-backend/src/opaque/sumcheck/relation_range_image/` | After step 6 |
+|---|---|
+| `evaluation_trace.rs` | `prepared_linear_terms.rs` |
+| `evaluation_trace/tests.rs` | `prepared_linear_terms/tests.rs` |
+
+*Scope.* Every mode reads the tracked Rust files of the whole repository:
+the crates, the fuzz targets under `fuzz/`, the profiling harnesses under
+`profile/`, and any other tracked `*.rs` file. It reads no other file
+type; the doc guardrails check the Book and the specs for dead symbols.
+
+The inventory fails if a listed file is missing, if a tracked Rust file
+has a removed module name in its path and is not listed, or if a rename
+target already exists.
 
 ```text
 python3 specs/evidence/galois-collapsed-packing/removal_inventory.py
@@ -215,11 +323,22 @@ python3 specs/evidence/galois-collapsed-packing/removal_inventory.py --check-rem
 python3 specs/evidence/galois-collapsed-packing/removal_inventory.py --self-test
 ```
 
-`--identifiers` counts the removed names in the tracked Rust files under
-`crates/`. It splits every identifier into its words, at underscores and
-at case changes, and matches a removed name as a whole run of words:
-`reorder` and `error` do not match `eor`. `--check-removed` exits with an
-error while any removed name is present; the step-6 PR must pass it.
+`--identifiers` counts the removed names in the tracked Rust files. It
+splits every identifier into its words, at underscores and at case
+changes, and matches a removed name as a whole run of words: `reorder`
+and `error` do not match `eor`. On `72d0519a4` the names also occur
+outside `crates/`: `fuzz/src/targets/challenges.rs` uses
+`FoldChallengeDrawDomain::EvaluationTrace`, and
+`profile/akita-recursion/glue/src/wire/tests.rs` uses
+`GroupOpeningPlan::evaluation_trace`.
+
+`--check-removed` is the check the step-6 PR must pass. It fails unless
+all of these hold: no removed name is left in an identifier; every
+`whole` and `test` file is deleted; each shared file is gone from its old
+path and its rename target exists; and no tracked Rust file has a removed
+module name in its path. The self-test covers each of these failures on
+lists of paths, and keeps the tests that a removed name matches whole
+words and never a substring.
 
 `removal-inventory-72d0519a4.txt` and `removal-identifiers-72d0519a4.tsv`
 are the outputs of the first two commands on `main` at `72d0519a4`: 3,816

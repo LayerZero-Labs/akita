@@ -2,10 +2,39 @@
 """Check the opening methods of every catalog row, and count what the full
 scope of the spec changes in fixed proof bytes at unchanged geometry.
 
-Reads the `policy` column of `artifacts/schedule-catalog.tsv`. It parses every
-level, every group record (`witness=`, `preN=`, `prefix=`) and the terminal
-record on its own, and rejects a record with a missing, repeated, or unknown
-field. It has three modes, one per catalog format of
+Reads the `policy` column of `artifacts/schedule-catalog.tsv` and joins every
+row to its schedule in `artifacts/schedules/*.aks`. It parses every level,
+every group record (`witness=`, `preN=`, `prefix=`) and the terminal record
+on its own, and rejects a record with a missing, repeated, or unknown field.
+
+The join gives what the policy text does not print. The `.aks` rows of one
+family are stored in row-digest order, so the script sorts the family's
+catalog rows by `row_digest` and pairs them in order. From each artifact row
+it reads, per level, the witness lengths, the chunk count, the number of
+groups, the aggregate opening (the claim count and the largest arity over
+the level's own witness and its preceding groups), and the fold basis. Every
+mode requires:
+
+- a catalog with at least one row, and no repeated `(family, logical_key)`;
+- the same set of families in the catalog and in the artifact directory,
+  and the same number of rows per family;
+- the artifact's `protocol_epoch` of the mode: 6 for the base catalog,
+  `N + 5` after step `N` for `N` from 2 to 5, and 11 after step 6. A catalog
+  of one step is therefore rejected under every other step;
+- per level, the catalog's `in`, `out`, chunk count, and number of group
+  records equal to the artifact's, and `fold_levels` equal to the number of
+  levels plus the terminal;
+- a chunk count of at least one at every level;
+- for an `EvaluationTrace` consumer with `k > 1`, `eor=` equal to
+  `extension_opening_reduction_proof_bytes` of the level's aggregate
+  opening: `16 * (claims * (k + 1) + 2 * (arity - log2 k))`. A level that
+  opens its witness and a setup prefix has two claims;
+- for the L2 route, the conditions of `selective_l2_inner_matrix`: level 3
+  or later (the terminal's level is the number of nonterminal levels), one
+  chunk, one claim, a fold basis of at least 8, and a certified challenge
+  family at the route's dimension.
+
+It has three modes, one per catalog format of
 `specs/galois-collapsed-packing.md` (section "Catalog report"):
 
 historical (default)
@@ -18,7 +47,9 @@ historical (default)
     - the fixed message bytes of the extension opening reduction at
       nonterminal folds and at the terminal (`eor=` fields), which the spec
       removes. The `eor=` field does not include the reduction's own grinding
-      nonces (`--grinding-entries` counts them);
+      nonces (`--grinding-entries` counts them: one for the opening point,
+      one for the claim batch when the opening has several claims, and one
+      per sum-check round);
     - the largest collapse charge the spec adds: one message per fold and one
       at the terminal when the extension degree `k` is above one, each
       `2(k - 1)` elements of 16 bytes plus a nonce of at most two bytes;
@@ -37,15 +68,29 @@ transition, with `--step 2`, `3`, `4`, or `5`
     reduced evaluation (`quotient=0`) and on the L2 route; step 5 also
     permits a packing terminal, and the terminal record carries `s=`. In
     every step the source encoding of a level must be the one its own
-    opening method reads, and `eor=` must be the reduction's price for an
-    `EvaluationTrace` consumer with `k > 1` and zero otherwise.
-    `--packing-only` also fails on any `EvaluationTrace` record, which is
-    the precondition of step 6.
+    opening method reads.
+
+    `--packing-only` is the precondition of step 6. It passes exactly when
+    the rows that still have an `EvaluationTrace` record are the rows of
+    the exception list (`--exceptions FILE`, a TSV with the columns
+    `family`, `logical_key`, `step5_proof_bytes`,
+    `forced_packing_proof_bytes`, `decision`). A row with an
+    `EvaluationTrace` record that the list does not name fails. So does a
+    listed row that is not in the catalog or no longer selects
+    `EvaluationTrace`, a listed row whose `step5_proof_bytes` differs from
+    the catalog's `proof_bytes`, a repeated row, a size that is not a
+    number, and an empty `decision`. Without `--exceptions` the list is
+    empty.
 
 final
     The catalog after step 6. Every witness, precommitted group, setup
     prefix, and terminal uses packing. The records have no `src=` and no
     `eor=` field, so a record that still carries one is rejected.
+
+    With `--exceptions FILE`, every row of the exception list must be in
+    the catalog with `proof_bytes` equal to the entry's
+    `forced_packing_proof_bytes`: the size the maintainer decided on is the
+    size step 6 produced.
 
 Run from the repository root:
 
@@ -53,15 +98,20 @@ Run from the repository root:
     python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --rows
     python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --grinding-entries
     python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 4
-    python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode final
+    python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 5 \
+        --packing-only --exceptions specs/evidence/galois-collapsed-packing/step6-exceptions.tsv
+    python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode final \
+        --exceptions specs/evidence/galois-collapsed-packing/step6-exceptions.tsv
     python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --self-test
 """
 
 import argparse
 import csv
+import json
 import re
 import statistics
 import sys
+import tempfile
 from pathlib import Path
 
 EXTENSION_DEGREE = {"fp32": 4, "fp64": 2, "fp128": 1}
@@ -71,6 +121,15 @@ COLLAPSE_NONCE_BYTES_MAX = 2
 # certified operator-norm family (`crates/akita-challenges/src/config.rs`).
 PRODUCTION_DIMENSIONS = (64, 128, 256, 512, 1024, 2048)
 L2_DIMENSIONS = (64, 128)
+# `selective_l2_inner_matrix` (`crates/akita-schedules/src/candidate.rs`)
+L2_MIN_LEVEL = 3
+L2_MIN_FOLD_BASIS = 8
+# `protocol_epoch` of the `.aks` artifacts: the base catalog, then steps 2 to 6
+BASE_EPOCH = 6
+FINAL_EPOCH = 11
+EXCEPTION_COLUMNS = (
+    "family", "logical_key", "step5_proof_bytes", "forced_packing_proof_bytes", "decision",
+)
 LEVEL = re.compile(r"(L\d+|T)\[([^\]]*)\]")
 GROUP_LABEL = re.compile(r"witness|prefix|pre\d+")
 
@@ -87,6 +146,8 @@ class Rules:
         self.step = step
         historical = name == "historical"
         final = name == "final"
+        self.epoch = BASE_EPOCH if historical else FINAL_EPOCH if final else step + 5
+        self.label = "the base catalog" if historical else "step 6" if final else f"step {step}"
         # field names
         self.ratio_key = "h" if historical else "rho"
         self.has_source_and_eor = not final
@@ -140,29 +201,74 @@ def opening_vars(witness_len):
     return (witness_len - 1).bit_length()
 
 
-def reduction_rounds(k, witness_len):
+def reduction_rounds(k, arity):
     """Sum-check rounds of the extension opening reduction."""
-    return opening_vars(witness_len) - (k.bit_length() - 1)
+    return arity - (k.bit_length() - 1)
 
 
-def reduction_bytes(k, witness_len):
-    """`extension_opening_reduction_level_bytes` for one opening claim.
+def reduction_bytes(k, claims, arity):
+    """`extension_opening_reduction_proof_bytes` of an aggregate opening.
 
-    `k` partial elements, one claim handle, and two elements per sum-check
-    round. Every `EvaluationTrace` level of the checked-in catalog has one
-    claim; every mode that reads `eor=` asserts this formula against it.
+    `k` partial elements and one claim handle per claim, and two elements
+    per sum-check round. `claims` and `arity` are the total polynomial count
+    and the largest arity over the groups that the level opens
+    (`aggregate_polynomial_group_layout`).
     """
     if k == 1:
         return 0
-    return EXTENSION_ELEMENT_BYTES * (k + 1 + 2 * reduction_rounds(k, witness_len))
+    return EXTENSION_ELEMENT_BYTES * (claims * (k + 1) + 2 * reduction_rounds(k, arity))
 
 
-def reduction_grinding_entries(k, witness_len):
-    """Plan entries of `append_eor` for one claim: the opening point and one
-    per sum-check round. Each entry carries one nonce in the proof."""
+def reduction_grinding_entries(k, claims, arity):
+    """Plan entries of `append_eor`: the opening point, the claim batch when
+    the opening has several claims, and one per sum-check round. Each entry
+    carries one nonce in the proof."""
     if k == 1:
         return 0
-    return 1 + reduction_rounds(k, witness_len)
+    return 1 + int(claims > 1) + reduction_rounds(k, arity)
+
+
+def schedule_facts(schedule, where):
+    """What one `.aks` row says about its openings and the policy text does
+    not print. Returns (levels, terminal).
+
+    The aggregate opening of a level follows `catalog_policy_report`: one
+    claim of arity `opening_vars(in)` for the level's own witness, plus the
+    polynomials of every preceding group at that group's arity.
+    """
+    try:
+        levels = []
+        for fold in [schedule["root"], *schedule["recursive_folds"]]:
+            entries = fold["params"]["groups"]["entries"]
+            preceding = [entry["profile"]["group"] for entry in entries[:-1]]
+            witness_in = fold["input_witness_len"]
+            levels.append({
+                "in": witness_in,
+                "out": fold["output_witness_len"],
+                "chunks": fold["params"]["witness_chunk"]["num_chunks"],
+                "groups": len(entries),
+                "claims": 1 + sum(group["num_polynomials"] for group in preceding),
+                "arity": max([opening_vars(witness_in)] + [group["num_vars"] for group in preceding]),
+                "fold_basis": 1 << entries[-1]["opening"]["log_basis_open"],
+            })
+        terminal = schedule["terminal"]
+        return levels, {
+            "input": terminal["input_witness_len"],
+            "fold_basis": 1 << terminal["fold"]["log_basis"],
+        }
+    except (KeyError, IndexError, TypeError, ValueError) as error:
+        raise PolicyError(f"{where}: malformed artifact row ({error!r})") from None
+
+
+def check_l2(level, chunks, claims, fold_basis, dimension, where):
+    """The L2 route's admission: `selective_l2_inner_matrix` and a certified
+    challenge family at the route's dimension."""
+    if level < L2_MIN_LEVEL or chunks != 1 or claims != 1:
+        raise PolicyError(f"{where}: L2 route needs level 3 or later, one chunk, one claim")
+    if fold_basis < L2_MIN_FOLD_BASIS:
+        raise PolicyError(f"{where}: L2 route needs a fold basis of at least 8, found {fold_basis}")
+    if dimension not in L2_DIMENSIONS:
+        raise PolicyError(f"{where}: no certified L2 challenge family at dimension {dimension}")
 
 
 def parse_fields(text, keys, where):
@@ -232,13 +338,12 @@ def parse_policy(policy, rules, where):
     return cutover, levels, terminal
 
 
-def check_group(rules, k, level, chunks, reduced, labels, label, method, fields, where):
+def check_group(rules, k, level, chunks, reduced, facts, label, method, fields, where):
     """Check one group record of a nonterminal level."""
     d_a = number(fields, "dA", where)
     route = fields["sec"]
     if route not in ("Linf", "L2"):
         raise PolicyError(f"{where}: unknown security route {route}")
-    single_claim = labels == ["witness"]
     if method == "ET":
         if not rules.trace_allowed:
             raise PolicyError(f"{where}: EvaluationTrace record in {rules.name} mode")
@@ -271,10 +376,7 @@ def check_group(rules, k, level, chunks, reduced, labels, label, method, fields,
     else:
         raise PolicyError(f"{where}: unknown witness {method}")
     if route == "L2":
-        if level < 3 or chunks != 1 or not single_claim:
-            raise PolicyError(f"{where}: L2 route needs level 3 or later, one chunk, one claim")
-        if route_dimension not in L2_DIMENSIONS:
-            raise PolicyError(f"{where}: no certified L2 challenge family at dimension {route_dimension}")
+        check_l2(level, chunks, facts["claims"], facts["fold_basis"], route_dimension, where)
     if rules.has_source_and_eor:
         tensor = label == "witness" and level >= 1 and method == "ET" and k > 1
         expected = f"tensor-k{k}" if tensor else "canonical"
@@ -282,13 +384,19 @@ def check_group(rules, k, level, chunks, reduced, labels, label, method, fields,
             raise PolicyError(f"{where}: src={fields['src']}, but its consumer reads {expected}")
 
 
-def row_census(family, proof_bytes, policy, rules=None):
-    rules = rules or rules_for("historical")
+def row_census(family, proof_bytes, policy, rules, schedule):
+    """Check one catalog row against the rules of its mode and its `.aks`
+    schedule, and return its counts."""
     profile = family.split("_")[0]
     if profile not in EXTENSION_DEGREE:
         raise PolicyError(f"{family}: unknown profile")
     k = EXTENSION_DEGREE[profile]
     cutover, levels, terminal = parse_policy(policy, rules, family)
+    level_facts, terminal_facts = schedule_facts(schedule, family)
+    if len(level_facts) != len(levels):
+        raise PolicyError(
+            f"{family}: the policy has {len(levels)} levels, its artifact row has {len(level_facts)}"
+        )
 
     packing_folds = trace_folds = reduced_folds = 0
     reduced_packing_folds = l2_packing_folds = 0
@@ -302,6 +410,9 @@ def row_census(family, proof_bytes, policy, rules=None):
         if not sep or not chunk_text.isdigit() or not activated.isdigit():
             raise PolicyError(f"{where}: malformed chunks={fold['chunks']}")
         chunks = int(chunk_text)
+        if chunks < 1:
+            raise PolicyError(f"{where}: chunks={fold['chunks']} has no positive chunk count")
+        facts = level_facts[level]
         if fold["rel"] not in ("quotient", "reduced-evaluation"):
             raise PolicyError(f"{where}: unknown relation mode {fold['rel']}")
         reduced = fold["rel"] == "reduced-evaluation"
@@ -310,11 +421,18 @@ def row_census(family, proof_bytes, policy, rules=None):
         if previous_out is not None and witness_in != previous_out:
             raise PolicyError(f"{where}: in={witness_in} differs from the previous out={previous_out}")
         previous_out = witness_out
+        for key, value in (("in", witness_in), ("out", witness_out), ("chunks", chunks)):
+            if value != facts[key]:
+                raise PolicyError(f"{where}: {key}={value}, but its artifact row has {facts[key]}")
         removed = number(fold, "qrm", where) + number(fold, "cqrm", where)
         if not reduced and removed:
             raise PolicyError(f"{where}: quotient-lift level reports removed quotient coefficients")
 
         labels = [label for label, _, _ in groups]
+        if len(groups) != facts["groups"]:
+            raise PolicyError(
+                f"{where}: {len(groups)} group records, but its artifact row has {facts['groups']} groups"
+            )
         if not labels or labels[0] != "witness":
             raise PolicyError(f"{where}: first group record is not witness=")
         extra = labels[1:]
@@ -340,7 +458,7 @@ def row_census(family, proof_bytes, policy, rules=None):
 
         for label, group_method, fields in groups:
             check_group(
-                rules, k, level, chunks, reduced, labels, label, group_method, fields,
+                rules, k, level, chunks, reduced, facts, label, group_method, fields,
                 f"{where} {label}",
             )
 
@@ -352,13 +470,17 @@ def row_census(family, proof_bytes, policy, rules=None):
             trace_folds += 1
         reduced_folds += int(reduced)
         if rules.has_source_and_eor:
-            expected = reduction_bytes(k, witness_in) if method == "ET" else 0
+            claims, arity = facts["claims"], facts["arity"]
+            expected = reduction_bytes(k, claims, arity) if method == "ET" else 0
             eor = number(fold, "eor", where)
             if eor != expected:
-                raise PolicyError(f"{where}: eor={eor}, expected {expected} for witness={method}")
+                raise PolicyError(
+                    f"{where}: eor={eor}, expected {expected} for witness={method} "
+                    f"with {claims} claims of arity at most {arity}"
+                )
             eor_nonterminal += eor
             if method == "ET":
-                grinding_entries += reduction_grinding_entries(k, witness_in)
+                grinding_entries += reduction_grinding_entries(k, claims, arity)
 
     expected_cutover = "none" if first_reduced is None else f"L{first_reduced}"
     if cutover != expected_cutover:
@@ -377,6 +499,10 @@ def row_census(family, proof_bytes, policy, rules=None):
     terminal_input = number(terminal, "input", where)
     if terminal_input != previous_out:
         raise PolicyError(f"{where}: input={terminal_input} differs from the previous out={previous_out}")
+    if terminal_input != terminal_facts["input"]:
+        raise PolicyError(
+            f"{where}: input={terminal_input}, but its artifact row has {terminal_facts['input']}"
+        )
     route_dimension = d_a
     terminal_s = None
     if rules.terminal_has_s:
@@ -390,20 +516,23 @@ def row_census(family, proof_bytes, policy, rules=None):
             if d_a % terminal_s:
                 raise PolicyError(f"{where}: s={terminal_s} does not divide dA={d_a}")
             route_dimension = terminal_s
-    if route == "L2" and route_dimension not in L2_DIMENSIONS:
-        raise PolicyError(f"{where}: no certified L2 challenge family at dimension {route_dimension}")
+    if route == "L2":
+        # The terminal's fold level is the number of nonterminal levels. It
+        # opens one claim in one chunk.
+        check_l2(len(levels), 1, 1, terminal_facts["fold_basis"], route_dimension, where)
+    terminal_arity = opening_vars(terminal_input)
     eor_terminal = 0
     if rules.has_source_and_eor:
         tensor = method == "ET" and k > 1
         expected = f"tensor-k{k}" if tensor else "canonical"
         if terminal["src"] != expected:
             raise PolicyError(f"{where}: src={terminal['src']}, but its consumer reads {expected}")
-        expected = reduction_bytes(k, terminal_input) if method == "ET" else 0
+        expected = reduction_bytes(k, 1, terminal_arity) if method == "ET" else 0
         eor_terminal = number(terminal, "eor", where)
         if eor_terminal != expected:
             raise PolicyError(f"{where}: eor={eor_terminal}, expected {expected} for method={method}")
         if method == "ET":
-            grinding_entries += reduction_grinding_entries(k, terminal_input)
+            grinding_entries += reduction_grinding_entries(k, 1, terminal_arity)
 
     folds = packing_folds + trace_folds
     added = collapse_bytes(k) * (folds + 1)
@@ -411,6 +540,7 @@ def row_census(family, proof_bytes, policy, rules=None):
         "profile": profile,
         "k": k,
         "proof_bytes": int(proof_bytes),
+        "folds": folds,
         "packing_folds": packing_folds,
         "trace_folds": trace_folds,
         "reduced_folds": reduced_folds,
@@ -428,13 +558,169 @@ def row_census(family, proof_bytes, policy, rules=None):
     }
 
 
+def check_catalog(records, artifacts, rules):
+    """Check a whole catalog against its artifacts and return one census per
+    row, in catalog order.
+
+    `records` are the catalog's rows as dictionaries. `artifacts` maps a
+    family name to its parsed `.aks` envelope.
+    """
+    if not records:
+        raise PolicyError("the catalog has no rows")
+    by_family = {}
+    keys = set()
+    for record in records:
+        family, logical_key = record["family"], record["logical_key"]
+        if not family or not logical_key:
+            raise PolicyError(f"{family or 'catalog'}: empty family or logical key")
+        if (family, logical_key) in keys:
+            raise PolicyError(f"{family}: repeated logical key {logical_key}")
+        keys.add((family, logical_key))
+        by_family.setdefault(family, []).append(record)
+    for family in sorted(set(by_family) ^ set(artifacts)):
+        missing = "artifact" if family in by_family else "catalog row"
+        raise PolicyError(f"{family}: the family has no {missing}")
+
+    schedules = {}
+    for family, group in by_family.items():
+        envelope = artifacts[family]
+        try:
+            epoch, rows = envelope["protocol_epoch"], envelope["rows"]
+            digests = [bytes.fromhex(record["row_digest"]) for record in group]
+        except (KeyError, TypeError, ValueError) as error:
+            raise PolicyError(f"{family}: malformed artifact or row digest ({error!r})") from None
+        if epoch != rules.epoch:
+            raise PolicyError(
+                f"{family}: artifact protocol_epoch {epoch}, but {rules.label} has epoch {rules.epoch}"
+            )
+        if len(rows) != len(group):
+            raise PolicyError(f"{family}: {len(group)} catalog rows, but {len(rows)} artifact rows")
+        if len(set(digests)) != len(digests):
+            raise PolicyError(f"{family}: repeated row digest")
+        order = sorted(range(len(group)), key=digests.__getitem__)
+        for index, row in zip(order, rows):
+            try:
+                schedules[family, group[index]["logical_key"]] = row["schedule"]
+            except (KeyError, TypeError) as error:
+                raise PolicyError(f"{family}: malformed artifact row ({error!r})") from None
+
+    result = []
+    for record in records:
+        family, logical_key = record["family"], record["logical_key"]
+        census = row_census(
+            family, record["proof_bytes"], record["policy"], rules, schedules[family, logical_key]
+        )
+        if record["fold_levels"] != str(census["folds"] + 1):
+            raise PolicyError(
+                f"{family} {logical_key}: fold_levels={record['fold_levels']}, "
+                f"but the policy has {census['folds']} levels and a terminal"
+            )
+        census["family"] = family
+        census["logical_key"] = logical_key
+        result.append(census)
+    return result
+
+
+def listed_exceptions(exceptions):
+    """The exception list keyed by row, after the checks that need no catalog."""
+    listed = {}
+    for entry in exceptions:
+        key = (entry["family"], entry["logical_key"])
+        if key in listed:
+            raise PolicyError(f"exception list repeats {key[0]} {key[1]}")
+        for column in ("step5_proof_bytes", "forced_packing_proof_bytes"):
+            if not entry[column].isdigit():
+                raise PolicyError(f"exception {key[0]} {key[1]}: {column} is not a number")
+        if not entry["decision"].strip():
+            raise PolicyError(f"exception {key[0]} {key[1]}: no recorded decision")
+        listed[key] = entry
+    return listed
+
+
+def check_forced_packing(rows, exceptions):
+    """Final mode: every approved exception has the proof bytes its entry
+    predicted for a packing-only schedule.
+
+    The maintainer decided on `forced_packing_proof_bytes`. If the step-6
+    catalog has another size for the row, the decision was made on a wrong
+    number, and the check fails.
+    """
+    by_key = {(row["family"], row["logical_key"]): row for row in rows}
+    for key, entry in listed_exceptions(exceptions).items():
+        if key not in by_key:
+            raise PolicyError(f"exception {key[0]} {key[1]}: the catalog has no such row")
+        if int(entry["forced_packing_proof_bytes"]) != by_key[key]["proof_bytes"]:
+            raise PolicyError(
+                f"exception {key[0]} {key[1]}: forced_packing_proof_bytes="
+                f"{entry['forced_packing_proof_bytes']}, but the catalog has {by_key[key]['proof_bytes']}"
+            )
+
+
+def check_packing_only(rows, exceptions):
+    """The precondition of step 6: the rows with an `EvaluationTrace` record
+    are exactly the approved exceptions.
+
+    `rows` is the result of `check_catalog`. `exceptions` is a list of
+    dictionaries with the columns of `EXCEPTION_COLUMNS`.
+    """
+    listed = listed_exceptions(exceptions)
+    remaining = {(row["family"], row["logical_key"]): row for row in rows if row["trace_records"]}
+    unlisted = [key for key in remaining if key not in listed]
+    if unlisted:
+        raise PolicyError(
+            f"{len(unlisted)} rows still select EvaluationTrace and are not approved exceptions, "
+            f"first {unlisted[0][0]} {unlisted[0][1]}"
+        )
+    for key, entry in listed.items():
+        if key not in remaining:
+            raise PolicyError(
+                f"exception {key[0]} {key[1]}: the catalog has no such row with an EvaluationTrace record"
+            )
+        if int(entry["step5_proof_bytes"]) != remaining[key]["proof_bytes"]:
+            raise PolicyError(
+                f"exception {key[0]} {key[1]}: step5_proof_bytes={entry['step5_proof_bytes']}, "
+                f"but the catalog has {remaining[key]['proof_bytes']}"
+            )
+
+
+def load_artifacts(directory):
+    """Parse every `.aks` file of `directory`, keyed by family name."""
+    artifacts = {}
+    for path in sorted(Path(directory).glob("*.aks")):
+        try:
+            with path.open() as handle:
+                envelope = json.load(handle)
+            family = envelope["family_name"]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise PolicyError(f"{path}: unreadable artifact ({error!r})") from None
+        if family in artifacts:
+            raise PolicyError(f"{path}: second artifact of family {family}")
+        artifacts[family] = envelope
+    return artifacts
+
+
+def load_exceptions(path):
+    """Parse the exception list, and require exactly its five columns."""
+    with Path(path).open(newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+        if tuple(reader.fieldnames or ()) != EXCEPTION_COLUMNS:
+            raise PolicyError(f"{path}: the columns are not {', '.join(EXCEPTION_COLUMNS)}")
+        entries = list(reader)
+    for entry in entries:
+        if None in entry or any(value is None for value in entry.values()):
+            raise PolicyError(f"{path}: a row does not have five columns")
+    return entries
+
+
 def summarize(values):
     return f"{min(values)} to {max(values)} (mean {statistics.mean(values):.0f})"
 
 
 # ---------------------------------------------------------------------------
-# Self-test fixtures. `policy` builds one row: two packing folds with quotient
-# lift, two later folds, and a terminal, in the format of the given rules.
+# Self-test fixtures. `fixture` builds one catalog row and its artifact row:
+# two packing folds with quotient lift, the given later folds, and a terminal,
+# in the format of the given rules. `catalog` builds a catalog and its
+# artifacts from such rows.
 
 
 def group_record(rules, k, label, method, d_a, s=None, route="Linf", reduced=False, level=0):
@@ -451,201 +737,523 @@ def group_record(rules, k, label, method, d_a, s=None, route="Linf", reduced=Fal
     return f"{head}{source},dA={d_a},sec={route}"
 
 
-def policy(rules, k, later, terminal, prefix=False):
-    """`later` lists (method, s, route) for levels 2 and 3, both reduced.
-    `terminal` is (method, s, route). Levels 0 and 1 are packing folds at
-    `d_A = 1024` with `s = 64`; the later levels and the terminal have
-    `d_A = 128`."""
+def later_level(method, s=None, route="Linf", reduced=True, prefix=None, log_basis=4):
+    """One level after the two packing folds. `prefix` is the
+    (num_vars, num_polynomials) of a setup-prefix group that the level also
+    opens, or None. `log_basis` is the base-2 logarithm of the fold basis."""
+    return {
+        "method": method, "s": s, "route": route, "reduced": reduced,
+        "prefix": prefix, "log_basis": log_basis,
+    }
+
+
+def artifact_level(witness_in, witness_out, preceding, log_basis):
+    """The part of an `.aks` level that `schedule_facts` reads. `preceding`
+    lists (num_vars, num_polynomials) of the groups before the level's own."""
+    groups = [*preceding, (opening_vars(witness_in), 1)]
+    entries = [
+        {
+            "profile": {"group": {"num_vars": num_vars, "num_polynomials": polynomials}},
+            "opening": {"log_basis_open": log_basis},
+        }
+        for num_vars, polynomials in groups
+    ]
+    return {
+        "params": {"groups": {"entries": entries}, "witness_chunk": {"num_chunks": 1}},
+        "input_witness_len": witness_in,
+        "output_witness_len": witness_out,
+    }
+
+
+def fixture(rules, k, later, terminal, prefix=False, terminal_log_basis=5):
+    """Return (policy text, artifact schedule) of one row.
+
+    `later` lists `later_level` values for the levels from 2 on. `terminal`
+    is (method, s, route). Levels 0 and 1 are packing folds at `d_A = 1024`
+    with `s = 64` and quotient lift; level 0 also opens one precommitted
+    group and, with `prefix`, level 1 opens a setup prefix. The later levels
+    and the terminal have `d_A = 128`. Every `eor=` field is the price of the
+    level's aggregate opening.
+    """
     sizes = [1 << 20, 1 << 19, 1 << 18, 1 << 17, 1 << 16]
+    first = later_level("PACK", 64, reduced=False)
+    second = later_level("PACK", 64, reduced=False, prefix=(19, 1) if prefix else None)
+    specs = [first, second, *later]
     levels = []
-    for level in range(2 + len(later)):
-        reduced = level >= 2
-        method, s, route = ("PACK", 64, "Linf") if level < 2 else later[level - 2]
+    folds = []
+    reduced_levels = [level for level, spec in enumerate(specs) if spec["reduced"]]
+    for level, spec in enumerate(specs):
+        method, reduced = spec["method"], spec["reduced"]
         d_a = 1024 if level < 2 else 128
-        eor = reduction_bytes(k, sizes[level]) if method == "ET" else 0
+        extra_label = "pre0" if level == 0 else "prefix"
+        preceding = [(10, 1)] if level == 0 else [spec["prefix"]] if spec["prefix"] else []
+        claims = 1 + sum(polynomials for _, polynomials in preceding)
+        arity = max([opening_vars(sizes[level])] + [num_vars for num_vars, _ in preceding])
+        eor = reduction_bytes(k, claims, arity) if method == "ET" else 0
         fold = f"chunks=1@0,rel={'reduced-evaluation' if reduced else 'quotient'}"
         fold += f",qrm={8 if reduced else 0},cqrm=0"
         if rules.has_source_and_eor:
             fold += f",eor={eor}"
         fold += f",in={sizes[level]},out={sizes[level + 1]}"
-        records = [group_record(rules, k, "witness", method, d_a, s, route, reduced, level)]
-        if level == 0:
-            records.append(group_record(rules, k, "pre0", "PACK", 1024, 64))
-        if level == 1 and prefix:
-            records.append(group_record(rules, k, "prefix", "PACK", 1024, 64))
+        records = [group_record(rules, k, "witness", method, d_a, spec["s"], spec["route"], reduced, level)]
+        if preceding:
+            records.append(group_record(rules, k, extra_label, method, d_a, spec["s"], level=level))
         levels.append(f"L{level}[{fold};{';'.join(records)}]")
+        folds.append(artifact_level(sizes[level], sizes[level + 1], preceding, spec["log_basis"]))
     method, s, route = terminal
-    final_size = sizes[2 + len(later)]
+    final_size = sizes[len(specs)]
     fields = [f"method={method}"]
     if rules.terminal_has_s:
         fields.append(f"s={'-' if method == 'ET' else s}")
     if rules.has_source_and_eor:
         tensor = method == "ET" and k > 1
         fields.append(f"src={'tensor-k' + str(k) if tensor else 'canonical'}")
-        fields.append(f"eor={reduction_bytes(k, final_size) if method == 'ET' else 0}")
+        eor = reduction_bytes(k, 1, opening_vars(final_size)) if method == "ET" else 0
+        fields.append(f"eor={eor}")
     fields += [f"input={final_size}", "dA=128", f"sec={route}"]
-    return "cutover=L2;" + "/".join(levels) + f"/T[{','.join(fields)}]"
+    cutover = f"L{reduced_levels[0]}" if reduced_levels else "none"
+    text = f"cutover={cutover};" + "/".join(levels) + f"/T[{','.join(fields)}]"
+    schedule = {
+        "root": folds[0],
+        "recursive_folds": folds[1:],
+        "terminal": {"input_witness_len": final_size, "fold": {"log_basis": terminal_log_basis}},
+    }
+    return text, schedule
 
 
-def altered(text, old, new):
-    """Replace the first occurrence, and fail if the fixture lacks it."""
+def catalog(rules, entries):
+    """Build (records, artifacts) from `entries`, a list of
+    (family, logical_key, (policy text, schedule)).
+
+    The row digests fall as the catalog order rises, so an artifact stores
+    its rows in the reverse of the catalog order, as a real artifact stores
+    them in digest order and not in catalog order.
+    """
+    records = []
+    for index, (family, logical_key, (text, schedule)) in enumerate(entries):
+        records.append({
+            "family": family,
+            "logical_key": logical_key,
+            "proof_bytes": "70000",
+            "fold_levels": str(len(schedule["recursive_folds"]) + 2),
+            "row_digest": f"{255 - index:02x}" * 32,
+            "policy": text,
+        })
+    artifacts = {}
+    for record, entry in reversed(list(zip(records, entries))):
+        family = record["family"]
+        envelope = artifacts.setdefault(
+            family, {"family_name": family, "protocol_epoch": rules.epoch, "rows": []}
+        )
+        envelope["rows"].append({"schedule": entry[2][1]})
+    return records, artifacts
+
+
+def altered(row, old, new):
+    """Replace the first occurrence in the policy text, and fail if the
+    fixture lacks it. The artifact schedule stays as it is."""
+    text, schedule = row
     assert old in text, old
-    return text.replace(old, new, 1)
+    return text.replace(old, new, 1), schedule
 
 
-def rejects(family, text, rules, fragment):
+def census(family, row, rules):
+    text, schedule = row
+    return row_census(family, "70000", text, rules, schedule)
+
+
+def rejects(family, row, rules, fragment):
     try:
-        row_census(family, "70000", text, rules)
+        census(family, row, rules)
     except PolicyError as error:
         assert fragment in str(error), (fragment, str(error))
         return
     raise AssertionError(f"accepted a policy that should fail with {fragment!r}")
 
 
+def catalog_rejects(records, artifacts, rules, fragment, packing_only=False, exceptions=()):
+    try:
+        run_checks(records, artifacts, rules, packing_only, exceptions)
+    except PolicyError as error:
+        assert fragment in str(error), (fragment, str(error))
+        return
+    raise AssertionError(f"accepted a catalog that should fail with {fragment!r}")
+
+
 def self_test():
     assert collapse_bytes(1) == 0
     assert collapse_bytes(2) == 34
     assert collapse_bytes(4) == 98
-    # the reduction's price, against three catalog values of fp32_dense
-    assert reduction_bytes(4, 780672) == 656
-    assert reduction_bytes(4, 252416) == 592
-    assert reduction_bytes(4, 81152) == 560
-    assert reduction_bytes(1, 81152) == 0
-    assert reduction_grinding_entries(4, 81152) == 16
+    # the reduction's price for one claim, against three catalog values of
+    # fp32_dense, and for two claims
+    assert reduction_bytes(4, 1, opening_vars(780672)) == 656
+    assert reduction_bytes(4, 1, opening_vars(252416)) == 592
+    assert reduction_bytes(4, 1, opening_vars(81152)) == 560
+    assert reduction_bytes(1, 1, opening_vars(81152)) == 0
+    assert reduction_bytes(4, 2, 18) == 672
+    assert reduction_bytes(2, 2, 18) == 16 * (2 * 3 + 2 * 17)
+    assert reduction_grinding_entries(4, 1, 17) == 16
+    assert reduction_grinding_entries(4, 2, 18) == 18
+    assert reduction_grinding_entries(1, 2, 18) == 0
 
-    trace = [("ET", None, "Linf"), ("ET", None, "L2")]
-    reduced_pack = [("PACK", 128, "Linf"), ("PACK", 64, "L2")]
+    trace = [later_level("ET"), later_level("ET", route="L2")]
+    reduced_pack = [later_level("PACK", 128), later_level("PACK", 64, "L2")]
+    trace_terminal = ("ET", None, "L2")
 
     # historical: positive, with a setup prefix at level 1
     historical = rules_for("historical")
-    text = policy(historical, 4, trace, ("ET", None, "L2"), prefix=True)
-    row = row_census("fp32_dense", "70000", text)
-    assert row["packing_folds"] == 2 and row["trace_folds"] == 2
-    assert row["reduced_folds"] == 2 and row["reduced_packing_folds"] == 0
-    assert row["eor_nonterminal"] == reduction_bytes(4, 1 << 18) + reduction_bytes(4, 1 << 17)
-    assert row["eor_terminal"] == reduction_bytes(4, 1 << 16)
-    assert row["collapse_added"] == 5 * 98
-    assert row["net_saved"] == row["eor_nonterminal"] + row["eor_terminal"] - 490
-    assert row["collapse_grinding_entries"] == 5
-    base_field = policy(historical, 1, trace, ("ET", None, "L2"))
-    assert row_census("fp128_dense", "70000", base_field)["net_saved"] == 0
+    row = fixture(historical, 4, trace, trace_terminal, prefix=True)
+    result = census("fp32_dense", row, historical)
+    assert result["packing_folds"] == 2 and result["trace_folds"] == 2
+    assert result["reduced_folds"] == 2 and result["reduced_packing_folds"] == 0
+    assert result["eor_nonterminal"] == reduction_bytes(4, 1, 18) + reduction_bytes(4, 1, 17)
+    assert result["eor_terminal"] == reduction_bytes(4, 1, 16)
+    assert result["collapse_added"] == 5 * 98
+    assert result["net_saved"] == result["eor_nonterminal"] + result["eor_terminal"] - 490
+    assert result["collapse_grinding_entries"] == 5
+    assert result["reduction_grinding_entries"] == 17 + 16 + 15
+    base_field = fixture(historical, 1, trace, trace_terminal)
+    assert census("fp128_dense", base_field, historical)["net_saved"] == 0
     # historical: negative
-    rejects("fp32_dense", altered(text, "h=4,", ""), historical, "missing field h")
-    rejects("fp32_dense", altered(text, "dA=1024,", "dA=1024,dA=1024,"), historical, "repeated field dA")
-    rejects("fp32_dense", altered(text, "sec=Linf]", "sec=Linf,rank=3]"), historical, "unknown field rank")
-    rejects("fp32_dense", altered(text, ";pre0=", ";witness="), historical, "repeated group record")
-    rejects("fp32_dense", altered(text, "cutover=L2", "cutover=L3"), historical, "cutover=L3")
-    rejects("fp32_dense", altered(text, "method=ET", "method=PACK"), historical, "terminal method PACK")
+    rejects("fp32_dense", altered(row, "h=4,", ""), historical, "missing field h")
+    rejects("fp32_dense", altered(row, "dA=1024,", "dA=1024,dA=1024,"), historical, "repeated field dA")
+    rejects("fp32_dense", altered(row, "sec=Linf]", "sec=Linf,rank=3]"), historical, "unknown field rank")
+    rejects("fp32_dense", altered(row, ";pre0=", ";witness="), historical, "repeated group record")
+    rejects("fp32_dense", altered(row, "cutover=L2", "cutover=L3"), historical, "cutover=L3")
+    rejects("fp32_dense", altered(row, "method=ET", "method=PACK"), historical, "terminal method PACK")
     rejects(
-        "fp32_dense", policy(historical, 4, reduced_pack, ("ET", None, "L2")), historical,
+        "fp32_dense", fixture(historical, 4, reduced_pack, trace_terminal), historical,
         "reduced evaluation without ET",
     )
     rejects(
-        "fp32_dense", altered(text, "src=tensor-k4,dA=128,sec=Linf", "src=canonical,dA=128,sec=Linf"),
+        "fp32_dense", altered(row, "src=tensor-k4,dA=128,sec=Linf", "src=canonical,dA=128,sec=Linf"),
         historical, "its consumer reads tensor-k4",
     )
-    rejects("fp32_dense", altered(text, "eor=0,in=1048576", "eor=16,in=1048576"), historical, "eor=16")
+    rejects("fp32_dense", altered(row, "eor=0,in=1048576", "eor=16,in=1048576"), historical, "eor=16")
     rejects(
         "fp32_dense",
-        altered(text, "rel=quotient,qrm=0,cqrm=0,eor=0,in=524288",
+        altered(row, "rel=quotient,qrm=0,cqrm=0,eor=0,in=524288",
                 "rel=reduced-evaluation,qrm=0,cqrm=0,eor=0,in=524288"),
         historical, "reduced evaluation needs level 2",
     )
 
+    # The reduction is priced from the aggregate opening. An fp32
+    # `EvaluationTrace` level that opens its witness and a setup prefix has
+    # two claims: 672 bytes at arity 18, and not the one-claim 592.
+    for rules in (historical, rules_for("transition", 2)):
+        two_claims = [later_level("ET", reduced=False, prefix=(18, 1)), later_level("ET", route="L2")]
+        row = fixture(rules, 4, two_claims, trace_terminal)
+        assert "eor=672,in=262144" in row[0]
+        result = census("fp32_dense", row, rules)
+        assert result["eor_nonterminal"] == 672 + reduction_bytes(4, 1, 17)
+        assert result["reduction_grinding_entries"] == 18 + 16 + 15
+        rejects("fp32_dense", altered(row, "eor=672", "eor=592"), rules, "eor=592, expected 672")
+        # the prefix sets the arity when it is the larger one
+        wide_prefix = [later_level("ET", reduced=False, prefix=(19, 1)), later_level("ET", route="L2")]
+        row = fixture(rules, 4, wide_prefix, trace_terminal)
+        assert "eor=704,in=262144" in row[0] and census("fp32_dense", row, rules)
+        rejects("fp32_dense", altered(row, "eor=704", "eor=672"), rules, "eor=672, expected 704")
+        # and every polynomial of the prefix group is a claim
+        batch = [later_level("ET", reduced=False, prefix=(17, 3)), later_level("ET", route="L2")]
+        row = fixture(rules, 4, batch, trace_terminal)
+        assert "eor=832,in=262144" in row[0] and census("fp32_dense", row, rules)
+
+    # The L2 route in every mode: level 3 or later (a terminal after only
+    # levels 0 and 1 has level 2), one claim, a fold basis of at least 8.
+    row = fixture(historical, 4, trace, trace_terminal)
+    rejects("fp32_dense", fixture(historical, 4, [], trace_terminal), historical, "L2 route needs level 3")
+    assert census("fp32_dense", fixture(historical, 4, [], ("ET", None, "Linf")), historical)
+    # a terminal after levels 0, 1 and 2 has level 3
+    assert census("fp32_dense", fixture(historical, 4, [later_level("ET")], trace_terminal), historical)
+    rejects(
+        "fp32_dense",
+        fixture(historical, 4, [later_level("ET"), later_level("ET", route="L2", log_basis=2)],
+                trace_terminal),
+        historical, "fold basis of at least 8, found 4",
+    )
+    rejects(
+        "fp32_dense", fixture(historical, 4, trace, trace_terminal, terminal_log_basis=2),
+        historical, "fold basis of at least 8, found 4",
+    )
+    rejects(
+        "fp32_dense",
+        fixture(historical, 4,
+                [later_level("ET", reduced=False),
+                 later_level("ET", route="L2", reduced=False, prefix=(16, 1))],
+                trace_terminal),
+        historical, "L2 route needs level 3 or later, one chunk, one claim",
+    )
+    # a chunk count is at least one
+    rejects("fp32_dense", altered(row, "chunks=1@0", "chunks=0@0"), historical, "no positive chunk count")
+
+    # every level is reconciled with its artifact row
+    rejects("fp32_dense", altered(row, "in=1048576", "in=1048575"), historical,
+            "in=1048575, but its artifact row has 1048576")
+    rejects("fp32_dense", (row[0], fixture(historical, 4, trace, trace_terminal, prefix=True)[1]),
+            historical, "1 group records, but its artifact row has 2 groups")
+    rejects("fp32_dense", (row[0], fixture(historical, 4, [], trace_terminal)[1]), historical,
+            "the policy has 4 levels, its artifact row has 2")
+    rejects("fp32_dense", (row[0], {"root": {}, "recursive_folds": [], "terminal": {}}), historical,
+            "malformed artifact row")
+
     # transition, steps 2 and 3: collapsed widths, `rho`, methods as before
     for step in (2, 3):
         rules = rules_for("transition", step)
-        text = policy(rules, 4, trace, ("ET", None, "L2"))
-        row = row_census("fp32_dense", "70000", text, rules)
-        assert row["packing_folds"] == 2 and row["trace_records"] == 3
-        rejects("fp32_dense", altered(text, "partial=64", "partial=256"), rules, "partial=256")
-        rejects("fp32_dense", altered(text, "rho=16", "h=4"), rules, "unknown field h")
-        rejects("fp32_dense", policy(rules, 4, reduced_pack, ("ET", None, "L2")), rules,
+        row = fixture(rules, 4, trace, trace_terminal)
+        result = census("fp32_dense", row, rules)
+        assert result["packing_folds"] == 2 and result["trace_records"] == 3
+        rejects("fp32_dense", altered(row, "partial=64", "partial=256"), rules, "partial=256")
+        rejects("fp32_dense", altered(row, "rho=16", "h=4"), rules, "unknown field h")
+        rejects("fp32_dense", fixture(rules, 4, reduced_pack, trace_terminal), rules,
                 "reduced evaluation without ET")
-        rejects("fp32_dense", altered(text, "method=ET", "method=PACK"), rules, "terminal method PACK")
-        rejects("fp32_dense", altered(text, "T[method=ET,", "T[method=ET,s=-,"), rules, "unknown field s")
+        rejects("fp32_dense", altered(row, "method=ET", "method=PACK"), rules, "terminal method PACK")
+        rejects("fp32_dense", altered(row, "T[method=ET,", "T[method=ET,s=-,"), rules, "unknown field s")
     # the wider admission: s = 128 at d_A = 128 with k = 4 needs step 3
     narrow = "witness=PACK,s=64,rho=16,partial=64,quotient=64,src=canonical,dA=1024,sec=Linf;pre0"
     wide = "witness=PACK,s=128,rho=1,partial=128,quotient=128,src=canonical,dA=128,sec=Linf;pre0"
     step2, step3 = rules_for("transition", 2), rules_for("transition", 3)
-    text = altered(policy(step3, 4, trace, ("ET", None, "L2")), narrow, wide)
-    assert row_census("fp32_dense", "70000", text, step3)["packing_folds"] == 2
-    rejects("fp32_dense", text, step2, "k s=512 does not divide dA=128")
+    row = altered(fixture(step3, 4, trace, trace_terminal), narrow, wide)
+    assert census("fp32_dense", row, step3)["packing_folds"] == 2
+    rejects("fp32_dense", row, step2, "k s=512 does not divide dA=128")
 
     # transition, step 4: a reduced packing fold and an L2 packing fold
     step4 = rules_for("transition", 4)
-    text = policy(step4, 4, reduced_pack, ("ET", None, "L2"))
-    row = row_census("fp32_dense", "70000", text, step4)
-    assert row["packing_folds"] == 4 and row["reduced_packing_folds"] == 2
-    assert row["l2_packing_folds"] == 1 and row["eor_nonterminal"] == 0
-    assert row["trace_records"] == 1
-    assert row_census("fp32_dense", "70000", policy(step4, 4, trace, ("ET", None, "L2")), step4)
-    rejects("fp32_dense", altered(text, "partial=128,quotient=0", "partial=128,quotient=128"), step4,
+    row = fixture(step4, 4, reduced_pack, trace_terminal)
+    result = census("fp32_dense", row, step4)
+    assert result["packing_folds"] == 4 and result["reduced_packing_folds"] == 2
+    assert result["l2_packing_folds"] == 1 and result["eor_nonterminal"] == 0
+    assert result["trace_records"] == 1
+    assert census("fp32_dense", fixture(step4, 4, trace, trace_terminal), step4)
+    rejects("fp32_dense", altered(row, "partial=128,quotient=0", "partial=128,quotient=128"), step4,
             "quotient=128, expected 0")
-    rejects("fp32_dense", altered(text, "src=canonical,dA=128,sec=Linf", "src=tensor-k4,dA=128,sec=Linf"),
+    rejects("fp32_dense", altered(row, "src=canonical,dA=128,sec=Linf", "src=tensor-k4,dA=128,sec=Linf"),
             step4, "its consumer reads canonical")
-    rejects("fp32_dense", altered(text, "eor=0,in=262144", "eor=624,in=262144"), step4, "eor=624, expected 0")
-    rejects("fp32_dense", policy(step4, 4, [("PACK", 128, "L2"), ("PACK", 64, "L2")], ("ET", None, "L2")),
-            step4, "L2 route needs level 3")
-    rejects("fp32_dense", altered(text, "dA=1024,sec=Linf;pre0", "dA=1024,sec=L2;pre0"), step4,
+    rejects("fp32_dense", altered(row, "eor=0,in=262144", "eor=624,in=262144"), step4, "eor=624, expected 0")
+    rejects(
+        "fp32_dense",
+        fixture(step4, 4, [later_level("PACK", 128, "L2"), later_level("PACK", 64, "L2")], trace_terminal),
+        step4, "L2 route needs level 3",
+    )
+    rejects("fp32_dense", altered(row, "dA=1024,sec=Linf;pre0", "dA=1024,sec=L2;pre0"), step4,
             "L2 route needs level 3")
-    rejects("fp32_dense", altered(text, "s=64,rho=2,partial=64,quotient=0,src=canonical,dA=128,sec=L2",
+    rejects("fp32_dense", altered(row, "s=64,rho=2,partial=64,quotient=0,src=canonical,dA=128,sec=L2",
                                   "s=256,rho=1,partial=256,quotient=0,src=canonical,dA=256,sec=L2"),
             step4, "no certified L2 challenge family at dimension 256")
-    rejects("fp32_dense", altered(text, "method=ET", "method=PACK"), step4, "terminal method PACK")
+    rejects("fp32_dense", altered(row, "method=ET", "method=PACK"), step4, "terminal method PACK")
+    rejects(
+        "fp32_dense",
+        fixture(step4, 4, [later_level("PACK", 128), later_level("PACK", 64, "L2", log_basis=2)],
+                trace_terminal),
+        step4, "fold basis of at least 8, found 4",
+    )
+    # a packing level with no chunk
+    rejects("fp32_dense", altered(row, "chunks=1@0", "chunks=0@0"), step4, "no positive chunk count")
 
     # transition, step 5: an equal-dimension packing terminal, and s < d_A
     step5 = rules_for("transition", 5)
-    text = policy(step5, 4, reduced_pack, ("PACK", 128, "L2"))
-    row = row_census("fp32_dense", "70000", text, step5)
-    assert row["packing_terminal"] == 1 and row["terminal_s"] == 128
-    assert row["trace_records"] == 0 and row["eor_terminal"] == 0
-    row = row_census("fp32_dense", "70000", policy(step5, 4, reduced_pack, ("PACK", 64, "L2")), step5)
-    assert row["terminal_s"] == 64
-    row = row_census("fp32_dense", "70000", policy(step5, 4, trace, ("ET", None, "L2")), step5)
-    assert row["packing_terminal"] == 0 and row["trace_records"] == 3
-    rejects("fp32_dense", altered(text, "method=PACK,s=128,", "method=PACK,"), step5, "missing field s")
-    rejects("fp32_dense", altered(text, "method=PACK,s=128,", "method=PACK,s=-,"), step5, "s=- is not a number")
-    rejects("fp32_dense", altered(text, "method=PACK,s=128,", "method=PACK,s=256,"), step5,
+    row = fixture(step5, 4, reduced_pack, ("PACK", 128, "L2"))
+    result = census("fp32_dense", row, step5)
+    assert result["packing_terminal"] == 1 and result["terminal_s"] == 128
+    assert result["trace_records"] == 0 and result["eor_terminal"] == 0
+    result = census("fp32_dense", fixture(step5, 4, reduced_pack, ("PACK", 64, "L2")), step5)
+    assert result["terminal_s"] == 64
+    result = census("fp32_dense", fixture(step5, 4, trace, trace_terminal), step5)
+    assert result["packing_terminal"] == 0 and result["trace_records"] == 3
+    rejects("fp32_dense", altered(row, "method=PACK,s=128,", "method=PACK,"), step5, "missing field s")
+    rejects("fp32_dense", altered(row, "method=PACK,s=128,", "method=PACK,s=-,"), step5, "s=- is not a number")
+    rejects("fp32_dense", altered(row, "method=PACK,s=128,", "method=PACK,s=256,"), step5,
             "s=256 does not divide dA=128")
-    rejects("fp32_dense", altered(text, "method=PACK,s=128,src=canonical", "method=PACK,s=128,src=tensor-k4"),
+    rejects("fp32_dense", altered(row, "method=PACK,s=128,src=canonical", "method=PACK,s=128,src=tensor-k4"),
             step5, "its consumer reads canonical")
-    rejects("fp32_dense", altered(text, "eor=0,input", "eor=560,input"), step5, "eor=560, expected 0")
-    rejects("fp32_dense", altered(text, "method=PACK,s=128,", "method=ET,s=128,"), step5,
+    rejects("fp32_dense", altered(row, "eor=0,input", "eor=560,input"), step5, "eor=560, expected 0")
+    rejects("fp32_dense", altered(row, "method=PACK,s=128,", "method=ET,s=128,"), step5,
             "EvaluationTrace terminal has s=128")
+    # A packing terminal on the L2 route that follows only levels 0 and 1 has
+    # terminal level 2. The same terminal on the Linf route is permitted.
+    rejects("fp32_dense", fixture(step5, 4, [], ("PACK", 64, "L2")), step5, "L2 route needs level 3")
+    assert census("fp32_dense", fixture(step5, 4, [], ("PACK", 64, "Linf")), step5)["packing_terminal"] == 1
+    rejects("fp32_dense", fixture(step5, 4, reduced_pack, ("PACK", 64, "L2"), terminal_log_basis=2),
+            step5, "fold basis of at least 8, found 4")
 
     # final: packing everywhere, no source or reduction fields
     final = rules_for("final")
-    text = policy(final, 2, reduced_pack, ("PACK", 128, "L2"), prefix=True)
-    row = row_census("fp64_dense", "70000", text, final)
-    assert row["packing_folds"] == 4 and row["trace_records"] == 0 and row["packing_terminal"] == 1
-    assert row_census("fp128_dense", "70000", policy(final, 1, reduced_pack, ("PACK", 64, "Linf")), final)
-    rejects("fp64_dense", altered(text, "method=PACK", "method=ET"), final, "terminal method ET")
-    rejects("fp64_dense", altered(text, "partial=128,quotient=0,", "partial=128,quotient=0,src=canonical,"),
+    row = fixture(final, 2, reduced_pack, ("PACK", 128, "L2"), prefix=True)
+    result = census("fp64_dense", row, final)
+    assert result["packing_folds"] == 4 and result["trace_records"] == 0 and result["packing_terminal"] == 1
+    assert census("fp128_dense", fixture(final, 1, reduced_pack, ("PACK", 64, "Linf")), final)
+    rejects("fp64_dense", altered(row, "method=PACK", "method=ET"), final, "terminal method ET")
+    rejects("fp64_dense", altered(row, "partial=128,quotient=0,", "partial=128,quotient=0,src=canonical,"),
             final, "unknown field src")
-    rejects("fp64_dense", altered(text, "cqrm=0,in=262144", "cqrm=0,eor=0,in=262144"), final, "unknown field eor")
-    rejects("fp64_dense", altered(text, "T[method=PACK,s=128,", "T[method=PACK,s=128,eor=0,"), final,
+    rejects("fp64_dense", altered(row, "cqrm=0,in=262144", "cqrm=0,eor=0,in=262144"), final, "unknown field eor")
+    rejects("fp64_dense", altered(row, "T[method=PACK,s=128,", "T[method=PACK,s=128,eor=0,"), final,
             "unknown field eor")
-    rejects("fp64_dense", altered(text, "witness=PACK,s=128,rho=1,partial=128,quotient=0",
+    rejects("fp64_dense", altered(row, "witness=PACK,s=128,rho=1,partial=128,quotient=0",
                                   "witness=ET,s=-,rho=-,partial=-,quotient=-"),
             final, "EvaluationTrace record in final mode")
-    rejects("fp64_dense", altered(text, "witness=PACK,s=64,rho=2,partial=64,quotient=0,dA=128,sec=L2",
+    rejects("fp64_dense", altered(row, "witness=PACK,s=64,rho=2,partial=64,quotient=0,dA=128,sec=L2",
                                   "witness=PACK,s=64,rho=2,partial=64,quotient=0,dA=128"),
             final, "missing field sec")
-    rejects("fp64_dense", altered(text, "T[method=PACK,s=128,", "T[method=PACK,"), final, "missing field s")
+    rejects("fp64_dense", altered(row, "T[method=PACK,s=128,", "T[method=PACK,"), final, "missing field s")
+    rejects("fp64_dense", fixture(final, 2, [], ("PACK", 64, "L2")), final, "L2 route needs level 3")
+    rejects("fp64_dense", altered(row, "chunks=1@0", "chunks=0@0"), final, "no positive chunk count")
     # a mode refuses a catalog in another mode's format
-    rejects("fp64_dense", text, historical, "missing field eor")
-    rejects("fp32_dense", policy(historical, 4, trace, ("ET", None, "L2")), final, "unknown field")
+    rejects("fp64_dense", row, historical, "missing field eor")
+    rejects("fp32_dense", fixture(historical, 4, trace, trace_terminal), final, "unknown field")
+
+    # Whole catalogs. Two rows of one family with different level counts
+    # check the join: pairing them in catalog order would mismatch.
+    def entries(rules):
+        return [
+            ("fp32_dense", "final=20:1;precommitted=", fixture(rules, 4, trace, trace_terminal)),
+            ("fp32_dense", "final=18:1;precommitted=", fixture(rules, 4, [], ("ET", None, "Linf"))),
+            ("fp64_dense", "final=20:1;precommitted=", fixture(rules, 2, trace, trace_terminal)),
+        ]
+
+    records, artifacts = catalog(historical, entries(historical))
+    rows = run_checks(records, artifacts, historical)
+    assert [row["folds"] for row in rows] == [4, 2, 4]
+    assert [row["logical_key"] for row in rows] == [record["logical_key"] for record in records]
+    catalog_rejects([], artifacts, historical, "the catalog has no rows")
+    catalog_rejects(records + [dict(records[0])], artifacts, historical, "repeated logical key")
+    catalog_rejects(records[:2], artifacts, historical, "fp64_dense: the family has no catalog row")
+    catalog_rejects(records, {"fp32_dense": artifacts["fp32_dense"]}, historical,
+                    "fp64_dense: the family has no artifact")
+    catalog_rejects(records[1:], artifacts, historical, "1 catalog rows, but 2 artifact rows")
+    catalog_rejects([dict(records[0], fold_levels="4"), *records[1:]], artifacts, historical,
+                    "fold_levels=4, but the policy has 4 levels and a terminal")
+    catalog_rejects([records[0], dict(records[1], row_digest=records[0]["row_digest"]), records[2]],
+                    artifacts, historical, "repeated row digest")
+    catalog_rejects([dict(records[0], logical_key=""), *records[1:]], artifacts, historical,
+                    "empty family or logical key")
+    # catalog order in place of digest order pairs the rows wrongly
+    swapped = dict(artifacts, fp32_dense=dict(artifacts["fp32_dense"],
+                                              rows=artifacts["fp32_dense"]["rows"][::-1]))
+    catalog_rejects(records, swapped, historical, "levels, its artifact row has")
+
+    # The artifact epoch tells the steps apart. A valid step-2 catalog has
+    # the format of steps 3 and 4 as well, and both reject it.
+    by_step = {step: rules_for("transition", step) for step in (2, 3, 4, 5)}
+    for step, rules in by_step.items():
+        records, artifacts = catalog(rules, entries(rules))
+        assert len(run_checks(records, artifacts, rules)) == 3
+        for other, other_rules in by_step.items():
+            if other != step:
+                catalog_rejects(records, artifacts, other_rules,
+                                f"artifact protocol_epoch {step + 5}, but step {other} has epoch {other + 5}")
+    records, artifacts = catalog(by_step[2], entries(by_step[2]))
+    catalog_rejects(records, artifacts, by_step[3], "artifact protocol_epoch 7, but step 3 has epoch 8")
+    catalog_rejects(records, artifacts, by_step[4], "artifact protocol_epoch 7, but step 4 has epoch 9")
+    records, artifacts = catalog(final, [("fp64_dense", "final=20:1;precommitted=", row)])
+    assert run_checks(records, artifacts, final)
+    stale_epoch = {"fp64_dense": dict(artifacts["fp64_dense"], protocol_epoch=10)}
+    catalog_rejects(records, stale_epoch, final, "artifact protocol_epoch 10, but step 6 has epoch 11")
+
+    # `--packing-only`: the step-6 precondition and its exception list
+    packing = fixture(step5, 4, reduced_pack, ("PACK", 128, "L2"))
+    records, artifacts = catalog(step5, [
+        ("fp32_dense", "final=20:1;precommitted=", packing),
+        ("fp32_dense", "final=21:1;precommitted=", fixture(step5, 4, trace, trace_terminal)),
+    ])
+    exception = {
+        "family": "fp32_dense", "logical_key": "final=21:1;precommitted=",
+        "step5_proof_bytes": "70000", "forced_packing_proof_bytes": "70400",
+        "decision": "maintainer decision recorded in the step-6 pull request",
+    }
+    assert len(run_checks(records, artifacts, step5)) == 2
+    catalog_rejects(records, artifacts, step5,
+                    "1 rows still select EvaluationTrace and are not approved exceptions",
+                    packing_only=True)
+    assert run_checks(records, artifacts, step5, True, [exception])
+    catalog_rejects(records, artifacts, step5, "step5_proof_bytes=70001, but the catalog has 70000",
+                    packing_only=True, exceptions=[dict(exception, step5_proof_bytes="70001")])
+    catalog_rejects(records, artifacts, step5, "no recorded decision",
+                    packing_only=True, exceptions=[dict(exception, decision=" ")])
+    catalog_rejects(records, artifacts, step5, "forced_packing_proof_bytes is not a number",
+                    packing_only=True, exceptions=[dict(exception, forced_packing_proof_bytes="-")])
+    catalog_rejects(records, artifacts, step5, "exception list repeats",
+                    packing_only=True, exceptions=[exception, dict(exception)])
+    catalog_rejects(records, artifacts, step5, "no such row with an EvaluationTrace record",
+                    packing_only=True,
+                    exceptions=[exception, dict(exception, logical_key="final=20:1;precommitted=")])
+    catalog_rejects(records, artifacts, step5, "no such row with an EvaluationTrace record",
+                    packing_only=True,
+                    exceptions=[exception, dict(exception, logical_key="final=22:1;precommitted=")])
+    all_packing = catalog(step5, [("fp32_dense", "final=20:1;precommitted=", packing)])
+    assert run_checks(*all_packing, step5, True)
+    catalog_rejects(*all_packing, step5, "no such row with an EvaluationTrace record",
+                    packing_only=True, exceptions=[exception])
+    # a catalog with a header and no row does not pass
+    catalog_rejects([], all_packing[1], step5, "the catalog has no rows", packing_only=True)
+    catalog_rejects([], {}, step5, "the catalog has no rows", packing_only=True)
+
+    # final mode with the exception list: the step-6 catalog has the size the
+    # entry predicted for a packing-only schedule
+    final_catalog = catalog(final, [("fp64_dense", "final=20:1;precommitted=", row)])
+    approved = dict(exception, family="fp64_dense", logical_key="final=20:1;precommitted=",
+                    forced_packing_proof_bytes="70000")
+    assert run_checks(*final_catalog, final, False, [approved])
+    catalog_rejects(*final_catalog, final,
+                    "forced_packing_proof_bytes=70400, but the catalog has 70000",
+                    exceptions=[dict(approved, forced_packing_proof_bytes="70400")])
+    catalog_rejects(*final_catalog, final, "the catalog has no such row",
+                    exceptions=[dict(approved, logical_key="final=22:1;precommitted=")])
+    catalog_rejects(*final_catalog, final, "exception list repeats",
+                    exceptions=[approved, dict(approved)])
+
+    # the exception list on disk: its header, a row, and the checked-in file
+    header = "\t".join(EXCEPTION_COLUMNS) + "\n"
+    line = "\t".join(exception[column] for column in EXCEPTION_COLUMNS) + "\n"
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "exceptions.tsv"
+        path.write_text(header + line)
+        assert load_exceptions(path) == [exception]
+        assert run_checks(records, artifacts, step5, True, load_exceptions(path))
+        for text, fragment in (
+            (header.replace("decision", "reason") + line, "the columns are not"),
+            (header + line.rsplit("\t", 1)[0] + "\n", "does not have five columns"),
+            (header + line.rstrip("\n") + "\textra\n", "does not have five columns"),
+        ):
+            path.write_text(text)
+            try:
+                load_exceptions(path)
+            except PolicyError as error:
+                assert fragment in str(error), (fragment, str(error))
+            else:
+                raise AssertionError(f"accepted an exception list that should fail with {fragment!r}")
+    checked_in = Path(__file__).with_name("step6-exceptions.tsv")
+    for entry in load_exceptions(checked_in):
+        assert entry["decision"].strip(), entry
     print("self-test passed")
+
+
+def run_checks(records, artifacts, rules, packing_only=False, exceptions=()):
+    """Everything a run checks: the catalog against its artifacts and, with
+    `packing_only`, the step-6 precondition. Without `packing_only`, a
+    nonempty exception list is checked against the final catalog. Returns one
+    census per row."""
+    rows = check_catalog(records, artifacts, rules)
+    if packing_only:
+        check_packing_only(rows, exceptions)
+    elif exceptions:
+        check_forced_packing(rows, exceptions)
+    return rows
+
+
+CATALOG_COLUMNS = ("family", "logical_key", "proof_bytes", "fold_levels", "row_digest", "policy")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--catalog", default="artifacts/schedule-catalog.tsv")
+    parser.add_argument("--schedules", default="artifacts/schedules",
+                        help="directory of the `.aks` artifacts that the catalog describes")
     parser.add_argument("--mode", choices=("historical", "transition", "final"), default="historical")
     parser.add_argument("--step", type=int, help="transition mode: the step the catalog was made at")
     parser.add_argument("--packing-only", action="store_true",
-                        help="transition mode: fail on any EvaluationTrace record")
+                        help="transition mode: fail on an EvaluationTrace record outside --exceptions")
+    parser.add_argument("--exceptions",
+                        help="TSV of the rows approved to keep EvaluationTrace: with --packing-only "
+                             "the rows that may; in final mode their predicted sizes are checked")
     parser.add_argument("--rows", action="store_true", help="print one line per row")
     parser.add_argument("--grinding-entries", action="store_true",
                         help="historical mode: count the grinding entries removed and added")
@@ -658,22 +1266,20 @@ def main():
         rules = rules_for(args.mode, args.step)
         if args.packing_only and args.mode != "transition":
             raise PolicyError("--packing-only applies to transition mode only")
+        if args.exceptions and not (args.packing_only or args.mode == "final"):
+            raise PolicyError("--exceptions applies with --packing-only or with --mode final only")
         if args.grinding_entries and args.mode != "historical":
             raise PolicyError("--grinding-entries applies to historical mode only")
-        rows = []
         with Path(args.catalog).open(newline="") as handle:
-            for record in csv.DictReader(handle, delimiter="\t"):
-                census = row_census(record["family"], record["proof_bytes"], record["policy"], rules)
-                census["family"] = record["family"]
-                census["logical_key"] = record["logical_key"]
-                rows.append(census)
-        remaining = [row for row in rows if row["trace_records"]]
-        if args.packing_only and remaining:
-            first = remaining[0]
-            raise PolicyError(
-                f"{len(remaining)} rows still select EvaluationTrace, first "
-                f"{first['family']} {first['logical_key']}"
-            )
+            reader = csv.DictReader(handle, delimiter="\t")
+            absent = [column for column in CATALOG_COLUMNS if column not in (reader.fieldnames or ())]
+            if absent:
+                raise PolicyError(f"{args.catalog}: no {absent[0]} column")
+            records = list(reader)
+        if any(None in record.values() or None in record for record in records):
+            raise PolicyError(f"{args.catalog}: a row does not have the header's columns")
+        exceptions = load_exceptions(args.exceptions) if args.exceptions else []
+        rows = run_checks(records, load_artifacts(args.schedules), rules, args.packing_only, exceptions)
     except PolicyError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

@@ -16,6 +16,12 @@ The `matches` column says which of the two equals the artifact's width, so
 the same script gives the baseline on the base commit and the result on the
 head commit. A value that a layout does not define is printed as `-`.
 
+Two columns describe padding under the collapsed layout. `padding` is 1 when
+some D source unit of the fold has an unused block slot, and 0 otherwise.
+`unused_slots` counts those slots: summed over the fold's groups, claims,
+chunks, and digits, the block slots of the D source units that hold no
+block. Each one is `s` zero coordinates in the D source.
+
 Rows of an artifact are stored in row-digest order. The script recovers
 each row's logical key by sorting the catalog rows of the same family by
 `row_digest`, and checks the row counts and the fold-level counts.
@@ -78,6 +84,13 @@ def collapsed_width(s, d_d, claims, digits, chunk_blocks):
     return claims * units * ring_elements * digits, padded
 
 
+def unused_slots(s, d_d, claims, digits, chunk_blocks):
+    """Block slots of the collapsed layout's D source units that hold no
+    block, over every (chunk, claim) and digit."""
+    slots = max(s, d_d) // s
+    return claims * digits * sum(-count % slots for count in chunk_blocks)
+
+
 def fold_row(family, logical_key, row_index, level, params):
     open_matrix = params["open_matrix"]
     d_d = open_matrix["sis_table_key"]["ring_dimension"]
@@ -105,6 +118,7 @@ def fold_row(family, logical_key, row_index, level, params):
             for e in entries
         ),
         "padding": 0,
+        "unused_slots": 0,
         "groups": NA,
     }
     if not any(packing):
@@ -113,6 +127,7 @@ def fold_row(family, logical_key, row_index, level, params):
     historical = 0
     collapsed = 0
     padded = False
+    unused = 0
     shapes = []
     for index, (entry, method) in enumerate(zip(entries, methods)):
         profile = entry["profile"]
@@ -130,6 +145,7 @@ def fold_row(family, logical_key, row_index, level, params):
         width, pad = collapsed_width(s, d_d, claims, digits, counts)
         collapsed += width
         padded |= pad
+        unused += unused_slots(s, d_d, claims, digits, counts)
         shapes.append(f"{claims}x{blocks}x{digits}@s{s}/dA{d_a}")
     artifact = open_matrix["input_width"]
     same = [name for name, value in (("historical", historical), ("collapsed", collapsed)) if value == artifact]
@@ -139,6 +155,7 @@ def fold_row(family, logical_key, row_index, level, params):
             "D_width_collapsed": collapsed,
             "matches": "+".join(same) if same else "neither",
             "padding": int(padded),
+            "unused_slots": unused,
             "groups": ",".join(shapes),
         }
     )
@@ -223,6 +240,8 @@ def summary_lines(root):
         lines.append(f"{profile} (k = {k})")
         lines.append(f"  packing folds: {len(folds)}, with padding under the collapsed layout: "
                      f"{sum(r['padding'] for r in folds)}")
+        lines.append(f"  unused block slots under the collapsed layout (sum): "
+                     f"{sum(r['unused_slots'] for r in folds)}")
         lines.append(f"  D ring columns, historical layout (sum): {sum(r['D_width_historical'] for r in defined)}")
         lines.append(f"  D ring columns, collapsed layout (sum): {sum(r['D_width_collapsed'] for r in folds)}")
         lines.append(f"  per-fold ratio historical / collapsed: {float(low):.4f} to {float(high):.4f} "
@@ -256,7 +275,8 @@ def summary_lines(root):
         lines.append(
             f"    D ring columns {historical} -> {collapsed} "
             f"(ratio {float(Fraction(historical, collapsed)):.4f}), coordinates "
-            f"{historical * r['d_D']} -> {collapsed * r['d_D']}, padding {r['padding']}"
+            f"{historical * r['d_D']} -> {collapsed * r['d_D']}, padding {r['padding']}, "
+            f"unused block slots {r['unused_slots']}"
         )
     return lines
 
@@ -277,6 +297,18 @@ def self_test():
     assert historical_width(1, 64, 64, 2, 7, 5) == 70
     # d_D > s with one chunk: 26 blocks in units of 4 leave two unused slots
     assert collapsed_width(64, 256, 1, 8, [26]) == (7 * 8, True)
+    # the count of unused slots: two per digit there, none without padding
+    assert unused_slots(64, 256, 1, 8, [26]) == 2 * 8
+    assert unused_slots(64, 64, 2, 5, [3, 4]) == 0
+    assert unused_slots(128, 64, 2, 5, [3, 4]) == 0
+    # per chunk: 9 blocks in units of 2 leave one slot, 12 leave none
+    assert unused_slots(64, 128, 1, 43, chunk_block_counts(75, 8, ends)) == 7 * 43
+    assert unused_slots(64, 128, 3, 2, [9, 12]) == 3 * 2 * 1
+    # a unit count and its unused slots account for every block
+    for count in range(1, 40):
+        width, padded = collapsed_width(64, 256, 1, 1, [count])
+        assert width * 4 - unused_slots(64, 256, 1, 1, [count]) == count
+        assert padded == bool(unused_slots(64, 256, 1, 1, [count]))
     # the summary's helpers: ratio range, value spread, terminal payload
     rows = [
         {"D_width_historical": 208, "D_width_collapsed": 56},
