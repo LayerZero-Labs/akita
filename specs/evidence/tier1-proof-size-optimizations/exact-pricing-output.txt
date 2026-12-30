@@ -1,0 +1,116 @@
+1  Euclidean-route matrices with a lower rank than on main (static)
+   profile kind matrices | constant | exact bound | ladder 1, 2, 4, 8 keys per octave | at the exact bound, among matrices with at most 8 blocks
+   q128 fold 196 | 64 | 0 | 0, 0, 0, 0 | 0
+   q128 fold 196 | 256/9 | 0 | 0, 0, 0, 0 | 0
+   q128 fold 196 | 1543/100 | 1 | 1, 1, 1, 1 | 0
+   q128 terminal 81 | 64 | 0 | 0, 0, 0, 0 | 0
+   q128 terminal 81 | 256/9 | 0 | 0, 0, 0, 0 | 0
+   q128 terminal 81 | 1543/100 | 0 | 0, 0, 0, 0 | 0
+   q32 fold 24 | 64 | 0 | 0, 0, 0, 0 | 0
+   q32 fold 24 | 256/9 | 5 | 5, 5, 5, 5 | 5
+   q32 fold 24 | 1543/100 | 18 | 12, 12, 12, 18 | 11
+   q32 terminal 15 | 64 | 0 | 0, 0, 0, 0 | 0
+   q32 terminal 15 | 256/9 | 11 | 11, 11, 11, 11 | 11
+   q32 terminal 15 | 1543/100 | 15 | 15, 15, 15, 15 | 15
+   q64 fold 44 | 64 | 0 | 0, 0, 0, 0 | 0
+   q64 fold 44 | 256/9 | 2 | 0, 0, 0, 1 | 2
+   q64 fold 44 | 1543/100 | 18 | 18, 18, 18, 18 | 18
+   q64 terminal 18 | 64 | 0 | 0, 0, 0, 0 | 0
+   q64 terminal 18 | 256/9 | 0 | 0, 0, 0, 0 | 0
+   q64 terminal 18 | 1543/100 | 0 | 0, 0, 0, 0 | 0
+
+2  Euclidean-route terminals: Part 5, best (rank, d_t, mode) and bytes saved (static)
+   q128 d=64 rank=4 width=256 blocks=6 family=31+11 rows=80 t_bytes=20480 proof_bytes=68084..89822
+      C = 64: ladder 1: rank 4 d_t 8 Recomputed saves 988 | ladder 4: rank 4 d_t 8 Recomputed saves 988 | ladder 8: rank 4 d_t 8 Recomputed saves 988
+      C = 256/9: ladder 1: rank 4 d_t 9 Recomputed saves 1148 | ladder 4: rank 4 d_t 9 Recomputed saves 1148 | ladder 8: rank 4 d_t 9 Recomputed saves 1148
+      C = 1543/100: ladder 1: rank 4 d_t 9 Recomputed saves 1148 | ladder 4: rank 4 d_t 10 Recomputed saves 1308 | ladder 8: rank 4 d_t 10 Recomputed saves 1308
+   q128 d=64 rank=4 width=256 blocks=7 family=31+11 rows=1 t_bytes=24576 proof_bytes=82002..82002
+      C = 64: ladder 1: rank 4 d_t 8 Recomputed saves 1244 | ladder 4: rank 4 d_t 8 Recomputed saves 1244 | ladder 8: rank 4 d_t 8 Recomputed saves 1244
+      C = 256/9: ladder 1: rank 4 d_t 9 Recomputed saves 1436 | ladder 4: rank 4 d_t 9 Recomputed saves 1436 | ladder 8: rank 4 d_t 9 Recomputed saves 1436
+      C = 1543/100: ladder 1: rank 4 d_t 9 Recomputed saves 1436 | ladder 4: rank 4 d_t 9 Recomputed saves 1436 | ladder 8: rank 4 d_t 10 Recomputed saves 1628
+   q32 d=128 rank=7 width=128 blocks=7 family=31+0 rows=4 t_bytes=21504 proof_bytes=69557..75676
+      C = 64: ladder 1: rank 7 d_t 7 Recomputed saves 4252 | ladder 4: rank 7 d_t 7 Recomputed saves 4252 | ladder 8: rank 7 d_t 7 Recomputed saves 4252
+      C = 256/9: ladder 1: rank 7 d_t 8 Recomputed saves 4924 | ladder 4: rank 7 d_t 8 Recomputed saves 4924 | ladder 8: rank 7 d_t 8 Recomputed saves 4924
+      C = 1543/100: ladder 1: rank 6 d_t 5 Recomputed saves 5468 | ladder 4: rank 6 d_t 5 Recomputed saves 5468 | ladder 8: rank 6 d_t 6 Recomputed saves 6044
+   q32 d=128 rank=8 width=128 blocks=5 family=31+0 rows=11 t_bytes=16384 proof_bytes=60856..73231
+      C = 64: ladder 1: rank 8 d_t 9 Recomputed saves 4092 | ladder 4: rank 8 d_t 9 Recomputed saves 4092 | ladder 8: rank 8 d_t 9 Recomputed saves 4092
+      C = 256/9: ladder 1: rank 7 d_t 7 Recomputed saves 4732 | ladder 4: rank 7 d_t 8 Recomputed saves 5180 | ladder 8: rank 7 d_t 8 Recomputed saves 5180
+      C = 1543/100: ladder 1: rank 7 d_t 8 Recomputed saves 5180 | ladder 4: rank 7 d_t 8 Recomputed saves 5180 | ladder 8: rank 7 d_t 8 Recomputed saves 5180
+   q64 d=64 rank=8 width=256 blocks=5 family=31+11 rows=15 t_bytes=16384 proof_bytes=68341..78136
+      C = 64: ladder 1: rank 8 d_t 7 Recomputed saves 1468 | ladder 4: rank 8 d_t 8 Recomputed saves 1724 | ladder 8: rank 8 d_t 8 Recomputed saves 1724
+      C = 256/9: ladder 1: rank 8 d_t 8 Recomputed saves 1724 | ladder 4: rank 8 d_t 9 Recomputed saves 1980 | ladder 8: rank 8 d_t 9 Recomputed saves 1980
+      C = 1543/100: ladder 1: rank 8 d_t 9 Recomputed saves 1980 | ladder 4: rank 8 d_t 9 Recomputed saves 1980 | ladder 8: rank 8 d_t 9 Recomputed saves 1980
+   q64 d=64 rank=8 width=256 blocks=6 family=31+11 rows=3 t_bytes=20480 proof_bytes=66513..77009
+      C = 64: ladder 1: rank 8 d_t 7 Recomputed saves 1916 | ladder 4: rank 8 d_t 7 Recomputed saves 1916 | ladder 8: rank 8 d_t 8 Recomputed saves 2236
+      C = 256/9: ladder 1: rank 8 d_t 8 Recomputed saves 2236 | ladder 4: rank 8 d_t 9 Recomputed saves 2556 | ladder 8: rank 8 d_t 9 Recomputed saves 2556
+      C = 1543/100: ladder 1: rank 8 d_t 9 Recomputed saves 2556 | ladder 4: rank 8 d_t 9 Recomputed saves 2556 | ladder 8: rank 8 d_t 9 Recomputed saves 2556
+
+3  infinity-route terminals: Part 5 (static, at the terminal's rank)
+   gate |f| <= R_inf; 'six sigma' is the rule of the spec, 'certain' the deterministic bound
+   q128 d=64 rank=5 width=512 blocks=22 family=31+10 b=64 digits=2 rows=1 t_bytes=107520 proof_bytes=185368..185368 secure at width m+n: True | six sigma: d_t 4 saves 2916 | certain: d_t 1 saves 396
+   q128 d=64 rank=4 width=512 blocks=6 family=31+10 b=8 digits=3 rows=2 t_bytes=20480 proof_bytes=64927..64929 secure at width m+n: True | six sigma: d_t 2 saves 28 | certain: d_t 0 saves 0
+   q128 d=64 rank=4 width=256 blocks=6 family=31+10 b=32 digits=2 rows=1 t_bytes=20480 proof_bytes=46378..46378 secure at width m+n: True | six sigma: d_t 3 saves 188 | certain: d_t 0 saves 0
+   q128 d=64 rank=4 width=256 blocks=7 family=31+10 b=32 digits=2 rows=1 t_bytes=24576 proof_bytes=51497..51497 secure at width m+n: True | six sigma: d_t 3 saves 284 | certain: d_t 0 saves 0
+   q128 d=128 rank=2 width=256 blocks=4 family=31+0 b=16 digits=2 rows=1 t_bytes=12288 proof_bytes=53545..53545 secure at width m+n: True | six sigma: d_t 0 saves 0 | certain: d_t 0 saves 0
+   q128 d=64 rank=4 width=512 blocks=4 family=31+10 b=8 digits=3 rows=1 t_bytes=12288 proof_bytes=54572..54572 secure at width m+n: True | six sigma: d_t 0 saves 0 | certain: d_t 0 saves 0
+   q32 d=128 rank=8 width=256 blocks=39 family=31+0 b=32 digits=2 rows=1 t_bytes=155648 proof_bytes=222714..222714 secure at width m+n: True | six sigma: d_t 3 saves 13692 | certain: d_t 0 saves 0
+   q32 d=128 rank=9 width=64 blocks=58 family=31+0 b=64 digits=2 rows=1 t_bytes=262656 proof_bytes=311682..311682 secure at width m+n: True | six sigma: d_t 4 saves 31964 | certain: d_t 1 saves 7052
+   q32 d=128 rank=8 width=512 blocks=25 family=31+0 b=32 digits=2 rows=1 t_bytes=98304 proof_bytes=199278..199278 secure at width m+n: True | six sigma: d_t 3 saves 8316 | certain: d_t 0 saves 0
+   q32 d=128 rank=7 width=256 blocks=5 family=31+0 b=8 digits=3 rows=1 t_bytes=14336 proof_bytes=56337..56337 secure at width m+n: True | six sigma: d_t 3 saves 668 | certain: d_t 0 saves 0
+   q32 d=128 rank=7 width=128 blocks=6 family=31+0 b=8 digits=3 rows=1 t_bytes=17920 proof_bytes=41849..41849 secure at width m+n: True | six sigma: d_t 3 saves 1004 | certain: d_t 0 saves 0
+
+4  infinity-route matrices priced on the Euclidean table (Part 3), eighth-octave ladder (static)
+   bound = C * Gamma^2 * N * Z_inf^2, Z_inf = (b/2) * (b^digits - 1)/(b - 1) * chunks
+    q128 Gamma = filtered 1543/100 25
+    q128 Gamma = filtered 1543/100 with at most 8 blocks 0
+    q128 matrices 398
+    q128 with d in {64, 128} 190
+    q32 Gamma = filtered 1543/100 4
+    q32 Gamma = filtered 1543/100 with at most 8 blocks 0
+    q32 matrices 77
+    q32 with d in {64, 128} 35
+    q64 Gamma = filtered 1543/100 10
+    q64 Gamma = filtered 1543/100 with at most 8 blocks 0
+    q64 Gamma = filtered 256/9 8
+    q64 Gamma = filtered 256/9 with at most 8 blocks 0
+    q64 matrices 71
+    q64 with d in {64, 128} 33
+    Gamma = filtered 1543/100 (profile, level, d, width, b, digits, rank, new rank): count
+       ('q128', '1', 64, 512, 32, 2, 6, 5) 1
+       ('q128', '2', 64, 512, 64, 2, 6, 5) 2
+       ('q128', '2', 64, 1024, 32, 3, 7, 6) 1
+       ('q128', '2', 64, 2048, 8, 4, 6, 5) 12
+       ('q128', '2', 64, 2048, 16, 3, 6, 5) 1
+       ('q128', '2', 64, 4096, 8, 4, 7, 6) 1
+       ('q128', '3', 64, 512, 64, 3, 8, 7) 1
+       ('q128', '3', 64, 2048, 8, 4, 6, 5) 4
+       ('q128', '3', 64, 2048, 16, 3, 6, 5) 1
+       ('q128', '4', 64, 1024, 32, 3, 7, 6) 1
+       ('q32', '2', 128, 256, 16, 3, 10, 9) 1
+       ('q32', '3', 128, 256, 16, 3, 10, 9) 3
+       ('q64', '1', 128, 1024, 16, 3, 6, 5) 1
+       ('q64', '2', 128, 1024, 8, 4, 6, 5) 5
+       ('q64', '2', 128, 1024, 16, 3, 6, 5) 2
+       ('q64', '2', 128, 2048, 8, 4, 6, 5) 2
+    Gamma = filtered 256/9 (profile, level, d, width, b, digits, rank, new rank): count
+       ('q64', '1', 128, 1024, 16, 3, 6, 5) 1
+       ('q64', '2', 128, 1024, 8, 4, 6, 5) 5
+       ('q64', '2', 128, 1024, 16, 3, 6, 5) 2
+
+5  infinity-route matrices: exact bound against key, and an unrestricted stride (static)
+    q128 fold lower rank at some tested stride 174
+    q128 fold lower rank at the exact bound 0
+    q128 fold matrices 391
+    q128 terminal lower rank at some tested stride 6
+    q128 terminal lower rank at the exact bound 0
+    q128 terminal matrices 7
+    q32 fold lower rank at some tested stride 38
+    q32 fold lower rank at the exact bound 0
+    q32 fold matrices 72
+    q32 terminal lower rank at some tested stride 5
+    q32 terminal lower rank at the exact bound 0
+    q32 terminal matrices 5
+    q64 fold lower rank at some tested stride 38
+    q64 fold lower rank at the exact bound 0
+    q64 fold matrices 71
+

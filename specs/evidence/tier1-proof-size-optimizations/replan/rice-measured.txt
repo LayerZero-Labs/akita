@@ -1,0 +1,14 @@
+Terminal z payload of real proofs, main at 72d0519a4 with only the print of
+AKITA_PROTO_RICE_DUMP applied (replan/prototype.patch, tail_segments.rs).
+One proof per case, the fixed seed of the profile example. kN is the payload
+in bytes at Rice parameter N; sched_k is the scheduled parameter; budget is
+z_payload_bytes.
+
+dense_fp32-nv20 coords=16384 sched_k=8 payload=20691 budget=24576 l2sq=1081713977 max_abs=1180 k3=109686 k4=60476 k5=36903 k6=26148 k7=21806 k8=20691 k9=21207 k10=22636 k11=24578
+dense_fp32-nv30 coords=16384 sched_k=8 payload=20673 budget=24576 l2sq=1070696821 max_abs=1212 k3=109145 k4=60210 k5=36770 k6=26080 k7=21768 k8=20673 k9=21196 k10=22634 k11=24577
+onehot_fp32-nv31 coords=16384 sched_k=8 payload=20678 budget=24576 l2sq=1068499432 max_abs=1197 k3=109551 k4=60412 k5=36872 k6=26129 k7=21793 k8=20678 k9=21207 k10=22630 k11=24577
+dense_fp64-nv20 coords=16384 sched_k=8 payload=22190 budget=24576 l2sq=2310215136 max_abs=1790 k3=158538 k4=84905 k5=49112 k6=32248 k7=24842 k8=22190 k9=21929 k10=22894 k11=24594
+dense_fp64-nv29 coords=16384 sched_k=8 payload=22088 budget=24576 l2sq=2220473228 max_abs=1969 k3=155607 k4=83438 k5=48372 k6=31874 k7=24658 k8=22088 k9=21869 k10=22866 k11=24592
+onehot_fp64-nv32 coords=16384 sched_k=8 payload=22187 budget=24576 l2sq=2308328456 max_abs=1797 k3=158590 k4=84935 k5=49127 k6=32252 k7=24846 k8=22187 k9=21921 k10=22891 k11=24596
+dense_fp128-nv24 coords=16384 sched_k=8 payload=21256 budget=24576 l2sq=1568287990 max_abs=1574 k3=127994 k4=69623 k5=41472 k6=28432 k7=22941 k8=21256 k9=21481 k10=22741 k11=24585
+dense_fp128-nv28 coords=16384 sched_k=8 payload=21282 budget=24576 l2sq=1604267798 max_abs=1495 k3=128892 k4=70074 k5=41696 k6=28536 k7=22998 k8=21282 k9=21503 k10=22754 k11=24584

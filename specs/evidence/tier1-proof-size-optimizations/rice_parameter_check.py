@@ -1,21 +1,49 @@
 #!/usr/bin/env python3
-"""Check of the Rice parameter rule of Part 2 of
+"""Checks of the two Rice parameter rules of
 specs/tier1-proof-size-optimizations.md.
 
-For a centered Gaussian with standard deviation sigma, rounded to integers,
-zigzag mapped and Rice coded with k low bits, the expected length is smallest
-at the smallest k with sigma <= THRESHOLD * 2^k. The script finds, for each k
-from 2 to 10, the sigma at which k and k + 1 cost the same, and checks that
-it is THRESHOLD * 2^k to three decimal places. It then checks the rule
-against a direct search on a grid of sigma.
+Part 5 fixes the Rice parameter of the carry payload with the rule
+
+    rice(x) = smallest k with x * 10^8 <= 12863^2 * 4^k
+
+for a variance bound x. For a centered Gaussian with standard deviation
+sigma, rounded to integers, zigzag mapped and Rice coded with k low bits,
+the expected length is smallest at the smallest k with
+sigma <= 1.2863 * 2^k. The script
+
+  1. finds, for each k from 2 to 10, the sigma at which k and k + 1 cost the
+     same, and checks that it is 1.2863 * 2^k;
+  2. checks the rule against a direct search on a grid of sigma;
+  3. checks that the integer form rice(x) is the same rule.
+
+Part 6 sends a one-byte Rice parameter in front of the terminal response
+and accepts only the canonical one: the smallest k of the window
+[max(0, k_s - 4), k_s + 2] that minimizes the payload, where k_s is the
+scheduled parameter. The script
+
+  4. checks that the window has at most seven values and contains k_s, so
+     the canonical payload is never longer than today's;
+  5. encodes random responses, decodes them, and checks that the verifier's
+     three steps accept exactly one of the byte strings that the window's
+     parameters give for the same response;
+  6. checks that one pass over the response gives the bit count of every
+     window parameter;
+  7. reads the census and checks that the window contains the model's
+     minimizer on every Euclidean-route terminal, and prints the bytes that
+     the model saves on each profile.
 
 It needs only the Python standard library.
 
     python3 specs/evidence/tier1-proof-size-optimizations/rice_parameter_check.py
 """
+import csv
 import math
+import os
+import random
 
 THRESHOLD = 1.2863
+HERE = os.path.dirname(os.path.abspath(__file__))
+CENSUS = os.path.join(HERE, "sizing-census-72d0519a4.tsv")
 
 
 def expected_bits(sigma, k):
@@ -36,7 +64,85 @@ def rule(sigma):
     return k
 
 
-def main():
+def rice(variance):
+    """The integer rule of Part 5."""
+    k = 0
+    while variance * 10**8 > 12863**2 * 4**k:
+        k += 1
+    return k
+
+
+def zigzag(value):
+    return 2 * value if value >= 0 else -2 * value - 1
+
+
+def unzigzag(mapped):
+    return mapped >> 1 if mapped % 2 == 0 else -((mapped + 1) >> 1)
+
+
+def window(scheduled):
+    high = scheduled + 2
+    return max(0, high - 6), high
+
+
+def bits(z, k):
+    return sum((zigzag(v) >> k) + 1 + k for v in z)
+
+
+def all_bits(z, low, high):
+    """Bit count for every parameter of the window in one pass over z."""
+    totals = [0] * (high - low + 1)
+    for v in z:
+        mapped = zigzag(v) >> low
+        for index in range(high - low + 1):
+            totals[index] += mapped + 1 + low + index
+            mapped >>= 1
+    return totals
+
+
+def canonical(z, scheduled):
+    low, high = window(scheduled)
+    totals = all_bits(z, low, high)
+    return low + totals.index(min(totals))
+
+
+def encode(z, k):
+    """[k: u8] followed by the Rice code of z, zero padded to a byte."""
+    stream = []
+    for v in z:
+        mapped = zigzag(v)
+        stream += [1] * (mapped >> k) + [0]
+        stream += [(mapped >> i) & 1 for i in range(k)]
+    stream += [0] * (-len(stream) % 8)
+    body = bytes(sum(bit << i for i, bit in enumerate(stream[j:j + 8])) for j in range(0, len(stream), 8))
+    return bytes([k]) + body
+
+
+def verify(payload, count, scheduled):
+    """The verifier of Part 6. Returns z, or None when it rejects."""
+    low, high = window(scheduled)
+    k = payload[0]
+    if not low <= k <= high:
+        return None
+    stream = [(byte >> i) & 1 for byte in payload[1:] for i in range(8)]
+    position, z = 0, []
+    for _ in range(count):
+        quotient = 0
+        while position < len(stream) and stream[position]:
+            quotient, position = quotient + 1, position + 1
+        position += 1
+        if position + k > len(stream):
+            return None
+        low_bits = sum(stream[position + i] << i for i in range(k))
+        position += k
+        z.append(unzigzag((quotient << k) | low_bits))
+    # padding is zero and shorter than a byte
+    if len(stream) - position >= 8 or any(stream[position:]):
+        return None
+    return z if k == canonical(z, scheduled) else None
+
+
+def check_threshold():
     for k in range(2, 11):
         low, high = 0.5 * (1 << k), 4.0 * (1 << k)
         for _ in range(50):
@@ -55,10 +161,78 @@ def main():
         # skip sigma within 0.5 percent of a threshold, where the two costs tie
         near = any(abs(sigma / (THRESHOLD * (1 << k)) - 1) < 5e-3 for k in range(14))
         if not near:
-            assert best == rule(sigma), (sigma, best, rule(sigma))
+            assert best == rule(sigma) == rice(math.ceil(sigma * sigma)), (sigma, best, rule(sigma))
             checked += 1
         sigma *= 1.07
-    print(f"rule equals the direct search at {checked} values of sigma; all checks hold")
+    print(f"rule equals the direct search at {checked} values of sigma")
+
+
+def check_canonical():
+    rng = random.Random(6)
+    accepted = 0
+    for scheduled in range(0, 13):
+        low, high = window(scheduled)
+        assert low <= scheduled <= high and high - low <= 6
+        for sigma in (0.3, 0.7 * 2**scheduled, 1.3 * 2**scheduled, 3.1 * 2**scheduled):
+            z = [round(rng.gauss(0, sigma)) for _ in range(257)]
+            assert all_bits(z, low, high) == [bits(z, k) for k in range(low, high + 1)]
+            best = canonical(z, scheduled)
+            assert bits(z, best) <= bits(z, scheduled)
+            assert all(bits(z, k) > bits(z, best) for k in range(low, best))
+            payloads = {k: encode(z, k) for k in range(low, high + 1)}
+            results = {k: verify(payloads[k], len(z), scheduled) for k in payloads}
+            assert results[best] == z
+            assert all(result is None for k, result in results.items() if k != best)
+            # a header outside the window is rejected before decoding
+            assert verify(bytes([high + 1]) + payloads[best][1:], len(z), scheduled) is None
+            accepted += 1
+    print(f"canonical parameter: {accepted} responses, one accepted byte string each")
+
+
+def check_census():
+    saved = {}
+    with open(CENSUS) as handle:
+        for row in csv.DictReader(handle, delimiter="\t"):
+            if row["level"] != "T" or row["route"] != "L2":
+                continue
+            scheduled, best = int(row["z_rice_low_bits"]), int(row["rice_best"])
+            low, high = window(scheduled)
+            assert low <= best <= high, row["logical_key"]
+            coords = int(row["z_coords"])
+            gain = math.floor(coords * (float(row["rice_bits"]) - float(row["rice_best_bits"])) / 8) - 1
+            saved.setdefault(row["profile"], []).append(gain)
+    for profile, gains in sorted(saved.items()):
+        gains.sort()
+        print(f"{profile}: {len(gains)} Euclidean-route terminals, model bytes saved after the header byte "
+              f"min/median/max {gains[0]}/{gains[len(gains) // 2]}/{gains[-1]}")
+
+
+def check_measured():
+    """Real proofs: the canonical parameter, the rule, and the bytes saved."""
+    import re
+    with open(os.path.join(HERE, "replan", "rice-measured.txt")) as handle:
+        for line in handle:
+            head = re.match(r"(\S+) coords=(\d+) sched_k=(\d+) payload=(\d+) budget=(\d+) l2sq=(\d+)", line)
+            if not head:
+                continue
+            case = head.group(1)
+            coords, scheduled, payload, budget, l2_sq = (int(head.group(i)) for i in range(2, 7))
+            sizes = {int(k): int(v) for k, v in re.findall(r" k(\d+)=(\d+)", line)}
+            assert sizes[scheduled] == payload
+            low, high = window(scheduled)
+            best = min((k for k in sizes if low <= k <= high), key=lambda k: (sizes[k], k))
+            assert best == rice(math.ceil(l2_sq / coords)), case
+            print(f"{case}: scheduled {scheduled} at {payload} B, canonical {best} at {sizes[best]} B, "
+                  f"change with the header byte {sizes[best] + 1 - payload:+d} B, "
+                  f"budget minus payload {budget - payload} B")
+
+
+def main():
+    check_threshold()
+    check_canonical()
+    check_census()
+    check_measured()
+    print("all checks hold")
 
 
 if __name__ == "__main__":

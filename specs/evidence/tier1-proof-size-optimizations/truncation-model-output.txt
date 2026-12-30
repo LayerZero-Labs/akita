@@ -1,0 +1,15 @@
+fp128 d=64 rank=4 blocks=6 (31,11) d_t=8 L2 | gate failures 0/406 | scheduled: carry and wrap, Rice parameter 3, payload mean 286 max 287 bytes, planner estimate 288, budget 3392 | max |Q| 9 of 27 | carry and wrap: cap 198, max 25, 8.93 bits
+fp128 d=64 rank=4 blocks=6 (31,11) d_t=10 L2 | gate failures 0/406 | scheduled: carry and wrap, Rice parameter 3, payload mean 284 max 287 bytes, planner estimate 288, budget 2176 | max |Q| 8 of 27 | carry and wrap: cap 122, max 18, 8.88 bits
+fp128 d=64 rank=4 blocks=7 (31,11) d_t=9 L2 | gate failures 0/406 | scheduled: carry and wrap, Rice parameter 3, payload mean 288 max 290 bytes, planner estimate 288, budget 2624 | max |Q| 8 of 27 | carry and wrap: cap 151, max 24, 9.01 bits
+fp32 d=128 rank=8 blocks=5 (31,0) d_t=9 L2 | gate failures 0/406 | scheduled: carry, Rice parameter 2, payload mean 513 max 516 bytes, planner estimate 512, budget 9728 | max |Q| 6 of 16 | carry: cap 147, max 14, 4.01 bits
+fp32 d=128 rank=7 blocks=5 (31,0) d_t=8 L2 | gate failures 0/406 | scheduled: carry, Rice parameter 2, payload mean 447 max 452 bytes, planner estimate 448, budget 10640 | max |Q| 6 of 16 | carry: cap 185, max 13, 3.99 bits
+fp32 d=128 rank=7 blocks=7 (31,0) d_t=7 L2 | gate failures 0/406 | scheduled: carry, Rice parameter 2, payload mean 484 max 492 bytes, planner estimate 448, budget 12544 | max |Q| 6 of 16 | carry: cap 220, max 19, 4.32 bits
+fp32 d=128 rank=6 blocks=7 (31,0) d_t=6 L2 | gate failures 0/406 | scheduled: carry, Rice parameter 3, payload mean 436 max 438 bytes, planner estimate 480, budget 8832 | max |Q| 7 of 16 | carry: cap 356, max 21, 4.54 bits
+fp64 d=64 rank=8 blocks=5 (31,11) d_t=8 L2 | gate failures 0/406 | scheduled: carry, Rice parameter 3, payload mean 298 max 300 bytes, planner estimate 320, budget 4160 | max |Q| 11 of 27 | carry: cap 247, max 20, 4.66 bits
+fp64 d=64 rank=8 blocks=6 (31,11) d_t=9 L2 | gate failures 0/406 | scheduled: carry, Rice parameter 3, payload mean 304 max 310 bytes, planner estimate 320, budget 3264 | max |Q| 9 of 27 | carry: cap 190, max 23, 4.75 bits
+fp128 d=64 rank=4 blocks=6 (31,11) d_t=24 L2 | gate failures 0/406 | scheduled: carry, Rice parameter 8, payload mean 327 max 330 bytes, planner estimate 320, budget 1024 | max |Q| 9 of 27 | carry: cap 2982, max 962, 10.22 bits
+fp128 d=64 rank=5 blocks=22 (31,10) d_t=4 Linf | gate failures 0/406 | scheduled: carry and wrap, Rice parameter 4, payload mean 429 max 430 bytes, planner estimate 440, budget 1040 | max |Q| 8 of 26 | carry and wrap: cap 70, max 38, 10.72 bits
+fp32 d=128 rank=9 blocks=58 (31,0) d_t=4 Linf | gate failures 0/406 | scheduled: carry, Rice parameter 4, payload mean 886 max 890 bytes, planner estimate 864, budget 3744 | max |Q| 7 of 16 | carry: cap 174, max 65, 6.15 bits
+zero inner images, fp64: ||f||^2 over the model mean with the dither 0.935, with residuals at the edge of the range 3.035; cap over mean 1.250
+gate failures over all cases: 0 of 4872
+all checks hold
