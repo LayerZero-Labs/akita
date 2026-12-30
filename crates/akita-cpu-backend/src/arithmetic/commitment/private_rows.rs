@@ -145,21 +145,61 @@ impl<F: Field + CanonicalEncoding, const D: usize> I16Rows<D> for PrivateRows<'_
     }
 }
 
+/// Wide secret rows behind a trait object. Every source type then shares one
+/// build of the constant-time i8 kernel per field and ring dimension, instead
+/// of building the kernel again for each source type.
+pub(super) trait WideRows<const D: usize>: Sync {
+    fn wide_cursor<'s>(
+        &'s self,
+        shape: DigitShape,
+        max_rings: usize,
+    ) -> Box<dyn WideCursor<D> + 's>;
+}
+
+/// A source's i16 rows together with the scratch that holds them.
+pub(super) trait WideCursor<const D: usize>: Send {
+    fn rows(&mut self, rings: Range<usize>, shape: DigitShape) -> Result<&[[i16; D]], AkitaError>;
+}
+
+struct Cursor<'s, S: I16Rows<D>, const D: usize> {
+    source: &'s S,
+    scratch: S::I16Scratch,
+}
+
+impl<S: I16Rows<D>, const D: usize> WideCursor<D> for Cursor<'_, S, D> {
+    fn rows(&mut self, rings: Range<usize>, shape: DigitShape) -> Result<&[[i16; D]], AkitaError> {
+        self.source.i16_rows(rings, shape, &mut self.scratch)
+    }
+}
+
+impl<S: I16Rows<D>, const D: usize> WideRows<D> for S {
+    fn wide_cursor<'s>(
+        &'s self,
+        shape: DigitShape,
+        max_rings: usize,
+    ) -> Box<dyn WideCursor<D> + 's> {
+        Box::new(Cursor {
+            source: self,
+            scratch: self.i16_scratch(shape, max_rings),
+        })
+    }
+}
+
 /// One signed radix-256 plane of secret digits wider than i8, as i8 rows for
 /// the constant-time kernel. Plane `p` holds `d_p` in `d = Σ_p 256^p · d_p`.
-pub(super) struct I8Plane<'s, S> {
-    pub(super) source: &'s S,
+pub(super) struct I8Plane<'s, const D: usize> {
+    pub(super) source: &'s dyn WideRows<D>,
     /// Shape of the wide digits.
     pub(super) shape: DigitShape,
     pub(super) plane: u32,
 }
 
-impl<S: I16Rows<D>, const D: usize> I8Rows<D> for I8Plane<'_, S> {
-    type I8Scratch = (S::I16Scratch, Secret<Vec<[i8; D]>>);
+impl<'s, const D: usize> I8Rows<D> for I8Plane<'s, D> {
+    type I8Scratch = (Box<dyn WideCursor<D> + 's>, Secret<Vec<[i8; D]>>);
 
     fn i8_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I8Scratch {
         (
-            self.source.i16_scratch(self.shape, max_rings),
+            self.source.wide_cursor(self.shape, max_rings),
             digit_scratch(shape, max_rings),
         )
     }
@@ -178,7 +218,7 @@ impl<S: I16Rows<D>, const D: usize> I8Rows<D> for I8Plane<'_, S> {
     ) -> Result<&'a [[i8; D]], AkitaError> {
         let len = rings.len() * self.shape.num_digits;
         let rings = block_start + rings.start..block_start + rings.end;
-        let wide = &self.source.i16_rows(rings, self.shape, wide)?[..len];
+        let wide = &wide.rows(rings, self.shape)?[..len];
         let narrow = &mut narrow[..len];
         for (narrow, wide) in narrow.iter_mut().zip(wide) {
             for (narrow, &wide) in narrow.iter_mut().zip(wide) {
