@@ -34,9 +34,9 @@ pub enum ChallengeFilter {
     #[default]
     Unfiltered,
     /// The challenges that the certificate row of the stored family at the
-    /// draw dimension accepts. At 128, 256 and 512 that family is the
-    /// production one; an evaluation-trace draw at 64 swaps to the certified
-    /// (31, 11) shell.
+    /// draw dimension accepts. At 128 that family is the production one; an
+    /// evaluation-trace draw at 64 swaps to the certified (31, 11) shell. No
+    /// other dimension has a certificate row.
     Certified,
 }
 

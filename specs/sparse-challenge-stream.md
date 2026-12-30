@@ -209,29 +209,13 @@ message order, are the challenges.
 |---|---|---|---|---|---|---|
 | D64 (31,11), threshold 18 | 131 | 0.55565 | 0.6623 | 0.3680 | `0.3611 <= 0.65 * 0.55565` | `>= 2^128.062` |
 | D128 (31,0), threshold 13 | 130 | 0.76918 | 0.7908 | 0.6083 | `0.5999 <= 0.78 * 0.76918` | `>= 2^128.563` |
-| D256 (23,0), threshold 11 | 132 | 0.52771 | 0.5714 | 0.3015 | `0.2796 <= 0.53 * 0.52771` | `>= 2^129.081` |
-| D512 (19,0), threshold 11 | 133 | 0.84487 | 0.7548 | 0.6377 | `0.6252 <= 0.74 * 0.84487` | `>= 2^132.010` |
 
-The certificates prove combined acceptance rates of at least 0.1305 (D64),
-0.3694 (D128), 0.1322 (D256) and 0.5035 (D512), that is
-`2^128.062 / 2^131`, `2^128.563 / 2^130`, `2^129.081 / 2^132` and
-`2^132.010 / 2^133` (predicate rates 0.2349, 0.4803, 0.2505 and 0.5959 on the
-in-range part). The measured predicate rates come from 20,000 draws for D64
-and D128 and `2^22` draws for D256 and D512, and are used only to size the
-pool. The sizing rates 0.65 and 0.78 sit about 3.7 and 3.8 standard errors
-below them, and 0.53 and 0.74 more than 40. D256 is sized at 0.53 rather than
-nearer its measured rate so that its pools also meet the per-attempt
-completeness slack at the certified rate for every count up to `d = 256` (see
-the end of the next section).
-
-The D256 and D512 rows exist only with the off-by-default `projected-l2`
-feature of `akita-challenges`. No selective-L2 schedule selects them: that
-route keeps the unfiltered shell at those dimensions, and a family draws under
-one of them only when it is built with the row's rejection, as a projected-L2
-level's stored filter choice builds it (`specs/projected-l2-norm-check.md`,
-Filter choice). Their root tables reflect the first-quadrant entries, so the
-predicate is exactly invariant under `x -> x^j` for odd `j`
-(`RootRounding::Reflected` in `crates/akita-challenges/src/operator_norm.rs`).
+The certificates prove combined acceptance rates of at least 0.1305 (D64) and
+0.3694 (D128), that is `2^128.062 / 2^131` and `2^128.563 / 2^130`
+(predicate rates 0.2349 and 0.4803 on the in-range part). The measured
+predicate rates come from 20,000 draws and are used only to size the pool.
+The sizing rates 0.65 and 0.78 sit about 3.7 and 3.8 standard errors below
+them.
 
 ### Pool size for the operator-norm families
 
@@ -242,7 +226,7 @@ among `B`. `B` is the least value passing either integer test:
 
 - **Union bound.** `P[X <= W-1] <= binom(B, W-1) * (1-p)^(B-W+1)`. With
   `binom(B, W-1) <= 2^((W-1) * bitlen(B))` and a rational `r <= -log2(1-p)`
-  (0.64 for D64, 1.32 for D128, 0.47 for D256, 1.41 for D512), require
+  (0.64 for D64, 1.32 for D128), require
   `(B - W + 1) * r >= 161 + (W - 1) * bitlen(B)`.
 - **Chernoff bound.** With `p = u/v` and `mu = B p`,
   `P[X < W] <= exp(-(mu - W)^2 / (2 mu))`. Require `B u > W v` and
@@ -259,10 +243,6 @@ Both are exact integer conditions in `u128`. The union bound wins for small
 | D64 | 64 | 942 | 15432 | -331.3 |
 | D128 | 8 | 172 | 2800 | -183.7 |
 | D128 | 64 | 567 | 9216 | -431.4 |
-| D256 | 8 | 484 | 7992 | -188.4 |
-| D256 | 64 | 1216 | 20064 | -307.9 |
-| D512 | 8 | 161 | 2680 | -183.9 |
-| D512 | 64 | 544 | 9048 | -446.5 |
 
 The pool size changes only completeness, and the soundness argument charges
 nothing for it. Whether a message runs out depends only on which candidates
@@ -285,12 +265,6 @@ for one fold-response attempt:
 | D128 | `<= 191` | -79.1 |
 | D128 | 256 | -60.8 |
 | D128 | 512 | -20.2 |
-| D256 | `<= 32` | -67.1 |
-| D256 | `<= 64` | -65.9 |
-| D256 | 128 | -34.4 |
-| D256 | 256 | -8.4 |
-| D512 | `<= 512` | -115.2 |
-| D512 | 1024 | -97.1 |
 
 A pool exhaustion costs one attempt. `decode` returns `None`, the prover's probe
 for that fold-response nonce returns `Ok(None)` (the terminal fold and the
@@ -314,11 +288,9 @@ certified rate:
 |---|---|
 | D64 | `<= 130` |
 | D128 | `<= 678` |
-| D256 | `<= 257` |
-| D512 | at least `<= 1024` |
 
-A finer split shrinks these slightly; split over up to 13 levels, D256 still
-covers `W <= 256`. Every row thus covers `W <= d` on its own. A larger count,
+A finer split shrinks these slightly. Every row thus covers `W <= d` on its
+own. A larger count,
 or several groups at one level whose pool-exhaustion probabilities sum past
 the slack, is complete only under the measured rate. A proof fails only if
 every nonce of some level fails. A level searched with
@@ -357,8 +329,7 @@ applies. A family without the symmetry reads no trailer.
 For fold level `l` with groups `g`, `W_l = sum_g W[l,g]` and
 `K_l = min_g K*[l,g]`, where `K*` is the guaranteed set-size exponent:
 `K` for unfiltered families and, for a certified operator-norm family, the
-accepted-set size its certificate proves: 128 for D64 and D128, 129 for D256
-and 132 for D512.
+accepted-set size its certificate proves: 128 for D64 and D128.
 Every other proof of work in the plan is priced against the challenge field;
 this one is priced against the sparse set, so it is its own run kind,
 `FoldChallengeWork`, which records `K_l` and is validated against it. The

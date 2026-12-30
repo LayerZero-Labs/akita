@@ -23,7 +23,7 @@ terms below W with the recurrence t_0 = (1 - p)^B, t_{i+1} = t_i (B - i) p / ((i
 floating point with an integer mantissa of PRECISION bits, rounding every operation up, so every
 computed term is at least the exact one. The terms are summed in fixed point at 2^-SUM_BITS,
 each rounded up, and the sum is rounded up to 2^-64. Exact rational evaluation is impractical:
-the rates' denominators have 470 to 1019 bits, and the tails reach integers of millions of bits.
+the rates' denominators have 470 to 649 bits, and the tails reach integers of over a million bits.
 
 Pool length. `pool_len` below mirrors `pool_len` in
 crates/akita-challenges/src/sampler/stream.rs, with each family's sizing rates. The table
@@ -69,12 +69,10 @@ FIXED_POINT_BITS = 64
 
 # Each certified family: Rust constant name, certificate file, and the sizing rates
 # `PoolRates { accept: (u, v), fail_bits: (r_num, r_den) }` of its certificate row in
-# crates/akita-challenges/src/operator_norm.rs and operator_norm/projected_l2.rs.
+# crates/akita-challenges/src/operator_norm.rs.
 FAMILIES = [
     ("D64", "d64/cert_d64_a31_b11_gamma18.json", (3611, 10_000), (64, 100)),
     ("D128", "d128/cert_d128_w31_gamma13.json", (5999, 10_000), (132, 100)),
-    ("D256", "d256/cert_d256_w23_gamma11.json", (2796, 10_000), (47, 100)),
-    ("D512", "d512/cert_d512_w19_gamma11.json", (6252, 10_000), (141, 100)),
 ]
 
 
