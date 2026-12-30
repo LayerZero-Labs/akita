@@ -1,14 +1,20 @@
 //! Akita's statistical zero-knowledge polynomial commitments based on Whiteout.
 //!
-//! [`prove_standalone_zk_opening`] proves one polynomial opening and
-//! [`verify_standalone_zk_opening`] checks it. Inside a Jolt masking session,
-//! the prover calls [`commit_pads`] and [`prove`], and the verifier calls
-//! [`receive_pad_commitment`] and [`AkitaZkVerifierBackend::verify`].
+//! [`verify_standalone_zk_opening`] checks one polynomial opening. Inside a
+//! Jolt masking session, the verifier calls [`receive_pad_commitment`] and
+//! [`AkitaZkVerifierBackend::verify`]. Both proofs end with a clear two-group
+//! opening that a [`CompletionPcsVerifier`] checks.
+//! [`AkitaCompletionVerifier`] implements it with clear Akita over one of the
+//! `Completion*` presets.
 //!
-//! Both proofs end with a clear two-group opening through a
-//! [`CompletionPcsProver`] and its [`CompletionPcsVerifier`].
-//! [`AkitaCompletionProver`] and [`AkitaCompletionVerifier`] implement them
-//! with clear Akita over one of the `Completion*` presets.
+//! The `prover` feature, on by default, adds the proving side.
+#![cfg_attr(
+    feature = "prover",
+    doc = "[`prove_standalone_zk_opening`] proves one polynomial opening. In a
+session, the prover calls [`commit_pads`] and [`prove`]. A
+[`CompletionPcsProver`] proves the two-group opening, and
+[`AkitaCompletionProver`] implements it with clear Akita."
+)]
 
 #[cfg(feature = "prover")]
 mod prover;
