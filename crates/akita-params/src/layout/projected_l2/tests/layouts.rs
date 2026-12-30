@@ -13,15 +13,15 @@ const LAYOUTS: [ProjectedLayout; 3] = [
 #[test]
 fn each_layout_plans_its_parts_on_its_own_topologies() {
     let fixture = Fixture::new(1);
-    let mut message_bytes = Vec::new();
-    for layout in LAYOUTS {
+    // 4 groups of 40 outputs on both four-group topologies, 12 of 14 on the
+    // twelve-group ones.
+    for (layout, outputs) in LAYOUTS.into_iter().zip([160, 160, 168]) {
         let stored = ProjectedL2Params {
             layout,
             ..fixture.stored()
         };
         let shape = fixture.derive(stored).unwrap();
         let projected = shape.projected_l2().unwrap();
-        assert_eq!(projected.layout(), layout);
         assert_eq!(projected.modulus(), Q128_MODULUS);
         let plan = projected.projection_plan(0).unwrap();
         let expected = match layout {
@@ -30,11 +30,9 @@ fn each_layout_plans_its_parts_on_its_own_topologies() {
             ProjectedLayout::TwelveGroup => ProjectionLayout::TwelveGroup,
         };
         assert_eq!(plan.layout(), expected);
-        assert_eq!(projected.parts()[0].outputs(), plan.num_outputs());
-        message_bytes.push(projected.message_bytes());
+        assert_eq!(plan.num_outputs(), outputs);
+        assert_eq!(projected.parts()[0].outputs(), outputs);
     }
-    // The twelve-group image has 168 coordinates, the four-group ones 160.
-    assert!(message_bytes[2] > message_bytes[0]);
 }
 
 #[test]

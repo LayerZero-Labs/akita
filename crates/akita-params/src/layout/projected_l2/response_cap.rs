@@ -550,8 +550,9 @@ impl CommittedGroupParams {
 
 /// The digit-norm envelope of `cells` cells of response plane `plane`, from
 /// the acceptance cap `Z_acc` and the response digits: `cells·(B/2)²` below
-/// the top plane ([`digit_range_cap`]), and on it `⌈((√Z_acc + √N·H_low)/M)²⌉` with `N = cells`
-/// the top plane's cells ([`CommittedGroupParams::projected_response_cap`]).
+/// the top plane ([`digit_range_cap`]), and on it
+/// `⌈((√Z_acc + √N·H_low)/M)²⌉` with `N = cells` the top plane's cells
+/// ([`CommittedGroupParams::projected_response_cap`]).
 /// `None` below radix 2, for a plane outside the digits, or when a term
 /// overflows `u128`.
 pub(crate) fn response_plane_envelope(
