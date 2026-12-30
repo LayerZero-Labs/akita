@@ -560,13 +560,13 @@ fn exact_commit_abs(inner: &InnerRoleParams, cells: Option<WitnessCoeffBound>) -
 
 /// Bound on the top fold digit of a response coefficient of magnitude at most
 /// `response`, under the response digits `digits`: `⌊(response + H_low)/M⌋`
-/// ([`ResponsePlaneWeights`]), which is `response` itself at `δ = 1`.
+/// ([`ResponsePlaneWeights::top_digit_reach`]), which is `response` itself at
+/// `δ = 1`.
 fn top_fold_digit_abs(digits: GadgetDigits, response: u128) -> Result<u128, AkitaError> {
-    let weights = ResponsePlaneWeights::of(digits).ok_or_else(overflow)?;
-    Ok(response
-        .checked_add(weights.low_reach)
-        .ok_or_else(overflow)?
-        / weights.top_weight)
+    let (below, above) = ResponsePlaneWeights::of(digits)
+        .and_then(|weights| weights.top_digit_reach(response, response))
+        .ok_or_else(overflow)?;
+    Ok(below.max(above))
 }
 
 /// Worst-case `||z||_inf` of a response `z = sum c_{p,b} * s_{p,b}` over

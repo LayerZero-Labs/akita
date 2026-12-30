@@ -92,10 +92,10 @@ every_level_config!(
 );
 
 /// The golden line of the replayed dense schedule.
-const GOLDEN_DENSE: &str = "fp128_dense_every_level final=26:1 commitments=93217c234b2ce8f1ecbf2b20600401a8ca378014833838e89b48f62db21fbdb7 proof_len=59103 proof=df78cc5dbe6f802353668dc885d07432b2630a0b39cc19bdc8b03445e5de9087";
+const GOLDEN_DENSE: &str = "fp128_dense_every_level final=26:1 commitments=93217c234b2ce8f1ecbf2b20600401a8ca378014833838e89b48f62db21fbdb7 proof_len=58998 proof=43834a5b34306a735a98112cfae511563aa184d230734f03c8d3fab31fa16b45";
 
 /// The golden line of the replayed one-hot schedule.
-const GOLDEN_ONE_HOT: &str = "fp128_onehot_every_level final=30:1 commitments=ac9cdf80a38e8ea3247db86ebe58fe0791f8281ffcc9dd7fc2f6b16dbbd2cfc2 proof_len=57626 proof=36a87cc3aded839be82e33ad7ed81b35d8d3a8107fe6ae46a67356914a23e57a";
+const GOLDEN_ONE_HOT: &str = "fp128_onehot_every_level final=30:1 commitments=ac9cdf80a38e8ea3247db86ebe58fe0791f8281ffcc9dd7fc2f6b16dbbd2cfc2 proof_len=57571 proof=a49128b0f7893dc40b98000a4725c7f369b88917177b3d94b2e041f11ac62f26";
 
 /// Plans the single-group schedule of `Cfg` at `num_vars` replaying
 /// `replay`, the projected-L2 schedule set's shape for that row, checks that
@@ -130,14 +130,14 @@ fn replayed_catalog<Cfg: CommitmentConfig>(
     planned_trusted_catalog(&key, schedule, &policy, CHUNKING)
 }
 
-/// The replayed dense schedule at `2^26`, modelled at 61,619 bytes, proves at
+/// The replayed dense schedule at `2^26`, modelled at 61,617 bytes, proves at
 /// its byte model, verifies and keeps its bytes.
 #[test]
 #[ignore = "proves a 2^26 witness"]
 fn the_dense_every_level_schedule_proves_and_verifies() {
     common::run_on_large_stack(|| {
         const NUM_VARS: usize = 26;
-        let catalog = replayed_catalog::<Fp128DenseEveryLevel>(NUM_VARS, &DENSE_REPLAY, 61_619);
+        let catalog = replayed_catalog::<Fp128DenseEveryLevel>(NUM_VARS, &DENSE_REPLAY, 61_617);
         let fixture = Fixture::with_num_vars(catalog, NUM_VARS);
         let (commitment, proof) = fixture.prove_and_verify(
             |data| {
@@ -159,14 +159,14 @@ fn the_dense_every_level_schedule_proves_and_verifies() {
     });
 }
 
-/// The replayed one-hot schedule at `2^30`, modelled at 59,574 bytes, proves
+/// The replayed one-hot schedule at `2^30`, modelled at 59,573 bytes, proves
 /// at its byte model, verifies and keeps its bytes.
 #[test]
 #[ignore = "proves a 2^30 witness"]
 fn the_one_hot_every_level_schedule_proves_and_verifies() {
     common::run_on_large_stack(|| {
         const NUM_VARS: usize = 30;
-        let catalog = replayed_catalog::<Fp128OneHotEveryLevel>(NUM_VARS, &ONE_HOT_REPLAY, 59_574);
+        let catalog = replayed_catalog::<Fp128OneHotEveryLevel>(NUM_VARS, &ONE_HOT_REPLAY, 59_573);
         let line = prove_and_verify_one_hot(
             catalog,
             "fp128_onehot_every_level",
