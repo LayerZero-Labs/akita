@@ -1,0 +1,18 @@
+round_moment_up keeps 7 significant bits
+
+Rounding order, logical energy 129, k = 4
+transform, then round (main)	226
+round, transform, round (the spec)	228
+
+Logical energies 1 to 2^18 - 1, k in 2, 4
+the spec's order is below main's	never
+largest ratio of the spec's order to main's	58/57 at logical energy 521, k = 4
+
+Modeled energy from the cap, M in 1 to 2^18 - 1, c in 71, 75, 31
+floor(195 cap / (206 c)) differs from M	never
+
+Envelope decision, M = 133, S = 137, c = 31
+cap	4356
+100 S, 103 M	13700, 13699
+S / M	1.030075
+ratio derived from the cap without recovering M	1.029976

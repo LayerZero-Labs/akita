@@ -1,0 +1,6 @@
+samples	100, 120, 101
+median	101
+max_rss_kib in the combined summary	120
+max_rss_kib values retained per run	3 of 3
+proof_size_bytes in the combined summary	100
+proof_size_bytes values retained per run	0 of 3

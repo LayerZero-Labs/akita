@@ -1,0 +1,11 @@
+Witness groups, by profile, kind, and serialized polynomial count
+profile	kind	polynomials	count
+fp32	root	1	19
+fp32	root	2	1
+fp32	recursive	1	72
+fp64	root	1	18
+fp64	recursive	1	93
+fp128	root	1	55
+fp128	root	2	26
+fp128	root	4	7
+fp128	recursive	1	428

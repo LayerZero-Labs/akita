@@ -1,0 +1,16 @@
+name	occurrences	files	distinct_identifiers	examples
+eor	423	41	68	CpuEorPreparation, CpuEorSession, EOR, EOR_SUMCHECK_INVOCATION
+evaluation trace	674	133	62	DirectEvaluationTrace, EvaluationTrace, EvaluationTraceBenchmarkCase, EvaluationTraceDescription
+opening reduction	246	60	28	EXTENSION_OPENING_REDUCTION_DEGREE, ExtensionOpeningReduction, ExtensionOpeningReductionGeometry, ExtensionOpeningReductionGroup
+extension opening	101	26	15	CpuExtensionOpeningSession, ExtensionOpeningClaimBatch, ExtensionOpeningPoint, ExtensionOpeningSession
+extension claim	10	4	3	extension_claim, verify_extension_claim_suffix_prefix, verify_extension_claim_terminal_suffix
+source encoding	198	33	6	CommittedSourceEncoding, expected_source_encoding, source_encoding, source_encoding_name
+tensor subfield	23	12	2	TensorSubfieldProjection, tensor_subfield_projection
+tensor packed	19	8	5	from_tensor_packed_i8_digits, tensor_packed_extension_evals, tensor_packed_extrema_in_physical_tail_are_admitted, tensor_packed_moments
+tensor opening	26	10	1	tensor_opening_split
+pack tensor	5	4	1	pack_tensor_base_lift_i8_digits
+psi embed	37	4	7	assert_psi_embed_slot_zero_matches_embed_subfield, embed_subfield_matches_psi_embed_first_slot, psi_embed, psi_embed_constants_only_at_production_ring_size
+recover ring subfield	11	7	1	recover_ring_subfield_inner_product
+ring multiplier opening	61	21	2	RingMultiplierOpeningPoint, ring_multiplier_opening_point_from_ext
+opening family	104	26	2	OpeningFamily, prefix_at_index_zero_does_not_redefine_the_opening_family
+fold requires coefficient packing	8	6	1	fold_requires_coefficient_packing
