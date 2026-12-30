@@ -296,8 +296,12 @@ the Rust reference model and the layout tests cover those.
 
 [`d_width_census.py`](evidence/galois-collapsed-packing/d_width_census.py)
 reads the checked-in schedule artifacts and recomputes the D input width of
-every packing fold, today and under the layout of this spec. Its output on
-the base commit is checked in next to it.
+every packing fold under today's layout and under the layout of this spec,
+with the witness chunk partition of `witness_block_ranges`, including
+inherited chunk ends. It prints which of the two layouts the artifact's
+width equals, and the catalog logical key of every row. Its `--self-test`
+mode checks the partition and both width formulas on fixed cases. Its
+output on the base commit is checked in next to it.
 
 Existing packing tests stay green after their expected widths change from
 `k s` to `s`. Golden transcript digests and schedule artifacts are
@@ -355,7 +359,7 @@ counts are algebraic; the benchmark below decides.
 | Extra evaluations | `O(k^3)` field operations | combinations of `M` with prime-field constants |
 | `T_kappa` on every uncollapsed coordinate | `k B s` multiplications in `E` | `k^2 B s` base-field multiplications in matrix form |
 | Quotient, first term | `B` sparse challenge products of width `s` | on the collapsed partials; width `k s` today |
-| Quotient, second term | `k` two-term products of width `s` | on the reduced uncollapsed fold product |
+| Quotient, second term | `T_kappa` on the `s` coefficients of the reduced fold product, then at most `k - 1` two-term products of width `s` | `theta_0` is the constant 1 and adds nothing to the high half |
 
 Buffers. The fold-product kernel today accumulates the reduced product and
 its high half together
@@ -410,7 +414,14 @@ with the prefix `step2-` or `step3-`:
   changed after the fact. The script reads the `.aks` artifacts of the
   checked-out commit (`open_matrix.sis_table_key.ring_dimension`,
   `open_matrix.output_rank`, `open_matrix.input_width`), so it gives those
-  fields for both commits.
+  fields for both commits. An artifact stores its rows in row-digest
+  order, not catalog order, so the script takes each row's logical key
+  from the catalog rows of the same family sorted by `row_digest`, and
+  checks the row count, the uniqueness of the keys, and the fold-level
+  count of every row. On the head commit every packing fold must report
+  `collapsed` in the `matches` column; a fold that reports `neither` fails
+  the step. The historical width is printed as `-` where `d_D` does not
+  divide `k s`, which step 3 allows.
 
 The comparison is keyed by `(family, logical_key)` over the union of both
 sides. It lists rows that are removed, added, or unsupported alongside rows
@@ -503,7 +514,10 @@ each:
   README, including the one-round collapse.
 - Checked with `d_width_census.py` on `main` at `72d0519a4`: today's D
   width formula against all 278 packing folds of the checked-in schedules,
-  and the D column counts in [Performance](#performance).
+  and the D column counts in [Performance](#performance). The third
+  automated review found that an earlier version of the script ignored
+  inherited chunk ends and failed where `d_D` does not divide `k s`; the
+  script now handles both and has regression cases for them.
 - Checked by reading code on `main` at `72d0519a4`: the extension-field
   basis and `embed_subfield`, the geometry and width functions, the witness
   index function for partial-opening digits, the D-width rule, the planner
@@ -996,11 +1010,15 @@ W_z(x, a) = sum_(d<k) C_d w(sigma^d(r_M), x) w(sigma^d(r_pack), a),
 a sum of `k` terms, each of the tensor form the verifier already evaluates
 for the single `z_hat` term of the packing spec.
 
-The A rows, the two evaluations `c_i(alpha)` and `c_i(alpha^rho)`, and the
-native Stage 2 term keep their equations and their addresses. The B and D
-rows keep their equations. The D rows read the partial-opening digits at
-the addresses of the layout above, so the D column of a digit changes when
-`slots > 1`.
+The A rows, the B and D rows, the two evaluations `c_i(alpha)` and
+`c_i(alpha^rho)`, and the native Stage 2 term keep their equations, and
+each of `[Z | E | T]` keeps its internal coordinate order except for the
+order of E defined by the layout above. No flat address is promised to
+stay the same. The E range of every (chunk, group) shrinks, so the T range
+after it, the ranges of later groups and chunks, and the D columns all
+move, and the D subcolumn count changes even when `slots = 1`. Every flat
+witness offset and every setup projection is recomputed from the resolved
+layout; no caller keeps an offset from the old geometry.
 
 Counted as algebraic terms, the verifier's work per packing group grows
 from one to `k` tensor terms for the `z_hat` weight and to `k * slots` for
@@ -1095,9 +1113,11 @@ first value not in use, followed by `level` as a little-endian `u32`. In
 in use there. Adding a site changes the site catalog, so
 `GRINDING_QUERY_POLICY_REVISION` goes from 5 to 6, as it did when
 [`specs/sparse-challenge-stream.md`](sparse-challenge-stream.md) added
-`FoldChallengeWork`. `GRINDING_ENCODING_VERSION` stays 5, because no policy
-byte and no field of an existing entry changes. The plan digest that the
-descriptor binds changes with the policy bytes and with the new entries.
+`FoldChallengeWork`. `GRINDING_ENCODING_VERSION` stays 5, because the
+layout of the policy bytes and the encoding of every existing entry are
+unchanged. The value of the policy revision inside the policy bytes
+changes. The plan digest that the descriptor binds changes with that value
+and with the new entries.
 
 #### Soundness argument
 
@@ -1235,8 +1255,8 @@ Four encodings are involved.
   (`crates/akita-schedules/src/artifact.rs`), so the loader rejects every
   artifact on epoch 6. Every catalog family is regenerated with
   `scripts/generate-schedule-artifacts.sh` and validated with its
-  `--check-catalog` mode and the CI drift job. The fp128 rows are expected
-  to keep their schedules.
+  `--check-catalog` mode and the CI drift job. In step 2 the fp128 rows are
+  expected to keep their schedules; in step 3 they may change.
 - **Proof bytes.** The proof stream gains the collapse message at a fixed
   position with a fixed, schedule-derived count and no length prefix, each
   element in the canonical extension-field encoding. A short read, a
@@ -1247,8 +1267,8 @@ Four encodings are involved.
   `STANDALONE_SESSION_TAG`, `COMMITMENT_DIGEST_TAG`, `CONTEXT_DOMAIN`, and
   `FIELD_DIGEST_TAG` in `crates/akita-transcript/src/proof_stream.rs` and
   `proof_stream/digest.rs`. The version 9 verifier rejects a proof made
-  under version 8. This spec does not promise where: the changed tags
-  change every challenge the verifier derives, and a grind check, a
+  under version 8. This spec does not promise where: the changed tags are
+  inputs to the challenges the verifier derives, and a grind check, a
   relation check, or the end-of-stream check then fails. The test asserts
   the rejection and, separately, that the absorbed tags differ.
 
@@ -1263,6 +1283,7 @@ Four encodings are involved.
 | Prover kernels | `crates/akita-cpu-backend/src/arithmetic/coefficient_packing.rs`, `sources/onehot/ops.rs`, `arithmetic/coefficient_packing_fold.rs` | read the uncollapsed width; contractions `D_d`, table `M`, `T_kappa` |
 | Uncollapsed buffers | `crates/akita-cpu-backend/src/opaque/operation_plans.rs`, `opaque/owned.rs`, `opaque/recursive/witness/recursive_kernels.rs`, `opaque/witness_build/coefficient_packing.rs` | typed buffer length `k s` per pair, scalar reconstruction at the root and at recursive folds, fold input concatenation |
 | Witness layout | `crates/akita-params/src/witness.rs`, `witness/chunk_partition.rs`, `crates/akita-types/src/proof/witness_emission.rs`, `crates/akita-types/src/setup_contribution/plan/setup_index_weight.rs` | D source units per (chunk, claim), setup-side D columns |
+| Partition-dependent D width | `crates/akita-types/src/setup_contribution/plan/prepare.rs`, `crates/akita-schedules/src/audit.rs` | setup preparation divides the opening width by `d_D` today and must use `ring_elements`; the schedule audit computes the D width from total block counts today and must use the resolved chunk partition, because the sum of per-chunk ceilings is not a function of the total |
 | Prover relation | `crates/akita-cpu-backend/src/opaque/witness_build/coefficient_packing.rs`, `opaque/witness_build/relation_quotient.rs`, `opaque/sumcheck/relation_range_image/coefficient_packing_terms.rs` | collapsed partials, quotient, lane weights |
 | Prover orchestration | `crates/akita-prover/src/protocol/ring_relation.rs`, `protocol/prove/fold/mod.rs` | batching draw before the payload, collapse message, scalar target |
 | Verifier | `crates/akita-verifier/src/fold/root.rs`, `fold/suffix.rs`, `claims.rs`, `stages/opening_claims/mod.rs`, `stages/opening_semantics.rs`, `coefficient_packing_relation/compact.rs`, `coefficient_packing_relation/packed_direct.rs`, `stages/stage2.rs`, `stages/ring_switch.rs` | event order, collapse interpolation, `k` tensor terms, widths |

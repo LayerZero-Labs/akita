@@ -325,16 +325,16 @@ def run(q, k, s, rho, n_pos, n_blk, n_claims, seed, basis):
     for n in range(2 * k - 1):
         at_node = e_sum(e_mul(lagrange(2 * k - 1, i, const(n)), values[i]) for i in range(2 * k - 1))
         assert at_node == values[n]
-    # a wrong diagonal value survives at most 2k - 2 challenges: the difference of
-    # the interpolants is a nonzero polynomial of degree at most 2k - 2
+    # a wrong value a_0 + 1: the difference of the interpolants is the basis
+    # polynomial of node 0 over all 2k - 1 nodes, which has degree 2k - 2 and
+    # vanishes exactly at the other 2k - 2 nodes. So the wrong interpolant
+    # agrees with H at a challenge if and only if the challenge is one of them.
     wrong = list(values)
     wrong[0] = e_add(wrong[0], E1)
-    agree = 0
-    for _ in range(4 * k):
-        t = e_rand()
+    other_nodes = [const(n) for n in range(1, 2 * k - 1)]
+    for t in other_nodes + [const(0)] + [e_rand() for _ in range(4 * k)]:
         lhs = e_sum(e_mul(lagrange(2 * k - 1, n, t), wrong[n]) for n in range(2 * k - 1))
-        agree += lhs == H(t)
-    assert agree <= 2 * k - 2
+        assert (lhs == H(t)) == (t in other_nodes)
 
     def T_kappa(x):
         return e_sum(e_mul(kappa[r], frob(x, -r)) for r in range(k))

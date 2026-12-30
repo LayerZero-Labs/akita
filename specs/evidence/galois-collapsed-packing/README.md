@@ -31,8 +31,9 @@ points, and challenges:
   extra evaluations with prime-field constants; the verifier's derived
   diagonal value; that the interpolated `v*` equals `<lambda*, U*>` with
   `kappa_r = L_r(tau)`; that a challenge equal to a node needs no special
-  case; and that a wrong diagonal value passes at no more than `2k - 2` of
-  the sampled challenges;
+  case; and that with one wrong diagonal value the interpolant agrees with
+  `H` at a challenge exactly when the challenge is one of the other
+  `2k - 2` nodes;
 - that the collapsed partial opening computed from the uncollapsed partial
   opening equals the one computed from the witness;
 - the scalar opening row with the weights `Omega(i, j)`;
@@ -63,15 +64,36 @@ groups with different `s`, gadget digits, the D layout, or the transcript.
 
 ## D width census
 
-`d_width_census.py` reads `artifacts/schedules/*.aks` of the checked-out
-commit and prints one row per nonterminal fold: the D ring dimension, D
-rank, and D input width from the artifact and, for packing folds, today's
-width formula recomputed from the group fields and the width under the
-spec's layout at the same geometry. It needs only the Python standard library:
+`d_width_census.py` reads `artifacts/schedules/*.aks` and
+`artifacts/schedule-catalog.tsv` of the checked-out commit and prints one
+row per nonterminal fold: the catalog logical key, the D ring dimension, D
+rank, and D input width from the artifact and, for packing folds, the D
+input width under two layouts at the same geometry:
+
+- `historical`: partial width `k s`, defined only when `d_D` divides `k s`;
+- `collapsed`: partial width `s`, with D source units formed inside each
+  (chunk, claim) as the spec defines them.
+
+The `matches` column says which layout equals the artifact's width, so the
+same script serves the base commit and the head commit. A value that a
+layout does not define is printed as `-`. The script follows
+`witness_block_ranges`: the last group of a level that carries
+`witness_chunk_ends` uses those ends, and every other group uses the
+proportional partition. An artifact stores its rows in row-digest order;
+the script takes each row's logical key from the catalog rows of the same
+family sorted by `row_digest` and checks the counts.
+
+It needs only the Python standard library:
 
 ```text
 python3 specs/evidence/galois-collapsed-packing/d_width_census.py > out.tsv
+python3 specs/evidence/galois-collapsed-packing/d_width_census.py --self-test
 ```
+
+The self-test covers inherited chunk ends that differ from the
+proportional partition (75 blocks in 8 chunks with two slots per unit: 41
+units against 40), a geometry where `d_D` does not divide `k s`, and
+padding in a single chunk.
 
 `d-width-census-72d0519a4.tsv` is its output on `main` at `72d0519a4`. On
 that commit:
@@ -79,14 +101,16 @@ that commit:
 | | fp32 | fp64 | fp128 |
 |---|---|---|---|
 | Packing folds | 38 | 54 | 186 |
-| Today's formula differs from the artifact | 0 | 0 | 0 |
+| Artifact width equals the historical layout | 38 | 54 | 186 |
+| Artifact width equals the collapsed layout | 0 | 0 | 186 |
 | Folds with padding under the collapsed layout | 10 | 11 | 0 |
-| D ring columns today, summed | 113,162 | 284,092 | unchanged |
-| D ring columns collapsed, summed | 28,332 | 142,152 | unchanged |
+| Multi-chunk packing folds | 0 | 0 | 80 |
+| D ring columns in the artifact, summed | 113,162 | 284,092 | 32,479,331 |
+| D ring columns under the collapsed layout, summed | 28,332 | 142,152 | 32,479,331 |
 
 No packing fold over an extension field has more than one chunk on that
-commit, so the multi-chunk branch of the layout is not exercised by the
-census.
+commit. The multi-chunk branch of the collapsed layout with `slots > 1` is
+exercised only by the self-test.
 
 ## Catalog comparison
 
