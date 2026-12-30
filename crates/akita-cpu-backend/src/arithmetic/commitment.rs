@@ -5,7 +5,9 @@ use crate::commitment::{
     OneHotIndexWidth, PolynomialRepresentation, PolynomialType, ResolvedCommitSource, SignedBlocks,
     SignedValues, UnitPositionSlice,
 };
-use crate::kernels::linear::{mat_vec_mul_ntt_blocks_i8, I8CommitPolicy};
+use crate::kernels::linear::{
+    mat_vec_mul_ntt_blocks_i8, mat_vec_mul_ntt_blocks_i8_secret, I8CommitPolicy,
+};
 use crate::opaque::CommitInnerPlan;
 use crate::opaque::{commit_onehot_sources, OneHotSource};
 use crate::sources::block_digits::{
@@ -26,7 +28,7 @@ use jolt_field::{CanonicalEncoding, Field, Unreduced, WithCommitAccumulator};
 use std::ops::Range;
 
 mod private_rows;
-use private_rows::{I8Plane, PrivateRows};
+use private_rows::{I8Plane, PrivateRows, WideRows};
 
 impl<F: Field, E> CpuBackend<F, E> {
     /// Execute the standard CPU inner stage over request-compiled sources.
@@ -552,17 +554,20 @@ where
 /// Each digit splits into signed radix-256 planes, `d = Σ_p 256^p · d_p`, so
 /// `A·d = Σ_p 256^p · A·d_p`. Bases up to 15 bits need two planes; the
 /// largest 16-bit digit carries into a third.
-fn commit_secret_planes<F, S, const D: usize>(
+///
+/// Takes the source as a trait object and calls the constant-time kernel
+/// directly, so that only that route is built, once per field and ring
+/// dimension rather than once per source type.
+fn commit_secret_planes<F, const D: usize>(
     prepared: &CpuPreparedSetup<F>,
     n_a: usize,
     row_width: usize,
-    source: &S,
+    source: &dyn WideRows<D>,
     block_ranges: &[Range<usize>],
     shape: DigitShape,
 ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>
 where
     F: Field + CanonicalEncoding,
-    S: I16Rows<D>,
 {
     let narrow = DigitShape {
         num_digits: shape.num_digits,
@@ -574,21 +579,25 @@ where
             shape,
             plane,
         };
-        commit_rows_i8(
-            prepared,
-            n_a,
-            row_width,
-            &source,
-            block_ranges,
-            narrow,
-            false,
-            I8CommitPolicy::ConstantTime,
-        )
-        .map(|rows| {
-            rows.into_iter()
-                .map(|block| Secret::new(block, true))
-                .collect::<Vec<_>>()
-        })
+        prepared
+            .with_shared_ntt::<D, _>(
+                NttCacheKey::from_matrix_shape(D, n_a, row_width, NttTransformDomain::Negacyclic)?,
+                |ntt| {
+                    mat_vec_mul_ntt_blocks_i8_secret::<F, _, D>(
+                        ntt,
+                        n_a,
+                        row_width,
+                        &source,
+                        block_ranges,
+                        narrow,
+                    )
+                },
+            )
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|block| Secret::new(block, true))
+                    .collect::<Vec<_>>()
+            })
     };
     let mut rows = commit_plane(0)?;
     let radix = F::from_u64(256);
