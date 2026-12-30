@@ -47,7 +47,7 @@ pub fn absorb_sigma_statement<
 }
 
 /// Complete serialized proof for a standalone Akita ZK polynomial opening
-/// (`commit_pads` -> `prove_masked_prefix` -> `AkitaZkBackend::prove`).
+/// (`commit_pads` -> `prove_masked_prefix` -> `akita_zk_prover::prove`).
 ///
 /// Serde is for trusted storage. For untrusted input, the caller must bound the
 /// byte stream and each collection length from the public schedule and layout

@@ -341,10 +341,11 @@ python3 scripts/transport_constants.py | cmp - crates/akita-params/src/zk/transp
 
 ### Performance
 
-Use the `akita-zk` release example `standalone_bench` to report setup,
-proving, verification and proof bytes separately. Compare direct and
-offloaded completion on identical inputs, compiler, CPU and thread count.
-Record response attempts. Require unchanged clear proof sizes.
+Report setup, proving, verification and proof bytes separately. Compare
+direct and offloaded completion on identical inputs, compiler, CPU and thread
+count. Record response attempts. Require unchanged clear proof sizes. The
+paper reference branch `whiteout/e2e` keeps the `standalone_bench` example
+that reports these numbers.
 
 ## Documentation
 
