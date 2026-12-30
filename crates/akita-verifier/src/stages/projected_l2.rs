@@ -1,17 +1,10 @@
-//! Verifier of a projected-L2 level's norm check (#538).
-//!
-//! A projected-L2 level runs no Stage 1. A level that shifts its opening
-//! digits receives `T_E` right after its opening payload. After the
-//! successor witness the level receives its shift message, its response
-//! shift `T`, its successor's inner-image shift `T_T` and its compression
-//! flip bit `f` where it has them; then it squeezes one seed per
-//! part, receives one message of images, square sums and, on a shifted level,
-//! linear sums, and draws the image challenges `λ`; the ring switch follows,
-//! drawing `τ_C` at the level's `Tau0Point` site only when the payload is
-//! compressed. The decoders reject a shift above `T_max`, a flip byte other
-//! than `0` or `1`, an image outside its plan, a square sum above its cap and
-//! sums that fail the response-norm check. Stage 2 then proves the square and linear sums exact
-//! and the images the parts' projections ([`akita_types::ProjectedL2Terms`]).
+//! Verifier of a projected-L2 level's norm check (#538), which replaces
+//! Stage 1: it receives the level's shift message, its seeds, its message
+//! and `λ` in the order of `specs/projected-l2-norm-check.md` (Protocol:
+//! messages and transcript order), and forms the Stage 2 terms that prove
+//! the sums exact and the images the parts' projections
+//! ([`akita_types::ProjectedL2Terms`]). The decoders run every verifier check
+//! but the Stage-2 check on the values they receive.
 
 use crate::claims::ClaimReplay;
 use crate::stages::ring_switch::RingSwitchVerifyOutput;
