@@ -705,6 +705,7 @@ fn contracting_chunk_pruning_preserves_consumer_widths_in_both_orders() {
                             state,
                             basis,
                             true,
+                            ProjectedFormScope::Planned,
                             &mut memo.setup_prefixes,
                             &mut memo.projected_forms,
                         )

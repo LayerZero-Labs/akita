@@ -1,4 +1,4 @@
-use super::{offloaded_witness_contracts, FoldCandidate};
+use super::{offloaded_witness_contracts, FoldCandidate, ProjectedFormScope};
 use akita_params::{CheckedFoldLevel, FoldPredecessor};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -506,6 +506,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
             state,
             6,
             true,
+            ProjectedFormScope::Planned,
             &mut memo.setup_prefixes,
             &mut memo.projected_forms,
         )
@@ -868,6 +869,7 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
                 state,
                 successor.params.open().digits.log_basis,
                 true,
+                ProjectedFormScope::Planned,
                 &mut memo.setup_prefixes,
                 &mut memo.projected_forms,
             )
@@ -1170,6 +1172,7 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
             .forms(
                 &request,
                 &super::RecursiveFoldWork::direct(super::RelationSearchDomain::QuotientAndReduced),
+                ProjectedFormScope::Planned,
             )
             .unwrap()
             .into_iter()
@@ -1352,6 +1355,7 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
             .forms(
                 &request,
                 &super::RecursiveFoldWork::direct(super::RelationSearchDomain::QuotientAndReduced),
+                ProjectedFormScope::Planned,
             )
             .unwrap(),
     );

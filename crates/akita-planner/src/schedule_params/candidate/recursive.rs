@@ -22,7 +22,7 @@ pub(crate) use oracle::{
     derive_unpruned_fold_candidates_for_oracle, derive_unpruned_terminal_candidates_for_oracle,
 };
 pub(crate) use projected::{projected_draws, projected_root_forms};
-pub(crate) use projected_forms::ProjectedFormsCache;
+pub(crate) use projected_forms::{ProjectedFormScope, ProjectedFormsCache};
 pub(crate) use split::recursive_split_search_domain;
 use split::recursive_witness_body_lower_bound;
 use split::{fold_nonce_bytes, SplitFrontier};
@@ -1002,8 +1002,9 @@ fn derive_best_fold_candidates(
 
 /// Extension seam: projected L2 norm check (#538). The projected-L2 forms of
 /// the eligible `level` `request` plans
-/// ([`projected::projected_level_candidates`]), the same for every fold
-/// candidate policy. The level carries no setup prefix
+/// ([`projected::projected_level_candidates`]), or those of them whose next
+/// witness contracts ([`projected::contracting_level_candidates`]), the same
+/// for every fold candidate policy. The level carries no setup prefix
 /// ([`projected::eligibility`]), so its search is prepared without one.
 ///
 /// # Errors
@@ -1013,11 +1014,19 @@ fn derive_best_fold_candidates(
 fn derive_projected_forms(
     request: &RecursiveCandidateRequest<'_>,
     level: &projected::EligibleLevel,
+    scope: ProjectedFormScope,
 ) -> Result<Vec<FoldCandidate>, AkitaError> {
     let Some(search) = prepare_recursive_level_search(request, RecursiveSetupPrefix::None)? else {
         return Ok(Vec::new());
     };
-    projected::projected_level_candidates(request, &search, level)
+    match scope {
+        ProjectedFormScope::Planned => {
+            projected::projected_level_candidates(request, &search, level)
+        }
+        ProjectedFormScope::Contracting => {
+            projected::contracting_level_candidates(request, &search, level)
+        }
+    }
 }
 
 /// Derive EvaluationTrace parameters used only to certify a direct terminal

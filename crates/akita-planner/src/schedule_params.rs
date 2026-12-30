@@ -70,8 +70,8 @@ pub(crate) use candidate::{
     derive_terminal_candidates, projected_draws, projected_root_forms,
     recursive_split_search_domain, AbCommitmentCandidateRequest, CandidateInnerRoute,
     CandidateLayoutGuide, FoldCandidate, FoldCandidatePolicy, PlannerOpeningCandidate,
-    ProjectedFormsCache, RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide,
-    SetupPrefixSearchCache, SplitBoundPolicy,
+    ProjectedFormScope, ProjectedFormsCache, RecursiveCandidateRequest, RecursiveFoldWork,
+    SetupPrefixLayoutGuide, SetupPrefixSearchCache, SplitBoundPolicy,
 };
 #[cfg(all(test, feature = "catalog-gen"))]
 pub(crate) use candidate::{

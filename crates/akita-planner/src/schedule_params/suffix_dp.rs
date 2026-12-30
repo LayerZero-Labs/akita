@@ -18,10 +18,11 @@ use super::{
     dimension_candidates, level_setup_field_elements, placed_dimension_candidates, projected_draws,
     suffix_opening_layout, terminal_setup_field_elements, CandidateFoldStep, CandidateInnerRoute,
     CandidateLayoutGuide, CandidateTerminalResponse, CompleteObjectiveBound, FoldCandidate,
-    FoldCandidatePolicy, PlannerOpeningCandidate, ProjectedFormsCache, ProofCost,
-    RecursiveCandidateRequest, RecursiveFoldWork, RelationCandidateTopology, RelationModeFilter,
-    RelationSearchDomain, RelationTraversalOrder, RingRelationPhase, ScheduleCandidate,
-    SetupPrefixCapacity, SetupPrefixLayoutGuide, SetupPrefixSearchCache, SplitBoundPolicy,
+    FoldCandidatePolicy, PlannerOpeningCandidate, ProjectedFormScope, ProjectedFormsCache,
+    ProofCost, RecursiveCandidateRequest, RecursiveFoldWork, RelationCandidateTopology,
+    RelationModeFilter, RelationSearchDomain, RelationTraversalOrder, RingRelationPhase,
+    ScheduleCandidate, SetupPrefixCapacity, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
+    SplitBoundPolicy,
 };
 use akita_schedules::planner_support::{
     nonterminal_level_payload_bytes, nonterminal_level_relation_geometry,

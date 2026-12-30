@@ -325,7 +325,7 @@ pub(super) fn process_candidate_batch(
     generated: candidates::GeneratedCandidates,
     frontiers: &mut StateFrontiers,
     query_search: &QuerySearch,
-    rollout: Option<&mut Vec<RolloutForm>>,
+    rollout: Option<&mut Rollout>,
 ) -> Result<(), AkitaError> {
     let generated_candidate_count = generated
         .terminal
@@ -431,15 +431,15 @@ pub(super) fn process_candidate_batch(
                 candidate.next_witness_len,
                 active_setup_field_len(&candidate.params, opening_layout)?,
             )?;
-            rollout.push(RolloutForm {
-                key: score_per_contracted_bit(
+            rollout.offer(
+                score_per_contracted_bit(
                     lower_bound.exact_score(),
                     state.current_witness_len,
                     candidate.next_witness_len,
                 ),
                 open_log_basis,
                 candidate,
-            });
+            );
         }
         return Ok(());
     }
@@ -496,12 +496,71 @@ pub(super) fn process_candidate_batch(
     Ok(())
 }
 
-/// A projected-L2 form a rolled-out state offers at one opening radix, keyed
-/// by its exact score per contracted bit (`score_per_contracted_bit`).
-pub(super) struct RolloutForm {
+/// A level past a beam path that reads a projected-L2 witness: it takes the
+/// terminal or the first of its forms, over every opening radix, whose suffix
+/// completes, in order of exact score per contracted bit
+/// (`score_per_contracted_bit`), ties in the order the level derives them.
+/// The forms keyed `u128::MAX` come last, so they are derived only when none
+/// of the others completes, and the others without the projected-L2 forms
+/// that do not contract ([`ProjectedFormScope::Contracting`]), every one of
+/// which is keyed `u128::MAX`. A form's key reads only the form, and the
+/// level's pruning compares only forms of one next witness length, so each
+/// pass collects the forms, in the order, that one pass over the full set
+/// would.
+pub(super) struct Rollout {
+    pass: RolloutPass,
+    forms: Vec<RolloutForm>,
+}
+
+/// The forms a [`Rollout`] collects in one pass over its level's opening
+/// radices.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RolloutPass {
+    /// The forms keyed below `u128::MAX`, each of which contracts.
+    Contracting,
+    /// The forms keyed `u128::MAX`.
+    Remaining,
+}
+
+/// A form a [`Rollout`] collects at one opening radix, with its key.
+struct RolloutForm {
     key: u128,
     open_log_basis: u32,
     candidate: PlannedFoldCandidate,
+}
+
+impl Rollout {
+    const fn new() -> Self {
+        Self {
+            pass: RolloutPass::Contracting,
+            forms: Vec::new(),
+        }
+    }
+
+    /// The projected-L2 forms the level derives in this pass.
+    const fn projected_scope(&self) -> ProjectedFormScope {
+        match self.pass {
+            RolloutPass::Contracting => ProjectedFormScope::Contracting,
+            RolloutPass::Remaining => ProjectedFormScope::Planned,
+        }
+    }
+
+    fn offer(&mut self, key: u128, open_log_basis: u32, candidate: PlannedFoldCandidate) {
+        if (key == u128::MAX) == (self.pass == RolloutPass::Remaining) {
+            self.forms.push(RolloutForm {
+                key,
+                open_log_basis,
+                candidate,
+            });
+        }
+    }
+
+    /// This pass's forms in key order, ties in collection order.
+    fn take_ordered(&mut self) -> Vec<RolloutForm> {
+        let mut forms = std::mem::take(&mut self.forms);
+        forms.sort_by_key(|form| form.key);
+        forms
+    }
 }
 
 /// `exact_score` per bit a fold contracting a witness of `current_witness_len`
@@ -618,17 +677,15 @@ pub(crate) fn derive_selected_suffix_schedule(
     let root_level_key = candidate_domain.root_level_key;
     let opening_layout = &candidate_domain.opening_layout;
     let mut frontiers = StateFrontiers::new();
-    // Past a beam path, a level reading a projected-L2 witness takes the
-    // terminal or the first of its forms, over every opening radix, whose
-    // suffix completes, in order of exact score per contracted bit. A level
-    // with an incoming setup prefix offers no forms (`eligibility`).
+    // A level with an incoming setup prefix offers no projected-L2 forms
+    // (`eligibility`).
     let mut rollout = (root_level_key.is_none()
         && state.projected_source().is_some()
         && state.topology.incoming_setup_prefix().is_none()
         && ctx
             .level_path
             .is_some_and(|path| path.completes_at(state.level)))
-    .then(Vec::new);
+    .then(Rollout::new);
     if let Some(pinned) = ctx
         .level_path
         .and_then(|path| path.pinned_fold(state.level))
@@ -688,6 +745,9 @@ pub(crate) fn derive_selected_suffix_schedule(
                 state,
                 open_log_basis,
                 linf_opening,
+                rollout
+                    .as_ref()
+                    .map_or(ProjectedFormScope::Planned, Rollout::projected_scope),
                 &mut memo.setup_prefixes,
                 &mut memo.projected_forms,
             )?;
@@ -707,29 +767,66 @@ pub(crate) fn derive_selected_suffix_schedule(
             )?;
         }
     }
-    if let Some(mut forms) = rollout {
-        forms.sort_by_key(|form| form.key);
-        for RolloutForm {
-            open_log_basis,
-            candidate,
-            ..
-        } in forms
-        {
-            let opening_layout = candidate
-                .params
-                .opening_layout_for_final_group(candidate.params.group())?;
-            let search = OpeningSearch {
-                state,
-                depth,
+    if let Some(mut rollout) = rollout {
+        let price_until_complete = |memo: &mut ScheduleMemo,
+                                    frontiers: &mut StateFrontiers,
+                                    forms: Vec<RolloutForm>| {
+            for RolloutForm {
                 open_log_basis,
-                opening_layout: &opening_layout,
-                require_child_fold: candidate_domain.require_child_fold,
-                guide_scope: None,
-                query_search: query_search.clone(),
-            };
-            if price_planned_fold_candidate(ctx, memo, &search, None, candidate, &mut frontiers)? {
-                break;
+                candidate,
+                ..
+            } in forms
+            {
+                let opening_layout = candidate
+                    .params
+                    .opening_layout_for_final_group(candidate.params.group())?;
+                let search = OpeningSearch {
+                    state,
+                    depth,
+                    open_log_basis,
+                    opening_layout: &opening_layout,
+                    require_child_fold: candidate_domain.require_child_fold,
+                    guide_scope: None,
+                    query_search: query_search.clone(),
+                };
+                if price_planned_fold_candidate(ctx, memo, &search, None, candidate, frontiers)? {
+                    return Ok::<_, AkitaError>(true);
+                }
             }
+            Ok(false)
+        };
+        if !price_until_complete(memo, &mut frontiers, rollout.take_ordered())? {
+            rollout.pass = RolloutPass::Remaining;
+            for (open_log_basis, linf_opening) in candidate_domain.opening_bases() {
+                let generated = candidate_domain.generate_recursive_for_opening_basis(
+                    ctx,
+                    state,
+                    open_log_basis,
+                    linf_opening,
+                    rollout.projected_scope(),
+                    &mut memo.setup_prefixes,
+                    &mut memo.projected_forms,
+                )?;
+                // The terminal was priced at each radix in the first pass.
+                process_candidate_batch(
+                    ctx,
+                    memo,
+                    state,
+                    depth,
+                    open_log_basis,
+                    opening_layout,
+                    false,
+                    candidate_domain.require_child_fold,
+                    candidates::GeneratedCandidates {
+                        terminal: Vec::new(),
+                        folds: generated.folds,
+                    },
+                    &mut frontiers,
+                    &query_search,
+                    Some(&mut rollout),
+                )?;
+            }
+            price_until_complete(memo, &mut frontiers, rollout.take_ordered())?;
         }
     }
     if let Some(diagnostics) = ctx.diagnostics {

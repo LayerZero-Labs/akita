@@ -43,6 +43,54 @@ fn policy_placing(levels: ProjectedL2Levels) -> Option<PlannerPolicy> {
     Some(policy)
 }
 
+/// The dense fp128 policy placing projected-L2 levels at every level, opened
+/// at ring dimension 64 in radices `2^3` to `2^8`; `None` in a build without
+/// the `projected-l2` feature.
+fn every_level_policy_to_radix_8() -> Option<PlannerPolicy> {
+    if !crate::projected_l2_build() {
+        return None;
+    }
+    let placement = ProjectedL2Placement {
+        levels: ProjectedL2Levels::Every,
+        outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 8),
+    };
+    let mut policy = policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked());
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
+    policy.projected_l2 = Some(placement);
+    Some(policy)
+}
+
+/// The cells of a direct level of the dense fp128 plan at `2^26` opened at
+/// radix `2^8`, which fold 5 reads.
+const DIRECT_LEVEL_CELLS: usize = 63_488;
+
+/// The witness [`DIRECT_LEVEL_CELLS`] hold.
+const DIRECT_LEVEL_SOURCE: crate::InnerBasisSource = crate::InnerBasisSource::ProjectedCells {
+    log_basis: 8,
+    coeff_abs: 32_303,
+    honest_energy: 1_211_313_970,
+};
+
+/// The request planning fold 5 under [`every_level_policy_to_radix_8`] at
+/// opening radix `2^log_basis_open` from `source`, a witness of
+/// [`DIRECT_LEVEL_CELLS`] coefficients in radix `2^8`.
+fn fold_5_request(
+    policy: &PlannerPolicy,
+    source: crate::InnerBasisSource,
+    log_basis_open: u32,
+) -> RecursiveCandidateRequest<'_> {
+    RecursiveCandidateRequest {
+        source,
+        log_basis_inner: 8,
+        log_basis_open,
+        projected_l2_offer: Some(crate::schedule_params::ProjectedL2Offer::Every),
+        ..level_request(policy, 5, DIRECT_LEVEL_CELLS, None)
+    }
+}
+
 /// The request planning fold `fold_level` at ring dimension 64 from a
 /// balanced-digit witness of `current_witness_len` coefficients.
 fn level_request(
@@ -183,25 +231,34 @@ fn packed_folds(
     .unwrap()
 }
 
-/// The projected-L2 forms the suffix search plans for `request` at a level
-/// without a setup prefix that searches the relation modes of `domain`.
+/// The projected-L2 forms in `scope` for `request` at a level without a
+/// setup prefix that searches the relation modes of `domain`.
 fn forms_in(
     request: &RecursiveCandidateRequest<'_>,
     domain: RelationSearchDomain,
+    scope: ProjectedFormScope,
 ) -> Vec<FoldCandidate> {
     ProjectedFormsCache::default()
-        .forms(request, &RecursiveFoldWork::direct(domain))
+        .forms(request, &RecursiveFoldWork::direct(domain), scope)
         .unwrap()
 }
 
 /// The projected-L2 forms the suffix search plans for `request`.
 fn planned_forms(request: RecursiveCandidateRequest<'_>) -> Vec<FoldCandidate> {
-    forms_in(&request, RelationSearchDomain::QuotientAndReduced)
+    forms_in(
+        &request,
+        RelationSearchDomain::QuotientAndReduced,
+        ProjectedFormScope::Planned,
+    )
 }
 
 /// The projected-L2 forms the suffix search plans for the packed `request`.
 fn packed_forms(request: RecursiveCandidateRequest<'_>) -> Vec<FoldCandidate> {
-    forms_in(&request, RelationSearchDomain::QuotientOnly)
+    forms_in(
+        &request,
+        RelationSearchDomain::QuotientOnly,
+        ProjectedFormScope::Planned,
+    )
 }
 
 /// The projected-L2 forms the search plans at fold `fold_level` of the dense
@@ -351,8 +408,12 @@ fn projected_forms_do_not_read_the_source_moment() {
     assert_eq!(planned_forms(request(moment)), forms);
     let mut cache = ProjectedFormsCache::default();
     let work = RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced);
-    assert_eq!(cache.forms(&request(moment), &work).unwrap(), forms);
-    assert_eq!(cache.forms(&request(None), &work).unwrap(), forms);
+    let planned = ProjectedFormScope::Planned;
+    assert_eq!(
+        cache.forms(&request(moment), &work, planned).unwrap(),
+        forms
+    );
+    assert_eq!(cache.forms(&request(None), &work, planned).unwrap(), forms);
     assert_eq!(cache.len(), 1);
     let linf = |folds: Vec<FoldCandidate>| {
         folds
@@ -512,11 +573,17 @@ fn an_every_level_placement_chains_projected_levels() {
 /// witness does not contract: at fold 1 at witness lengths on both sides of
 /// where its forms begin to contract, and at packed compressed folds on one
 /// chunk and on two, the planned forms are the forms admitted without the
-/// contraction requirement whose next witness contracts.
+/// contraction requirement whose next witness contracts. At fold 5 of the
+/// dense fp128 plan at `2^26` opened at radix `2^8`, reading the 63,488
+/// cells of a direct level, where some planned forms contract the witness
+/// and the rest lengthen it, the forms a beam rollout prices first
+/// are the planned forms that contract, in their order: the forms it keys
+/// below the largest key are those it would collect from the planned forms.
 #[test]
 fn the_contraction_refusals_drop_only_forms_that_do_not_contract() {
-    let (Some(every), Some(packed), Some(w2r3)) = (
+    let (Some(every), Some(every_to_8), Some(packed), Some(w2r3)) = (
         policy_placing(ProjectedL2Levels::Every),
+        every_level_policy_to_radix_8(),
         packed_policy::<OneHot>(ChunkedWitnessCfg::default_non_chunked()),
         packed_policy::<OneHotMultiChunkW2R3>(MultiChunkProfileId::W2R3.cfg()),
     ) else {
@@ -536,7 +603,10 @@ fn the_contraction_refusals_drop_only_forms_that_do_not_contract() {
             .collect();
         dropped += admitted.len() - contracting.len();
         kept += contracting.len();
-        assert_eq!(forms_in(&request, domain), contracting);
+        assert_eq!(
+            forms_in(&request, domain, ProjectedFormScope::Planned),
+            contracting
+        );
     };
     let trace = RelationSearchDomain::QuotientAndReduced;
     for current_witness_len in [100_032, 200_000, 300_000, 494_848] {
@@ -547,6 +617,24 @@ fn the_contraction_refusals_drop_only_forms_that_do_not_contract() {
     let chunks = two_chunk_shape();
     check(two_chunk_request(&w2r3, &chunks), packing);
     assert!(dropped > 0 && kept > 0, "{dropped} dropped, {kept} kept");
+
+    let reading = fold_5_request(&every_to_8, DIRECT_LEVEL_SOURCE, 8);
+    let planned = planned_forms(reading);
+    let contracting: Vec<_> = planned
+        .iter()
+        .filter(|fold| fold.next_witness_len < DIRECT_LEVEL_CELLS)
+        .cloned()
+        .collect();
+    assert!(
+        !contracting.is_empty() && contracting.len() < planned.len(),
+        "{} of {} contract",
+        contracting.len(),
+        planned.len()
+    );
+    assert_eq!(
+        forms_in(&reading, trace, ProjectedFormScope::Contracting),
+        contracting
+    );
 }
 
 /// A placed level offers no projected-L2 forms when it carries a setup
@@ -571,7 +659,7 @@ fn a_placed_level_refuses_a_setup_prefix() {
         Some(ProjectedLevelRefusal::SetupPrefix)
     );
     assert!(ProjectedFormsCache::default()
-        .forms(&request, &prefixed)
+        .forms(&request, &prefixed, ProjectedFormScope::Planned)
         .unwrap()
         .is_empty());
     assert!(!planned_forms(request).is_empty());
@@ -756,43 +844,26 @@ fn a_compressed_level_refuses_a_form_whose_b_image_outgrows_the_ladder() {
 /// radix, every form shortens it.
 #[test]
 fn a_level_reading_a_projected_witness_keeps_the_forms_that_lengthen_it() {
-    if !crate::projected_l2_build() {
+    let Some(policy) = every_level_policy_to_radix_8() else {
         return;
-    }
-    let placement = ProjectedL2Placement {
-        levels: ProjectedL2Levels::Every,
-        outer_opening_ring_dims: &[64],
-        opening_basis_range: (3, 8),
-    };
-    let mut policy = policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked());
-    placement
-        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .unwrap();
-    policy.projected_l2 = Some(placement);
-    const LEN: usize = 63_488;
-    let request = |source| RecursiveCandidateRequest {
-        source,
-        log_basis_inner: 8,
-        log_basis_open: 4,
-        projected_l2_offer: Some(crate::schedule_params::ProjectedL2Offer::Every),
-        ..level_request(&policy, 5, LEN, None)
     };
     let lengths = |source| {
-        planned_forms(request(source))
+        planned_forms(fold_5_request(&policy, source, 4))
             .into_iter()
             .map(|fold| fold.next_witness_len)
             .collect::<Vec<_>>()
     };
-    let projected_source = lengths(crate::InnerBasisSource::ProjectedCells {
-        log_basis: 8,
-        coeff_abs: 32_303,
-        honest_energy: 1_211_313_970,
-    });
+    let projected_source = lengths(DIRECT_LEVEL_SOURCE);
     assert!(
-        projected_source.iter().any(|&next| next >= LEN),
+        projected_source
+            .iter()
+            .any(|&next| next >= DIRECT_LEVEL_CELLS),
         "{projected_source:?}"
     );
     let balanced = lengths(crate::InnerBasisSource::BalancedDigits { log_basis: 8 });
     assert!(!balanced.is_empty());
-    assert!(balanced.iter().all(|&next| next < LEN), "{balanced:?}");
+    assert!(
+        balanced.iter().all(|&next| next < DIRECT_LEVEL_CELLS),
+        "{balanced:?}"
+    );
 }

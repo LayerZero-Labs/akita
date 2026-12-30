@@ -26,6 +26,21 @@ use crate::InnerBasisSource;
 /// each with the `Arc`'s counts: 400 MiB.
 const MAX_CACHED_WEIGHT: usize = 1 << 19;
 
+/// Which of a level's projected-L2 forms a search derives. The two differ
+/// only at a level reading a projected-L2 witness, whose planned forms may
+/// lengthen it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProjectedFormScope {
+    /// The forms the search plans
+    /// ([`projected_level_candidates`](super::projected::projected_level_candidates)).
+    Planned,
+    /// The planned forms whose next witness contracts, derived with the
+    /// refusals that drop the others before they are priced
+    /// ([`contracting_level_candidates`](super::projected::contracting_level_candidates)):
+    /// the forms a beam rollout prices first.
+    Contracting,
+}
+
 /// What the projected-L2 forms of an eligible level read of its request, and
 /// the relation modes searched. No form reads the request's source moment
 /// (`projected_forms_do_not_read_the_source_moment` pins it). Only
@@ -33,7 +48,8 @@ const MAX_CACHED_WEIGHT: usize = 1 << 19;
 /// level precedes the level, and an eligible level has no layout guide. The
 /// policy is the search's own, and so is the offer of every request entered:
 /// a request offered no forms is refused first. The chunk shape is the suffix
-/// memo's own.
+/// memo's own. A level entered does not read a projected-L2 witness, so its
+/// forms are the same in each [`ProjectedFormScope`].
 #[derive(PartialEq, Eq, Hash)]
 struct ProjectedFormsKey {
     payload_mode: CommitmentPayloadMode,
@@ -104,9 +120,9 @@ impl ProjectedFormsCache {
         self.entries.len()
     }
 
-    /// The projected-L2 forms of `request` under fold work `work`: none for
-    /// a level [`eligibility`] refuses, and, for a level reading a
-    /// projected-L2 witness, derived without being kept.
+    /// The projected-L2 forms in `scope` of `request` under fold work
+    /// `work`: none for a level [`eligibility`] refuses, and, for a level
+    /// reading a projected-L2 witness, derived without being kept.
     ///
     /// # Errors
     ///
@@ -115,6 +131,7 @@ impl ProjectedFormsCache {
         &mut self,
         request: &RecursiveCandidateRequest<'_>,
         work: &RecursiveFoldWork<'_>,
+        scope: ProjectedFormScope,
     ) -> Result<Vec<FoldCandidate>, AkitaError> {
         let Ok(level) = eligibility(request, work) else {
             return Ok(Vec::new());
@@ -123,13 +140,13 @@ impl ProjectedFormsCache {
         // exact bound and energy, and its lookups do not hit: none of 33,248
         // in `an_every_level_placement_never_worsens_the_objective`.
         if level.reads_projected_witness() {
-            return derive_projected_forms(request, &level);
+            return derive_projected_forms(request, &level, scope);
         }
         let key = ProjectedFormsKey::of(request, level.relation_domain);
         if let Some(forms) = self.entries.get(&key) {
             return Ok(forms.clone());
         }
-        let forms = derive_projected_forms(request, &level)?;
+        let forms = derive_projected_forms(request, &level, scope)?;
         self.weight += 1 + forms.len();
         let key = Arc::new(key);
         self.entries.insert(Arc::clone(&key), forms.clone());

@@ -19,8 +19,8 @@ use super::{
     dimension_candidates, placed_dimension_candidates,
     precommit_openings::packing_precommit_opening_products, suffix_opening_layout,
     CandidateInnerRoute, CandidateLayoutGuide, FoldCandidate, FoldCandidatePolicy,
-    ProjectedFormsCache, RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide,
-    SetupPrefixSearchCache, SplitBoundPolicy, SuffixCtx, SuffixState,
+    ProjectedFormScope, ProjectedFormsCache, RecursiveCandidateRequest, RecursiveFoldWork,
+    SetupPrefixLayoutGuide, SetupPrefixSearchCache, SplitBoundPolicy, SuffixCtx, SuffixState,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -748,12 +748,14 @@ impl<'a> CandidateDomain<'a> {
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn generate_recursive_for_opening_basis(
         &self,
         ctx: &SuffixCtx<'_>,
         state: SuffixState<'_>,
         open_lb: u32,
         linf_opening: bool,
+        projected_scope: ProjectedFormScope,
         setup_prefixes: &mut SetupPrefixSearchCache,
         projected_forms: &mut ProjectedFormsCache,
     ) -> Result<GeneratedCandidates, AkitaError> {
@@ -882,7 +884,9 @@ impl<'a> CandidateDomain<'a> {
                             setup_prefixes,
                             relation_domain,
                         );
-                        for candidate in projected_forms.forms(&request, &fold_work)? {
+                        for candidate in
+                            projected_forms.forms(&request, &fold_work, projected_scope)?
+                        {
                             if !guided_out(&candidate) {
                                 folds.push(candidate);
                             }

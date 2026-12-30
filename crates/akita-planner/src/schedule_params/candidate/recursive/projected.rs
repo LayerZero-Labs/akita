@@ -789,6 +789,23 @@ pub(super) fn projected_level_candidates(
     level_candidates(request, search, level, successor_policy)
 }
 
+/// The forms of [`projected_level_candidates`] whose next witness contracts,
+/// with the refusals that drop the others before they are priced: at a level
+/// reading a projected-L2 witness, the forms a beam rollout prices first
+/// ([`super::ProjectedFormScope::Contracting`]); at any other level, its
+/// planned forms.
+///
+/// # Errors
+///
+/// Returns the errors of the geometries and the level checks.
+pub(super) fn contracting_level_candidates(
+    request: &RecursiveCandidateRequest<'_>,
+    search: &RecursiveLevelSearch,
+    level: &EligibleLevel,
+) -> Result<Vec<FoldCandidate>, AkitaError> {
+    level_candidates(request, search, level, SuccessorPolicy::RequireContraction)
+}
+
 /// [`projected_level_candidates`] without the contraction requirement, the
 /// exactness test's oracle for the refusals that run before a form is priced.
 #[cfg(test)]
