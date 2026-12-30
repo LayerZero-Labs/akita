@@ -491,6 +491,74 @@ def run(q, k, s, rho, n_pos, n_blk, n_claims, seed, basis):
     ce_term = e_sum(e_mul(ev_poly_K(c[i], alpha), ev_poly_K(e[i], alpha)) for i in range(n_pairs))
     q_term = e_mul(e_add(apow[s], E1), ev_poly_K(Q, alpha))
     assert e_sub(e_sub(ce_term, z_term), q_term) == E0, "ring-switch identity fails"
+
+    # ---- reduced evaluation: the consistency row without a quotient -----------
+    def mu(tt):  # (Y^t mod (Y^s + 1))(alpha) for 0 <= t < 2s
+        return apow[tt] if tt < s else e_scale(q - 1, apow[tt - s])
+
+    def kernel(A, j):  # residue kernel of A in S at alpha, from its definition
+        return ev_poly_K(s_mul(A, monomial(j)), alpha)
+
+    for j in range(s):
+        assert kernel(monomial(0), j) == apow[j]
+    # Theta_b(j) is the residue kernel of iota(theta_b)
+    Theta = [[apow[j] for j in range(s)]]
+    for b in range(1, k):
+        Theta.append([e_sub(mu(b * m + j), mu(s - b * m + j)) for j in range(s)])
+    for b in range(k):
+        for j in range(s):
+            assert Theta[b][j] == kernel(theta[b], j)
+    # C_d(j) = sum_r psi_(d+r)(j) sigma^(d+r)(kappa_r), psi_d(j) = sum_b Theta_b(j) sigma^d(dual_b)
+    psi_j = [[e_sum(e_mul(Theta[b][j], frob(dual[b], dd)) for b in range(k)) for j in range(s)]
+             for dd in range(k)]
+    C_j = [[e_sum(e_mul(psi_j[(dd + r) % k][j], frob(kappa[r], dd + r)) for r in range(k))
+            for j in range(s)] for dd in range(k)]
+    # where nothing wraps the weight is the quotient-lift one
+    assert [C_j[dd][0] for dd in range(k)] == C
+    # C_d(j) = alpha^(j_lo) Gamma_d[j_hi] with j = j_lo + m j_hi
+    for dd in range(k):
+        for j in range(s):
+            assert C_j[dd][j] == e_mul(apow[j % m], C_j[dd][j - j % m])
+    # W_z^red(x, a, j) is the residue kernel of iota(lambda*_(x,a))
+    conj_tables = [(tbl(conj_point(r_M, dd)), tbl(conj_point(r_pack, dd))) for dd in range(k)]
+
+    def W_red(x, a, j):
+        return e_sum(e_mul(C_j[dd][j], e_mul(conj_tables[dd][0][x], conj_tables[dd][1][a]))
+                     for dd in range(k))
+
+    for x in range(n_pos):
+        for a in range(rho):
+            for j in range(s):
+                assert W_red(x, a, j) == kernel(iota(lam[x][a]), j)
+    # the reduced consistency row: partial openings - z term = 0, no quotient
+    red_e = e_sum(e_scale(e[i][j], kernel(c[i], j)) for i in range(n_pairs) for j in range(s))
+    red_z = e_sum(e_scale(Z[x][a][j], W_red(x, a, j))
+                  for x in range(n_pos) for a in range(rho) for j in range(s))
+    assert red_e == red_z, "reduced consistency row fails"
+    # an altered partial-opening coordinate breaks it for this alpha
+    bad = e_add(red_e, kernel(c[0], 0))
+    assert (bad == red_z) == (kernel(c[0], 0) == E0)
+    # kernel of the embedded challenge c(X^rho) at dimension d = rho s:
+    # kappa(a + rho j) = alpha^a * (kernel of c in S at alpha^rho)(j)
+    alpha_rho = e_pow(alpha, rho)
+
+    def ev_at(pp, point):
+        out, pw = E0, E1
+        for coeff in pp:
+            out = e_add(out, e_scale(coeff, pw))
+            pw = e_mul(pw, point)
+        return out
+
+    cemb0 = [0] * d
+    for j in range(s):
+        cemb0[rho * j] = c[0][j]
+    for a in range(rho):
+        for j in (0, 1, s - 1):
+            shift = [0] * d
+            shift[a + rho * j] = 1
+            direct = ev_at(r_mul(cemb0, shift), alpha)
+            in_S = ev_at(s_mul(c[0], monomial(j)), alpha_rho)
+            assert direct == e_mul(apow[a], in_S)
     return True
 
 

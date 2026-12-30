@@ -24,46 +24,67 @@ change to the current protocol, so it targets `main`
 
 ## Summary
 
-Under `SubringCoefficientPacking` with extension degree `k > 1`, each partial
-opening and the packing quotient have `k s` base-field coordinates, because
-the opening is `E`-valued and the challenge subring `S` is defined over the
-base field. This spec adds a short interactive step, the *Galois collapse*,
-that runs after the opening claims are batched and before the partial
-openings are committed. The prover sends `2(k - 1)` elements of `E` per fold
-and the verifier samples one challenge. Afterwards the partial opening
-of every (claim, block) pair is one element of `S`, with `s` base-field
-coordinates, and the packing quotient is one polynomial over the base field
-with `s` coordinates.
+This spec makes `SubringCoefficientPacking` the only opening method of the
+protocol: at every fold, in both ring-relation modes, and at the terminal,
+for every extension degree `k`. It then deletes `EvaluationTrace`, the tensor
+source encoding, and the extension opening reduction. It has five parts.
 
-After the collapse, the partial openings and the quotient of a packing fold
-over an extension field have the widths that a `k = 1` packing fold has
-today. The D columns that store the partial openings can still differ from a
+1. **Galois collapse.** Under packing with `k > 1` today, each partial
+   opening and the packing quotient have `k s` base-field coordinates,
+   because the opening is `E`-valued and the challenge subring `S` is defined
+   over the base field. The collapse is a short interactive step that runs
+   after the opening claims are batched and before the partial openings are
+   committed. The prover sends `2(k - 1)` elements of `E` per fold and the
+   verifier samples one challenge. Afterwards the partial opening of every
+   (claim, block) pair is one element of `S`, with `s` base-field
+   coordinates, and the packing quotient is one polynomial over the base
+   field with `s` coordinates. For `k = 1` the collapse is empty.
+2. **Packing under reduced evaluation.** The packing consistency row gets a
+   quotient-free form, so a packing fold can use the `ReducedEvaluation`
+   relation mode. Today only `EvaluationTrace` folds can.
+3. **L2 route for packing folds.** A packing fold whose subring dimension has
+   a certified operator-norm challenge family can use the selective L2
+   security route. Today every packing fold uses the Linf route.
+4. **Packing terminal.** The terminal opens its source with collapsed
+   packing and sends the partial openings in the clear. Today it always uses
+   `EvaluationTrace`, with the extension opening reduction when `k > 1`.
+5. **Removal.** With parts 2 to 4 in place no fold needs `EvaluationTrace`.
+   The last step deletes it, the tensor source encoding that only its
+   `k > 1` consumers use, and the extension opening reduction.
+
+After part 1, the partial openings and the quotient of a packing fold over
+an extension field have the widths that a `k = 1` packing fold has today.
+The D columns that store the partial openings can still differ from a
 `k = 1` fold's, because of padding; see
 [Layout of the partial openings](#layout-of-the-partial-openings). The other
 differences are in public weights that the verifier computes: the `z_hat`
 consistency weight and the scalar opening weight are each a sum of `k`
-structured terms, one per power of the Frobenius map. For `k = 1` the
-collapse is empty and the protocol is the one in the packing spec.
+structured terms, one per power of the Frobenius map.
 
-The change has four effects:
+Effects:
 
 - Partial-opening and quotient coordinates at every packing fold with `k > 1`
   drop by the factor `k`.
 - Every D ring dimension that is admissible today stays admissible. When
   `d_D > s`, one D ring element holds the partial openings of `d_D / s`
   consecutive blocks of one claim.
-- In the last implementation step, the admission rule `k s | d_A` becomes
-  `s | d_A`, which admits packing at A-ring dimensions below `64 k` (for
-  example `d_A = 128` on the 32-bit profile).
-- Each packing fold with `k > 1` adds `2(k - 1)` elements of `E` to the
-  proof: 96 bytes on the 32-bit profile (`k = 4`) and 32 bytes on the 64-bit
-  profile (`k = 2`), plus one grinding nonce of at most two bytes.
-
-This spec is also the first of three steps toward removing the extension
-opening reduction from extension-field proofs. The other two steps, a packing
-terminal and packing under reduced evaluation, are follow-ups; see
-[Non-Goals](#non-goals) and [Performance](#performance) for the bytes each
-one addresses.
+- The admission rule `k s | d_A` becomes `s | d_A`, which admits packing at
+  A-ring dimensions below `64 k` (for example `d_A = 128` on the 32-bit
+  profile).
+- Every fold and the terminal send `2(k - 1)` elements of `E` when `k > 1`:
+  96 bytes on the 32-bit profile (`k = 4`) and 32 bytes on the 64-bit profile
+  (`k = 2`), plus one grinding nonce of at most two bytes.
+- The extension opening reduction disappears from every proof. On the
+  checked-in catalog it costs 560 to 3,184 bytes per fp32 proof and 1,776 to
+  3,088 bytes per fp64 proof. Net of the collapse messages the proofs shrink
+  by 330 to 2,498 bytes on fp32 (mean 1,723) and 1,606 to 2,850 bytes on fp64
+  (mean 2,243) at unchanged geometry; see [Performance](#performance).
+- Recursive witnesses are committed as canonical coefficient tables on every
+  profile. The tensor encoding multiplies the energy of a recursive witness
+  by `(2k - 1)/k` (7/4 at `k = 4`, 3/2 at `k = 2`), and that factor leaves
+  the response bounds of the extension profiles.
+- The prover, the verifier, and the planner keep one opening method, one
+  source encoding, and no opening-reduction sum-check.
 
 ## Intent
 
@@ -72,12 +93,15 @@ one addresses.
 Replace the `k s`-coordinate partial openings and quotient of
 `SubringCoefficientPacking` by `s`-coordinate ones for every extension degree
 `k` in `{2, 4}`, by reducing the batched `E`-valued opening claim of a fold
-to one claim that is `E`-linear in partial openings that live in `S`.
+to one claim that is `E`-linear in partial openings that live in `S`. Then
+make collapsed packing usable wherever `EvaluationTrace` is used today (at
+reduced-evaluation folds, on the L2 route, and at the terminal) and delete
+`EvaluationTrace`, the tensor source encoding, and the extension opening
+reduction.
 
-The feature is done when the prover and verifier run the collapse at every
-packing fold with `k > 1`, the planner prices and admits the collapsed
-geometry, the catalogs are regenerated, and the acceptance criteria below
-pass.
+The feature is done when every fold and the terminal of every catalog row
+use collapsed packing, the three deleted mechanisms no longer exist in the
+code, the catalogs are regenerated, and the acceptance criteria below pass.
 
 ### Invariants
 
@@ -109,46 +133,51 @@ pass.
 5. **One method.** `SubringCoefficientPacking` has one meaning per protocol
    version. The implementation MUST NOT keep the `k s`-coordinate relation
    as a second selectable method, flag, or fallback.
-6. **No new schedule metadata.** The collapse is determined by `k` and the
-   fold's opening methods. The serialized opening method keeps its fields.
-   The implementation MUST NOT add a per-candidate certificate, registry
-   entry, or `PlannerPolicy` field for it.
+6. **No new schedule metadata for the collapse.** The collapse is
+   determined by `k` and the fold's opening methods. The serialized opening
+   method keeps its fields. The implementation MUST NOT add a per-candidate
+   certificate, registry entry, or `PlannerPolicy` field for it. The one
+   schedule field this spec adds is the terminal's challenge subring
+   dimension; see [Packing terminal](#packing-terminal).
 7. **Verifier no-panic contract.** A malformed or truncated collapse
    message is rejected with an error. Its element count comes from the
    validated schedule, never from the proof.
-8. **Unit differences and the A route are unchanged.** Fold challenges are
-   still sampled in `S` from the audited family at dimension `s`, and the
-   LS18 condition of the packing spec still gives unit differences. Every
-   packing fold still uses the Linf A security route.
+8. **Unit differences.** Fold challenges are still sampled in `S` from the
+   audited family at dimension `s`, and the LS18 condition of the packing
+   spec still gives unit differences. A packing fold uses the Linf A route,
+   or the selective L2 route under the conditions of
+   [L2 route for packing folds](#l2-route-for-packing-folds). On the L2
+   route the family is the operator-norm-filtered subset of the same family,
+   and the response bound uses the operator norm certified at dimension `s`.
 9. **Old artifacts are rejected.** `PROTOCOL_VERSION` and
-   `AKITA_INSTANCE_DESCRIPTOR_VERSION` change, so a proof or catalog
-   produced before this change fails validation and is never reinterpreted.
+   `AKITA_INSTANCE_DESCRIPTOR_VERSION` change at every step that changes
+   proofs or schedules, so a proof or catalog produced before that step
+   fails validation and is never reinterpreted.
+10. **Reduced evaluation keeps its eligibility.** A packing fold may use
+    `ReducedEvaluation` exactly where an `EvaluationTrace` fold may today:
+    level 2 or later, single chunk, no incoming setup prefix, and only
+    setup-direct child edges
+    ([`specs/quotient-free-tail-ring-relations.md`](quotient-free-tail-ring-relations.md)).
+    A reduced-evaluation packing fold has no packing quotient and no other
+    relation quotient.
+11. **The terminal checks its relations in the clear.** A packing terminal
+    adds no commitment, sum-check, or ring-switch challenge. Its only new
+    challenge is the collapse challenge, and only when `k > 1`.
+12. **One opening method after the last step.** After step 6 of
+    [Execution](#execution) the code has no `EvaluationTrace` opening
+    method, no `CommittedSourceEncoding`, and no extension opening
+    reduction, and no flag or fallback that restores one.
 
 ### Non-Goals
 
-1. **Terminal.** The terminal keeps `EvaluationTrace` with the extension
-   opening reduction. The packing spec keeps that terminal because, in its
-   example (one claim, six blocks, `k = 4`, `s = 64`), a transparent packing
-   terminal sends `6,144` bytes of raw partial openings against `3,616`
-   opening bytes today. With the collapse the same partial openings take
-   `1,536` bytes plus `96` bytes of collapse message. That compares raw
-   opening bytes only. Whether a packing terminal is smaller overall depends
-   on how the final witness is bound and priced, and a follow-up spec has to
-   work that out end to end.
-2. **Reduced evaluation.** Packing still requires the quotient-lift relation
-   mode. Reduced evaluation stays available only with `EvaluationTrace` at
-   single-chunk folds
-   ([`specs/quotient-free-tail-ring-relations.md`](quotient-free-tail-ring-relations.md)).
-   Packing under reduced evaluation is a follow-up spec.
-3. **Removing `EvaluationTrace`, the tensor source encoding, or the
-   extension opening reduction.** They stay wherever the level policy
-   selects them today. Removing them depends on the two follow-ups above.
-4. **An L2 route for packing folds.** The operator-norm identity in the
-   packing spec still holds, and `s = d_A` makes the embedding the identity,
-   but this spec does not admit an L2 packing candidate.
-5. **Partial collapse to an intermediate field.** See
+1. **Reduced evaluation at folds 0 and 1, at multi-chunk folds, or with a
+   setup prefix.** Those folds keep quotient lift, as the
+   reduced-evaluation spec requires for every opening method. This spec
+   changes which opening method a reduced-evaluation fold may use and
+   leaves the eligibility of the mode alone.
+2. **Partial collapse to an intermediate field.** See
    [Alternatives Considered](#alternatives-considered).
-6. **Zero-knowledge masking of the collapse message.** For fixed public
+3. **Zero-knowledge masking of the collapse message.** For fixed public
    challenges, every element of the collapse message is a `K`-linear
    function of the committed coefficients, so it is a private message in
    the sense of
@@ -156,16 +185,19 @@ pass.
    (`crates/akita-transcript/src/proof_stream/private.rs`) and is sent
    through `exchange_private_extension_group`. This spec does not define
    masks for it. Until a mask design is specified, a masked channel MUST
-   reject a packing fold with `k > 1` with an error, as the extension
-   opening reduction rejects a masked channel today
+   reject a packing fold or terminal with `k > 1` with an error, as the
+   extension opening reduction rejects a masked channel today
    (`crates/akita-types/src/eor_sites.rs`). A mask design must work in
    base-field coordinates, because the Frobenius map is `K`-linear and not
    `E`-linear.
-7. **Extension degree 8 and new moduli.** The algebra below holds under the
+4. **Extension degree 8 and new moduli.** The algebra below holds under the
    hypotheses in [The field inside the subring](#the-field-inside-the-subring).
    Acceptance covers the production profiles only: `Q32Offset99` with
    `k = 4` and `Q64Offset59` with `k = 2`. `Q128Offset6A23801F` has `k = 1`.
-8. **Backward-compatible decoding.** Catalogs and proofs are regenerated,
+5. **New operator-norm certificates.** The L2 route for packing folds uses
+   the two certified families that exist today, at dimensions 64 and 128.
+   Certifying a family at another dimension is separate work.
+6. **Backward-compatible decoding.** Catalogs and proofs are regenerated,
    not aliased.
 
 ## Evaluation
@@ -264,10 +296,68 @@ Planner and sizing:
       regenerated catalog, and the comparison evidence described under
       [Performance](#performance) is checked in.
 
+Reduced evaluation, L2 route, and terminal:
+
+- [ ] The reference model computes the reduced consistency row from its
+      definition (dense multiplication in `S`, reduction, evaluation at
+      `alpha`) and agrees with the production weights
+      `kappa^S_(c_i,alpha)` and `W_z^red` on random inputs, for `k` in
+      `{1, 2, 4}`, stride `rho = 1` and larger, and both basis modes. It
+      also checks `Theta_b(j)` against the residue kernel of
+      `iota(theta_b)`, the factorization `C_d(j) = alpha^(j_lo) Gamma_d[j_hi]`,
+      and the relation between the kernels of `c_i(Y)` and `c_i(X^rho)`.
+- [ ] For a fixed witness and fixed challenges, a quotient-lift packing
+      fold and a reduced-evaluation packing fold accept the same witness
+      and reject the same altered partial-opening or `z_hat` coordinate.
+      A reduced-evaluation packing fold has no quotient segment in its
+      witness layout.
+- [ ] `candidate_modes` offers `ReducedEvaluation` for a packing fold
+      exactly under the conditions of Invariant 10. Tests cover level 1
+      (rejected), a multi-chunk fold at level 2 (rejected), a fold with an
+      incoming setup prefix (rejected), and a single-chunk fold at level 2
+      (offered).
+- [ ] A packing fold on the L2 route draws from the filtered family at
+      dimension `s`. A test compares the operator norm of `c(X^rho)` on the
+      A ring with the norm of `c` on `S` for `s` in `{64, 128}` and every
+      admitted `d_A`, and checks that every drawn challenge is within the
+      policy's threshold. `FoldChallengeFamily::new` accepts the policy on
+      a packing domain and still rejects a dimension mismatch.
+- [ ] The verifier rejects, with an error and without panicking, a
+      terminal proof with: one altered partial-opening coordinate; an
+      altered last-block digest; one altered collapse element; a truncated
+      `TerminalEFields`; the collapse message moved after
+      `TerminalEFields`.
+- [ ] `logging-transcript` tests assert the terminal order of
+      [Packing terminal](#packing-terminal) for `k = 1`, `k = 2`, and
+      `k = 4`, and the grinding plan of the terminal has one
+      `CollapseChallenge` entry when `k > 1` and none of the
+      extension-opening-reduction entries.
+- [ ] The terminal's partial-opening payload in an actual proof is
+      `(B - 1) s` base-field elements and equals the planner's price.
+
+Removal:
+
+- [ ] After step 6 the workspace has no `EvaluationTrace` opening method,
+      no `CommittedSourceEncoding`, no `psi_embed`, and no item whose name
+      contains `extension_opening_reduction` or `eor`. A grep check in the
+      PR lists the names it searched for.
+- [ ] No row of the `step6-` catalog has an `eor=` field above zero, a
+      `witness=ET` level, or a tensor source, and
+      `opening_method_census.py` on that catalog fails if one does.
+- [ ] The `step6-` comparison lists every row whose proof bytes grow
+      against `step5-`, for every profile. An fp128 row that grows blocks
+      the step until a maintainer decides.
+- [ ] `scripts/check-doc-guardrails.sh` passes after the specs and Book
+      chapters that describe the deleted mechanisms are updated or
+      archived.
+
 End to end:
 
 - [ ] Prove and verify pass for the fp32 and fp64 dense, one-hot, and
       recursive catalog families, including a row with a precommitted group.
+- [ ] After each of steps 4, 5, and 6, prove and verify pass for one row
+      of every catalog family on every profile, and the serialized proof
+      length is at most the planner's price.
 - [ ] Prove and verify pass for two test-only schedules with a multi-chunk
       packing fold over an extension field: `Q32Offset99` (`k = 4`) with
       `BasisMode::Lagrange` and `Q64Offset59` (`k = 2`) with
@@ -430,25 +520,56 @@ whose proof bytes grow, and the maintainers decide whether the step
 proceeds. The serialized proof lengths of the profile modes above are
 reported next to the planner's estimates and not mixed with them.
 
-The checked-in catalog bounds what is at stake. It has 20 fp32 and 18 fp64
-rows (`artifacts/schedule-catalog.tsv`), none with a multi-chunk fold.
+**The extension opening reduction (exact, from the checked-in catalog).**
+[`opening_method_census.py`](evidence/galois-collapsed-packing/opening_method_census.py)
+reads the `policy` column of `artifacts/schedule-catalog.tsv` and sums, per
+row, the reduction bytes this spec removes and the collapse bytes it adds
+at every fold and at the terminal (98 bytes per message at `k = 4` and 34
+at `k = 2`, with the largest nonce). The catalog has 20 fp32, 18 fp64, and
+88 fp128 rows, none of the extension rows with a multi-chunk fold.
 
-| Quantity per proof | fp32 | fp64 |
-|---|---|---|
-| Proof bytes | 41,849 to 311,682 | 66,513 to 78,136 |
-| Packing folds | 1 to 2 | 2 to 4 |
-| Collapse bytes added by this spec, without nonces | 96 to 192 | 64 to 128 |
-| Extension opening reduction, nonterminal levels | 0 to 2,624 (mean 1,694) | 1,216 to 2,528 (mean 1,926) |
-| Extension opening reduction, terminal | 560 to 688 | 560 |
+| Quantity per proof | fp32 (`k = 4`) | fp64 (`k = 2`) | fp128 |
+|---|---|---|---|
+| Proof bytes | 41,849 to 311,682 | 66,513 to 78,136 | 46,378 to 185,368 |
+| Packing folds today | 1 to 2 | 2 to 4 | 1 to 3 |
+| `EvaluationTrace` folds today, all with reduced evaluation | 0 to 4 | 2 to 4 | 0 to 6 |
+| Opening reduction, nonterminal folds | 0 to 2,624 (mean 1,694) | 1,216 to 2,528 (mean 1,926) | 0 |
+| Opening reduction, terminal | 560 to 688 | 560 | 0 |
+| Collapse messages at every fold and the terminal | 196 to 686 | 170 to 272 | 0 |
+| Net bytes saved at unchanged geometry | 330 to 2,498 (mean 1,723) | 1,606 to 2,850 (mean 2,243) | 0 |
+| Net saved, percent of the proof | 0.1 to 3.4 (mean 2.4) | 2.4 to 3.8 (mean 3.0) | 0 |
 
-A single level's extension opening reduction costs 560 to 752 bytes on fp32
-and 560 to 720 on fp64. What this spec alone changes in proof bytes is the
-added collapse bytes, the effect of a shorter witness on later levels, and
-whatever the planner gains from the wider `s | d_A` domain. Every
-nonterminal level that pays the extension opening reduction today uses
-reduced evaluation, which packing does not support, so removing those bytes
-needs the reduced-evaluation follow-up. The terminal bytes need the terminal
-follow-up (Non-Goal 1).
+"Unchanged geometry" means every level keeps its dimensions, ranks, digit
+counts, and block counts, and every `EvaluationTrace` fold becomes a
+packing fold with `s = d_A`. The row is an estimate of what is at stake.
+The planner re-selects the geometry at every step, and the step
+comparisons are the measurement.
+
+Three further effects are not in the table, because the catalog fields do
+not determine them:
+
+- **Shorter partial openings.** The wider admission of step 3 lets the
+  planner pick `s < d_A` where `k s | d_A` excludes it today. At a nonterminal fold that shortens the
+  witness of the next level. At the terminal it shortens the clear payload
+  of `(B - 1) s` base-field elements, which is 2,048 to 3,072 bytes on the
+  Euclidean-route fp32 and fp64 terminals today. A smaller `s` also means
+  the challenge family of the smaller dimension, so the planner decides.
+- **No tensor factor.** The energy of every recursive witness on the
+  extension profiles drops by the factor `k / (2k - 1)`; see
+  [Source encoding](#source-encoding).
+- **The width effect of part 1** on later levels, as before.
+
+fp128 pays no opening reduction and has no tensor encoding, so this spec
+expects its proof bytes to stay equal; see
+[Removing `EvaluationTrace` and the extension opening reduction](#removing-evaluationtrace-and-the-extension-opening-reduction).
+
+**Prover and verifier work for the later steps.** The extension opening
+reduction is a sum-check over the whole source witness with
+`opening_vars - log2(k)` rounds, preceded by a tensor packing pass over the
+witness. Both disappear on the extension profiles. A reduced-evaluation
+packing fold adds, per group, the kernel of each challenge at dimension
+`s` and `k` tensor terms for the `z_hat` weight. The benchmark above is
+rerun at steps 4, 5, and 6 with the same reporting rule.
 
 ### Risks
 
@@ -472,8 +593,21 @@ follow-up (Non-Goal 1).
   depend on `alpha` and the collapse challenge. The reference model and
   the differential tests are the defense.
 - **Planner regressions.** The collapse adds bytes at every packing fold
-  with `k > 1`. The comparison evidence is the check, and neither step
-  proceeds on a regression without a maintainer decision.
+  with `k > 1`. The comparison evidence is the check, and no step proceeds
+  on a regression without a maintainer decision.
+- **The restored parts have had no review at all.** The automated approval
+  recorded under [Verification status](#verification-status) covered the
+  collapse only. The reduced consistency row, the L2 route, the packing
+  terminal, and the removal were added afterwards. Of their algebra, the
+  Python model covers the reduced consistency row only.
+- **`k = 1` equivalence is an expectation.** This spec expects a packing
+  fold with `s = d_A` to cost what an `EvaluationTrace` fold costs on
+  fp128, in bytes and in prover time. Nobody has measured it. If the
+  comparison shows a regression, step 6 waits.
+- **Prover cost of reduced packing.** The reduced mode's prover builds a
+  dense extension-field weight table. The `z_hat` weight of a packing fold
+  has `k` terms where the evaluation-trace weight has one ring multiplier.
+  The benchmark decides.
 
 Statements for the security review. The reviewer records a conclusion on
 each:
@@ -508,6 +642,20 @@ each:
 10. *Zero knowledge.* The `K`-linearity of the collapse message and its
     private-channel classification are right, and rejecting masked
     extension packing folds is sufficient until masks are specified.
+11. *Reduced consistency row.* The reduced difference `R^red` is fixed
+    before `alpha`, its degree bound `s - 1` holds, the existing
+    `RingSwitchAlpha` entry covers it, and the reduced-evaluation spec's
+    argument applies to a row whose multipliers are `c_i` and
+    `iota(lambda*_(x,a))`.
+12. *L2 route.* The operator-norm identity and the subset property carry
+    the L2 fold argument to a packing fold, for `s = d_A` and for
+    `s < d_A`.
+13. *Terminal.* The clear checks 2 to 4 give the extraction equations and
+    the collapse argument without a ring switch, and recovering the last
+    block in `S` binds it as the digest check does today.
+14. *Removal.* No statement of the protocol's security argument depends on
+    `EvaluationTrace`, the tensor encoding, or the extension opening
+    reduction once every fold and the terminal use packing.
 
 ### Verification status
 
@@ -520,10 +668,30 @@ each:
   inherited chunk ends and failed where `d_D` does not divide `k s`; the
   script now handles both and has regression cases for them.
 - The fourth automated review (`gpt-6.3-astra`, high effort, on
-  `2947023aa`) approved the spec against
+  `2947023aa`) approved an earlier version of this spec against
   [`SPEC_REVIEW.md`](SPEC_REVIEW.md) with ambiguity 2.8 percent and no
-  blocker or major finding. Its scope excluded a search for attacks. The
-  maintainer security review under [Risks](#risks) is still required.
+  blocker or major finding. That version contained the collapse and the
+  wider admission only, and listed reduced evaluation, the L2 route, the
+  terminal, and the removal as non-goals. Its scope excluded a search for
+  attacks. The maintainer security review under [Risks](#risks) is still
+  required.
+- Checked with `opening_method_census.py` on `main` at `72d0519a4`: the
+  opening-reduction and collapse bytes in [Performance](#performance).
+- Checked by reading code on `main` at `72d0519a4`, for the restored
+  parts: the reduced-evaluation eligibility and the places that reject it
+  for packing; the ring-switch grinding entry; `FoldChallengeFamily::new`
+  and the operator-norm policies; the terminal's parameters, order, and
+  clear checks; the source-encoding rule and the tensor factor of the
+  response model. A read-only survey of the same commit supplied the file
+  list and line counts under
+  [Removing `EvaluationTrace` and the extension opening reduction](#removing-evaluationtrace-and-the-extension-opening-reduction).
+- Checked numerically with the Python model, for the reduced consistency
+  row: the residue kernels of the basis elements, the weights `C_d(j)` and
+  their factorization into a power of `alpha` and a table entry, the
+  weight `W_z^red` against its definition, the row itself with no quotient
+  term, and the kernel of the embedded challenge at stride `rho`.
+- Not checked numerically: the terminal identities. They are derived by
+  hand in this spec.
 - Checked by reading code on `main` at `72d0519a4`: the extension-field
   basis and `embed_subfield`, the geometry and width functions, the witness
   index function for partial-opening digits, the D-width rule, the planner
@@ -1034,6 +1202,321 @@ partial-opening part of the consistency term has `slots` tensor terms,
 because a block's index is split between the D source unit and the slot
 inside a D ring element.
 
+#### Packing under reduced evaluation
+
+Reduced evaluation
+([`specs/quotient-free-tail-ring-relations.md`](quotient-free-tail-ring-relations.md))
+replaces the private quotient of a physical row by public weights. For a
+public multiplier `A` and a private `W` in a ring `K[X]/(X^d + 1)`,
+
+```text
+(A W mod (X^d + 1))(alpha) = sum_(j<d) kappa_(A,alpha)(j) w_j,
+kappa_(A,alpha)(j)         = (A X^j mod (X^d + 1))(alpha).
+```
+
+`kappa` is the *residue kernel* of `A` at native dimension `d`. Today the
+mode requires `EvaluationTrace`, because the evaluation-trace consistency
+row is the only consistency row with a reduced form: the verifier builds it
+from the ring-valued opening multiplier, which a packing group does not
+have (`crates/akita-verifier/src/relation/mod.rs`). This section gives the
+packing consistency row its reduced form.
+
+The A, B, D, F, and H rows of a packing fold need nothing new. They are the
+rows of an evaluation-trace fold, and the embedded challenge `c_i(X^rho)` is
+an ordinary element of the A ring, so the existing kernel at dimension `d_A`
+applies to it.
+
+Write `kappa^S` for the residue kernel at native dimension `s` in the
+variable `Y`, and for a monomial write
+
+```text
+mu(t) = (Y^t mod (Y^s + 1))(alpha) = alpha^t          for 0 <= t < s,
+                                     -alpha^(t - s)   for s <= t < 2s.
+```
+
+The consistency identity of [Consistency and the quotient](#consistency-and-the-quotient)
+holds in `S`:
+
+```text
+sum_(x,a) iota(lambda*_(x,a)) Z_(x,a) = sum_i c_i e_i.
+```
+
+Under `ReducedEvaluation` the fold has no packing quotient `Q`. Its
+consistency row is the evaluation at `alpha` of the reduced difference of
+the two sides:
+
+```text
+  sum_(i,j,l)     kappa^S_(c_i,alpha)(j) G_open[l] e_hat_(i,j,l)
+- sum_(x,a,j,l)   W_z^red(x, a, j)       G_z[l]    z_hat_(x,a,j,l)
+= 0,
+
+W_z^red(x, a, j) = kappa^S_(iota(lambda*_(x,a)), alpha)(j).
+```
+
+It enters Stage 2 with the group's existing consistency coefficient and the
+signs of the quotient-lift row.
+
+*The partial-opening weight.* `kappa^S_(c_i,alpha)` is the residue kernel of
+the sparse challenge `c_i` at dimension `s`. The verifier evaluates its
+multilinear extension over a partial-opening window with the kernel routine
+it uses today for the challenge multipliers of the A rows, called with
+native dimension `s` and the window's equality weights. A reduced packing
+fold therefore needs two kernels per challenge, one at dimension `s` for
+`c_i(Y)` and one at dimension `d_A` for `c_i(X^rho)`, where a quotient-lift
+packing fold needs the two evaluations `c_i(alpha)` and `c_i(alpha^rho)`.
+The two kernels are related by
+`kappa_(c_i(X^rho),alpha)(a + rho j) = alpha^a kappa^S_(c_i,alpha^rho)(j)`,
+and an implementation MAY use that.
+
+*The `z_hat` weight.* The multiplier `iota(lambda*_(x,a))` is a combination
+of the fixed elements `iota(theta_b)`, each with at most two nonzero
+coefficients. Define
+
+```text
+Theta_0(j) = alpha^j,
+Theta_b(j) = mu(b m + j) - mu(s - b m + j)     for 1 <= b < k,
+```
+
+the residue kernel of `iota(theta_b)`. The map
+`x -> sum_b x_b Theta_b(j)` is `K`-linear on `E` for every `j`, so the
+derivation of [Ring switch and Stage 2 terms](#ring-switch-and-stage-2-terms)
+applies with `theta_b(alpha)` replaced by `Theta_b(j)`:
+
+```text
+W_z^red(x, a, j) = sum_(d<k) C_d(j) w(sigma^d(r_M), x) w(sigma^d(r_pack), a),
+C_d(j)   = sum_(r<k) psi_(d+r)(j) sigma^(d+r)(kappa_r),
+psi_d(j) = sum_(b<k) Theta_b(j) sigma^d(theta*_b).
+```
+
+The quotient-lift weight is the special case in which nothing wraps:
+`Theta_b(j) = theta_b(alpha) alpha^j` gives `W_z(x, a) alpha^j`. For `k = 1`
+the multiplier is a constant of `K`, nothing wraps, and
+`W_z^red(x, a, j) = w(r_M, x) w(r_pack, a) alpha^j`.
+
+Every index shift in `Theta_b` is a multiple of `m = s / (2k)`. Write
+`j = j_lo + m j_hi` with `j_lo < m` and `j_hi < 2k`. Then
+`C_d(j) = alpha^(j_lo) Gamma_d[j_hi]` with a dense vector `Gamma_d` of length
+`2k`, and the multilinear extension of `C_d` over a window is the product of
+a power sequence over the low `log2(m)` index bits and a dense vector of
+length `2k` over the high bits. The weight is a sum of `k` terms of tensor
+form, as in the quotient-lift mode; the difference is that the factor over
+`j` is `C_d(j)` per term and no longer the shared `alpha^j`.
+
+*Ring switch.* Let `R^red` in `S` be the difference of the two sides of the
+consistency identity, formed from the committed digits, as the
+representative of degree below `s`. Every digit is bound by the next
+witness commitment before `alpha` is drawn. The row states
+`R^red(alpha) = 0`. If `R^red` is not zero this holds with probability at
+most `(s - 1)/|E|`. The existing `RingSwitchAlpha` grinding entry prices
+`2 d_max - 1` for the largest native dimension `d_max` of the fold
+(`crates/akita-params/src/transcript_grinding/plan.rs`), and `s <= d_A`, so
+the entry covers the row without change.
+
+*Witness and layout.* A reduced-evaluation packing fold has the witness
+`[Z | E | T]` per (chunk, group), with the partial openings laid out as in
+[Layout of the partial openings](#layout-of-the-partial-openings), and no
+quotient segment: `RelationQuotientLayout::ReducedEvaluation` has no rows,
+and the packing consistency row is one of the rows that lose their quotient.
+The scalar opening row is unchanged. It is a field claim and has no
+quotient in either mode.
+
+*Eligibility.* The conditions of the reduced-evaluation spec stay, with the
+condition "opening method is `EvaluationTrace`" removed: level 2 or later,
+a single chunk, no incoming setup prefix, and only setup-direct child
+edges. `candidate_modes` (`crates/akita-params/src/ring_relation_mode.rs`)
+offers `ReducedEvaluation` for a packing fold under those conditions, and
+the one-way suffix rule is unchanged.
+
+*Code that rejects the combination today*, each of which changes:
+`validate_structure` in `crates/akita-params/src/schedule.rs`;
+`candidate_modes`; the reduced branch of
+`crates/akita-verifier/src/relation/mod.rs` ("reduced relation requires
+ring-multiplier openings"); `validate_coefficient_packing_group` in
+`crates/akita-types/src/proof/coefficient_packing_relation.rs`
+("coefficient packing requires a quotient-lift witness layout");
+`compression_relation_weights/reduced.rs`;
+`crates/akita-cpu-backend/src/opaque/relation_weights/stage2.rs` and
+`reduced_dense.rs`; the planner's `relation_transition.rs`; and
+`crates/akita-prover/src/protocol/prove/fold/mod.rs`.
+
+#### L2 route for packing folds
+
+The packing spec proves that multiplication by the embedded challenge
+`c(X^rho)` on the A ring is, after a coefficient permutation, a direct sum
+of `rho` copies of multiplication by `c(Y)` on `S`, so its L2 operator norm
+is the operator norm of `c` at dimension `s`. It forbids using that to
+select an L2 route. This spec lifts the restriction.
+
+A packing group MAY use the selective L2 A route when all of the following
+hold:
+
+- the fold meets the conditions of `selective_l2_inner_matrix`
+  (`crates/akita-schedules/src/candidate.rs`) that every L2 fold meets
+  today: level 3 or later, one claim, one chunk, and fold basis at least 8;
+- `selective_l2_operator_norm_rejection(s, config)`
+  (`crates/akita-challenges/src/config.rs`) returns a policy, which today
+  means `s` is 64 or 128 and `config` is the certified family at that
+  dimension.
+
+The fold then draws its challenges from
+`FoldChallengeFamily::new(SubringCoefficientPacking { s }, s, config, Some(policy))`.
+The check in `FoldChallengeFamily::new`
+(`crates/akita-challenges/src/fold_draw.rs`) that rejects an operator-norm
+policy on a packing domain is removed. The response bound, the collision
+bound, and the SIS key are computed as for an L2 fold today, with the
+operator-norm threshold of the policy at dimension `s`. The physical
+response length, the rank, and the SIS ring dimension are those of the A
+ring at `d_A`.
+
+Two facts carry the existing L2 argument over. The operator-norm identity
+above bounds the folded response on the A ring by the threshold certified
+at dimension `s`. And the filtered family is a subset of the unfiltered
+family at dimension `s`, so challenge differences are still units of `S`,
+and its guaranteed size is the certified exponent that
+`FoldChallengeFamily::set_bits` already reports.
+
+At `s = d_A` the embedding is the identity, and the family and the
+threshold are the ones an `EvaluationTrace` fold at that ring dimension
+uses today. Every L2 fold of the checked-in catalog has `d_A = 64` (fp128
+and fp64) or `d_A = 128` (fp32), so each has the packing candidate
+`s = d_A` with the same family. A candidate with `s < d_A` trades shorter
+partial openings for the challenge family of the smaller dimension, which
+has a larger operator norm (18 at dimension 64 against 13 at dimension
+128). The planner compares them by its objective.
+
+#### Packing terminal
+
+The terminal opens one claim on its source witness, sends the response `z`
+in the clear, and checks its relations directly. Today it hard-codes
+`EvaluationTrace` (`crates/akita-prover/src/protocol/prove/suffix.rs`,
+`crates/akita-verifier/src/fold/terminal.rs`), runs the extension opening
+reduction first when `k > 1`, and reads a tensor-encoded source. With this
+spec the terminal is a packing fold with one claim whose relations are
+checked in the clear.
+
+*Schedule.* `TerminalFoldParams` (`crates/akita-params/src/schedule.rs`)
+gains one field, the challenge subring dimension `s`, with `s | d_A` and,
+when `k > 1`, `2k | s`. `fold_challenge_family` builds the family in the
+domain `SubringCoefficientPacking { s }` at dimension `s`, with the
+operator-norm policy of dimension `s` when the terminal uses the L2 route.
+The terminal's source is committed as a canonical coefficient table.
+
+*Order.* The terminal has one claim, so it has no batching draw and the
+batched target `v` is the claimed value.
+
+```text
+point and claimed value        TerminalPoint, TerminalOpening
+collapse message               CollapseMessage            (k > 1)
+collapse challenge tau         CollapseChallenge          (k > 1)
+partial openings               TerminalEFields, TerminalEDigest
+fold response and challenges   FoldResponse, FoldChallengeWork, FoldChallengeGroup
+response                       TerminalZPayload
+```
+
+`TerminalOpening` is always absorbed. Today it is skipped when the
+extension opening reduction ran, because that reduction absorbs the claimed
+value itself. The collapse message and challenge are the ones of
+[The collapse](#the-collapse) with `u_i = w(r_B, block(i))`. The terminal's
+`t` blocks arrive as before, in the predecessor's `NextWitnessInnerState`.
+
+*Messages.* With `B` live blocks the prover sends the collapsed partial
+openings `e_0, ..., e_(B-2)` as `(B - 1) s` base-field coordinates at
+`TerminalEFields`, and the digest of `e_(B-1)` at `TerminalEDigest`, as the
+terminal does for its `d_A`-coordinate blocks today. The terminal sends no
+quotient.
+
+*Checks.* The verifier checks, in the clear:
+
+1. the norm cap of `z` (L2 or Linf), unchanged;
+2. the A rows `A G z = sum_i c_i(X^rho) t_i`, solved for the last `t`
+   block and compared with its digest, unchanged;
+3. the consistency identity in `S`,
+
+   ```text
+   sum_(x,a) iota(lambda*_(x,a)) (G z)_(x,a) = sum_i c_i e_i,
+   ```
+
+   solved for `e_(B-1)` with the existing `LastBlockRecovery`
+   (`crates/akita-verifier/src/terminal/direct.rs`) in the ring `S`, and
+   compared with the digest;
+4. the scalar opening row
+   `sum_(i,j) Omega(i, j) e_(i,j) = v*` over all `B` blocks, with `Omega`
+   as in [Scalar opening row](#scalar-opening-row) and `gamma_claim = 1`.
+   For `k = 1` it is `sum_(i,j) w(r_B, block(i)) w(r_tail, j) e_(i,j) = v`.
+
+The left side of check 3 costs `(2k - 1) s` base-field multiplications per
+`(x, a)` when each product with `iota(lambda*_(x,a))` is formed directly.
+An implementation MAY instead accumulate the `k` coordinate sums
+`sum_(x,a) (lambda*_(x,a))_b (G z)_(x,a)` and apply the `k - 1` two-term
+multipliers `iota(theta_b)` once each.
+
+*Bytes.* The partial-opening payload is `(B - 1) s` base-field elements,
+against `(B - 1) d_A` today. The terminal adds `2(k - 1)` elements of `E`
+and one nonce when `k > 1`, and no longer sends the extension opening
+reduction. At `s = d_A` the payload is unchanged and the terminal saves the
+reduction less the collapse message: 462 to 590 bytes on fp32 and 526 bytes
+on fp64 in the checked-in catalog.
+
+*No ring switch.* The terminal draws no `alpha`. Checks 2 to 4 are exact
+identities on values the verifier holds, so the terminal adds no
+ring-switch or sum-check error. Its error terms are the collapse challenge
+and the fold-challenge extraction.
+
+#### Source encoding
+
+`CommittedSourceEncoding::TensorSubfieldProjection`
+(`crates/akita-params/src/schedule/profiles.rs`) exists for one consumer:
+an `EvaluationTrace` fold or terminal with `k > 1` reads its source through
+the map `psi_embed` (`crates/akita-types/src/field_reduction.rs`), which
+packs `d / k` extension elements into one ring element. Coordinate zero of
+each element appears once and each of the other `k - 1` coordinates appears
+twice with opposite signs. The planner's response model therefore
+multiplies the energy of every recursive witness by `(2k - 1)/k`
+(`tensor_packed_moments` in `crates/akita-planner/src/response_model.rs`).
+
+A packing consumer reads the canonical coefficient table. Once every fold
+and the terminal use packing, every commitment uses
+`CanonicalCoefficientTable`, the encoding enum has one value, and step 6
+deletes it together with `psi_embed`, the tensor witness packing, and the
+factor `(2k - 1)/k` in the response model. `embed_subfield`, which is
+`iota`, stays.
+
+The removed factor is 7/4 on fp32 and 3/2 on fp64. It lowers the modeled
+energy of a recursive witness, and so the squared L2 response bound of every
+L2 fold and terminal on those profiles, by 0.81 and 0.58 bits. Whether
+that lowers a rank or a Rice parameter depends on how finely the SIS table
+and the Rice parameter resolve the bound, which the tier-1 proof-size spec
+([#612](https://github.com/LayerZero-Labs/akita/pull/612)) addresses. This
+spec claims no bytes for it; the step comparisons measure it.
+
+#### Removing `EvaluationTrace` and the extension opening reduction
+
+After steps 4 and 5 of [Execution](#execution) the planner can select
+packing at every fold and at the terminal. Step 6 makes it the only
+method and deletes what no schedule can reach:
+
+| Deleted | Replaced by |
+|---|---|
+| `OpeningMethod::EvaluationTrace`, `OpeningFamily`, `FoldChallengeDrawDomain::EvaluationTrace` | `OpeningMethod` is the packing method; the draw domain is always a subring |
+| `RingMultiplierOpeningPoint` and the evaluation-trace relation (`crates/akita-verifier/src/relation/evaluation_trace.rs`, `crates/akita-types/src/trace_weight/evaluation_trace.rs`, `crates/akita-cpu-backend/src/sumcheck/relation_range_image/evaluation_trace.rs`) | the packing consistency row in both relation modes |
+| `CommittedSourceEncoding`, `psi_embed`, `pack_tensor_base_lift_i8_digits`, `recover_ring_subfield_inner_product`, `tensor_packed_moments` | the canonical coefficient table |
+| The extension opening reduction: `eor_sites.rs`, `extension_opening_reduction.rs`, `prove/opening_reduction.rs`, `opaque/eor.rs`, `opaque/eor_plans.rs`, `arithmetic/extension_opening_reduction.rs`, `stages/opening_claims/extension_claim.rs`, `append_eor` and the terminal entries in the grinding plan, and the pricing in `layout/proof_size.rs` | the collapse |
+| The terminal's hard-coded evaluation-trace path | [Packing terminal](#packing-terminal) |
+
+The files named in the table hold about 6,000 lines including their tests,
+counted by a read-only survey of `main` at `72d0519a4`. The count is whole
+files; branches inside shared files are not counted, and neither is the
+code this spec adds.
+
+For `k = 1` the replacement of an `EvaluationTrace` fold is the packing
+fold with `s = d_A`. Both commit `d_A` coordinates per (claim, block) pair
+and digit, draw from the same family, and run the same stages, so this
+spec expects every fp128 row to keep its proof bytes. That is an
+expectation and not a proof; the step 4 to 6 comparisons list every fp128
+row that changes, and step 6 does not land on a regression without a
+maintainer decision. A candidate with `s < d_A` is also available to the
+planner for `k = 1`.
+
 #### Transcript order
 
 Messages carry no label. A message is identified by its position in the
@@ -1076,7 +1559,10 @@ fold response and challenges    unchanged from here on
 (`crates/akita-types/src/fold_sites.rs`). `CollapseChallenge{level}` is a
 new `GrindingSite` variant
 (`crates/akita-params/src/transcript_grinding.rs`). A packing fold with
-`k = 1` keeps today's order and has neither.
+`k = 1` keeps today's order and has neither. The terminal's order is given
+under [Packing terminal](#packing-terminal); its collapse entry replaces
+the extension-opening-reduction entries of `append_terminal`. The relation
+mode does not change the order of a fold.
 
 Requirements:
 
@@ -1193,7 +1679,31 @@ The site is `(2k - 1)`-special-sound: `2k - 1` accepting continuations with
 distinct `tau` and the same extracted `F` give `H^ = H_F`, hence
 `a_r = A_r(F)` for every `r` and a true batched target.
 
-The theorem statement of the packing spec gains one site per fold with
+*Reduced evaluation.* The extraction and collapse steps do not depend on
+the relation mode. The mode changes only how the consistency identity in
+`S` is checked: the quotient-lift row checks a polynomial identity over
+`K[Y]` at `alpha` with error `(2s - 1)/|E|`, and the reduced row checks the
+reduced difference `R^red` at `alpha` with error `(s - 1)/|E|`. Both
+identities imply the identity in `S` that the extraction step uses. The
+reduced-evaluation spec's argument for its rows applies to this row,
+because its multipliers `c_i` and `iota(lambda*_(x,a))` are public and
+fixed before `alpha`, and its private inputs are digits that the next
+witness commitment binds before `alpha`.
+
+*L2 route.* The fold-challenge extraction and the bounded-response
+reasoning of an L2 fold use two properties of the family: unit differences,
+and the operator-norm bound on the folded response. Both hold for the
+filtered packing family by
+[L2 route for packing folds](#l2-route-for-packing-folds).
+
+*Terminal.* The terminal's argument is the fold argument without the ring
+switch. Two accepting terminal transcripts that differ in one fold
+challenge give the two equations of the extraction step from checks 2 and
+3, which the verifier evaluates exactly. The collapse step then applies to
+check 4. The terminal has no batching site.
+
+The theorem statement of the packing spec gains one site per fold and one
+at the terminal, each with
 conditional bad fraction `(2k - 2) / |E|`, priced by its grinding entry
 with local loss `2k - 2`, and is otherwise unchanged. That is a statement
 about the local loss. The complete-tree accounting of
@@ -1231,14 +1741,29 @@ security review list under [Risks](#risks).
   The other conditions of the packing spec are unchanged at both steps.
   From step 2 on, `packing_factor` (`h`) no longer exists; reports that
   print it print `rho`.
-- **Level policy.** Unchanged. Folds 0 and 1 and every multi-chunk
-  nonterminal fold require packing with quotient lift; single-chunk folds
-  at level 2 or later may use either method; the terminal uses
-  `EvaluationTrace`. After step 3 the packing domain at those later folds
-  is no longer empty when `d_A < 64 k`.
+- **Level policy.** Folds 0 and 1 and every multi-chunk nonterminal fold
+  require packing with quotient lift, as today. Through step 3 the rest is
+  today's: single-chunk folds at level 2 or later may use either method,
+  and the terminal uses `EvaluationTrace`. After step 3 the packing domain
+  at those later folds is no longer empty when `d_A < 64 k`. Step 4 lets a
+  packing fold at level 2 or later use `ReducedEvaluation` and, at level 3
+  or later, the L2 route. Step 5 adds the packing terminal as a candidate.
+  Step 6 removes `EvaluationTrace` from the candidate set, so
+  `fold_requires_coefficient_packing` and the terminal's method choice no
+  longer exist.
+- **Terminal candidates.** For a terminal at A-ring dimension `d_A` the
+  planner enumerates every `s` that divides `d_A` and has a production
+  challenge family, with the L2 route where the family at `s` has an
+  operator-norm policy. The terminal's partial-opening payload is priced
+  at `(B - 1) s` base-field elements plus the collapse elements.
+- **Response model.** From step 6 the source moments of a recursive
+  witness carry no tensor factor. Through step 5 the factor applies exactly
+  when the consumer of the witness is an `EvaluationTrace` fold or terminal
+  with `k > 1`; today the model applies it whenever `k > 1`.
 - **Pricing.** `NonterminalLevelLayout` in
   `crates/akita-params/src/proof_size.rs` gains a count of collapse
   elements: `2(k - 1)` for a packing fold with `k > 1`, and zero otherwise.
+  The terminal's layout gains the same count from step 5.
   They are priced at `challenge_field_bytes`, like the Stage 2 witness
   evaluation. The planner, the runtime schedule validation, and the parser
   bound read that layout. Nonce bytes are priced by the existing
@@ -1268,6 +1793,14 @@ Four encodings are involved.
   position with a fixed, schedule-derived count and no length prefix, each
   element in the canonical extension-field encoding. A short read, a
   non-canonical field element, or a failed grind check is an error.
+- **Later steps.** Steps 4, 5, and 6 each change schedules, and steps 5
+  and 6 change proofs. Each of them raises
+  `AKITA_INSTANCE_DESCRIPTOR_VERSION` by one, and each that changes proof
+  bytes or transcript order raises `PROTOCOL_VERSION` by one. Step 5 adds
+  the terminal's subring dimension to the `.aks` schema and to the
+  descriptor bytes of the terminal. Step 6 removes the source-encoding
+  byte from the descriptor and the `source_encoding` field from the schema;
+  the opening method keeps tag 1 followed by `s`.
 - **Transcript absorption.** `PROTOCOL_VERSION` goes from 8 to 9. The
   cutover updates every tag that spells the version:
   `PROTOCOL_TAG` (`akita-pcs/transcript/v8/...`),
@@ -1296,6 +1829,10 @@ Four encodings are involved.
 | Verifier | `crates/akita-verifier/src/fold/root.rs`, `fold/suffix.rs`, `claims.rs`, `stages/opening_claims/mod.rs`, `stages/opening_semantics.rs`, `coefficient_packing_relation/compact.rs`, `coefficient_packing_relation/packed_direct.rs`, `stages/stage2.rs`, `stages/ring_switch.rs` | event order, collapse interpolation, `k` tensor terms, widths |
 | Transcript | `crates/akita-types/src/fold_sites.rs`, `crates/akita-params/src/transcript_grinding.rs`, `transcript_grinding/plan.rs`, `transcript_grinding/tests.rs`, `crates/akita-transcript/src/proof_stream.rs`, `proof_stream/digest.rs`, `crates/akita-params/src/descriptor_bytes.rs` | sites, plan entry and its canonical bytes, policy revision, versions and tags |
 | Planner | `crates/akita-planner/src/schedule_params/candidate/opening.rs`, `schedule_params/suffix_dp/candidates.rs`, `bin/catalog_policy_report.rs`, `bin/catalog_snapshot.rs` | admission, pricing, reports |
+| Reduced packing | `crates/akita-params/src/ring_relation_mode.rs`, `schedule.rs`, `witness/tail.rs`, `crates/akita-types/src/proof/coefficient_packing_relation.rs`, `crates/akita-verifier/src/relation/mod.rs`, `setup_contribution/structured_reduced.rs`, `crates/akita-cpu-backend/src/opaque/relation_weights/reduced_dense.rs`, `stage2.rs`, `crates/akita-planner/src/schedule_params/relation_transition.rs` | reduced consistency row, kernel at dimension `s`, eligibility |
+| L2 route | `crates/akita-challenges/src/fold_draw.rs`, `crates/akita-schedules/src/candidate.rs`, `crates/akita-planner/src/schedule_params/candidate/recursive.rs`, `suffix_dp/terminal.rs` | operator-norm policy on a packing domain, L2 candidates for packing folds |
+| Terminal | `crates/akita-params/src/schedule.rs`, `layout/tail_segments.rs`, `transcript_grinding/plan.rs`, `crates/akita-prover/src/protocol/prove/suffix.rs`, `crates/akita-verifier/src/fold/terminal.rs`, `terminal/direct.rs`, `crates/akita-schedules/src/artifact.rs`, `runtime.rs` | subring dimension field, collapse at the terminal, checks in `S`, pricing |
+| Removal | the files listed under [Removing `EvaluationTrace` and the extension opening reduction](#removing-evaluationtrace-and-the-extension-opening-reduction), and `crates/akita-params/src/schedule/profiles.rs`, `layout/params/precommitted.rs`, `crates/akita-planner/src/response_model.rs` | deletion |
 
 ### Alternatives Considered
 
@@ -1358,7 +1895,25 @@ Four encodings are involved.
     per (chunk, claim). It breaks the property that each (chunk, claim)
     pair is one contiguous run on the setup side and in the witness, which
     the tensor emission relies on. Rejected.
-11. **L2 route at `s = d_A`.** See Non-Goals.
+11. **Keep `EvaluationTrace` for `k = 1`.** The base-field profile pays no
+    extension opening reduction and uses no tensor encoding, so it gains no
+    bytes from the removal. Keeping the method for it would keep two
+    consistency rows, two terminal paths, and two draw domains in the
+    prover and the verifier for one profile. Rejected under the
+    single-source rule, with the fp128 comparison as the gate.
+12. **Keep the extension opening reduction and move it under packing.**
+    The reduction turns an `E`-valued claim into a base-field-compatible
+    one with a sum-check of `opening_vars - log2(k)` rounds, at two
+    elements of `E` per round. The collapse does the same job for packing
+    with `2(k - 1)` elements and one challenge, because the partial
+    openings already carry the `Y` direction. Rejected.
+13. **A packing terminal that commits its partial openings.** The terminal
+    exists to end the recursion with clear values. Committing would add a
+    D matrix and a relation at the last level. Rejected.
+14. **Allow the L2 route only at `s = d_A`.** That is the case with no new
+    argument, since the embedding is the identity. The operator-norm
+    identity for `s < d_A` is already proved and tested by the packing
+    spec, so excluding it would only shrink the planner's domain. Rejected.
 
 ## Documentation
 
@@ -1369,6 +1924,22 @@ Four encodings are involved.
   packing spec's sections on the partial opening, scalar opening,
   consistency quotient, B and D rows, Stage 2 terms, transcript order,
   candidate admission, and non-goals.
+- Step 4 updates
+  [`specs/quotient-free-tail-ring-relations.md`](quotient-free-tail-ring-relations.md)
+  and [`book/src/how/proving/ring-relation-checking.md`](../book/src/how/proving/ring-relation-checking.md):
+  reduced evaluation no longer requires `EvaluationTrace`, and the packing
+  consistency row has a reduced form. It also updates the packing spec's
+  rule that every packing fold uses the Linf route.
+- Step 5 updates the terminal description in
+  [`book/src/how/verification.md`](../book/src/how/verification.md) and
+  [`specs/recompute-last-terminal-block.md`](recompute-last-terminal-block.md).
+- Step 6 removes the Book and spec text that describes `EvaluationTrace`,
+  the tensor source encoding, and the extension opening reduction,
+  including
+  [`book/src/how/proving/field-ring-reduction.md`](../book/src/how/proving/field-ring-reduction.md)
+  and
+  [`book/src/how/proving/extension-opening-reduction.md`](../book/src/how/proving/extension-opening-reduction.md),
+  and archives the specs that only describe them per `specs/PRUNING.md`.
 - When this spec is approved, add it to the live set in
   `specs/PRUNING.md`, `book/src/foundations/spec-index.md`, and
   `scripts/check-spec-references.sh`.
@@ -1381,18 +1952,38 @@ All PRs target `main`.
 
 1. **Field maps and reference model.** Frobenius table, `P`, the Rust
    reference model, and their tests. No protocol change.
-2. **Cutover.** Geometry and D source units, relation, prover, verifier,
-   event order, grinding plan, pricing, version bumps, regenerated catalogs
-   and golden digests, the `step2-` comparison files, and the documentation
-   updates. The admission predicate stays `k s | d_A` and `d_D | k s`.
+2. **Collapse cutover.** Geometry and D source units, relation, prover,
+   verifier, event order, grinding plan, pricing, version bumps,
+   regenerated catalogs and golden digests, the `step2-` comparison files,
+   and the documentation updates. The admission predicate stays
+   `k s | d_A` and `d_D | k s`.
 3. **Wider admission.** Change the admission predicate to `s | d_A` with no
    condition between `d_D` and `s`, for every `k`. Regenerate the catalogs
    and check in the `step3-` comparison files.
+4. **Reduced evaluation and the L2 route for packing folds.** The reduced
+   consistency row, the kernel at dimension `s`, the operator-norm policy
+   on a packing domain, and the planner candidates. `EvaluationTrace`
+   stays selectable, and the tensor factor of the response model becomes
+   conditional on the consumer. Regenerate the catalogs and check in the
+   `step4-` files.
+5. **Packing terminal.** The terminal's subring dimension, the collapse at
+   the terminal, the checks in `S`, pricing, and the planner's terminal
+   candidates. The evaluation-trace terminal stays selectable. Regenerate
+   the catalogs and check in the `step5-` files.
+6. **Removal.** Delete `EvaluationTrace`, the tensor source encoding, and
+   the extension opening reduction, with the schema and descriptor changes
+   under [Serialization and versions](#serialization-and-versions).
+   Regenerate the catalogs and check in the `step6-` files. Before this
+   step lands, the `step5-` catalog must already select packing at every
+   fold and terminal of every row, or the comparison must show what each
+   remaining `EvaluationTrace` selection costs when it is forced to
+   packing.
 
 Step 2 is one PR because the prover, verifier, and catalogs must change
-together for the test pass to stay green. Steps 2 and 3 each check in their
-own comparison under their own file names, so the effect of the geometry
-change and of the wider domain can be read separately.
+together for the test pass to stay green. Each of steps 2 to 6 checks in
+its own comparison under its own file names, so the effect of each change
+can be read separately. Steps 4 and 5 are independent of each other and
+MAY land in either order. Step 6 needs both.
 
 ## References
 
@@ -1401,7 +1992,11 @@ change and of the wider domain can be read separately.
 - [`specs/transcript-grinding.md`](transcript-grinding.md): grinding plan,
   challenge sites, and fold extraction.
 - [`specs/quotient-free-tail-ring-relations.md`](quotient-free-tail-ring-relations.md):
-  reduced evaluation, which this spec leaves unchanged.
+  reduced evaluation. This spec gives the packing consistency row its
+  reduced form and removes that spec's requirement of `EvaluationTrace`.
+- Tier-1 proof-size spec, [#612](https://github.com/LayerZero-Labs/akita/pull/612):
+  SIS table granularity and the Rice parameter, which decide how much of
+  the lower response bound turns into bytes.
 - [`docs/branches.md`](../docs/branches.md): base-branch rule for protocol
   changes.
 - Lyubashevsky and Seiler, "Short, Invertible Elements in Partially Splitting

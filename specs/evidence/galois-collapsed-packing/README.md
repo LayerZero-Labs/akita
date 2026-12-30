@@ -5,7 +5,7 @@ Evidence for [`specs/galois-collapsed-packing.md`](../../galois-collapsed-packin
 ## Identity check
 
 `collapse_check.py` is a slow model of the collapse on small parameters. It
-needs only the Python standard library:
+needs only the Python standard library and runs for about three minutes:
 
 ```text
 python3 specs/evidence/galois-collapsed-packing/collapse_check.py
@@ -44,7 +44,15 @@ points, and challenges:
   quotient's second term computed from the reduced uncollapsed fold product;
 - `theta_0(alpha) = 1` and the two-monomial formula for `b >= 1`;
 - the signed consistency row at `alpha` with the `k` Frobenius-conjugate
-  terms, and both formulas for the coefficients `C_d`.
+  terms, and both formulas for the coefficients `C_d`;
+- for reduced evaluation: the residue kernel of each basis element
+  `iota(theta_b)` at `alpha`; the weights `C_d(j)`, that `C_d(0)` is the
+  quotient-lift coefficient `C_d`, and that `C_d(j)` is a power of `alpha`
+  times a table entry indexed by `floor(j / m)`; the weight `W_z^red`
+  against the residue kernel of `iota(lambda*)`; the reduced consistency
+  row with no quotient term; that an altered partial-opening coordinate
+  breaks the row unless its kernel value is zero; and the kernel of the
+  embedded challenge `c(X^rho)` at ring dimension `rho s`.
 
 Each of the following tuples runs with both basis modes and two seeds:
 
@@ -60,7 +68,8 @@ Each of the following tuples runs with both basis modes and two seeds:
 | 5 | 2 | 8 | 2 | 2 | 2 | 2 |
 
 The model has one group. It does not cover production field sizes, several
-groups with different `s`, gadget digits, the D layout, or the transcript.
+groups with different `s`, gadget digits, the D layout, the terminal, or
+the transcript.
 
 ## D width census
 
@@ -112,10 +121,32 @@ No packing fold over an extension field has more than one chunk on that
 commit. The multi-chunk branch of the collapsed layout with `slots > 1` is
 exercised only by the self-test.
 
+## Opening-method census
+
+`opening_method_census.py` reads the `policy` column of
+`artifacts/schedule-catalog.tsv`. Per row it counts the folds of each
+opening method and relation mode, sums the extension-opening-reduction
+bytes at nonterminal folds and at the terminal, and subtracts one collapse
+message per fold and terminal (98 bytes at `k = 4`, 34 at `k = 2`, with the
+largest nonce). The result is the spec's "net bytes saved at unchanged
+geometry". It fails if a reduced-evaluation fold is not an evaluation-trace
+fold or if the terminal method is not the evaluation trace, which are the
+two facts about today's catalog the estimate relies on.
+
+```text
+python3 specs/evidence/galois-collapsed-packing/opening_method_census.py
+python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --rows
+python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --self-test
+```
+
+`opening-method-census-72d0519a4.txt` is its summary output on `main` at
+`72d0519a4`. The numbers are an estimate of what the removal is worth, not a
+proof size: the planner re-selects every geometry after the change.
+
 ## Catalog comparison
 
-Steps 2 and 3 of the spec's Execution section each add five files here,
-with the prefix `step2-` or `step3-`: `base.tsv`, `head.tsv`,
+Steps 2 to 6 of the spec's Execution section each add five files here,
+with the prefix `step2-` to `step6-`: `base.tsv`, `head.tsv`,
 `comparison.tsv`, `levels-base.tsv`, and `levels-head.tsv`.
 
 On the base commit, write the catalog snapshot and the level census:

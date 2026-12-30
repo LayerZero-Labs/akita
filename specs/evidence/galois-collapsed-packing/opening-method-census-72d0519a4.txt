@@ -1,0 +1,34 @@
+catalog rows: 126
+
+fp32 (k = 4): 20 rows
+  proof bytes: 41849 to 311682 (mean 94325)
+  packing folds: 1 to 2 (mean 2)
+  evaluation-trace folds: 0 to 4 (mean 3)
+  reduced-evaluation folds: 0 to 4 (mean 3)
+  opening reduction bytes, nonterminal: 0 to 2624 (mean 1694)
+  opening reduction bytes, terminal: 560 to 688 (mean 578)
+  collapse bytes at every fold and the terminal: 196 to 686 (mean 549)
+  net bytes saved at unchanged geometry: 330 to 2498 (mean 1723)
+  net saved, percent of proof: 0.1 to 3.4 (mean 2.4)
+
+fp64 (k = 2): 18 rows
+  proof bytes: 66513 to 78136 (mean 74193)
+  packing folds: 2 to 4 (mean 3)
+  evaluation-trace folds: 2 to 4 (mean 3)
+  reduced-evaluation folds: 2 to 4 (mean 3)
+  opening reduction bytes, nonterminal: 1216 to 2528 (mean 1926)
+  opening reduction bytes, terminal: 560 to 560 (mean 560)
+  collapse bytes at every fold and the terminal: 170 to 272 (mean 244)
+  net bytes saved at unchanged geometry: 1606 to 2850 (mean 2243)
+  net saved, percent of proof: 2.4 to 3.8 (mean 3.0)
+
+fp128 (k = 1): 88 rows
+  proof bytes: 46378 to 185368 (mean 77715)
+  packing folds: 1 to 3 (mean 2)
+  evaluation-trace folds: 0 to 6 (mean 4)
+  reduced-evaluation folds: 0 to 6 (mean 4)
+  opening reduction bytes, nonterminal: 0 to 0 (mean 0)
+  opening reduction bytes, terminal: 0 to 0 (mean 0)
+  collapse bytes at every fold and the terminal: 0 to 0 (mean 0)
+  net bytes saved at unchanged geometry: 0 to 0 (mean 0)
+  net saved, percent of proof: 0.0 to 0.0 (mean 0.0)
