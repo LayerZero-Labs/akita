@@ -27,7 +27,7 @@ use crate::{
     PhysicalL2NormProofShape, RelationQuotientPlan, RelationWitnessGeometry, SisModulusProfileId,
     WitnessLayout, MAX_PROJECTION_PARTS,
 };
-use akita_error::AkitaError;
+use akita_error::{checked, AkitaError};
 use akita_projection::{
     ProjectionLayout, ProjectionPlan, FOUR_LAYER_MAX_NU_Z, MAX_NU_Z, MIN_NU_Z, Q128_MODULUS,
     Q64_MODULUS, TOPOLOGY_2L_4X_43_40, TOPOLOGY_3L_4X_43_43_40, TOPOLOGY_4L_4X_43_43_43_40,
@@ -684,8 +684,8 @@ impl CheckedLevel {
     ///
     /// [`AkitaError::UnsupportedSchedule`] when the projection has no plan for
     /// the level at `domain_vars`: the domain is outside the layout's range
-    /// ([`check_domain`]), or a part has no lift budget or only a fallback
-    /// topology there.
+    /// or exceeds this target's `usize` ([`check_domain`]), or a part has no
+    /// lift budget or only a fallback topology there.
     /// [`AkitaError::InvalidSetup`] when the witness exceeds the domain.
     pub(crate) fn resolve(
         &self,
@@ -831,10 +831,11 @@ fn check_part_count(stored: &ProjectedL2Params) -> Result<(), AkitaError> {
     Ok(())
 }
 
-/// The projection domain `2^ν` is one the level's `layout` plans, up to
+/// The projection domain `2^ν` is one the level's `layout` plans (up to
 /// [`MAX_NU_Z`], or [`FOUR_LAYER_MAX_NU_Z`] for
-/// [`ProjectedLayout::FourLayer`], and holds the witness's `live_coeff_len`
-/// coefficients.
+/// [`ProjectedLayout::FourLayer`]), its length fits this target's `usize`,
+/// and it holds the witness's `live_coeff_len` coefficients. A domain
+/// outside the range or past the target's `usize` has no plan.
 pub(super) fn check_domain(
     layout: ProjectedLayout,
     domain_vars: usize,
@@ -851,10 +852,7 @@ pub(super) fn check_domain(
             "ν = {domain_vars} is outside {MIN_NU_Z}..={max_nu_z}"
         )));
     }
-    let Some(domain_len) = u32::try_from(domain_vars)
-        .ok()
-        .and_then(|vars| 1usize.checked_shl(vars))
-    else {
+    let Some(domain_len) = checked::pow2(domain_vars) else {
         return Err(no_plan(format!(
             "the projection domain 2^{domain_vars} exceeds this target's usize"
         )));
