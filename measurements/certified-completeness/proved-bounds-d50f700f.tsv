@@ -1,0 +1,11 @@
+label	model	direct_proof_bytes	terminal_response_bytes	terminal_input_coeffs	plan_seconds
+jolt_k16_nv32_p56	moments	89030	49206	93696	16.6
+jolt_k16_nv32_p56	disabled	152500	111684	187008	3.0
+fp32_dense_recursive_2^30	moments	73882	45882	113920	13.6
+fp32_dense_recursive_2^30	disabled	93108	66116	124672	2.6
+jolt_k16_nv28_p56	moments	85606	49206	93696	10.3
+jolt_k16_nv28_p56	disabled	151860	111684	187008	2.0
+fp32_dense_recursive_2^28	moments	73002	45882	113920	19.2
+fp32_dense_recursive_2^28	disabled	92852	66116	124672	4.3
+fp32_dense_recursive_2^26	moments	70040	41144	81920	3.8
+fp32_dense_recursive_2^26	disabled	88868	66116	124672	0.4

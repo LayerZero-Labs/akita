@@ -1,0 +1,19 @@
+# Append to the root Cargo.toml of a Jolt checkout at 5ab378ef9.
+# Replace AKITA_CHECKOUT with the absolute path of this Akita checkout.
+[patch."https://github.com/LayerZero-Labs/akita.git"]
+akita-algebra = { path = "AKITA_CHECKOUT/crates/akita-algebra" }
+akita-challenges = { path = "AKITA_CHECKOUT/crates/akita-challenges" }
+akita-config = { path = "AKITA_CHECKOUT/crates/akita-config" }
+akita-cpu-backend = { path = "AKITA_CHECKOUT/crates/akita-cpu-backend" }
+akita-error = { path = "AKITA_CHECKOUT/crates/akita-error" }
+akita-params = { path = "AKITA_CHECKOUT/crates/akita-params" }
+akita-pcs = { path = "AKITA_CHECKOUT/crates/akita-pcs" }
+akita-planner = { path = "AKITA_CHECKOUT/crates/akita-planner" }
+akita-prover = { path = "AKITA_CHECKOUT/crates/akita-prover" }
+akita-schedules = { path = "AKITA_CHECKOUT/crates/akita-schedules" }
+akita-serialization = { path = "AKITA_CHECKOUT/crates/akita-serialization" }
+akita-setup = { path = "AKITA_CHECKOUT/crates/akita-setup" }
+akita-sumcheck = { path = "AKITA_CHECKOUT/crates/akita-sumcheck" }
+akita-transcript = { path = "AKITA_CHECKOUT/crates/akita-transcript" }
+akita-types = { path = "AKITA_CHECKOUT/crates/akita-types" }
+akita-verifier = { path = "AKITA_CHECKOUT/crates/akita-verifier" }

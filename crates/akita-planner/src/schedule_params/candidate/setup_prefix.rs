@@ -89,13 +89,17 @@ impl SetupPrefixCandidateContext<'_> {
             split.log_basis_inner,
             split.num_digits_inner,
         )?;
-        let modeled_linf_cap = prefix_moment.response_linf_cap(
-            self.opening.challenge_config().challenge_l2_sq_max(),
-            split.num_live_blocks,
-            self.num_chunks,
-            num_fold_coeffs,
-            d_a,
-        );
+        let modeled_linf_cap = crate::response_model::use_modeled_linf()
+            .then_some(())
+            .and_then(|()| {
+                prefix_moment.response_linf_cap(
+                    self.opening.challenge_config().challenge_l2_sq_max(),
+                    split.num_live_blocks,
+                    self.num_chunks,
+                    num_fold_coeffs,
+                    d_a,
+                )
+            });
         derive_inner_commitment_candidate(InnerCommitmentCandidateRequest {
             policy: self.policy,
             fold_policy: &fold_policy,

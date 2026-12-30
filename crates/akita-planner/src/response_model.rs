@@ -40,6 +40,72 @@ const SOURCE_MODEL_ENVELOPE_PPM: u128 = 1_030_000;
 /// below `2^-149`. That bounds the energy predicate
 /// only: response admission also checks the digit range, and terminal
 /// admission the Golomb-Rice payload budget.
+/// Measurement only, not for merging: certified response model.
+///
+/// `AKITA_CERT=alpha` uses deterministic typed energy envelopes and the
+/// filtered-family bound `nu_2 <= min(Gamma^2, kappa^2/alpha)`;
+/// `AKITA_CERT=sym` uses `nu_2 = kappa^2`, which holds when the accepted
+/// family is invariant under the Galois automorphisms.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CertMode {
+    Alpha,
+    Sym,
+}
+
+pub(crate) fn cert_mode() -> Option<CertMode> {
+    static MODE: std::sync::OnceLock<Option<CertMode>> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("AKITA_CERT").ok().as_deref() {
+        Some("alpha") => Some(CertMode::Alpha),
+        Some("sym") => Some(CertMode::Sym),
+        _ => None,
+    })
+}
+
+/// Whether the planner may use the modeled L-infinity cap for digit depth.
+pub(crate) fn use_modeled_linf() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| match std::env::var("AKITA_LINF").ok().as_deref() {
+        Some("model") => true,
+        Some("universal") => false,
+        _ => cert_mode().is_none(),
+    })
+}
+
+fn cert_prefix_uniform() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("AKITA_CERT_PREFIX").ok().as_deref() == Some("uniform"))
+}
+
+fn envelope_ppm() -> u128 {
+    if cert_mode().is_some() {
+        PPM
+    } else {
+        SOURCE_MODEL_ENVELOPE_PPM
+    }
+}
+
+pub(crate) fn filtered_alpha(challenge_l2_sq: u128) -> Option<f64> {
+    filtered_family(challenge_l2_sq).map(|(_, alpha)| alpha)
+}
+
+fn cert_rejection_factor() -> Option<u128> {
+    static V: std::sync::OnceLock<Option<u128>> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("AKITA_CERT_REJ")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    })
+}
+
+/// Certified operator-norm families: (Gamma, certified acceptance floor).
+fn filtered_family(challenge_l2_sq: u128) -> Option<(u128, f64)> {
+    match challenge_l2_sq {
+        75 => Some((18, 0.234_910_654)),
+        31 => Some((13, 0.480_273_907)),
+        _ => None,
+    }
+}
+
 const RESPONSE_MEAN_MULTIPLIER_NUMERATOR: u128 = 40;
 const RESPONSE_MEAN_MULTIPLIER_DENOMINATOR: u128 = 39;
 const PPM: u128 = 1_000_000;
@@ -188,6 +254,24 @@ impl SourceMomentEstimate {
 
     /// Freeze the planner's response-energy cap for one challenge family.
     pub(crate) fn response_l2_sq_cap(self, challenge_l2_sq: u128) -> Option<u128> {
+        if let Some(mode) = cert_mode() {
+            let nu2_ppm = match mode {
+                CertMode::Sym => challenge_l2_sq.checked_mul(PPM)?,
+                CertMode::Alpha => {
+                    let (gamma, alpha) = filtered_family(challenge_l2_sq)?;
+                    let by_alpha = ((challenge_l2_sq as f64) / alpha * PPM as f64).ceil() as u128;
+                    by_alpha.min(gamma.checked_mul(gamma)?.checked_mul(PPM)?)
+                }
+            };
+            let numerator = self
+                .mean_l2_sq
+                .checked_mul(nu2_ppm)?
+                .checked_mul(RESPONSE_MEAN_MULTIPLIER_NUMERATOR)?;
+            let scale = PPM.checked_mul(RESPONSE_MEAN_MULTIPLIER_DENOMINATOR)?;
+            return numerator
+                .checked_add(scale - 1)
+                .map(|rounded| rounded / scale);
+        }
         let numerator = self
             .mean_l2_sq
             .checked_mul(challenge_l2_sq)?
@@ -232,8 +316,7 @@ impl SourceMomentEstimate {
             blocks_per_chunk as usize,
         )? as f64
             / MOMENT_PPM as f64;
-        let variance =
-            average_variance.max(peak_variance) * SOURCE_MODEL_ENVELOPE_PPM as f64 / PPM as f64;
+        let variance = average_variance.max(peak_variance) * envelope_ppm() as f64 / PPM as f64;
         let normal_quantile = whole_response_normal_quantile(num_fold_coeffs)?;
         let threshold = variance.sqrt() * normal_quantile;
         if !threshold.is_finite() || threshold <= 0.0 || threshold > u128::MAX as f64 {
@@ -271,12 +354,28 @@ fn field_digit_moments(
     log_basis: u32,
     digit_count: usize,
 ) -> Result<(u128, u128), AkitaError> {
+    field_digit_moments_with(
+        scalar_count,
+        field_bits,
+        log_basis,
+        digit_count,
+        cert_mode().is_some(),
+    )
+}
+
+fn field_digit_moments_with(
+    scalar_count: usize,
+    field_bits: u32,
+    log_basis: u32,
+    digit_count: usize,
+    worst_case: bool,
+) -> Result<(u128, u128), AkitaError> {
     if scalar_count == 0 || field_bits == 0 || log_basis == 0 || digit_count == 0 {
         return Err(AkitaError::InvalidSetup(
             "field digit moment requires positive geometry".into(),
         ));
     }
-    let (per_scalar, peak) = field_digit_shape(field_bits, log_basis, digit_count)?;
+    let (per_scalar, peak) = field_digit_shape(field_bits, log_basis, digit_count, worst_case)?;
     Ok((
         checked_ceil_f64(
             per_scalar * scalar_count as f64,
@@ -290,8 +389,9 @@ fn field_digit_shape(
     field_bits: u32,
     log_basis: u32,
     digit_count: usize,
+    worst_case: bool,
 ) -> Result<(f64, u128), AkitaError> {
-    let key = (field_bits, log_basis, digit_count);
+    let key = (field_bits, log_basis, digit_count, worst_case);
     if let Some(shape) = FIELD_DIGIT_SHAPES.with(|cache| cache.borrow().get(&key).copied()) {
         return Ok(shape);
     }
@@ -308,8 +408,14 @@ fn field_digit_shape(
         let basis = 1u128
             .checked_shl(plane_bits)
             .ok_or_else(|| AkitaError::InvalidSetup("digit-plane basis overflow".into()))?;
-        let moment = centered_uniform_digit_second_moment(basis)
-            .ok_or_else(|| AkitaError::InvalidSetup("digit-plane basis is not supported".into()))?;
+        let moment = if worst_case {
+            let reach = basis / 2;
+            (reach * reach) as f64
+        } else {
+            centered_uniform_digit_second_moment(basis).ok_or_else(|| {
+                AkitaError::InvalidSetup("digit-plane basis is not supported".into())
+            })?
+        };
         per_scalar += moment;
         peak_moment = peak_moment.max(moment);
     }
@@ -349,7 +455,13 @@ pub(crate) fn uniform_field_source_moment(
     log_basis: u32,
     digit_count: usize,
 ) -> Result<SourceMomentEstimate, AkitaError> {
-    let (energy, peak) = field_digit_moments(scalar_count, field_bits, log_basis, digit_count)?;
+    let (energy, peak) = field_digit_moments_with(
+        scalar_count,
+        field_bits,
+        log_basis,
+        digit_count,
+        cert_mode().is_some() && !cert_prefix_uniform(),
+    )?;
     SourceMomentEstimate::from_moments(energy, peak)
         .ok_or_else(|| AkitaError::InvalidSetup("uniform field source is empty".into()))
 }
@@ -370,7 +482,7 @@ fn normal_cdf(value: f64) -> f64 {
 
 type GaussianDigitMomentKey = (u128, usize, u128, u32, usize);
 type GaussianDigitMoment = (u128, u128);
-type FieldDigitShapeKey = (u32, u32, usize);
+type FieldDigitShapeKey = (u32, u32, usize, bool);
 type FieldDigitShape = (f64, u128);
 
 thread_local! {
@@ -562,7 +674,45 @@ fn gaussian_response_digit_moments(
 
 /// Expected energy of negative-binary compression digits.
 pub(crate) fn compression_digit_energy(coefficient_count: usize) -> u128 {
+    if cert_mode().is_some() {
+        return coefficient_count as u128;
+    }
     coefficient_count.div_ceil(2) as u128
+}
+
+/// Certified digit energy of a fold response: every plane is bounded by the
+/// balanced reach; an enforced squared-norm bound `S` also bounds plane `k`
+/// by `(sqrt(S)/b^k + c sqrt(N))^2` (plane 0 by `S`).
+fn cert_z_digit_moments(
+    l2_cap: Option<u128>,
+    coeff_count: usize,
+    log_basis: u32,
+    digit_count: usize,
+) -> (u128, u128) {
+    let basis = 1u128 << log_basis;
+    let reach = basis / 2;
+    let full = (coeff_count as u128) * reach * reach;
+    let energy = match l2_cap {
+        None => full * digit_count as u128,
+        Some(cap) => {
+            let b = basis as f64;
+            let sqrt_cap = (cap as f64).sqrt();
+            let carry = b / (2.0 * (b - 1.0));
+            let sqrt_n = (coeff_count as f64).sqrt();
+            (0..digit_count)
+                .map(|plane| {
+                    let bound = if plane == 0 {
+                        cap as f64
+                    } else {
+                        let v = sqrt_cap / b.powi(plane as i32) + carry * sqrt_n;
+                        v * v
+                    };
+                    (bound.ceil() as u128).min(full)
+                })
+                .sum()
+        }
+    };
+    (energy, reach * reach * MOMENT_PPM)
 }
 
 /// Apply the extension-field tensor-packing transform to source moments.
@@ -726,6 +876,7 @@ pub(crate) fn next_source_moment(
     )?;
     let mut logical_components = [SourceMomentComponent::default(); SOURCE_COMPONENT_COUNT];
     let final_group_index = opening_layout.root_final_group_index()?;
+    let mut z_from_l2 = false;
 
     for unit in layout.units() {
         let group_index = unit.group_index();
@@ -773,13 +924,32 @@ pub(crate) fn next_source_moment(
                     unit.num_live_blocks(),
                 )
                 .ok_or_else(|| AkitaError::InvalidSetup("fold response peak overflow".into()))?;
-            let (energy, peak) = gaussian_response_digit_moments(
-                response_energy,
-                response_coeff_count,
-                peak_response_second_moment_ppm,
-                group_params.log_basis_open(),
-                group_params.num_digits_fold(),
-            )?;
+            let (energy, peak) = if cert_mode().is_some() {
+                let l2_cap = match group_params.inner_commit_matrix_params().security_route() {
+                    akita_params::sis::InnerCommitSecurityRoute::L2 {
+                        response_l2_sq_cap, ..
+                    } => Some(response_l2_sq_cap),
+                    // Honest-prover energy rejection: the prover also
+                    // regrinds when the response energy exceeds F times its
+                    // exact mean (kappa^2 times the source envelope).
+                    _ => cert_rejection_factor().and_then(|f| response_energy.checked_mul(f)),
+                };
+                z_from_l2 |= l2_cap.is_some();
+                cert_z_digit_moments(
+                    l2_cap,
+                    response_coeff_count,
+                    group_params.log_basis_open(),
+                    group_params.num_digits_fold(),
+                )
+            } else {
+                gaussian_response_digit_moments(
+                    response_energy,
+                    response_coeff_count,
+                    peak_response_second_moment_ppm,
+                    group_params.log_basis_open(),
+                    group_params.num_digits_fold(),
+                )?
+            };
             checked_add_component(&mut logical_components, Z_COMPONENT, energy, peak)?;
         }
 
@@ -861,21 +1031,36 @@ pub(crate) fn next_source_moment(
             &mut logical_components,
             COMPRESSION_COMPONENT,
             compression_digit_energy(compression_coefficients),
-            MOMENT_PPM.div_ceil(2),
+            if cert_mode().is_some() {
+                MOMENT_PPM
+            } else {
+                MOMENT_PPM.div_ceil(2)
+            },
         )?;
     }
 
     let mut packed_components = [SourceMomentComponent::default(); SOURCE_COMPONENT_COUNT];
-    for (packed, logical) in packed_components.iter_mut().zip(logical_components) {
+    for (index, (packed, logical)) in packed_components
+        .iter_mut()
+        .zip(logical_components)
+        .enumerate()
+    {
         if logical.mean_l2_sq == 0 {
             continue;
         }
-        let (energy, full_ring_peak, local_peak) = tensor_packed_moments(
+        let (mut energy, full_ring_peak, local_peak) = tensor_packed_moments(
             logical.mean_l2_sq,
             logical.full_ring_peak_second_moment_ppm,
             extension_degree,
         )
         .ok_or_else(|| AkitaError::InvalidSetup("tensor-packed response energy overflow".into()))?;
+        // An S-derived z envelope need not be spread evenly over extension
+        // coordinates; packing at most doubles its energy.
+        if cert_mode().is_some() && index == Z_COMPONENT && z_from_l2 && extension_degree > 1 {
+            energy = logical.mean_l2_sq.checked_mul(2).ok_or_else(|| {
+                AkitaError::InvalidSetup("tensor-packed response energy overflow".into())
+            })?;
+        }
         *packed = SourceMomentComponent {
             mean_l2_sq: energy,
             full_ring_peak_second_moment_ppm: full_ring_peak,

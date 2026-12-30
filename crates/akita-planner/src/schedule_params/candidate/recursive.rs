@@ -227,15 +227,18 @@ impl RecursiveCandidateContext<'_, '_> {
                 .unwrap_or(0);
             max.saturating_mul(num_chunks)
         };
-        let modeled_linf_cap = self.source_moment.and_then(|moment| {
-            moment.response_linf_cap(
-                ring_challenge_cfg.challenge_l2_sq_max(),
-                cap_blocks,
-                num_chunks,
-                num_fold_coeffs,
-                d_a,
-            )
-        });
+        let modeled_linf_cap = self
+            .source_moment
+            .filter(|_| crate::response_model::use_modeled_linf())
+            .and_then(|moment| {
+                moment.response_linf_cap(
+                    ring_challenge_cfg.challenge_l2_sq_max(),
+                    cap_blocks,
+                    num_chunks,
+                    num_fold_coeffs,
+                    d_a,
+                )
+            });
         let Some(inner_candidate) =
             derive_inner_commitment_candidate(InnerCommitmentCandidateRequest {
                 policy,
@@ -676,51 +679,107 @@ fn append_selective_l2_candidates(
             continue;
         }
         let linf_rank = l2_core.inner_commit_matrix.output_rank();
-        let Some(inner_commit_matrix) = selective_l2_inner_matrix(
-            policy,
-            SelectiveL2CandidateGeometry {
-                fold_level,
-                num_claims: 1,
-                num_chunks: search.num_chunks,
-                inner_width: l2_core.inner_commit_matrix.input_width(),
-                ring_dimension: dimensions.d_a(),
-                fold_basis,
-                fold_digit_count: l2_core.num_digits_fold,
-                fold_challenge_config: &l2_challenge,
-                response_l2_sq_cap,
-                norm_proof_shape: None,
-            },
-        )?
-        else {
-            continue;
-        };
-        if request.guide.is_none() && inner_commit_matrix.output_rank() >= linf_rank {
-            continue;
-        }
-        l2_core.inner_commit_matrix = inner_commit_matrix;
-        let mut base_slices = l2_context.candidates_from_core(&l2_core, relation_domain)?;
-        base_slices.retain(|candidate| {
-            linf_slices
-                .iter()
-                .any(|linf| linf.outer_slice_count() == candidate.outer_slice_count())
-        });
-        for setup_prefix in &search.setup_prefixes {
-            for base_candidate in &base_slices {
-                let params = attach_recursive_setup_prefix(
-                    setup_prefix.as_ref(),
-                    policy.claim_ext_degree,
-                    base_candidate.clone(),
-                )?;
-                if !params.compression_sources_supported()? {
-                    continue;
+        let base_core = l2_core;
+        // Certified (measurement mode): either the digit range contains
+        // the whole S-ball (Markov alone), or the digits follow the filtered
+        // Bernstein bound at failure 1/2 and S takes the remaining 0.475.
+        let l2_options: Vec<(Option<u128>, usize)> = if let Some(mode) =
+            crate::response_model::cert_mode()
+        {
+            let Some(cap) = response_l2_sq_cap else {
+                continue;
+            };
+            let field_bits = policy.decomposition.field_bits();
+            let nd_contain =
+                akita_params::sis::num_digits_for_linf_cap(cap.isqrt(), field_bits, log_basis_open);
+            let mut options = vec![(Some(cap), nd_contain)];
+            let alpha = match mode {
+                // alpha = 1 needs the filter to be invariant under
+                // monomial shifts as well; AKITA_CERT_BERN=alpha keeps
+                // the certified acceptance floor instead.
+                crate::response_model::CertMode::Sym
+                    if std::env::var("AKITA_CERT_BERN").ok().as_deref() != Some("alpha") =>
+                {
+                    1.0
                 }
-                let Some((_, params, next_witness_len)) =
-                    finalize_recursive_level_candidate(policy, search, params)?
-                else {
-                    continue;
-                };
-                if successor_policy.admits(search.current_witness_len, next_witness_len) {
-                    candidates.push((params, next_witness_len));
+                crate::response_model::CertMode::Sym | crate::response_model::CertMode::Alpha => {
+                    crate::response_model::filtered_alpha(l2_challenge.challenge_l2_sq_max())
+                        .unwrap_or(0.0)
+                }
+            };
+            if alpha > 0.0 {
+                let s_inf = (1u128 << (l2_request.log_basis_inner - 1)) as f64;
+                let k1 = (l2_challenge.count_pm1 + 2 * l2_challenge.count_pm2) as f64;
+                let kappa2 = l2_challenge.challenge_l2_sq_max() as f64;
+                let blocks = base_core.num_live_blocks as f64;
+                let n = (base_core.inner_commit_matrix.input_width() * dimensions.d_a()) as f64;
+                let m = k1 * s_inf;
+                let v = blocks * (m * m).min(kappa2 * s_inf * s_inf / alpha);
+                let l = (4.0 * n).ln();
+                let t = m * l / 3.0 + ((m * l / 3.0).powi(2) + 2.0 * v * l).sqrt();
+                let nd_bern = akita_params::sis::num_digits_for_linf_cap(
+                    t.ceil() as u128,
+                    field_bits,
+                    log_basis_open,
+                );
+                if nd_bern < nd_contain {
+                    let cap2 = ((cap as f64) * 39.0 / 40.0 / 0.475).ceil() as u128 + 1;
+                    options.push((Some(cap2), nd_bern));
+                }
+            }
+            options
+        } else {
+            vec![(response_l2_sq_cap, base_core.num_digits_fold)]
+        };
+        for (response_l2_sq_cap, l2_digits) in l2_options {
+            let mut l2_core = base_core.clone();
+            l2_core.num_digits_fold = l2_digits;
+            let Some(inner_commit_matrix) = selective_l2_inner_matrix(
+                policy,
+                SelectiveL2CandidateGeometry {
+                    fold_level,
+                    num_claims: 1,
+                    num_chunks: search.num_chunks,
+                    inner_width: l2_core.inner_commit_matrix.input_width(),
+                    ring_dimension: dimensions.d_a(),
+                    fold_basis,
+                    fold_digit_count: l2_core.num_digits_fold,
+                    fold_challenge_config: &l2_challenge,
+                    response_l2_sq_cap,
+                    norm_proof_shape: None,
+                },
+            )?
+            else {
+                continue;
+            };
+            if request.guide.is_none() && inner_commit_matrix.output_rank() >= linf_rank {
+                continue;
+            }
+            l2_core.inner_commit_matrix = inner_commit_matrix;
+            let mut base_slices = l2_context.candidates_from_core(&l2_core, relation_domain)?;
+            base_slices.retain(|candidate| {
+                linf_slices
+                    .iter()
+                    .any(|linf| linf.outer_slice_count() == candidate.outer_slice_count())
+            });
+            for setup_prefix in &search.setup_prefixes {
+                for base_candidate in &base_slices {
+                    let params = attach_recursive_setup_prefix(
+                        setup_prefix.as_ref(),
+                        policy.claim_ext_degree,
+                        base_candidate.clone(),
+                    )?;
+                    if !params.compression_sources_supported()? {
+                        continue;
+                    }
+                    let Some((_, params, next_witness_len)) =
+                        finalize_recursive_level_candidate(policy, search, params)?
+                    else {
+                        continue;
+                    };
+                    if successor_policy.admits(search.current_witness_len, next_witness_len) {
+                        candidates.push((params, next_witness_len));
+                    }
                 }
             }
         }
