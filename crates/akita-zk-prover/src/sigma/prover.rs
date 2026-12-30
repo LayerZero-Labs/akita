@@ -405,9 +405,9 @@ where
                 vec![0i8; first_msg_setup.slice_cols() * D]
             });
             let mut t_fm = SecretFields::new(vec![
-        F::zero();
-        FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN
-    ]);
+                F::zero();
+                FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN
+            ]);
             let c0 = start::sample(&mut attempt_rng);
             let sampler_timing = sampler.sample_into(&mut z, &mut attempt_rng)?;
             timings.coins_ns += sampler_timing.coins_ns;

@@ -2,7 +2,8 @@
 
 Akita is split into small workspace crates so verifier-oriented consumers can
 depend on public proof replay without pulling prover-only polynomial backends,
-setup expansion, examples, or benchmark harnesses.
+setup expansion, examples, or benchmark harnesses. This graph is derived from the
+`crates/*/Cargo.toml` path dependencies; keep it in sync when edges change.
 Narrative crate index: [`book/src/how/architecture.md`](../book/src/how/architecture.md).
 
 There is **no** `akita-scheme` crate: the end-to-end `AkitaCommitmentScheme`
@@ -17,9 +18,8 @@ orchestration lives in `akita-pcs`.
 | `jolt-poly` (external) | Multilinear points and equality polynomials |
 | `jolt-transcript` (external) | Shared transcript interfaces and channels |
 | `jolt-zk` (external) | Masking sessions, pad layouts, and residual relations |
-| `jolt-inlines-ntt` (external) | Optional NTT kernels for `akita-algebra` |
 | `akita-serialization` | Serialization, validation, compression traits |
-| `akita-projection` | Projection plans, seeded coefficients, forward and transpose evaluation, and response encoding |
+| `akita-projection` | Validates projection plans, reproduces blocks of public coefficients from a seed, and evaluates forward projections and their transposes |
 | `akita-algebra` | Modules, NTTs, cyclotomic rings, polynomials |
 | `akita-transcript` | Fiat-Shamir transcript and descriptor preamble |
 | `akita-challenges` | Challenge sampling helpers |
@@ -43,9 +43,7 @@ orchestration lives in `akita-pcs`.
 
 ## Dependency Layers
 
-Each arrow points from a workspace crate to a direct Akita or Jolt dependency
-in its Cargo manifest. Dotted arrows name the feature that enables an optional
-dependency. The graph omits development and build dependencies.
+Dotted arrows name the feature that enables an optional dependency.
 
 ```mermaid
 graph TD
@@ -76,23 +74,16 @@ graph TD
   Poly["jolt-poly (external)"]
   JoltTranscript["jolt-transcript (external)"]
   JoltZk["jolt-zk (external)"]
-  Inline["jolt-inlines-ntt (external)"]
 
-  Error --> JoltZk
-  Ser --> Field
-  Ser --> Poly
   Algebra --> Error
   Algebra --> Field
   Algebra --> Ser
-  Algebra -. ntt-inline .-> Inline
-  Algebra --> Poly
   Projection --> Error
   Projection --> Algebra
   Projection --> Field
   Transcript --> Error
   Transcript --> Field
   Transcript --> Sumcheck
-  Transcript --> JoltTranscript
   Challenges --> Error
   Challenges --> Field
   Challenges --> Transcript
@@ -100,11 +91,10 @@ graph TD
   Params --> Algebra
   Params --> Challenges
   Params --> Field
+  Params --> Projection
   Params --> Ser
   Params --> Sumcheck
   Params --> Transcript
-  Params --> Projection
-  Params --> JoltTranscript
   Types --> Params
   Types --> Error
   Types --> Algebra
@@ -113,8 +103,6 @@ graph TD
   Types --> Ser
   Types --> Sumcheck
   Types --> Transcript
-  Types --> Poly
-  Types --> JoltTranscript
   Types --> JoltZk
   SisEstimator --> Params
   Planner --> Error
@@ -133,7 +121,6 @@ graph TD
   Config --> Transcript
   Config --> Types
   Config --> Schedules
-  Config --> Ser
   Verifier --> Params
   Verifier --> Error
   Verifier --> Algebra
@@ -143,9 +130,7 @@ graph TD
   Verifier --> Ser
   Verifier --> Transcript
   Verifier --> Types
-  Verifier --> Poly
   Verifier --> Sumcheck
-  Verifier --> JoltTranscript
   Verifier --> JoltZk
   Prover --> Params
   Prover --> Error
@@ -156,7 +141,6 @@ graph TD
   Prover --> Ser
   Prover --> Transcript
   Prover --> Types
-  Prover --> Poly
   Prover --> JoltTranscript
   Prover --> JoltZk
   Cpu --> Prover
@@ -169,10 +153,10 @@ graph TD
   Cpu --> Ser
   Cpu --> Transcript
   Cpu --> Types
-  Cpu --> Poly
   Cpu --> JoltTranscript
   Setup --> Params
   Setup --> Error
+  Setup --> Algebra
   Setup --> Config
   Setup --> Field
   Setup --> Cpu
@@ -233,18 +217,17 @@ graph TD
   ZkVerifier --> JoltTranscript
   ZkVerifier --> JoltZk
   Zk -. prover .-> Config
-  Zk --> Params
+  Zk -. prover .-> Params
   Zk -. prover .-> Prover
   Zk -. prover .-> Ser
   Zk -. prover .-> Transcript
-  Zk --> Types
+  Zk -. prover .-> Types
   Zk -. prover .-> Verifier
   Zk --> Common
   Zk -. prover .-> ZkProver
   Zk --> ZkVerifier
-  Zk --> Field
-  Zk --> JoltTranscript
-  Zk --> JoltZk
+  Zk -. prover .-> Field
+  Zk -. prover .-> JoltZk
 ```
 
 ## Ownership Rules
@@ -304,8 +287,9 @@ graph TD
   native transcript replay. Offline search and compact emission machinery live
   in `akita-planner`.
 - `akita-pcs` is the broad umbrella crate: it owns the end-to-end
-  `AkitaCommitmentScheme` orchestration for clear openings and hosts examples
-  and integration tests.
+  `AkitaCommitmentScheme` orchestration, re-exports the full public surface, and
+  hosts examples and integration tests. Verifier-only integrations should not use
+  it; prefer `akita-verifier` + `akita-types` + `akita-config`.
 - Both Whiteout engines use `akita-zk-common` for public data and arithmetic.
   The common crate depends on neither engine. In `akita-projection`, the
   prover applies the seeded projection and the verifier evaluates its

@@ -239,7 +239,10 @@ pub trait CompletionPcsVerifier<F: Field, E: Field = F>: CompletionZWidth {
     /// Serialized unified opening proof for `(Z(r_z), Aux(r_aux))`.
     type OpeningProof: Clone + Debug + PartialEq + Eq + Serialize + for<'de> Deserialize<'de>;
 
-    /// Trusted completion choice to bind when computing the Whiteout tail digest.
+    /// How the completion checks the tail's setup-matrix terms. With
+    /// [`TailMatrixMode::Direct`] the verifier evaluates them from the setup
+    /// matrices. With [`TailMatrixMode::Offload`] the completion opening
+    /// proves them as claims on the setup prefix.
     fn tail_matrix_mode(&self) -> TailMatrixMode {
         TailMatrixMode::Direct
     }

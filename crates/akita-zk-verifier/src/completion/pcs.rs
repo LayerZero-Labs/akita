@@ -242,10 +242,9 @@ where
             + 'a,
         AkitaError,
     > {
-        let (cm_z, cm_aux) =
-            tracing::info_span!("completion_to_groups").in_scope(|| commitment.to_groups::<F>())?;
-        transcript.append(cm_z.digest().as_bytes());
-        transcript.append(cm_aux.digest().as_bytes());
+        self.absorb_commitment(commitment, transcript)?;
+        // Decode the commitment again to keep its groups for the opening check.
+        let (cm_z, cm_aux) = commitment.to_groups::<F>()?;
         Ok(
             move |claims: &FusedSumcheckVerification<E>,
                   proof: &Self::OpeningProof,

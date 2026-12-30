@@ -42,7 +42,6 @@ akita-constant-time = { version = "0.1.0", path = "crates/akita-constant-time" }
 akita-zk-common = { version = "0.1.0", path = "crates/akita-zk-common", default-features = false }
 akita-zk-prover = { version = "0.1.0", path = "crates/akita-zk-prover", default-features = false }
 akita-zk-verifier = { version = "0.1.0", path = "crates/akita-zk-verifier", default-features = false }
-akita-zk = { version = "0.1.0", path = "crates/akita-zk", default-features = false }
 rayon = "1.10"
 tracing = "0.1"
 
