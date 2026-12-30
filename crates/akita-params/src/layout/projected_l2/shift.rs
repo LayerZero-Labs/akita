@@ -237,14 +237,14 @@ pub(crate) enum FieldSegmentShiftForm {
 /// ([`centered_reach`]). The shifted digits recompose `x + T` with balanced
 /// lower digits for a shift `T ∈ [−H, M − 1 − H]` within the lower planes'
 /// reach, so the top digit is `⌊(x + T + H)/M⌋ ∈ [⌊x/M⌋, ⌈x/M⌉]`
-/// ([`ResponsePlaneWeights::shifted_top_digit_reach`]). Where `M` passes
+/// ([`ResponsePlaneWeights::shifted_top_digit_reach`]). With no digit,
+/// `M = 1` and the bound is the larger centered reach. Where `M` passes
 /// `u128` it exceeds every centered value, and the top digit is a carry.
-/// `None` outside radix `2..2^128` or with no digit.
+/// `None` outside radix `2..2^128`.
 fn shifted_top_digit_abs(digits: GadgetDigits, modulus: u128) -> Option<u128> {
     let (negative, positive) = centered_reach(digits, modulus)?;
     let Some(weights) = ResponsePlaneWeights::of(digits) else {
-        return (within_top_reach(digits, negative.max(positive), 1)? && digits.num_digits > 0)
-            .then_some(1);
+        return within_top_reach(digits, negative.max(positive), 1)?.then_some(1);
     };
     let (below, above) = weights.shifted_top_digit_reach(negative, positive);
     Some(below.max(above))

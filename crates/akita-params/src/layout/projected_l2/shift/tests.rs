@@ -346,10 +346,13 @@ fn shift_range(digits: GadgetDigits) -> std::ops::RangeInclusive<i128> {
 /// centered `x` and every shift `T` the lower planes reach, attains the
 /// segment's top-digit bound exactly: at depths where a shift stays
 /// balanced, at the canonical depth where it does not, and at a carry-plane
-/// depth.
+/// depth. `q = 37` at radix `2^3` and `q = 101` at radix `2^4`, both at two
+/// digits, are balanced top-carry segments, with top digits 3 and 4.
 #[test]
 fn the_top_digit_bound_is_exact_over_small_fields() {
     for (modulus, log_basis, depth) in [
+        (37, 3, 2),
+        (101, 4, 2),
         (61, 3, 2),
         (61, 3, 3),
         (251, 2, 4),
@@ -372,6 +375,14 @@ fn the_top_digit_bound_is_exact_over_small_fields() {
         assert_eq!(
             largest, bound,
             "q = {modulus}, radix 2^{log_basis}, {depth} digits"
+        );
+    }
+    for (modulus, log_basis, top) in [(37, 3, 3), (101, 4, 4)] {
+        let digits = GadgetDigits::new(log_basis, 2);
+        assert!(field_segment_shift_stays_balanced(digits, modulus));
+        assert_eq!(
+            FieldSegmentShiftForm::of(digits, modulus),
+            FieldSegmentShiftForm::TopCarry { top }
         );
     }
 }
