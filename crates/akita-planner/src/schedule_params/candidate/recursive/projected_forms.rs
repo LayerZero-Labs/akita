@@ -1,5 +1,6 @@
 //! Extension seam: projected L2 norm check (#538). The projected-L2 forms of
-//! the levels one schedule search plans, each derived once.
+//! the levels one schedule search plans, each derived once at a level that
+//! does not read a projected-L2 witness.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -119,9 +120,8 @@ impl ProjectedFormsCache {
             return Ok(Vec::new());
         };
         // A level reading a projected-L2 witness would key that witness's
-        // exact bound and energy, which states the suffix memo tells apart
-        // do not share: in `an_every_level_placement_never_worsens_the_objective`
-        // none of 33,248 such lookups hits.
+        // exact bound and energy, and its lookups do not hit: none of 33,248
+        // in `an_every_level_placement_never_worsens_the_objective`.
         if level.reads_projected_witness() {
             return derive_projected_forms(request, &level);
         }
