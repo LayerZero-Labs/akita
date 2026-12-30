@@ -12,10 +12,9 @@
 //! level plan it on a raw payload, and the one ending at the level with its
 //! response shifted is planned over quotient-lift relations. A checked-in
 //! one-hot schedule whose fold 1 packs on one chunk proves and verifies with
-//! that fold made a projected-L2 level. The dense `2^26` and one-hot `2^30`
-//! schedules with a projected-L2 level at every fold, replayed through the
-//! planner, prove and verify, as do the rows of the projected-L2 schedule set
-//! (ignored by default for their size). Each submodule under
+//! that fold made a projected-L2 level. The rows of the projected-L2 schedule
+//! set prove from the set's artifacts and verify (ignored by default for
+//! their size). Each submodule under
 //! `projected_l2_e2e/` holds the rows of one feature.
 
 #![allow(missing_docs)]
@@ -55,7 +54,7 @@ use akita_types::setup_claims::SetupPolynomialId;
 use akita_types::{CommittedGroup, GroupBatchStatement, OpeningClaims, PolynomialGroupClaims};
 use akita_verifier::{SetupClaimAccumulator, SetupPolicy};
 use common::proof_size::prove_matching_byte_model;
-use jolt_field::{CanonicalBytes, CanonicalEncoding, One, Ring};
+use jolt_field::{CanonicalBytes, CanonicalEncoding, ExtField, One, Ring};
 use std::sync::Arc;
 
 const FOLD_LEVEL: usize = 2;
@@ -152,8 +151,6 @@ mod packed_shifts;
 mod root;
 #[path = "projected_l2_e2e/schedule_set.rs"]
 mod schedule_set;
-#[path = "projected_l2_e2e/study_rows.rs"]
-mod study_rows;
 
 type F = <fp128::Dense as CommitmentConfig>::Field;
 type E = <fp128::Dense as CommitmentConfig>::ExtField;
@@ -537,24 +534,25 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The multilinear extension of `evals` at `point`, in the Lagrange basis:
-/// the little-endian equality table is the tensor of the tables of the
-/// point's low and high halves, so neither table outgrows the bound
-/// [`lagrange_weights`] enforces.
-fn lagrange_opening(evals: &[F], point: &[F]) -> F {
+/// The multilinear extension of `Cfg`'s base-field `evals` at its extension
+/// `point`, in the Lagrange basis: the little-endian equality table is the
+/// tensor of the tables of the point's low and high halves, so neither table
+/// outgrows the bound [`lagrange_weights`] enforces.
+fn lagrange_opening<Cfg: CommitmentConfig>(
+    evals: &[Cfg::Field],
+    point: &[Cfg::ExtField],
+) -> Cfg::ExtField {
     let (low, high) = point.split_at(point.len() / 2);
     let low = lagrange_weights(low).unwrap();
     let high = lagrange_weights(high).unwrap();
+    let zero = <Cfg::ExtField as Ring>::from_u64(0);
     evals
         .chunks(low.len())
         .zip(high)
-        .fold(F::from_u64(0), |sum, (chunk, high)| {
-            let inner = chunk
-                .iter()
-                .zip(&low)
-                .fold(F::from_u64(0), |sum, (&value, &weight)| {
-                    sum + weight * value
-                });
+        .fold(zero, |sum, (chunk, high)| {
+            let inner = chunk.iter().zip(&low).fold(zero, |sum, (&value, &weight)| {
+                sum + weight * <Cfg::ExtField as ExtField<Cfg::Field>>::lift_base(value)
+            });
             sum + high * inner
         })
 }
@@ -600,7 +598,7 @@ impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
             )
             .unwrap();
         let commitment = output.committed_group;
-        let opening = lagrange_opening(&evals, &point);
+        let opening = lagrange_opening::<Cfg>(&evals, &point);
         let group =
             PolynomialGroupClaims::new(point.clone(), vec![opening], commitment.clone()).unwrap();
         let prover_data = SelectedProverOpeningData::from_committed_claims::<Cfg>(

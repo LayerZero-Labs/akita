@@ -264,71 +264,37 @@ fn every_grouped_artifact_precommit_has_a_shipped_scalar_producer() {
     }
 }
 
-/// The projected-L2 set's dense row through the generator's path: the
-/// family's spec plans its replayed row, the row is materialized with its
-/// snapshot row and published, and the published bytes and the snapshot row
-/// equal the checked-in artifact and snapshot.
+/// An explicit sweep of the projected-L2 set writes outside the set's own
+/// directory, and refuses a family whose rows are replayed.
 #[cfg(feature = "projected-l2")]
 #[test]
-fn the_projected_l2_sets_replayed_row_regenerates_its_checked_in_bytes() {
+fn an_explicit_projected_l2_sweep_is_isolated_and_refuses_a_replayed_family() {
     let set = ScheduleArtifactSet::ProjectedL2;
+    let checked_in = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../artifacts")
+        .join(set.directory());
+    let args = parse_args_from(vec![
+        checked_in.join("sweep").display().to_string(),
+        "--artifact-set".into(),
+        "projected-l2".into(),
+        "--final-group".into(),
+        "fp128_dense_projected_l2:12:1".into(),
+    ])
+    .expect("an explicit sweep of a projected-L2 family");
+    let refused =
+        validate_explicit_output_isolation(&args.base_dir, args.artifact_set, &args.explicit_rows)
+            .expect_err("a sweep inside the set's directory");
+    assert!(refused.contains(set.directory()), "{refused}");
+
     let family = family_by_name(set, "fp128_dense_projected_l2").expect("a family of the set");
-    let output_dir = std::env::temp_dir().join(format!(
-        "akita-projected-l2-set-test-{}",
-        std::process::id()
-    ));
-    let spec = emit_spec_with_overrides(
+    let replayed = emit_spec_with_overrides(
         set,
         family,
         &GenerationPreplans::default(),
-        output_dir.clone(),
-        &ExplicitRows::default(),
+        std::env::temp_dir(),
+        &args.explicit_rows,
     )
-    .expect("the family's emit spec");
-    assert_eq!(spec.preplanned.len(), family.replayed_rows.len());
-
-    let mut snapshot_rows = Vec::new();
-    let outputs = render_schedule_artifact_outputs_with_validation(
-        std::slice::from_ref(&spec),
-        MaterializationDiagnostics::default(),
-        |spec, entries| {
-            snapshot_rows.extend(materialized_snapshot_rows(spec, entries)?);
-            Ok(())
-        },
-    )
-    .expect("the replayed row passes the emitter's audit");
-    fs::create_dir_all(&output_dir).expect("create the test output");
-    publish_artifact_outputs(outputs).expect("publish the replayed row");
-    let file_name = "fp128_dense_projected_l2.aks";
-    let bytes = fs::read(output_dir.join(file_name)).expect("read the published row");
-    fs::remove_dir_all(&output_dir).expect("remove the test output");
-
-    let artifacts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts");
-    let checked_in =
-        fs::read(artifacts.join(set.directory()).join(file_name)).expect("the checked-in row");
-    assert_eq!(
-        bytes, checked_in,
-        "the replay regenerates the checked-in bytes"
-    );
-    let snapshot = catalog_snapshot::parse_snapshot(
-        &fs::read_to_string(artifacts.join(set.catalog_snapshot())).expect("the snapshot"),
-    )
-    .expect("parse the snapshot");
-    let comparison = catalog_snapshot::compare_snapshots(
-        snapshot
-            .into_iter()
-            .filter(|row| row.family == family.family_name())
-            .collect(),
-        snapshot_rows,
-    )
-    .expect("compare snapshots");
-    assert_eq!(
-        (
-            comparison.added_rows,
-            comparison.removed_rows,
-            comparison.changed_rows
-        ),
-        (0, 0, 0)
-    );
-    assert_eq!(comparison.equal_rows, 1);
+    .err()
+    .expect("a replayed family refuses an explicit sweep");
+    assert!(replayed.contains("rows are replayed"), "{replayed}");
 }

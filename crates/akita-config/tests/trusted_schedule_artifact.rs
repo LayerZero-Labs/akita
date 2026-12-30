@@ -10,7 +10,9 @@ mod geometry;
 mod json_mutation;
 #[path = "trusted_schedule_artifact/projected.rs"]
 mod projected;
-#[cfg(feature = "projected-l2")]
+// The set guard reads the set through `test_support`, so it runs where
+// `test-support` is on too, as the projected-L2 drift job runs it.
+#[cfg(all(feature = "projected-l2", feature = "test-support"))]
 #[path = "trusted_schedule_artifact/projected_l2_set.rs"]
 mod projected_l2_set;
 #[path = "trusted_schedule_artifact/semantics.rs"]

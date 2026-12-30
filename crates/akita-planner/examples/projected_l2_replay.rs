@@ -5,15 +5,17 @@
 //!
 //! ```text
 //! cargo run --release -p akita-planner --features catalog-gen,projected-l2 \
-//!     --example projected_l2_replay -- <study.json> [row] [--linf-root | --pinned-root] \
+//!     --example projected_l2_replay -- <study.json> [row] [--linf-root | --policy-root] \
 //!     [--prefix <levels>]
 //! ```
 //!
 //! `study.json` is a study output (`fp128-dense-26.json`, `fp128-onehot-30.json`
 //! or `fp64-dense-26.json`); `row` defaults to `recommended`. `--linf-root`
 //! replaces the replayed root with the planner's best L∞ root, and
-//! `--pinned-root` with the root the replay's policy plans for the row's key
-//! without its placement, as a row that keeps the catalog's root does.
+//! `--policy-root` with the root the replay's policy plans for the row's key
+//! without its placement ([`ReplayRoot::PolicyRoot`]), as a row that keeps
+//! the catalog's root does. Under either, the row's root entry is not
+//! replayed.
 //! `--prefix k`
 //! replays the first `k` levels and searches the rest, which finds the first
 //! level the planner refuses.
@@ -37,29 +39,8 @@ use serde_json::{json, Value};
 
 struct Options {
     row: String,
-    root: ReplayRoot<'static>,
-    /// Pin the root the replay's policy plans without its placement
-    /// ([`ReplayRoot::Pinned`]).
-    pinned_root: bool,
+    root: ReplayRoot,
     prefix: Option<usize>,
-}
-
-/// A level the replay does not read: the root under an L∞ or pinned root.
-fn unread_level(level: &Value) -> Result<ReplayLevel, String> {
-    Ok(ReplayLevel {
-        log_basis_open: u32_at(level, &["log_basis", "open"])?.ok_or("no opening radix")?,
-        log_basis_inner: None,
-        response_digits: ProjectedResponseDigits::Direct,
-        dimensions: CommitmentRingDims {
-            inner: usize_at(level, &["ring_dims", "A"])?,
-            outer: usize_at(level, &["ring_dims", "B"])?,
-            opening: usize_at(level, &["ring_dims", "D"])?,
-        },
-        positions_per_block: None,
-        opening: ReplayOpening::Any,
-        challenge_filter: ChallengeFilter::Unfiltered,
-        payload_mode: CommitmentPayloadMode::Compressed,
-    })
 }
 
 fn usize_at(value: &Value, path: &[&str]) -> Result<usize, String> {
@@ -215,10 +196,9 @@ fn replay<Cfg: CommitmentConfig>(
         .ok_or("row has no levels")?;
     let mut levels = Vec::new();
     let mut unexpressed = Vec::new();
-    let root_unread = options.pinned_root || options.root != ReplayRoot::Replayed;
+    let root_unread = options.root != ReplayRoot::Replayed;
     for (index, level) in study_levels.iter().enumerate() {
         if index == 0 && root_unread {
-            levels.push(unread_level(level)?);
             continue;
         }
         let (replayed, missing) = replay_level(level)?;
@@ -273,27 +253,8 @@ fn replay<Cfg: CommitmentConfig>(
     };
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(num_vars));
     let source = Cfg::committed_source_contract().map_err(|error| format!("{error:?}"))?;
-    let shipped = options
-        .pinned_root
-        .then(|| {
-            akita_planner::find_schedule(
-                &key,
-                source,
-                &[],
-                &PlannerPolicy {
-                    projected_l2: None,
-                    ..policy
-                },
-                Cfg::ring_challenge_config,
-            )
-            .map(|planned| planned.schedule)
-            .map_err(|error| format!("pinned root: {error:?}"))
-        })
-        .transpose()?;
     let replay = ProjectedL2Replay {
-        root: shipped.as_ref().map_or(options.root, |schedule| {
-            ReplayRoot::Pinned(&schedule.root.params)
-        }),
+        root: options.root,
         levels: &levels,
         terminal_ring_dimension,
     };
@@ -354,18 +315,17 @@ fn replay<Cfg: CommitmentConfig>(
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let path = args.next().ok_or(
-        "usage: projected_l2_replay <study.json> [row] [--linf-root | --pinned-root] [--prefix k]",
+        "usage: projected_l2_replay <study.json> [row] [--linf-root | --policy-root] [--prefix k]",
     )?;
     let mut options = Options {
         row: "recommended".into(),
         root: ReplayRoot::Replayed,
-        pinned_root: false,
         prefix: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--linf-root" => options.root = ReplayRoot::Linf,
-            "--pinned-root" => options.pinned_root = true,
+            "--policy-root" => options.root = ReplayRoot::PolicyRoot,
             "--prefix" => {
                 options.prefix = Some(
                     args.next()
@@ -397,7 +357,7 @@ fn main() -> Result<(), String> {
     };
     println!(
         "{}",
-        json!({"case": case, "row": options.row, "root": if options.pinned_root { "Pinned".to_string() } else { format!("{:?}", options.root) }, "prefix": options.prefix, "report": report})
+        json!({"case": case, "row": options.row, "root": format!("{:?}", options.root), "prefix": options.prefix, "report": report})
     );
     Ok(())
 }

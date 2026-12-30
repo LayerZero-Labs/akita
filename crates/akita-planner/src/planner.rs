@@ -42,8 +42,8 @@ use crate::PlannerPolicy;
 #[path = "test/adapted_schedule.rs"]
 mod adapted_schedule_tests;
 #[cfg(all(test, feature = "catalog-gen", feature = "projected-l2"))]
-#[path = "test/pinned_root_replay.rs"]
-mod pinned_root_replay_tests;
+#[path = "test/policy_root_replay.rs"]
+mod policy_root_replay_tests;
 #[cfg(test)]
 #[path = "test/projected_placement.rs"]
 mod projected_placement_tests;
@@ -71,7 +71,9 @@ pub(crate) struct ScheduleSearchOptions<'a> {
     pub(crate) root_main_constraint: Option<&'a CommittedGroupParams>,
     pub(crate) adaptation_guide: Option<&'a akita_params::FoldSchedule>,
     pub(crate) root_setup_mode: Option<akita_params::SetupContributionMode>,
-    pub(crate) projected_l2_replay: Option<&'a super::schedule_params::ProjectedL2Replay<'a>>,
+    /// Extension seam: projected L2 norm check (#538). The replay the search
+    /// follows, its policy root resolved (`find_schedule_replaying`).
+    pub(crate) projected_l2_replay: Option<&'a super::schedule_params::ResolvedReplay<'a>>,
     #[cfg(test)]
     pub(crate) query_prefix_count: u64,
 }
@@ -426,12 +428,15 @@ pub struct SelectedObjective {
 /// Extension seam: projected L2 norm check (#538). [`find_schedule`] under an
 /// every-level placement, with each level restricted to the form `replay`
 /// names and the terminal to its ring dimension, and without a setup budget,
-/// with the objective coordinates of the selected schedule.
+/// with the objective coordinates of the selected schedule. A
+/// [`ReplayRoot::PolicyRoot`](crate::ReplayRoot::PolicyRoot) is the root
+/// [`find_schedule`] plans for `key` under `policy` without its placement.
 ///
 /// # Errors
 ///
 /// The refusals of [`find_schedule`], [`AkitaError::InvalidInput`] when the
-/// policy's placement is not an every-level one, and
+/// policy's placement is not an every-level one or a replayed level takes B
+/// or D at a ring outside the placement's and the policy's domains, and
 /// [`AkitaError::Internal`] when the search selected a schedule without
 /// recording its objective.
 #[cfg(feature = "catalog-gen")]
@@ -453,6 +458,45 @@ pub fn find_schedule_replaying(
             "a replay needs an every-level placement".into(),
         ));
     }
+    let placement = policy
+        .projected_l2
+        .as_ref()
+        .map(|placement| placement.outer_opening_ring_dims);
+    let rings = &policy.ring_dimension_schedule;
+    let admitted = |dims: &[usize], ring: usize| {
+        dims.contains(&ring) || placement.is_some_and(|placed| placed.contains(&ring))
+    };
+    for (index, level) in replay.levels.iter().enumerate() {
+        let dims = level.dimensions;
+        if !admitted(rings.potential_b_dimensions, dims.d_b())
+            || !admitted(rings.potential_d_dimensions, dims.d_d())
+        {
+            return Err(AkitaError::InvalidInput(format!(
+                "replayed level {index} takes B or D at a ring the policy offers neither in its \
+                 placement nor in its domains: {dims:?}"
+            )));
+        }
+    }
+    let policy_root = match replay.root {
+        super::schedule_params::ReplayRoot::PolicyRoot => Some(
+            find_schedule(
+                key,
+                final_source_contract,
+                &[],
+                &PlannerPolicy {
+                    projected_l2: None,
+                    ..*policy
+                },
+                &ring_challenge_config,
+            )?
+            .schedule,
+        ),
+        _ => None,
+    };
+    let resolved = super::schedule_params::ResolvedReplay {
+        replay,
+        policy_root: policy_root.as_ref().map(|schedule| &schedule.root.params),
+    };
     let (planned, diagnostics) = crate::diagnostics::capture(true, || {
         find_schedule_in_relation_order(
             key,
@@ -461,7 +505,7 @@ pub fn find_schedule_replaying(
             policy,
             ring_challenge_config,
             ScheduleSearchOptions {
-                projected_l2_replay: Some(replay),
+                projected_l2_replay: Some(&resolved),
                 ..ScheduleSearchOptions::canonical()
             },
         )

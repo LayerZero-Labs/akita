@@ -124,9 +124,28 @@ fn each_projected_l2_family_mirrors_a_shipped_family_and_adds_its_placement() {
         ScheduleArtifactSet::ProjectedL2.families().len(),
         PROJECTED_L2_GENERATED_FAMILIES.len()
     );
-    for (projected, shipped) in [
-        ("fp128_dense_projected_l2", "fp128_dense"),
-        ("fp128_onehot_projected_l2", "fp128_onehot"),
+    for (projected, shipped, placed_rings, opening_range, rings_32) in [
+        (
+            "fp128_dense_projected_l2",
+            "fp128_dense",
+            &[32, 64, 128][..],
+            (3, 8),
+            &[32, 64, 128][..],
+        ),
+        (
+            "fp128_onehot_projected_l2",
+            "fp128_onehot",
+            &[32, 128],
+            (3, 8),
+            &[32, 64, 128],
+        ),
+        (
+            "fp64_dense_projected_l2",
+            "fp64_dense",
+            &[32, 64, 128, 256],
+            (3, 6),
+            &[32, 64, 128, 256],
+        ),
     ] {
         assert!(ALL_GENERATED_FAMILIES
             .iter()
@@ -137,8 +156,11 @@ fn each_projected_l2_family_mirrors_a_shipped_family_and_adds_its_placement() {
         let shipped_policy = (shipped_family.policy)();
         let placement = policy.projected_l2.expect("a projected-L2 placement");
         assert_eq!(placement.levels, akita_params::ProjectedL2Levels::Every);
-        assert_eq!(placement.outer_opening_ring_dims, &[32]);
-        assert_eq!(placement.opening_basis_range, (3, 8));
+        assert_eq!(
+            placement.outer_opening_ring_dims, placed_rings,
+            "{projected}"
+        );
+        assert_eq!(placement.opening_basis_range, opening_range, "{projected}");
         placement
             .validate(policy.sis_modulus_profile, policy.sis_table_digest)
             .expect("the placement plans in this build");
@@ -147,8 +169,8 @@ fn each_projected_l2_family_mirrors_a_shipped_family_and_adds_its_placement() {
             akita_params::TerminalResponsePolicyId::I32CellsSearchedRiceV1
         );
         let rings = &mut policy.ring_dimension_schedule;
-        assert_eq!(rings.potential_b_dimensions, &[32, 64, 128]);
-        assert_eq!(rings.potential_d_dimensions, &[32, 64, 128]);
+        assert_eq!(rings.potential_b_dimensions, rings_32, "{projected}");
+        assert_eq!(rings.potential_d_dimensions, rings_32, "{projected}");
         assert_eq!(
             policy.sis_table_digest,
             akita_params::SisTableDigest::RING32_OUTER_OPENING

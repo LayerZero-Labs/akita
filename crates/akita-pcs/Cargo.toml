@@ -131,7 +131,6 @@ projected-l2 = [
   "akita-config/projected-l2",
   "akita-cpu-backend/projected-l2",
   "akita-params/projected-l2",
-  "akita-planner/projected-l2",
   "akita-prover/projected-l2",
   "akita-types/projected-l2",
   "akita-verifier/projected-l2",

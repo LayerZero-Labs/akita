@@ -3,11 +3,10 @@
 //!
 //! Each family mirrors a shipped preset (field, source, decomposition, A
 //! dimensions, chunking, inner and opening ranges and challenge policy) under
-//! a family name of its own, and names four policy items explicitly: its
-//! ring-dimension schedule, the selection objective, the terminal response
-//! policy and a projected-L2 placement at every level
-//! ([`ProjectedL2Levels::Every`]). `policy_of` reads all four, so they enter
-//! the policy digest: a projected-L2 family's artifacts bind to it alone, and
+//! a family name of its own, and names three policy items explicitly: its
+//! ring-dimension schedule, the terminal response policy and a projected-L2
+//! placement at every level ([`ProjectedL2Levels::Every`]). `policy_of` reads
+//! all three, so they enter the policy digest: a projected-L2 family's artifacts bind to it alone, and
 //! every other config rejects them by policy. Their schedules live in
 //! [`akita_params::PROJECTED_L2_SCHEDULE_ARTIFACT_SET`].
 
@@ -50,18 +49,23 @@ const fn with_outer_opening_ring_dimensions(
     }
 }
 
-/// [`fp128::Dense`] with a projected-L2 level at every fold, B and D at ring
-/// dimensions 32, 64 and 128.
+/// [`fp128::Dense`] with a projected-L2 placement at every fold level, B and
+/// D placed and offered at ring dimensions 32, 64 and 128, and the `I32`
+/// terminal policy.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fp128DenseProjectedL2;
 
-/// [`fp128::OneHot`] with a projected-L2 level at every fold, B and D at ring
-/// dimensions 32 and 128.
+/// [`fp128::OneHot`] with a projected-L2 placement at every fold level, B and
+/// D placed at ring dimensions 32 and 128 and offered at 32, 64 and 128, and
+/// the `I32` terminal policy. The placement leaves out 64, which no
+/// projected-L2 level of the family's replayed shape takes; the levels the
+/// policy searches without a placement still offer it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fp128OneHotProjectedL2;
 
-/// [`fp64::Dense`] with a projected-L2 level at every fold after its root, B
-/// and D at ring dimensions 32 to 256.
+/// [`fp64::Dense`] with a projected-L2 placement at every fold level, B and D
+/// placed and offered at ring dimensions 32 to 256, opening at the preset's
+/// radices `2^3` to `2^6`, and the `I32` terminal policy.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fp64DenseProjectedL2;
 
@@ -73,7 +77,6 @@ impl_catalog_family!(
         <fp128::Dense as CommitmentConfig>::RING_DIMENSION_SCHEDULE,
         &FP128_OUTER_OPENING_RING_DIMENSIONS,
     ),
-    selection_policy = <fp128::Dense as CommitmentConfig>::selection_policy(),
     terminal_response_policy = TerminalResponsePolicyId::I32CellsSearchedRiceV1,
     projected_l2_placement = Some(every_level(
         &FP128_OUTER_OPENING_RING_DIMENSIONS,
@@ -89,7 +92,6 @@ impl_catalog_family!(
         <fp128::OneHot as CommitmentConfig>::RING_DIMENSION_SCHEDULE,
         &FP128_OUTER_OPENING_RING_DIMENSIONS,
     ),
-    selection_policy = <fp128::OneHot as CommitmentConfig>::selection_policy(),
     terminal_response_policy = TerminalResponsePolicyId::I32CellsSearchedRiceV1,
     projected_l2_placement = Some(every_level(&[32, 128], PROJECTED_OPENING_BASIS_RANGE)),
 );
@@ -102,7 +104,6 @@ impl_catalog_family!(
         <fp64::Dense as CommitmentConfig>::RING_DIMENSION_SCHEDULE,
         &FP64_OUTER_OPENING_RING_DIMENSIONS,
     ),
-    selection_policy = <fp64::Dense as CommitmentConfig>::selection_policy(),
     terminal_response_policy = TerminalResponsePolicyId::I32CellsSearchedRiceV1,
     projected_l2_placement = Some(every_level(
         &FP64_OUTER_OPENING_RING_DIMENSIONS,

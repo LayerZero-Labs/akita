@@ -108,6 +108,8 @@ fn main() -> Result<(), String> {
     let mut details = false;
     let mut final_group = None;
     let mut row_digest_filter = None;
+    // Extension seam: projected L2 norm check (#538). The set whose family
+    // table and directory the report reads.
     let mut artifact_set = None;
     let mut names = Vec::new();
     let mut args = env::args().skip(1);

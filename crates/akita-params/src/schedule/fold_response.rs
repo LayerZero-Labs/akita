@@ -736,6 +736,43 @@ impl CommittedGroupParams {
         Ok((bound < inner_digit_abs(self.own_group())?).then_some(bound))
     }
 
+    /// Extension seam: projected L2 norm check (#538). Refuse a stored root
+    /// source bound off its one encoding: a bound on a level past the root
+    /// (`predecessor_coeff_abs` is `Some`), or a root's bound at or above its
+    /// inner digit bound, either of which reads every bound as an absent one
+    /// does under another digest.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for a refused bound, or when the
+    /// inner radix has no balanced digit bound.
+    #[cfg(feature = "projected-l2")]
+    pub(crate) fn check_stored_root_source_coeff_abs(
+        &self,
+        predecessor_coeff_abs: Option<u64>,
+    ) -> Result<(), AkitaError> {
+        let Some(bound) = self
+            .projected_l2
+            .as_ref()
+            .and_then(|stored| stored.root_source_coeff_abs)
+        else {
+            return Ok(());
+        };
+        if predecessor_coeff_abs.is_some() {
+            return Err(AkitaError::InvalidSetup(
+                "projected L2 level: a root source bound on a level past the root".into(),
+            ));
+        }
+        let digit = inner_digit_abs(self.own_group())?;
+        if bound >= digit {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projected L2 level: the root source bound {bound} is not below the inner \
+                 digit bound {digit}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Largest `group_bound(group, source_coeff_abs)` over the groups of this
     /// fold, given the coefficient bound of the source each commits. Every
     /// group other than the own group, a root precommitment or a setup

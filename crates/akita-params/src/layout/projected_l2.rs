@@ -31,9 +31,9 @@ pub use cells::SquareSetCells;
 #[cfg(feature = "projected-l2")]
 pub(crate) use checks::{check_level, CheckedLevel};
 pub use filter::{ChallengeFilter, FoldChallengeRule, TerminalSource};
-pub use placement::{ProjectedL2Levels, ProjectedL2Placement, ProjectedResponseDigits};
 #[cfg(feature = "projected-l2")]
-pub use placement::{PROJECTED_L2_SCHEDULE_ARTIFACT_SET, PROJECTED_L2_SCHEDULE_CATALOG_SNAPSHOT};
+pub use placement::PROJECTED_L2_SCHEDULE_ARTIFACT_SET;
+pub use placement::{ProjectedL2Levels, ProjectedL2Placement, ProjectedResponseDigits};
 pub use planes::ResponsePlanes;
 use planes::{digit_norm_bound, response_norm_bound, response_plane_sums};
 pub(crate) use response_cap::response_mean_coeff_sq;

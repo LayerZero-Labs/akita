@@ -17,11 +17,6 @@ use akita_error::AkitaError;
 #[cfg(feature = "projected-l2")]
 pub const PROJECTED_L2_SCHEDULE_ARTIFACT_SET: &str = "schedules-projected-l2";
 
-/// Extension seam: projected L2 norm check (#538). Snapshot under the
-/// workspace `artifacts/` that records [`PROJECTED_L2_SCHEDULE_ARTIFACT_SET`].
-#[cfg(feature = "projected-l2")]
-pub const PROJECTED_L2_SCHEDULE_CATALOG_SNAPSHOT: &str = "schedule-catalog-projected-l2.tsv";
-
 /// Extension seam: projected L2 norm check (#538). Where the planner places
 /// projected-L2 levels, the response digits it gives them and the rings B
 /// and D their forms may take. A policy without one places none.

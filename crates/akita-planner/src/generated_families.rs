@@ -123,7 +123,8 @@ impl GenerationPreplans {
     }
 
     /// Copy exact producer results into a completed spec before rendering.
-    /// Rows the spec already holds, such as replayed rows, keep their schedule.
+    /// Extension seam: projected L2 norm check (#538). Rows the spec already
+    /// holds, such as replayed rows, keep their schedule.
     pub fn attach_to_spec(&self, family: &GeneratedFamily, spec: &mut EmitSpec) {
         let attached = spec
             .keys
@@ -313,8 +314,9 @@ pub struct GeneratedFamily {
     pub ring_challenge_config: fn(usize) -> Result<FoldChallengeDistribution, AkitaError>,
     /// Build one caller requested canonical precommit producer record.
     pub explicit_precommitted_group: ExplicitPrecommittedGroupGenerator,
-    /// Scalar rows planned by replaying a level-by-level shape
-    /// ([`crate::find_schedule_replaying`]) instead of the family's search.
+    /// Extension seam: projected L2 norm check (#538). Scalar rows planned by
+    /// replaying a level-by-level shape ([`crate::find_schedule_replaying`])
+    /// instead of the family's search.
     pub replayed_rows: &'static [ReplayedRow],
 }
 
@@ -325,10 +327,6 @@ pub struct GeneratedFamily {
 pub struct ReplayedRow {
     pub key: PolynomialGroupLayout,
     pub replay: crate::ProjectedL2Replay<'static>,
-    /// Whether the replay pins ([`crate::ReplayRoot::Pinned`]) the root the
-    /// family's policy plans for `key` without its placement, in place of
-    /// `replay.root`: the digit-range root a shipped preset's schedule takes.
-    pub pin_root: bool,
 }
 
 impl GeneratedFamily {
@@ -648,7 +646,8 @@ macro_rules! family_row {
     ($keys:expr, $cfg:ty, $group_keys:expr, $chunking:expr) => {
         family_row!($keys, $cfg, $group_keys, $chunking, replayed_rows = &[])
     };
-    // Families some of whose scalar rows replay a level-by-level shape.
+    // Extension seam: projected L2 norm check (#538). Families some of whose
+    // scalar rows replay a level-by-level shape.
     ($keys:expr, $cfg:ty, $group_keys:expr, $chunking:expr, replayed_rows = $replayed:expr) => {
         GeneratedFamily {
             family_name_fn: <$cfg as CommitmentConfig>::schedule_family_name,
@@ -706,9 +705,9 @@ pub fn emit_spec_for_family(
     Ok(spec)
 }
 
-/// Plans `family`'s replayed rows under `spec`'s policy, each pinning the
-/// root its row names. A replayed row records no search work: the replay
-/// fixes each level's form.
+/// Extension seam: projected L2 norm check (#538). Plans `family`'s replayed
+/// rows under `spec`'s policy. A replayed row records no search work: the
+/// replay fixes each level's form.
 fn replayed_preplans(
     family: &GeneratedFamily,
     spec: &EmitSpec,
@@ -725,34 +724,12 @@ fn replayed_preplans(
                 )));
             }
             let key = ScheduleLookupKey::single(row.key);
-            let pinned = row
-                .pin_root
-                .then(|| {
-                    find_schedule(
-                        &key,
-                        spec.source_contract,
-                        &[],
-                        &PlannerPolicy {
-                            projected_l2: None,
-                            ..spec.policy
-                        },
-                        family.ring_challenge_config,
-                    )
-                    .map(|planned| planned.schedule)
-                })
-                .transpose()?;
-            let replay = crate::ProjectedL2Replay {
-                root: pinned.as_ref().map_or(row.replay.root, |schedule| {
-                    crate::ReplayRoot::Pinned(&schedule.root.params)
-                }),
-                ..row.replay
-            };
             let (planned, _) = crate::find_schedule_replaying(
                 &key,
                 spec.source_contract,
                 &spec.policy,
                 family.ring_challenge_config,
-                &replay,
+                &row.replay,
             )?;
             Ok(PreplannedSchedule {
                 key,
@@ -968,8 +945,9 @@ pub mod projected_l2;
 #[cfg(feature = "projected-l2")]
 pub use projected_l2::PROJECTED_L2_GENERATED_FAMILIES;
 
-/// A checked-in schedule set: its directory and snapshot under the workspace
-/// `artifacts/`, and the generated families it holds.
+/// Extension seam: projected L2 norm check (#538). A checked-in schedule set:
+/// its directory under the workspace `artifacts/`, and the generated families
+/// it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleArtifactSet {
     /// This build's protocol set, [`akita_params::SCHEDULE_ARTIFACT_SET`]:
@@ -1021,16 +999,6 @@ impl ScheduleArtifactSet {
             Self::Protocol => akita_params::SCHEDULE_ARTIFACT_SET,
             #[cfg(feature = "projected-l2")]
             Self::ProjectedL2 => akita_params::PROJECTED_L2_SCHEDULE_ARTIFACT_SET,
-        }
-    }
-
-    /// The set's catalog snapshot under the workspace `artifacts/`.
-    #[must_use]
-    pub const fn catalog_snapshot(self) -> &'static str {
-        match self {
-            Self::Protocol => akita_params::SCHEDULE_CATALOG_SNAPSHOT,
-            #[cfg(feature = "projected-l2")]
-            Self::ProjectedL2 => akita_params::PROJECTED_L2_SCHEDULE_CATALOG_SNAPSHOT,
         }
     }
 

@@ -427,6 +427,7 @@ impl ValidatedScheduleCatalog {
     ) -> Result<(), AkitaError> {
         for row in &self.rows_by_digest {
             let root = &row.schedule().root.params;
+            // Extension seam: projected L2 norm check (#538).
             let stored = root
                 .projected_l2
                 .as_ref()

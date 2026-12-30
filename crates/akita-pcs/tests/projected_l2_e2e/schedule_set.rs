@@ -13,7 +13,6 @@ use super::*;
 use akita_config::proof_optimized::projected_l2::{
     Fp128DenseProjectedL2, Fp128OneHotProjectedL2, Fp64DenseProjectedL2,
 };
-use jolt_field::ExtField;
 
 /// The golden line of the fp128 dense row.
 const GOLDEN_FP128_DENSE: &str = "fp128_dense_projected_l2 final=26:1 commitments=2dfbb9e056f5079cbaabf2dbfe353c0ce75e6e7c5ca7c551d92f66077926aec4 proof_len=58927 proof=dfa51d626c3472669412c1fcf0d9cb00244b2ebd5072c11dc7dff8d830e5b428";
@@ -26,10 +25,9 @@ const GOLDEN_FP64_DENSE: &str = "fp64_dense_projected_l2 final=26:1 commitments=
 
 /// `Cfg`'s checked-in catalog in the projected-L2 schedule set.
 fn set_catalog<Cfg: CommitmentConfig>() -> TrustedScheduleCatalog<Cfg> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../artifacts")
-        .join(akita_params::PROJECTED_L2_SCHEDULE_ARTIFACT_SET)
-        .join(format!("{}.aks", Cfg::schedule_family_name()));
+    let path = akita_config::test_support::workspace_set_artifact_path::<Cfg>(
+        akita_params::PROJECTED_L2_SCHEDULE_ARTIFACT_SET,
+    );
     let bytes =
         std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     TrustedScheduleCatalog::<Cfg>::from_artifact_bytes(&bytes, CHUNKING).unwrap()
@@ -69,22 +67,7 @@ macro_rules! dense_row_golden_line {
         let point: Vec<E> = (0..num_vars)
             .map(|index| Ring::from_u64(0x9a01_0006 + 7 * index as u64))
             .collect();
-        // The equality table as the tensor of the point halves' tables, as
-        // `lagrange_opening` takes it, within the bound `lagrange_weights`
-        // enforces.
-        let (low, high) = point.split_at(num_vars / 2);
-        let low = lagrange_weights(low).unwrap();
-        let high = lagrange_weights(high).unwrap();
-        let zero = <E as Ring>::from_u64(0);
-        let opening = evals
-            .chunks(low.len())
-            .zip(high)
-            .fold(zero, |sum, (chunk, high)| {
-                let inner = chunk.iter().zip(&low).fold(zero, |sum, (&value, &weight)| {
-                    sum + weight * <E as ExtField<F>>::lift_base(value)
-                });
-                sum + high * inner
-            });
+        let opening = lagrange_opening::<Cfg>(&evals, &point);
         drop(evals);
         let data = common::prove_input::<Cfg>(
             &point,

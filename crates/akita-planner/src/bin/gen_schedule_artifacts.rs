@@ -86,8 +86,9 @@ fn family_by_name(set: ScheduleArtifactSet, name: &str) -> Option<&'static Gener
         .find(|family| family.family_name() == name)
 }
 
-/// The set `--artifact-set` names, [`ScheduleArtifactSet::Protocol`] without
-/// it. Read before the other arguments, which name the set's families.
+/// Extension seam: projected L2 norm check (#538). The set `--artifact-set`
+/// names, [`ScheduleArtifactSet::Protocol`] without it. Read before the other
+/// arguments, which name the set's families.
 fn parse_artifact_set(raw_args: &[String]) -> Result<ScheduleArtifactSet, String> {
     let mut sets = raw_args
         .iter()
@@ -669,6 +670,15 @@ fn emit_spec_with_overrides(
         return emit_spec_for_family(family, preplans, (family.policy)().witness_chunk, base_dir)
             .map_err(|e| format!("{}: emit spec: {e}", family.family_name()));
     }
+    // Extension seam: projected L2 norm check (#538). A replayed row's shape
+    // is its family's one schedule for its key, which an explicit sweep's
+    // search would not plan.
+    if !family.replayed_rows.is_empty() {
+        return Err(format!(
+            "{}: an explicit sweep cannot plan a family whose rows are replayed",
+            family.family_name()
+        ));
+    }
 
     // Explicit sweeps replace the catalog key set. Start from an empty request
     // shape so a one-key diagnostic does not first plan every default grouped
@@ -717,7 +727,7 @@ fn emit_spec_with_overrides(
 fn main() -> Result<(), String> {
     let generation_started = Instant::now();
     let args = parse_args()?;
-    validate_explicit_output_isolation(&args.base_dir, &args.explicit_rows)?;
+    validate_explicit_output_isolation(&args.base_dir, args.artifact_set, &args.explicit_rows)?;
     fs::create_dir_all(&args.base_dir)
         .map_err(|e| format!("create {}: {e}", args.base_dir.display()))?;
     let families_to_write = selected_families(args.artifact_set, args.family_filter.as_deref());

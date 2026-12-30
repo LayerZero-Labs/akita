@@ -299,7 +299,13 @@ projected-L2 levels
 ([`docs/branches.md`](../../docs/branches.md#the-projected-l2-schedule-set)).
 The script builds the generator with the `projected-l2` feature and passes
 `--artifact-set projected-l2`, which selects that set's family table;
-`catalog_security` takes the same argument and reads that directory.
+`catalog_security` takes the same argument and reads that directory. To
+regenerate the set's snapshot with it:
+
+```bash
+scripts/generate-schedule-artifacts.sh --projected-l2 \
+  --catalog-snapshot artifacts/schedule-catalog-projected-l2.tsv
+```
 
 During planner development, pass one or more family names to
 plan and publish only those families. The generator validates the names against

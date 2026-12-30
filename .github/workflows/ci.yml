@@ -293,6 +293,7 @@ jobs:
   test-projected-l2-drift:
     name: Projected-L2 schedule artifact drift
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
@@ -305,12 +306,16 @@ jobs:
           add-job-id-key: false
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Projected-L2 set generator plumbing on the replayed dense row
+      - name: Projected-L2 set generator plumbing
         run: |
           cargo test --release -p akita-planner --features catalog-gen,projected-l2 --bin gen_schedule_artifacts
+      - name: Projected-L2 set families and the policy-root replay
+        run: |
+          cargo test --release -p akita-planner --features catalog-gen,projected-l2 --lib -- \
+            policy_root each_projected_l2_family
       - name: Trusted projected-L2 artifact guard
         run: |
-          cargo test --release -p akita-config --features projected-l2 --test trusted_schedule_artifact -- projected_l2_set
+          cargo test --release -p akita-config --features projected-l2,test-support --test trusted_schedule_artifact -- projected_l2_set
       - name: Regenerate projected-L2 schedule artifacts in temporary storage
         env:
           AKITA_SCHEDULE_GEN_JOBS: 2

@@ -49,6 +49,8 @@ pub use golomb_rice::{
 };
 #[cfg(feature = "projected-l2")]
 pub use layout::SquareSetCells;
+#[cfg(feature = "projected-l2")]
+pub use layout::PROJECTED_L2_SCHEDULE_ARTIFACT_SET;
 pub use layout::{
     accumulate_matrix_field_elements_for_level, accumulate_terminal_matrix_field_elements,
     active_setup_field_len, basis_weights, basis_weights_prefix, checked_opening_source_index,
@@ -87,8 +89,6 @@ pub use layout::{
 };
 #[cfg(feature = "binary")]
 pub use layout::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};
-#[cfg(feature = "projected-l2")]
-pub use layout::{PROJECTED_L2_SCHEDULE_ARTIFACT_SET, PROJECTED_L2_SCHEDULE_CATALOG_SNAPSHOT};
 pub use proof_size::{CheckedFoldLevel, FoldProofShape};
 pub use ring_relation_mode::{RelationCandidateTopology, RingRelationMode, RingRelationPhase};
 pub use schedule::{
