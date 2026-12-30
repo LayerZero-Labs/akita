@@ -763,7 +763,30 @@ fn fused_shared_matrix_scan_matches_individual_adjoints() {
             eval_tail_matrix_terms(batch, &layout, &pad, Some(&residual), first, &r_z, &r_aux)
         };
         let (z, aux) = scan(&batch, &first).unwrap().unwrap();
-        assert!(scan(&batch, &mixed_first).unwrap().is_none());
+        // A first-message setup from another stream has different matrices,
+        // so the scan does not apply.
+        let other_first =
+            FirstMessageCommitSetup::<_, 128, 32, 16, 6, { Q128Profile::FIRST_MSG_SLICES }>::new(
+                [0x53; 32],
+                first_msg_len,
+            )
+            .unwrap();
+        assert!(scan(&batch, &other_first).unwrap().is_none());
+        // A separately derived copy of the shared stream has the same
+        // descriptor, so the scan still applies.
+        let copied_first = FirstMessageCommitSetup::<
+            _,
+            128,
+            32,
+            16,
+            6,
+            { Q128Profile::FIRST_MSG_SLICES },
+        >::from_expanded(
+            Arc::new(AkitaExpandedSetup::<F>::derive_stream(seed.into(), required).unwrap()),
+            first_msg_len,
+        )
+        .unwrap();
+        assert_eq!(scan(&batch, &copied_first).unwrap(), Some((z, aux)));
         let expected = eval(&batch, &first, None).unwrap();
         assert_eq!(
             expected,

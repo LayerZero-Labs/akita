@@ -301,8 +301,9 @@ fn first_message_term<
     )
 }
 
-/// Matrix contributions to the terminal linear evaluations. Mixed setup
-/// instances use the independent adjoints in the caller.
+/// Matrix contributions to the terminal linear evaluations. Returns `None`
+/// when the setups come from different public streams or ring dimensions,
+/// and the caller then evaluates each adjoint on its own.
 pub fn eval_tail_matrix_terms<
     B: Field + CanonicalEncoding,
     F: ExtField<B> + MatrixWeight<B>,
@@ -321,10 +322,12 @@ pub fn eval_tail_matrix_terms<
     r_aux: &[F],
 ) -> Result<Option<(F, F)>, AkitaError> {
     batch.validate_for_evaluation(layout, pad, residual, first, r_z, r_aux)?;
-    let expanded = pad.expanded();
-    if !Arc::ptr_eq(expanded, first.expanded())
+    // The scan reads every matrix from the pad setup's stream. Setups with the
+    // same descriptor (seed and length) hold the same matrices.
+    let descriptor = pad.expanded().descriptor();
+    if descriptor != first.expanded().descriptor()
         || residual.is_some_and(|residual| {
-            !Arc::ptr_eq(expanded, residual.expanded())
+            descriptor != residual.expanded().descriptor()
                 || residual.ring_dim() != pad.params().ring_dim
         })
     {
@@ -389,7 +392,8 @@ pub fn eval_tail_matrix_terms<
     )?;
 
     let max_elems = z.end().max(aux[0].end).max(k1.end).max(k2.end);
-    let values = expanded
+    let values = pad
+        .expanded()
         .shared_matrix()
         .as_field_slice()
         .get(..max_elems)
