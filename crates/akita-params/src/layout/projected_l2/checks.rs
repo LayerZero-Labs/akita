@@ -831,10 +831,10 @@ fn check_part_count(stored: &ProjectedL2Params) -> Result<(), AkitaError> {
     Ok(())
 }
 
-/// The projection domain `2^ν` is one the level's `layout` plans, up to
+/// The projection domain `2^ν` is one the level's `layout` plans (up to
 /// [`MAX_NU_Z`], or [`FOUR_LAYER_MAX_NU_Z`] for
-/// [`ProjectedLayout::FourLayer`], whose length fits this target's `usize`,
-/// and which holds the witness's `live_coeff_len` coefficients. A domain
+/// [`ProjectedLayout::FourLayer`]), its length fits this target's `usize`,
+/// and it holds the witness's `live_coeff_len` coefficients. A domain
 /// outside the range or past the target's `usize` has no plan.
 pub(super) fn check_domain(
     layout: ProjectedLayout,

@@ -87,7 +87,7 @@ fn reuse_buffer<E: Field>(buffer: &mut Vec<E>, len: usize) {
     }
 }
 
-/// Range-image and relation terms of lane pairs `pairs` over `live` witness
+/// Digit-range and relation terms of lane pairs `pairs` over `live` witness
 /// entries. With `FOLD`, entry `i` is the fold of entries `2i` and `2i + 1`
 /// of the tables by `fold`, and the folded pairs are written to the outputs,
 /// which start at pair `pairs.start`; otherwise entries are read directly.

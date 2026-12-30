@@ -43,7 +43,7 @@ const SCAN_CHUNK_LANES: usize = 256;
 /// Minimum folded-witness pairs per parallel lookup-round task.
 const MIN_LOOKUP_TASK_PAIRS: usize = 1 << 12;
 
-/// Range-image message of one prefix round.
+/// Digit-range message of one prefix round.
 pub(super) enum PrefixNormRound<'a, E: Field> {
     /// Complete message, already scaled by the split-equality scalar.
     Polynomial(UnivariatePoly<E>),
@@ -728,7 +728,7 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
         self.relation_moments.relation_message(alpha, linear_terms)
     }
 
-    /// Range-image message of a round that keeps the witness compact.
+    /// Digit-range message of a round that keeps the witness compact.
     pub(super) fn norm_round<'a>(
         &self,
         split_eq: &GruenSplitEq<E>,

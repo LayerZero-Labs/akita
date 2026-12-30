@@ -19,7 +19,7 @@ pub(super) enum PrefixBasis {
     B16,
 }
 
-/// Range-image grid values of one basis-16 quad class.
+/// Digit-range grid values of one basis-16 quad class.
 ///
 /// Basis 16 has `2^16` classes, so its rows are computed during the single
 /// histogram pass instead of being stored in a static table.
@@ -28,12 +28,12 @@ fn stage2_b16_norm_lookup_row(class: usize) -> [i64; STAGE2_PREFIX_POINT_COUNT] 
     STAGE2_PREFIX_LOOKUP_POINTS_I64.map(|(x, y)| stage2_local_norm_raw_eval_i64(quad, x, y))
 }
 
-/// Range-image grid of the first two stage-2 rounds.
+/// Digit-range grid of the first two stage-2 rounds.
 ///
 /// Each witness quad `[w00, w10, w01, w11]` spans the first two coefficient
 /// variables. The grid holds, for every point of `{0, 1, Infinity}^2`, the sum
 /// over quads of the equality weight of the variables after the quad times the
-/// quad's local digit-range value `W (W + 1)`, where `Infinity` takes the
+/// quad's local range-image value `W (W + 1)`, where `Infinity` takes the
 /// leading coefficient in that coordinate. It is stored as one quadratic in the
 /// first variable per value of the second.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,7 +95,7 @@ impl<E: Field + Unreduced> Stage2PrefixCache<E> {
 }
 
 impl<E: Field + Ring> Stage2PrefixCache<E> {
-    /// Range-image message of round 0, including the batching coefficient.
+    /// Digit-range message of round 0, including the batching coefficient.
     pub(super) fn round0_norm_poly(&self) -> UnivariatePoly<E> {
         let norm_q = add_quadratic_coeffs(
             scale_quadratic_coeffs(self.norm_x_row_coeffs[0], E::one() - self.tau1),
@@ -106,7 +106,7 @@ impl<E: Field + Ring> Stage2PrefixCache<E> {
         UnivariatePoly::new(coeffs.to_vec())
     }
 
-    /// Range-image message of round 1 after challenge `r0`, including the
+    /// Digit-range message of round 1 after challenge `r0`, including the
     /// batching coefficient.
     pub(super) fn round1_norm_poly(&self, r0: E) -> UnivariatePoly<E> {
         let norm_y_values: [E; 3] =

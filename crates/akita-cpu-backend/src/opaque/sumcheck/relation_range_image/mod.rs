@@ -63,7 +63,7 @@
 //! `range_image_evaluation`
 //! `  = sum_z eq(stage1_point, z) * [w(z) * (w(z) + 1)]`
 //!
-//! for the multilinear extension of the pointwise Boolean digit-range table. Away from
+//! for the multilinear extension of the pointwise Boolean range-image table. Away from
 //! Boolean points this is not generally `w(stage1_point) * (w(stage1_point) + 1)`.
 //! With `gamma = batching_coeff`, the
 //! identity below shows the EvaluationTrace case before adding the response-norm

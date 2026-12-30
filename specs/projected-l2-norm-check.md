@@ -483,9 +483,10 @@ after the pool decode.
     streams. Each band tries its own topology first: two layers from 10,
     `12×(15,16,14)` from 14, `12×(15,18,18,14)` from 18, five layers from 22
     and six from 26. Then it tries the own topologies of the earlier bands
-    down to 18's, which are shallower and admit larger caps under the
-    deterministic `i64` bound (at band 26 the five-layer topology, though its
-    lift headroom is smaller than the six-layer one's), and last, from 14 on,
+    down to 18's, which are shallower and admit larger cell bounds `X_j`
+    under the deterministic `i64` bound (at band 26, `12×(15,18,18,18,14)`
+    and then `12×(15,18,18,14)`; the five-layer one has less lift headroom
+    than the six-layer one), and last, from 14 on,
     `12×(15,22,22,14)` for its lift headroom, so that every band from 14 on
     admits what that topology admits.
 
