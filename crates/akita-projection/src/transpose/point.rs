@@ -7,7 +7,7 @@ use super::check_eval_inputs;
 use super::selectors::{
     accum_selector_field_rows, reduce_limbs, SelectorIndex, SelectorLuts, TILE,
 };
-use crate::core::{TernaryCore, PROJECTION_CHACHA_ROUNDS};
+use crate::core::{Projection, TernaryCore, PROJECTION_CHACHA_ROUNDS};
 use crate::kernels::chacha::{fill_at, ChaChaScratch};
 use crate::kernels::{accum_selector_limb_rows, Backend};
 use crate::plan::ProjectionPlan;
@@ -70,6 +70,67 @@ pub fn eval_transpose_at_point<F: Field + 'static>(
     lambda: &[F],
     r: &[F],
 ) -> Result<F, AkitaError> {
+    eval_point(plan, CoreSource::Seed(seed), lambda, r)
+}
+
+impl Projection {
+    /// Evaluate `MLE(Pi^T lambda)(r)` using this pre-sampled [`Projection`].
+    /// The point uses Akita's little-endian bit order (`r[0]` binds the least
+    /// significant bit).
+    ///
+    /// This evaluator avoids allocating a full-domain vector.
+    ///
+    /// # Errors
+    ///
+    /// - Returns [`AkitaError::InvalidSetup`] if the characteristic of `F` differs
+    ///   from the projection plan's modulus.
+    /// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != self.plan().num_outputs()`.
+    /// - Returns [`AkitaError::InvalidPointDimension`] if `r.len() != self.plan().nu_z() as usize`.
+    pub fn eval_transpose_at_point<F: Field + 'static>(
+        &self,
+        lambda: &[F],
+        r: &[F],
+    ) -> Result<F, AkitaError> {
+        eval_point(&self.plan(), CoreSource::Sampled(self.cores()), lambda, r)
+    }
+}
+
+enum CoreSource<'a> {
+    Seed([u8; 32]),
+    Sampled(&'a [TernaryCore]),
+}
+
+enum LayerSelectors<'a> {
+    Sampled(&'a [u8]),
+    Stream([u8; 32]),
+}
+
+impl CoreSource<'_> {
+    fn layer<'a>(&'a self, plan: &ProjectionPlan, layer: usize) -> LayerSelectors<'a> {
+        match self {
+            Self::Seed(seed) => LayerSelectors::Stream(TernaryCore::layer_key(
+                seed,
+                layer,
+                plan.groups(),
+                plan.widths()[layer],
+                if layer == 0 {
+                    1
+                } else {
+                    plan.widths()[layer - 1]
+                },
+                plan.radices()[layer],
+            )),
+            Self::Sampled(cores) => LayerSelectors::Sampled(&cores[layer].bytes),
+        }
+    }
+}
+
+fn eval_point<F: Field + 'static>(
+    plan: &ProjectionPlan,
+    source: CoreSource<'_>,
+    lambda: &[F],
+    r: &[F],
+) -> Result<F, AkitaError> {
     check_eval_inputs(plan, lambda)?;
     let expected = plan.nu_z() as usize;
     if r.len() != expected {
@@ -78,20 +139,6 @@ pub fn eval_transpose_at_point<F: Field + 'static>(
             actual: r.len(),
         });
     }
-    let layer_key = |layer: usize| {
-        TernaryCore::layer_key(
-            &seed,
-            layer,
-            plan.groups(),
-            plan.widths()[layer],
-            if layer == 0 {
-                1
-            } else {
-                plan.widths()[layer - 1]
-            },
-            plan.radices()[layer],
-        )
-    };
 
     // The validated plan fixes every core dimension and partitions the point
     // into contiguous digits, starting with the least significant layer.
@@ -112,23 +159,33 @@ pub fn eval_transpose_at_point<F: Field + 'static>(
             radix,
             eq: &eq,
         };
-        luts.rebuild(c_out, &boundary, SelectorIndex::Byte);
-        boundary = contraction.stream(&layer_key(layer), &luts);
+        boundary = match source.layer(plan, layer) {
+            LayerSelectors::Sampled(core) => {
+                contraction.contract_sampled(core, &boundary, c_out, &mut luts)
+            }
+            LayerSelectors::Stream(key) => {
+                luts.rebuild(c_out, &boundary, SelectorIndex::Byte);
+                contraction.stream(&key, &luts)
+            }
+        };
     }
 
     let (lo, hi) = remaining.split_at(remaining.len().min(TILE.trailing_zeros() as usize));
     let eq_lo = EqPolynomial::evals(lo)?;
     let eq_hi = EqPolynomial::evals(hi)?;
+    let radix = plan.radices()[0];
     let c_out = plan.widths()[0];
     luts.rebuild(c_out, &boundary, SelectorIndex::Byte);
-    let rows = boundary.len() / c_out * c_out.div_ceil(4);
-    Ok(stream_layer_zero(
-        &layer_key(0),
-        &luts,
-        rows,
-        plan.radices()[0],
-        (&eq_lo, &eq_hi),
-    ))
+    let value = match source.layer(plan, 0) {
+        LayerSelectors::Sampled(core) => dot_tiles(&eq_lo, &eq_hi, |start, out| {
+            luts.contract(core, radix, start, out)
+        }),
+        LayerSelectors::Stream(key) => {
+            let rows = boundary.len() / c_out * c_out.div_ceil(4);
+            stream_layer_zero(&key, &luts, rows, radix, (&eq_lo, &eq_hi))
+        }
+    };
+    Ok(value)
 }
 
 /// The contraction of one upper layer of every group: output `g·c_in + c` is
@@ -145,6 +202,35 @@ struct UpperLayer<'a, F> {
 impl<F: Field + 'static> UpperLayer<'_, F> {
     fn width(&self) -> usize {
         self.c_in * self.radix
+    }
+
+    /// The contraction from the sampled `core`, one group at a time.
+    fn contract_sampled(
+        &self,
+        core: &[u8],
+        boundary: &[F],
+        c_out: usize,
+        luts: &mut SelectorLuts<F>,
+    ) -> Vec<F> {
+        let width = self.width();
+        let group_bytes = self.rows * width;
+        let mut next = Vec::with_capacity(self.groups * self.c_in);
+        let mut tile = [F::zero(); TILE];
+        for (group, weights) in boundary.chunks_exact(c_out).enumerate() {
+            luts.rebuild(c_out, weights, SelectorIndex::Byte);
+            let group_selectors = &core[group * group_bytes..][..group_bytes];
+            next.extend((0..self.c_in).map(|channel| {
+                let mut sum = F::zero();
+                for (part, eq) in self.eq.chunks(TILE).enumerate() {
+                    let tile = &mut tile[..eq.len()];
+                    let start = channel * self.radix + part * TILE;
+                    luts.contract(group_selectors, width, start, tile);
+                    sum += dot_product(tile, eq);
+                }
+                sum
+            }));
+        }
+        next
     }
 
     /// The contraction from the selectors streamed from `key`, with `luts`
@@ -392,4 +478,19 @@ fn fold_units<R: Send>(
     #[cfg(not(feature = "verifier-parallel"))]
     let folded = (0..count).fold(zero(), step);
     folded
+}
+
+fn dot_tiles<F: Field + 'static>(
+    eq_lo: &[F],
+    eq_hi: &[F],
+    mut fill_tile: impl FnMut(usize, &mut [F]),
+) -> F {
+    let mut scratch = [F::zero(); TILE];
+    let tile = &mut scratch[..eq_lo.len()];
+    let mut total = F::zero();
+    for (hi, &weight) in eq_hi.iter().enumerate() {
+        fill_tile(hi * eq_lo.len(), tile);
+        total += weight * dot_product(tile, eq_lo);
+    }
+    total
 }

@@ -17,7 +17,7 @@ use akita_params::{
     ProjectedL2Shape, ProjectedSquareSet, SquareSetCells, WitnessCoeffBound,
 };
 use akita_projection::transpose::PreparedTranspose;
-use akita_projection::{eval_transpose_at_point, Projection};
+use akita_projection::{eval_transpose_at_point, eval_transpose_slab, Projection};
 use akita_types::{ProjectedL2LevelShifts, ProjectedL2Message, ProjectedL2Terms};
 use jolt_field::{Field, Prime128Offset6A23801F as F, Ring};
 use levels::{derive, level, odd_parts_level, plane_parts_level, Level};
@@ -118,11 +118,7 @@ fn assert_message_matches_its_definitions(
         for _ in 0..2 {
             let lambda = random_field(rng, plan.num_outputs());
             let mut transpose = vec![F::from_u64(0); plan.domain_len()];
-            PreparedTranspose::new(Projection::sample(plan, SEED), &lambda)
-                .unwrap()
-                .evaluator()
-                .eval_slab(0, &mut transpose)
-                .unwrap();
+            eval_transpose_slab(&plan, SEED, &lambda, 0, &mut transpose).unwrap();
             let point = random_field(rng, shape.domain_vars());
             assert_eq!(
                 multilinear_eval(&transpose, &point).unwrap(),

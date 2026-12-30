@@ -743,4 +743,96 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn forward_matches_dense_columns_directly() {
+        for (modulus, cap) in [
+            (crate::Q128_MODULUS, 1000),
+            (crate::Q64_MODULUS, 1000),
+            (crate::Q128_MODULUS, ABOVE_LANES),
+            (crate::Q64_MODULUS, ABOVE_LANES),
+        ] {
+            let plan = ProjectionPlan::select_for_modulus(modulus, 10, 1u128 << 50, cap as u64, 40)
+                .unwrap();
+            let proj = Projection::sample(plan, [0x33; 32]);
+            if cap == ABOVE_LANES {
+                assert_eq!(lanes::lane_layers(&proj), 0, "modulus {modulus}");
+            }
+            let z = deterministic_z(700, cap, 99);
+            let mut expected = vec![0i128; plan.num_outputs()];
+            for (idx, &zi) in z.iter().enumerate() {
+                for (acc, c) in expected.iter_mut().zip(proj.column_i128(idx)) {
+                    *acc += c * i128::from(zi);
+                }
+            }
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|v| i64::try_from(v).unwrap())
+                .collect();
+            assert_eq!(proj.project_and_l2_sq_i32(&z).unwrap().0, expected);
+            for backend in BACKENDS.into_iter().filter(|b| b.is_available()) {
+                let (actual, _) = proj
+                    .project_and_l2_sq_i32_with_backend(&z, backend)
+                    .unwrap();
+                assert_eq!(actual, expected, "{backend:?} modulus {modulus} cap {cap}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual M4 Max release benchmark; run with --release -- --ignored --nocapture"]
+    fn bench_m4_max_nu22_and_nu24() {
+        use jolt_field::{Prime128Offset6A23801F as F, Ring, Zero};
+        use std::time::Instant;
+
+        for (nu_z, active_len, h_z, z_cap) in [
+            (22u32, 2_880_000usize, 1u128 << 67, 73_000_000u64),
+            (22u32, 1usize << 22, 1u128 << 67, 73_000_000u64),
+            (24u32, 13_490_000usize, 1u128 << 70, 113_000_000u64),
+            (24u32, 1usize << 24, 1u128 << 70, 113_000_000u64),
+        ] {
+            let plan = ProjectionPlan::select(nu_z, h_z, z_cap, 40).unwrap();
+            let seed = [0x42; 32];
+            let z = deterministic_z(active_len, 10_000_000, 0xCAFE_BABE);
+
+            // Warmup + measure end-to-end (including ChaCha12 sampling).
+            let _ = project_and_l2_sq_i32(&plan, seed, &z).unwrap();
+            let iters = 5;
+            let t0 = Instant::now();
+            let mut sink_bz = 0u128;
+            for _ in 0..iters {
+                let (y, bz) = project_and_l2_sq_i32(&plan, seed, &z).unwrap();
+                sink_bz ^= bz ^ (y[0] as u128);
+            }
+            let fwd_ms = t0.elapsed().as_secs_f64() * 1e3 / (iters as f64);
+
+            // Measure verifier eval_transpose_at_point (1T, including ChaCha12 sampling).
+            let lambda: Vec<F> = (0..plan.num_outputs())
+                .map(|i| F::from_u64(3 + 17 * (i as u64)))
+                .collect();
+            let r: Vec<F> = (0..nu_z)
+                .map(|i| F::from_u64(101 + 29 * (i as u64)))
+                .collect();
+            let _ = crate::eval_transpose_at_point(&plan, seed, &lambda, &r).unwrap();
+            let v_iters = 50;
+            let tv0 = Instant::now();
+            let mut v_acc = F::zero();
+            for _ in 0..v_iters {
+                v_acc += crate::eval_transpose_at_point(&plan, seed, &lambda, &r).unwrap();
+            }
+            let vfy_ms = tv0.elapsed().as_secs_f64() * 1e3 / (v_iters as f64);
+
+            // Also measure eval_transpose_at_point with pre-sampled cores.
+            let proj = Projection::sample(plan, seed);
+            let tv1 = Instant::now();
+            for _ in 0..v_iters {
+                v_acc += proj.eval_transpose_at_point(&lambda, &r).unwrap();
+            }
+            let vfy_nosample_ms = tv1.elapsed().as_secs_f64() * 1e3 / (v_iters as f64);
+
+            std::println!(
+                "nu_z={nu_z:2} active={active_len:10} | fwd={fwd_ms:7.2} ms | vfy_total={vfy_ms:6.3} ms (eval_only={vfy_nosample_ms:6.3} ms) | sink={sink_bz:#x} v={v_acc:?}"
+            );
+        }
+    }
 }

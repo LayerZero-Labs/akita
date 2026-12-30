@@ -29,19 +29,6 @@ fn field_from_i64(v: i64) -> F {
     }
 }
 
-/// `(Pi^T lambda)[start..start + out.len()]` from the projection `seed` samples.
-fn eval_slab<G: Field + 'static>(
-    plan: ProjectionPlan,
-    seed: [u8; 32],
-    lambda: &[G],
-    start: usize,
-    out: &mut [G],
-) -> Result<(), AkitaError> {
-    PreparedTranspose::new(Projection::sample(plan, seed), lambda)?
-        .evaluator()
-        .eval_slab(start, out)
-}
-
 fn deterministic_field_vec(len: usize, seed: u64) -> Vec<F> {
     let mut s = seed | 1;
     (0..len)
@@ -88,8 +75,7 @@ fn transpose_inner_product_and_verifier_mle_identities_hold() {
 
         // 2. Streaming transpose in odd, unaligned slabs to stress fiber/a2 cache boundaries!
         let mut full_w = vec![F::zero(); n];
-        let prepared = PreparedTranspose::new(Projection::sample(plan, seed), &lambda).unwrap();
-        let mut evaluator = prepared.evaluator();
+        let mut evaluator = TransposeEvaluator::from_seed(plan, seed, &lambda).unwrap();
         let slab_sizes = [13usize, 257, 1024, 333, 4096];
         let mut pos = 0usize;
         let mut step = 0usize;
@@ -101,6 +87,13 @@ fn transpose_inner_product_and_verifier_mle_identities_hold() {
             pos += take;
             step += 1;
         }
+
+        // Cross-check free function `eval_transpose_slab` on an unaligned mid-domain slice.
+        let mid_start = n / 3 + 7;
+        let mid_len = 519.min(n - mid_start);
+        let mut mid_slab = vec![F::zero(); mid_len];
+        eval_transpose_slab(&plan, seed, &lambda, mid_start, &mut mid_slab).unwrap();
+        assert_eq!(mid_slab, full_w[mid_start..mid_start + mid_len]);
 
         // Identity 1: <lambda, Pi z> == <Pi^T lambda, z>
         let rhs: F = full_w[..z.len()]
@@ -117,6 +110,13 @@ fn transpose_inner_product_and_verifier_mle_identities_hold() {
         assert_eq!(
             actual_eval, expected_eval,
             "verifier MLE eval mismatch at nu_z={nu_z}"
+        );
+        assert_eq!(
+            Projection::sample(plan, seed)
+                .eval_transpose_at_point(&lambda, &r)
+                .unwrap(),
+            expected_eval,
+            "materialized MLE eval mismatch at nu_z={nu_z}",
         );
     }
 }
@@ -181,10 +181,16 @@ fn transpose_point_matches_second_tile_at_nu_z_22() {
     point[..low_bits].copy_from_slice(&deterministic_field_vec(low_bits, 256));
     point[low_bits] = F::one();
     let mut slab = vec![F::zero(); tile];
-    eval_slab(plan, seed, &lambda, tile, &mut slab).unwrap();
+    eval_transpose_slab(&plan, seed, &lambda, tile, &mut slab).unwrap();
     let expected = mle_eval_le_reference(&slab, &point[..low_bits]);
     assert_eq!(
         eval_transpose_at_point(&plan, seed, &lambda, &point).unwrap(),
+        expected,
+    );
+    assert_eq!(
+        Projection::sample(plan, seed)
+            .eval_transpose_at_point(&lambda, &point)
+            .unwrap(),
         expected,
     );
 }
@@ -216,6 +222,10 @@ fn transpose_point_matches_column_in_second_upper_tile() {
         eval_transpose_at_point(&plan, seed, &lambda, &point).unwrap(),
         expected
     );
+    assert_eq!(
+        projection.eval_transpose_at_point(&lambda, &point).unwrap(),
+        expected
+    );
 }
 
 #[test]
@@ -231,14 +241,17 @@ fn transpose_supports_q64_and_ext2_fields() {
         .collect();
     let r: Vec<_> = (2..12).map(G::from_u64).collect();
     let mut slab = vec![G::zero(); plan.domain_len()];
-    PreparedTranspose::new(&projection, &lambda)
+    TransposeEvaluator::new(projection.clone(), &lambda)
         .unwrap()
-        .evaluator()
         .eval_slab(0, &mut slab)
         .unwrap();
     let expected = mle_eval_le_reference(&slab, &r);
     assert_eq!(
         eval_transpose_at_point(&plan, seed, &lambda, &r).unwrap(),
+        expected
+    );
+    assert_eq!(
+        projection.eval_transpose_at_point(&lambda, &r).unwrap(),
         expected
     );
 
@@ -249,14 +262,16 @@ fn transpose_supports_q64_and_ext2_fields() {
         .map(|i| G2::new(G::from_u64(i), G::from_u64(i + 5)))
         .collect();
     let mut slab_ext = vec![G2::zero(); plan.domain_len()];
-    PreparedTranspose::new(&projection, &lambda_ext)
-        .unwrap()
-        .evaluator()
-        .eval_slab(0, &mut slab_ext)
-        .unwrap();
+    eval_transpose_slab(&plan, seed, &lambda_ext, 0, &mut slab_ext).unwrap();
     let expected_ext = mle_eval_le_reference(&slab_ext, &r_ext);
     assert_eq!(
         eval_transpose_at_point(&plan, seed, &lambda_ext, &r_ext).unwrap(),
+        expected_ext
+    );
+    assert_eq!(
+        projection
+            .eval_transpose_at_point(&lambda_ext, &r_ext)
+            .unwrap(),
         expected_ext
     );
 }
@@ -270,12 +285,29 @@ fn transpose_rejects_mismatched_field_modulus() {
         let projection = Projection::sample(plan, seed);
         let lambda = vec![G::one(); plan.num_outputs()];
         let r = vec![G::one(); plan.nu_z() as usize];
+        let mut slab = [G::zero(); 8];
         assert!(matches!(
             eval_transpose_at_point(&plan, seed, &lambda, &r),
             Err(AkitaError::InvalidSetup(_))
         ));
         assert!(matches!(
+            projection.eval_transpose_at_point(&lambda, &r),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(matches!(
+            eval_transpose_slab(&plan, seed, &lambda, 0, &mut slab),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(matches!(
             PreparedTranspose::new(&projection, &lambda),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(matches!(
+            TransposeEvaluator::new(projection, &lambda),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(matches!(
+            TransposeEvaluator::from_seed(plan, seed, &lambda),
             Err(AkitaError::InvalidSetup(_))
         ));
     }
@@ -345,6 +377,50 @@ fn batched_limb_kernels_match_portable_across_row_and_column_tails() {
 }
 
 #[test]
+#[ignore = "single-threaded release timing for the two verifier entry points"]
+fn bench_verifier_transpose() {
+    use core::hint::black_box;
+    use std::time::{Duration, Instant};
+
+    const SAMPLES: usize = 101;
+    for nu_z in [18, 20, 22, 24] {
+        let plan = ProjectionPlan::select(nu_z, 1u128 << 60, 1_000_000, 40).unwrap();
+        let seed = [0x42; 32];
+        let lambda = deterministic_field_vec(plan.num_outputs(), 1000);
+        let r = deterministic_field_vec(nu_z as usize, 2000);
+        let streaming =
+            || black_box(eval_transpose_at_point(&plan, black_box(seed), &lambda, &r).unwrap());
+        let materialized = || {
+            black_box(
+                Projection::sample(plan, black_box(seed))
+                    .eval_transpose_at_point(&lambda, &r)
+                    .unwrap(),
+            )
+        };
+        for _ in 0..10 {
+            assert_eq!(streaming(), materialized());
+        }
+        let mut stream_times = [Duration::ZERO; SAMPLES];
+        let mut sampled_times = [Duration::ZERO; SAMPLES];
+        for (stream_time, sample_time) in stream_times.iter_mut().zip(&mut sampled_times) {
+            let start = Instant::now();
+            streaming();
+            *stream_time = start.elapsed();
+            let start = Instant::now();
+            materialized();
+            *sample_time = start.elapsed();
+        }
+        stream_times.sort_unstable();
+        sampled_times.sort_unstable();
+        std::println!(
+            "nu_z={nu_z} streaming={:.3} us materialized={:.3} us",
+            stream_times[SAMPLES / 2].as_secs_f64() * 1e6,
+            sampled_times[SAMPLES / 2].as_secs_f64() * 1e6,
+        );
+    }
+}
+
+#[test]
 fn transpose_rejects_mismatched_dimensions() {
     let plan = ProjectionPlan::select(10, 1u128 << 50, 1000, 40).unwrap();
     let seed = [0x99; 32];
@@ -365,12 +441,12 @@ fn transpose_rejects_mismatched_dimensions() {
         })
     ));
     assert!(matches!(
-        PreparedTranspose::new(Projection::sample(plan, seed), &bad_lambda),
+        TransposeEvaluator::from_seed(plan, seed, &bad_lambda),
         Err(AkitaError::InvalidSize { .. })
     ));
     let mut buf = vec![F::zero(); 10];
     assert!(matches!(
-        eval_slab(plan, seed, &good_lambda, 1020, &mut buf),
+        eval_transpose_slab(&plan, seed, &good_lambda, 1020, &mut buf),
         Err(AkitaError::InvalidSize { .. })
     ));
 }
@@ -384,12 +460,14 @@ fn folds_match_point_evaluation_with_boolean_suffix() {
     type G2 = Ext2<G>;
     type G4 = FpExt4<G>;
     fn check<E: Field + 'static>(plan: ProjectionPlan, lambda: &[E], point: &[E]) {
-        let seed = [0x4b; 32];
-        let projection = Projection::sample(plan, seed);
+        let projection = Projection::sample(plan, [0x4b; 32]);
         let nu_z = plan.nu_z() as usize;
-        let prepared = PreparedTranspose::new(&projection, lambda).unwrap();
         let mut cells = vec![E::zero(); plan.domain_len()];
-        prepared.evaluator().eval_slab(0, &mut cells).unwrap();
+        TransposeEvaluator::new(projection.clone(), lambda)
+            .unwrap()
+            .eval_slab(0, &mut cells)
+            .unwrap();
+        let prepared = PreparedTranspose::new(&projection, lambda).unwrap();
         let mut folds = prepared.folds();
         for k in 0..=nu_z {
             assert_eq!(folds.bound(), k);
@@ -407,7 +485,7 @@ fn folds_match_point_evaluation_with_boolean_suffix() {
                     .map(|bit| E::from_u64(((block >> bit) & 1) as u64))
                     .collect();
                 let full: Vec<E> = prefix.iter().chain(&bits).copied().collect();
-                let expected = eval_transpose_at_point(&plan, seed, lambda, &full).unwrap();
+                let expected = projection.eval_transpose_at_point(lambda, &full).unwrap();
                 assert_eq!(dense(block), expected, "nu_z {nu_z}, k {k}, block {block}");
             }
             let spread: Vec<usize> = (0..blocks).step_by((blocks / 40).max(1)).collect();
@@ -544,7 +622,7 @@ fn fallback_topologies_split_upper_layer_rows_at_q64() {
             .collect();
         let r: Vec<_> = (0..10u64).map(|i| G::from_u64(i * 11 + 2)).collect();
         let mut slab = vec![G::zero(); plan.domain_len()];
-        eval_slab(plan, seed, &lambda, 0, &mut slab).unwrap();
+        eval_transpose_slab(&plan, seed, &lambda, 0, &mut slab).unwrap();
         assert_eq!(
             eval_transpose_at_point(&plan, seed, &lambda, &r).unwrap(),
             mle_eval_le_reference(&slab, &r),
