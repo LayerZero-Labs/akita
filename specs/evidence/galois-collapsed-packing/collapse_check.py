@@ -77,6 +77,12 @@ def run(q, k, s, rho, n_pos, n_blk, n_claims, seed, basis):
 
     E0 = [0] * k
     E1 = [1] + [0] * (k - 1)
+    # multiplication by a basis element has at most two nonzero entries per column
+    for b1 in range(k):
+        for b2 in range(k):
+            unit1 = [1 if i == b1 else 0 for i in range(k)]
+            unit2 = [1 if i == b2 else 0 for i in range(k)]
+            assert sum(1 for c in e_mul(unit1, unit2) if c) <= 2
 
     def e_pow(a, n):
         r, base = E1, a
@@ -207,7 +213,8 @@ def run(q, k, s, rho, n_pos, n_blk, n_claims, seed, basis):
 
     p = [L_existing(f[i]) for i in range(n_pairs)]
     # claim batching coefficients gamma_claim, drawn before the collapse
-    g_claim = [e_rand() for _ in range(n_claims)]
+    # a fold with a single claim draws nothing and uses the coefficient 1
+    g_claim = [E1] if n_claims == 1 else [e_rand() for _ in range(n_claims)]
     u = [e_mul(g_claim[i // n_blk], wB[i % n_blk]) for i in range(n_pairs)]
     v_claims = [e_sum(e_mul(wB[blk], e_mul(wT[j], p[cl * n_blk + blk][j]))
                       for blk in range(n_blk) for j in range(s)) for cl in range(n_claims)]
@@ -268,44 +275,66 @@ def run(q, k, s, rho, n_pos, n_blk, n_claims, seed, basis):
             assert M[a][b] == e_sum(e_mul(om[b][j], frob(D[(a - b) % k][j], -a)) for j in range(s))
     assert e_sum(frob(M[r][r], r) for r in range(k)) == v, "trace split fails"
 
-    # ---- binary-tree collapse -------------------------------------------------
-    rounds = log(k)
-    A = [M[r][r] for r in range(k)]
-    sent = A[:-1]
-    # verifier reconstructs the last diagonal value
-    last = frob(e_sub(v, e_sum(frob(sent[r], r) for r in range(k - 1))), -(k - 1))
-    assert last == A[-1]
-    claims = sent + [last]
-    # node j at a round is a linear combination of branches; track its coefficient vector
-    nodes = [[E1 if r == j else E0 for r in range(k)] for j in range(k)]
+    # ---- one-round collapse ---------------------------------------------------
+    # Nodes t_n = n in the prime field, 0 <= n <= 2k - 2. L_r is the Lagrange
+    # basis over t_0..t_(k-1). H(T) = <sum_r L_r(T) lambda^(r), sum_r L_r(T) U^(r)>
+    # has degree at most 2k - 2 and H(t_r) = M[r][r].
+    assert q > 2 * k - 2
+
+    def const(c):
+        return e_scale(c % q, E1)
+
+    def lagrange(count, n, t):  # basis polynomial n over nodes 0..count-1, at t in E
+        num, den = E1, 1
+        for other in range(count):
+            if other != n:
+                num = e_mul(num, e_sub(t, const(other)))
+                den = den * (n - other) % q
+        return e_scale(pow(den, q - 2, q), num)
+
+    def branch_coefficients(t):
+        return [lagrange(k, r, t) for r in range(k)]
 
     def bil(na, nb):  # form of (functional node na, weight node nb)
         return e_sum(e_mul(e_mul(na[a], nb[b]), M[a][b]) for a in range(k) for b in range(k))
 
-    n_msgs = k - 1
-    t_list = []
-    for ell in range(rounds):
-        cross = [e_add(bil(nodes[2 * j], nodes[2 * j + 1]), bil(nodes[2 * j + 1], nodes[2 * j]))
-                 for j in range(len(nodes) // 2)]
-        n_msgs += len(cross)
+    def H(t):
+        node = branch_coefficients(t)
+        return bil(node, node)
+
+    A = [M[r][r] for r in range(k)]
+    assert all(H(const(r)) == A[r] for r in range(k))
+    diagonal = A[:-1]                                   # sent
+    extra = [H(const(n)) for n in range(k, 2 * k - 1)]  # sent
+    assert len(diagonal) + len(extra) == 2 * (k - 1)
+    # the prover's formula for the extra evaluations, with prime-field constants
+    for n in range(k, 2 * k - 1):
+        consts = [coords(iota(lagrange(k, r, const(n))))[0] for r in range(k)]
+        assert all(lagrange(k, r, const(n)) == const(consts[r]) for r in range(k))
+        assert extra[n - k] == e_sum(e_scale(consts[a] * consts[b] % q, M[a][b])
+                                     for a in range(k) for b in range(k))
+    # verifier: derive the last diagonal value, then interpolate at tau
+    last = frob(e_sub(v, e_sum(frob(diagonal[r], r) for r in range(k - 1))), -(k - 1))
+    assert last == A[-1]
+    values = diagonal + [last] + extra
+    tau = e_rand()
+    v_star = e_sum(e_mul(lagrange(2 * k - 1, n, tau), values[n]) for n in range(2 * k - 1))
+    kappa = branch_coefficients(tau)
+    assert v_star == bil(kappa, kappa), "collapse interpolation fails"
+    # a challenge that equals a node needs no special case
+    for n in range(2 * k - 1):
+        at_node = e_sum(e_mul(lagrange(2 * k - 1, i, const(n)), values[i]) for i in range(2 * k - 1))
+        assert at_node == values[n]
+    # a wrong diagonal value survives at most 2k - 2 challenges: the difference of
+    # the interpolants is a nonzero polynomial of degree at most 2k - 2
+    wrong = list(values)
+    wrong[0] = e_add(wrong[0], E1)
+    agree = 0
+    for _ in range(4 * k):
         t = e_rand()
-        t_list.append(t)
-        claims = [e_add(claims[2 * j], e_add(e_mul(t, cross[j]), e_mul(e_mul(t, t), claims[2 * j + 1])))
-                  for j in range(len(nodes) // 2)]
-        nodes = [[e_add(x, e_mul(t, y)) for x, y in zip(nodes[2 * j], nodes[2 * j + 1])]
-                 for j in range(len(nodes) // 2)]
-    assert n_msgs == 2 * (k - 1)
-    # kappa_r from the set bits of r, independently of the node updates
-    kappa = []
-    for r in range(k):
-        acc = E1
-        for ell in range(rounds):
-            if (r >> ell) & 1:
-                acc = e_mul(acc, t_list[ell])
-        kappa.append(acc)
-    assert kappa == nodes[0]
-    v_star = claims[0]
-    assert v_star == bil(kappa, kappa)
+        lhs = e_sum(e_mul(lagrange(2 * k - 1, n, t), wrong[n]) for n in range(2 * k - 1))
+        agree += lhs == H(t)
+    assert agree <= 2 * k - 2
 
     def T_kappa(x):
         return e_sum(e_mul(kappa[r], frob(x, -r)) for r in range(k))
@@ -470,7 +499,7 @@ if __name__ == "__main__":
     cases = [
         (13, 2, 8, 1, 2, 2, 1), (13, 2, 8, 2, 2, 4, 1), (29, 2, 16, 4, 2, 2, 2),
         (13, 4, 8, 1, 2, 2, 2), (13, 4, 16, 2, 2, 2, 1), (37, 4, 16, 1, 4, 2, 1),
-        (13, 8, 16, 2, 2, 2, 1), (5, 2, 8, 2, 2, 2, 2),
+        (29, 8, 16, 2, 2, 2, 1), (5, 2, 8, 2, 2, 2, 2),
     ]
     for idx, (q, k, s, rho, n_pos, n_blk, n_claims) in enumerate(cases):
         for basis in ("lagrange", "monomial"):
