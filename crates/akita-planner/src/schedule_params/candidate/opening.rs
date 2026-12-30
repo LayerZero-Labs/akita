@@ -1,7 +1,7 @@
 use super::*;
 
 /// Checked opening geometry considered by one planner candidate.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum PlannerOpeningCandidate {
     EvaluationTrace {
         challenge_config: FoldChallengeDistribution,

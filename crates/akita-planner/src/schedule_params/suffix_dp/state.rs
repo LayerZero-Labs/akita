@@ -156,6 +156,7 @@ pub(crate) struct ScheduleMemo {
     direct_insertion_order: VecDeque<ScheduleMemoKey>,
     prefixed_insertion_order: VecDeque<ScheduleMemoKey>,
     pub(super) setup_prefixes: SetupPrefixSearchCache,
+    pub(super) projected_forms: crate::schedule_params::ProjectedFormsCache,
 }
 
 pub(super) struct MemoEntry {
@@ -261,6 +262,7 @@ impl ScheduleMemo {
             direct_insertion_order: VecDeque::new(),
             prefixed_insertion_order: VecDeque::new(),
             setup_prefixes: SetupPrefixSearchCache::default(),
+            projected_forms: crate::schedule_params::ProjectedFormsCache::default(),
         }
     }
 
