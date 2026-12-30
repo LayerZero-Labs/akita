@@ -164,9 +164,14 @@ level the relation mode and the source encoding, per group the opening
 method, the subring dimension, the A-ring dimension, and the security
 route, and for the terminal the A-ring dimension, the route, and, from
 step 5, the opening method.
-The aggregate opening follows `catalog_policy_report`: one claim of arity
-`ceil(log2(in))` for the level's own witness, plus every polynomial of
-every preceding group at that group's arity. Every mode then requires:
+The aggregate opening has the arity `ceil(log2(in))` for the level's own
+witness and each preceding group's own arity. Its claim count is the sum
+of the serialized polynomial counts of all the level's groups, the
+level's own witness included. `catalog_policy_report` prices the
+reduction with one claim for the level's own witness. The two counts
+agree wherever the price is not zero: an evaluation-trace level is at
+level 2 or later, and a recursive witness group has one polynomial.
+Every mode then requires:
 
 - a catalog with at least one row and no repeated `(family, logical_key)`;
 - the same families in the catalog and in the artifact directory, and the
@@ -179,6 +184,13 @@ every preceding group at that group's arity. Every mode then requires:
   equal to the artifact's; the terminal's `input` equal to the artifact's;
   and the `fold_levels` column equal to the number of levels plus one;
 - a chunk count of at least one at every level;
+- a positive integer polynomial count in every artifact group, and the
+  count one in the witness group of every recursive level. The audit's
+  traversal (`crates/akita-schedules/src/traversal.rs`) replays a
+  recursive witness with one claim and reads the serialized count at the
+  root only. An artifact that stores another count there is therefore
+  rejected.
+  A root witness group keeps its serialized count;
 - `eor=` equal to the reduction's price for the aggregate opening of an
   evaluation-trace consumer with `k > 1`, and zero otherwise. The price is
   `16 (claims (k + 1) + 2 (arity - log2 k))` bytes
@@ -188,7 +200,8 @@ every preceding group at that group's arity. Every mode then requires:
 - for a record on the L2 route, the conditions of
   `selective_l2_inner_matrix` on the whole opening occurrence and a
   certified family: level 3 or later, one chunk, one group with one claim
-  (no setup prefix and no precommitted group), a fold basis of at least
+  (no setup prefix, no precommitted group, and one polynomial in the
+  witness group, by the serialized count), a fold basis of at least
   8, and a route dimension of 64 or 128. A terminal's level is the number
   of nonterminal levels. An L2 terminal that follows only levels 0 and 1
   is therefore rejected;
@@ -278,11 +291,15 @@ profile, kind (nonterminal fold or terminal), and A-ring dimension, and
 lists the L2 folds whose dimension is not the most common one of their
 profile.
 
+`--witness-polynomials` prints the number of witness groups by profile,
+kind (root or recursive level), and serialized polynomial count.
+
 ```text
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --rows
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --grinding-entries
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --l2-dimensions
+python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --witness-polynomials
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 4
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 5 --packing-only --exceptions specs/evidence/galois-collapsed-packing/step6-exceptions.tsv
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode final --exceptions specs/evidence/galois-collapsed-packing/step6-exceptions.tsv
@@ -291,8 +308,11 @@ python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --self-
 
 `opening-method-census-72d0519a4.txt` is the summary,
 `opening-method-grinding-entries-72d0519a4.txt` the `--grinding-entries`
-output, and `l2-dimensions-72d0519a4.txt` the `--l2-dimensions` output on
-`main` at `72d0519a4`. No evaluation-trace level of that
+output, `l2-dimensions-72d0519a4.txt` the `--l2-dimensions` output, and
+`witness-polynomials-72d0519a4.txt` the `--witness-polynomials` output on
+`main` at `72d0519a4`. On that commit 27 root witness groups have two
+polynomials (1 on fp32 and 26 on fp128), 7 have four (all on fp128), and
+all 593 recursive witness groups have one. No evaluation-trace level of that
 catalog opens a setup prefix; every reduction there therefore has one
 claim. Every L2 fold of that catalog opens one group: the L2 check above
 passes on every row. The L2 A matrices on that commit:
@@ -327,6 +347,10 @@ leftover `src=` or `eor=` field in final mode) it has these fixtures:
 | The same level with a prefix of arity 19 (`eor=704`) or three prefix polynomials (`eor=832`) | accepted |
 | An L2 record with fold basis 4, at a fold and at the terminal | rejected |
 | An L2 level that also opens a setup prefix (two groups) | rejected |
+| A level-3 L2 fold whose sole witness group stores two polynomials: an evaluation-trace fold in historical mode and at steps 2, 4, and 5; a packing fold at steps 4 and 5, under `--packing-only`, and in final mode | rejected |
+| A recursive witness group on the Linf route that stores two or four polynomials | rejected |
+| A root witness group that stores two or four polynomials | accepted, with the same counts and prices as the one-polynomial row |
+| A group whose polynomial count is zero, negative, or not an integer | rejected |
 | A witness record whose method, `s`, `d_A`, or route differs from its artifact group | rejected |
 | A level whose `rel=` or `src=` differs from the artifact's relation mode or source encoding | rejected |
 | A precommitted or setup-prefix record whose method, `s`, or `d_A` differs from its artifact group | rejected |
@@ -373,8 +397,10 @@ It checks three statements of the spec:
   evaluation-trace consumer with `k > 1` applies the transform and rounds
   again. A logical energy of 129 at `k = 4` gives 226 on `main` and 228
   under the spec. Over the logical energies below `2^18` and `k` in 2 and
-  4, the spec's value is never below `main`'s, and the largest ratio is
-  58/57. At `k = 1`, and for the local peak at every `k`, the two orders
+  4, the spec's value is never below `main`'s for the same logical
+  energy, and the largest ratio is 58/57. The script compares single
+  values at one consumer and claims no ordering across different
+  predecessor states. At `k = 1`, and for the local peak at every `k`, the two orders
   agree. Without the consumer's second rounding the value can fall below
   `main`'s (logical energy 100 at `k = 4`: 175 against 176).
 - *Modeled energy from the cap.* `M = floor(195 cap / (206 c))` for every
@@ -408,7 +434,12 @@ RSS (the maximum) and 100 for the proof length (the first run), and it
 retains the RSS of every run and the proof length of none. The spec's
 benchmark rule decides from medians and therefore requires a review
 report that retains both per run. The self-test covers the base
-behavior and the required one on stand-in functions.
+behavior and the required one on stand-in functions. The script reads
+the ordinary combined summary and not the review report. Its output
+therefore records the base report's behavior and can stay as it is after
+step 2. The step-2 PR's own reporting test reads the review report and
+checks both medians, the retained samples, and the maximum RSS of the
+ordinary report.
 
 ## Removal inventory
 

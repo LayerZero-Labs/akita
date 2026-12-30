@@ -553,6 +553,20 @@ Reduced evaluation, L2 route, and terminal:
       and keeps the truncation and tampering checks. A forced schedule
       with a reduced-evaluation packing fold gets the same truncation and
       tampering checks, and it stays after step 6.
+- [ ] Three more tests hold an assumption about the opening method that
+      a later step breaks. Each is migrated at the step named, and its
+      topology, challenge-hook, and proof-rejection coverage stays.
+
+      | Test | Assumption today | Treatment |
+      |---|---|---|
+      | `feasible_packing_dimension_ignores_infeasible_smaller_dimensions`, `adaptive_nv36_minimizes_setup_envelope_before_first_direct_setup`, and `adaptive_search_supports_direct_multi_chunk_policy` (`crates/akita-planner/src/test/adaptive_search.rs`) | every reduced-evaluation fold of the selected schedule uses `EvaluationTrace` | Step 4 replaces the assertion by the reduced-mode eligibility conditions of Invariant 10 (level 2 or later, one chunk, no incoming setup prefix, only setup-direct child edges) and allows either admitted method |
+      | `assert_w8r2_profile_shape` (`crates/akita-pcs/tests/distributed_setup_offload_e2e.rs`) | `packing_factor()` exists, and the W8R2 level-2 fold consumes the witness through `EvaluationTrace` | Step 2 replaces `packing_factor()` by the stride `rho` with the values the collapsed layout gives. The assertion on the level-2 method stays while the selected schedule keeps that method. If a regenerated catalog of step 4 or step 5 selects packing there, the test pins the method with the test-only constraint of the forced-schedule item below, and step 6 turns the assertion into the packing one |
+      | `catalog_binding_revalidates_recursive_setup_prefix_challenge_hook` (`crates/akita-planner/src/test/setup_prefix_challenge_hook.rs`) | the dynamic W8R2 search at 38 variables finds a setup prefix opened through `EvaluationTrace` | While `EvaluationTrace` exists, the test forces that case with the test-only constraint when the search stops selecting it. Step 6 keeps the same challenge-hook check on a setup prefix opened through packing |
+
+      The `packing_factor()` references must change at step 2, when the
+      accessor disappears. Whether a selection assertion changes at
+      step 4 or step 5 depends on which candidates win, and the step's
+      PR reports which of these tests it touched.
 - [ ] Each rejection site that
       [Packing under reduced evaluation](#packing-under-reduced-evaluation)
       lists has a test that fails at the base commit with that site's
@@ -838,7 +852,12 @@ frozen cap, and the integer envelope decision.
 loads `scripts/profile_bench_report.py` of the checked-out commit,
 combines three runs with the values 100, 120, and 101, and prints what
 the combined summary reports for peak RSS and proof length next to the
-median. After step 2 its output shows the median for both.
+median. This script records the base report's behavior. It reads the
+ordinary combined summary and not the review report. Its output can
+therefore stay as it is after step 2. Step 2 adds a reporting test that reads the
+new review report and checks that both medians are 101, that all three
+samples of each quantity are retained, and that the ordinary report
+still gives the maximum RSS ([Performance](#performance)).
 
 [`removal_inventory.py`](evidence/galois-collapsed-packing/removal_inventory.py)
 lists the files that step 6 deletes or renames with their line counts, and
@@ -980,7 +999,9 @@ stays in the ordinary report under its own name. The step-2 PR makes
 this change and adds a test to
 `scripts/tests/test_profile_bench_report.py`: three measured runs with
 the values 100, 120, and 101 for both quantities give the median 101 for
-both in the review report, where the combined summary of the base commit
+both in the review report, the review report retains all three samples
+of each quantity, and the ordinary report still gives the maximum RSS,
+120. The combined summary of the base commit
 gives 120 for the RSS and 100 for the proof length
 ([`benchmark_statistic_check.py`](evidence/galois-collapsed-packing/benchmark_statistic_check.py),
 checked in as `benchmark-statistic-72d0519a4.txt`). The samples and the
@@ -1181,7 +1202,7 @@ the benchmark under the same benchmark rule and the same decision rule.
   automated approval recorded under
   [Verification status](#verification-status) covered the collapse only.
   The reduced consistency row, the L2 route, the packing terminal, and
-  the removal were added afterwards. Three automated reviews have since
+  the removal were added afterwards. Four automated reviews have since
   read all five parts. Each returned `revise`, each rederived the
   honest-execution algebra, and none searched for attacks. None of them
   is an approval, and the security review of the statements below, by a
@@ -1413,8 +1434,20 @@ premises the review has to confirm.
   order of the source moments, the census's reading of the artifact's
   methods, the benchmark statistic for peak memory and proof length, two
   existing tests that the steps change, the diagnostics threshold, and
-  two statements of status. This revision answers them and has not been
-  reviewed.
+  two statements of status. The revision at `8f7980962` answered them.
+- A fourth full-scope automated review (`gpt-6.3-astra`, high effort, on
+  `8f7980962`) returned `revise` with one major finding and five minor
+  ones, and ambiguity 2.7 percent. It asked for no part to be removed and
+  judged all nine findings of the third review closed. It rederived the
+  honest-execution algebra and found no error, and it reproduced the
+  nine checked-in outputs byte for byte. It did not search for attacks.
+  Its major finding is that the census did not read the polynomial count
+  of a level's own witness group. Its minor findings concern a test
+  geometry that no admitted fold has, the description of the benchmark
+  evidence script, the scope of the comparison of the source moments
+  with `main`, the wording of Alternative 2, and three more existing
+  tests that the steps change. This revision answers them and has not
+  been reviewed.
 - Checked for this revision, with `opening_method_census.py` on `main`
   at `72d0519a4`: every policy record of the 126 catalog rows equals its
   artifact group in method, subring dimension, A-ring dimension, and
@@ -1423,6 +1456,16 @@ premises the review has to confirm.
   and the L2 A matrices by profile, kind, and dimension
   (`--l2-dimensions`). The summary and the grinding-entry output did not
   change.
+- Checked for this revision: the census took the claim count of a
+  level's own witness group as one without reading the serialized count.
+  It therefore could not show the one-polynomial condition of the
+  occurrence rule. The census now reads every group's serialized count,
+  requires a recursive witness group to be a singleton, and has
+  rejecting fixtures for a sole two-polynomial L2 witness at an
+  `EvaluationTrace` fold and at a packing fold, in step-5
+  `--packing-only` mode and in final mode. Its three earlier outputs on
+  `main` at `72d0519a4` did not change, and `--witness-polynomials`
+  adds the count of witness groups by polynomial count.
 - Checked for this revision, with `response_model_rules.py`: the two
   rounding orders of the source moments, the recovery of the modeled
   energy from the frozen cap, and the integer envelope decision
@@ -1443,8 +1486,9 @@ premises the review has to confirm.
   guide-matching functions; that `TerminalFoldParams::try_from_expanded_group`
   rejects an L2 group; `round_moment_up`, `from_components`, and the
   place where `next_source_moment` applies the tensor transform;
-  `combine_case_run_summaries`; the two tests of
-  [Acceptance Criteria](#acceptance-criteria) that step 4 changes; and
+  `combine_case_run_summaries`; the tests of
+  [Acceptance Criteria](#acceptance-criteria) that steps 2 and 4 change,
+  with the five test functions of the migration table; and
   the header comment and the fields of the binary verifier view.
 - Checked by reading code on `main` at `72d0519a4`, for this revision:
   every reader of the packing geometry's challenge configuration
@@ -2036,8 +2080,25 @@ The Stage 2 implementation MUST add every contribution to a physical lane
 into that lane's weight. It MUST NOT keep one contribution and drop the
 others, and it MUST NOT reject the overlap. A differential test compares
 the prepared Stage 2 weights with the dense weights of the reference model,
-lane by lane, on a fold with `k = 4`, `rho > 1`, and `slots > 1` together,
-and on each of the three conditions alone.
+lane by lane, on a fold with `k = 4`, `rho > 1`, and `slots > 1` together.
+The three conditions are not independent. `slots > 1` means `d_D > s`,
+and `d_A >= d_D`
+(`CommitmentRingDims::validate_role_projection`,
+`crates/akita-params/src/layout/ring_dims.rs`), hence `rho > 1`: no
+admitted fold has `slots > 1` alone. Under the step-2 admission
+`k s | d_A`, `k = 4` forces `rho >= 4`. The test therefore isolates each
+contribution with paired controls and does not ask for each condition
+alone:
+
+| `k` | `s` | `d_A` | `d_D` | What it isolates | From |
+|---|---|---|---|---|---|
+| 4 | 64 | 256 | 256 | all three conditions | step 2 |
+| 4 | 64 | 256 | 64 | the same fold with `slots = 1`: against the row above, the slot accumulation | step 2 |
+| 1 | 64 | 128 | 64 | the stride alone (`rho = 2`, `slots = 1`) | step 2 |
+| 4 | 64 | 64 | 64 | the extension degree alone (`rho = slots = 1`) | step 3 |
+| 1 | 64 | 128 | 128 | slot accumulation without the collapse | step 3 |
+
+Each step runs every row that its admission rule permits.
 
 #### Packing under reduced evaluation
 
@@ -2268,8 +2329,17 @@ L2-eligible when its level is at least 3, it opens exactly one group, that
 group has one polynomial, the fold has one chunk and no incoming setup
 prefix, and its fold basis is at least 8. A fold that opens a setup prefix
 or a precommitted group next to its witness is not eligible, whatever its
-witness group is. The terminal opens one group with one polynomial and
-one chunk by construction (`terminal_direct_suffix_cost`,
+witness group is. The polynomial count is the serialized count of the
+group. A recursive fold's witness group has one polynomial: the witness
+is the previous level's output, and the audit's traversal
+(`visit_schedule_groups`, `crates/akita-schedules/src/traversal.rs`)
+replays it with one claim and reads the serialized count at the root
+only. A root witness group can hold several polynomials. In the
+checked-in catalog 27 root witness groups have two polynomials, 7 have
+four, and every recursive witness group has one
+(`opening_method_census.py --witness-polynomials`, checked in as
+`witness-polynomials-72d0519a4.txt`). The terminal opens one group with
+one polynomial and one chunk by construction (`terminal_direct_suffix_cost`,
 `crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs`, rejects
 every other terminal). It is eligible when its level, which is the number
 of nonterminal levels, is at least 3 and its fold basis is at least 8.
@@ -2311,7 +2381,7 @@ From step 4 the rule is enforced at every boundary, for an
 | `SelectiveL2CandidateGeometry` and `selective_l2_inner_matrix` | The geometry gains the field `num_groups`: the number of groups the fold opens, with a setup prefix and every precommitted group counted. `num_claims` becomes the polynomial count of the whole occurrence. The function returns no matrix unless both are 1, next to its existing conditions. A caller that has a prefix or a preceding group passes the true counts and never a constant |
 | `append_selective_l2_candidates` | returns no candidate when the level search has an incoming setup prefix; builds L2 slices for the direct topology only and attaches no prefix to them (step 7 of the candidate rule) |
 | Guided reconstruction, `crates/akita-planner/src/schedule_params/suffix_dp/candidates.rs` | a guide that names the L2 route at an occurrence that is not L2-eligible is an error. The waiver of the rank rule for a guided L2 candidate waives the rank comparison and nothing else |
-| `validate_structure`, `crates/akita-params/src/schedule.rs` | rejects an L2 A route at a fold that is not L2-eligible, by the fold's level index, its group entries, its chunk count, and its fold basis, and at a terminal whose level is below 3 or whose fold basis is below 8 |
+| `validate_structure`, `crates/akita-params/src/schedule.rs` | rejects a recursive fold whose witness group has a serialized polynomial count other than one, on either route. Rejects an L2 A route at a fold that is not L2-eligible, by the fold's level index, its group entries with their serialized polynomial counts, its chunk count, and its fold basis, and at a terminal whose level is below 3 or whose fold basis is below 8 |
 | The schedule audit, `crates/akita-schedules/src/audit.rs` | passes the fold's group count and the polynomial count of the whole occurrence to `selective_l2_inner_matrix`, and rejects the schedule when the replay returns no matrix |
 | L2 grinding, `crates/akita-prover/src/protocol/fold_grind.rs` | unchanged: keeps its one-group check |
 
@@ -2981,20 +3051,39 @@ different numbers. From step 2 the order is this one:
    components become the next state by item 1. The tensor factor never
    enters a state.
 
-Compared with `main`, at fixed geometry and challenge configuration:
+For identical incoming logical components at a single consumer, the
+selected representations compare as follows. Write `R` for
+`round_moment_up`, `T` for the tensor transform, and `e` for the
+accumulated logical energy that the consumer receives:
 
-| Consumer | Selected moment under this order | Against `main` |
+```text
+main, any consumer with k > 1:   R(T(e))
+this order, packing:             R(e)
+this order, EvaluationTrace:     R(T(R(e)))
+```
+
+| Consumer | Selected moment under this order | Against `main`, same `e` |
 |---|---|---|
-| any consumer with `k = 1` | the state | equal: the transform is the identity and the rounding is idempotent |
-| packing, `k > 1` | the state | lower by the tensor factor, which is the correction this section makes |
-| `EvaluationTrace`, `k > 1` | the transform of the rounded state, rounded again | never lower, and higher where the second rounding moves the value |
+| any consumer with `k = 1` | `R(e)`, the state | equal: the transform is the identity and the rounding is idempotent |
+| packing, `k > 1` | `R(e)`, the state | `R(e)` against `R(T(e))`. Before rounding the model is lower by the tensor factor, which is the correction this section makes. The rounded values need not be in that exact ratio |
+| `EvaluationTrace`, `k > 1` | `R(T(R(e)))` | never lower, because `R` and `T` are monotone and `R(e) >= e`, and higher where the second rounding moves the value |
+
+The tensor factor describes the energy model before rounding, and the
+rounded comparison uses the three formulas. No ordering is claimed
+across different predecessor states. Item 3 makes a consumer's selected
+representation enter the logical components of its successor. An
+earlier change of consumer can therefore change the `e` that a later
+consumer receives. Fixed geometry and a fixed challenge configuration do not make
+the end-to-end state monotone against `main`'s. The `step2-` comparison
+measures that effect.
 
 The last row is a modeling change for the `EvaluationTrace` folds and
 terminals of fp32 and fp64, from step 2 until step 6 removes them. A
-logical energy of 129 at `k = 4` gives 226 on `main` and 228 under this
-order. Over the logical energies below `2^18` at `k` in `{2, 4}` the
-value is never below `main`'s, and its largest ratio to `main`'s is
-58/57
+logical energy of 129 at `k = 4` gives 226 on `main`, 130 at a packing
+consumer, and 228 at an `EvaluationTrace` consumer under this order.
+Over the logical energies below `2^18` at `k` in `{2, 4}` the
+`EvaluationTrace` value is never below `main`'s for the same `e`, and
+its largest ratio to `main`'s is 58/57
 ([`response_model_rules.py`](evidence/galois-collapsed-packing/response_model_rules.py),
 checked in as `response-model-rules-72d0519a4.txt`). The consumer's
 second rounding is what keeps the value from falling below `main`'s:
@@ -3709,11 +3798,19 @@ Every mode also checks what holds in every format:
   `16 * (claims * (k + 1) + 2 * (arity - log2 k))` bytes, with the claim
   count and the arity read from the artifact. A level that opens its
   witness and a setup prefix has two claims.
+- Every artifact group has a positive integer polynomial count, and the
+  witness group of every recursive level has the count one. The claim
+  count of a level is the sum of the serialized counts of all its
+  groups, the level's own witness included. A root witness group keeps
+  its serialized count.
 - A record on the L2 route meets the occurrence rule of
   [L2 route for packing folds](#l2-route-for-packing-folds): level 3 or
   later, one chunk, one group with one claim, a fold basis of at least 8,
-  and a certified family at the route's dimension. The terminal's level
-  is the number of nonterminal levels. A terminal that follows only
+  and a certified family at the route's dimension. The claim count is
+  the serialized one. A sole witness group that stores two polynomials
+  is therefore rejected, for an `EvaluationTrace` fold and for a packing
+  fold, in every mode and under `--packing-only`. The
+  terminal's level is the number of nonterminal levels. A terminal that follows only
   levels 0 and 1 is therefore at level 2 and is rejected on the L2
   route.
 - Every policy record equals its artifact group, and the terminal record
@@ -3723,7 +3820,9 @@ Every mode also checks what holds in every format:
 `--l2-dimensions` prints, in every mode, the number of A matrices on the
 L2 route by profile, kind (nonterminal fold or terminal), and A-ring
 dimension, and lists the L2 folds whose dimension is not the most common
-one of their profile.
+one of their profile. `--witness-polynomials` prints, in every mode, the
+number of witness groups by profile, kind (root or recursive level), and
+serialized polynomial count.
 
 The transition and final modes are tested on fixtures in the script's
 `--self-test` and not on a real catalog, because no catalog of those
@@ -3920,9 +4019,15 @@ The encodings change as follows.
    width. Building a second collapse depth is a complexity decision; this
    spec makes no measured claim about it.
 2. **Tail weights inside the functional.** Placing `V_r` in `lambda`
-   instead of `U` gives the same messages but makes the prover multiply in
-   `S` once per branch and pair. With `V_r` in `U`, the collapsed partial
-   opening comes from the uncollapsed one by coordinate maps alone.
+   instead of `U` gives a collapse message with the same count of
+   elements of `E` and the same interpolation degree. The transmitted
+   extra evaluations can differ: the entry `M[r][r']` then carries `V_r`
+   where the adopted table carries `V_(r')`. The diagonal values `A_r`
+   are the same, and the off-diagonal entries, which enter
+   `H(t_k), ..., H(t_(2k-2))`, need not agree. The alternative also
+   makes the prover multiply in `S` once per branch and pair. With `V_r`
+   in `U`, the collapsed partial opening comes from the uncollapsed one
+   by coordinate maps alone.
 3. **Binary-tree collapse.** The `k` branches are merged in `log2(k)`
    rounds. In each round the prover sends one cross term per pair of
    adjacent nodes and the verifier draws a challenge. It sends the same
@@ -4023,7 +4128,9 @@ The encodings change as follows.
     state would give up that bound for every profile, in order to keep
     the numbers of a consumer that step 6 deletes. The adopted order
     rounds the state and lets an `EvaluationTrace` consumer round a
-    second time, which never lowers its moment below `main`'s
+    second time. For identical incoming logical components at one
+    consumer, that never lowers its moment below `main`'s. No ordering is
+    claimed across different predecessor states
     ([Source encoding](#source-encoding)).
 
 ## Documentation
@@ -4083,7 +4190,9 @@ step, and reports the benchmark under the rule of
    logical source moments from this step, and the consumer applies the
    tensor transform in the numerical order of
    [Source encoding](#source-encoding); the two-consumer tests and the
-   rounding tests land here. The benchmark script gains the review
+   rounding tests land here. The tests that read `packing_factor()`
+   move to the stride ([Acceptance Criteria](#acceptance-criteria)).
+   The benchmark script gains the review
    report with the medians of peak memory and proof length
    ([Performance](#performance)), with its test.
 3. **Wider admission.** Change the admission predicate to `s | d_A` with no
@@ -4099,7 +4208,9 @@ step, and reports the benchmark under the rule of
    challenge configuration, the challenge dimension in the L2 candidate
    geometry and in the audit, the occurrence rule at every boundary of
    its table and for both methods, the L2 candidate rule with the
-   extended reference enumeration, the two changed tests, and the forced
+   extended reference enumeration, the reduced-opening and
+   method-selection test migrations listed under
+   [Acceptance Criteria](#acceptance-criteria), and the forced
    schedules. `EvaluationTrace` stays selectable. Regenerate the catalogs,
    check in the `step4-` files, and run the response diagnostics of
    [Source encoding](#source-encoding) for the fold groups.

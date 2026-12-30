@@ -32,11 +32,17 @@ and, from step 5, the opening method. Every mode requires:
   `extension_opening_reduction_proof_bytes` of the level's aggregate
   opening: `16 * (claims * (k + 1) + 2 * (arity - log2 k))`. A level that
   opens its witness and a setup prefix has two claims;
+- a positive integer polynomial count in every artifact group, and a count
+  of one in the witness group of every recursive level. The claim count of
+  a level is the sum of the serialized counts of all its groups, the
+  level's own witness included. A root witness group keeps its serialized
+  count, which can be above one;
 - for the L2 route, the conditions of `selective_l2_inner_matrix` on the
   whole opening occurrence: level 3 or later (the terminal's level is the
   number of nonterminal levels), one chunk, one group with one claim (no
-  setup prefix and no precommitted group), a fold basis of at least 8, and
-  a certified challenge family at the route's dimension;
+  setup prefix and no precommitted group, and one polynomial in the witness
+  group), a fold basis of at least 8, and a certified challenge family at
+  the route's dimension;
 - every policy record equal to its artifact group: the witness record to
   the level's last group and each `preN=` or `prefix=` record to the
   preceding group in the same position, in opening method, subring
@@ -305,13 +311,28 @@ def artifact_source(value, where):
     return f"tensor-k{variant[2]}"
 
 
+def polynomial_count(group, where):
+    """The serialized polynomial count of one artifact group."""
+    count = group["num_polynomials"]
+    if type(count) is not int or count < 1:
+        raise PolicyError(f"{where}: polynomial count {count!r} is not a positive integer")
+    return count
+
+
 def schedule_facts(schedule, rules, where):
     """What one `.aks` row says about its openings. Returns (levels,
     terminal).
 
-    The aggregate opening of a level follows `catalog_policy_report`: one
-    claim of arity `opening_vars(in)` for the level's own witness, plus the
-    polynomials of every preceding group at that group's arity.
+    The aggregate opening of a level has the arity `opening_vars(in)` for
+    the level's own witness and each preceding group's own arity. Its claim
+    count is the sum of the serialized polynomial counts of all its groups.
+    A recursive witness group has one polynomial: `visit_schedule_groups`
+    (`crates/akita-schedules/src/traversal.rs`) replays it with one claim
+    and reads the serialized count at the root only. An artifact that
+    stores another count there is rejected. `catalog_policy_report` prices
+    the reduction with one claim for the level's own witness. The two
+    counts agree wherever the price is not zero, because an
+    `EvaluationTrace` level is at level 2 or later.
 
     `records` lists the method, subring dimension, A-ring dimension, and
     route of every group, the level's own witness first and the preceding
@@ -324,6 +345,13 @@ def schedule_facts(schedule, rules, where):
             params = fold["params"]
             entries = params["groups"]["entries"]
             preceding = [entry["profile"]["group"] for entry in entries[:-1]]
+            counts = [
+                polynomial_count(entry["profile"]["group"], here) for entry in entries
+            ]
+            if index >= 1 and counts[-1] != 1:
+                raise PolicyError(
+                    f"{here}: a recursive witness group has {counts[-1]} polynomials, expected 1"
+                )
             witness_in = fold["input_witness_len"]
             relation = params["ring_relation_mode"]
             if relation not in RELATION_MODES:
@@ -344,7 +372,8 @@ def schedule_facts(schedule, rules, where):
                 "out": fold["output_witness_len"],
                 "chunks": params["witness_chunk"]["num_chunks"],
                 "groups": len(entries),
-                "claims": 1 + sum(group["num_polynomials"] for group in preceding),
+                "claims": sum(counts),
+                "witness_polynomials": counts[-1],
                 "arity": max([opening_vars(witness_in)] + [group["num_vars"] for group in preceding]),
                 "fold_basis": 1 << entries[-1]["opening"]["log_basis_open"],
                 "rel": RELATION_MODES[relation],
@@ -698,6 +727,7 @@ def row_census(family, proof_bytes, policy, rules, schedule):
         "reduction_grinding_entries": grinding_entries,
         "collapse_grinding_entries": (folds + 1) * int(k > 1),
         "l2_matrices": l2_matrices,
+        "witness_polynomials": [facts["witness_polynomials"] for facts in level_facts],
     }
 
 
@@ -885,6 +915,26 @@ def l2_dimension_report(rows):
                         minority.append(f"{row['family']}\t{row['logical_key']}\tL{level}\tdA={d_a}")
     lines += ["", "L2 folds at a dimension other than the most common one of their profile"]
     return lines + (minority or ["none"])
+
+
+def witness_polynomial_report(rows):
+    """Lines of `--witness-polynomials`: the witness groups by profile, kind
+    (root or recursive level), and serialized polynomial count."""
+    counts = {}
+    for row in rows:
+        for level, count in enumerate(row["witness_polynomials"]):
+            key = (row["profile"], "root" if level == 0 else "recursive", count)
+            counts[key] = counts.get(key, 0) + 1
+    lines = [
+        "Witness groups, by profile, kind, and serialized polynomial count",
+        "profile\tkind\tpolynomials\tcount",
+    ]
+    for profile in ("fp32", "fp64", "fp128"):
+        for kind in ("root", "recursive"):
+            for name, other, count in sorted(counts):
+                if (name, other) == (profile, kind):
+                    lines.append(f"{profile}\t{kind}\t{count}\t{counts[name, other, count]}")
+    return lines
 
 
 def summarize(values):
@@ -1098,6 +1148,14 @@ def set_matrix(level, route, d_a, index=-1):
     return edit
 
 
+def set_polynomials(level, count, index=-1):
+    """Edit: the serialized polynomial count of one artifact group."""
+    def edit(schedule):
+        entry = artifact_params(schedule, level)["groups"]["entries"][index]
+        entry["profile"]["group"]["num_polynomials"] = count
+    return edit
+
+
 def set_param(level, key, value):
     """Edit: one field of an artifact level's parameters. None deletes it."""
     def edit(schedule):
@@ -1140,6 +1198,10 @@ def catalog_rejects(records, artifacts, rules, fragment, packing_only=False, exc
         assert fragment in str(error), (fragment, str(error))
         return
     raise AssertionError(f"accepted a catalog that should fail with {fragment!r}")
+
+
+def by_mode_step(step):
+    return rules_for("transition", step)
 
 
 def self_test():
@@ -1446,6 +1508,69 @@ def self_test():
     rejects("fp64_dense", edited(row, set_terminal("opening_method", "EvaluationTrace")), final,
             "T: method=PACK, but its artifact row has ET")
 
+    # Polynomial counts. The claim count of a level is the sum of the
+    # serialized counts of all its groups. A root witness group can hold
+    # several polynomials. A recursive witness group holds one. An L2
+    # record whose sole group stores two polynomials is therefore rejected
+    # in every mode, for an `EvaluationTrace` fold and for a packing fold.
+    key = "final=20:1;precommitted="
+    try:
+        check_l2(3, 1, 1, 2, 16, 64, "x")
+    except PolicyError as error:
+        assert "one claim" in str(error), str(error)
+    else:
+        raise AssertionError("check_l2 accepted two claims")
+    check_l2(3, 1, 1, 1, 16, 64, "x")
+    two = "a recursive witness group has 2 polynomials, expected 1"
+    for rules in (historical, by_mode_step(2), by_mode_step(4), by_mode_step(5)):
+        trace_row = fixture(rules, 4, trace, trace_terminal)
+        plain = census("fp32_dense", trace_row, rules)
+        facts, _ = schedule_facts(trace_row[1], rules, "x")
+        assert [level["claims"] for level in facts] == [2, 1, 1, 1]
+        # positive: a root witness group with two or four polynomials
+        for count in (2, 4):
+            wide_root = edited(trace_row, set_polynomials(0, count))
+            facts, _ = schedule_facts(wide_root[1], rules, "x")
+            assert [level["claims"] for level in facts] == [1 + count, 1, 1, 1]
+            result = census("fp32_dense", wide_root, rules)
+            assert result["witness_polynomials"] == [count, 1, 1, 1]
+            assert dict(result, witness_polynomials=None) == dict(plain, witness_polynomials=None)
+            assert run_checks(*catalog(rules, [("fp32_dense", key, wide_root)]), rules)
+        # negative: the sole witness group of the level-3 L2 trace fold
+        bad = edited(trace_row, set_polynomials(3, 2))
+        rejects("fp32_dense", bad, rules, "L3: " + two)
+        catalog_rejects(*catalog(rules, [("fp32_dense", key, bad)]), rules, "L3: " + two)
+        # a recursive witness group on the Linf route is a singleton too
+        rejects("fp32_dense", edited(trace_row, set_polynomials(2, 2)), rules, "L2: " + two)
+        rejects("fp32_dense", edited(trace_row, set_polynomials(1, 4)), rules,
+                "L1: a recursive witness group has 4 polynomials")
+        for count in (0, -1, True, "2", None):
+            rejects("fp32_dense", edited(trace_row, set_polynomials(0, count)), rules,
+                    "is not a positive integer")
+        rejects("fp32_dense", edited(trace_row, set_polynomials(0, 0, index=0)), rules,
+                "L0: polynomial count 0 is not a positive integer")
+    # negative: the sole witness group of the level-3 L2 packing fold, in
+    # step-5 `--packing-only` mode and in final mode
+    for rules, k, family in ((by_mode_step(4), 4, "fp32_dense"), (by_mode_step(5), 4, "fp32_dense"),
+                             (rules_for("final"), 2, "fp64_dense")):
+        terminal = ("PACK", 128, "L2") if "PACK" in rules.terminal_methods else trace_terminal
+        pack_row = fixture(rules, k, reduced_pack, terminal)
+        assert census(family, pack_row, rules)["l2_packing_folds"] == 1
+        bad = edited(pack_row, set_polynomials(3, 2))
+        rejects(family, bad, rules, "L3: " + two)
+        records, artifacts = catalog(rules, [(family, key, bad)])
+        catalog_rejects(records, artifacts, rules, "L3: " + two)
+        if rules.step == 5:
+            catalog_rejects(records, artifacts, rules, "L3: " + two, packing_only=True)
+            good = catalog(rules, [(family, key, pack_row)])
+            assert run_checks(*good, rules, packing_only=True)
+        wide_root = edited(pack_row, set_polynomials(0, 4))
+        result = census(family, wide_root, rules)
+        assert result["witness_polynomials"] == [4, 1, 1, 1]
+        assert dict(result, witness_polynomials=None) == dict(
+            census(family, pack_row, rules), witness_polynomials=None
+        )
+
     # `--l2-dimensions`: counts by profile, kind, and dimension, and the
     # folds at a dimension other than the most common one of their profile
     report = l2_dimension_report([
@@ -1458,6 +1583,15 @@ def self_test():
     assert report[2:5] == ["fp64\tfold\t64\t2", "fp64\tfold\t128\t1", "fp64\tterminal\t64\t2"]
     assert report[-1] == "fp64_dense_recursive\tb\tL3\tdA=128"
     assert l2_dimension_report([])[-1] == "none"
+    report = witness_polynomial_report([
+        {"profile": "fp128", "witness_polynomials": [2, 1, 1]},
+        {"profile": "fp128", "witness_polynomials": [4, 1]},
+        {"profile": "fp32", "witness_polynomials": [1, 1]},
+    ])
+    assert report[2:] == [
+        "fp32\troot\t1\t1", "fp32\trecursive\t1\t1",
+        "fp128\troot\t2\t1", "fp128\troot\t4\t1", "fp128\trecursive\t1\t3",
+    ]
 
     # Whole catalogs. Two rows of one family with different level counts
     # check the join: pairing them in catalog order would mismatch.
@@ -1618,6 +1752,8 @@ def main():
                         help="historical mode: count the grinding entries removed and added")
     parser.add_argument("--l2-dimensions", action="store_true",
                         help="count the A matrices on the L2 route by profile, kind, and dimension")
+    parser.add_argument("--witness-polynomials", action="store_true",
+                        help="count the witness groups by profile, kind, and polynomial count")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -1647,6 +1783,10 @@ def main():
 
     if args.l2_dimensions:
         print("\n".join(l2_dimension_report(rows)))
+        return 0
+
+    if args.witness_polynomials:
+        print("\n".join(witness_polynomial_report(rows)))
         return 0
 
     if args.rows:
