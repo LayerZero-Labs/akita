@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Numeric checks of the constants in Part 4 of
+specs/tier1-proof-size-optimizations.md.
+
+These are checks of arithmetic, not of the extraction argument. The script
+checks
+
+  1. the centering identity: for s vectors a_1..a_s, the mean over unordered
+     pairs of ||a_j - a_k||^2 equals k_s * (mean ||a_j||^2 - ||mean a||^2),
+     with k_s = 2 s / (s - 1);
+  2. 2 * sqrt(k_4 * k_4) = 16 / 3;
+  3. the triangle constant I_t = sqrt(27 (t - 1) / (2 (t - 2))) is at most
+     4 t / (t - 1) for 4 <= t <= 1000, and I_4 = 4.5;
+  4. three vectors of norm at most Z have squared pairwise distances that sum
+     to at most 9 Z^2;
+  5. sqrt(k_49) * (2 + sqrt(3)) <= 16 / 3.
+
+It needs only the Python standard library.
+
+    python3 specs/evidence/tier1-proof-size-optimizations/extraction_constants_check.py
+"""
+import itertools
+import math
+import random
+
+
+def k(s):
+    return 2 * s / (s - 1)
+
+
+def main():
+    rng = random.Random(7)
+    for s in (2, 3, 4, 9, 49):
+        vectors = [[rng.gauss(0, 1) for _ in range(12)] for _ in range(s)]
+        pairs = list(itertools.combinations(vectors, 2))
+        lhs = sum(sum((x - y) ** 2 for x, y in zip(a, b)) for a, b in pairs) / len(pairs)
+        mean_sq = sum(sum(x * x for x in a) for a in vectors) / s
+        centroid = [sum(col) / s for col in zip(*vectors)]
+        rhs = k(s) * (mean_sq - sum(x * x for x in centroid))
+        assert abs(lhs - rhs) < 1e-9, s
+    assert abs(2 * math.sqrt(k(4) * k(4)) - 16 / 3) < 1e-12
+    triangle = lambda t: math.sqrt(27 * (t - 1) / (2 * (t - 2)))
+    assert abs(triangle(4) - 4.5) < 1e-12
+    assert all(triangle(t) <= 4 * t / (t - 1) for t in range(4, 1001))
+    for _ in range(2000):
+        vectors = []
+        for _ in range(3):
+            v = [rng.gauss(0, 1) for _ in range(6)]
+            norm = math.sqrt(sum(x * x for x in v))
+            scale = rng.random() ** 0.2 / norm
+            vectors.append([x * scale for x in v])
+        total = sum(sum((x - y) ** 2 for x, y in zip(a, b)) for a, b in itertools.combinations(vectors, 2))
+        assert total <= 9 + 1e-9
+    mantel = math.sqrt(k(49)) * (2 + math.sqrt(3))
+    assert mantel <= 16 / 3
+    print(f"k_4 = {k(4):.4f}, 2 sqrt(k_4 k_4) = {2 * math.sqrt(k(4) * k(4)):.4f}")
+    print(f"I_4 = {triangle(4):.4f}, I_9 = {triangle(9):.4f}")
+    print(f"sqrt(k_49) (2 + sqrt 3) = {mantel:.4f} <= 16/3 = {16 / 3:.4f}")
+    print("all checks hold")
+
+
+if __name__ == "__main__":
+    main()
