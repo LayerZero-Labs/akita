@@ -1,21 +1,21 @@
 //! End-to-end checks of a projected-L2 level (#538) that the planner places:
 //! dense fp128 schedules whose fold-2 level bounds its response by the
-//! projected L2 norm check under the digit-norm route, two fold digits of
-//! radix `2^8`. At this size the digit-range route is cheaper, so the tests
-//! plan with the placement required. One schedule folds on after the level
-//! with the cheapest suffix; the other ends there, its terminal reading the
-//! level's witness under the `I32` terminal policy that the terminal's
-//! response bound needs. Each proof's length matches the schedule's byte
-//! model, and its commitment and proof bytes are pinned by a golden line.
-//! Each schedule with the level's response shifted, and the first with its
-//! opening digits shifted, proves and verifies under its own golden line;
-//! those folding on past the level plan it on a raw payload, and the one
-//! ending at the level with its response shifted is planned over
-//! quotient-lift relations. A checked-in one-hot schedule whose fold 1 packs on one chunk proves and
-//! verifies with that fold made a projected-L2 level. The dense `2^26` and
-//! one-hot `2^30` schedules with a projected-L2 level at every fold, replayed
-//! through the planner, prove and verify (ignored by default for their size).
-//! Each submodule under `projected_l2_e2e/` holds the rows of one feature.
+//! projected L2 norm check under the digit-norm route, two fold digits of radix
+//! `2^8`. At this size the digit-range route is cheaper, so the tests plan with
+//! the placement required. One schedule folds on after the level with the
+//! cheapest suffix; the other ends there, its terminal reading the level's
+//! witness under the `I32` terminal policy that the terminal's response bound
+//! needs. Each proof's length matches the schedule's byte model, and its
+//! commitment and proof bytes are pinned by a golden line. Each schedule with
+//! the level's response shifted, and the first with its opening digits shifted,
+//! proves and verifies under its own golden line; those folding on past the
+//! level plan it on a raw payload, and the one ending at the level with its
+//! response shifted is planned over quotient-lift relations. A checked-in
+//! one-hot schedule whose fold 1 packs on one chunk proves and verifies with
+//! that fold made a projected-L2 level. The dense `2^26` and one-hot `2^30`
+//! schedules with a projected-L2 level at every fold, replayed through the
+//! planner, prove and verify (ignored by default for their size). Each
+//! submodule under `projected_l2_e2e/` holds the rows of one feature.
 
 #![allow(missing_docs)]
 

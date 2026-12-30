@@ -726,7 +726,7 @@ impl CommittedGroupParams {
     /// the predecessor's [`Self::witness_coeff_abs`], `None` at the root.
     ///
     /// A response coefficient is at most `r = min(β_∞, ⌊√Z_acc⌋)`: `β_∞`
-    /// is the own group's worst-case envelope [`fold_witness_beta_inf`],
+    /// is the own group's worst-case envelope `fold_witness_beta_inf`,
     /// `blocks·κ₁·|s|∞` for one polynomial, and the honest prover accepts
     /// only a response with `‖z‖² ≤ Z_acc`, the stored acceptance cap. Below
     /// the top fold digit a cell is a balanced digit of the response radix

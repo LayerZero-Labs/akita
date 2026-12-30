@@ -276,7 +276,11 @@ their digits.
   wide when its response coefficients reach `±128` and are held whole or in
   digits wider than eight bits, and the prover admission refuses a wide
   witness to every reader its capacity lists as packed-only
-  (`a_wide_witness_reaches_no_reader_without_a_wide_kernel`). Each of these
+  (`a_wide_witness_reaches_no_reader_without_a_wide_kernel`). No end-to-end
+  row has a coefficient-packing fold read a wide witness: that reader is covered
+  by the `I16` partials test and the admission test above, and a wide witness
+  is read end to end only by tensor packing (`projected_l2_e2e/fp64_tensor.rs`,
+  which asserts the witness does not fit the packed range). Each of these
   schedules loads through `ResolvedScheduleRow::try_new`, so it passes the
   audit at the root and at fold 1 (Audit rule); a trusted load of a filtered
   single-chunk packed level at `s = 128` covers the later packed folds, which
@@ -1668,7 +1672,7 @@ choice (Parameters: filter choice), also symmetrized when filtered. The third,
 "coefficient packing requires the L-infinity A security route"), rejects an L2 A
 route at every packing level that is not projected-L2. The fourth is the catalog
 audit, which rejects an L2 A route at the root and rebuilds one at no fold below
-3 and on no multi-chunk fold, except on a projected-L2 level (Audit rule). The
+3 except on a projected-L2 level, and on no multi-chunk fold (Audit rule). The
 checks are policy, not mathematics: they keep the rule of
 `specs/subring-coefficient-packing.md` (Decision) that physical L2 starts at
 fold level 3, where selective L2 admits a route only with a modelled response
@@ -1729,8 +1733,8 @@ The tables list every check on that path for a projected-L2 level, in each
 case it can take: fold 0 (packed, an ordinary root); an evaluation-trace level,
 at fold 2 or later on one chunk (`ResolvedScheduleRow::try_new` requires
 packing at folds 0 and 1 and on multi-chunk folds) and `d_A` 64, 128, 256 or
-512; a packed level at fold 1, at a later fold on one chunk, or on a
-multi-chunk fold ("packed" covers all four packed cases); and a terminal that
+512; a packed level at fold 1 or at a later fold on one chunk ("packed"
+covers the three packed cases); and a terminal that
 reads a projected-L2 witness. A terminal that reads a digit-range witness runs
 every check as elsewhere, under its policy's `terminal_response_policy`. "As
 elsewhere" means the check runs as it does on other levels.
@@ -1752,7 +1756,7 @@ elsewhere" means the check runs as it does on other levels.
 | Response floor of the recursive fold reading a projected-L2 witness | `audit_projected_successors`, from `audit_resolved_schedule` | also run, at that fold when it is a digit-range fold: its fold digits reach `R² ≥ ⌈κ₂²·E_s/n⌉` at the witness's `E_h` (Completeness: fold after a projected-L2 level) |
 | Precommitted and setup-prefix groups | `audit_frozen_group`; the setup-prefix packing check of `validate_nonterminal_opening_execution` | not reached (precommit exclusion) |
 | The root rejects an L2 A route | `audit_resolved_schedule` | fold 0: admits it; otherwise not reached |
-| Claim count, block geometry, witness chunks against the policy at the level, role dimensions, fold-challenge config for `d_A` | `audit_committed_params` | as elsewhere; a multi-chunk fold matches the policy's chunking |
+| Claim count, block geometry, witness chunks against the policy at the level, role dimensions, fold-challenge config for `d_A` | `audit_committed_params` | as elsewhere |
 | A's key against `sis_l2_table_digest`, the security policy and the modulus profile; A's rank floor | `audit_inner_matrix`, `InnerCommitMatrixParams::validate` | as elsewhere |
 | B and D keys are `SisKey::Linf`, against `sis_table_digest` | `audit_commit_matrix` | instead, B's and D's `SisKey::L2` keys against `sis_l2_table_digest` |
 | Small-modulus outer depth | `audit_committed_params` | not reached (small-modulus exclusion) |
@@ -2120,10 +2124,10 @@ cases within ±2%.
   (Alternatives Considered), so a filtered draw at 64 is an evaluation-trace
   draw; those of the Performance configurations have at most 32 challenges, far
   below the pool-exhaustion limit's 130, and past about 200 challenges at 64
-  there is no useful bound (Completeness: fold attempt). The draw nearest its
-  limit is the one-hot root's 256 packed challenges, which at `s = 256` is the
-  pool-exhaustion limit for `n_L ≤ 13` (Performance). Per-level pools would add
-  margin there: the schedule selects, for each level, a pool length computed
+  there is no useful bound (Completeness: fold attempt). Packed draws at 128 are
+  filtered and audited against that ring's limit of 677 challenges (Audit rule);
+  the one-hot schedule's packed level 0 and the fp64 dense schedule's packed
+  level 3 draw there (Performance). Per-level pools would add margin there: the schedule selects, for each level, a pool length computed
   from that level's draw count at the certified rate (an exact tail; the
   sparse-challenge spec estimates 2 to 3.4 times the candidates), which changes
   only those levels' challenge streams. `projected_l2_study` measures them on
@@ -2307,9 +2311,8 @@ other level the planner chooses routes (Parameters: route choice per level).
   read path), #545 and #549 (fold proof shape), #541 (bound-to-price map), #543
   (certificate table), #554 (term list), and #561 and #565 (coefficient store);
   shape and wire #564 and verifier #566; extension
-  code #546 (typed refusal of fold responses
-  past `i32`), #548
-  (filtered packing draws), #555 (symmetrized filtered draws), #552 (B and D
+  code #546 (typed refusal of fold responses past `i32`), #548 (filtered
+  packing draws), #555 (symmetrized filtered draws), #552 (B and D
   dispatch at ring dimension 32), #557 (terminal cell width and searched Rice
   width) and #562 (the `β_∞` term of the terminal width and its binary stored
   form); #556 and #560 (the proofs of this spec's security claims,
