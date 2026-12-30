@@ -500,6 +500,8 @@ impl RecursiveCandidateContext<'_, '_> {
                             params,
                             next_witness_len,
                             checked_level: Some(checked_level),
+                            terminal_successor: next_witness_len
+                                >= self.request.current_witness_len,
                         });
                     }
                 }
@@ -780,7 +782,10 @@ pub(super) fn projected_level_candidates(
     // A level reading a projected-L2 witness may lengthen it: the cost of
     // what follows, the terminal above all, reads the witness's bound and
     // energy as well as its length, so a longer witness of a smaller bound
-    // can be the cheaper one.
+    // can be the cheaper one. It pays off only where the terminal reads it,
+    // so such a form hands its witness to the terminal alone
+    // (`FoldCandidate::terminal_successor`); chains of them would grow the
+    // search with no bound but the level count.
     let successor_policy = if level.reads_projected_witness() {
         SuccessorPolicy::AllowNonContracting
     } else {

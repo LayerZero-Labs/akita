@@ -837,8 +837,8 @@ fn a_compressed_level_refuses_a_form_whose_b_image_outgrows_the_ladder() {
 }
 
 /// A level reading a projected-L2 witness keeps the forms that lengthen it:
-/// before the terminal, a longer witness of a smaller bound can cost less.
-/// At fold 5 of the dense fp128 plan at `2^26`, which reads the 63,488 cells
+/// before the terminal, a longer witness of a smaller bound can cost less,
+/// so each such form hands its witness to the terminal alone. At fold 5 of the dense fp128 plan at `2^26`, which reads the 63,488 cells
 /// of a direct level opened at radix `2^8`, the forms at `d_B = d_D = 64`
 /// emit a witness at least as long; reading balanced digits of the same
 /// radix, every form shortens it.
@@ -850,20 +850,28 @@ fn a_level_reading_a_projected_witness_keeps_the_forms_that_lengthen_it() {
     let lengths = |source| {
         planned_forms(fold_5_request(&policy, source, 4))
             .into_iter()
-            .map(|fold| fold.next_witness_len)
+            .map(|fold| (fold.next_witness_len, fold.terminal_successor))
             .collect::<Vec<_>>()
     };
     let projected_source = lengths(DIRECT_LEVEL_SOURCE);
     assert!(
         projected_source
             .iter()
-            .any(|&next| next >= DIRECT_LEVEL_CELLS),
+            .any(|&(next, _)| next >= DIRECT_LEVEL_CELLS),
+        "{projected_source:?}"
+    );
+    assert!(
+        projected_source
+            .iter()
+            .all(|&(next, terminal)| terminal == (next >= DIRECT_LEVEL_CELLS)),
         "{projected_source:?}"
     );
     let balanced = lengths(crate::InnerBasisSource::BalancedDigits { log_basis: 8 });
     assert!(!balanced.is_empty());
     assert!(
-        balanced.iter().all(|&next| next < DIRECT_LEVEL_CELLS),
+        balanced
+            .iter()
+            .all(|&(next, terminal)| next < DIRECT_LEVEL_CELLS && !terminal),
         "{balanced:?}"
     );
 }

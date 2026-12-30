@@ -1,4 +1,4 @@
-//! Fused relation, structured-opening, and range-image sumcheck prover.
+//! Fused relation, structured-opening, and digit-range sumcheck prover.
 //!
 //! This sumcheck views the committed witness as one flat LSB-first Boolean table.
 //! The current state machine splits its point after

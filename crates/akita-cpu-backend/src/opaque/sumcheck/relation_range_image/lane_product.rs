@@ -5,7 +5,7 @@
 //! linear weight `L(r_c, x)` both depend on the lane only. They merge into one
 //! table `q`, so the relation message of a lane round is
 //! `sum_j (w0 + X dw) (q0 + X dq)` over lane pairs `j`. Each round folds `w`
-//! and `q` by its challenge and accumulates the next round's range-image and
+//! and `q` by its challenge and accumulates the next round's digit-range and
 //! relation terms in the same pass.
 
 use super::*;
@@ -87,7 +87,7 @@ fn reuse_buffer<E: Field>(buffer: &mut Vec<E>, len: usize) {
     }
 }
 
-/// Range-image and relation terms of lane pairs `pairs` over `live` witness
+/// Digit-range and relation terms of lane pairs `pairs` over `live` witness
 /// entries. With `FOLD`, entry `i` is the fold of entries `2i` and `2i + 1`
 /// of the tables by `fold`, and the folded pairs are written to the outputs,
 /// which start at pair `pairs.start`; otherwise entries are read directly.

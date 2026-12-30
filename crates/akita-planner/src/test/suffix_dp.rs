@@ -12,6 +12,7 @@ fn memo_key(level: usize, incoming_setup_prefix: Option<usize>) -> super::Schedu
         |natural_len| super::SuffixTopology::SetupPrefixed { natural_len },
     );
     super::ScheduleMemoKey {
+        terminal_only: false,
         input_chunks: None,
         level,
         current_witness_len: 1024,
@@ -377,6 +378,7 @@ fn query_prefix_checks_cached_suffix_against_the_complete_root_path() {
         }),
     };
     let state = super::SuffixState {
+        terminal_only: false,
         input_chunks: None,
         level: 0,
         current_witness_len: 1_024,
@@ -486,6 +488,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         level_path: None,
     };
     let state = super::SuffixState {
+        terminal_only: false,
         input_chunks: None,
         level: 1,
         current_witness_len: root.output_witness_len,
@@ -541,6 +544,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     let high_query = find([262_144, 163_840, 64, 512, 256, 0]);
     let low_query = find([524_288, 327_680, 64, 512, 256, 0]);
     let child_state = super::SuffixState {
+        terminal_only: false,
         input_chunks: None,
         level: 2,
         current_witness_len: high_query.next_witness_len,
@@ -554,6 +558,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         ),
     };
     let low_child_state = super::SuffixState {
+        terminal_only: false,
         input_chunks: None,
         level: 2,
         current_witness_len: low_query.next_witness_len,
@@ -678,6 +683,7 @@ fn memo_key_discards_dimension_history_after_adaptive_cutoff() {
         num_search_levels, ..
     } = policy.ring_dimension_schedule;
     let state = |level, dimension_ceiling| super::SuffixState {
+        terminal_only: false,
         input_chunks: None,
         level,
         current_witness_len: 1024,
@@ -714,6 +720,7 @@ fn fp32_suffix_memo_key_retains_only_the_effective_transition_ceiling() {
         num_search_levels, ..
     } = policy.ring_dimension_schedule;
     let state = |dimension_ceiling| super::SuffixState {
+        terminal_only: false,
         input_chunks: None,
         level: num_search_levels,
         current_witness_len: 1024,
@@ -838,6 +845,7 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
     };
     let acceptance = |source_abs: Option<u64>| {
         let state = super::SuffixState {
+            terminal_only: false,
             input_chunks: None,
             level: fold_level + 1,
             current_witness_len: projected.output_witness_len,
@@ -979,6 +987,7 @@ fn a_terminal_after_a_projected_level_fits_the_pool_exhaustion_margin() {
     };
     let suffixes = |attempt_loss| {
         let state = super::SuffixState {
+            terminal_only: false,
             input_chunks: None,
             level: 3,
             current_witness_len: 2_048,
@@ -1061,6 +1070,7 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
     let current_witness_len = 1 << 18;
     let schedules = |source_abs| {
         let state = super::SuffixState {
+            terminal_only: false,
             input_chunks: None,
             level: 3,
             current_witness_len,
@@ -1200,6 +1210,7 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
             };
         assert!(price(&form, planned, next_witness_len).unwrap().is_some());
         let state = super::SuffixState {
+            terminal_only: false,
             input_chunks: None,
             level: fold_level,
             current_witness_len,
@@ -1304,6 +1315,7 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
         level_path: None,
     };
     let state = super::SuffixState {
+        terminal_only: false,
         input_chunks: None,
         level: fold_level,
         current_witness_len,

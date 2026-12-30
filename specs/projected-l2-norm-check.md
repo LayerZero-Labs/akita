@@ -479,10 +479,16 @@ after the pool decode.
   - `TwelveGroup` selects among the six twelve-group topologies
     `12×(15,14)`, `12×(15,16,14)`, `12×(15,18,18,14)`, `12×(15,22,22,14)`,
     `12×(15,18,18,18,14)` and `12×(15,22,22,22,22,14)`, 168 outputs, for
-    `ν ≤ 30`: by `ν`, two layers from 10, three from 14, four from 18, five
-    from 22 and six from 26, then the four-layer ones with more lift headroom,
-    so that every band from 14 on admits what `12×(15,22,22,14)` admits, on
-    the radices that minimize the selector bytes the verifier streams.
+    `ν ≤ 30`, on the radices that minimize the selector bytes the verifier
+    streams. Each band tries its own topology first: two layers from 10,
+    `12×(15,16,14)` from 14, `12×(15,18,18,14)` from 18, five layers from 22
+    and six from 26. Then it tries the own topologies of the earlier bands
+    down to 18's, which are shallower and admit larger cell bounds `X_j`
+    under the deterministic `i64` bound (at band 26, `12×(15,18,18,18,14)`
+    and then `12×(15,18,18,14)`; the five-layer one has less lift headroom
+    than the six-layer one), and last, from 14 on,
+    `12×(15,22,22,14)` for its lift headroom, so that every band from 14 on
+    admits what that topology admits.
 
   For `FourGroup`, `select_for_modulus` certifies the primary for `ν` first and, over
   `q = 2^64 − 59` and `ν ≤ 26` only, then the fallbacks in their fixed order
@@ -1441,6 +1447,17 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
     for there, such as a root whose witness exceeds `2^26` cells at that
     successor, takes a bound of no proof bytes, and each edge then drops a
     successor that gives it no plan.
+  - A projected-L2 fold that reads a projected-L2 witness may leave its
+    witness no shorter than the one it read, in exchange for a smaller bound
+    on its cells (`SuccessorPolicy::AllowNonContracting`). Such a fold must be
+    followed directly by the terminal: it marks its successor
+    (`FoldCandidate::terminal_successor`), and the suffix state after it
+    (`SuffixState::terminal_only`, which the memo key carries, so such a
+    state never shares an entry with an ordinary one) offers terminal forms
+    and no fold. A lengthened witness pays off only when the terminal reads
+    it, which prices the smaller bound with no further fold; letting folds
+    follow would let chains of non-shortening folds grow the search with no
+    bound but the level count.
 - **Route choice per level.** The planner chooses `δ`, and with it the route:
   (a) when `δ = 1` keeps the lift budget and the prover admission; otherwise
   (b), with no extra rounds and an enforced cap larger by `(1 + 1/s_top)²` at

@@ -397,6 +397,7 @@ fn native_root_suffix_candidates(
         },
         dimension_ceiling: seed.schedule().root.params.role_dims(),
         topology,
+        terminal_only: false,
     };
     let mut memo = ScheduleMemo::new();
     let suffix = derive_selected_suffix_schedule(&ctx, &mut memo, state, 0, QuerySearch::Root(0))?;

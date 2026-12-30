@@ -174,14 +174,12 @@ struct PathNode {
 }
 
 impl PathNode {
-    /// Whether the node may take a place in the beam: a root does, and so
-    /// does a later fold whose next witness is shorter than the one it reads.
-    /// A fold that lengthens its witness brings its path no nearer the
-    /// terminal, so the beam spends no place on extending it; its completion
-    /// still competes for the result.
-    const fn extends(&self) -> bool {
-        self.parent.is_none()
-            || self.fold.candidate.next_witness_len < self.fold.state.current_witness_len
+    /// Whether the node may take a place in the beam: a fold that hands its
+    /// witness to the terminal alone (`FoldCandidate::terminal_successor`)
+    /// has no fold to be extended by, though its completion still competes
+    /// for the result.
+    const fn extendable(&self) -> bool {
+        !self.fold.candidate.terminal_successor
     }
 }
 
@@ -193,7 +191,7 @@ impl PathNode {
 /// not completed (`complete_root_is_skipped`). Every completion competes for
 /// the result, so the search returns the best schedule any path reached,
 /// including those through a fold that takes no place in the beam
-/// ([`PathNode::extends`]).
+/// ([`PathNode::extendable`]).
 pub(crate) struct EveryLevelBeam<'c, 'a> {
     ctx: &'c SuffixCtx<'a>,
     initial_state: SuffixState<'a>,
@@ -234,7 +232,7 @@ impl<'c, 'a> EveryLevelBeam<'c, 'a> {
                         continue;
                     }
                     if let Some(score) = self.completed(child)? {
-                        if self.nodes[child].extends() {
+                        if self.nodes[child].extendable() {
                             scored.push((score, child));
                         }
                     }

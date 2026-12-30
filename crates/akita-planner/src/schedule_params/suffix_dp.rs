@@ -414,6 +414,9 @@ struct PlannedFoldCandidate {
     /// Extension seam: projected L2 norm check (#538). The child states'
     /// projected-L2 ancestor ([`SuffixState::successor_projected`]).
     next_projected: Option<ProjectedAncestor>,
+    /// Extension seam: projected L2 norm check (#538). Whether the child
+    /// states offer the terminal alone ([`SuffixState::terminal_only`]).
+    terminal_successor: bool,
 }
 
 struct GuidedLevelCandidate {
