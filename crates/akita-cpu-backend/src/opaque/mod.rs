@@ -308,7 +308,8 @@ where
             build_handle,
             fold_inputs,
             relation,
-            plan,
+            plan.logical_len(),
+            plan.commitment_ring_dimension(),
         )?;
         witness_handle.initialize_relation_plan(relation, &level)?;
         witness_handle.set_operation_binding(self.next_binding(parent_binding)?);
@@ -695,11 +696,7 @@ where
                 )
             }
         )?;
-        let (scalar_openings, opening_handle) = opening.into_parts();
-        Ok(crate::opaque::PreparedGroupOpening::new(
-            scalar_openings,
-            opening_handle,
-        ))
+        Ok(opening)
     }
 
     fn terminal_native_witness_opening(

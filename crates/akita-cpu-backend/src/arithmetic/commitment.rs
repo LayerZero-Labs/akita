@@ -1,11 +1,13 @@
 use super::exact_i16::commit_rows_i16;
 use super::{CpuBackend, CpuPreparedSetup};
 use crate::commitment::{
-    AcceptedReach, CommitSourceDescriptor, DenseCoefficientSource, DenseRepresentation, DenseType,
+    AcceptedReach, CommitSourceDescriptor, DenseCoefficientSource, DenseRepresentation,
     OneHotIndexWidth, PolynomialRepresentation, PolynomialType, ResolvedCommitSource, SignedBlocks,
     SignedValues, UnitPositionSlice,
 };
-use crate::kernels::linear::{mat_vec_mul_ntt_blocks_i8, I8CommitPolicy};
+use crate::kernels::linear::{
+    mat_vec_mul_ntt_blocks_i8, mat_vec_mul_ntt_blocks_i8_secret, I8CommitPolicy,
+};
 use crate::opaque::CommitInnerPlan;
 use crate::opaque::{commit_onehot_sources, OneHotSource};
 use crate::sources::block_digits::{
@@ -20,9 +22,13 @@ use akita_algebra::CyclotomicRing;
 use akita_error::AkitaError;
 use akita_params::{balanced_signed_digit_abs_bound, field_modulus, SignedDigitKernel};
 use akita_types::RingVec;
+use akita_types::Secret;
 use akita_types::{dense_i8_commit_prefers_exact_ifma52, NttCacheKey, NttTransformDomain};
 use jolt_field::{CanonicalEncoding, Field, Unreduced, WithCommitAccumulator};
 use std::ops::Range;
+
+mod private_rows;
+use private_rows::{I8Plane, PrivateRows, WideRows};
 
 impl<F: Field, E> CpuBackend<F, E> {
     /// Execute the standard CPU inner stage over request-compiled sources.
@@ -34,7 +40,8 @@ impl<F: Field, E> CpuBackend<F, E> {
         prepared: &CpuPreparedSetup<F>,
         sources: &[ResolvedCommitSource<'_, F>],
         plan: CommitInnerPlan,
-    ) -> Result<Vec<RingVec<F>>, AkitaError>
+        secret: bool,
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError>
     where
         F: Field + CanonicalEncoding + Unreduced + WithCommitAccumulator,
     {
@@ -82,86 +89,72 @@ impl<F: Field, E> CpuBackend<F, E> {
             }};
         }
 
-        match sources[0].selected_type() {
-            Some(PolynomialType::Dense(DenseType::Coefficients)) => sources
-                .iter()
-                .map(|source| {
-                    let Some(PolynomialRepresentation::Dense(DenseRepresentation::Coefficients(
-                        dense,
-                    ))) = source.representation()
-                    else {
-                        return Err(AkitaError::Internal(
-                            "compiled dense group contains another representation".into(),
-                        ));
-                    };
-                    crate::typed_inner_rows(self.dense_coefficient_commit_rows::<D>(
+        let secret = secret || sources[0].is_secret();
+        if let Some(PolynomialType::OneHot(kind)) = sources[0].selected_type() {
+            let rows = match kind.index_width() {
+                OneHotIndexWidth::U8 => commit_onehot_group!(U8),
+                OneHotIndexWidth::U16 => commit_onehot_group!(U16),
+                OneHotIndexWidth::U32 => commit_onehot_group!(U32),
+                OneHotIndexWidth::Usize => commit_onehot_group!(Usize),
+            }?;
+            return Ok(Secret::new(rows, secret));
+        }
+
+        // Protect completed sources while the next source can still fail.
+        let mut images = Secret::new(Vec::<RingVec<F>>::with_capacity(sources.len()), secret);
+        for source in sources {
+            let blocks = match source.representation() {
+                Some(PolynomialRepresentation::Dense(DenseRepresentation::Coefficients(dense))) => {
+                    self.dense_coefficient_commit_rows::<D>(
                         prepared,
                         *dense,
                         source.descriptor(),
                         plan,
-                    )?)
-                })
-                .collect(),
-            Some(PolynomialType::Dense(DenseType::SignedBlocks)) => sources
-                .iter()
-                .map(|source| {
-                    let Some(PolynomialRepresentation::Dense(DenseRepresentation::SignedBlocks(
-                        blocks,
-                    ))) = source.representation()
-                    else {
-                        return Err(AkitaError::Internal(
-                            "compiled signed-block group contains another representation".into(),
-                        ));
-                    };
+                        secret,
+                    )?
+                }
+                Some(PolynomialRepresentation::Dense(DenseRepresentation::SignedBlocks(
+                    blocks,
+                ))) => {
                     let accepted = source.accepted.ok_or_else(|| {
                         AkitaError::InvalidInput(
                             "signed blocks require accepted coefficient bounds".into(),
                         )
                     })?;
-                    crate::typed_inner_rows(
-                        self.signed_block_commit_rows::<D>(prepared, *blocks, accepted, plan)?,
-                    )
-                })
-                .collect(),
-            Some(PolynomialType::ShortNorm(_)) => sources
-                .iter()
-                .map(|source| {
-                    let Some(PolynomialRepresentation::ShortNorm(short)) = source.representation()
-                    else {
-                        return Err(AkitaError::Internal(
-                            "compiled short-norm group contains another representation".into(),
-                        ));
-                    };
-                    let digits = short.packed_view();
-                    crate::typed_inner_rows(self.recursive_packed_witness_commit_rows::<D>(
+                    self.signed_block_commit_rows::<D>(prepared, *blocks, accepted, plan, secret)?
+                }
+                Some(PolynomialRepresentation::ShortNorm(short)) => self
+                    .recursive_packed_witness_commit_rows::<D>(
                         prepared,
-                        digits,
+                        short.packed_view(),
                         plan.n_a,
                         plan.num_positions_per_block,
                         plan.num_live_blocks,
                         plan.num_digits_inner,
                         plan.log_basis_inner,
-                    )?)
-                })
-                .collect(),
-            Some(PolynomialType::OneHot(kind)) => match kind.index_width() {
-                OneHotIndexWidth::U8 => commit_onehot_group!(U8),
-                OneHotIndexWidth::U16 => commit_onehot_group!(U16),
-                OneHotIndexWidth::U32 => commit_onehot_group!(U32),
-                OneHotIndexWidth::Usize => commit_onehot_group!(Usize),
-            },
-            None => Err(AkitaError::Internal(
-                "CPU standard inner stage cannot execute an external source path".into(),
-            )),
+                    )?,
+                _ => {
+                    return Err(AkitaError::Internal(
+                        "CPU standard inner stage received an unexpected source path".into(),
+                    ))
+                }
+            };
+            let blocks = blocks
+                .into_iter()
+                .map(|block| Secret::new(block, secret))
+                .collect::<Vec<_>>();
+            images.push(crate::typed_inner_rows(&blocks)?);
         }
+        Ok(images)
     }
 
-    pub(crate) fn dense_coefficient_commit_rows<const D: usize>(
+    fn dense_coefficient_commit_rows<const D: usize>(
         &self,
         prepared: &CpuPreparedSetup<F>,
         source: &dyn DenseCoefficientSource<F>,
         descriptor: &CommitSourceDescriptor,
         plan: CommitInnerPlan,
+        secret: bool,
     ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>
     where
         F: Field + CanonicalEncoding,
@@ -220,6 +213,19 @@ impl<F: Field, E> CpuBackend<F, E> {
         let signed_digit_kernel =
             signed_digit_kernel_for_setup(shape.log_basis, "for dense commitment")?;
         let params = BalancedDecomposePow2Params::new(shape.num_digits, shape.log_basis);
+        if secret {
+            return self.commit_rows(
+                prepared,
+                plan.n_a,
+                row_width,
+                &PrivateRows::Dense(rings, params),
+                &block_ranges,
+                shape,
+                signed_digit_kernel,
+                false,
+                I8CommitPolicy::ConstantTime,
+            );
+        }
         let source = LiveRings {
             coeffs: &rings[..nonzero_rings],
             params: &params,
@@ -238,12 +244,13 @@ impl<F: Field, E> CpuBackend<F, E> {
         )
     }
 
-    pub(crate) fn signed_block_commit_rows<const D: usize>(
+    fn signed_block_commit_rows<const D: usize>(
         &self,
         prepared: &CpuPreparedSetup<F>,
         blocks: SignedBlocks<'_>,
         accepted: AcceptedReach,
         plan: CommitInnerPlan,
+        secret: bool,
     ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>
     where
         F: Field + CanonicalEncoding,
@@ -277,6 +284,22 @@ impl<F: Field, E> CpuBackend<F, E> {
         ])
         .ok_or_else(|| AkitaError::InvalidSetup("signed-block row width overflow".into()))?;
         let kernel = signed_digit_kernel_for_setup(shape.log_basis, "for dense commitment")?;
+        if secret {
+            // Check the decoded values in the same pass that emits their digits.
+            // The clear extrema pass uses an unguarded decoder buffer.
+            let params = BalancedDecomposePow2Params::<F>::new(shape.num_digits, shape.log_basis);
+            return self.commit_rows(
+                prepared,
+                plan.n_a,
+                row_width,
+                &PrivateRows::<F, D>::Signed(blocks, accepted, params),
+                &block_ranges,
+                shape,
+                kernel,
+                false,
+                I8CommitPolicy::ConstantTime,
+            );
+        }
         macro_rules! commit {
             ($storage:expr) => {{
                 let source = SignedBlockDigits::<F, _, D>::new(
@@ -324,27 +347,26 @@ impl<F: Field, E> CpuBackend<F, E> {
         F: Field + CanonicalEncoding,
         S: I8Rows<D> + I16Rows<D>,
     {
-        let use_exact_ifma52 = matches!(policy, I8CommitPolicy::Dense)
-            && signed_digit_kernel == SignedDigitKernel::I8
-            && dense_i8_exact_ifma52_preferred::<F, D>(row_width, shape.log_basis)?;
-        if signed_digit_kernel == SignedDigitKernel::I16 || use_exact_ifma52 {
-            commit_rows_i16(prepared, n_a, row_width, source, block_ranges, shape)
-        } else {
-            prepared.with_shared_ntt::<D, _>(
-                NttCacheKey::from_matrix_shape(D, n_a, row_width, NttTransformDomain::Negacyclic)?,
-                |ntt| {
-                    mat_vec_mul_ntt_blocks_i8::<F, S, D>(
-                        ntt,
-                        n_a,
-                        row_width,
-                        source,
-                        block_ranges,
-                        shape,
-                        check_zero,
-                        policy,
-                    )
-                },
-            )
+        let route = commit_route(policy, signed_digit_kernel, || {
+            dense_i8_exact_ifma52_preferred::<F, D>(row_width, shape.log_basis)
+        })?;
+        match route {
+            CommitRoute::I8 => commit_rows_i8(
+                prepared,
+                n_a,
+                row_width,
+                source,
+                block_ranges,
+                shape,
+                check_zero,
+                policy,
+            ),
+            CommitRoute::ExactI16 => {
+                commit_rows_i16(prepared, n_a, row_width, source, block_ranges, shape)
+            }
+            CommitRoute::SecretPlanes => {
+                commit_secret_planes(prepared, n_a, row_width, source, block_ranges, shape)
+            }
         }
     }
 
@@ -395,9 +417,31 @@ impl<F: Field, E> CpuBackend<F, E> {
             num_digits: num_digits_inner,
             log_basis: log_basis_inner,
         };
+        let secret = digits.is_secret();
         if num_digits_inner == 1 {
-            let policy = I8CommitPolicy::Recursive {
-                raw: !digits.bounds().fits_balanced_log_basis(log_basis_inner),
+            let (commit_shape, kernel, check_zero, policy) = if secret {
+                // Packed recursive digits are always i8-backed (1..=8 bits), so
+                // secret single-plane commitments size the constant-time i8 NTT
+                // kernel from the public packed carrier width even when the
+                // protocol's declared inner basis exceeds 8 bits.
+                (
+                    DigitShape {
+                        num_digits: 1,
+                        log_basis: u32::from(digits.bit_width()),
+                    },
+                    SignedDigitKernel::I8,
+                    false,
+                    I8CommitPolicy::ConstantTime,
+                )
+            } else {
+                (
+                    shape,
+                    signed_digit_kernel,
+                    true,
+                    I8CommitPolicy::Recursive {
+                        raw: !digits.bounds().fits_balanced_log_basis(log_basis_inner),
+                    },
+                )
             };
             self.commit_rows(
                 prepared,
@@ -405,12 +449,23 @@ impl<F: Field, E> CpuBackend<F, E> {
                 row_width,
                 &source,
                 &block_ranges,
-                shape,
-                signed_digit_kernel,
-                true,
+                commit_shape,
+                kernel,
+                check_zero,
                 policy,
             )
         } else {
+            let (check_zero, policy) = if secret {
+                if signed_digit_kernel != SignedDigitKernel::I8 {
+                    return Err(AkitaError::UnsupportedSchedule(
+                        "secret multi-plane recursive commitment requires the i8 inner digit kernel"
+                            .into(),
+                    ));
+                }
+                (false, I8CommitPolicy::ConstantTime)
+            } else {
+                (true, I8CommitPolicy::Recursive { raw: false })
+            };
             let source = DecomposedPackedDigits::<F> {
                 packed: source,
                 params: BalancedDecomposePow2Params::new(num_digits_inner, log_basis_inner),
@@ -423,11 +478,139 @@ impl<F: Field, E> CpuBackend<F, E> {
                 &block_ranges,
                 shape,
                 signed_digit_kernel,
-                true,
-                I8CommitPolicy::Recursive { raw: false },
+                check_zero,
+                policy,
             )
         }
     }
+}
+
+/// Kernel that commits one batch of digit rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CommitRoute {
+    /// The i8 kernel under the caller's policy.
+    I8,
+    /// One exact i16 or IFMA52 accumulation, for clear digits only.
+    ExactI16,
+    /// Radix-256 planes of secret i16 digits through the constant-time i8
+    /// kernel.
+    SecretPlanes,
+}
+
+/// Choose the commitment kernel. Secret digits (`ConstantTime`) never reach
+/// the exact i16 or IFMA52 kernels: those skip zero digit columns and leave
+/// their transforms and accumulators unwiped. `prefers_exact_ifma52` runs only
+/// for clear dense i8 digits.
+pub(super) fn commit_route(
+    policy: I8CommitPolicy,
+    kernel: SignedDigitKernel,
+    prefers_exact_ifma52: impl FnOnce() -> Result<bool, AkitaError>,
+) -> Result<CommitRoute, AkitaError> {
+    Ok(match (policy, kernel) {
+        (I8CommitPolicy::ConstantTime, SignedDigitKernel::I8) => CommitRoute::I8,
+        (I8CommitPolicy::ConstantTime, SignedDigitKernel::I16) => CommitRoute::SecretPlanes,
+        (_, SignedDigitKernel::I16) => CommitRoute::ExactI16,
+        (I8CommitPolicy::Dense, SignedDigitKernel::I8) if prefers_exact_ifma52()? => {
+            CommitRoute::ExactI16
+        }
+        (_, SignedDigitKernel::I8) => CommitRoute::I8,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_rows_i8<F, S, const D: usize>(
+    prepared: &CpuPreparedSetup<F>,
+    n_a: usize,
+    row_width: usize,
+    source: &S,
+    block_ranges: &[Range<usize>],
+    shape: DigitShape,
+    check_zero: bool,
+    policy: I8CommitPolicy,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    S: I8Rows<D>,
+{
+    prepared.with_shared_ntt::<D, _>(
+        NttCacheKey::from_matrix_shape(D, n_a, row_width, NttTransformDomain::Negacyclic)?,
+        |ntt| {
+            mat_vec_mul_ntt_blocks_i8::<F, S, D>(
+                ntt,
+                n_a,
+                row_width,
+                source,
+                block_ranges,
+                shape,
+                check_zero,
+                policy,
+            )
+        },
+    )
+}
+
+/// Commit secret digits of 9 to 16 bits with the constant-time i8 kernel.
+///
+/// Each digit splits into signed radix-256 planes, `d = Σ_p 256^p · d_p`, so
+/// `A·d = Σ_p 256^p · A·d_p`. Bases up to 15 bits need two planes; the
+/// largest 16-bit digit carries into a third.
+///
+/// Takes the source as a trait object and calls the constant-time kernel
+/// directly, so that only that route is built, once per field and ring
+/// dimension rather than once per source type.
+fn commit_secret_planes<F, const D: usize>(
+    prepared: &CpuPreparedSetup<F>,
+    n_a: usize,
+    row_width: usize,
+    source: &dyn WideRows<D>,
+    block_ranges: &[Range<usize>],
+    shape: DigitShape,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+{
+    let narrow = DigitShape {
+        num_digits: shape.num_digits,
+        log_basis: 8,
+    };
+    let commit_plane = |plane| {
+        let source = I8Plane {
+            source,
+            shape,
+            plane,
+        };
+        prepared
+            .with_shared_ntt::<D, _>(
+                NttCacheKey::from_matrix_shape(D, n_a, row_width, NttTransformDomain::Negacyclic)?,
+                |ntt| {
+                    mat_vec_mul_ntt_blocks_i8_secret::<F, _, D>(
+                        ntt,
+                        n_a,
+                        row_width,
+                        &source,
+                        block_ranges,
+                        narrow,
+                    )
+                },
+            )
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|block| Secret::new(block, true))
+                    .collect::<Vec<_>>()
+            })
+    };
+    let mut rows = commit_plane(0)?;
+    let radix = F::from_u64(256);
+    let mut scale = F::one();
+    for plane in 1..=shape.log_basis / 8 {
+        let part = commit_plane(plane)?;
+        scale *= radix;
+        let rows = rows.iter_mut().flat_map(|block| block.iter_mut());
+        for (row, part) in rows.zip(part.iter().flat_map(|block| block.iter())) {
+            part.scale_accumulate_into(row, scale);
+        }
+    }
+    Ok(rows.into_iter().map(Secret::into_unwiped).collect())
 }
 
 fn dense_i8_exact_ifma52_preferred<F: Field + CanonicalEncoding, const D: usize>(

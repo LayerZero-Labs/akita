@@ -79,15 +79,17 @@ impl NttExecutionRequirements {
         }
         requirements.add_opening_relation(0, root)?;
 
+        // A successor inherits private digits even if it adds no randomness.
+        let mut secret = schedule.zk.is_some() || level_produces_secret_witness(root);
         for (index, step) in schedule.recursive_folds.iter().enumerate() {
             let predecessor_level = index;
             let level = index + 1;
             let num_chunks = step.params.witness_chunk.num_chunks;
-            requirements.add_group_commit(
-                predecessor_level,
-                &step.params,
-                SignedCommitSource::RecursiveWitness,
-            )?;
+            let source = recursive_commit_source(
+                secret,
+                step.params.own_group().profile.inner.digits.num_digits,
+            );
+            requirements.add_group_commit(predecessor_level, &step.params, source)?;
             requirements.add_group_relation(level, &step.params, num_chunks)?;
             if let Some(prefix) = &step.params.setup_prefix() {
                 requirements.add_setup_prefix_commitment(
@@ -99,9 +101,16 @@ impl NttExecutionRequirements {
                 requirements.add_precommitted_relation(level, prefix, num_chunks)?;
             }
             requirements.add_opening_relation(level, &step.params)?;
+            secret |= level_produces_secret_witness(&step.params);
         }
 
-        requirements.add_terminal(schedule.recursive_folds.len(), &schedule.terminal)?;
+        let terminal_source =
+            recursive_commit_source(secret, schedule.terminal.inner.digits.num_digits);
+        requirements.add_terminal(
+            schedule.recursive_folds.len(),
+            &schedule.terminal,
+            terminal_source,
+        )?;
         Ok(requirements)
     }
 
@@ -479,6 +488,7 @@ impl NttExecutionRequirements {
         &mut self,
         level: usize,
         params: &TerminalFoldParams,
+        source: SignedCommitSource,
     ) -> Result<(), AkitaError> {
         let key = NttCacheKey::from_matrix_shape(
             params.inner.matrix.ring_dimension(),
@@ -489,7 +499,7 @@ impl NttExecutionRequirements {
                 params.inner.matrix.ring_dimension(),
                 params.inner.matrix.input_width(),
                 params.inner.digits.log_basis,
-                SignedCommitSource::RecursiveWitness,
+                source,
             )?,
         )?;
         self.add_commitment_matrix(
@@ -569,6 +579,31 @@ fn matrix_extent(num_rows: usize, active_width: usize) -> Result<usize, AkitaErr
 pub(crate) enum SignedCommitSource {
     Dense,
     RecursiveWitness,
+    /// Single-plane commitment to a secret packed recursive witness. Because
+    /// packed recursive witnesses are always `i8`-backed, execution uses the
+    /// constant-time `i8` negacyclic NTT kernel even when the protocol's
+    /// declared inner basis exceeds 8 bits.
+    SecretRecursiveSinglePlane,
+}
+
+fn level_produces_secret_witness(params: &CommittedGroupParams) -> bool {
+    params.eval_blinding_cols != 0
+        || params.own_group().profile.blinding_cols != 0
+        || params
+            .precommitted_groups()
+            .iter()
+            .any(|group| group.profile.blinding_cols != 0)
+        || params
+            .setup_prefix()
+            .is_some_and(|group| group.profile.blinding_cols != 0)
+}
+
+fn recursive_commit_source(secret: bool, successor_num_digits_inner: usize) -> SignedCommitSource {
+    if secret && successor_num_digits_inner == 1 {
+        SignedCommitSource::SecretRecursiveSinglePlane
+    } else {
+        SignedCommitSource::RecursiveWitness
+    }
 }
 
 pub(crate) fn signed_commit_domain(
@@ -580,7 +615,12 @@ pub(crate) fn signed_commit_domain(
 ) -> Result<NttTransformDomain, AkitaError> {
     let rhs_abs_bound = akita_params::balanced_signed_digit_abs_bound(log_basis)
         .ok_or_else(|| AkitaError::InvalidSetup("invalid signed digit basis".into()))?;
-    match crate::validation::signed_digit_kernel_for_setup(log_basis, "for NTT cache planning")? {
+    let kernel =
+        crate::validation::signed_digit_kernel_for_setup(log_basis, "for NTT cache planning")?;
+    if source == SignedCommitSource::SecretRecursiveSinglePlane {
+        return Ok(NttTransformDomain::Negacyclic);
+    }
+    match kernel {
         akita_params::SignedDigitKernel::I8
             if source == SignedCommitSource::RecursiveWitness
                 || !akita_types::dense_i8_commit_prefers_exact_ifma52(
@@ -651,6 +691,16 @@ mod tests {
                 rhs_abs_bound: 256,
             }
         );
+
+        let secret_wide_domain = signed_commit_domain(
+            SisModulusProfileId::Q128Offset6A23801F,
+            512,
+            19_456,
+            11,
+            SignedCommitSource::SecretRecursiveSinglePlane,
+        )
+        .expect("secret wide single-plane domain");
+        assert_eq!(secret_wide_domain, NttTransformDomain::Negacyclic);
     }
 
     #[test]
@@ -880,7 +930,7 @@ mod tests {
                 .expect("recursive witness requirements");
         } else {
             expected_root_level_commits
-                .add_terminal(0, &schedule.terminal)
+                .add_terminal(0, &schedule.terminal, SignedCommitSource::RecursiveWitness)
                 .expect("terminal witness requirements");
         }
         let actual_root_level_commits = requirements

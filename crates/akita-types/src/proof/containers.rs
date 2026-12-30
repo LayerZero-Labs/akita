@@ -669,3 +669,26 @@ impl<'a> Iterator for DigitBlockIter<'a> {
         Some(&self.digits[start..end])
     }
 }
+
+#[cfg(feature = "prover")]
+crate::zk::wipe_in_place! {
+    impl[F: Field] RingVec<F> => |this| crate::zk::Wipe::wipe(&mut this.coeffs);
+    impl[] DigitBlocks => |this| crate::zk::Wipe::wipe(&mut this.digits);
+}
+
+#[cfg(feature = "prover")]
+impl<F: Field> crate::zk::Secret<Vec<F>> {
+    /// Group secret coefficients into ring elements of dimension `ring_dim`.
+    /// A mismatched length returns an error after wiping the coefficients.
+    pub fn into_ring_vec(
+        self,
+        ring_dim: usize,
+    ) -> Result<crate::zk::Secret<RingVec<F>>, AkitaError> {
+        if ring_dim == 0 || !self.len().is_multiple_of(ring_dim) {
+            return Err(AkitaError::InvalidInput(
+                "ring coefficient storage does not match its declared dimension".into(),
+            ));
+        }
+        Ok(self.map(|coeffs| RingVec { coeffs, ring_dim }))
+    }
+}

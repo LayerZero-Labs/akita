@@ -57,6 +57,7 @@ dependencies = [
  "rand_core",
  "rayon",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -101,8 +102,11 @@ dependencies = [
  "akita-types",
  "jolt-field",
  "jolt-poly",
+ "jolt-transcript",
+ "rand_core",
  "rayon",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -345,6 +349,7 @@ dependencies = [
  "rand_core",
  "shake",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

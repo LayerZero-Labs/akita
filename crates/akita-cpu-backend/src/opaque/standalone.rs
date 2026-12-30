@@ -49,6 +49,7 @@ where
         super::recursive::suffix_witness_coefficient_packing_partials::<F, E, D>(
             &witness.witness,
             &weights,
+            false,
         )?,
     );
     Ok(())
@@ -66,7 +67,7 @@ where
     let batch = <crate::DensePoly<F> as RootOpeningSource<F, D>>::opening_batch(&refs)?;
     let weights = crate::arithmetic::coefficient_packing::FusedPackingWeights::new(tables)?;
     std::hint::black_box(crate::sources::dense::dense_coefficient_packing_partials(
-        batch, &weights,
+        batch, &weights, false,
     )?);
     Ok(())
 }
@@ -83,7 +84,10 @@ where
     let batch = <crate::OneHotPoly<F, u8> as RootOpeningSource<F, D>>::opening_batch(&refs)?;
     std::hint::black_box(crate::sources::onehot::onehot_coefficient_packing_batch(
         batch,
-        crate::opaque::SubringCoefficientPackingPlan { tables },
+        crate::opaque::SubringCoefficientPackingPlan {
+            tables,
+            secret: false,
+        },
     )?);
     Ok(())
 }

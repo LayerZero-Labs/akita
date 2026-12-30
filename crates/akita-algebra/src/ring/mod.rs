@@ -13,7 +13,8 @@ pub use crt_ntt_repr::{
 };
 pub use cyclotomic::{
     balanced_decompose_coefficients_pow2_i8_into, balanced_decompose_coefficients_pow2_i8_into_ct,
-    CyclotomicRing, NegacyclicShiftWindows, WideCyclotomicRing,
+    balanced_decompose_coefficients_pow2_i8_secret_into, CyclotomicRing, NegacyclicShiftWindows,
+    WideCyclotomicRing,
 };
 pub use eval::{
     eval_ring_at, evaluate_power_sequence_mle, scalar_powers, scalar_powers_with_stride,

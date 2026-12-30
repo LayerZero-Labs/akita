@@ -101,10 +101,10 @@ impl crate::opaque::RecursiveWitnessHandle for CpuWitnessHandle {
     }
 }
 
-pub(super) struct RecursiveCommitSource<'a>(&'a CpuWitnessHandle);
+pub(in crate::opaque) struct RecursiveCommitSource<'a>(&'a CpuWitnessHandle);
 
 impl CpuWitnessHandle {
-    pub(super) fn commitment_source(&self) -> RecursiveCommitSource<'_> {
+    pub(in crate::opaque) fn commitment_source(&self) -> RecursiveCommitSource<'_> {
         RecursiveCommitSource(self)
     }
 }

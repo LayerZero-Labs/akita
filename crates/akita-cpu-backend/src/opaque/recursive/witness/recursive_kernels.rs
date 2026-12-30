@@ -3,7 +3,7 @@ use super::{
 };
 use crate::opaque::{RootOpeningSource, RootPolyMeta, RootPolyShape};
 use akita_error::AkitaError;
-use akita_types::RingVec;
+use akita_types::{RingVec, Secret};
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
 use std::marker::PhantomData;
 
@@ -169,7 +169,10 @@ where
                 backend,
                 Some(prepared),
                 batch,
-                crate::opaque::SubringCoefficientPackingPlan { tables: &tables },
+                crate::opaque::SubringCoefficientPackingPlan {
+                    tables: &tables,
+                    secret: opening_source.is_secret(&binding),
+                },
             )?;
         let [partials] = partials_by_claim.as_slice() else {
             return Err(AkitaError::Internal(
@@ -185,13 +188,14 @@ where
                 &[E::one()],
                 tables.live_block_weights(),
                 tables.tail_weights(),
+                partials.is_secret(),
             )?;
         return Ok(crate::opaque::prepared_opening::coefficient_packing(
             binding,
             opening_source,
             tables,
             partials_by_claim,
-            vec![scalar],
+            Secret::new(vec![scalar], false),
         ));
     }
 
@@ -262,6 +266,6 @@ where
         opening_source,
         point,
         vec![RingVec::from_ring_elems(&folded).into_compact()],
-        vec![scalar],
+        Secret::new(vec![scalar], false),
     ))
 }

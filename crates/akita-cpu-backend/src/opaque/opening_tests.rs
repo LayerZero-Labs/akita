@@ -283,7 +283,7 @@ fn aggregate_eor_rejects_wrong_owner_and_invalid_round_progression() {
 #[cfg(feature = "response-model-diagnostics")]
 #[test]
 fn diagnostics_validate_independent_proof_lifetimes() {
-    let backend = backend();
+    let backend = backend::<F, E>();
     let a = proof(&backend);
     let b = proof(&backend);
     let first = witness(&backend, &a.session, &a.context, vec![-3, 2, 0, 1]);
@@ -322,11 +322,11 @@ fn nonterminal_opening_cannot_publish_terminal_rows() {
         vec![RingVec::from_ring_elems(&[
             akita_algebra::CyclotomicRing::<F, 64>::one(),
         ])],
-        vec![E::one()],
+        akita_types::Secret::new(vec![E::one()], false),
     );
     let error = <CpuBackend as OpaqueWitnessOpeningKernel<F, E>>::terminal_native_witness_opening(
         &backend,
-        prepared.into_parts().1,
+        prepared.into_opening_handle(),
     )
     .unwrap_err();
     assert!(error

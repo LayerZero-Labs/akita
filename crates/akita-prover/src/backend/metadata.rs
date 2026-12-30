@@ -86,11 +86,16 @@ pub type PreparedRelationOpening<F, E> = akita_types::OpeningFamily<
 #[derive(Clone)]
 pub struct PreparedRelationGroupPublic<F: Field, E: Field> {
     kind: PreparedRelationOpening<F, E>,
-    scalar_openings: Vec<E>,
+    scalar_openings: akita_types::Secret<Vec<E>>,
 }
 
 impl<F: Field, E: Field> PreparedRelationGroupPublic<F, E> {
-    pub fn new(kind: PreparedRelationOpening<F, E>, scalar_openings: Vec<E>) -> Self {
+    /// Pair public opening metadata with its scalar openings. Secret openings
+    /// wipe on drop.
+    pub fn new(
+        kind: PreparedRelationOpening<F, E>,
+        scalar_openings: akita_types::Secret<Vec<E>>,
+    ) -> Self {
         Self {
             kind,
             scalar_openings,

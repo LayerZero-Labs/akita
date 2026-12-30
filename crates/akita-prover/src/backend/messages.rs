@@ -54,32 +54,43 @@ pub enum FoldProbeOutcome<FoldHandle> {
     },
 }
 
-/// Public scalar openings paired with a private prepared-opening handle.
+/// Scalar openings paired with a private prepared-opening handle.
 pub struct PreparedGroupOpening<E: Field, OpeningHandle> {
-    scalar_openings: Vec<E>,
+    scalar_openings: akita_types::Secret<Vec<E>>,
     opening_handle: OpeningHandle,
 }
 
 impl<E: Field, OpeningHandle> PreparedGroupOpening<E, OpeningHandle> {
-    pub fn new(scalar_openings: Vec<E>, opening_handle: OpeningHandle) -> Self {
+    /// Pair scalar openings with their handle. Secret openings wipe on drop.
+    pub fn new(
+        scalar_openings: akita_types::Secret<Vec<E>>,
+        opening_handle: OpeningHandle,
+    ) -> Self {
         Self {
             scalar_openings,
             opening_handle,
         }
     }
 
-    /// Public scalar opening messages.
+    /// Borrow the scalar openings without changing their storage policy.
     pub fn scalar_openings(&self) -> &[E] {
         &self.scalar_openings
+    }
+
+    /// Whether the scalar openings use wiping secret storage.
+    pub fn is_secret(&self) -> bool {
+        self.scalar_openings.is_secret()
+    }
+
+    /// Borrow the private opening handle mutably without taking apart or
+    /// cloning the scalar openings buffer.
+    pub fn opening_handle_mut(&mut self) -> &mut OpeningHandle {
+        &mut self.opening_handle
     }
 
     /// Consume the message and return its private handle.
     pub fn into_opening_handle(self) -> OpeningHandle {
         self.opening_handle
-    }
-
-    pub fn into_parts(self) -> (Vec<E>, OpeningHandle) {
-        (self.scalar_openings, self.opening_handle)
     }
 }
 

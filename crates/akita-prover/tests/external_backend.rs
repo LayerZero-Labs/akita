@@ -587,10 +587,23 @@ where
 #[test]
 fn opaque_messages_retain_external_handles_without_storage_requirements() {
     type F = jolt_field::Prime128Offset6A23801F;
-    let opening = PreparedGroupOpening::new(vec![F::default()], Box::new(73u32));
-    let (messages, handle) = opening.into_parts();
-    assert_eq!(messages.len(), 1);
+    let opening = PreparedGroupOpening::new(
+        akita_types::Secret::new(vec![F::default()], false),
+        Box::new(73u32),
+    );
+    assert!(!opening.is_secret());
+    assert_eq!(opening.scalar_openings().len(), 1);
+    let handle = opening.into_opening_handle();
     assert_eq!(*handle, 73);
+
+    let mut secret_opening = PreparedGroupOpening::new(
+        akita_types::Secret::new(vec![F::default()], true),
+        Box::new(73u32),
+    );
+    assert!(secret_opening.is_secret());
+    **secret_opening.opening_handle_mut() = 74;
+    assert_eq!(*secret_opening.into_opening_handle(), 74);
+
     assert_eq!(RecursiveWitnessHandle::manifest(&Handle).logical_len(), 1);
     assert_eq!(
         <Handle as CommitmentRelationMaterial<F>>::metadata(&Handle).source_count(),

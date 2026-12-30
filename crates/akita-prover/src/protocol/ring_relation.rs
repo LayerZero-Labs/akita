@@ -247,12 +247,10 @@ impl RingRelationProver {
         if opening_payload.coeff_len() != payload_geometry.transmitted_coefficients()
             || opening_payload_ring_dimension != payload_geometry.transcript_ring_dimension()
             || prepared_relation_groups.len() != num_groups
-            || prepared_relation_groups
+            || !prepared_relation_groups
                 .iter()
                 .flat_map(|group| group.scalar_openings())
-                .copied()
-                .collect::<Vec<_>>()
-                != scalar_openings
+                .eq(scalar_openings.iter())
         {
             return Err(AkitaError::Internal(
                 "recursive witness build output differs from scheduled payload or scalar openings"

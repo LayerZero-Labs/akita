@@ -15,6 +15,7 @@ use crate::opaque::{
 use crate::opaque::{OpeningBatchKernel, OpeningFoldKernel, OpeningFoldOutput};
 use crate::sources::block_digits::{RingValueSource, RingValues};
 use akita_error::{checked, AkitaError};
+use akita_types::Secret;
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
 
 impl<F, E, const D: usize> OpeningFoldKernel<DenseView<'_, F, D>, F, D> for CpuBackend<F, E>
@@ -177,6 +178,7 @@ where
 pub(crate) fn dense_coefficient_packing_partials<F, E, const D: usize>(
     source: DenseBatchView<'_, F, D>,
     fused_weights: &FusedPackingWeights<'_, E>,
+    secret: bool,
 ) -> Result<Vec<SubringCoefficientPackingPartials<F>>, AkitaError>
 where
     F: Field + CanonicalEncoding,
@@ -202,8 +204,9 @@ where
                 live_coeff_len,
                 RootPolyMeta::<F>::num_vars(*poly),
                 fused_weights,
+                secret,
             )?;
-            SubringCoefficientPackingPartials::new(
+            SubringCoefficientPackingPartials::from_coordinates(
                 point.geometry(),
                 point.num_live_blocks(),
                 coordinates,
@@ -217,7 +220,8 @@ pub(crate) fn seam_packing_partials<F, E, S, const D: usize>(
     live_coeff_len: usize,
     source_num_vars: usize,
     fused_weights: &FusedPackingWeights<'_, E>,
-) -> Result<Vec<F>, AkitaError>
+    secret: bool,
+) -> Result<Secret<Vec<F>>, AkitaError>
 where
     F: Field,
     E: ExtField<F> + akita_types::FpExtEncoding<F> + MulBaseUnreduced<F>,
@@ -231,6 +235,7 @@ where
             fused_weights,
             source_num_vars,
             live_coeff_len.div_ceil(D),
+            secret,
             |position| source.values(position),
             |_, coefficient, values| values.coeff(coefficient),
         )
@@ -239,6 +244,7 @@ where
             fused_weights,
             source_num_vars,
             live_coeff_len.div_ceil(D),
+            secret,
             |position| source.values(position),
             |position, coefficient, values| {
                 let flat_index = position * D + coefficient;
@@ -265,6 +271,6 @@ where
         plan: SubringCoefficientPackingPlan<'_, E>,
     ) -> Result<Vec<SubringCoefficientPackingPartials<F>>, AkitaError> {
         let fused_weights = FusedPackingWeights::new(plan.tables)?;
-        dense_coefficient_packing_partials(source, &fused_weights)
+        dense_coefficient_packing_partials(source, &fused_weights, plan.secret)
     }
 }
