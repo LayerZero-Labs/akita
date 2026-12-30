@@ -12,8 +12,11 @@ family are stored in row-digest order, so the script sorts the family's
 catalog rows by `row_digest` and pairs them in order. From each artifact row
 it reads, per level, the witness lengths, the chunk count, the number of
 groups, the aggregate opening (the claim count and the largest arity over
-the level's own witness and its preceding groups), and the fold basis. Every
-mode requires:
+the level's own witness and its preceding groups), the fold basis, the
+relation mode, the source encoding, and for every group its opening method,
+subring dimension, A-ring dimension, and security route. From the terminal
+it reads the input length, the fold basis, the A-ring dimension, the route,
+and, from step 5, the opening method. Every mode requires:
 
 - a catalog with at least one row, and no repeated `(family, logical_key)`;
 - the same set of families in the catalog and in the artifact directory,
@@ -29,10 +32,25 @@ mode requires:
   `extension_opening_reduction_proof_bytes` of the level's aggregate
   opening: `16 * (claims * (k + 1) + 2 * (arity - log2 k))`. A level that
   opens its witness and a setup prefix has two claims;
-- for the L2 route, the conditions of `selective_l2_inner_matrix`: level 3
-  or later (the terminal's level is the number of nonterminal levels), one
-  chunk, one claim, a fold basis of at least 8, and a certified challenge
-  family at the route's dimension.
+- for the L2 route, the conditions of `selective_l2_inner_matrix` on the
+  whole opening occurrence: level 3 or later (the terminal's level is the
+  number of nonterminal levels), one chunk, one group with one claim (no
+  setup prefix and no precommitted group), a fold basis of at least 8, and
+  a certified challenge family at the route's dimension;
+- every policy record equal to its artifact group: the witness record to
+  the level's last group and each `preN=` or `prefix=` record to the
+  preceding group in the same position, in opening method, subring
+  dimension, A-ring dimension, and security route; the level's `rel=` equal
+  to the artifact's relation mode; and the witness record's `src=` equal to
+  the artifact's source encoding. The terminal record equals the artifact
+  terminal in A-ring dimension and route and, from step 5, in method and
+  subring dimension. Before step 5 an artifact terminal has no
+  `opening_method` field, and in final mode an artifact level has no
+  `source_encoding` field; a record that carries one is rejected.
+
+The count of `EvaluationTrace` records of a row, which `--packing-only`
+reads, is taken from the artifact's methods after this comparison, and not
+from the policy text.
 
 It has three modes, one per catalog format of
 `specs/galois-collapsed-packing.md` (section "Catalog report"):
@@ -82,6 +100,11 @@ transition, with `--step 2`, `3`, `4`, or `5`
     number, and an empty `decision`. Without `--exceptions` the list is
     empty.
 
+`--l2-dimensions`, in every mode, prints the number of A matrices on the L2
+route by profile, kind (nonterminal fold or terminal), and A-ring dimension,
+and lists the L2 folds whose dimension is not the most common one of their
+profile.
+
 final
     The catalog after step 6. Every witness, precommitted group, setup
     prefix, and terminal uses packing. The records have no `src=` and no
@@ -97,6 +120,7 @@ Run from the repository root:
     python3 specs/evidence/galois-collapsed-packing/opening_method_census.py
     python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --rows
     python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --grinding-entries
+    python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --l2-dimensions
     python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 4
     python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 5 \
         --packing-only --exceptions specs/evidence/galois-collapsed-packing/step6-exceptions.tsv
@@ -106,6 +130,7 @@ Run from the repository root:
 """
 
 import argparse
+import copy
 import csv
 import json
 import re
@@ -130,6 +155,7 @@ FINAL_EPOCH = 11
 EXCEPTION_COLUMNS = (
     "family", "logical_key", "step5_proof_bytes", "forced_packing_proof_bytes", "decision",
 )
+RELATION_MODES = {"QuotientLift": "quotient", "ReducedEvaluation": "reduced-evaluation"}
 LEVEL = re.compile(r"(L\d+|T)\[([^\]]*)\]")
 GROUP_LABEL = re.compile(r"witness|prefix|pre\d+")
 
@@ -228,43 +254,141 @@ def reduction_grinding_entries(k, claims, arity):
     return 1 + int(claims > 1) + reduction_rounds(k, arity)
 
 
-def schedule_facts(schedule, where):
-    """What one `.aks` row says about its openings and the policy text does
-    not print. Returns (levels, terminal).
+def single_variant(value):
+    """(variant, field, field value) of a serialized enum variant that has
+    one field, or None."""
+    try:
+        (variant, body), = value.items()
+        (field, inner), = body.items()
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return variant, field, inner
+
+
+def artifact_method(value, where):
+    """(method, s) of a serialized `OpeningMethod`."""
+    if value == "EvaluationTrace":
+        return "ET", None
+    variant = single_variant(value)
+    if (
+        variant is None
+        or variant[:2] != ("SubringCoefficientPacking", "challenge_subring_dimension")
+        or type(variant[2]) is not int
+    ):
+        raise PolicyError(f"{where}: unknown opening method in the artifact")
+    return "PACK", variant[2]
+
+
+def artifact_route(matrix, where):
+    """(route, ring dimension) of a serialized A matrix."""
+    try:
+        (kind, body), = matrix["security_route"].items()
+        dimension = body["ring_dimension"] if kind == "Linf" else body["table_key"]["ring_dimension"]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        kind = dimension = None
+    if kind not in ("Linf", "L2") or type(dimension) is not int:
+        raise PolicyError(f"{where}: unknown security route in the artifact")
+    return kind, dimension
+
+
+def artifact_source(value, where):
+    """The `src=` text of a serialized `CommittedSourceEncoding`."""
+    if value == "CanonicalCoefficientTable":
+        return "canonical"
+    variant = single_variant(value)
+    if (
+        variant is None
+        or variant[:2] != ("TensorSubfieldProjection", "extension_degree")
+        or type(variant[2]) is not int
+    ):
+        raise PolicyError(f"{where}: unknown source encoding in the artifact")
+    return f"tensor-k{variant[2]}"
+
+
+def schedule_facts(schedule, rules, where):
+    """What one `.aks` row says about its openings. Returns (levels,
+    terminal).
 
     The aggregate opening of a level follows `catalog_policy_report`: one
     claim of arity `opening_vars(in)` for the level's own witness, plus the
     polynomials of every preceding group at that group's arity.
+
+    `records` lists the method, subring dimension, A-ring dimension, and
+    route of every group, the level's own witness first and the preceding
+    groups after it, which is the order of the policy text.
     """
     try:
         levels = []
-        for fold in [schedule["root"], *schedule["recursive_folds"]]:
-            entries = fold["params"]["groups"]["entries"]
+        for index, fold in enumerate([schedule["root"], *schedule["recursive_folds"]]):
+            here = f"{where} L{index}"
+            params = fold["params"]
+            entries = params["groups"]["entries"]
             preceding = [entry["profile"]["group"] for entry in entries[:-1]]
             witness_in = fold["input_witness_len"]
+            relation = params["ring_relation_mode"]
+            if relation not in RELATION_MODES:
+                raise PolicyError(f"{here}: unknown relation mode in the artifact")
+            if rules.has_source_and_eor:
+                source = artifact_source(params["source_encoding"], here)
+            elif "source_encoding" in params:
+                raise PolicyError(f"{here}: the artifact carries source_encoding in {rules.name} mode")
+            else:
+                source = None
+            records = []
+            for entry in entries:
+                method, s = artifact_method(entry["opening"]["opening_method"], here)
+                route, d_a = artifact_route(entry["profile"]["inner"]["matrix"], here)
+                records.append({"method": method, "s": s, "dA": d_a, "sec": route})
             levels.append({
                 "in": witness_in,
                 "out": fold["output_witness_len"],
-                "chunks": fold["params"]["witness_chunk"]["num_chunks"],
+                "chunks": params["witness_chunk"]["num_chunks"],
                 "groups": len(entries),
                 "claims": 1 + sum(group["num_polynomials"] for group in preceding),
                 "arity": max([opening_vars(witness_in)] + [group["num_vars"] for group in preceding]),
                 "fold_basis": 1 << entries[-1]["opening"]["log_basis_open"],
+                "rel": RELATION_MODES[relation],
+                "src": source,
+                "records": [records[-1], *records[:-1]],
             })
         terminal = schedule["terminal"]
+        here = f"{where} T"
+        if rules.terminal_has_s:
+            method, s = artifact_method(terminal["opening_method"], here)
+        elif "opening_method" in terminal:
+            raise PolicyError(f"{here}: the artifact terminal carries opening_method before step 5")
+        else:
+            method, s = "ET", None
+        route, d_a = artifact_route(terminal["inner"]["matrix"], here)
         return levels, {
             "input": terminal["input_witness_len"],
             "fold_basis": 1 << terminal["fold"]["log_basis"],
+            "method": method, "s": s, "dA": d_a, "sec": route,
         }
+    except PolicyError:
+        raise
     except (KeyError, IndexError, TypeError, ValueError) as error:
         raise PolicyError(f"{where}: malformed artifact row ({error!r})") from None
 
 
-def check_l2(level, chunks, claims, fold_basis, dimension, where):
-    """The L2 route's admission: `selective_l2_inner_matrix` and a certified
+def check_record(method, s, d_a, route, actual, where):
+    """One policy record against the method, the dimensions, and the route
+    of its artifact group or terminal."""
+    for key, value in (("method", method), ("s", s), ("dA", d_a), ("sec", route)):
+        if value != actual[key]:
+            shown, found = ("-" if item is None else item for item in (value, actual[key]))
+            raise PolicyError(f"{where}: {key}={shown}, but its artifact row has {found}")
+
+
+def check_l2(level, chunks, groups, claims, fold_basis, dimension, where):
+    """The L2 route's admission: the conditions of `selective_l2_inner_matrix`
+    on the whole opening occurrence (the level opens one group with one
+    claim: no setup prefix and no precommitted group) and a certified
     challenge family at the route's dimension."""
-    if level < L2_MIN_LEVEL or chunks != 1 or claims != 1:
-        raise PolicyError(f"{where}: L2 route needs level 3 or later, one chunk, one claim")
+    if level < L2_MIN_LEVEL or chunks != 1 or groups != 1 or claims != 1:
+        raise PolicyError(
+            f"{where}: L2 route needs level 3 or later, one chunk, one group, one claim"
+        )
     if fold_basis < L2_MIN_FOLD_BASIS:
         raise PolicyError(f"{where}: L2 route needs a fold basis of at least 8, found {fold_basis}")
     if dimension not in L2_DIMENSIONS:
@@ -376,7 +500,9 @@ def check_group(rules, k, level, chunks, reduced, facts, label, method, fields, 
     else:
         raise PolicyError(f"{where}: unknown witness {method}")
     if route == "L2":
-        check_l2(level, chunks, facts["claims"], facts["fold_basis"], route_dimension, where)
+        check_l2(
+            level, chunks, facts["groups"], facts["claims"], facts["fold_basis"], route_dimension, where
+        )
     if rules.has_source_and_eor:
         tensor = label == "witness" and level >= 1 and method == "ET" and k > 1
         expected = f"tensor-k{k}" if tensor else "canonical"
@@ -392,7 +518,7 @@ def row_census(family, proof_bytes, policy, rules, schedule):
         raise PolicyError(f"{family}: unknown profile")
     k = EXTENSION_DEGREE[profile]
     cutover, levels, terminal = parse_policy(policy, rules, family)
-    level_facts, terminal_facts = schedule_facts(schedule, family)
+    level_facts, terminal_facts = schedule_facts(schedule, rules, family)
     if len(level_facts) != len(levels):
         raise PolicyError(
             f"{family}: the policy has {len(levels)} levels, its artifact row has {len(level_facts)}"
@@ -404,6 +530,7 @@ def row_census(family, proof_bytes, policy, rules, schedule):
     grinding_entries = 0
     first_reduced = None
     previous_out = None
+    l2_matrices = []
     for level, (fold, groups) in enumerate(levels):
         where = f"{family} L{level}"
         chunk_text, sep, activated = fold["chunks"].partition("@")
@@ -456,16 +583,27 @@ def row_census(family, proof_bytes, policy, rules, schedule):
         if (level < 2 or chunks > 1) and method != "PACK":
             raise PolicyError(f"{where}: this level requires packing")
 
-        for label, group_method, fields in groups:
-            check_group(
-                rules, k, level, chunks, reduced, facts, label, group_method, fields,
-                f"{where} {label}",
+        if fold["rel"] != facts["rel"]:
+            raise PolicyError(f"{where}: rel={fold['rel']}, but its artifact row has {facts['rel']}")
+        for (label, group_method, fields), actual in zip(groups, facts["records"]):
+            here = f"{where} {label}"
+            check_group(rules, k, level, chunks, reduced, facts, label, group_method, fields, here)
+            s = number(fields, "s", here) if group_method == "PACK" else None
+            check_record(group_method, s, number(fields, "dA", here), fields["sec"], actual, here)
+        if rules.has_source_and_eor and groups[0][2]["src"] != facts["src"]:
+            raise PolicyError(
+                f"{where} witness: src={groups[0][2]['src']}, but its artifact row has {facts['src']}"
             )
 
+        # From here on the methods are the artifact's, which the comparison
+        # above has shown equal to the policy's.
+        method = facts["records"][0]["method"]
+        if facts["records"][0]["sec"] == "L2":
+            l2_matrices.append(("fold", level, facts["records"][0]["dA"]))
         if method == "PACK":
             packing_folds += 1
             reduced_packing_folds += int(reduced)
-            l2_packing_folds += int(groups[0][2]["sec"] == "L2")
+            l2_packing_folds += int(facts["records"][0]["sec"] == "L2")
         else:
             trace_folds += 1
         reduced_folds += int(reduced)
@@ -519,7 +657,7 @@ def row_census(family, proof_bytes, policy, rules, schedule):
     if route == "L2":
         # The terminal's fold level is the number of nonterminal levels. It
         # opens one claim in one chunk.
-        check_l2(len(levels), 1, 1, terminal_facts["fold_basis"], route_dimension, where)
+        check_l2(len(levels), 1, 1, 1, terminal_facts["fold_basis"], route_dimension, where)
     terminal_arity = opening_vars(terminal_input)
     eor_terminal = 0
     if rules.has_source_and_eor:
@@ -533,6 +671,10 @@ def row_census(family, proof_bytes, policy, rules, schedule):
             raise PolicyError(f"{where}: eor={eor_terminal}, expected {expected} for method={method}")
         if method == "ET":
             grinding_entries += reduction_grinding_entries(k, 1, terminal_arity)
+    check_record(method, terminal_s, d_a, route, terminal_facts, where)
+    method = terminal_facts["method"]
+    if terminal_facts["sec"] == "L2":
+        l2_matrices.append(("terminal", len(levels), terminal_facts["dA"]))
 
     folds = packing_folds + trace_folds
     added = collapse_bytes(k) * (folds + 1)
@@ -555,6 +697,7 @@ def row_census(family, proof_bytes, policy, rules, schedule):
         "net_saved": eor_nonterminal + eor_terminal - added,
         "reduction_grinding_entries": grinding_entries,
         "collapse_grinding_entries": (folds + 1) * int(k > 1),
+        "l2_matrices": l2_matrices,
     }
 
 
@@ -712,6 +855,38 @@ def load_exceptions(path):
     return entries
 
 
+def l2_dimension_report(rows):
+    """Lines of `--l2-dimensions`: the A matrices on the L2 route by profile,
+    kind, and A-ring dimension, and the L2 folds whose dimension is not the
+    most common one of their profile."""
+    counts = {}
+    for row in rows:
+        for kind, _, d_a in row["l2_matrices"]:
+            key = (row["profile"], kind, d_a)
+            counts[key] = counts.get(key, 0) + 1
+    lines = [
+        "A matrices on the L2 route, by profile, kind, and A-ring dimension",
+        "profile\tkind\tdA\tcount",
+    ]
+    minority = []
+    for profile in ("fp32", "fp64", "fp128"):
+        for kind in ("fold", "terminal"):
+            dimensions = sorted(d_a for name, other, d_a in counts if (name, other) == (profile, kind))
+            for d_a in dimensions:
+                lines.append(f"{profile}\t{kind}\t{d_a}\t{counts[profile, kind, d_a]}")
+            if kind != "fold" or not dimensions:
+                continue
+            common = max(dimensions, key=lambda d_a: (counts[profile, kind, d_a], -d_a))
+            for row in rows:
+                if row["profile"] != profile:
+                    continue
+                for other, level, d_a in row["l2_matrices"]:
+                    if other == "fold" and d_a != common:
+                        minority.append(f"{row['family']}\t{row['logical_key']}\tL{level}\tdA={d_a}")
+    lines += ["", "L2 folds at a dimension other than the most common one of their profile"]
+    return lines + (minority or ["none"])
+
+
 def summarize(values):
     return f"{min(values)} to {max(values)} (mean {statistics.mean(values):.0f})"
 
@@ -747,44 +922,73 @@ def later_level(method, s=None, route="Linf", reduced=True, prefix=None, log_bas
     }
 
 
-def artifact_level(witness_in, witness_out, preceding, log_basis):
+def artifact_method_value(method, s):
+    """The serialized `OpeningMethod`."""
+    if method == "ET":
+        return "EvaluationTrace"
+    return {"SubringCoefficientPacking": {"challenge_subring_dimension": s}}
+
+
+def artifact_matrix(route, d_a):
+    """The part of a serialized A matrix that `artifact_route` reads."""
+    key = {"ring_dimension": d_a}
+    return {"security_route": {"Linf": key} if route == "Linf" else {"L2": {"table_key": key}}}
+
+
+def artifact_level(rules, k, level, spec, d_a, witness_in, witness_out, preceding):
     """The part of an `.aks` level that `schedule_facts` reads. `preceding`
-    lists (num_vars, num_polynomials) of the groups before the level's own."""
-    groups = [*preceding, (opening_vars(witness_in), 1)]
+    lists (num_vars, num_polynomials) of the groups before the level's own.
+    A preceding group has the level's method and the Linf route."""
+    groups = [(*group, "Linf") for group in preceding]
+    groups.append((opening_vars(witness_in), 1, spec["route"]))
     entries = [
         {
-            "profile": {"group": {"num_vars": num_vars, "num_polynomials": polynomials}},
-            "opening": {"log_basis_open": log_basis},
+            "profile": {
+                "group": {"num_vars": num_vars, "num_polynomials": polynomials},
+                "inner": {"matrix": artifact_matrix(route, d_a)},
+            },
+            "opening": {
+                "opening_method": artifact_method_value(spec["method"], spec["s"]),
+                "log_basis_open": spec["log_basis"],
+            },
         }
-        for num_vars, polynomials in groups
+        for num_vars, polynomials, route in groups
     ]
-    return {
-        "params": {"groups": {"entries": entries}, "witness_chunk": {"num_chunks": 1}},
-        "input_witness_len": witness_in,
-        "output_witness_len": witness_out,
+    params = {
+        "groups": {"entries": entries},
+        "witness_chunk": {"num_chunks": 1},
+        "ring_relation_mode": "ReducedEvaluation" if spec["reduced"] else "QuotientLift",
     }
+    if rules.has_source_and_eor:
+        tensor = spec["method"] == "ET" and level >= 1 and k > 1
+        params["source_encoding"] = (
+            {"TensorSubfieldProjection": {"extension_degree": k}} if tensor
+            else "CanonicalCoefficientTable"
+        )
+    return {"params": params, "input_witness_len": witness_in, "output_witness_len": witness_out}
 
 
-def fixture(rules, k, later, terminal, prefix=False, terminal_log_basis=5):
+def fixture(rules, k, later, terminal, prefix=False, terminal_log_basis=5, head=(1024, 64)):
     """Return (policy text, artifact schedule) of one row.
 
     `later` lists `later_level` values for the levels from 2 on. `terminal`
-    is (method, s, route). Levels 0 and 1 are packing folds at `d_A = 1024`
-    with `s = 64` and quotient lift; level 0 also opens one precommitted
+    is (method, s, route). Levels 0 and 1 are packing folds with quotient
+    lift at the `(d_A, s)` of `head`; level 0 also opens one precommitted
     group and, with `prefix`, level 1 opens a setup prefix. The later levels
     and the terminal have `d_A = 128`. Every `eor=` field is the price of the
-    level's aggregate opening.
+    level's aggregate opening. The artifact carries, for every group and for
+    the terminal, the method, dimensions, and route that the policy prints.
     """
     sizes = [1 << 20, 1 << 19, 1 << 18, 1 << 17, 1 << 16]
-    first = later_level("PACK", 64, reduced=False)
-    second = later_level("PACK", 64, reduced=False, prefix=(19, 1) if prefix else None)
+    first = later_level("PACK", head[1], reduced=False)
+    second = later_level("PACK", head[1], reduced=False, prefix=(19, 1) if prefix else None)
     specs = [first, second, *later]
     levels = []
     folds = []
     reduced_levels = [level for level, spec in enumerate(specs) if spec["reduced"]]
     for level, spec in enumerate(specs):
         method, reduced = spec["method"], spec["reduced"]
-        d_a = 1024 if level < 2 else 128
+        d_a = head[0] if level < 2 else 128
         extra_label = "pre0" if level == 0 else "prefix"
         preceding = [(10, 1)] if level == 0 else [spec["prefix"]] if spec["prefix"] else []
         claims = 1 + sum(polynomials for _, polynomials in preceding)
@@ -799,7 +1003,9 @@ def fixture(rules, k, later, terminal, prefix=False, terminal_log_basis=5):
         if preceding:
             records.append(group_record(rules, k, extra_label, method, d_a, spec["s"], level=level))
         levels.append(f"L{level}[{fold};{';'.join(records)}]")
-        folds.append(artifact_level(sizes[level], sizes[level + 1], preceding, spec["log_basis"]))
+        folds.append(
+            artifact_level(rules, k, level, spec, d_a, sizes[level], sizes[level + 1], preceding)
+        )
     method, s, route = terminal
     final_size = sizes[len(specs)]
     fields = [f"method={method}"]
@@ -813,11 +1019,14 @@ def fixture(rules, k, later, terminal, prefix=False, terminal_log_basis=5):
     fields += [f"input={final_size}", "dA=128", f"sec={route}"]
     cutover = f"L{reduced_levels[0]}" if reduced_levels else "none"
     text = f"cutover={cutover};" + "/".join(levels) + f"/T[{','.join(fields)}]"
-    schedule = {
-        "root": folds[0],
-        "recursive_folds": folds[1:],
-        "terminal": {"input_witness_len": final_size, "fold": {"log_basis": terminal_log_basis}},
+    artifact_terminal = {
+        "input_witness_len": final_size,
+        "fold": {"log_basis": terminal_log_basis},
+        "inner": {"matrix": artifact_matrix(route, 128)},
     }
+    if rules.terminal_has_s:
+        artifact_terminal["opening_method"] = artifact_method_value(method, s)
+    schedule = {"root": folds[0], "recursive_folds": folds[1:], "terminal": artifact_terminal}
     return text, schedule
 
 
@@ -855,6 +1064,59 @@ def altered(row, old, new):
     text, schedule = row
     assert old in text, old
     return text.replace(old, new, 1), schedule
+
+
+def edited(row, *edits):
+    """Apply `edits` to a copy of the artifact schedule. The policy text
+    stays as it is."""
+    text, schedule = row
+    schedule = copy.deepcopy(schedule)
+    for edit in edits:
+        edit(schedule)
+    return text, schedule
+
+
+def artifact_params(schedule, level):
+    fold = schedule["root"] if level == 0 else schedule["recursive_folds"][level - 1]
+    return fold["params"]
+
+
+def set_method(level, method, s=None, index=-1):
+    """Edit: the opening method of one artifact group. `index` counts the
+    level's groups in artifact order, where the level's own witness is last."""
+    def edit(schedule):
+        entry = artifact_params(schedule, level)["groups"]["entries"][index]
+        entry["opening"]["opening_method"] = artifact_method_value(method, s)
+    return edit
+
+
+def set_matrix(level, route, d_a, index=-1):
+    """Edit: the route and A-ring dimension of one artifact group."""
+    def edit(schedule):
+        entry = artifact_params(schedule, level)["groups"]["entries"][index]
+        entry["profile"]["inner"]["matrix"] = artifact_matrix(route, d_a)
+    return edit
+
+
+def set_param(level, key, value):
+    """Edit: one field of an artifact level's parameters. None deletes it."""
+    def edit(schedule):
+        params = artifact_params(schedule, level)
+        if value is None:
+            del params[key]
+        else:
+            params[key] = value
+    return edit
+
+
+def set_terminal(key, value):
+    """Edit: one field of the artifact terminal. None deletes it."""
+    def edit(schedule):
+        if value is None:
+            del schedule["terminal"][key]
+        else:
+            schedule["terminal"][key] = value
+    return edit
 
 
 def census(family, row, rules):
@@ -981,8 +1243,10 @@ def self_test():
                 [later_level("ET", reduced=False),
                  later_level("ET", route="L2", reduced=False, prefix=(16, 1))],
                 trace_terminal),
-        historical, "L2 route needs level 3 or later, one chunk, one claim",
+        historical, "L2 route needs level 3 or later, one chunk, one group, one claim",
     )
+    # the L2 A matrices of a row, with their kind, level, and dimension
+    assert census("fp32_dense", row, historical)["l2_matrices"] == [("fold", 3, 128), ("terminal", 4, 128)]
     # a chunk count is at least one
     rejects("fp32_dense", altered(row, "chunks=1@0", "chunks=0@0"), historical, "no positive chunk count")
 
@@ -1009,10 +1273,9 @@ def self_test():
         rejects("fp32_dense", altered(row, "method=ET", "method=PACK"), rules, "terminal method PACK")
         rejects("fp32_dense", altered(row, "T[method=ET,", "T[method=ET,s=-,"), rules, "unknown field s")
     # the wider admission: s = 128 at d_A = 128 with k = 4 needs step 3
-    narrow = "witness=PACK,s=64,rho=16,partial=64,quotient=64,src=canonical,dA=1024,sec=Linf;pre0"
-    wide = "witness=PACK,s=128,rho=1,partial=128,quotient=128,src=canonical,dA=128,sec=Linf;pre0"
     step2, step3 = rules_for("transition", 2), rules_for("transition", 3)
-    row = altered(fixture(step3, 4, trace, trace_terminal), narrow, wide)
+    row = fixture(step3, 4, trace, trace_terminal, head=(128, 128))
+    assert "witness=PACK,s=128,rho=1,partial=128,quotient=128,src=canonical,dA=128,sec=Linf;pre0" in row[0]
     assert census("fp32_dense", row, step3)["packing_folds"] == 2
     rejects("fp32_dense", row, step2, "k s=512 does not divide dA=128")
 
@@ -1099,6 +1362,102 @@ def self_test():
     # a mode refuses a catalog in another mode's format
     rejects("fp64_dense", row, historical, "missing field eor")
     rejects("fp32_dense", fixture(historical, 4, trace, trace_terminal), final, "unknown field")
+
+    # Every policy record is compared with its artifact group. `row4` has
+    # packing folds at levels 0 to 3 (level 2 on the Linf route, level 3 on
+    # the L2 route, both with reduced evaluation) and an `EvaluationTrace`
+    # terminal on the L2 route.
+    tensor = {"TensorSubfieldProjection": {"extension_degree": 4}}
+    row4 = fixture(step4, 4, reduced_pack, trace_terminal)
+    for edit, fragment in (
+        (set_method(2, "ET"), "L2 witness: method=PACK, but its artifact row has ET"),
+        (set_method(2, "PACK", 64), "L2 witness: s=128, but its artifact row has 64"),
+        (set_matrix(2, "Linf", 256), "L2 witness: dA=128, but its artifact row has 256"),
+        (set_matrix(2, "L2", 128), "L2 witness: sec=Linf, but its artifact row has L2"),
+        (set_matrix(3, "Linf", 128), "L3 witness: sec=L2, but its artifact row has Linf"),
+        (set_param(2, "ring_relation_mode", "QuotientLift"),
+         "L2: rel=reduced-evaluation, but its artifact row has quotient"),
+        (set_param(2, "source_encoding", tensor),
+         "L2 witness: src=canonical, but its artifact row has tensor-k4"),
+        (set_method(0, "ET", index=0), "L0 pre0: method=PACK, but its artifact row has ET"),
+        (set_matrix(0, "Linf", 512, index=0), "L0 pre0: dA=1024, but its artifact row has 512"),
+        (set_param(2, "ring_relation_mode", "Other"), "unknown relation mode in the artifact"),
+        (set_param(2, "ring_relation_mode", None), "malformed artifact row"),
+        (set_param(2, "source_encoding", "Other"), "unknown source encoding in the artifact"),
+        (set_param(2, "source_encoding", None), "malformed artifact row"),
+        (set_terminal("opening_method", "EvaluationTrace"),
+         "the artifact terminal carries opening_method before step 5"),
+        (set_terminal("inner", {"matrix": artifact_matrix("Linf", 128)}),
+         "T: sec=L2, but its artifact row has Linf"),
+        (set_terminal("inner", {"matrix": artifact_matrix("L2", 64)}),
+         "T: dA=128, but its artifact row has 64"),
+        (set_terminal("inner", {"matrix": {"security_route": "Other"}}),
+         "unknown security route in the artifact"),
+    ):
+        rejects("fp32_dense", edited(row4, edit), step4, fragment)
+
+    def unknown_method(schedule):
+        entry = artifact_params(schedule, 2)["groups"]["entries"][-1]
+        entry["opening"]["opening_method"] = {"Other": {"challenge_subring_dimension": 128}}
+
+    rejects("fp32_dense", edited(row4, unknown_method), step4, "unknown opening method in the artifact")
+    # a setup prefix is compared with the preceding group of its level
+    prefixed = fixture(step4, 4, reduced_pack, trace_terminal, prefix=True)
+    assert census("fp32_dense", prefixed, step4)
+    rejects("fp32_dense", edited(prefixed, set_method(1, "PACK", 128, index=0)), step4,
+            "L1 prefix: s=64, but its artifact row has 128")
+    rejects("fp32_dense", edited(prefixed, set_method(1, "ET", index=0)), step4,
+            "L1 prefix: method=PACK, but its artifact row has ET")
+
+    # The terminal's method is read from the artifact from step 5. `row5`
+    # reports packing at every level and a packing terminal with s = d_A.
+    row5 = fixture(step5, 4, reduced_pack, ("PACK", 128, "L2"))
+    trace5 = fixture(step5, 4, trace, trace_terminal)
+    rejects("fp32_dense", edited(row5, set_terminal("opening_method", "EvaluationTrace")), step5,
+            "T: method=PACK, but its artifact row has ET")
+    rejects("fp32_dense", edited(row5, set_terminal("opening_method", artifact_method_value("PACK", 64))),
+            step5, "T: s=128, but its artifact row has 64")
+    rejects("fp32_dense", edited(trace5, set_terminal("opening_method", artifact_method_value("PACK", 128))),
+            step5, "T: method=ET, but its artifact row has PACK")
+    rejects("fp32_dense", edited(row5, set_terminal("opening_method", None)), step5,
+            "malformed artifact row")
+    # a policy that reports packing while its schedule keeps the
+    # `EvaluationTrace` folds and terminal
+    rejects("fp32_dense", (row5[0], trace5[1]), step5, "L2 witness: method=PACK, but its artifact row has ET")
+    # and the step-6 precondition does not pass on such a row
+    catalog_rejects(
+        *catalog(step5, [("fp32_dense", "final=20:1;precommitted=",
+                          edited(row5, set_terminal("opening_method", "EvaluationTrace")))]),
+        step5, "T: method=PACK, but its artifact row has ET", packing_only=True,
+    )
+    catalog_rejects(
+        *catalog(step5, [("fp32_dense", "final=20:1;precommitted=", (row5[0], trace5[1]))]),
+        step5, "L2 witness: method=PACK, but its artifact row has ET", packing_only=True,
+    )
+
+    # Final mode: no artifact level carries a source encoding, and no
+    # artifact group or terminal names `EvaluationTrace`.
+    rejects("fp64_dense", edited(row, set_param(2, "source_encoding", "CanonicalCoefficientTable")), final,
+            "the artifact carries source_encoding in final mode")
+    rejects("fp64_dense", edited(row, set_method(3, "ET")), final,
+            "L3 witness: method=PACK, but its artifact row has ET")
+    rejects("fp64_dense", edited(row, set_method(1, "ET", index=0)), final,
+            "L1 prefix: method=PACK, but its artifact row has ET")
+    rejects("fp64_dense", edited(row, set_terminal("opening_method", "EvaluationTrace")), final,
+            "T: method=PACK, but its artifact row has ET")
+
+    # `--l2-dimensions`: counts by profile, kind, and dimension, and the
+    # folds at a dimension other than the most common one of their profile
+    report = l2_dimension_report([
+        {"profile": "fp64", "family": "fp64_dense", "logical_key": "a",
+         "l2_matrices": [("fold", 3, 64), ("fold", 4, 64), ("terminal", 5, 64)]},
+        {"profile": "fp64", "family": "fp64_dense_recursive", "logical_key": "b",
+         "l2_matrices": [("fold", 3, 128), ("terminal", 4, 64)]},
+        {"profile": "fp32", "family": "fp32_dense", "logical_key": "c", "l2_matrices": []},
+    ])
+    assert report[2:5] == ["fp64\tfold\t64\t2", "fp64\tfold\t128\t1", "fp64\tterminal\t64\t2"]
+    assert report[-1] == "fp64_dense_recursive\tb\tL3\tdA=128"
+    assert l2_dimension_report([])[-1] == "none"
 
     # Whole catalogs. Two rows of one family with different level counts
     # check the join: pairing them in catalog order would mismatch.
@@ -1257,6 +1616,8 @@ def main():
     parser.add_argument("--rows", action="store_true", help="print one line per row")
     parser.add_argument("--grinding-entries", action="store_true",
                         help="historical mode: count the grinding entries removed and added")
+    parser.add_argument("--l2-dimensions", action="store_true",
+                        help="count the A matrices on the L2 route by profile, kind, and dimension")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -1283,6 +1644,10 @@ def main():
     except PolicyError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+
+    if args.l2_dimensions:
+        print("\n".join(l2_dimension_report(rows)))
+        return 0
 
     if args.rows:
         columns = [

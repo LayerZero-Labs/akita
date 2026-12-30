@@ -1,0 +1,13 @@
+A matrices on the L2 route, by profile, kind, and A-ring dimension
+profile	kind	dA	count
+fp32	fold	128	24
+fp32	terminal	128	15
+fp64	fold	64	42
+fp64	fold	128	2
+fp64	terminal	64	18
+fp128	fold	64	196
+fp128	terminal	64	81
+
+L2 folds at a dimension other than the most common one of their profile
+fp64_dense_recursive	final=21:1;precommitted=	L3	dA=128
+fp64_dense_recursive	final=25:1;precommitted=	L3	dA=128

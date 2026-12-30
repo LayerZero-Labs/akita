@@ -159,6 +159,11 @@ sorts the catalog rows of each family by `row_digest` and pairs them with
 the artifact's rows in order. From the artifact row it reads what the
 policy text does not print: per level, the witness lengths, the chunk
 count, the number of groups, the fold basis, and the aggregate opening.
+It also reads what the policy text does print, to compare the two: per
+level the relation mode and the source encoding, per group the opening
+method, the subring dimension, the A-ring dimension, and the security
+route, and for the terminal the A-ring dimension, the route, and, from
+step 5, the opening method.
 The aggregate opening follows `catalog_policy_report`: one claim of arity
 `ceil(log2(in))` for the level's own witness, plus every polynomial of
 every preceding group at that group's arity. Every mode then requires:
@@ -181,10 +186,33 @@ every preceding group at that group's arity. Every mode then requires:
   its witness and a setup prefix at arity 18 has two claims and costs 672
   bytes, and not the one-claim 592;
 - for a record on the L2 route, the conditions of
-  `selective_l2_inner_matrix` and a certified family: level 3 or later,
-  one chunk, one claim, a fold basis of at least 8, and a route dimension
-  of 64 or 128. A terminal's level is the number of nonterminal levels,
-  so an L2 terminal that follows only levels 0 and 1 is rejected.
+  `selective_l2_inner_matrix` on the whole opening occurrence and a
+  certified family: level 3 or later, one chunk, one group with one claim
+  (no setup prefix and no precommitted group), a fold basis of at least
+  8, and a route dimension of 64 or 128. A terminal's level is the number
+  of nonterminal levels. An L2 terminal that follows only levels 0 and 1
+  is therefore rejected;
+- every policy record equal to its artifact group in opening method,
+  subring dimension, A-ring dimension, and security route. The `witness=`
+  record is compared with the level's last artifact group, and each
+  `preN=` or `prefix=` record with the preceding artifact group in the
+  same position. The level's `rel=` equals the artifact's relation mode,
+  and the witness record's `src=` equals the artifact's source encoding;
+- the terminal record equal to the artifact terminal in A-ring dimension
+  and route, and from step 5 in opening method and subring dimension.
+  Before step 5 the terminal has no `opening_method` field in the
+  artifact, and a row that carries one is rejected. From step 5 the field
+  is required;
+- in final mode, no `source_encoding` field at any artifact level. With
+  the comparison above, a final-mode artifact that names
+  `EvaluationTrace` at a group or at the terminal is rejected, because
+  the final policy format has no such record.
+
+The script counts a row's `EvaluationTrace` records from the artifact's
+methods, after this comparison, and not from the policy text. A policy
+that prints packing for a schedule that keeps an evaluation-trace fold or
+terminal is therefore rejected in every mode and cannot pass
+`--packing-only`.
 
 *The formats.* It checks the catalog against one of three formats, which
 the spec's "Catalog report" section defines:
@@ -245,21 +273,39 @@ claims, and one per sum-check round, each with one nonce in the proof)
 and how many collapse entries it adds. It counts entries and does not
 price their nonce bytes.
 
+`--l2-dimensions` prints the number of A matrices on the L2 route by
+profile, kind (nonterminal fold or terminal), and A-ring dimension, and
+lists the L2 folds whose dimension is not the most common one of their
+profile.
+
 ```text
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --rows
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --grinding-entries
+python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --l2-dimensions
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 4
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 5 --packing-only --exceptions specs/evidence/galois-collapsed-packing/step6-exceptions.tsv
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode final --exceptions specs/evidence/galois-collapsed-packing/step6-exceptions.tsv
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --self-test
 ```
 
-`opening-method-census-72d0519a4.txt` is the summary and
+`opening-method-census-72d0519a4.txt` is the summary,
 `opening-method-grinding-entries-72d0519a4.txt` the `--grinding-entries`
-output on `main` at `72d0519a4`. No evaluation-trace level of that
+output, and `l2-dimensions-72d0519a4.txt` the `--l2-dimensions` output on
+`main` at `72d0519a4`. No evaluation-trace level of that
 catalog opens a setup prefix; every reduction there therefore has one
-claim. On that commit the transition and final modes reject the catalog, as they
+claim. Every L2 fold of that catalog opens one group: the L2 check above
+passes on every row. The L2 A matrices on that commit:
+
+| | fp32 | fp64 | fp128 |
+|---|---|---|---|
+| L2 folds at `d_A = 64` | 0 | 42 | 196 |
+| L2 folds at `d_A = 128` | 24 | 2 | 0 |
+| L2 terminals at `d_A = 64` | 0 | 18 | 81 |
+| L2 terminals at `d_A = 128` | 15 | 0 | 0 |
+
+The two fp64 folds at `d_A = 128` are the level-3 folds of
+`fp64_dense_recursive` at `final=21:1` and `final=25:1`. On that commit the transition and final modes reject the catalog, as they
 must: its artifacts carry epoch 6.
 
 The self-test builds catalog rows and matching artifact rows in every
@@ -280,7 +326,17 @@ leftover `src=` or `eor=` field in final mode) it has these fixtures:
 | The same level with `eor=672` | accepted |
 | The same level with a prefix of arity 19 (`eor=704`) or three prefix polynomials (`eor=832`) | accepted |
 | An L2 record with fold basis 4, at a fold and at the terminal | rejected |
-| An L2 level that also opens a setup prefix (two claims) | rejected |
+| An L2 level that also opens a setup prefix (two groups) | rejected |
+| A witness record whose method, `s`, `d_A`, or route differs from its artifact group | rejected |
+| A level whose `rel=` or `src=` differs from the artifact's relation mode or source encoding | rejected |
+| A precommitted or setup-prefix record whose method, `s`, or `d_A` differs from its artifact group | rejected |
+| An artifact with an unknown method, route, relation mode, or source encoding, or without one of them | rejected |
+| A terminal whose `d_A` or route differs from the artifact terminal | rejected |
+| Step 4: an artifact terminal that carries `opening_method` | rejected |
+| Step 5: a policy with a packing terminal at `s = d_A` whose artifact terminal names `EvaluationTrace`, alone and under `--packing-only` | rejected |
+| Step 5: a packing terminal whose artifact `s` differs, an evaluation-trace terminal whose artifact names packing, an artifact terminal with no method | rejected |
+| Step 5: a policy that prints packing at every level and at the terminal, paired with a schedule that keeps its evaluation-trace folds and terminal, alone and under `--packing-only` | rejected |
+| Final mode: an artifact level that carries `source_encoding`; an artifact witness, setup prefix, or terminal that names `EvaluationTrace` | rejected |
 | A level whose `in`, group count, or level count differs from its artifact row | rejected |
 | A repeated logical key, a family with no artifact or no catalog row, a wrong `fold_levels`, a repeated row digest | rejected |
 | Artifact rows in catalog order and not in digest order | rejected |
@@ -292,6 +348,67 @@ leftover `src=` or `eor=` field in final mode) it has these fixtures:
 
 The transition and final modes are tested on these fixtures only, because
 no catalog of steps 2 to 6 exists yet.
+
+## Response model rules
+
+`response_model_rules.py` restates the integer formulas of
+`crates/akita-planner/src/response_model.rs` that the spec's source-moment
+rule and diagnostics rule use: `round_moment_up` (seven significant bits,
+rounded upward), the tensor transform of `tensor_packed_moments`, and the
+frozen cap of `response_l2_sq_cap`, which is `ceil(206 M c / 195)` for a
+modeled mean source energy `M` and a squared challenge mass `c`. Without
+an option it reads the constants from the Rust file and fails if they
+differ from its own.
+
+```text
+python3 specs/evidence/galois-collapsed-packing/response_model_rules.py
+python3 specs/evidence/galois-collapsed-packing/response_model_rules.py --self-test
+```
+
+It checks three statements of the spec:
+
+- *Rounding order.* `main` accumulates the logical components of a
+  recursive witness, applies the tensor transform, and rounds once. The
+  spec keeps rounded logical components in the search state, and an
+  evaluation-trace consumer with `k > 1` applies the transform and rounds
+  again. A logical energy of 129 at `k = 4` gives 226 on `main` and 228
+  under the spec. Over the logical energies below `2^18` and `k` in 2 and
+  4, the spec's value is never below `main`'s, and the largest ratio is
+  58/57. At `k = 1`, and for the local peak at every `k`, the two orders
+  agree. Without the consumer's second rounding the value can fall below
+  `main`'s (logical energy 100 at `k = 4`: 175 against 176).
+- *Modeled energy from the cap.* `M = floor(195 cap / (206 c))` for every
+  `M` below `2^18` and `c` in 71, 75, and 31, the squared masses of the
+  certified challenge families.
+- *Envelope decision.* The rule `100 S > 103 M` on integers. For
+  `M = 133`, `S = 137`, `c = 31` the cap is 4,356 and the rule holds
+  (13,700 against 13,699), while the ratio computed from the cap without
+  recovering `M` is 1.029976.
+
+`response-model-rules-72d0519a4.txt` is its output on `main` at
+`72d0519a4`. The script models single values. It does not model the
+planner's search, the Linf cap, or a measured response.
+
+## Benchmark statistic
+
+`benchmark_statistic_check.py` loads `scripts/profile_bench_report.py` of
+the checked-out commit, combines three runs whose peak RSS and serialized
+proof length are both 100, 120, and 101, and prints what the combined
+summary reports for each next to the median, with the number of per-run
+values the summary retains.
+
+```text
+python3 specs/evidence/galois-collapsed-packing/benchmark_statistic_check.py
+python3 specs/evidence/galois-collapsed-packing/benchmark_statistic_check.py --self-test
+```
+
+`benchmark-statistic-72d0519a4.txt` is its output on `main` at
+`72d0519a4`: the median is 101, the combined summary reports 120 for the
+RSS (the maximum) and 100 for the proof length (the first run), and it
+retains the RSS of every run and the proof length of none. The spec's
+benchmark rule decides from medians and therefore requires a review
+report that retains both per run. The self-test covers the base
+behavior and the required one on stand-in functions.
 
 ## Removal inventory
 

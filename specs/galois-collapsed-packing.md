@@ -365,17 +365,65 @@ Planner and sizing:
       `s = d_A` at 64 and at 128, and `s = 64` with `d_A = 128`, at
       nonterminal folds and at the terminal. A further test alters, one at
       a time, the frozen cap, the norm shape, the table key, and the rank
-      of an accepted schedule, and the audit rejects each.
+      of an accepted schedule, and the audit rejects each. The altered cap
+      of that test lies in another power-of-two bucket of the squared
+      collision norm. The table key that the audit recomputes therefore
+      differs from the stored one. A separate test replaces the cap by
+      another value of the same bucket and leaves everything else as it
+      is. The audit does not run the source model, and the altered
+      schedule is consistent with its own cap. The test therefore asserts
+      three things: the audit accepts the altered schedule; its row digest
+      and its catalog digest differ from the original's; and guided search
+      with the altered schedule as its own guide builds the model's cap
+      and not the altered one. The rebuilt schedule then differs from the
+      altered one, and regenerating the catalog restores the model's cap.
+- [ ] L2 eligibility is enforced on the whole opening occurrence, for
+      both opening methods, at every boundary of *The occurrence rule* in
+      [L2 route for packing folds](#l2-route-for-packing-folds). A
+      candidate fixture at level 3 with quotient lift, one chunk, a fold
+      basis of at least 8, and a source moment calls
+      `derive_fold_candidates` twice on the same request: with the direct
+      topology it returns at least one L2 candidate, and with an incoming
+      setup prefix it returns no L2 candidate and at least one Linf
+      candidate. The fixture runs with an `EvaluationTrace` opening and
+      with a packing opening at `s = d_A`, for the best and for the
+      frontier fold policy. Guided search with a guide that names the L2
+      route on the prefixed request returns an error. A schedule fixture
+      takes an accepted L2 fold and adds a setup-prefix group to it:
+      `validate_structure` rejects it, the audit rejects it, and the
+      prover's L2 grinding rejects it with its one-group error. Further
+      schedule fixtures put an L2 route at level 2, at a two-chunk fold,
+      and at fold basis 4, at a fold and at the terminal, and
+      `validate_structure` and the audit reject each. The `step4-`
+      comparison shows no `EvaluationTrace` fold that left the L2 route
+      because of this rule.
 - [ ] The planner enumerates L2 packing candidates by the rule of
       [L2 route for packing folds](#l2-route-for-packing-folds): the seed
-      key, the seeds of each call site, the comparator rank, the matching
-      of outer slices, and the guided and frozen cases. A test compares
-      the pruned search with the reference search
-      (`crates/akita-planner/src/test/unpruned_search`) on small domains
-      and gets the same optimum and the same set of admitted L2
-      candidates. The domains cover both relation modes, at least three
-      splits, `s = d_A` and `s < d_A`, a guided candidate on each route,
-      and a state whose comparator is absent.
+      key, the seeds of each of the five callers, the comparator rank,
+      the matching of outer slices, and the guided and frozen cases. The
+      independent enumeration of
+      `crates/akita-planner/src/schedule_params/candidate/recursive/oracle.rs`
+      returns nothing for a packing opening today, compares ranks without
+      a guided case, and visits every split. Step 4 extends it to a
+      packing opening with the occurrence rule, the dimension table, the
+      resolver's family, and the guided waiver of the rank comparison,
+      written without calling `append_selective_l2_candidates`. A test
+      then compares, per caller, the L2 candidates the planner admits
+      with the reference's L2 candidates restricted to the seed keys of
+      that caller, where the test derives the seed keys itself from the
+      reference's Linf candidates and the caller's row of the seed table.
+      The two sets are equal. The existing comparison of the optimum of
+      the pruned search with the exhaustive reference search
+      (`crates/akita-planner/src/test/unpruned_search`) stays and gains
+      packing requests. The domains cover both relation modes, at least
+      three splits, `s = d_A` and `s < d_A`, both kinds of selection
+      policy of the seed table, the combined search and the separate
+      fold and terminal searches, a guided candidate on each route, a
+      guided L2 candidate whose rank is not below the comparator's, and
+      a state whose comparator is absent. From step 5 a terminal test
+      covers adoption from a production Linf seed with a guide on each
+      route and with none, and rejects a guide whose method, `s`, `d_A`,
+      stored configuration, or route differs from the terminal built.
 - [ ] Step 3 adds no SIS table entry and leaves
       `inner_challenge_mass_supported` unchanged. A test at a newly
       admitted pair `(d_A, s)` shows that the Linf collision target of a
@@ -400,6 +448,21 @@ Planner and sizing:
       Both tests land in step 2 on the geometry that step admits. Step 3
       adds a case with `s < d_A` at a newly admitted pair, and step 5 adds
       a terminal consumer of each method.
+- [ ] The source moments follow the numerical order of
+      [Source encoding](#source-encoding), from step 2. A rounding test
+      takes a logical component of energy 129 at `k = 4`: the state holds
+      130, an `EvaluationTrace` consumer selects 228, and a packing
+      consumer selects 130. Two tests each price two consecutive levels
+      on an extension profile, one with an `EvaluationTrace` fold followed
+      by a packing fold and one with the two in the other order. Each
+      asserts, at both levels, the state, the consumer's selected
+      representation, the L2 cap, the Linf cap, and the successor's
+      logical components before and after rounding, against values that
+      the test computes from the formulas of that section without calling
+      `next_source_moment` or `tensor_packed_moments`. The tests include a
+      level with a setup prefix, whose source receives no factor. A test
+      at `k = 1` asserts that every moment and cap equals the value on the
+      base commit.
 - [ ] A test fixes the column dimension of the Linf peak model: for a
       packing fold with `s < d_A` the cap equals the value that
       `response_linf_cap` gives at ring dimension `d_A` with a canonical
@@ -409,10 +472,16 @@ Planner and sizing:
       [Performance](#performance) and the forced schedules that
       [Source encoding](#source-encoding) lists. The step PR records, for
       every required group of that section: the number of observations and
-      of distinct proofs, the maximum over the observations of the ratio
-      of observed to modeled source energy, the number of response
-      retries, and the cap utilization. A required group with no
-      observation fails the step. The decision rule is in
+      of distinct proofs, the number of observations that exceed the
+      envelope, the observation with the largest ratio of observed to
+      modeled source energy as a pair of integers, the number of response
+      retries, and the cap utilization. The report recovers the modeled
+      energy from the frozen cap with the integer formula of that section
+      and decides with the integer comparison `100 S > 103 M`; a test of
+      the report covers `M = 133`, `S = 137`, `c = 31`, which exceeds the
+      envelope, and `S = 136`, which does not. A required group with
+      observations from fewer than three independently drawn proofs fails
+      the step. The decision rule is in
       [Source encoding](#source-encoding).
 
 Reduced evaluation, L2 route, and terminal:
@@ -456,7 +525,34 @@ Reduced evaluation, L2 route, and terminal:
       (`crates/akita-planner/src/schedule_params/suffix_dp/candidates.rs`),
       which asserts that the reduced suffix has no packing work. Its
       replacement asserts that a single-chunk state at level 2 or later has
-      packing work in both relation phases.
+      packing work in both relation phases. Step 4 also changes one
+      assertion of
+      `relation_transition_authority_is_monotone_and_part_of_the_memo_identity`
+      (`crates/akita-planner/src/test/suffix_dp.rs`): in the quotient
+      prefix, `candidate_modes` at level 2 with one chunk and
+      `RelationCandidateTopology::DirectCoefficientPacking` is
+      `[QuotientLift]` today and `[QuotientLift, ReducedEvaluation]` from
+      step 4, the value the same test asserts for
+      `DirectEvaluationTrace`.
+- [ ] `assert_fp32_dense`
+      (`crates/akita-pcs/tests/small_field_drivers/reduced_eor.rs`), which
+      the fp32 dense case of
+      `crates/akita-pcs/tests/akita_small_field_e2e.rs` runs at 20
+      variables, requires the selected schedule to contain a
+      reduced-evaluation `EvaluationTrace` fold, and then checks that a
+      truncated proof and two tampered proofs are rejected without a
+      panic. A catalog of step 4 or step 5 may select packing at that
+      fold, which would fail the test before step 6. Step 4 therefore
+      splits it. The checks that need the opening reduction of a reduced
+      fold move to a forced schedule with a reduced-evaluation
+      `EvaluationTrace` fold, built under the test-only constraint of the
+      forced-schedule item below; that fixture stays while
+      `EvaluationTrace` is selectable and step 6 deletes it. The
+      selected-catalog case stops requiring a method: it requires a
+      reduced-evaluation fold of either method in the selected schedule
+      and keeps the truncation and tampering checks. A forced schedule
+      with a reduced-evaluation packing fold gets the same truncation and
+      tampering checks, and it stays after step 6.
 - [ ] Each rejection site that
       [Packing under reduced evaluation](#packing-under-reduced-evaluation)
       lists has a test that fails at the base commit with that site's
@@ -543,7 +639,12 @@ Reduced evaluation, L2 route, and terminal:
       two packing terminals at step 6. Each view round-trips through
       `from_verifier_view`, and the rows it yields have the row digests and
       the schedule identities of the same catalog loaded from its `.aks`
-      file. The loader rejects the view of the immediately preceding step
+      file. One fixture at each step is the view of a proper subset of the
+      catalog's rows: it carries the digest of every catalog row and the
+      parameters of the selected rows only, it reproduces the catalog
+      digest of the full catalog, it resolves each selected row, and it
+      returns an error for a row whose parameters it does not carry. The
+      loader rejects the view of the immediately preceding step
       on its header, before it decodes a row. It also rejects, with an
       error, a view whose method variant index is out of range, a step-6
       view that carries variant index 1, and a view with trailing bytes.
@@ -620,11 +721,20 @@ Removal:
       `{2, 3, 4, 5}`; and `--mode final` on the `step6-` catalog. Final
       mode requires packing for every witness group, precommitted group,
       setup prefix, and terminal, and rejects any `src=` or `eor=` field.
+      In every mode the script compares each policy record with its
+      artifact group and the terminal record with the artifact terminal,
+      and rejects a row whose policy text and artifact disagree in a
+      method, a subring dimension, an A-ring dimension, a route, a
+      relation mode, or a source encoding. In final mode it rejects an
+      artifact that carries `source_encoding` or names `EvaluationTrace`.
 - [ ] Step 6 starts only when one command passes on the `step5-` catalog
       and its artifacts:
       `opening_method_census.py --mode transition --step 5 --packing-only --exceptions specs/evidence/galois-collapsed-packing/step6-exceptions.tsv`.
       It passes when every row either selects packing for every group and
-      for the terminal, or has an entry in the exception file. An entry
+      for the terminal, or has an entry in the exception file. What a row
+      selects is read from its artifact schedule, after the comparison of
+      the previous item; a policy text that prints packing over a schedule
+      with an `EvaluationTrace` fold or terminal fails the command. An entry
       names the row by family and logical key, gives the row's `step5-`
       proof bytes and its proof bytes when the planner may select only
       packing, and says where the maintainer recorded the decision. The
@@ -702,14 +812,33 @@ record, and checks the row against its artifact and against the rules of
 one of three modes: historical (the base commit), transition (steps 2 to
 5), and final (step 6). It rejects a missing, repeated, or unknown field,
 an empty catalog, a repeated or missing logical key, and an artifact whose
-`protocol_epoch` is not the epoch of the mode's step. Its `--self-test`
+`protocol_epoch` is not the epoch of the mode's step. It compares the
+method, the subring dimension, the A-ring dimension, and the route of
+every policy record, the relation mode and source encoding of every
+level, and the terminal's method with the artifact, and it counts a
+row's `EvaluationTrace` records from the artifact. Its `--self-test`
 mode runs accepting and rejecting fixtures for every mode, including a
 reduced packing fold, an L2 packing fold, a packing terminal with
-`s = d_A` and with `s < d_A`, and the fixtures that the evidence
+`s = d_A` and with `s < d_A`, a policy that disagrees with its artifact,
+and the fixtures that the evidence
 [README](evidence/galois-collapsed-packing/README.md) tabulates. The modes
 are specified under [Catalog report](#catalog-report). The transition and
 final modes have run on fixtures only, because no catalog of steps 2 to 6
 exists yet.
+
+[`response_model_rules.py`](evidence/galois-collapsed-packing/response_model_rules.py)
+restates the integer rounding, the tensor transform, and the cap formula
+of `crates/akita-planner/src/response_model.rs`, fails if the constants in
+that file differ from its own, and checks the three statements that
+[Source encoding](#source-encoding) makes about them: the rounding order
+against `main`'s, the exact recovery of the modeled energy from the
+frozen cap, and the integer envelope decision.
+
+[`benchmark_statistic_check.py`](evidence/galois-collapsed-packing/benchmark_statistic_check.py)
+loads `scripts/profile_bench_report.py` of the checked-out commit,
+combines three runs with the values 100, 120, and 101, and prints what
+the combined summary reports for peak RSS and proof length next to the
+median. After step 2 its output shows the median for both.
 
 [`removal_inventory.py`](evidence/galois-collapsed-packing/removal_inventory.py)
 lists the files that step 6 deletes or renames with their line counts, and
@@ -829,11 +958,33 @@ rule fixes what is run and how a result is read:
 | Build | The workflow's `cargo build --release --example profile` with `-C target-cpu=x86-64-v3` |
 | Warmup | One discarded process per case and binary (`AKITA_BENCH_WARMUPS=1`) |
 | Samples | Three measured processes per case and binary (`AKITA_BENCH_RUNS=3`), base and head interleaved |
-| Statistic | The median of the measured runs, per case and quantity, as `scripts/profile_bench_report.py` reports it |
+| Statistic | The median of the three measured runs, per case and quantity. `scripts/profile_bench_report.py` reports it for the times; the review report below computes it for peak memory and for the serialized proof length |
 | Comparison | Head median divided by base median |
 
 These are the settings of the workflow on the base commit. A step MUST NOT
 change them in the PR whose result it reports.
+
+*Peak memory and proof length.* `combine_case_run_summaries` in
+`scripts/profile_bench_report.py` takes the median of the measured runs
+for the timing and grinding quantities. For peak memory it reports the
+maximum of `max_rss_kib` over the runs. For the serialized proof length
+it keeps the value of the first successful run, and `proof_size_bytes`
+is not among the per-run values it retains. Neither number is a median,
+and the decision rule below reads neither. From step 2 the script writes
+a review report next to its existing output. For every case and binary
+the review report retains the serialized proof length and the peak RSS
+of every measured process, gives the median of each, and gives the ratio
+of the head median to the base median. The decision rule reads peak
+memory and proof length from the review report. The maximum of the RSS
+stays in the ordinary report under its own name. The step-2 PR makes
+this change and adds a test to
+`scripts/tests/test_profile_bench_report.py`: three measured runs with
+the values 100, 120, and 101 for both quantities give the median 101 for
+both in the review report, where the combined summary of the base commit
+gives 120 for the RSS and 100 for the proof length
+([`benchmark_statistic_check.py`](evidence/galois-collapsed-packing/benchmark_statistic_check.py),
+checked in as `benchmark-statistic-72d0519a4.txt`). The samples and the
+3 percent threshold do not change.
 
 The quantities are: total prover time, the prover spans
 `stage2_opening_preparation`
@@ -857,7 +1008,7 @@ Two thresholds apply, to two kinds of number, and they do not conflict:
 
 | Number | How it is obtained | Rule |
 |---|---|---|
-| Benchmark medians: times, peak memory, serialized proof length | measured; the serialized length depends on the transcript through the grinding nonces and the response retries | a decision is needed above 3 percent, on every profile, fp128 included |
+| Benchmark medians: times, and, from the review report, peak memory and serialized proof length | measured; the serialized length depends on the transcript through the grinding nonces and the response retries | a decision is needed above 3 percent, on every profile, fp128 included |
 | The planner's `proof_bytes` per catalog row | computed, deterministic | every row that grows, on any profile and by any amount, is listed and needs a decision before the step merges |
 
 An fp128 row is expected to keep its planner bytes at every step
@@ -1026,11 +1177,17 @@ the benchmark under the same benchmark rule and the same decision rule.
 - **Planner regressions.** The collapse adds bytes at every packing fold
   with `k > 1`. The comparison evidence is the check, and no step proceeds
   on a regression without a maintainer decision.
-- **The restored parts have had no review at all.** The automated approval
-  recorded under [Verification status](#verification-status) covered the
-  collapse only. The reduced consistency row, the L2 route, the packing
-  terminal, and the removal were added afterwards. Of their algebra, the
-  Python model covers the reduced consistency row only.
+- **The restored parts have no approval and no security review.** The
+  automated approval recorded under
+  [Verification status](#verification-status) covered the collapse only.
+  The reduced consistency row, the L2 route, the packing terminal, and
+  the removal were added afterwards. Three automated reviews have since
+  read all five parts. Each returned `revise`, each rederived the
+  honest-execution algebra, and none searched for attacks. None of them
+  is an approval, and the security review of the statements below, by a
+  maintainer on a named commit, is outstanding. Of the algebra of the
+  restored parts, the Python model covers the reduced consistency row
+  only.
 - **`k = 1` equivalence is an expectation.** This spec expects a packing
   fold with `s = d_A` to cost what an `EvaluationTrace` fold costs on
   fp128, in bytes and in prover time. Nobody has measured it. The fp128
@@ -1145,7 +1302,11 @@ each:
     and its SIS table key, and the set size in the grinding plan all
     describe the same route and the same dimensions, as the table in
     [L2 route for packing folds](#l2-route-for-packing-folds) assigns
-    them.
+    them. L2 eligibility is enforced on the whole opening occurrence at
+    candidate proposal, schedule validation, artifact audit, grinding,
+    and verification, and in guided reconstruction. A guide's waiver of
+    the rank rule cannot waive the one-group, one-claim, one-chunk,
+    level, basis, or certified-family condition.
 18. *Transition and removal.* At every step from 2 to 5, each consumer
     that the step permits reads the source representation that its
     predecessor bound: a tensor source for the recursive witness that an
@@ -1240,13 +1401,57 @@ premises the review has to confirm.
   code sites and suffix, the source moments, the catalog checks, the
   binary verifier view, the diagnostics, the terminal's challenge views
   and completeness, two statements of cost, and the scope of the removal
-  check. This revision answers them and has not been reviewed.
+  check. The revision at `362949827` answered them.
+- A third full-scope automated review (`gpt-6.3-astra`, high effort, on
+  `362949827`) returned `revise` with one blocker, five major findings,
+  and three minor ones, and ambiguity 8.1 percent. It asked for no part
+  to be removed. It rederived the honest-execution algebra and found no
+  error, and it reproduced the six checked-in outputs byte for byte. It
+  did not search for attacks. Its findings concern L2 eligibility at a
+  fold with a setup prefix, the seeds and the justification of the L2
+  comparator, the dimensions of the checked-in L2 folds, the rounding
+  order of the source moments, the census's reading of the artifact's
+  methods, the benchmark statistic for peak memory and proof length, two
+  existing tests that the steps change, the diagnostics threshold, and
+  two statements of status. This revision answers them and has not been
+  reviewed.
+- Checked for this revision, with `opening_method_census.py` on `main`
+  at `72d0519a4`: every policy record of the 126 catalog rows equals its
+  artifact group in method, subring dimension, A-ring dimension, and
+  route, every level in relation mode and source encoding, and every
+  terminal in A-ring dimension and route; every L2 fold opens one group;
+  and the L2 A matrices by profile, kind, and dimension
+  (`--l2-dimensions`). The summary and the grinding-entry output did not
+  change.
+- Checked for this revision, with `response_model_rules.py`: the two
+  rounding orders of the source moments, the recovery of the modeled
+  energy from the frozen cap, and the integer envelope decision
+  ([Source encoding](#source-encoding)).
+- Checked for this revision, with `benchmark_statistic_check.py` on the
+  same commit: the combined benchmark summary reports the maximum of the
+  peak RSS and the proof length of the first run, and retains no per-run
+  proof length ([Performance](#performance)).
+- Checked by reading code on `main` at `72d0519a4`, for this revision:
+  the five callers of `append_selective_l2_candidates` and the seeds each
+  passes; that the function attaches every setup prefix of the level
+  search to an L2 slice; that the audit's traversal replays a recursive
+  witness with one claim next to a separate setup-prefix group; the
+  one-group check of the prover's L2 grinding; that `policy_of` pairs
+  `recursive_setup_planning` with a setup search that admits an
+  offloaded edge at levels 0 and 1 only; the independent L2 enumeration
+  in `candidate/recursive/oracle.rs`; `guided_opening` and the two
+  guide-matching functions; that `TerminalFoldParams::try_from_expanded_group`
+  rejects an L2 group; `round_moment_up`, `from_components`, and the
+  place where `next_source_moment` applies the tensor transform;
+  `combine_case_run_summaries`; the two tests of
+  [Acceptance Criteria](#acceptance-criteria) that step 4 changes; and
+  the header comment and the fields of the binary verifier view.
 - Checked by reading code on `main` at `72d0519a4`, for this revision:
   every reader of the packing geometry's challenge configuration
   (`crates/akita-types/src/proof/fold_challenges.rs`,
   `proof/ring_relation.rs`, the planner's `candidate/opening.rs`) and
   `validate_schedule_challenge_hooks`; `append_selective_l2_candidates`,
-  its three call sites, and the terminal's L2 adoption in
+  three of its five call sites, and the terminal's L2 adoption in
   `suffix_dp/terminal.rs`; the audit's replay of an L2 matrix from the
   frozen cap; the SIS coverage rule and its round-up; the three
   CPU-backend sites and the two planner sites that exclude reduced
@@ -1285,7 +1490,14 @@ premises the review has to confirm.
 - Not measured: prover time, verifier time, and memory for any part; the
   nonce bytes of the removed opening-reduction entries; the response
   energy of a packing fold on the L2 route; the effect of the corrected
-  source moments on the step-2 catalog.
+  source moments, and of the rounding order of an `EvaluationTrace`
+  consumer, on the step-2 catalog.
+- Not established: which of the two L2 comparators of
+  [Alternatives Considered](#alternatives-considered) admits more
+  candidates, and whether a packing fold with `s = d_A` keeps the L2
+  candidates of the `EvaluationTrace` fold it replaces. No script
+  enumerates the planner's candidates; the step comparisons report the
+  selected routes per row.
 - Not checked: that every single challenge of each permitted family is a
   unit (statement 19 of [Risks](#risks)); and whether the planner can
   build a forced L2 packing schedule at each required pair of
@@ -1982,8 +2194,11 @@ passes packing opening points to the dense builder, and
 `OpeningFamily::SubringCoefficientPacking` group.
 
 *The reduced suffix keeps packing.* Today the planner's packing domain is
-empty in `ReducedEvaluationSuffix`. A schedule can therefore enter
-reduced evaluation with one packing fold and never use packing again. From step 4
+empty in `ReducedEvaluationSuffix`, and the base commit rejects every
+reduced-evaluation packing fold, the first one included. If step 4
+changed only the admission of the first reduced fold, a schedule could
+enter reduced evaluation with one packing fold and never use packing
+again. From step 4
 the packing domain of a state does not depend on the relation phase: in
 `ReducedEvaluationSuffix` it is the constrained opening when a guide fixes
 one, and `coefficient_packing_domain(k, dimensions)` otherwise, as in
@@ -2027,9 +2242,10 @@ select an L2 route. This spec lifts the restriction.
 A packing group MAY use the selective L2 A route when all of the following
 hold:
 
-- the fold meets the conditions of `selective_l2_inner_matrix`
-  (`crates/akita-schedules/src/candidate.rs`) that every L2 fold meets
-  today: level 3 or later, one claim, one chunk, and fold basis at least 8;
+- the opening occurrence is L2-eligible, as *The occurrence rule* below
+  defines it: the fold is at level 3 or later, it opens exactly one group,
+  that group has one polynomial, the fold has one chunk and no incoming
+  setup prefix, and its fold basis is at least 8;
 - `selective_l2_challenge_config(s)` returns a configuration and
   `selective_l2_operator_norm_rejection(s, config)` returns a policy for
   it (`crates/akita-challenges/src/config.rs`). Today that means `s` is 64
@@ -2045,6 +2261,66 @@ The same rule applies to the packing terminal. The planner derives the
 terminal's L2 matrix with `selective_l2_inner_matrix` too, under the same
 conditions and with the norm proof shape of a response that is checked in
 the clear.
+
+*The occurrence rule.* L2 eligibility is a property of the whole opening
+occurrence of a fold, and not of its witness group alone. A fold is
+L2-eligible when its level is at least 3, it opens exactly one group, that
+group has one polynomial, the fold has one chunk and no incoming setup
+prefix, and its fold basis is at least 8. A fold that opens a setup prefix
+or a precommitted group next to its witness is not eligible, whatever its
+witness group is. The terminal opens one group with one polynomial and
+one chunk by construction (`terminal_direct_suffix_cost`,
+`crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs`, rejects
+every other terminal). It is eligible when its level, which is the number
+of nonterminal levels, is at least 3 and its fold basis is at least 8.
+
+This is the restriction of every L2 fold that `main` can prove. `main`
+states it in three places that do not agree on a setup prefix:
+
+- `selective_l2_inner_matrix` (`crates/akita-schedules/src/candidate.rs`)
+  requires level 3 or later, one claim, one chunk, and fold basis at
+  least 8. Its callers pass the claim count of the witness group alone.
+  `append_selective_l2_candidates` passes `num_claims: 1` and afterwards
+  attaches every setup prefix of the level search to the L2 slice.
+- The audit's traversal (`crates/akita-schedules/src/traversal.rs`) visits
+  the setup prefix of a recursive fold as a separate group and replays the
+  witness group with one claim.
+- The prover's L2 grinding accepts one group only
+  (`crates/akita-prover/src/protocol/fold_grind.rs`: "L2 fold grinding
+  requires one scalar group").
+
+On `main` the planner and the audit therefore accept an L2 fold with a
+setup prefix at level 3 or later, and the prover rejects it. No policy
+that `policy_of` (`crates/akita-config/src/lib.rs`) builds reaches that
+case. A setup-prefixed fold follows an offloaded edge. With
+`recursive_setup_planning` set, `policy_of` selects
+`RecursiveSetupSearchPolicy::RootAndFirstChildV1`, which admits an
+offloaded edge at levels 0 and 1 only
+(`crates/akita-schedules/src/runtime.rs`). A prefixed fold is then at
+level 1 or 2, below the L2 level. Without `recursive_setup_planning` the
+search has no offloaded edge. The checked-in catalog agrees:
+`opening_method_census.py` requires one group at every L2 record and
+passes on every row. The rule therefore removes no candidate that `main`
+can prove, for either opening method.
+
+From step 4 the rule is enforced at every boundary, for an
+`EvaluationTrace` fold and for a packing fold alike:
+
+| Boundary | Rule from step 4 |
+|---|---|
+| `SelectiveL2CandidateGeometry` and `selective_l2_inner_matrix` | The geometry gains the field `num_groups`: the number of groups the fold opens, with a setup prefix and every precommitted group counted. `num_claims` becomes the polynomial count of the whole occurrence. The function returns no matrix unless both are 1, next to its existing conditions. A caller that has a prefix or a preceding group passes the true counts and never a constant |
+| `append_selective_l2_candidates` | returns no candidate when the level search has an incoming setup prefix; builds L2 slices for the direct topology only and attaches no prefix to them (step 7 of the candidate rule) |
+| Guided reconstruction, `crates/akita-planner/src/schedule_params/suffix_dp/candidates.rs` | a guide that names the L2 route at an occurrence that is not L2-eligible is an error. The waiver of the rank rule for a guided L2 candidate waives the rank comparison and nothing else |
+| `validate_structure`, `crates/akita-params/src/schedule.rs` | rejects an L2 A route at a fold that is not L2-eligible, by the fold's level index, its group entries, its chunk count, and its fold basis, and at a terminal whose level is below 3 or whose fold basis is below 8 |
+| The schedule audit, `crates/akita-schedules/src/audit.rs` | passes the fold's group count and the polynomial count of the whole occurrence to `selective_l2_inner_matrix`, and rejects the schedule when the replay returns no matrix |
+| L2 grinding, `crates/akita-prover/src/protocol/fold_grind.rs` | unchanged: keeps its one-group check |
+
+`validate_structure` is the schedule's structural check. The schedule
+audit, the derivation of the grinding plan
+(`crates/akita-params/src/transcript_grinding/plan.rs`), the backend's
+admission (`crates/akita-cpu-backend/src/opaque/admission.rs`), and the
+runtime's proof-shape derivation (`crates/akita-schedules/src/runtime.rs`)
+call it. Each of them therefore rejects a schedule that breaks the rule.
 
 *The challenge family, per route.* The schedule's route resolves the
 family, and nothing else does:
@@ -2109,7 +2385,7 @@ left that derives a family another way:
 | `draw_group_fold_challenges`, `crates/akita-types/src/proof/fold_challenges.rs` | compares the family with the geometry's configuration | takes the family from the group parameters; the comparison with the geometry is deleted |
 | `CoefficientPackingChallenges::new`, `crates/akita-types/src/proof/ring_relation.rs` | validates challenge weights against the geometry's configuration | takes the resolved family as an argument and validates against it |
 | `PlannerOpeningCandidate::challenge_config`, `crates/akita-planner/src/schedule_params/candidate/opening.rs` | returns the geometry's configuration | returns the resolver's configuration for the candidate's route |
-| `guided_opening`, `crates/akita-planner/src/schedule_params/suffix_dp/candidates.rs` | rebuilds a packing opening with the production configuration and compares it with the guide | rebuilds it with the guide's route and compares the guide's stored configuration with the resolver's |
+| `guided_opening`, `crates/akita-planner/src/schedule_params/suffix_dp/candidates.rs` | rebuilds a packing opening with the production configuration and compares it with the guide | requires the guide's stored configuration to equal `for_packing_route(s, route).config()` for the guide's own route; returns the packing opening on the Linf route, the request whose Linf candidates are the seeds of the candidate rule |
 
 The prover's grinding preview, its live draw, the verifier's ordinary
 replay, and the checked-advice replay all draw through
@@ -2124,27 +2400,39 @@ shell on the Linf route and the certified exponent on the L2 route.
 (`crates/akita-planner/src/schedule_params/candidate/recursive.rs`), the
 function that builds the L2 candidates of an `EvaluationTrace` fold today.
 For a packing request the rule is the one that function applies today,
-with `s` in the places the dimension table below assigns to it:
+with `s` in the places the dimension table below assigns to it and with
+the occurrence rule above:
 
 1. *When it runs.* It returns no candidate when the policy disables the
    selective L2 response model, when the state has no source moment, when
-   there is no seed, when a guide names the Linf route, or when
+   there is no seed, when a guide names the Linf route, when the level
+   search has an incoming setup prefix, or when
    `for_packing_route(s, L2)` is an error.
-2. *Seeds.* A seed is a Linf candidate of the same request, and it
-   contributes only its split `block_index_bits` and its relation mode.
-   The seed key is that pair. Seeds are visited in the order the caller
-   lists them, and a repeated key is skipped. Each call site keeps the
-   seeds it passes today: the best modeled Linf candidates of a fold
-   (`derive_best_fold_candidates`); the modeled Linf candidates of the
-   parameters that certify a direct terminal response
-   (`derive_terminal_candidates`, quotient lift only, and with no
-   requirement that the successor contracts); and in the frontier search
-   (`recursive/frontier.rs`) every modeled candidate under the selection
-   policy `MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6`
-   and the best modeled ones otherwise. Step 4 removes the condition
-   `!is_coefficient_packing()` at the first and third call site. Step 5
-   removes the rejection of a packing opening in
-   `derive_terminal_candidates`.
+2. *Seeds.* A seed is a Linf candidate of the same request. For a packing
+   request it is built with the production configuration at `s`, in
+   guided and in unguided search. It contributes only its split
+   `block_index_bits` and its relation mode, and the seed key is that
+   pair. Seeds are visited in the order the caller lists them, and a
+   repeated key is skipped. A modeled candidate is one built with the
+   state's source moment; the callers also list candidates built without
+   one, and those are never seeds. The function has five callers, and
+   each keeps the seeds it passes today:
+
+   | Caller | Seeds | Successor |
+   |---|---|---|
+   | `derive_best_fold_candidates`, `candidate/recursive.rs` | the best modeled Linf candidates | must contract |
+   | `derive_fold_candidate_frontier`, `candidate/recursive/frontier.rs` | every modeled Linf candidate under the selection policy `MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6`, and the best modeled ones under every other | must contract |
+   | `derive_terminal_candidates`, `candidate/recursive.rs` | quotient lift only: every modeled Linf candidate under that selection policy, and the best modeled ones under every other | need not contract |
+   | `derive_recursive_candidate_views`, `candidate/recursive/views.rs`, for its terminal view | the best modeled Linf candidates of the terminal view | need not contract |
+   | the same function, for its fold view | the best modeled Linf candidates of the fold view, per relation mode | must contract |
+
+   Under that selection policy `derive_recursive_candidate_views` makes
+   no call of its own: it returns the results of
+   `derive_terminal_candidates` and `derive_fold_candidates`. Its two
+   calls therefore run under the other selection policies only. Step 4
+   removes the condition `!is_coefficient_packing()` at the two fold
+   callers. Step 5 removes the rejection of a packing opening in
+   `derive_terminal_candidates` and in `derive_recursive_candidate_views`.
 3. *Cap.* The response cap is
    `source_moment.response_l2_sq_cap(c)` with `c` the
    `challenge_l2_sq_max` of the L2 configuration at `s`, and the source
@@ -2155,44 +2443,93 @@ with `s` in the places the dimension table below assigns to it:
    request's chunk count, and the request's digit counts, with the L2
    configuration at `s` as its challenge configuration. The comparator
    rank is the A rank of that core. The core is internal to the planner
-   and is never emitted as a schedule: a Linf packing fold with the L2
-   shell fails schedule validation. If `candidate_core` returns no core,
-   or the core has no slice in the seed's relation mode, the comparator
-   is absent and the seed yields no L2 candidate.
+   and is never emitted as a schedule. At `s = 64` it could not be one: a
+   Linf packing fold carries the production shell `(31, 10)`, and the
+   core carries `(31, 11)`. At `s = 128` the two shells are equal and the
+   core has the configuration of a Linf candidate; the function still
+   uses it for its rank and its slices only. If `candidate_core` returns
+   no core, or the core has no slice in the seed's relation mode, the
+   comparator is absent and the seed yields no L2 candidate.
 5. *L2 matrix.* `selective_l2_inner_matrix` builds the L2 matrix from the
-   core's A input width and fold digit count, one claim, the request's
-   chunk count, the fold basis, the cap, and the dimensions of the table
-   below. If it returns nothing the seed yields no candidate.
+   core's A input width and fold digit count, the group count and the
+   polynomial count of the occurrence (both 1), the request's chunk
+   count, the fold basis, the cap, and the dimensions of the table below.
+   If it returns nothing the seed yields no candidate.
 6. *Rank rule.* Without a guide the L2 candidate is kept only if its rank
    is strictly smaller than the comparator rank. With a guide that names
-   the L2 route the rank rule is waived, so that a frozen schedule is
-   rebuilt exactly; this is today's behavior.
+   the L2 route the rank comparison is waived, so that a frozen schedule
+   is rebuilt exactly; this is today's behavior. The waiver covers the
+   rank comparison only. The occurrence rule, the certified family, the
+   SIS coverage, and the norm proof shape hold for a guided candidate
+   too.
 7. *Outer slices.* The function rebuilds the slices of the core with the
    L2 matrix in place and keeps a slice only if some slice of the
-   comparator has the same outer slice count. Each kept slice is combined
-   with each setup prefix of the search, dropped if its compression
-   sources are unsupported, finalized, and kept if the call site's
-   successor policy admits it.
+   comparator has the same outer slice count. Every kept slice has the
+   direct topology: no setup prefix is attached to it. It is dropped if
+   its compression sources are unsupported, then finalized, and kept if
+   the caller's successor policy admits it.
 
-The terminal has its own comparator, also today's
-(`crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs`). The
-planner first builds the Linf terminal, with the production configuration
-at `s` for a packing terminal. It then builds the L2 matrix with one
-claim, one chunk, and the direct norm proof shape, and adopts it when a
-guide names the L2 route, or when no guide names a route and the L2 rank
-is strictly smaller than the rank of that Linf terminal's own A matrix. A
-guide that names the Linf route excludes it.
+*Three configurations.* A packing fold on the L2 route involves three
+challenge configurations, and each has one use:
 
-The reason for keeping today's fold comparator, and not the production
-Linf candidate at the same geometry, is the `k = 1` expectation of
-[Risks](#risks). The two comparators differ only at `s = 64`, where the
-production shell `(31, 10)` has L1 norm 51 and squared mass 71 and the L2
-shell `(31, 11)` has 53 and 75. A comparator priced with the lighter
-shell has a rank at most today's. It therefore admits a subset of the L2
-candidates that today's admits. Applied to packing only, it would give a
-packing fold with `s = d_A = 64` fewer L2 candidates than the
-`EvaluationTrace` fold it replaces. This follows from the pricing
-formulas and has not been measured on a catalog. The comparator only
+| Configuration | Value | Use |
+|---|---|---|
+| the seed configuration | the production configuration at `s`, the Linf row of the route table | the request whose Linf candidates are the seeds, in guided and in unguided search |
+| the comparator configuration | the L2 configuration at `s` | the internal core of step 4 and the L2 candidates that the function emits |
+| the guide's stored configuration | what the frozen schedule carries | checked only: `guided_opening` requires it to equal `for_packing_route(s, route).config()` for the guide's route, and no candidate is built from it |
+
+At `s = 128` the three are the same shell `(31, 0)`. The routes still
+differ in the rejection policy and the challenge set bits, and guide
+matching (`recursive_candidate_matches_guide`) compares the route kind as
+well as the configuration. An `EvaluationTrace` fold keeps today's guided
+behavior while it exists: `guided_opening` builds its request with the
+guide's stored configuration.
+
+*The terminal.* The terminal has its own adoption rule, also today's
+(`crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs`). It
+starts from a terminal seed: a Linf candidate of
+`derive_terminal_candidates` with no setup prefix, which for a packing
+terminal carries the production configuration at `s`. The L2 group
+candidates that the terminal callers of the table above append are not
+terminal seeds: `TerminalFoldParams::try_from_expanded_group` rejects a
+group on the L2 route, as today. From the seed the planner builds the
+Linf terminal. It then builds the L2 matrix with one group, one claim,
+one chunk, and the direct norm proof shape, and adopts it, together with
+the configuration `for_packing_route(s, L2).config()`, when a guide names
+the L2 route, or when no guide names a route and the L2 rank is strictly
+smaller than the rank of that Linf terminal's own A matrix. A guide that
+names the Linf route excludes it. The terminal's comparator is therefore
+the production Linf terminal, as today.
+
+In guided search, from step 5, a seed matches the guide's terminal only
+if it has the guide's `opening_method` (which carries `s`), its `d_A`,
+its positions per block, and its bases, is on the Linf route, and has no
+setup prefix. This is `terminal_candidate_matches_guide`, which today
+requires `EvaluationTrace` in place of the guide's method. The terminal
+built from a matching seed is a candidate only if its route kind and its
+stored challenge configuration equal the guide's, and the guide's stored
+configuration equals the resolver's: `for_packing_route(s, route)` for a
+packing terminal, and today's lookup at `d_A` for an `EvaluationTrace`
+terminal.
+
+*Why this comparator.* The fold comparator is the one that
+`append_selective_l2_candidates` applies today, and the reason for
+keeping it is continuity with that pruning rule. The function, the seed
+key, the Linf-priced comparator core with the L2 configuration, and the
+strict rank comparison are unchanged. At identical inputs the rule
+therefore decides as it decides on `main`, and step 4 changes the opening
+method of an L2 fold without changing the rule that prunes its
+candidates. This
+spec claims nothing about which comparator admits more candidates. The
+challenge configuration enters the core's digit sizing, its model bounds,
+and its table coverage as well as its rank. Two comparators can
+therefore have different cores and different slices, and no inclusion
+between their candidate sets is established.
+[Alternatives Considered](#alternatives-considered) records the
+comparator that was not adopted. Whether a packing fold keeps the L2
+candidates of the `EvaluationTrace` fold it replaces is not established
+either: the method changes the witness layout and the source moment, and
+the step comparisons report the result per row. The comparator only
 prunes: an admitted L2 candidate still competes with every Linf candidate
 under the planner's objective.
 
@@ -2258,9 +2595,27 @@ different weights.
 
 At `s = d_A` the embedding is the identity, and the family and the
 threshold are the ones an `EvaluationTrace` fold on the L2 route at that
-ring dimension uses today. Every L2 fold of the checked-in catalog has
-`d_A = 64` (fp128 and fp64) or `d_A = 128` (fp32). Each therefore has the packing
-candidate `s = d_A` with the same family. A candidate with `s = 64` at
+ring dimension uses today. On the checked-in catalog the A matrices on
+the L2 route have these dimensions
+(`opening_method_census.py --l2-dimensions`, checked in as
+`l2-dimensions-72d0519a4.txt`):
+
+| | fp32 | fp64 | fp128 |
+|---|---|---|---|
+| L2 folds at `d_A = 64` | 0 | 42 | 196 |
+| L2 folds at `d_A = 128` | 24 | 2 | 0 |
+| L2 terminals at `d_A = 64` | 0 | 18 | 81 |
+| L2 terminals at `d_A = 128` | 15 | 0 | 0 |
+
+The two fp64 folds at `d_A = 128` are the level-3 folds of
+`fp64_dense_recursive` at `final=21:1` and `final=25:1`. Both dimensions
+have a certified L2 family. Each of these folds and terminals therefore
+has a packing candidate with `s = d_A` whose challenge family is the one
+it uses today. That is a statement about the family and about nothing
+else. Whether the planner keeps the L2 route for such a fold depends on
+the occurrence rule, on the SIS sizing at the packing fold's own cap, and
+on the comparator, and the `step4-` and `step5-` comparisons report it per
+row. A candidate with `s = 64` at
 `d_A = 128` trades shorter partial openings for the family of the smaller
 dimension, which has a larger operator-norm threshold (18 at dimension 64
 against 13 at dimension 128) and a larger squared challenge mass (75
@@ -2571,6 +2926,8 @@ step 5:
   `tensor_packed_moments` once to the components of the recursive witness
   and then computes its caps. A packing fold or terminal, and every
   consumer with `k = 1`, computes its caps from the logical moments.
+  *Numerical order* below fixes where each value is rounded and which
+  value each computation reads.
 - A setup-prefix source and a precommitted source are canonical for every
   consumer and never receive the factor. The root's source moments
   (`root_group_source_moments`) are unchanged.
@@ -2589,8 +2946,67 @@ step 5:
   results in either enumeration order, and the pruned search agrees with
   the reference search. The acceptance criteria test both from step 2.
 
+*Numerical order.* `SourceMomentEstimate::from_components` rounds the
+energy and both peaks of every component upward to seven significant bits
+(`round_moment_up`). The rounding exists to keep the state domain of the
+suffix search bounded. `main` accumulates the logical components of the
+successor, applies `tensor_packed_moments`, and rounds once. With the
+transform at the consumer there are two possible orders, and they give
+different numbers. From step 2 the order is this one:
+
+1. *The state holds rounded logical components.* `next_source_moment`
+   accumulates the logical components of the successor as it does today,
+   applies no transform, and builds the state with one call of
+   `from_components`. The state's `packing_ring_dimension` is the
+   producer's `d_A`, as today.
+2. *The consumer selects its representation.* An `EvaluationTrace` fold
+   or terminal with `k > 1` applies `tensor_packed_moments` to the
+   rounded energy and the rounded full-ring peak of every nonzero
+   component of the state and passes the results through
+   `from_components` once more, with the same `packing_ring_dimension`.
+   A packing consumer, and every consumer with `k = 1`, selects the state
+   unchanged.
+3. *Everything the consumer prices reads the selected representation.*
+   It is the consumer's only estimate of the recursive witness. The L2
+   cap (`response_l2_sq_cap`), the Linf cap (`response_linf_cap`), the
+   estimates of the response's digits and of its encoding, and the
+   response's contribution to the successor's logical components (the
+   source group that `next_source_moment` receives for the recursive
+   witness) all read it. Where the selected representation differs from
+   the state, nothing the consumer prices reads the state.
+4. *Canonical sources stay canonical.* The source of a setup prefix and
+   of a precommitted group is the same for every consumer, and
+   `next_source_moment` receives it untransformed.
+5. *The successor is rounded once.* The successor's accumulated logical
+   components become the next state by item 1. The tensor factor never
+   enters a state.
+
+Compared with `main`, at fixed geometry and challenge configuration:
+
+| Consumer | Selected moment under this order | Against `main` |
+|---|---|---|
+| any consumer with `k = 1` | the state | equal: the transform is the identity and the rounding is idempotent |
+| packing, `k > 1` | the state | lower by the tensor factor, which is the correction this section makes |
+| `EvaluationTrace`, `k > 1` | the transform of the rounded state, rounded again | never lower, and higher where the second rounding moves the value |
+
+The last row is a modeling change for the `EvaluationTrace` folds and
+terminals of fp32 and fp64, from step 2 until step 6 removes them. A
+logical energy of 129 at `k = 4` gives 226 on `main` and 228 under this
+order. Over the logical energies below `2^18` at `k` in `{2, 4}` the
+value is never below `main`'s, and its largest ratio to `main`'s is
+58/57
+([`response_model_rules.py`](evidence/galois-collapsed-packing/response_model_rules.py),
+checked in as `response-model-rules-72d0519a4.txt`). The consumer's
+second rounding is what keeps the value from falling below `main`'s:
+without it a logical energy of 100 at `k = 4` gives 175 against `main`'s
+176. The effect of this change on the `step2-` catalog is not measured;
+the `step2-` comparison lists every row it changes.
+[Alternatives Considered](#alternatives-considered) records the order
+that reproduces `main`'s numbers and why it is not adopted.
+
 From step 6 no consumer reads a tensor source and `tensor_packed_moments`
-is deleted. The keys keep the consumer's
+is deleted. The consumer's second rounding goes with it, and the state is
+every consumer's representation. The keys keep the consumer's
 `challenge_subring_dimension`, for the fold and for the terminal, because
 the challenge set, the partial-opening payload, and the L2 threshold
 still depend on `s`. They lose nothing else: the method has one variant,
@@ -2650,37 +3066,62 @@ extended to fix, at one level or at the terminal, the packing method at
 `s`, the A ring dimension `d_A`, and the L2 route. The planner builds the
 rest with its production candidate construction. Each group needs
 observations from at least three proofs whose witnesses are drawn
-independently.
+independently; the decision rule below says how a group with fewer is
+treated.
 
 *Statistic.* The model's quantity is the modeled mean source energy `M`
-of the consumer, before its envelope. The schedule freezes the cap
-`ceil(M * c * 1.03 * 40 / 39)`, where `c` is the squared challenge mass
-and `40/39` is the response-mean multiplier
+of the consumer, before its envelope: the `mean_l2_sq` of the
+representation the consumer selects. The schedule freezes the cap
+`ceil(M * c * 1.03 * 40 / 39)`, which is `ceil(206 M c / 195)`, where `c`
+is the squared challenge mass and `40/39` is the response-mean multiplier
 (`response_l2_sq_cap`). The event reports the observed source energy `S`
-as `source_l2_sq` and the product `S * c` as `conditional_mean_l2_sq`.
-The ratio of one observation is
+as `source_l2_sq`, the mass `c` as `challenge_l2_sq`, and the frozen cap
+as `response_l2_sq_cap`. The report recovers `M` from the event exactly:
 
 ```text
-R = S / M = conditional_mean_l2_sq * 40 * 1.03 / (39 * response_l2_sq_cap),
+M = floor(195 * response_l2_sq_cap / (206 * challenge_l2_sq)).
 ```
 
-exact up to the ceiling in the cap, which changes the denominator by less
-than one unit of squared norm. The statistic of a group is the maximum of
-`R` over its observations. The step PR records, per group: the number of
-observations, the number of distinct proofs, the maximum and the median
-of `R`, the number of response retries (`attempts - 1` summed), and the
+The cap is the ceiling of `206 M c / 195`. The value
+`195 cap / (206 c)` therefore lies in the interval from `M` to
+`M + 195 / (206 c)`, which is shorter than one, and its floor is `M`. No schedule field and no event field is added for `M`.
+`response_model_rules.py` checks the recovery for every `M` below `2^18`
+at the three squared masses 71, 75, and 31 of the certified families.
+
+An observation exceeds the envelope when
+
+```text
+100 * S > 103 * M
+```
+
+in integer arithmetic. The report MUST use this comparison. It MUST NOT
+decide from a floating-point ratio, or from the cap without recovering
+`M`: for `M = 133`, `S = 137`, and `c = 31` the cap is 4,356 and the
+observation exceeds the envelope (13,700 against 13,699), while the ratio
+`206 S c / (195 cap)` is 1.029976.
+
+The step PR records, per group: the number of observations; the number of
+distinct proofs and their witness seeds; the number of observations that
+exceed the envelope; the observation with the largest `S / M`, as the
+pair of integers `(S, M)`; the median of `S / M`, as a decimal for
+reading; the number of response retries (`attempts - 1` summed); and the
 maximum of `response_l2_sq / response_l2_sq_cap`.
 
-*Decision rule.* A required group with no observation fails the step. If
-the planner cannot build a forced schedule for a required group, the
-group is empty; the step PR then records the planner's error, and the
-step does not merge until a maintainer records a decision for that group.
-If the maximum of `R` in any group exceeds 1.03, the step does not merge
-until either the model is recalibrated for that route, with the catalog
-regenerated, or a maintainer records a decision that accepts the route as
-measured, with the reason. This threshold is about model error. It is
-separate from the 3 percent threshold of the benchmark rule, and one does
-not stand in for the other.
+*Decision rule.* A required group is complete when it has observations
+from at least three proofs whose witnesses are drawn independently, each
+from its own seed. A group that is not complete fails the step, whatever
+its observations say: fewer than three proofs is treated as no evidence
+and not as a pass. The step does not merge until the missing proofs are
+added. If the planner cannot build a forced schedule for a required
+group, the group stays incomplete; the step PR then records the
+planner's error, and the step does not merge until a maintainer records
+a decision for that group. If any observation of a complete group
+exceeds the envelope, the step does not merge until either the model is
+recalibrated for that route, with the catalog regenerated, or a
+maintainer records a decision that accepts the route as measured, with
+the reason. This threshold is about model error. It is separate from the
+3 percent threshold of the benchmark rule, and one does not stand in for
+the other.
 
 #### Removing `EvaluationTrace` and the extension opening reduction
 
@@ -3174,6 +3615,34 @@ it reads, per level, the witness lengths, the chunk count, the number of
 groups, the aggregate opening (the claim count, and the largest arity
 over the level's witness and its preceding groups), and the fold basis.
 
+*The policy text is checked against the artifact.* The `policy` column is
+a report, and the schedule is what the prover and the verifier run. The
+script therefore also reads from the artifact everything the policy text
+prints about a method, and requires the two to agree:
+
+| Policy text | Artifact field it must equal |
+|---|---|
+| the `witness=` record's method, `s`, `dA`, and `sec` | the level's last group entry: `opening.opening_method`, the dimension and the kind of `profile.inner.matrix.security_route` |
+| each `preN=` or `prefix=` record's method, `s`, `dA`, and `sec` | the preceding group entry in the same position |
+| the level's `rel=` | `params.ring_relation_mode` |
+| the witness record's `src=` | `params.source_encoding`, while the format has one |
+| the terminal record's `dA` and `sec` | the dimension and the kind of the terminal's `inner.matrix.security_route` |
+| the terminal record's method and `s`, from step 5 | the terminal's `opening_method` |
+
+Before step 5 the artifact terminal has no `opening_method` field, and
+the script rejects a row that carries one. From step 5 the field is
+required. In final mode the script rejects an artifact level that carries
+`source_encoding`, and, through the comparison, an artifact group or
+terminal that names `EvaluationTrace`. An artifact with an unknown
+method, route, relation mode, or source encoding is rejected.
+
+The number of `EvaluationTrace` records of a row, which decides
+`--packing-only`, is counted from the artifact's methods after this
+comparison and not from the policy text. A catalog whose policy text
+prints packing for a schedule that keeps an `EvaluationTrace` fold or
+terminal is rejected in every mode, and cannot pass the precondition of
+step 6.
+
 The three modes of `opening_method_census.py`:
 
 - `--mode historical` (the default) accepts the base format. It requires
@@ -3186,7 +3655,8 @@ The three modes of `opening_method_census.py`:
   from step 3 it requires `s | d_A`. Steps 2 and 3 still reject reduced
   evaluation at a packing fold and the L2 route at a packing fold; steps 4
   and 5 accept both. A packing record on the L2 route needs level 3 or
-  later, one chunk, one claim, and `s` in `{64, 128}`. Step 5 accepts
+  later, one chunk, one group with one claim, and `s` in `{64, 128}`.
+  Step 5 accepts
   either terminal method, and requires `s | d_A` for a packing terminal,
   with `s` in `{64, 128}` on the L2 route. In every step the `src` field
   of a record must be the encoding that the record's own method reads
@@ -3239,18 +3709,33 @@ Every mode also checks what holds in every format:
   `16 * (claims * (k + 1) + 2 * (arity - log2 k))` bytes, with the claim
   count and the arity read from the artifact. A level that opens its
   witness and a setup prefix has two claims.
-- A record on the L2 route meets the conditions of
-  `selective_l2_inner_matrix`: level 3 or later, one chunk, one claim, a
-  fold basis of at least 8, and a certified family at the route's
-  dimension. The terminal's level is the number of nonterminal levels, so
-  a terminal that follows only levels 0 and 1 is at level 2 and is
-  rejected on the L2 route.
+- A record on the L2 route meets the occurrence rule of
+  [L2 route for packing folds](#l2-route-for-packing-folds): level 3 or
+  later, one chunk, one group with one claim, a fold basis of at least 8,
+  and a certified family at the route's dimension. The terminal's level
+  is the number of nonterminal levels. A terminal that follows only
+  levels 0 and 1 is therefore at level 2 and is rejected on the L2
+  route.
+- Every policy record equals its artifact group, and the terminal record
+  its artifact terminal, as the table above states.
 - A record with a missing, repeated, or unknown field is rejected.
+
+`--l2-dimensions` prints, in every mode, the number of A matrices on the
+L2 route by profile, kind (nonterminal fold or terminal), and A-ring
+dimension, and lists the L2 folds whose dimension is not the most common
+one of their profile.
 
 The transition and final modes are tested on fixtures in the script's
 `--self-test` and not on a real catalog, because no catalog of those
 steps exists yet. Each step's PR runs its mode on the catalog it
-regenerates.
+regenerates. The self-test has rejecting fixtures for a witness record, a
+precommitted record, a setup-prefix record, and a terminal record that
+disagree with the artifact; for a step-5 policy that prints a packing
+terminal with `s = d_A` over an artifact terminal that names
+`EvaluationTrace`; for a step-5 policy that prints packing everywhere
+over a schedule that keeps its `EvaluationTrace` folds and terminal, alone
+and under `--packing-only`; and for a final-mode artifact that carries
+`source_encoding` or names `EvaluationTrace`.
 
 #### Serialization and versions
 
@@ -3365,8 +3850,11 @@ The encodings change as follows.
   fp128 rows are expected to keep their schedules; from step 3 they may
   change.
 - **Binary verifier view.** `to_verifier_view` and `from_verifier_view`
-  (`crates/akita-schedules/src/artifact/verifier_view.rs`) carry the same
-  rows as the `.aks` file in a postcard encoding. Postcard writes struct
+  (`crates/akita-schedules/src/artifact/verifier_view.rs`) carry, in a
+  postcard encoding, the row digest of every row of the catalog and the
+  parameters of the selected rows only. A view of a proper subset of the
+  rows holds fewer schedules than the `.aks` file and reproduces the same
+  catalog digest. Postcard writes struct
   fields in declaration order with no names, and an enum variant as its
   index. A view starts with the magic `AKSCVFY2`, whose last byte is the
   view's format version, and the `protocol_epoch`; the loader decodes
@@ -3416,9 +3904,10 @@ The encodings change as follows.
 | Transcript | `crates/akita-types/src/fold_sites.rs`, `crates/akita-params/src/transcript_grinding.rs`, `transcript_grinding/plan.rs`, `transcript_grinding/tests.rs`, `crates/akita-transcript/src/proof_stream.rs`, `proof_stream/digest.rs`, `crates/akita-params/src/descriptor_bytes.rs` | sites, plan entry and its canonical bytes, policy revision, versions and tags |
 | Planner | `crates/akita-planner/src/schedule_params/candidate/opening.rs`, `schedule_params/suffix_dp/candidates.rs`, `bin/catalog_policy_report.rs`, `bin/catalog_snapshot.rs`, `bin/gen_schedule_artifacts.rs` | admission, pricing, reports, the `--packing-only` option (step 5) |
 | Reduced packing | `crates/akita-params/src/ring_relation_mode.rs`, `schedule.rs`, `witness/tail.rs`, `crates/akita-types/src/proof/coefficient_packing_relation.rs`, `crates/akita-verifier/src/relation/mod.rs`, `setup_contribution/structured_reduced.rs`, `crates/akita-cpu-backend/src/opaque/relation_weights/compiler.rs`, `relation_weights/reduced_dense.rs`, `stage2.rs`, `crates/akita-planner/src/schedule_params/relation_transition.rs`, `suffix_dp/candidates.rs`, `candidate/recursive/views.rs` | reduced consistency row, kernel at dimension `s`, eligibility, the nine rejection sites, packing in the reduced suffix, purpose of packing work, forced schedules |
-| L2 route | `crates/akita-challenges/src/fold_draw.rs`, `crates/akita-params/src/layout/subring_packing_geometry.rs`, `schedule.rs`, `layout/params/precommitted.rs`, `crates/akita-types/src/proof/fold_challenges.rs`, `proof/ring_relation.rs`, `crates/akita-schedules/src/candidate.rs`, `audit.rs`, `artifact.rs`, `crates/akita-planner/src/schedule_params/candidate/opening.rs`, `candidate/recursive.rs`, `recursive/frontier.rs`, `recursive/oracle.rs`, `suffix_dp/candidates.rs`, `suffix_dp/terminal.rs` | the resolver `for_packing_route` and every boundary of its table, a geometry without a challenge configuration, the challenge dimension in the L2 candidate geometry, the L2 candidate rule for packing folds, audit replay at dimension `s` |
+| L2 route | `crates/akita-challenges/src/fold_draw.rs`, `crates/akita-params/src/layout/subring_packing_geometry.rs`, `schedule.rs`, `layout/params/precommitted.rs`, `crates/akita-types/src/proof/fold_challenges.rs`, `proof/ring_relation.rs`, `crates/akita-schedules/src/candidate.rs`, `audit.rs`, `artifact.rs`, `crates/akita-planner/src/schedule_params/candidate/opening.rs`, `candidate/recursive.rs`, `recursive/frontier.rs`, `recursive/views.rs`, `recursive/oracle.rs`, `suffix_dp/candidates.rs`, `suffix_dp/terminal.rs` | the resolver `for_packing_route` and every boundary of its table, a geometry without a challenge configuration, the challenge dimension and the group count in the L2 candidate geometry, the occurrence rule at every boundary of its table, the L2 candidate rule for packing folds at its five callers, the extended reference enumeration, audit replay at dimension `s` |
 | SIS coverage | `crates/akita-params/src/sis/coverage.rs`, `sis/ajtai_key/table.rs`, `sis/l2_table.rs` | no change; step 3 relies on the existing round-up |
-| Response model | `crates/akita-planner/src/response_model.rs`, `schedule_params/suffix_dp/source.rs`, `suffix_dp/state.rs`, `crates/akita-prover/src/protocol/fold_grind.rs` | logical source moments from step 2, tensor transform by the consumer, method in the keys, grouping fields of the diagnostics events |
+| Response model | `crates/akita-planner/src/response_model.rs`, `schedule_params/suffix_dp/source.rs`, `suffix_dp/state.rs`, `crates/akita-prover/src/protocol/fold_grind.rs` | rounded logical source moments from step 2, tensor transform and second rounding by the consumer, method in the keys, grouping fields of the diagnostics events |
+| Benchmark report | `scripts/profile_bench_report.py`, `scripts/tests/test_profile_bench_report.py` | the review report with the per-run values and the medians of peak memory and proof length (step 2) |
 | Terminal | `crates/akita-params/src/schedule.rs`, `schedule/descriptor.rs`, `layout/tail_segments.rs`, `transcript_grinding/plan.rs`, `crates/akita-prover/src/protocol/prove/suffix.rs`, `protocol/fold_grind.rs`, `crates/akita-cpu-backend/src/opaque/recursive/commit.rs`, `crates/akita-verifier/src/fold/terminal.rs`, `terminal/direct.rs`, `crates/akita-schedules/src/artifact.rs`, `artifact/verifier_view.rs`, `runtime.rs`, `crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs`, `candidate/recursive.rs`, `bin/catalog_policy_report.rs` | `opening_method` field, its descriptor bytes, and its place in the binary verifier view; collapse at the terminal; checks in `S`; one conversion per draw; two recoveries; source commitment by method; pricing; terminal candidates; terminal record of the catalog report |
 | Removal | the files that `removal_inventory.py` lists (see [Removing `EvaluationTrace` and the extension opening reduction](#removing-evaluationtrace-and-the-extension-opening-reduction)), and `crates/akita-params/src/schedule/profiles.rs`, `layout/params.rs`, `layout/params/precommitted.rs`, `transcript_grinding.rs`, `transcript_grinding/plan.rs`, `crates/akita-transcript/src/proof_stream.rs`, `crates/akita-planner/src/response_model.rs`, `crates/akita-schedules/src/artifact/verifier_view.rs`, `fuzz/src/targets/challenges.rs`, `profile/akita-recursion/glue/src/wire/tests.rs` | deletion, the two renames, retired values, the consumers outside `crates/` |
 
@@ -3505,22 +3994,37 @@ The encodings change as follows.
 15. **Compare an L2 packing candidate with the production Linf candidate
     at the same geometry.** The second automated review on `6afc70e8b`
     suggested this comparator. It is the candidate a schedule could
-    actually select, which makes the rule easy to state. At `s = 128` it
-    is today's comparator, because the production shell and the L2 shell
-    are equal. At `s = 64` it is priced with the lighter production shell
-    and admits a subset of the L2 candidates that today's comparator
-    admits. A packing fold with `s = d_A = 64` would then have fewer L2
-    candidates than the `EvaluationTrace` fold it replaces. Not adopted:
-    this spec keeps the comparator of `append_selective_l2_candidates`
-    and states it exactly
-    ([L2 route for packing folds](#l2-route-for-packing-folds)). A later
-    change may replace it for every fold at once, with a catalog
-    comparison.
+    actually select, which makes the rule easy to state. At `s = 128` the
+    production shell and the L2 shell are equal, and the two comparators
+    are priced with the same configuration. At `s = 64` they are priced
+    with different shells, `(31, 10)` and `(31, 11)`. Which of the two
+    admits more L2 candidates is not established: the configuration
+    enters the core's digit sizing, model bounds, and table coverage as
+    well as its rank, and nothing has enumerated the two candidate sets.
+    Not adopted, for continuity: this spec keeps the comparator of
+    `append_selective_l2_candidates` and states it exactly
+    ([L2 route for packing folds](#l2-route-for-packing-folds)), so that
+    step 4 changes the opening method of an L2 fold and not the rule that
+    prunes its candidates. A later change may replace the comparator for
+    every fold at once, with a catalog comparison.
 16. **Keep the challenge configuration in the packing geometry and add a
     second geometry for the L2 route.** The geometry would then carry the
     resolved configuration and policy. Every reader would still have to
     know which of the two it holds. Rejected in favor of a geometry that
     depends on dimensions only and one resolver that takes the route.
+17. **Carry unrounded logical source moments in the search state.** The
+    third automated review recommended this order: the state holds the
+    accumulated logical components without rounding, and the consumer
+    applies the tensor transform and rounds once. It reproduces `main`'s
+    numbers for an `EvaluationTrace` consumer exactly. Not adopted: the
+    source moment is part of the state of the suffix search, and `main`
+    rounds it to seven significant bits to keep that state domain bounded
+    and reusable (`SourceMomentEstimate::from_components`). An unrounded
+    state would give up that bound for every profile, in order to keep
+    the numbers of a consumer that step 6 deletes. The adopted order
+    rounds the state and lets an `EvaluationTrace` consumer round a
+    second time, which never lowers its moment below `main`'s
+    ([Source encoding](#source-encoding)).
 
 ## Documentation
 
@@ -3575,10 +4079,13 @@ step, and reports the benchmark under the rule of
    verifier, event order, grinding plan, pricing, version bumps,
    regenerated catalogs and golden digests, the `step2-` comparison files,
    and the documentation updates. The admission predicate stays
-   `k s | d_A` and `d_D | k s`. The response model carries logical source
-   moments from this step, and the consumer applies the tensor transform
-   ([Source encoding](#source-encoding)); the two-consumer tests land
-   here.
+   `k s | d_A` and `d_D | k s`. The response model carries rounded
+   logical source moments from this step, and the consumer applies the
+   tensor transform in the numerical order of
+   [Source encoding](#source-encoding); the two-consumer tests and the
+   rounding tests land here. The benchmark script gains the review
+   report with the medians of peak memory and proof length
+   ([Performance](#performance)), with its test.
 3. **Wider admission.** Change the admission predicate to `s | d_A` with no
    condition between `d_D` and `s`, for every `k`. The SIS tables and
    their coverage rule do not change
@@ -3590,7 +4097,9 @@ step, and reports the benchmark under the rule of
    the kernel at dimension `s`, packing in the reduced suffix, the route
    resolver and every boundary of its table, the geometry without a
    challenge configuration, the challenge dimension in the L2 candidate
-   geometry and in the audit, the L2 candidate rule, and the forced
+   geometry and in the audit, the occurrence rule at every boundary of
+   its table and for both methods, the L2 candidate rule with the
+   extended reference enumeration, the two changed tests, and the forced
    schedules. `EvaluationTrace` stays selectable. Regenerate the catalogs,
    check in the `step4-` files, and run the response diagnostics of
    [Source encoding](#source-encoding) for the fold groups.
