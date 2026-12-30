@@ -418,9 +418,10 @@ with the prefix `step2-` or `step3-`:
   order, not catalog order, so the script takes each row's logical key
   from the catalog rows of the same family sorted by `row_digest`, and
   checks the row count, the uniqueness of the keys, and the fold-level
-  count of every row. On the head commit every packing fold must report
-  `collapsed` in the `matches` column; a fold that reports `neither` fails
-  the step. The historical width is printed as `-` where `d_D` does not
+  count of every row. On the head commit the artifact's D input width
+  must equal `D_width_collapsed` for every packing fold, which the
+  `matches` column reports as `collapsed` or `historical+collapsed`. A
+  fold that reports `historical` or `neither` fails the step. The historical width is printed as `-` where `d_D` does not
   divide `k s`, which step 3 allows.
 
 The comparison is keyed by `(family, logical_key)` over the union of both
@@ -518,6 +519,11 @@ each:
   automated review found that an earlier version of the script ignored
   inherited chunk ends and failed where `d_D` does not divide `k s`; the
   script now handles both and has regression cases for them.
+- The fourth automated review (`gpt-6.3-astra`, high effort, on
+  `2947023aa`) approved the spec against
+  [`SPEC_REVIEW.md`](SPEC_REVIEW.md) with ambiguity 2.8 percent and no
+  blocker or major finding. Its scope excluded a search for attacks. The
+  maintainer security review under [Risks](#risks) is still required.
 - Checked by reading code on `main` at `72d0519a4`: the extension-field
   basis and `embed_subfield`, the geometry and width functions, the witness
   index function for partial-opening digits, the D-width rule, the planner
@@ -1014,9 +1020,9 @@ The A rows, the B and D rows, the two evaluations `c_i(alpha)` and
 `c_i(alpha^rho)`, and the native Stage 2 term keep their equations, and
 each of `[Z | E | T]` keeps its internal coordinate order except for the
 order of E defined by the layout above. No flat address is promised to
-stay the same. The E range of every (chunk, group) shrinks, so the T range
-after it, the ranges of later groups and chunks, and the D columns all
-move, and the D subcolumn count changes even when `slots = 1`. Every flat
+stay the same. The E range of a (chunk, group) can shrink. When it does,
+the T range after it, the ranges of later groups and chunks, and the D
+columns move. The D subcolumn count can change even when `slots = 1`. Every flat
 witness offset and every setup projection is recomputed from the resolved
 layout; no caller keeps an offset from the old geometry.
 
@@ -1111,9 +1117,10 @@ Canonical encoding of the new site, in the format of
 first value not in use, followed by `level` as a little-endian `u32`. In
 `GrindingSite::site_id` it takes the site family `117`, the first value not
 in use there. Adding a site changes the site catalog, so
-`GRINDING_QUERY_POLICY_REVISION` goes from 5 to 6, as it did when
-[`specs/sparse-challenge-stream.md`](sparse-challenge-stream.md) added
-`FoldChallengeWork`. `GRINDING_ENCODING_VERSION` stays 5, because the
+`GRINDING_QUERY_POLICY_REVISION` goes from 5 to 6. The previous site
+addition, `FoldChallengeWork` in
+[`specs/sparse-challenge-stream.md`](sparse-challenge-stream.md), advanced
+it to 5 in the same way. `GRINDING_ENCODING_VERSION` stays 5, because the
 layout of the policy bytes and the encoding of every existing entry are
 unchanged. The value of the policy revision inside the policy bytes
 changes. The plan digest that the descriptor binds changes with that value
