@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use akita_error::checked;
 
@@ -6,6 +8,7 @@ mod level_search;
 #[cfg(all(test, feature = "catalog-gen"))]
 mod oracle;
 mod projected;
+mod projected_forms;
 mod split;
 mod views;
 
@@ -19,6 +22,7 @@ pub(crate) use oracle::{
     derive_unpruned_fold_candidates_for_oracle, derive_unpruned_terminal_candidates_for_oracle,
 };
 pub(crate) use projected::{projected_draws, projected_root_forms};
+pub(crate) use projected_forms::ProjectedFormsCache;
 pub(crate) use split::recursive_split_search_domain;
 use split::recursive_witness_body_lower_bound;
 use split::{fold_nonce_bytes, SplitFrontier};
@@ -36,6 +40,11 @@ pub(crate) struct FoldCandidate {
     pub(crate) params: CommittedGroupParams,
     pub(crate) next_witness_len: usize,
     pub(crate) checked_level: Option<akita_params::CheckedFoldLevel>,
+    /// Extension seam: projected L2 norm check (#538). Whether only the
+    /// terminal may read this fold's witness: a projected-L2 form of a level
+    /// reading a projected-L2 witness that leaves it no shorter
+    /// ([`projected::projected_level_candidates`]).
+    pub(crate) terminal_successor: bool,
 }
 
 impl FoldCandidate {
@@ -45,6 +54,7 @@ impl FoldCandidate {
             params,
             next_witness_len,
             checked_level: None,
+            terminal_successor: false,
         }
     }
 }
@@ -56,7 +66,9 @@ pub(crate) struct RecursiveCandidateRequest<'a> {
     pub(crate) opening: PlannerOpeningCandidate,
     pub(crate) dimensions: CommitmentRingDims,
     pub(crate) current_witness_len: usize,
-    pub(crate) input_chunks: Option<akita_params::WitnessChunkShape>,
+    /// The chunk shape of the witness the level reads, shared with the
+    /// suffix state that plans it (`ScheduleMemoKey::input_chunks`).
+    pub(crate) input_chunks: Option<&'a Arc<akita_params::WitnessChunkShape>>,
     pub(crate) source: crate::InnerBasisSource,
     pub(crate) log_basis_inner: u32,
     pub(crate) log_basis_open: u32,
@@ -136,6 +148,20 @@ impl<'a> RecursiveFoldWork<'a> {
         natural_len: usize,
     ) -> Self {
         Self::SetupPrefixed { cache, natural_len }
+    }
+
+    /// The fold work of a level that carries `incoming_setup_prefix`, the
+    /// natural length of its setup prefix, or none and searches the relation
+    /// modes of `relation_domain`.
+    pub(crate) fn of_level(
+        incoming_setup_prefix: Option<usize>,
+        cache: &'a mut SetupPrefixSearchCache,
+        relation_domain: RelationSearchDomain,
+    ) -> Self {
+        match incoming_setup_prefix {
+            Some(natural_len) => Self::setup_prefixed(cache, natural_len),
+            None => Self::direct(relation_domain),
+        }
     }
 
     fn into_search_parts(self) -> (RecursiveSetupPrefix<'a>, RelationSearchDomain) {
@@ -622,6 +648,44 @@ impl RecursiveCandidateContext<'_, '_> {
         )
     }
 
+    /// The coefficient width of one opening row of the level.
+    fn opening_width(&self) -> Result<usize, AkitaError> {
+        let request = self.request;
+        request
+            .opening
+            .method()
+            .physical_coefficient_width(request.policy.claim_ext_degree, request.dimensions.d_a())
+    }
+
+    /// The conservative bounds of every candidate of the split at `r`, over
+    /// `delta_commit` source and `delta_open` opening digits, whose opening
+    /// rows are `opening_width` coefficients wide.
+    fn split_bounds(
+        &self,
+        r: usize,
+        delta_commit: usize,
+        delta_open: usize,
+        opening_width: usize,
+    ) -> RecursiveSplitBounds {
+        let search = self.search;
+        let lower_bound_input = RecursiveSplitLowerBoundInput {
+            num_ring_elems: search.num_ring_elems,
+            ring_dimension: self.request.dimensions.d_a(),
+            opening_width,
+            reduced_vars: search.reduced_vars,
+            r,
+            delta_commit,
+            delta_open,
+            num_chunks: search.num_chunks,
+        };
+        RecursiveSplitBounds {
+            score: recursive_split_lower_bound(lower_bound_input),
+            witness_body: recursive_witness_body_lower_bound(lower_bound_input),
+            live_blocks: checked::pow2(search.reduced_vars - r)
+                .map_or(0, |positions| search.num_ring_elems.div_ceil(positions)),
+        }
+    }
+
     fn walk_splits(
         &self,
         relation_domain: RelationSearchDomain,
@@ -637,27 +701,9 @@ impl RecursiveCandidateContext<'_, '_> {
         let policy = request.policy;
         let search = self.search;
         let (delta_commit, delta_open) = self.split_digits()?;
-        let opening_width = request
-            .opening
-            .method()
-            .physical_coefficient_width(policy.claim_ext_degree, request.dimensions.d_a())?;
+        let opening_width = self.opening_width()?;
         for r in self.split_domain(delta_commit, delta_open) {
-            let lower_bound_input = RecursiveSplitLowerBoundInput {
-                num_ring_elems: search.num_ring_elems,
-                ring_dimension: request.dimensions.d_a(),
-                opening_width,
-                reduced_vars: search.reduced_vars,
-                r,
-                delta_commit,
-                delta_open,
-                num_chunks: search.num_chunks,
-            };
-            let bounds = RecursiveSplitBounds {
-                score: recursive_split_lower_bound(lower_bound_input),
-                witness_body: recursive_witness_body_lower_bound(lower_bound_input),
-                live_blocks: checked::pow2(search.reduced_vars - r)
-                    .map_or(0, |positions| search.num_ring_elems.div_ceil(positions)),
-            };
+            let bounds = self.split_bounds(r, delta_commit, delta_open, opening_width);
             if !admit_split(r, bounds) {
                 continue;
             }
@@ -933,8 +979,6 @@ fn derive_best_fold_candidates(
         )?),
         None => None,
     };
-    let projected_forms =
-        projected::projected_level_candidates(&request, &search, relation_domain)?;
     let mut candidates: Vec<_> = best_modeled
         .iter()
         .map(|(_, candidate, next)| (candidate.clone(), *next))
@@ -959,8 +1003,27 @@ fn derive_best_fold_candidates(
     Ok(candidates
         .into_iter()
         .map(|(params, next_witness_len)| FoldCandidate::unchecked(params, next_witness_len))
-        .chain(projected_forms)
         .collect())
+}
+
+/// Extension seam: projected L2 norm check (#538). The projected-L2 forms of
+/// the eligible `level` `request` plans
+/// ([`projected::projected_level_candidates`]), the same for every fold
+/// candidate policy. The level carries no setup prefix
+/// ([`projected::eligibility`]), so its search is prepared without one.
+///
+/// # Errors
+///
+/// Returns the errors of the level search and of the forms' geometries and
+/// level checks.
+fn derive_projected_forms(
+    request: &RecursiveCandidateRequest<'_>,
+    level: &projected::EligibleLevel,
+) -> Result<Vec<FoldCandidate>, AkitaError> {
+    let Some(search) = prepare_recursive_level_search(request, RecursiveSetupPrefix::None)? else {
+        return Ok(Vec::new());
+    };
+    projected::projected_level_candidates(request, &search, level)
 }
 
 /// Derive EvaluationTrace parameters used only to certify a direct terminal

@@ -12,6 +12,7 @@ fn memo_key(level: usize, incoming_setup_prefix: Option<usize>) -> super::Schedu
         |natural_len| super::SuffixTopology::SetupPrefixed { natural_len },
     );
     super::ScheduleMemoKey {
+        terminal_only: false,
         input_chunks: None,
         level,
         current_witness_len: 1024,
@@ -22,7 +23,6 @@ fn memo_key(level: usize, incoming_setup_prefix: Option<usize>) -> super::Schedu
         d_b: 64,
         d_d: 64,
         topology,
-        terminal_only: false,
     }
 }
 
@@ -503,7 +503,14 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     let mut memo = super::ScheduleMemo::new();
     let domain = super::candidates::CandidateDomain::prepare(&ctx, state).unwrap();
     let generated = domain
-        .generate_recursive_for_opening_basis(&ctx, state, 6, true, &mut memo.setup_prefixes)
+        .generate_recursive_for_opening_basis(
+            &ctx,
+            state,
+            6,
+            true,
+            &mut memo.setup_prefixes,
+            &mut memo.projected_forms,
+        )
         .unwrap();
     let candidates = super::attach_source_moments(&ctx, state, false, generated.folds).unwrap();
     let coords = |candidate: &super::PlannedFoldCandidate| {
@@ -535,6 +542,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     let high_query = find([262_144, 163_840, 64, 512, 256, 0]);
     let low_query = find([524_288, 327_680, 64, 512, 256, 0]);
     let child_state = super::SuffixState {
+        terminal_only: false,
         input_chunks: None,
         level: 2,
         current_witness_len: high_query.next_witness_len,
@@ -546,9 +554,9 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
             high_query.params.payload_mode,
             high_query.params.ring_relation_mode,
         ),
-        terminal_only: false,
     };
     let low_child_state = super::SuffixState {
+        terminal_only: false,
         input_chunks: None,
         level: 2,
         current_witness_len: low_query.next_witness_len,
@@ -560,7 +568,6 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
             low_query.params.payload_mode,
             low_query.params.ring_relation_mode,
         ),
-        terminal_only: false,
     };
     assert_eq!(
         child_state.memo_key(&policy),
@@ -834,6 +841,7 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
     };
     let acceptance = |source_abs: Option<u64>| {
         let state = super::SuffixState {
+            terminal_only: false,
             input_chunks: None,
             level: fold_level + 1,
             current_witness_len: projected.output_witness_len,
@@ -856,7 +864,6 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
                 projected.params.payload_mode,
                 projected.params.ring_relation_mode,
             ),
-            terminal_only: false,
         };
         let mut memo = super::ScheduleMemo::new();
         let domain = super::candidates::CandidateDomain::prepare(&ctx, state).unwrap();
@@ -867,6 +874,7 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
                 successor.params.open().digits.log_basis,
                 true,
                 &mut memo.setup_prefixes,
+                &mut memo.projected_forms,
             )
             .unwrap();
         let ranges: Vec<_> = generated
@@ -1163,16 +1171,15 @@ fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
             params: form,
             next_witness_len,
             ..
-        } = super::derive_recursive_candidate_views(
-            request,
-            crate::schedule_params::FoldCandidatePolicy::Best,
-            super::RelationSearchDomain::QuotientAndReduced,
-        )
-        .unwrap()
-        .folds
-        .into_iter()
-        .find(|fold| fold.params.projected_l2.is_some())
-        .unwrap();
+        } = super::ProjectedFormsCache::default()
+            .forms(
+                &request,
+                &super::RecursiveFoldWork::direct(super::RelationSearchDomain::QuotientAndReduced),
+            )
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
         let opening_layout = form.opening_layout_for_final_group(form.group()).unwrap();
         let checked = |params: &akita_params::CommittedGroupParams, predecessor| {
             CheckedFoldLevel::new(
@@ -1335,8 +1342,9 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
             .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         guide: None,
     };
-    // The split frontier the search keeps at this level.
-    let folds = super::derive_recursive_candidate_views(
+    // The split frontier the search keeps at this level, then its
+    // projected-L2 forms.
+    let mut folds = super::derive_recursive_candidate_views(
         request,
         crate::schedule_params::FoldCandidatePolicy::Frontier(
             crate::schedule_params::SplitBoundPolicy::Enabled,
@@ -1345,6 +1353,14 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
     )
     .unwrap()
     .folds;
+    folds.extend(
+        super::ProjectedFormsCache::default()
+            .forms(
+                &request,
+                &super::RecursiveFoldWork::direct(super::RelationSearchDomain::QuotientAndReduced),
+            )
+            .unwrap(),
+    );
     let successor = folds.first().unwrap().params.clone();
     let predecessor = FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
         akita_params::balanced_signed_digit_abs_bound(current_lb).unwrap(),

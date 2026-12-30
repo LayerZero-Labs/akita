@@ -39,9 +39,10 @@ fn retain_terminal_candidates(
     let Some((opening, _)) = trace_work else {
         return Ok(());
     };
+    let input_chunks = std::sync::Arc::new(state.input_chunks);
     for &payload_mode in state.payload_phase.candidate_modes(state.level, false) {
         let request = RecursiveCandidateRequest {
-            input_chunks: Some(state.input_chunks),
+            input_chunks: Some(&input_chunks),
             policy: ctx.policy,
             payload_mode,
             opening,
@@ -106,6 +107,7 @@ fn visit_fold_opening(
     frontier: &mut OracleFrontier,
 ) -> Result<(), AkitaError> {
     let policy = ctx.policy;
+    let input_chunks = std::sync::Arc::new(state.input_chunks);
     for &payload_mode in state.payload_phase.candidate_modes(state.level, false) {
         for relation_transition in relation::transitions(
             state.relation_state,
@@ -118,7 +120,7 @@ fn visit_fold_opening(
                 continue;
             }
             let request = RecursiveCandidateRequest {
-                input_chunks: Some(state.input_chunks),
+                input_chunks: Some(&input_chunks),
                 policy,
                 payload_mode,
                 opening: fold_opening.opening,

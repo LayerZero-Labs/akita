@@ -6,7 +6,7 @@ use akita_params::MAX_I16_LOG_BASIS;
 use akita_schedules::{DecompositionParams, PlannerPolicy};
 
 /// Coefficient source whose A-matrix decomposition basis is being selected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InnerBasisSource {
     /// Raw coefficients that may benefit from a full basis sweep.
     RawCoefficients { log_bound: u32 },

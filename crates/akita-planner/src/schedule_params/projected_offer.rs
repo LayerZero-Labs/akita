@@ -15,10 +15,10 @@ pub(crate) enum ProjectedL2Offer {
         fold_level: usize,
         response_digits: ProjectedResponseDigits,
     },
-    /// [`ProjectedL2Levels::Every`]: the response digits of
+    /// [`ProjectedL2Levels::Every`]: every fold level, the root included,
+    /// in each response digits of
     /// [`ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS`] at every split of
-    /// each level, at every
-    /// fold level, the root included, at any number of levels of a schedule.
+    /// the level, at any number of levels of a schedule.
     Every,
 }
 
@@ -67,6 +67,14 @@ impl ProjectedL2Offer {
 
 /// Extension seam: projected L2 norm check (#538). The opening a replayed
 /// level takes.
+#[cfg_attr(
+    not(feature = "catalog-gen"),
+    expect(
+        unreachable_pub,
+        dead_code,
+        reason = "only the catalog-gen replay entry point builds and exports a replay"
+    )
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplayOpening {
     EvaluationTrace,
@@ -78,6 +86,13 @@ pub enum ReplayOpening {
 
 /// Extension seam: projected L2 norm check (#538). One level of a schedule
 /// an every-level search replays: the projected-L2 form the level must take.
+#[cfg_attr(
+    not(feature = "catalog-gen"),
+    expect(
+        unreachable_pub,
+        reason = "only the catalog-gen replay entry point builds and exports a replay"
+    )
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplayLevel {
     pub log_basis_open: u32,
@@ -148,6 +163,14 @@ impl ReplayLevel {
 
 /// Extension seam: projected L2 norm check (#538). The root of a replayed
 /// schedule.
+#[cfg_attr(
+    not(feature = "catalog-gen"),
+    expect(
+        unreachable_pub,
+        dead_code,
+        reason = "only the catalog-gen replay entry point builds and exports a replay"
+    )
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplayRoot {
     /// The root takes the replay's first level.
@@ -160,6 +183,13 @@ pub enum ReplayRoot {
 /// search replays, level by level from the root. With a terminal ring
 /// dimension, the terminal follows the last replayed level on that A ring;
 /// without one, the levels after them are searched.
+#[cfg_attr(
+    not(feature = "catalog-gen"),
+    expect(
+        unreachable_pub,
+        reason = "only the catalog-gen replay entry point builds and exports a replay"
+    )
+)]
 #[derive(Clone, Copy, Debug)]
 pub struct ProjectedL2Replay<'a> {
     pub root: ReplayRoot,

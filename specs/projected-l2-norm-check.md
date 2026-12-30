@@ -1453,7 +1453,8 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   - A projected-L2 fold that reads a projected-L2 witness may leave its
     witness no shorter than the one it read, in exchange for a smaller bound
     on its cells (`SuccessorPolicy::AllowNonContracting`). Such a fold must be
-    followed directly by the terminal: the suffix state after it
+    followed directly by the terminal: it marks its successor
+    (`FoldCandidate::terminal_successor`), and the suffix state after it
     (`SuffixState::terminal_only`, which the memo key carries, so such a
     state never shares an entry with an ordinary one) offers terminal forms
     and no fold. A lengthened witness pays off only when the terminal reads

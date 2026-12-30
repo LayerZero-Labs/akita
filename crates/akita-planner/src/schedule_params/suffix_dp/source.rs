@@ -15,6 +15,7 @@ pub(super) fn attach_source_moments(
             params,
             next_witness_len,
             checked_level,
+            terminal_successor,
         } = candidate;
         let opening_layout = params.opening_layout_for_final_group(params.group())?;
         // A fold that cannot be priced, such as one whose challenge message
@@ -131,6 +132,7 @@ pub(super) fn attach_source_moments(
             opening_reduction_bytes,
             next_source_moment,
             next_projected,
+            terminal_successor,
         });
     }
     Ok(candidates_with_source)

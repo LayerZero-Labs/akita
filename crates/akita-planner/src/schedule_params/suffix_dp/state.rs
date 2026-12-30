@@ -157,6 +157,7 @@ pub(crate) struct ScheduleMemo {
     direct_insertion_order: VecDeque<ScheduleMemoKey>,
     prefixed_insertion_order: VecDeque<ScheduleMemoKey>,
     pub(super) setup_prefixes: SetupPrefixSearchCache,
+    pub(super) projected_forms: crate::schedule_params::ProjectedFormsCache,
 }
 
 pub(super) struct MemoEntry {
@@ -209,6 +210,7 @@ fn memo_cache_pressure() {
             });
             memo.insert(
                 ScheduleMemoKey {
+                    terminal_only: false,
                     level: 1,
                     current_witness_len: 1024 + index,
                     input_chunks,
@@ -219,7 +221,6 @@ fn memo_cache_pressure() {
                     d_b: 64,
                     d_d: 64,
                     topology,
-                    terminal_only: false,
                 },
                 Arc::clone(&result),
                 None,
@@ -263,6 +264,7 @@ impl ScheduleMemo {
             direct_insertion_order: VecDeque::new(),
             prefixed_insertion_order: VecDeque::new(),
             setup_prefixes: SetupPrefixSearchCache::default(),
+            projected_forms: crate::schedule_params::ProjectedFormsCache::default(),
         }
     }
 
@@ -427,12 +429,10 @@ pub(crate) struct SuffixState<'a> {
     pub(crate) source_moment: Option<crate::response_model::SourceMomentEstimate>,
     pub(crate) dimension_ceiling: CommitmentRingDims,
     pub(crate) topology: SuffixTopology,
-    /// Extension seam: projected L2 norm check (#538). Whether the
-    /// projected-L2 fold before this state read a projected-L2 witness and
-    /// left it no shorter, so that only the terminal may read it: a witness
-    /// lengthened for a smaller bound pays off only where the terminal reads
-    /// it, and chains of such folds would otherwise grow the search with no
-    /// bound but the level count.
+    /// Extension seam: projected L2 norm check (#538). Whether the fold
+    /// before this state handed its witness to the terminal alone
+    /// (`FoldCandidate::terminal_successor`), so that the state offers
+    /// terminal forms and no fold.
     pub(crate) terminal_only: bool,
 }
 
