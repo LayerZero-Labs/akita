@@ -1,6 +1,5 @@
 #![allow(missing_docs)]
 
-use akita_sumcheck::advance_eq_factored_claim;
 use jolt_field::{Prime128Offset275 as F, Ring};
 use jolt_poly::OmittedConstantPoly;
 
@@ -13,7 +12,7 @@ fn normalized_claim_advance_is_public() {
     let constant = claim - tau * F::from_u64(10);
 
     assert_eq!(
-        advance_eq_factored_claim(claim, tau, &poly, challenge),
+        poly.evaluate_from_claim(claim, tau, challenge),
         constant + F::from_u64(3) * challenge + F::from_u64(7) * challenge * challenge
     );
 }

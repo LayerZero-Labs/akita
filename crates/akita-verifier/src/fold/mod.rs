@@ -9,6 +9,7 @@
 //! config boundary is extracted.
 
 mod challenges;
+mod masked_prefix;
 mod relation_instance;
 mod root;
 mod suffix;
@@ -274,12 +275,15 @@ where
                     "native successor payload disagrees with the level grammar".into(),
                 ));
             }
+            // Public in both modes: at a zero-knowledge opening's cut the
+            // payload is cm(u_a), hidden by u_a's own randomness.
+            let payload_len = grinding.successor_payload_len(prepared.level, coefficient_count)?;
             grinding.receive_public_field_group(
                 akita_types::FoldSite::NextWitnessPayload {
                     level: prepared.level,
                 }
                 .id()?,
-                coefficient_count,
+                payload_len,
             )?
         }
         NextWitnessPlan::TerminalT { coefficient_count } => grinding.receive_field_group(

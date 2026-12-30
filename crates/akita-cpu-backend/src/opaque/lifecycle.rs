@@ -214,6 +214,25 @@ impl ScopeLease {
             .ok_or_else(|| AkitaError::Internal("proof has no admitted plan".into()))
     }
 
+    /// Borrow the admitted `FoldSchedule` without cloning `OpeningClaimsLayout`.
+    pub(crate) fn fold_schedule(&self) -> Result<&akita_params::FoldSchedule, AkitaError> {
+        self.validate(self.scope_id(), 0, None)?;
+        self.state
+            .plan
+            .as_ref()
+            .map(|(schedule, _)| schedule.as_ref())
+            .ok_or_else(|| AkitaError::Internal("proof has no admitted plan".into()))
+    }
+
+    /// Whether the admitted proof schedule is a zero-knowledge schedule,
+    /// without cloning its opening layout or taking any lock.
+    pub(crate) fn is_zk_schedule(&self) -> bool {
+        self.state
+            .plan
+            .as_ref()
+            .is_some_and(|(schedule, _)| schedule.zk.is_some())
+    }
+
     pub(crate) fn prepare_level(&self, level: usize) -> Result<(), AkitaError> {
         let level_u32 = u32::try_from(level)
             .map_err(|_| AkitaError::InvalidInput("prepared level exceeds u32".into()))?;

@@ -400,6 +400,20 @@ fn finish_through_requires_exactly_the_levels_up_to_the_cut() {
         GrindingRun::proof_of_work(GrindingSite::EvaluationBatch { level }, 3, order).unwrap()
     };
     let plan = GrindingPlan::new(vec![batch(0), batch(1)], order).unwrap();
+    let count = |levels: &[u32], cut| {
+        let mut state = new_verifier_channel(b"finish-through", &[]);
+        let mut counting = CountingGrinding::new(&mut state, &plan);
+        for &level in levels {
+            counting.grind_query(GrindingSite::EvaluationBatch { level })?;
+        }
+        counting.finish_through(cut)
+    };
+    count(&[0], 0).unwrap();
+    count(&[0, 1], 1).unwrap();
+    assert!(count(&[0], 1).is_err());
+    assert!(count(&[0, 1], 0).is_err());
+    assert!(count(&[1, 0], 1).is_err());
+
     let replay_level_0 = |cut_level| {
         let mut state = new_prover_channel(b"finish-through");
         let mut prover = ProverGrinding::new(&mut state, &plan);
@@ -663,4 +677,19 @@ fn fold_candidate_replays_all_groups_as_one_transaction() {
     });
     assert_eq!(verified, live);
     verifier.finish().unwrap().check_eof(state).unwrap();
+}
+
+/// A public check rejects in the verifier's replay and is skipped by the
+/// counting replay, which runs over arbitrary bytes and gives no verdict.
+#[test]
+fn public_checks_reject_unless_counting() {
+    let plan = plan();
+    let mut state = new_verifier_channel(b"public-check", &[]);
+    let mut verifier = VerifierGrinding::new(&mut state, &plan);
+    assert_eq!(verifier.check_public(true), Ok(()));
+    assert_eq!(verifier.check_public(false), Err(AkitaError::InvalidProof));
+
+    let mut state = new_verifier_channel(b"public-check", &[]);
+    let mut counting = CountingGrinding::new(&mut state, &plan);
+    assert_eq!(counting.check_public(false), Ok(()));
 }

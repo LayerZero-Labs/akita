@@ -9,7 +9,8 @@ use akita_error::AkitaError;
 /// [`crate::sis::num_digits_for_bound`]. A bounded signed width can need one
 /// more digit than `ceil(log_commit_bound / log_basis)` because the balanced
 /// interval reaches one value farther on the negative side.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DecompositionParams {
     /// Base-2 logarithm of the gadget base (e.g. 3 for base-8 digits in [-4, 3]).
     pub log_basis: u32,

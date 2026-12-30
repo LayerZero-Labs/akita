@@ -349,7 +349,7 @@ Akita's setup, selection, points or evaluations for Akita's sake.
 
 ### Testing Strategy
 
-- Focused per-crate tests for akita-transcript, akita-types, akita-sumcheck,
+- Focused per-crate tests for akita-transcript, akita-types,
   akita-verifier, akita-prover and akita-pcs, with `transcript-blake2b` and
   with `transcript-keccak`.
 - The three Clippy configurations from `AGENTS.md`.

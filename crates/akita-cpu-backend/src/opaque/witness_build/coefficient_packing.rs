@@ -6,7 +6,6 @@ use crate::arithmetic::coefficient_packing_fold::{
 use crate::opaque::SubringCoefficientPackingPartials;
 use crate::validation::validate_i8_setup_log_basis;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
-use akita_algebra::CyclotomicRing;
 use akita_challenges::Challenges;
 use akita_error::AkitaError;
 use akita_params::{
@@ -14,6 +13,7 @@ use akita_params::{
     SubringCoefficientPackingGeometry,
 };
 use akita_types::DigitBlocks;
+use akita_types::Secret;
 use jolt_field::{CanonicalEncoding, Field};
 
 /// Fold one group's canonical partials with its single sampled subring challenge batch.
@@ -21,6 +21,7 @@ pub(crate) fn fold_coefficient_packing_group<F: Field + jolt_field::Ring>(
     geometry: SubringCoefficientPackingGeometry,
     partials_by_claim: &[SubringCoefficientPackingPartials<F>],
     challenges: &Challenges,
+    secret: bool,
 ) -> Result<CoefficientPackingFoldProduct<F>, AkitaError> {
     if partials_by_claim.len() != challenges.num_claims()
         || partials_by_claim.is_empty()
@@ -46,21 +47,21 @@ pub(crate) fn fold_coefficient_packing_group<F: Field + jolt_field::Ring>(
     let expected_coordinates = expected_challenges
         .checked_mul(geometry.partial_base_field_width())
         .ok_or_else(|| AkitaError::InvalidInput("packing partial length overflow".into()))?;
-    let mut coordinates = Vec::new();
+    let mut coordinates = Secret::new(Vec::<F>::new(), secret);
     coordinates
         .try_reserve_exact(expected_coordinates)
         .map_err(|_| AkitaError::InvalidInput("packing partial fold allocation failed".into()))?;
     for partials in partials_by_claim {
         coordinates.extend_from_slice(partials.coordinates());
     }
-    fold_coefficient_packing_partials(geometry, challenges.as_slice(), &coordinates)
+    fold_coefficient_packing_partials(geometry, challenges.as_slice(), &coordinates, secret)
 }
 
 /// Concatenate group-local D inputs in canonical relation order.
-pub(crate) fn concatenate_group_d_inputs(
+pub(crate) fn concatenate_group_d_inputs<const D: usize>(
     opening_batch: &OpeningClaimsLayout,
-    group_inputs: &[&DigitBlocks],
-) -> Result<DigitBlocks, AkitaError> {
+    group_inputs: &[&Secret<DigitBlocks>],
+) -> Result<Secret<DigitBlocks>, AkitaError> {
     if group_inputs.len() != opening_batch.num_groups() {
         return Err(AkitaError::Internal(format!(
             "retained D input group count mismatch: expected {}, actual {}",
@@ -68,29 +69,26 @@ pub(crate) fn concatenate_group_d_inputs(
             group_inputs.len(),
         )));
     }
-    let mut order = opening_batch.root_group_order()?.into_iter();
-    let first_index = order.next().ok_or_else(|| {
-        AkitaError::Internal("canonical coefficient packing group order is empty".into())
-    })?;
-    let first = *group_inputs.get(first_index).ok_or_else(|| {
-        AkitaError::Internal("first canonical coefficient packing group input is missing".into())
-    })?;
-    let stride = first.digit_stride();
-    let mut digits = Vec::new();
+    let order = opening_batch.root_group_order()?;
     let mut block_sizes = Vec::new();
-    for group_index in std::iter::once(first_index).chain(order) {
-        let group = *group_inputs.get(group_index).ok_or_else(|| {
+    let mut secret = false;
+    for &index in &order {
+        let group = group_inputs.get(index).ok_or_else(|| {
             AkitaError::Internal("canonical coefficient packing group input is missing".into())
         })?;
-        if group.digit_stride() != stride {
-            return Err(AkitaError::Internal(
-                "opening groups have mixed D dimensions".into(),
-            ));
-        }
-        digits.extend_from_slice(group.digits());
+        group.ensure_stride::<D>()?;
         block_sizes.extend_from_slice(group.block_sizes());
+        secret |= group.is_secret();
     }
-    DigitBlocks::new(digits, block_sizes, stride)
+    let mut digits = Secret::new(DigitBlocks::zeroed(block_sizes, D)?, secret);
+    let mut output = digits.typed_planes_mut::<D>()?;
+    for index in order {
+        let source = group_inputs[index].typed_planes::<D>()?;
+        let (dst, rest) = output.split_at_mut(source.len());
+        dst.copy_from_slice(source);
+        output = rest;
+    }
+    Ok(digits)
 }
 
 /// Decompose canonical coefficient-packing partials into the exact D input.
@@ -107,7 +105,8 @@ pub(crate) fn materialize_coefficient_packing_d_input<
     relation_geometry: &RelationWitnessGeometry,
     group_index: usize,
     partials_by_claim: &[SubringCoefficientPackingPartials<F>],
-) -> Result<DigitBlocks, AkitaError> {
+    secret: bool,
+) -> Result<Secret<DigitBlocks>, AkitaError> {
     let group_params = level_params.group_params_geometry(opening_batch, group_index)?;
     let group_layout = opening_batch.group_layout(group_index)?;
     let d_a = group_params.inner_commit_matrix_params().ring_dimension();
@@ -182,7 +181,10 @@ pub(crate) fn materialize_coefficient_packing_d_input<
         .ok_or_else(|| {
             AkitaError::Internal("coefficient-packing digit plane count overflow".into())
         })?;
-    let mut digits = DigitBlocks::zeroed(vec![planes_per_block; semantic_blocks], D_D)?;
+    let mut digits = Secret::new(
+        DigitBlocks::zeroed(vec![planes_per_block; semantic_blocks], D_D)?,
+        secret,
+    );
     let params = BalancedDecomposePow2Params::new(num_digits_open, log_basis_open);
     let typed_planes = digits.typed_planes_mut::<D_D>()?;
 
@@ -223,14 +225,11 @@ pub(crate) fn materialize_coefficient_packing_d_input<
                 let ring_end = ring_start.checked_add(D_D).ok_or_else(|| {
                     AkitaError::Internal("coefficient packing subcolumn ring end overflow".into())
                 })?;
-                let ring = CyclotomicRing::<F, D_D>::from_slice(
-                    source.get(ring_start..ring_end).ok_or_else(|| {
-                        AkitaError::Internal(
-                            "coefficient packing block coordinates do not cover the subcolumn"
-                                .into(),
-                        )
-                    })?,
-                );
+                let coefficients = source.get(ring_start..ring_end).ok_or_else(|| {
+                    AkitaError::Internal(
+                        "coefficient packing block coordinates do not cover the subcolumn".into(),
+                    )
+                })?;
                 let plane_start = semantic_index
                     .checked_mul(planes_per_block)
                     .and_then(|base| base.checked_add(subcolumn * num_digits_open))
@@ -242,16 +241,19 @@ pub(crate) fn materialize_coefficient_packing_d_input<
                 let plane_end = plane_start.checked_add(num_digits_open).ok_or_else(|| {
                     AkitaError::Internal("coefficient packing digit plane end overflow".into())
                 })?;
-                ring.balanced_decompose_pow2_i8_into_with_params(
-                    typed_planes
-                        .get_mut(plane_start..plane_end)
-                        .ok_or_else(|| {
-                            AkitaError::Internal(
-                                "coefficient packing digit plane range is out of bounds".into(),
-                            )
-                        })?,
-                    &params,
-                );
+                let planes = typed_planes
+                    .get_mut(plane_start..plane_end)
+                    .ok_or_else(|| {
+                        AkitaError::Internal(
+                            "coefficient packing digit plane range is out of bounds".into(),
+                        )
+                    })?;
+                let decompose = if secret {
+                    akita_algebra::balanced_decompose_coefficients_pow2_i8_secret_into
+                } else {
+                    akita_algebra::balanced_decompose_coefficients_pow2_i8_into
+                };
+                decompose(coefficients, planes.as_flattened_mut(), &params);
             }
         }
     }
@@ -304,14 +306,21 @@ mod tests {
             },
         ];
         let challenges = Challenges::from_sparse(sparse.clone(), 2, 2).unwrap();
-        let got = fold_coefficient_packing_group(geometry, &partials, &challenges).unwrap();
+        let got = fold_coefficient_packing_group(geometry, &partials, &challenges, false).unwrap();
         assert_eq!(got.geometry(), geometry);
         let flat = partials
             .iter()
             .flat_map(|partial| partial.coordinates().iter().copied())
             .collect::<Vec<_>>();
-        let expected = fold_coefficient_packing_partials(geometry, &sparse, &flat).unwrap();
-        assert_eq!(got, expected);
+        let expected = fold_coefficient_packing_partials(geometry, &sparse, &flat, false).unwrap();
+        assert_eq!(
+            got.reduced_base_field_coordinates(),
+            expected.reduced_base_field_coordinates()
+        );
+        assert_eq!(
+            got.quotient_high_half_base_field_coordinates(),
+            expected.quotient_high_half_base_field_coordinates()
+        );
         assert!(got
             .quotient_high_half_base_field_coordinates()
             .iter()
@@ -364,6 +373,7 @@ mod tests {
             &relation_geometry,
             0,
             &partials,
+            false,
         )
         .unwrap();
         assert_eq!(digits.block_sizes(), &[2, 2]);
@@ -392,6 +402,7 @@ mod tests {
             &relation_geometry,
             0,
             &[partial.clone(), partial.clone()],
+            false,
         )
         .is_ok());
         let wrong_extension = SubringCoefficientPackingPartials::new(
@@ -406,6 +417,7 @@ mod tests {
             &relation_geometry,
             0,
             &[wrong_extension.clone(), wrong_extension],
+            false,
         )
         .is_err());
         assert!(materialize_coefficient_packing_d_input::<F, 128>(
@@ -414,6 +426,7 @@ mod tests {
             &relation_geometry,
             0,
             &[partial],
+            false,
         )
         .is_err());
     }
@@ -432,6 +445,7 @@ mod tests {
             &relation_geometry,
             0,
             &[wrong_ambient.clone(), wrong_ambient],
+            false,
         )
         .is_err());
 
@@ -445,6 +459,7 @@ mod tests {
             &relation_geometry,
             0,
             &[wrong_blocks.clone(), wrong_blocks],
+            false,
         )
         .is_err());
     }
@@ -499,6 +514,7 @@ mod tests {
             &relation_geometry,
             0,
             &partials,
+            false,
         )
         .unwrap();
         assert_eq!(digits.block_sizes(), &[4, 4, 4, 4]);
@@ -533,8 +549,10 @@ mod tests {
             DigitBlocks::new(vec![2], vec![1], 1).unwrap(),
             DigitBlocks::new(vec![3], vec![1], 1).unwrap(),
         ];
+        let groups = groups.map(|digits| Secret::new(digits, true));
         let refs = groups.iter().collect::<Vec<_>>();
-        let concatenated = concatenate_group_d_inputs(&batch, &refs).unwrap();
+        let concatenated = concatenate_group_d_inputs::<1>(&batch, &refs).unwrap();
+        assert!(concatenated.is_secret());
         assert_eq!(concatenated.digits(), &[3, 1, 2]);
         assert_eq!(concatenated.block_sizes(), &[1, 1, 1]);
     }

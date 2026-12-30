@@ -1,6 +1,6 @@
 //! Shared setup batch arithmetic and optional outer-fold preparation.
+use crate::sumcheck::SumcheckKernel;
 use akita_error::AkitaError;
-use akita_sumcheck::SumcheckKernel;
 use akita_types::setup_claims::{
     SetupBatchMemory, SetupBatchStatement, SetupPolynomialId, SetupQuery,
 };

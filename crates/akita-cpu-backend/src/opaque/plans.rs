@@ -1,13 +1,14 @@
 use akita_algebra::CyclotomicRing;
+use akita_types::Secret;
 use jolt_field::Field;
 
 /// Named ring-switch relation rows returned by a backend.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct RingSwitchRelationRows<F: Field, const D: usize> {
     /// D-side negacyclic reduced rows used as the transcript-visible `v`.
     pub d_negacyclic: Vec<CyclotomicRing<F, D>>,
-    /// D-side cyclic rows.
-    pub d_cyclic: Vec<CyclotomicRing<F, D>>,
+    /// D-side cyclic rows, secret when the D digits are.
+    pub d_cyclic: Secret<Vec<CyclotomicRing<F, D>>>,
     /// B-side cyclic rows.
     pub b_cyclic: Vec<CyclotomicRing<F, D>>,
     /// A-side quotient rows.

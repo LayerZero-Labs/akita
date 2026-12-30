@@ -27,7 +27,7 @@ use akita_params::{
 use akita_types::{
     relation_rhs_coeff_len, shared_setup_fold_gadget, DigitBlocks, PreparedRelationAddress,
     RelationRangeImagePlan, RingMultiplierOpeningPoint, RingRelationGroupOpening,
-    RingRelationInstance, RingVec, SetupContributionGroupInputs, SetupContributionPlan,
+    RingRelationInstance, RingVec, Secret, SetupContributionGroupInputs, SetupContributionPlan,
 };
 use akita_verifier::{DirectScan, PreparedCoefficientFunctional};
 use jolt_field::{Prime128Offset6A23801F, Prime64Offset59, Ring, Zero};
@@ -154,14 +154,23 @@ fn reduced_group_witness(
             1,
             params.witness_chunk.num_chunks,
         ),
-        DigitBlocks::new(
-            vec![-1; e_planes * REDUCED_D],
-            vec![group_params.num_digits_open(); blocks],
-            REDUCED_D,
-        )
-        .expect("E digits"),
-        RingVec::from_coeffs_with_ring_dim(vec![ReducedF::zero(); blocks * REDUCED_D], REDUCED_D)
+        Secret::new(
+            DigitBlocks::new(
+                vec![-1; e_planes * REDUCED_D],
+                vec![group_params.num_digits_open(); blocks],
+                REDUCED_D,
+            )
+            .expect("E digits"),
+            false,
+        ),
+        Secret::new(
+            RingVec::from_coeffs_with_ring_dim(
+                vec![ReducedF::zero(); blocks * REDUCED_D],
+                REDUCED_D,
+            )
             .expect("folded opening"),
+            false,
+        ),
         crate::opaque::OpaqueInnerRelationState::new(
             crate::commitment::InnerRelationStateMaterial::new(
                 &crate::opaque::CommitInnerPlan::from_profile(&group_params.profile),
@@ -646,7 +655,10 @@ fn reduced_ring_switch_rejects_quotient_witness_without_running_quotients() {
     with_reduced_setup(setup_coefficients, |ctx, _| {
         let witness = RingRelationWitness::from_groups(
             vec![reduced_group_witness(&params, ctx)],
-            RelationDQuotientWitness::QuotientLift(RingVec::from_coeffs(Vec::new())),
+            RelationDQuotientWitness::QuotientLift(Secret::new(
+                RingVec::from_coeffs(Vec::new()),
+                false,
+            )),
             None,
         );
         reset_multi_group_quotient_calls();

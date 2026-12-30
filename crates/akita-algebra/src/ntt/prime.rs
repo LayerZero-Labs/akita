@@ -27,7 +27,16 @@ mod sealed {
 ///
 /// Sealed with exactly two implementations: `i16` and `i32`.
 pub trait PrimeWidth:
-    sealed::Sealed + Copy + Clone + Eq + Default + fmt::Debug + Send + Sync + 'static
+    sealed::Sealed
+    + Copy
+    + Clone
+    + Eq
+    + Default
+    + zeroize::DefaultIsZeroes
+    + fmt::Debug
+    + Send
+    + Sync
+    + 'static
 {
     /// Double-width type for intermediate Montgomery products.
     type Wide: Copy + Clone;
@@ -237,6 +246,8 @@ impl PrimeWidth for i32 {
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 #[repr(transparent)]
 pub struct MontCoeff<W: PrimeWidth>(W);
+
+impl<W: PrimeWidth> zeroize::DefaultIsZeroes for MontCoeff<W> {}
 
 impl<W: PrimeWidth> MontCoeff<W> {
     /// Wrap a raw Montgomery-domain value.
