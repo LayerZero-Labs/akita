@@ -479,10 +479,15 @@ after the pool decode.
   - `TwelveGroup` selects among the six twelve-group topologies
     `12×(15,14)`, `12×(15,16,14)`, `12×(15,18,18,14)`, `12×(15,22,22,14)`,
     `12×(15,18,18,18,14)` and `12×(15,22,22,22,22,14)`, 168 outputs, for
-    `ν ≤ 30`: by `ν`, two layers from 10, three from 14, four from 18, five
-    from 22 and six from 26, then the four-layer ones with more lift headroom,
-    so that every band from 14 on admits what `12×(15,22,22,14)` admits, on
-    the radices that minimize the selector bytes the verifier streams.
+    `ν ≤ 30`, on the radices that minimize the selector bytes the verifier
+    streams. Each band tries its own topology first: two layers from 10,
+    `12×(15,16,14)` from 14, `12×(15,18,18,14)` from 18, five layers from 22
+    and six from 26. Then it tries the own topologies of the earlier bands
+    down to 18's, which are shallower and admit larger caps under the
+    deterministic `i64` bound (at band 26 the five-layer topology, though its
+    lift headroom is smaller than the six-layer one's), and last, from 14 on,
+    `12×(15,22,22,14)` for its lift headroom, so that every band from 14 on
+    admits what that topology admits.
 
   For `FourGroup`, `select_for_modulus` certifies the primary for `ν` first and, over
   `q = 2^64 − 59` and `ν ≤ 26` only, then the fallbacks in their fixed order

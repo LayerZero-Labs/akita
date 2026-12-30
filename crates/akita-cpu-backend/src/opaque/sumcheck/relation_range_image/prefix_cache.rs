@@ -1,6 +1,6 @@
-//! Two-round prefix cache for the Stage 2 range-image norm term.
+//! Two-round prefix cache for the Stage 2 digit-range norm term.
 //!
-//! Stage 2 (`b = 4`, `8` or `16`): domain `{0, 1, Infinity}^2`, 9-point range-image
+//! Stage 2 (`b = 4`, `8` or `16`): domain `{0, 1, Infinity}^2`, 9-point digit-range
 //! grid built from an equality-weighted histogram of witness quad digit
 //! classes. The relation term is linear in the witness and does not use the
 //! grid.
@@ -33,7 +33,7 @@ fn stage2_b16_norm_lookup_row(class: usize) -> [i64; STAGE2_PREFIX_POINT_COUNT] 
 /// Each witness quad `[w00, w10, w01, w11]` spans the first two coefficient
 /// variables. The grid holds, for every point of `{0, 1, Infinity}^2`, the sum
 /// over quads of the equality weight of the variables after the quad times the
-/// quad's local range-image value `W (W + 1)`, where `Infinity` takes the
+/// quad's local digit-range value `W (W + 1)`, where `Infinity` takes the
 /// leading coefficient in that coordinate. It is stored as one quadratic in the
 /// first variable per value of the second.
 #[derive(Clone, Debug, PartialEq, Eq)]

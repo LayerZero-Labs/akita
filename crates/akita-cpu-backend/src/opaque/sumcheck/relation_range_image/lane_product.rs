@@ -5,7 +5,7 @@
 //! linear weight `L(r_c, x)` both depend on the lane only. They merge into one
 //! table `q`, so the relation message of a lane round is
 //! `sum_j (w0 + X dw) (q0 + X dq)` over lane pairs `j`. Each round folds `w`
-//! and `q` by its challenge and accumulates the next round's range-image and
+//! and `q` by its challenge and accumulates the next round's digit-range and
 //! relation terms in the same pass.
 
 use super::*;

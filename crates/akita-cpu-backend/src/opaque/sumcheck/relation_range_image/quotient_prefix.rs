@@ -14,7 +14,7 @@
 //! - Each witness quad (four consecutive coefficients) is recorded by its digit
 //!   class. After the first two challenges a quad's folded value depends only
 //!   on its class. Class histograms weighted by the equality factor over the
-//!   variables after the quad give the first two range-image messages (through
+//!   variables after the quad give the first two digit-range messages (through
 //!   the `{0, 1, Infinity}^2` grid). For `b <= 8` they also give the third one
 //!   (through the even/odd quad split and the histogram of class differences);
 //!   basis 16 has too many class differences for a histogram and reads the
@@ -491,7 +491,7 @@ fn scan_lanes<E: Field + Unreduced + 'static, const DIGIT_BITS: usize>(
     }
 }
 
-/// Accumulate the range-image inner terms of pairs `pairs` of the folded
+/// Accumulate the digit-range inner terms of pairs `pairs` of the folded
 /// witness at round `2 + log2(G)`, optionally writing the folded pairs.
 ///
 /// Folded entry `m` is `sum_{i < G} lookups[i][classes[m * G + i]]`, where
@@ -745,7 +745,7 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
     }
 
     /// Materialize the witness folded by every challenge so far and return it
-    /// with the range-image message of the last prefix round.
+    /// with the digit-range message of the last prefix round.
     pub(super) fn materialize<'a>(
         &self,
         witness: PackedSignedDigitView<'_>,
@@ -949,7 +949,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         }
     }
 
-    /// `(combined, range-image)` messages of a compact-prefix round.
+    /// `(combined, digit-range)` messages of a compact-prefix round.
     pub(super) fn compact_prefix_round_message(
         &self,
         prefix: &CompactQuotientPrefix<E>,
