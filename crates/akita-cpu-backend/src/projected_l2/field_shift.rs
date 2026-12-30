@@ -15,10 +15,12 @@ use jolt_field::Field;
 /// `T = Σ_{k < depth − 1} t_k·b^k`, which this returns in `F`.
 ///
 /// The least sum is at most the mean over `t_k`, `n·(b² + 2)/12` for `n`
-/// scalars, and a top digit moves by at most one, which gives the shifted
-/// segment's envelope and cell bound `b/2 + 1`. At a carry-plane depth, one
-/// past the canonical depth, every value lies within the top digit's weight,
-/// so the top plane ends in `{−1, 0, 1}`.
+/// scalars. The lower digits stay balanced, so a top digit is
+/// `⌊(x + T + H)/M⌋ ∈ [⌊x/M⌋, ⌈x/M⌉]` for `M = b^{depth − 1}` and `H` the
+/// lower planes' negative reach, which gives the shifted segment's envelope
+/// and its cell bound `b/2 + 1`. At a carry-plane depth, one past the
+/// canonical depth, every value lies within the top digit's weight, so the
+/// top plane ends in `{−1, 0, 1}`.
 ///
 /// # Errors
 ///

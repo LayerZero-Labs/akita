@@ -674,6 +674,13 @@ pub(super) struct EligibleLevel {
     pub(super) relation_domain: RelationSearchDomain,
 }
 
+impl EligibleLevel {
+    /// Whether the level reads a projected-L2 witness.
+    pub(super) const fn reads_projected_witness(&self) -> bool {
+        matches!(self.source, HonestSource::ProjectedL2 { .. })
+    }
+}
+
 /// The level `request` plans under fold work `work`, when it may carry
 /// projected-L2 forms: a level the search offers forms at, at an opening
 /// radix of the placement's range, reading balanced digits or a projected-L2
@@ -754,9 +761,11 @@ pub(super) fn eligibility(
 /// The projected-L2 fold candidates of the eligible `level` `request` plans
 /// ([`eligibility`]), offered beside its digit-range candidates at the
 /// request's ring dimensions, in each response digits the search offers
-/// there, whose next witness contracts. A form takes each split the level
-/// searches ([`RecursiveCandidateContext::split_domain`]) in each relation
-/// mode the level searches, over the split's geometry
+/// there, whose next witness contracts, except at a level reading a
+/// projected-L2 witness, which keeps a form whatever its next witness's
+/// length. A form takes each split the level searches
+/// ([`RecursiveCandidateContext::split_domain`]) in each relation mode the
+/// level searches, over the split's geometry
 /// ([`RecursiveCandidateContext::split_geometry`]): it reads no L∞ form of
 /// the level.
 ///
@@ -768,7 +777,16 @@ pub(super) fn projected_level_candidates(
     search: &RecursiveLevelSearch,
     level: &EligibleLevel,
 ) -> Result<Vec<FoldCandidate>, AkitaError> {
-    level_candidates(request, search, level, SuccessorPolicy::RequireContraction)
+    // A level reading a projected-L2 witness may lengthen it: the cost of
+    // what follows, the terminal above all, reads the witness's bound and
+    // energy as well as its length, so a longer witness of a smaller bound
+    // can be the cheaper one.
+    let successor_policy = if level.reads_projected_witness() {
+        SuccessorPolicy::AllowNonContracting
+    } else {
+        SuccessorPolicy::RequireContraction
+    };
+    level_candidates(request, search, level, successor_policy)
 }
 
 /// [`projected_level_candidates`] without the contraction requirement, the

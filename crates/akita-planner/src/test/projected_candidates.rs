@@ -204,59 +204,6 @@ fn packed_forms(request: RecursiveCandidateRequest<'_>) -> Vec<FoldCandidate> {
     forms_in(&request, RelationSearchDomain::QuotientOnly)
 }
 
-/// The request planning fold 2 under `policy` from the witness of the first
-/// projected-L2 form of fold 1 under `every`, of `current_witness_len`
-/// coefficients or, by default, the form's next witness.
-fn projected_successor_request<'p>(
-    every: &PlannerPolicy,
-    policy: &'p PlannerPolicy,
-    current_witness_len: Option<usize>,
-) -> RecursiveCandidateRequest<'p> {
-    let producer = planned_forms(level_request(every, 1, 494_848, None))
-        .into_iter()
-        .next()
-        .unwrap();
-    let energies = producer
-        .checked_level
-        .as_ref()
-        .unwrap()
-        .projected_witness_energies()
-        .unwrap();
-    let source = ProjectedSource {
-        abs: producer
-            .params
-            .witness_coeff_abs(akita_params::balanced_signed_digit_abs_bound(
-                PREDECESSOR_LOG_BASIS,
-            ))
-            .unwrap()
-            .abs(),
-        energy: energies.witness,
-        honest_energy: energies.honest,
-    };
-    let horizon =
-        AttemptMargin::horizon(producer.params.projected_attempt_loss().unwrap().unwrap());
-    let log_basis = producer.params.open().digits.log_basis;
-    RecursiveCandidateRequest {
-        source: crate::InnerBasisSource::ProjectedCells {
-            log_basis,
-            coeff_abs: source.abs,
-            honest_energy: source.honest_energy,
-        },
-        log_basis_inner: log_basis,
-        log_basis_open: log_basis,
-        projected_ancestor: Some(ProjectedAncestor {
-            source: Some(source),
-            horizon,
-        }),
-        ..level_request(
-            policy,
-            2,
-            current_witness_len.unwrap_or(producer.next_witness_len),
-            None,
-        )
-    }
-}
-
 /// The projected-L2 forms the search plans at fold `fold_level` of the dense
 /// fp128 plan at `2^16` under a placement of `response_digits` there; `None`
 /// when the build refuses the placement.
@@ -506,8 +453,44 @@ fn an_every_level_placement_chains_projected_levels() {
     ) else {
         return;
     };
-    let reading = |policy| projected_successor_request(&every, policy, None);
-    let source = reading(&every).projected_ancestor.unwrap().source.unwrap();
+    let producer = planned_forms(level_request(&every, 1, 494_848, None))
+        .into_iter()
+        .next()
+        .unwrap();
+    let energies = producer
+        .checked_level
+        .as_ref()
+        .unwrap()
+        .projected_witness_energies()
+        .unwrap();
+    let source = ProjectedSource {
+        abs: producer
+            .params
+            .witness_coeff_abs(akita_params::balanced_signed_digit_abs_bound(
+                PREDECESSOR_LOG_BASIS,
+            ))
+            .unwrap()
+            .abs(),
+        energy: energies.witness,
+        honest_energy: energies.honest,
+    };
+    let horizon =
+        AttemptMargin::horizon(producer.params.projected_attempt_loss().unwrap().unwrap());
+    let log_basis = producer.params.open().digits.log_basis;
+    let reading = |policy| RecursiveCandidateRequest {
+        source: crate::InnerBasisSource::ProjectedCells {
+            log_basis,
+            coeff_abs: source.abs,
+            honest_energy: source.honest_energy,
+        },
+        log_basis_inner: log_basis,
+        log_basis_open: log_basis,
+        projected_ancestor: Some(ProjectedAncestor {
+            source: Some(source),
+            horizon,
+        }),
+        ..level_request(policy, 2, producer.next_witness_len, None)
+    };
     let chained = planned_forms(reading(&every));
     assert!(chained.iter().any(|fold| fold
         .params
@@ -526,11 +509,10 @@ fn an_every_level_placement_chains_projected_levels() {
 
 /// The contraction refusals before a form is priced, the split's witness
 /// body bound and each form's `[Z | E | T]` body, drop only forms whose next
-/// witness does not contract: at witness lengths on both sides of where a
-/// level's forms begin to contract, at fold 1 and at a fold reading a
-/// projected-L2 witness, and at packed compressed folds on one chunk and on
-/// two, the planned forms are the forms admitted without the contraction
-/// requirement whose next witness contracts.
+/// witness does not contract: at fold 1 at witness lengths on both sides of
+/// where its forms begin to contract, and at packed compressed folds on one
+/// chunk and on two, the planned forms are the forms admitted without the
+/// contraction requirement whose next witness contracts.
 #[test]
 fn the_contraction_refusals_drop_only_forms_that_do_not_contract() {
     let (Some(every), Some(packed), Some(w2r3)) = (
@@ -559,13 +541,6 @@ fn the_contraction_refusals_drop_only_forms_that_do_not_contract() {
     let trace = RelationSearchDomain::QuotientAndReduced;
     for current_witness_len in [100_032, 200_000, 300_000, 494_848] {
         check(level_request(&every, 1, current_witness_len, None), trace);
-    }
-    let next_witness_len = projected_successor_request(&every, &every, None).current_witness_len;
-    for current_witness_len in [next_witness_len / 2, next_witness_len, 2 * next_witness_len] {
-        check(
-            projected_successor_request(&every, &every, Some(current_witness_len)),
-            trace,
-        );
     }
     let packing = RelationSearchDomain::QuotientOnly;
     check(packed_request(&packed, 128, 300_000, None, 5), packing);
@@ -771,4 +746,53 @@ fn a_compressed_level_refuses_a_form_whose_b_image_outgrows_the_ladder() {
     assert!(ladder(eight, 1).is_some());
     assert!(ladder(four, 2).is_some());
     assert!(ladder(eight, 2).is_none());
+}
+
+/// A level reading a projected-L2 witness keeps the forms that lengthen it:
+/// before the terminal, a longer witness of a smaller bound can cost less.
+/// At fold 5 of the dense fp128 plan at `2^26`, which reads the 63,488 cells
+/// of a direct level opened at radix `2^8`, the forms at `d_B = d_D = 64`
+/// emit a witness at least as long; reading balanced digits of the same
+/// radix, every form shortens it.
+#[test]
+fn a_level_reading_a_projected_witness_keeps_the_forms_that_lengthen_it() {
+    if !crate::projected_l2_build() {
+        return;
+    }
+    let placement = ProjectedL2Placement {
+        levels: ProjectedL2Levels::Every,
+        outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 8),
+    };
+    let mut policy = policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked());
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
+    policy.projected_l2 = Some(placement);
+    const LEN: usize = 63_488;
+    let request = |source| RecursiveCandidateRequest {
+        source,
+        log_basis_inner: 8,
+        log_basis_open: 4,
+        projected_l2_offer: Some(crate::schedule_params::ProjectedL2Offer::Every),
+        ..level_request(&policy, 5, LEN, None)
+    };
+    let lengths = |source| {
+        planned_forms(request(source))
+            .into_iter()
+            .map(|fold| fold.next_witness_len)
+            .collect::<Vec<_>>()
+    };
+    let projected_source = lengths(crate::InnerBasisSource::ProjectedCells {
+        log_basis: 8,
+        coeff_abs: 32_303,
+        honest_energy: 1_211_313_970,
+    });
+    assert!(
+        projected_source.iter().any(|&next| next >= LEN),
+        "{projected_source:?}"
+    );
+    let balanced = lengths(crate::InnerBasisSource::BalancedDigits { log_basis: 8 });
+    assert!(!balanced.is_empty());
+    assert!(balanced.iter().all(|&next| next < LEN), "{balanced:?}");
 }

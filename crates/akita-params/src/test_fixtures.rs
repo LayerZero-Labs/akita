@@ -508,6 +508,12 @@ impl ProjectedL2Fixture {
     pub const PART: ProjectedPart = ProjectedPart {
         honest_abort_bits: 40,
     };
+    /// A field the level's two radix-8 opening and inner-image digits
+    /// decompose, at which a shifted segment is enveloped: it centers at 27,
+    /// so its values span `[−33, 27]` and a shifted top digit reaches
+    /// `⌈33/8⌉ = 5`. The level's own 128-bit field outgrows two digits,
+    /// which bound no shifted top digit.
+    pub const SEGMENT_MODULUS: u128 = 61;
 
     /// The fixture at `fold_digits` fold digits.
     pub fn new(fold_digits: usize) -> Self {

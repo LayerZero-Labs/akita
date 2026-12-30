@@ -234,23 +234,140 @@ fn a_shifted_field_segment_stores_a_carry_plane_where_the_radix_divides_the_fiel
 }
 
 /// A carry-plane segment of `n` scalars over `δ' + 1` digits is held at
-/// `n·(δ'·(b² + 2)/12 + 1)` with cells within `b/2`; the top-carry envelope
-/// of the same digits charges `(b/2 + 1)²` for its top plane.
+/// `n·(δ'·(b² + 2)/12 + 1)` with cells within `b/2`. Over 32 radix-16 digits
+/// of a 128-bit field the decomposition centers at `7·(2^128 − 1)/15`, so the
+/// negative values reach past `8·16^31` and a shifted top digit reaches
+/// `⌈(q − 1 − θ)/16^31⌉ = 9`, one past the balanced range.
 #[test]
 fn a_carry_plane_charges_one_per_scalar_for_its_top_plane() {
     let digits = GadgetDigits::new(4, 33);
     assert_eq!(
         FieldSegmentShiftForm::of(GadgetDigits::new(4, 32), Q128),
-        FieldSegmentShiftForm::TopCarry
+        FieldSegmentShiftForm::TopCarry { top: 9 }
+    );
+    assert_eq!(
+        FieldSegmentShiftForm::of(digits, Q128),
+        FieldSegmentShiftForm::CarryPlane
     );
     assert_eq!(
         FieldSegmentShiftForm::CarryPlane.segment_cap(digits, 3),
         Some(2_067)
     );
     assert_eq!(
-        FieldSegmentShiftForm::TopCarry.segment_cap(digits, 3),
+        FieldSegmentShiftForm::TopCarry { top: 9 }.segment_cap(digits, 3),
         Some(2_307)
     );
     assert_eq!(FieldSegmentShiftForm::CarryPlane.digit_abs(4).unwrap(), 8);
-    assert_eq!(FieldSegmentShiftForm::TopCarry.digit_abs(4).unwrap(), 9);
+    assert_eq!(
+        FieldSegmentShiftForm::TopCarry { top: 9 }
+            .digit_abs(4)
+            .unwrap(),
+        9
+    );
+}
+
+/// Where the field fills only part of the top digit's reach, a top-carry
+/// segment's top digit is held at `⌈x/M⌉` over the centered values `x`: 26
+/// radix-32 digits over a 128-bit field reach `⌈(q/2)/2^125⌉ = 4`, so the top
+/// plane costs `4²` per scalar, not `17²`, and 13 radix-32 digits over a
+/// 64-bit field reach `⌈(q/2)/2^60⌉ = 8` and cost `8²`.
+#[test]
+fn a_top_carry_segment_charges_its_top_digit_reach() {
+    for (modulus, depth, top) in [(Q128, 26, 4), (Q64, 13, 8)] {
+        let digits = GadgetDigits::new(5, depth);
+        assert!(field_segment_shift_stays_balanced(digits, modulus));
+        let form = FieldSegmentShiftForm::of(digits, modulus);
+        assert_eq!(form, FieldSegmentShiftForm::TopCarry { top }, "{modulus}");
+        // `n·((δ' − 1)·(32² + 2)/12 + top²)` at `n = 12`.
+        let lower = (depth as u128 - 1) * 1_026;
+        assert_eq!(form.segment_cap(digits, 12), Some(lower + 12 * top * top));
+    }
+}
+
+/// The largest top digit of the balanced digits of `x + T` over the centered
+/// values `x` and the shifts `T`, with balanced lower digits.
+fn largest_shifted_top_digit(
+    digits: GadgetDigits,
+    values: impl Iterator<Item = i128> + Clone,
+    shifts: impl Iterator<Item = i128> + Clone,
+) -> u128 {
+    values
+        .flat_map(|x| shifts.clone().map(move |shift| x + shift))
+        .map(|value| {
+            digits_of(value, digits.log_basis, digits.num_digits)
+                .last()
+                .unwrap()
+                .unsigned_abs()
+        })
+        .max()
+        .unwrap()
+}
+
+/// The lower planes' reach `[−H, M − 1 − H]`, which every shift `T` spans.
+fn shift_range(digits: GadgetDigits) -> std::ops::RangeInclusive<i128> {
+    let weights = ResponsePlaneWeights::of(digits).unwrap();
+    let low = weights.low_reach as i128;
+    -low..=(weights.top_weight - 1) as i128 - low
+}
+
+/// Over small fields, the top digit of every shifted value `x + T`, every
+/// centered `x` and every shift `T` the lower planes reach, attains the
+/// segment's top-digit bound exactly: at depths where a shift stays
+/// balanced, at the canonical depth where it does not, and at a carry-plane
+/// depth.
+#[test]
+fn the_top_digit_bound_is_exact_over_small_fields() {
+    for (modulus, log_basis, depth) in [
+        (61, 3, 2),
+        (61, 3, 3),
+        (251, 2, 4),
+        (251, 2, 5),
+        (1_021, 1, 10),
+        (4_093, 3, 4),
+        (4_093, 2, 6),
+    ] {
+        let digits = GadgetDigits::new(log_basis, depth);
+        let (negative, positive) = centered_reach(digits, modulus).unwrap();
+        let largest = largest_shifted_top_digit(
+            digits,
+            -(negative as i128)..=positive as i128,
+            shift_range(digits),
+        );
+        let bound = match FieldSegmentShiftForm::of(digits, modulus) {
+            FieldSegmentShiftForm::TopCarry { top } => top,
+            FieldSegmentShiftForm::CarryPlane => 1,
+        };
+        assert_eq!(
+            largest, bound,
+            "q = {modulus}, radix 2^{log_basis}, {depth} digits"
+        );
+    }
+}
+
+/// At the extreme centered values of a 64-bit field and every shift `T` at
+/// its ends and center, a shifted top digit reaches the top-carry bound and
+/// no further.
+#[test]
+fn a_top_carry_bound_holds_at_the_extremes_of_the_field() {
+    for log_basis in [3, 4, 5, 6, 7] {
+        let canonical = 64usize.div_ceil(log_basis as usize);
+        let Some(digits) =
+            shifted_field_segment_digits(GadgetDigits::new(log_basis, canonical), Q64)
+        else {
+            continue;
+        };
+        let FieldSegmentShiftForm::TopCarry { top } = FieldSegmentShiftForm::of(digits, Q64) else {
+            continue;
+        };
+        let (negative, positive) = centered_reach(digits, Q64).unwrap();
+        let (negative, positive) = (negative as i128, positive as i128);
+        let shifts = shift_range(digits);
+        let (low, high) = (*shifts.start(), *shifts.end());
+        let largest = largest_shifted_top_digit(
+            digits,
+            [-negative, -negative + 1, -1, 0, 1, positive - 1, positive].into_iter(),
+            [low, low + 1, 0, high - 1, high].into_iter(),
+        );
+        assert_eq!(largest, top, "radix 2^{log_basis}");
+    }
 }

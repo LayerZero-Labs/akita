@@ -10,6 +10,7 @@ use crate::{
         precommitted_group_equivalence_classes, smallest_witness_root_candidates,
         PreparedRootFinalGroup, PreparedRootProducers,
     },
+    schedule_params::ProjectedL2Offer,
     PlannerPolicy,
 };
 
@@ -676,6 +677,22 @@ impl<'a> CandidateDomain<'a> {
         };
         let require_child_fold =
             root_level_key.is_some_and(|root_key| !root_key.precommitteds.is_empty());
+        // Extension seam: projected L2 norm check (#538). A digit-range
+        // witness keeps the opening radix from falling below its own. Under
+        // an offer that chains projected-L2 levels, the level reading a
+        // projected-L2 witness (cells bounded by its energy, not balanced
+        // digits of `current_lb`) takes the terminal at any radix of the
+        // policy's range, so the terminal still follows a level opened above
+        // that range.
+        let open_floor = if state.projected_source().is_some()
+            && ctx
+                .projected_l2_offer_at(state)
+                .is_some_and(ProjectedL2Offer::chains)
+        {
+            min_open_basis
+        } else {
+            min_open_basis.max(state.current_lb)
+        };
         let projected_opening_basis_range =
             match (policy.projected_l2, ctx.projected_l2_offer_at(state)) {
                 (Some(placement), Some(offer))
@@ -701,7 +718,7 @@ impl<'a> CandidateDomain<'a> {
             opening_layout,
             inner_source,
             inner_basis_range: min_inner_basis..=max_inner_basis,
-            opening_basis_range: min_open_basis.max(state.current_lb)..=max_open_basis,
+            opening_basis_range: open_floor..=max_open_basis,
             projected_opening_basis_range,
             opening_work,
             fold_policy,

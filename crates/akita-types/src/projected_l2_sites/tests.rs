@@ -448,7 +448,7 @@ fn carrying_shape() -> ProjectedL2Shape {
         .shift_field_segment(
             ProjectedCells::InnerImage,
             fixture.lp.outer().digits,
-            fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
+            ProjectedL2Fixture::SEGMENT_MODULUS,
         )
         .unwrap());
     successor.projected_l2 = Some(successor_form);
@@ -498,7 +498,7 @@ fn opening_shifted_shape() -> ProjectedL2Shape {
         .shift_field_segment(
             ProjectedCells::Opening,
             fixture.lp.open().digits,
-            fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
+            ProjectedL2Fixture::SEGMENT_MODULUS,
         )
         .unwrap());
     derive_between(

@@ -19,16 +19,20 @@ use crate::InnerBasisSource;
 /// x86-64 a request's key takes 176 bytes, held once behind an `Arc`, and
 /// shares its chunk shape with the suffix memo; a form takes 464 bytes plus
 /// its parameters' heap. The keys of a full cache, with the map's and the
-/// queue's slots, take about 140 MiB.
+/// queue's slots, take about 140 MiB. A key keeps its chunk shape alive after
+/// the suffix memo evicts the state that planned it; only a multi-chunk level
+/// under a placement keys one, so at most `2^19` shapes stay alive, 800 bytes
+/// each with the `Arc`'s counts: 400 MiB.
 const MAX_CACHED_WEIGHT: usize = 1 << 19;
 
 /// What the projected-L2 forms of an eligible level read of its request, and
 /// the relation modes searched. No form reads the request's source moment
-/// (`projected_forms_do_not_read_the_source_moment` pins it), and eligibility
-/// reads only whether a projected-L2 level precedes the level and whether a
-/// layout guide constrains it. The policy is the search's own, and so is the
-/// offer of every request entered: a request offered no forms is refused
-/// first. The chunk shape is the suffix memo's own.
+/// (`projected_forms_do_not_read_the_source_moment` pins it). Only
+/// [`eligibility`], which the cache runs first, reads whether a projected-L2
+/// level precedes the level, and an eligible level has no layout guide. The
+/// policy is the search's own, and so is the offer of every request entered:
+/// a request offered no forms is refused first. The chunk shape is the suffix
+/// memo's own.
 #[derive(PartialEq, Eq, Hash)]
 struct ProjectedFormsKey {
     payload_mode: CommitmentPayloadMode,
@@ -41,8 +45,6 @@ struct ProjectedFormsKey {
     log_basis_open: u32,
     fold_level: usize,
     relation_traversal_order: RelationTraversalOrder,
-    follows_projected_level: bool,
-    guided: bool,
     relation_domain: RelationSearchDomain,
 }
 
@@ -61,9 +63,9 @@ impl ProjectedFormsKey {
             fold_level,
             source_moment: _,
             relation_traversal_order,
-            projected_ancestor,
+            projected_ancestor: _,
             projected_l2_offer: _,
-            guide,
+            guide: _,
         } = *request;
         Self {
             payload_mode,
@@ -76,8 +78,6 @@ impl ProjectedFormsKey {
             log_basis_open,
             fold_level,
             relation_traversal_order,
-            follows_projected_level: projected_ancestor.is_some(),
-            guided: guide.is_some(),
             relation_domain,
         }
     }
@@ -87,8 +87,9 @@ impl ProjectedFormsKey {
 /// planned ([`derive_projected_forms`]), so states that differ only in what
 /// the forms do not read, such as their source moment or topology, share
 /// them. A request [`eligibility`] refuses is never entered, so a search
-/// without a placement leaves the cache empty. Each key is stored once, for
-/// the map and the eviction order.
+/// without a placement leaves the cache empty, and neither is a level reading
+/// a projected-L2 witness ([`ProjectedFormsCache::forms`]). Each key is
+/// stored once, for the map and the eviction order.
 #[derive(Default)]
 pub(crate) struct ProjectedFormsCache {
     entries: HashMap<Arc<ProjectedFormsKey>, Vec<FoldCandidate>>,
@@ -103,7 +104,8 @@ impl ProjectedFormsCache {
     }
 
     /// The projected-L2 forms of `request` under fold work `work`: none for
-    /// a level [`eligibility`] refuses.
+    /// a level [`eligibility`] refuses, and, for a level reading a
+    /// projected-L2 witness, derived without being kept.
     ///
     /// # Errors
     ///
@@ -116,6 +118,13 @@ impl ProjectedFormsCache {
         let Ok(level) = eligibility(request, work) else {
             return Ok(Vec::new());
         };
+        // A level reading a projected-L2 witness would key that witness's
+        // exact bound and energy, which states the suffix memo tells apart
+        // do not share: in `an_every_level_placement_never_worsens_the_objective`
+        // none of 33,248 such lookups hits.
+        if level.reads_projected_witness() {
+            return derive_projected_forms(request, &level);
+        }
         let key = ProjectedFormsKey::of(request, level.relation_domain);
         if let Some(forms) = self.entries.get(&key) {
             return Ok(forms.clone());
