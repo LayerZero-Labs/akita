@@ -151,7 +151,11 @@ impl ValidatedScheduleCatalog {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] for a malformed view, a
-    /// configuration mismatch, or a carried row outside the commitment.
+    /// configuration mismatch, a carried row outside the commitment, or a
+    /// view that is not canonically encoded, and the refusals of
+    /// [`Self::try_new`] for the carried rows, among them
+    /// [`AkitaError::UnsupportedSchedule`] for a row this build does not
+    /// admit.
     pub fn from_verifier_view(
         bytes: &[u8],
         expected_family_name: &str,
