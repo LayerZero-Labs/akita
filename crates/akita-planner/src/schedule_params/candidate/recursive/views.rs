@@ -177,20 +177,14 @@ pub(crate) fn derive_recursive_candidate_views(
         &search,
         SuccessorPolicy::RequireContraction,
     )?;
-    let mut folds: Vec<_> = folds
-        .into_iter()
-        .map(|(params, next_witness_len)| FoldCandidate::unchecked(params, next_witness_len))
-        .collect();
-    folds.extend(super::projected::projected_level_candidates(
-        &request,
-        &search,
-        relation_domain,
-    )?);
     Ok(RecursiveCandidateViews {
         terminal: terminal_pairs
             .into_iter()
             .map(|(candidate, _)| candidate)
             .collect(),
-        folds,
+        folds: folds
+            .into_iter()
+            .map(|(params, next_witness_len)| FoldCandidate::unchecked(params, next_witness_len))
+            .collect(),
     })
 }

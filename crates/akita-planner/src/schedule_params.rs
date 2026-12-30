@@ -70,8 +70,8 @@ pub(crate) use candidate::{
     derive_terminal_candidates, projected_draws, projected_root_forms,
     recursive_split_search_domain, AbCommitmentCandidateRequest, CandidateInnerRoute,
     CandidateLayoutGuide, FoldCandidate, FoldCandidatePolicy, PlannerOpeningCandidate,
-    RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
-    SplitBoundPolicy,
+    ProjectedFormsCache, RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide,
+    SetupPrefixSearchCache, SplitBoundPolicy,
 };
 #[cfg(all(test, feature = "catalog-gen"))]
 pub(crate) use candidate::{
@@ -79,6 +79,9 @@ pub(crate) use candidate::{
 };
 pub(crate) use objective::{select_complete_candidate, CompleteObjectiveBound};
 pub(crate) use projected_offer::ProjectedL2Offer;
+#[cfg(not(feature = "catalog-gen"))]
+pub(crate) use projected_offer::ProjectedL2Replay;
+#[cfg(feature = "catalog-gen")]
 pub use projected_offer::{ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
 #[cfg(feature = "test-support")]
 pub use relation_transition::TestRelationModeFilter;
@@ -257,11 +260,12 @@ pub(crate) fn dimension_candidates(
 }
 
 /// Extension seam: projected L2 norm check (#538). The dimensions of a level
-/// whose B and D also take the rings `placed_rings`: each A dimension the
-/// level's domain admits, with B and D at every ring of `placed_rings` that
-/// divides `d_A`, above the role's ceiling too, and at every ring of the
-/// role's domain (and `d_A` itself at a suffix level) that divides `d_A` and
-/// fits the role's ceiling. A level that takes a placed ring above its
+/// whose B also takes the rings `placed_outer` and D the rings
+/// `placed_opening`: each A dimension the level's domain admits, with each of
+/// B and D at every one of its placed rings that divides `d_A`, above the
+/// role's ceiling too, and at every ring of the role's domain (and `d_A`
+/// itself at a suffix level) that divides `d_A` and fits the role's
+/// ceiling. A level that takes a placed ring above its
 /// predecessor's bounds every later level by it
 /// (`SuffixState::dimension_ceiling`). Every ring of a placement has a key in
 /// the policy's L∞ table, which the level and every later level, whose
@@ -271,7 +275,8 @@ pub(crate) fn dimension_candidates(
 /// table has no key for.
 pub(crate) fn placed_dimension_candidates(
     policy: &PlannerPolicy,
-    placed_rings: &[usize],
+    placed_outer: &[usize],
+    placed_opening: &[usize],
     level: usize,
     ceiling: CommitmentRingDims,
 ) -> Vec<CommitmentRingDims> {
@@ -285,13 +290,13 @@ pub(crate) fn placed_dimension_candidates(
     } else {
         (schedule.potential_a_dimensions, ceiling)
     };
-    let rings = |inner: usize, role_domain: &[usize], role_ceiling: usize| {
+    let rings = |inner: usize, role_domain: &[usize], role_ceiling: usize, placed: &[usize]| {
         let mut rings: Vec<usize> = role_domain
             .iter()
             .copied()
             .chain(is_suffix_level.then_some(inner))
             .filter(|&ring| ring <= role_ceiling)
-            .chain(placed_rings.iter().copied())
+            .chain(placed.iter().copied())
             .filter(|&ring| inner.is_multiple_of(ring))
             .collect();
         rings.sort_unstable();
@@ -300,8 +305,18 @@ pub(crate) fn placed_dimension_candidates(
     };
     let mut candidates = Vec::new();
     for &inner in inner_domain.iter().filter(|&&inner| inner <= ceiling.d_a()) {
-        for outer in rings(inner, schedule.potential_b_dimensions, ceiling.d_b()) {
-            for &opening in &rings(inner, schedule.potential_d_dimensions, ceiling.d_d()) {
+        for outer in rings(
+            inner,
+            schedule.potential_b_dimensions,
+            ceiling.d_b(),
+            placed_outer,
+        ) {
+            for &opening in &rings(
+                inner,
+                schedule.potential_d_dimensions,
+                ceiling.d_d(),
+                placed_opening,
+            ) {
                 candidates.push(CommitmentRingDims {
                     inner,
                     outer,

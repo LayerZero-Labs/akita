@@ -777,7 +777,7 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
         }
     }
 
-    /// Round-2 range-image terms from the class histograms.
+    /// Round-2 digit-range terms from the class histograms.
     ///
     /// The folded witness at a quad is linear in its digits, so the round-2
     /// slope of an even/odd quad pair is the quad fold of their digit

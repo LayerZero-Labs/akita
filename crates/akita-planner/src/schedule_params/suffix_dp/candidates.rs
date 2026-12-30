@@ -19,8 +19,8 @@ use super::{
     dimension_candidates, placed_dimension_candidates,
     precommit_openings::packing_precommit_opening_products, suffix_opening_layout,
     CandidateInnerRoute, CandidateLayoutGuide, FoldCandidate, FoldCandidatePolicy,
-    RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
-    SplitBoundPolicy, SuffixCtx, SuffixState,
+    ProjectedFormsCache, RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide,
+    SetupPrefixSearchCache, SplitBoundPolicy, SuffixCtx, SuffixState,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,9 +132,14 @@ fn level_dimension_domain(
     };
     let forced_b = forced(ceiling.d_b(), schedule.potential_b_dimensions);
     let forced_d = forced(ceiling.d_d(), schedule.potential_d_dimensions);
-    let forced_rings: Vec<usize> = forced_b.into_iter().chain(forced_d).collect();
-    if !forced_rings.is_empty() {
-        for dims in placed_dimension_candidates(policy, &forced_rings, state.level, ceiling) {
+    if forced_b.is_some() || forced_d.is_some() {
+        for dims in placed_dimension_candidates(
+            policy,
+            forced_b.as_slice(),
+            forced_d.as_slice(),
+            state.level,
+            ceiling,
+        ) {
             if (Some(dims.d_b()) == forced_b || Some(dims.d_d()) == forced_d)
                 && !ordinary.contains(&dims)
             {
@@ -148,6 +153,7 @@ fn level_dimension_domain(
     {
         placed_dimension_candidates(
             policy,
+            placement.outer_opening_ring_dims,
             placement.outer_opening_ring_dims,
             state.level,
             ceiling,
@@ -746,6 +752,7 @@ impl<'a> CandidateDomain<'a> {
         open_lb: u32,
         linf_opening: bool,
         setup_prefixes: &mut SetupPrefixSearchCache,
+        projected_forms: &mut ProjectedFormsCache,
     ) -> Result<GeneratedCandidates, AkitaError> {
         let policy = ctx.policy;
         let incoming_setup_prefix = state.topology.incoming_setup_prefix();
@@ -780,7 +787,7 @@ impl<'a> CandidateDomain<'a> {
                         })
                     });
                     let request = RecursiveCandidateRequest {
-                        input_chunks: state.input_chunks.map(|chunks| **chunks),
+                        input_chunks: state.input_chunks,
                         policy,
                         payload_mode,
                         opening: work.opening,
@@ -805,72 +812,78 @@ impl<'a> CandidateDomain<'a> {
                             ctx.diagnostics,
                         )?
                         .filtered(ctx.relation_mode_filter)?;
-                    if work.purpose == OpeningPurpose::TerminalAndFold {
-                        let views = derive_recursive_candidate_views(
-                            request,
-                            self.fold_policy,
-                            relation_domain,
-                        )?;
-                        terminal.extend(views.terminal.into_iter().filter_map(|params| {
-                            (!projected_only
-                                && (!self.adaptation_guided
+                    let guided_out = |candidate: &FoldCandidate| {
+                        self.adaptation_guided
+                            && !self.guide_fold.is_some_and(|guide| {
+                                recursive_candidate_matches_guide(&candidate.params, guide)
+                            })
+                    };
+                    if !projected_only {
+                        if work.purpose == OpeningPurpose::TerminalAndFold {
+                            let views = derive_recursive_candidate_views(
+                                request,
+                                self.fold_policy,
+                                relation_domain,
+                            )?;
+                            terminal.extend(views.terminal.into_iter().filter_map(|params| {
+                                (!self.adaptation_guided
                                     || self.guide_terminal.is_some_and(|guide| {
                                         terminal_candidate_matches_guide(&params, guide)
-                                    })))
-                            .then_some(params)
-                        }));
-                        for candidate in views.folds {
-                            if !relation_domain.admits(candidate.params.ring_relation_mode) {
-                                return Err(AkitaError::InvalidSetup(
-                                    "combined recursive view emitted a fold outside its relation domain"
-                                        .into(),
-                                ));
-                            }
-                            if (projected_only && candidate.params.projected_l2.is_none())
-                                || (self.adaptation_guided
-                                    && !self.guide_fold.is_some_and(|guide| {
-                                        recursive_candidate_matches_guide(&candidate.params, guide)
                                     }))
-                            {
-                                continue;
+                                .then_some(params)
+                            }));
+                            for candidate in views.folds {
+                                if !relation_domain.admits(candidate.params.ring_relation_mode) {
+                                    return Err(AkitaError::InvalidSetup(
+                                        "combined recursive view emitted a fold outside its relation domain"
+                                            .into(),
+                                    ));
+                                }
+                                if !guided_out(&candidate) {
+                                    folds.push(candidate);
+                                }
                             }
-                            folds.push(candidate);
+                        } else {
+                            if work.purpose.allows_terminal() {
+                                terminal.extend(
+                                    derive_terminal_candidates(request)?.into_iter().filter_map(
+                                        |params| {
+                                            (!self.adaptation_guided
+                                                || self.guide_terminal.is_some_and(|guide| {
+                                                    terminal_candidate_matches_guide(&params, guide)
+                                                }))
+                                            .then_some(params)
+                                        },
+                                    ),
+                                );
+                            }
+                            if work.purpose.allows_fold() {
+                                let fold_work = RecursiveFoldWork::of_level(
+                                    incoming_setup_prefix,
+                                    setup_prefixes,
+                                    relation_domain,
+                                );
+                                for candidate in
+                                    derive_fold_candidates(request, fold_work, self.fold_policy)?
+                                {
+                                    if !guided_out(&candidate) {
+                                        folds.push(candidate);
+                                    }
+                                }
+                            }
                         }
-                        continue;
                     }
-                    if work.purpose.allows_terminal() && !projected_only {
-                        terminal.extend(
-                            derive_terminal_candidates(request)?
-                                .into_iter()
-                                .filter_map(|params| {
-                                    (!self.adaptation_guided
-                                        || self.guide_terminal.is_some_and(|guide| {
-                                            terminal_candidate_matches_guide(&params, guide)
-                                        }))
-                                    .then_some(params)
-                                }),
+                    if work.purpose.allows_fold() {
+                        let fold_work = RecursiveFoldWork::of_level(
+                            incoming_setup_prefix,
+                            setup_prefixes,
+                            relation_domain,
                         );
-                    }
-                    if !work.purpose.allows_fold() {
-                        continue;
-                    }
-                    let fold_work = if let Some(natural_len) = incoming_setup_prefix {
-                        RecursiveFoldWork::setup_prefixed(setup_prefixes, natural_len)
-                    } else {
-                        RecursiveFoldWork::direct(relation_domain)
-                    };
-                    let level_candidates =
-                        derive_fold_candidates(request, fold_work, self.fold_policy)?;
-                    for candidate in level_candidates {
-                        if (projected_only && candidate.params.projected_l2.is_none())
-                            || (self.adaptation_guided
-                                && !self.guide_fold.is_some_and(|guide| {
-                                    recursive_candidate_matches_guide(&candidate.params, guide)
-                                }))
-                        {
-                            continue;
+                        for candidate in projected_forms.forms(&request, &fold_work)? {
+                            if !guided_out(&candidate) {
+                                folds.push(candidate);
+                            }
                         }
-                        folds.push(candidate);
                     }
                 }
             }
@@ -1102,5 +1115,93 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// After a projected-L2 level that took a D ring outside the policy's
+    /// domain, the next level's L∞ dimensions keep that ring for D alone and
+    /// fit both role ceilings the level set; only its projected-L2 forms take
+    /// the placement's rings above them.
+    #[test]
+    fn a_ring_kept_after_a_projected_level_stays_within_each_role_ceiling() {
+        use super::super::{
+            ProjectedAncestor, RelationModeFilter, RelationTraversalOrder, RingRelationPhase,
+            SuffixTopology,
+        };
+        use crate::schedule_params::{ProjectedL2Offer, ProjectedL2Route};
+        use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
+        use akita_params::{
+            ChunkedWitnessCfg, CommitmentPayloadPhase, ProjectedL2Levels, ProjectedL2Placement,
+        };
+
+        if !crate::projected_l2_build() {
+            return;
+        }
+        let mut policy = policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked());
+        let placement = ProjectedL2Placement {
+            levels: ProjectedL2Levels::Every,
+            outer_opening_ring_dims: &[64, 128, 256],
+            opening_basis_range: (3, 6),
+        };
+        placement
+            .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+            .unwrap();
+        policy.projected_l2 = Some(placement);
+        let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(20));
+        let ctx = SuffixCtx {
+            policy: &policy,
+            challenge_order: policy.transcript_grinding_order().unwrap(),
+            diagnostics: None,
+            ring_challenge_config: &Dense::ring_challenge_config,
+            key: key.final_group,
+            setup_field_budget: None,
+            root_lookup_key: Some(&key),
+            root_main_constraint: None,
+            adaptation_guide: None,
+            root_setup_mode: None,
+            root_source_contract: Some(Dense::committed_source_contract().unwrap()),
+            precommitted_source_contracts: &[],
+            level_zero_is_root: true,
+            relation_traversal_order: RelationTraversalOrder::Canonical,
+            relation_mode_filter: RelationModeFilter::All,
+            projected_l2_route: ProjectedL2Route::Offered,
+            projected_l2_offer: Some(ProjectedL2Offer::placed(placement.levels)),
+            projected_l2_replay: None,
+        };
+        let ceiling = CommitmentRingDims {
+            inner: 512,
+            outer: 128,
+            opening: 256,
+        };
+        let state = SuffixState {
+            input_chunks: None,
+            level: 1,
+            current_witness_len: 1 << 20,
+            current_lb: 3,
+            projected: Some(ProjectedAncestor {
+                source: None,
+                horizon: 8,
+            }),
+            source_moment: None,
+            dimension_ceiling: ceiling,
+            topology: SuffixTopology::Direct {
+                payload_phase: CommitmentPayloadPhase::CompressedPrefix,
+                relation_phase: RingRelationPhase::QuotientPrefix,
+            },
+        };
+        let domain = level_dimension_domain(&ctx, state).unwrap();
+        let linf: Vec<_> = domain
+            .iter()
+            .filter(|(_, projected_only)| !projected_only)
+            .map(|(dims, _)| *dims)
+            .collect();
+        assert!(linf.iter().any(|dims| dims.d_d() == 256));
+        assert!(
+            linf.iter()
+                .all(|dims| dims.d_b() <= ceiling.d_b() && dims.d_d() <= ceiling.d_d()),
+            "{linf:?}"
+        );
+        assert!(domain
+            .iter()
+            .any(|(dims, projected_only)| *projected_only && dims.d_b() > ceiling.d_b()));
     }
 }

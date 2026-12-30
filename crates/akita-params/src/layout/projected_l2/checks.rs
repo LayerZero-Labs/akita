@@ -851,7 +851,15 @@ pub(super) fn check_domain(
             "ν = {domain_vars} is outside {MIN_NU_Z}..={max_nu_z}"
         )));
     }
-    if live_coeff_len > 1usize << domain_vars {
+    let Some(domain_len) = u32::try_from(domain_vars)
+        .ok()
+        .and_then(|vars| 1usize.checked_shl(vars))
+    else {
+        return Err(no_plan(format!(
+            "the projection domain 2^{domain_vars} exceeds this target's usize"
+        )));
+    };
+    if live_coeff_len > domain_len {
         return Err(reject("the witness exceeds the projection domain"));
     }
     Ok(())

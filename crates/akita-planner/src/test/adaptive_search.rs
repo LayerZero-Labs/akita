@@ -790,7 +790,15 @@ fn adaptive_search_rejects_missing_suffix_and_unsupported_role_dimensions() {
         OneHot::ring_challenge_config,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("scheduled B dimension D32"));
+    // Without the projected L2 norm check no table prices B at D32; with it
+    // the ring-32 table does, and the policy's table digest, which does not
+    // cover D32, refuses the domain.
+    let expected = if crate::projected_l2_build() {
+        "SIS table digest does not match the outer and opening ring dimension domains"
+    } else {
+        "scheduled B dimension D32"
+    };
+    assert!(error.to_string().contains(expected), "{error}");
 }
 
 #[cfg(feature = "catalog-gen")]

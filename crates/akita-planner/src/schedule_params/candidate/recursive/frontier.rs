@@ -115,11 +115,8 @@ pub(super) fn derive_fold_candidate_frontier(
             SuccessorPolicy::RequireContraction,
         )?;
     }
-    let projected_forms =
-        projected::projected_level_candidates(&request, &search, relation_domain)?;
     Ok(candidates
         .into_iter()
         .map(|(params, next_witness_len)| FoldCandidate::unchecked(params, next_witness_len))
-        .chain(projected_forms)
         .collect())
 }
