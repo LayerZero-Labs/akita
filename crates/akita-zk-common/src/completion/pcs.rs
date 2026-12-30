@@ -170,6 +170,48 @@ mod width_tests {
             );
         }
     }
+
+    /// Each box maps to the narrowest width, and that width names the
+    /// preset whose committed bound it is, so callers can resolve the
+    /// width to a catalog.
+    #[test]
+    fn each_selected_width_names_the_preset_with_that_bound() {
+        use akita_config::CommitmentConfig;
+        macro_rules! check {
+            ($width:path, $($preset:ident = $bits:literal),+ $(,)?) => {{
+                let mut lower = 0;
+                $(
+                    assert_eq!(super::$preset::decomposition().log_commit_bound, $bits);
+                    let edge = 1 << ($bits - 1);
+                    for bound in [lower, edge - 1] {
+                        assert_eq!($width(bound), Some($bits));
+                    }
+                    lower = edge;
+                )+
+                assert_eq!($width(lower), None);
+            }};
+        }
+        check!(
+            super::completion_z_width,
+            CompletionZ19 = 19,
+            CompletionZ20 = 20,
+            CompletionZ24 = 24,
+            CompletionZ25 = 25,
+            CompletionZ26 = 26,
+            CompletionZ27 = 27,
+            CompletionZ28 = 28,
+            CompletionZ29 = 29,
+            CompletionZ30 = 30,
+            CompletionZ31 = 31,
+        );
+        check!(
+            super::completion_fp64_z_width,
+            CompletionFp64Z18 = 18,
+            CompletionFp64Z19 = 19,
+            CompletionFp64Z20 = 20,
+            CompletionFp64Z26 = 26,
+        );
+    }
 }
 
 /// Verifier-side polynomial commitment scheme interface for Whiteout's clear

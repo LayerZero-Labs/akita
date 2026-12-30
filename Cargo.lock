@@ -360,7 +360,6 @@ dependencies = [
  "serde",
  "shake",
  "spongefish",
- "tracing",
  "zeroize",
 ]
 

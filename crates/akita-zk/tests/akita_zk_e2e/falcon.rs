@@ -606,7 +606,6 @@ fn falcon_q64_four_group_roundtrip() {
         let domain = b"akita-zk-falcon-512-16";
         let prove = |opening| {
             let mut rng = ChaCha20Rng::from_seed([23; 32]);
-            let start = std::time::Instant::now();
             let (proof, timings) = prove_standalone_zk_opening(
                 domain,
                 setup.expanded.descriptor(),
@@ -623,11 +622,10 @@ fn falcon_q64_four_group_roundtrip() {
                 &mut rng,
             )
             .unwrap();
-            let nanos = start.elapsed().as_nanos();
             assert!(timings.akita_zk.sigma_attempts >= 1);
-            (proof, nanos, timings)
+            proof
         };
-        let (proof, _prove_ns, _timings) = prove(opening);
+        let proof = prove(opening);
 
         let verify = |verifier, statement, setup, proof: &_| {
             verify_standalone_zk_opening(
@@ -642,41 +640,6 @@ fn falcon_q64_four_group_roundtrip() {
             )
         };
         verify(&verifier, public_statement(), &verifier_setup, &proof).unwrap();
-        #[cfg(feature = "parallel")]
-        if std::env::var_os("AKITA_ZK_BENCH_FALCON").is_some() {
-            use akita_zk::backend::measure_verification;
-            use std::time::Instant;
-
-            println!("Falcon standalone prover: total_ns={_prove_ns}, {_timings:?}");
-            let reps = std::env::var("AKITA_ZK_BENCH_FALCON_PROVE_REPS")
-                .ok()
-                .and_then(|value| value.parse::<usize>().ok())
-                .unwrap_or(1);
-            for _ in 1..reps {
-                let (proof, prove_ns, timings) = prove(make_opening());
-                verify(&verifier, public_statement(), &verifier_setup, &proof).unwrap();
-                println!("Falcon standalone prover: total_ns={prove_ns}, {timings:?}");
-            }
-            for threads in [1, 16] {
-                let pool = rayon::ThreadPoolBuilder::new()
-                    .num_threads(threads)
-                    .build()
-                    .unwrap();
-                pool.install(|| {
-                    verify(&verifier, public_statement(), &verifier_setup, &proof).unwrap();
-                    for _ in 0..10 {
-                        let statement = public_statement();
-                        let start = Instant::now();
-                        let (result, phases) = measure_verification(|| {
-                            verify(&verifier, statement, &verifier_setup, &proof)
-                        });
-                        let total_ns = start.elapsed().as_nanos();
-                        result.unwrap();
-                        println!("Falcon standalone verifier ({threads}T): total_ns={total_ns}, {phases:?}");
-                    }
-                });
-            }
-        }
         let mut wrong_claim = proof.clone();
         wrong_claim.masked_evals[2] += E::from_base_fn(|_| B::one());
         assert!(verify(&verifier, public_statement(), &verifier_setup, &wrong_claim).is_err());
