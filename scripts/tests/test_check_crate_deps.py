@@ -21,8 +21,14 @@ PACKAGES = (
     "akita-config",
     "akita-schedules",
     "akita-planner",
+    "akita-zk-common",
+    "akita-zk-verifier",
+    "akita-zk-prover",
+    # Last: the missing-package test drops it.
     "akita-setup",
 )
+# Packages whose dev-dependency edges the policy also checks.
+DEV_EDGE_PACKAGES = ("akita-verifier", "akita-zk-common", "akita-zk-verifier")
 
 
 class CrateDependencyTests(unittest.TestCase):
@@ -71,7 +77,7 @@ esac
         result, trees = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
         for package in PACKAGES:
-            edges = "normal,dev" if package == "akita-verifier" else "normal"
+            edges = "normal,dev" if package in DEV_EDGE_PACKAGES else "normal"
             command = f"tree -p {package} --edges {edges}"
             self.assertIn(command, trees)
             self.assertIn(command + " --all-features", trees)
