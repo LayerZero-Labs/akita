@@ -289,6 +289,7 @@ fn incoming_width_guard_preserves_the_unpruned_complete_winner() {
         projected_l2_replay: None,
     };
     let state = SuffixState {
+        terminal_only: false,
         level: 1,
         current_witness_len: shape.align(1, 1).unwrap().0,
         input_chunks: Some(shape),
@@ -478,6 +479,7 @@ fn memo_ownership_is_shared_but_compared_by_value() {
     let policy = policy_of::<OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
     let shared = Arc::new(shape);
     let state = SuffixState {
+        terminal_only: false,
         level: 1,
         current_witness_len: 133,
         input_chunks: Some(&shared),
@@ -675,6 +677,7 @@ fn contracting_chunk_pruning_preserves_consumer_widths_in_both_orders() {
             projected_l2_replay: None,
         };
         let state = SuffixState {
+            terminal_only: false,
             level: 1,
             // Search states carry the producer before successor alignment;
             // the materialized root already contains the selected width's padding.

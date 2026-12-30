@@ -80,6 +80,11 @@ fn plan_candidate_children(
         });
     let input_chunks = plan.chunk_shape.map(Arc::new);
     let projected = plan.next_projected;
+    // A projected-L2 fold that reads a projected-L2 witness and leaves it no
+    // shorter hands it to the terminal alone (`SuffixState::terminal_only`).
+    let terminal_only = state.projected_source().is_some()
+        && plan.params.projected_l2.is_some()
+        && plan.next_witness_len >= state.current_witness_len;
     let direct_child = if guided_successor_is_offloaded == Some(true)
         || !plan.direct_edge_is_admissible
         || plan.prune_direct_edge
@@ -96,6 +101,7 @@ fn plan_candidate_children(
                 level: state.level + 1,
                 current_witness_len: plan.next_witness_len,
                 current_lb: search.open_log_basis,
+                terminal_only,
                 projected,
                 source_moment: plan.next_source_moment,
                 dimension_ceiling: plan.params.role_dims(),
@@ -138,6 +144,7 @@ fn plan_candidate_children(
                 level: state.level + 1,
                 current_witness_len: plan.next_witness_len,
                 current_lb: search.open_log_basis,
+                terminal_only,
                 projected,
                 source_moment: plan.next_source_moment,
                 dimension_ceiling: plan.params.role_dims(),

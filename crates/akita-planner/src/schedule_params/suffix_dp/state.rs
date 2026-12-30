@@ -143,6 +143,7 @@ pub(super) struct ScheduleMemoKey {
     pub(super) d_b: usize,
     pub(super) d_d: usize,
     pub(super) topology: SuffixTopology,
+    pub(super) terminal_only: bool,
 }
 
 impl ScheduleMemoKey {
@@ -218,6 +219,7 @@ fn memo_cache_pressure() {
                     d_b: 64,
                     d_d: 64,
                     topology,
+                    terminal_only: false,
                 },
                 Arc::clone(&result),
                 None,
@@ -425,6 +427,13 @@ pub(crate) struct SuffixState<'a> {
     pub(crate) source_moment: Option<crate::response_model::SourceMomentEstimate>,
     pub(crate) dimension_ceiling: CommitmentRingDims,
     pub(crate) topology: SuffixTopology,
+    /// Extension seam: projected L2 norm check (#538). Whether the
+    /// projected-L2 fold before this state read a projected-L2 witness and
+    /// left it no shorter, so that only the terminal may read it: a witness
+    /// lengthened for a smaller bound pays off only where the terminal reads
+    /// it, and chains of such folds would otherwise grow the search with no
+    /// bound but the level count.
+    pub(crate) terminal_only: bool,
 }
 
 /// Extension seam: projected L2 norm check (#538). What the projected-L2
@@ -664,6 +673,7 @@ impl SuffixState<'_> {
             d_b: memo_dimensions.d_b(),
             d_d: memo_dimensions.d_d(),
             topology: self.topology,
+            terminal_only: self.terminal_only,
         }
     }
 }
