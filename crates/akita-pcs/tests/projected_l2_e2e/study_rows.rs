@@ -277,7 +277,7 @@ const FP64_DENSE_LEVELS: [ReplayLevel; 7] = [
 const GOLDEN_DENSE: &str = "fp128_dense_every_level final=26:1 commitments=93217c234b2ce8f1ecbf2b20600401a8ca378014833838e89b48f62db21fbdb7 proof_len=58521 proof=f5ccdd3e26288b694507a62a0de81f42e37414a638f7a681e2e4749eab6302f1";
 
 /// The golden line of the replayed one-hot schedule.
-const GOLDEN_ONE_HOT: &str = "fp128_onehot_every_level final=30:1 commitments=ac9cdf80a38e8ea3247db86ebe58fe0791f8281ffcc9dd7fc2f6b16dbbd2cfc2 proof_len=57626 proof=36a87cc3aded839be82e33ad7ed81b35d8d3a8107fe6ae46a67356914a23e57a";
+const GOLDEN_ONE_HOT: &str = "fp128_onehot_every_level final=30:1 commitments=ac9cdf80a38e8ea3247db86ebe58fe0791f8281ffcc9dd7fc2f6b16dbbd2cfc2 proof_len=57571 proof=a49128b0f7893dc40b98000a4725c7f369b88917177b3d94b2e041f11ac62f26";
 
 /// Plans the single-group schedule of `Cfg` at `num_vars` replaying
 /// `levels`, its terminal at `d_A = terminal_d_a`, checks that every fold is a
@@ -347,7 +347,7 @@ fn the_dense_every_level_schedule_proves_and_verifies() {
     });
 }
 
-/// The replayed one-hot schedule at `2^30`, modelled at 59,574 bytes, proves
+/// The replayed one-hot schedule at `2^30`, modelled at 59,573 bytes, proves
 /// at its byte model, verifies and keeps its bytes.
 #[test]
 #[ignore = "proves a 2^30 witness"]

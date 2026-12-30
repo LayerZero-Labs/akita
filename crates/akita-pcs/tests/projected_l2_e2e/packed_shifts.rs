@@ -10,14 +10,12 @@
 //! segment that needs one.
 
 use super::*;
-use akita_params::{
-    shifted_field_segment_depths, CommitmentPayloadMode, FoldParams, GadgetDigits, TerminalSource,
-};
+use akita_params::{CommitmentPayloadMode, FoldParams, GadgetDigits, TerminalSource};
 
 /// Commitment digest, proof length and proof digest of the fixture opening on
 /// the checked-in dense schedule with its packed fold 1 and reduced fold 2
 /// shifted.
-const GOLDEN_PACKED_AND_REDUCED_SHIFTED: &str = "fp128_dense_packed_and_reduced_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=77143 proof=18b4e54879dd1a760dc2bfeef37c9cfff9492374b5b5c69e485730b9bd452e8e";
+const GOLDEN_PACKED_AND_REDUCED_SHIFTED: &str = "fp128_dense_packed_and_reduced_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=77147 proof=845bbd5cee2e203851cfbe3c2a483418bda6ad7fceeb06cccb288aa45d99e290";
 
 /// Commitment digest, proof length and proof digest of the fixture opening on
 /// the planned dense schedule with its projected root and packed fold 1
@@ -52,89 +50,6 @@ dense_projected_config!(
     },
     TerminalResponsePolicyId::I32CellsSearchedRiceV1
 );
-
-/// What a projected-L2 level shifts and flips.
-#[derive(Clone, Copy, Default)]
-struct Shifts {
-    response: bool,
-    opening: bool,
-    inner_image: bool,
-    flip: bool,
-}
-
-impl Shifts {
-    const ALL: Self = Self {
-        response: true,
-        opening: true,
-        inner_image: true,
-        flip: true,
-    };
-
-    /// Gives each field segment of `lp` that `self` shifts the deepest depth
-    /// its shift may store ([`shifted_field_segment_depths`]): one more
-    /// digit, a carry plane, where the canonical depth leaves no room above
-    /// the field.
-    /// A segment with no stored depth, as at radix `2`, keeps its own for the
-    /// audit to refuse. B's and D's widths follow when their keys are priced.
-    fn deepen(self, lp: &mut CommittedGroupParams) {
-        let modulus = lp.inner().matrix.sis_modulus_profile().modulus();
-        if self.opening {
-            if let Some(&digits) = shifted_field_segment_depths(lp.open().digits, modulus).last() {
-                lp.own_group_mut().opening.num_digits_open = digits.num_digits;
-            }
-        }
-        if self.inner_image {
-            if let Some(&digits) = shifted_field_segment_depths(lp.outer().digits, modulus).last() {
-                lp.own_group_mut().profile.outer.digits = digits;
-            }
-        }
-    }
-
-    /// Shifts the stored form of the projected-L2 level `lp` as `self` says.
-    fn apply(self, lp: &mut CommittedGroupParams) {
-        let response = lp.projected_response_digits().unwrap();
-        let (opening, inner_image) = (lp.open().digits, lp.outer().digits);
-        let modulus = lp.inner().matrix.sis_modulus_profile().modulus();
-        let stored = lp.projected_l2.as_mut().unwrap();
-        if self.response {
-            assert!(stored.shift_response(response).unwrap());
-        }
-        if self.opening {
-            assert!(stored
-                .shift_field_segment(ProjectedCells::Opening, opening, modulus)
-                .unwrap());
-        }
-        if self.inner_image {
-            assert!(stored
-                .shift_field_segment(ProjectedCells::InnerImage, inner_image, modulus)
-                .unwrap());
-        }
-        stored.shifts.compression_flip = self.flip;
-    }
-}
-
-/// Shifts the projected-L2 level `lp` as `shifts` says and prices its keys
-/// under the shifted form ([`price_projected_keys`]). A's rank sizes `t̂`, so
-/// when it moves, the stored form is rebuilt at the level's acceptance cap,
-/// response radix and filter ([`attach_stored_form`]) and shifted again.
-fn shift_level(lp: &mut CommittedGroupParams, policy: &PlannerPolicy, shifts: Shifts) {
-    let planned = lp.projected_l2.clone().unwrap();
-    loop {
-        let rank = lp.inner().matrix.output_rank();
-        shifts.apply(lp);
-        price_projected_keys(lp, policy);
-        if lp.inner().matrix.output_rank() == rank {
-            return;
-        }
-        attach_stored_form(
-            lp,
-            policy,
-            planned.response_acceptance_cap,
-            planned.response_log_basis,
-            planned.challenge_filter,
-        );
-    }
-}
 
 /// Makes each recursive fold of `schedule` a projected-L2 level at its
 /// opening radix ([`project_fold`]), its response planes raised to a power of
