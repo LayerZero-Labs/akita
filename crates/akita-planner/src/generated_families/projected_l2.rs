@@ -11,7 +11,9 @@
 
 use super::{explicit_precommitted_group, no_grouped_requests, GeneratedFamily, ReplayedRow};
 use crate::{ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
-use akita_config::proof_optimized::projected_l2::{Fp128DenseProjectedL2, Fp128OneHotProjectedL2};
+use akita_config::proof_optimized::projected_l2::{
+    Fp128DenseProjectedL2, Fp128OneHotProjectedL2, Fp64DenseProjectedL2,
+};
 use akita_config::{policy_of, CommitmentConfig};
 use akita_params::{
     ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode, CommitmentRingDims,
@@ -209,10 +211,13 @@ pub const DENSE_CAPPED_LEVELS: [ReplayLevel; 6] = [
     ),
 ];
 
-/// The 128-bit one-hot schedule at `2^30` within the catalog's setup with a
-/// packed `Direct` projected-L2 root over 512 blocks and 2 B slices. The
-/// prover admission refuses that root: it bounds the root's committed cells
-/// by the inner digit bound, not the unit one-hot source's.
+/// The 128-bit one-hot schedule at `2^30` within the catalog's setup (first
+/// direct `2^21`, 2,097,152 setup field elements) on the planner's
+/// every-level offers: a packed `Direct` projected-L2 root over 512 blocks
+/// and 2 B slices, whose stored unit source bound holds its response cells
+/// at `512·31 = 15,872`. It replays under B and D rings 32 and 128 and
+/// opening radices `2^3` to `2^8`, and passes the audit at 59,603 model
+/// bytes.
 pub const ONE_HOT_CAPPED_LEVELS: [ReplayLevel; 5] = [
     level_on(
         5,
@@ -251,68 +256,6 @@ pub const ONE_HOT_CAPPED_LEVELS: [ReplayLevel; 5] = [
         Compressed,
     ),
     level_on(8, Direct, rings_of(64, 32, 32), 512, Trace, Certified, Raw),
-];
-
-/// The 128-bit one-hot schedule at `2^30` within the catalog's setup after
-/// the root its policy plans without a placement, pinned, on the planner's
-/// every-level offers. It replays under B and D rings 32, 64 and 128 and
-/// opening radices `2^3` to `2^8`, and passes the audit at 61,841 model bytes.
-pub const ONE_HOT_KEPT_CAPPED_LEVELS: [ReplayLevel; 6] = [
-    // The pinned root's entry, which the replay does not read.
-    level_on(
-        3,
-        Direct,
-        rings_of(512, 64, 64),
-        4096,
-        ReplayOpening::Any,
-        Unfiltered,
-        Compressed,
-    ),
-    level_on(
-        8,
-        Direct,
-        rings_of(128, 32, 32),
-        4096,
-        Packed(128),
-        Unfiltered,
-        Compressed,
-    ),
-    level_on(
-        6,
-        digit_norm(2, 6),
-        rings_of(64, 32, 32),
-        1024,
-        Trace,
-        Certified,
-        Compressed,
-    ),
-    level_on(
-        5,
-        digit_norm(2, 6),
-        rings_of(64, 32, 32),
-        512,
-        Trace,
-        Certified,
-        Compressed,
-    ),
-    level_on(
-        4,
-        digit_norm(2, 5),
-        rings_of(64, 32, 32),
-        512,
-        Trace,
-        Certified,
-        Compressed,
-    ),
-    level_on(
-        8,
-        Direct,
-        rings_of(128, 32, 32),
-        256,
-        Trace,
-        Unfiltered,
-        Raw,
-    ),
 ];
 
 /// The 64-bit dense schedule at `2^26` within the catalog's setup (first
@@ -418,11 +361,6 @@ pub const DENSE_CAPPED_REPLAY: ProjectedL2Replay<'static> = replay(&DENSE_CAPPED
 /// The replay of [`ONE_HOT_CAPPED_LEVELS`].
 pub const ONE_HOT_CAPPED_REPLAY: ProjectedL2Replay<'static> = replay(&ONE_HOT_CAPPED_LEVELS);
 
-/// The replay of [`ONE_HOT_KEPT_CAPPED_LEVELS`] after a pinned root (a
-/// [`ReplayedRow`] with `pin_root`).
-pub const ONE_HOT_KEPT_CAPPED_REPLAY: ProjectedL2Replay<'static> =
-    pinned(&ONE_HOT_KEPT_CAPPED_LEVELS);
-
 /// The replay of [`FP64_DENSE_CAPPED_LEVELS`] after a pinned root (a
 /// [`ReplayedRow`] with `pin_root`).
 pub const FP64_DENSE_CAPPED_REPLAY: ProjectedL2Replay<'static> = pinned(&FP64_DENSE_CAPPED_LEVELS);
@@ -432,21 +370,25 @@ const ONE_HOT_KEY: PolynomialGroupLayout = PolynomialGroupLayout::singleton(30);
 
 const DENSE_ROWS: &[ReplayedRow] = &[ReplayedRow {
     key: DENSE_KEY,
-    replay: DENSE_REPLAY,
+    replay: DENSE_CAPPED_REPLAY,
     pin_root: false,
 }];
 
 const ONE_HOT_ROWS: &[ReplayedRow] = &[ReplayedRow {
     key: ONE_HOT_KEY,
-    replay: ONE_HOT_REPLAY,
+    replay: ONE_HOT_CAPPED_REPLAY,
     pin_root: false,
 }];
 
-/// Every family of the projected-L2 schedule set, each row replayed. Each
-/// is generated without `dev-protocol`, priced for the current wire format.
-/// A family enters the set with its replay table; the 64-bit dense family
-/// ([`akita_config::proof_optimized::projected_l2::Fp64DenseProjectedL2`])
-/// has none yet.
+const FP64_DENSE_ROWS: &[ReplayedRow] = &[ReplayedRow {
+    key: DENSE_KEY,
+    replay: FP64_DENSE_CAPPED_REPLAY,
+    pin_root: true,
+}];
+
+/// Every family of the projected-L2 schedule set, each row replayed within
+/// the catalog's setup. Each is generated without `dev-protocol`, priced for
+/// the current wire format.
 pub const PROJECTED_L2_GENERATED_FAMILIES: &[GeneratedFamily] = &[
     family_row!(
         &[DENSE_KEY],
@@ -461,5 +403,12 @@ pub const PROJECTED_L2_GENERATED_FAMILIES: &[GeneratedFamily] = &[
         no_grouped_requests,
         ChunkedWitnessCfg::default_non_chunked(),
         replayed_rows = ONE_HOT_ROWS
+    ),
+    family_row!(
+        &[DENSE_KEY],
+        Fp64DenseProjectedL2,
+        no_grouped_requests,
+        ChunkedWitnessCfg::default_non_chunked(),
+        replayed_rows = FP64_DENSE_ROWS
     ),
 ];

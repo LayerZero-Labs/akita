@@ -20,6 +20,9 @@ use akita_schedules::RingDimensionSchedule;
 /// a terminal after a replayed level may take.
 const FP128_OUTER_OPENING_RING_DIMENSIONS: [usize; 3] = [32, 64, 128];
 
+/// B and D at ring dimension 32 beside the 64-bit preset's 64, 128 and 256.
+const FP64_OUTER_OPENING_RING_DIMENSIONS: [usize; 4] = [32, 64, 128, 256];
+
 /// The opening radices `2^3` to `2^8` a projected-L2 level may take.
 const PROJECTED_OPENING_BASIS_RANGE: (u32, u32) = (3, 8);
 
@@ -35,27 +38,30 @@ const fn every_level(
     }
 }
 
-/// `base` with B and D on [`FP128_OUTER_OPENING_RING_DIMENSIONS`].
-const fn fp128_ring_dimensions(base: RingDimensionSchedule) -> RingDimensionSchedule {
+/// `base` with B and D on `outer_opening_ring_dims`.
+const fn with_outer_opening_ring_dimensions(
+    base: RingDimensionSchedule,
+    outer_opening_ring_dims: &'static [usize],
+) -> RingDimensionSchedule {
     RingDimensionSchedule {
-        potential_b_dimensions: &FP128_OUTER_OPENING_RING_DIMENSIONS,
-        potential_d_dimensions: &FP128_OUTER_OPENING_RING_DIMENSIONS,
+        potential_b_dimensions: outer_opening_ring_dims,
+        potential_d_dimensions: outer_opening_ring_dims,
         ..base
     }
 }
 
 /// [`fp128::Dense`] with a projected-L2 level at every fold, B and D at ring
-/// dimension 32.
+/// dimensions 32, 64 and 128.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fp128DenseProjectedL2;
 
 /// [`fp128::OneHot`] with a projected-L2 level at every fold, B and D at ring
-/// dimension 32.
+/// dimensions 32 and 128.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fp128OneHotProjectedL2;
 
-/// [`fp64::Dense`] with projected-L2 levels wherever the planner finds them
-/// cheaper. The set holds no row of it until its replay table exists.
+/// [`fp64::Dense`] with a projected-L2 level at every fold after its root, B
+/// and D at ring dimensions 32 to 256.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fp64DenseProjectedL2;
 
@@ -63,33 +69,43 @@ impl_catalog_family!(
     Fp128DenseProjectedL2,
     fp128::Dense,
     "fp128_dense_projected_l2",
-    ring_dimension_schedule =
-        fp128_ring_dimensions(<fp128::Dense as CommitmentConfig>::RING_DIMENSION_SCHEDULE),
+    ring_dimension_schedule = with_outer_opening_ring_dimensions(
+        <fp128::Dense as CommitmentConfig>::RING_DIMENSION_SCHEDULE,
+        &FP128_OUTER_OPENING_RING_DIMENSIONS,
+    ),
     selection_policy = <fp128::Dense as CommitmentConfig>::selection_policy(),
     terminal_response_policy = TerminalResponsePolicyId::I32CellsSearchedRiceV1,
-    projected_l2_placement = Some(every_level(&[32], PROJECTED_OPENING_BASIS_RANGE)),
+    projected_l2_placement = Some(every_level(
+        &FP128_OUTER_OPENING_RING_DIMENSIONS,
+        PROJECTED_OPENING_BASIS_RANGE
+    )),
 );
 
 impl_catalog_family!(
     Fp128OneHotProjectedL2,
     fp128::OneHot,
     "fp128_onehot_projected_l2",
-    ring_dimension_schedule =
-        fp128_ring_dimensions(<fp128::OneHot as CommitmentConfig>::RING_DIMENSION_SCHEDULE),
+    ring_dimension_schedule = with_outer_opening_ring_dimensions(
+        <fp128::OneHot as CommitmentConfig>::RING_DIMENSION_SCHEDULE,
+        &FP128_OUTER_OPENING_RING_DIMENSIONS,
+    ),
     selection_policy = <fp128::OneHot as CommitmentConfig>::selection_policy(),
     terminal_response_policy = TerminalResponsePolicyId::I32CellsSearchedRiceV1,
-    projected_l2_placement = Some(every_level(&[32], PROJECTED_OPENING_BASIS_RANGE)),
+    projected_l2_placement = Some(every_level(&[32, 128], PROJECTED_OPENING_BASIS_RANGE)),
 );
 
 impl_catalog_family!(
     Fp64DenseProjectedL2,
     fp64::Dense,
     "fp64_dense_projected_l2",
-    ring_dimension_schedule = <fp64::Dense as CommitmentConfig>::RING_DIMENSION_SCHEDULE,
+    ring_dimension_schedule = with_outer_opening_ring_dimensions(
+        <fp64::Dense as CommitmentConfig>::RING_DIMENSION_SCHEDULE,
+        &FP64_OUTER_OPENING_RING_DIMENSIONS,
+    ),
     selection_policy = <fp64::Dense as CommitmentConfig>::selection_policy(),
     terminal_response_policy = TerminalResponsePolicyId::I32CellsSearchedRiceV1,
     projected_l2_placement = Some(every_level(
-        fp64::B_RING_DIMENSIONS,
+        &FP64_OUTER_OPENING_RING_DIMENSIONS,
         <fp64::Dense as CommitmentConfig>::opening_basis_range(),
     )),
 );
