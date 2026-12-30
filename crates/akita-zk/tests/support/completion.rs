@@ -31,8 +31,9 @@ pub(super) struct RealAkitaCompletionHarness<A: CommitmentConfig = CompletionAux
         A::Field,
         akita_cpu_backend::CommitmentHandle<A::Field, A::ExtField>,
     >,
-    pub(super) verifier: Arc<akita_verifier::AkitaVerifier<A>>,
+    verifier: Arc<akita_verifier::AkitaVerifier<A>>,
     selection: akita_params::OpeningScheduleSelection,
+    z_width: u32,
 }
 
 impl<F, E, A> RealAkitaCompletionHarness<A>
@@ -138,6 +139,7 @@ where
             prefixes,
             selection,
             verifier,
+            z_width: Z::decomposition().log_commit_bound,
         }
     }
 
@@ -180,13 +182,21 @@ where
         )
     }
 
+    /// The completion verifier for this fixture's row, offloaded when the
+    /// row was planned for it.
     pub(super) fn verifier_pcs(&self) -> AkitaCompletionVerifier<A> {
-        let pcs = AkitaCompletionVerifier::new(Arc::clone(&self.verifier));
+        let pcs = self.direct_verifier_pcs();
         if A::recursive_setup_planning() {
-            pcs.with_tail_offload(self.selection).unwrap()
+            pcs.with_tail_offload().unwrap()
         } else {
             pcs
         }
+    }
+
+    /// The completion verifier for this fixture's row in direct mode.
+    pub(super) fn direct_verifier_pcs(&self) -> AkitaCompletionVerifier<A> {
+        AkitaCompletionVerifier::new(Arc::clone(&self.verifier), self.selection, self.z_width)
+            .unwrap()
     }
 }
 

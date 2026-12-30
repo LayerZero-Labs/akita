@@ -8,8 +8,12 @@ use akita_verifier::SetupClaimAccumulator;
 
 /// Real clear Akita multi-group verifier implementing [`CompletionPcsVerifier`]
 /// directly on top of [`AkitaVerifier`].
+///
+/// It accepts only openings of its pinned `(z, aux)` row.
 pub struct AkitaCompletionVerifier<Cfg: CommitmentConfig> {
     verifier: Arc<AkitaVerifier<Cfg>>,
+    selection: OpeningScheduleSelection,
+    z_width: u32,
     mode: TailMatrixMode,
 }
 
@@ -17,34 +21,42 @@ impl<Cfg: CommitmentConfig> Clone for AkitaCompletionVerifier<Cfg> {
     fn clone(&self) -> Self {
         Self {
             verifier: Arc::clone(&self.verifier),
+            selection: self.selection,
+            z_width: self.z_width,
             mode: self.mode,
         }
     }
 }
 
 impl<Cfg: CommitmentConfig> AkitaCompletionVerifier<Cfg> {
-    /// Wrap a prepared [`AkitaVerifier`] for clear two-group completion.
-    #[must_use]
-    pub fn new(verifier: Arc<AkitaVerifier<Cfg>>) -> Self {
-        Self {
-            verifier,
-            mode: TailMatrixMode::Direct,
+    /// Pin the admitted `(z, aux)` completion row `selection` of a prepared
+    /// [`AkitaVerifier`]. `z_width` is the signed bit width that the row's z
+    /// group commits, for example 19 for a row planned with `CompletionZ19`.
+    pub fn new(
+        verifier: Arc<AkitaVerifier<Cfg>>,
+        selection: OpeningScheduleSelection,
+        z_width: u32,
+    ) -> Result<Self, AkitaError> {
+        if !verifier.admits(selection.row_digest) {
+            return Err(AkitaError::InvalidSetup("unadmitted completion row".into()));
         }
+        verifier.schedules().resolve_selection(selection)?;
+        Ok(Self {
+            verifier,
+            selection,
+            z_width,
+            mode: TailMatrixMode::Direct,
+        })
     }
 
-    /// Pin the completion opening that carries the tail. Its first successor
+    /// Let the pinned completion opening carry the tail. Its first successor
     /// opens the same prefix for the root's own setup term and both adjoints.
-    pub fn with_tail_offload(
-        mut self,
-        selection: OpeningScheduleSelection,
-    ) -> Result<Self, AkitaError> {
-        let row = self.verifier.schedules().resolve_selection(selection)?;
+    pub fn with_tail_offload(mut self) -> Result<Self, AkitaError> {
+        let row = self
+            .verifier
+            .schedules()
+            .resolve_selection(self.selection)?;
         self.mode = TailMatrixMode::offloaded(row)?;
-        if !self.verifier.admits(selection.row_digest) {
-            return Err(AkitaError::InvalidSetup(
-                "unadmitted offloaded completion".into(),
-            ));
-        }
         Ok(self)
     }
 
@@ -83,35 +95,23 @@ impl<Cfg: CommitmentConfig> AkitaCompletionVerifier<Cfg> {
         let profiles_span = tracing::info_span!("completion_resolve_profiles").entered();
         let batch_profiles =
             CommittedGroupBatchProfile::from_profiles(vec![*cm_z.profile(), *cm_aux.profile()])?;
-        let (selection, proof_bytes, mut accumulator) = match (self.mode, batch) {
-            (TailMatrixMode::Direct, None) => (
-                self.verifier
-                    .schedules()
-                    .resolve_profiles(&batch_profiles, 0)?
-                    .selection(),
-                proof.proof_bytes.as_slice(),
-                None,
-            ),
-            (
-                TailMatrixMode::Offload {
-                    selection,
-                    prefix_len,
-                },
-                Some(batch),
-            ) if batch.polynomial().field_len() == prefix_len => {
-                let row = self.verifier.schedules().resolve_selection(selection)?;
-                if row.profiles() != &batch_profiles {
-                    return Err(AkitaError::InvalidProof);
-                }
+        let row = self
+            .verifier
+            .schedules()
+            .resolve_selection(self.selection)?;
+        if row.profiles() != &batch_profiles {
+            return Err(AkitaError::InvalidProof);
+        }
+        let (proof_bytes, mut accumulator) = match (self.mode, batch) {
+            (TailMatrixMode::Direct, None) => (proof.proof_bytes.as_slice(), None),
+            (TailMatrixMode::Offload { prefix_len, .. }, Some(batch))
+                if batch.polynomial().field_len() == prefix_len =>
+            {
                 let bytes = proof
                     .proof_bytes
                     .get(2 * E::DEGREE * F::NUM_BYTES..)
                     .ok_or(AkitaError::InvalidProof)?;
-                (
-                    selection,
-                    bytes,
-                    Some(SetupClaimAccumulator::from_batch(0, batch)),
-                )
+                (bytes, Some(SetupClaimAccumulator::from_batch(0, batch)))
             }
             _ => return Err(AkitaError::InvalidProof),
         };
@@ -120,7 +120,7 @@ impl<Cfg: CommitmentConfig> AkitaCompletionVerifier<Cfg> {
             PolynomialGroupClaims::new(r_z.to_vec(), vec![v_z], cm_z)?,
             PolynomialGroupClaims::new(r_aux.to_vec(), vec![v_aux], cm_aux)?,
         ])?;
-        let statement = GroupBatchStatement::new(selection, claims)?;
+        let statement = GroupBatchStatement::new(self.selection, claims)?;
         self.verifier.batched_verify(
             proof_bytes,
             session_tag,
@@ -128,6 +128,12 @@ impl<Cfg: CommitmentConfig> AkitaCompletionVerifier<Cfg> {
             BasisMode::Lagrange,
             SetupPolicy::Check(accumulator.as_mut()),
         )
+    }
+}
+
+impl<Cfg: CommitmentConfig> CompletionZWidth for AkitaCompletionVerifier<Cfg> {
+    fn completion_z_width(&self) -> Option<u32> {
+        Some(self.z_width)
     }
 }
 

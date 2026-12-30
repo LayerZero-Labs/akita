@@ -46,8 +46,9 @@ impl<T: Zeroize + Clone> DerefMut for SharedCompletionCoordinates<T> {
 /// two-group completion.
 ///
 /// The prover absorbs commitments and names the tail polynomial through its
-/// verifier, so both sides bind the same transcript bytes.
-pub trait CompletionPcsProver<F: Field, E: Field = F> {
+/// verifier, so both sides bind the same transcript bytes. Its
+/// [`CompletionZWidth`] is its verifier's.
+pub trait CompletionPcsProver<F: Field, E: Field = F>: CompletionZWidth {
     /// The verifier that checks this prover's openings.
     type Verifier: CompletionPcsVerifier<F, E>;
     /// Prover-side private opening hint for `(cm_z, cm_aux)`.
@@ -140,6 +141,17 @@ where
             prefixes,
             commit_fn,
         }
+    }
+}
+
+impl<Cfg, B, CommitFn, V> CompletionZWidth for AkitaCompletionProver<'_, Cfg, B, CommitFn, V>
+where
+    Cfg: CommitmentConfig,
+    B: akita_prover::ProverBackend<Cfg::Field, Cfg::ExtField>,
+    V: CompletionZWidth,
+{
+    fn completion_z_width(&self) -> Option<u32> {
+        self.verifier.completion_z_width()
     }
 }
 

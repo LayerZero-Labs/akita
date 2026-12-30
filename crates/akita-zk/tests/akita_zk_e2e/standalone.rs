@@ -478,7 +478,7 @@ fn run_standalone<
         assert!(
             matches!(zk_setup_v.completion_pcs().tail_matrix_mode(), TailMatrixMode::Offload { prefix_len, .. } if prefix_len >= 1 << 21)
         );
-        let direct_pcs = akita_zk::AkitaCompletionVerifier::new(Arc::clone(&comp_harness.verifier));
+        let direct_pcs = comp_harness.direct_verifier_pcs();
         let direct = ProfileSetup::<F, E, _, D, D1, D2, N, NS>::new_verifier_only(
             setup.expanded.descriptor().setup_seed.clone(),
             pad_params,

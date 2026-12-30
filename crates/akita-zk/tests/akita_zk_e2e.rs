@@ -271,7 +271,10 @@ impl PadOnlySetup {
     }
 
     /// Build the setup for `pcs`. With `()` it only sizes the completion groups.
-    fn with_pcs<Pcs>(&self, pcs: Pcs) -> AkitaZkSetup<Q128Profile, Pcs> {
+    fn with_pcs<Pcs: akita_zk::CompletionZWidth>(
+        &self,
+        pcs: Pcs,
+    ) -> AkitaZkSetup<Q128Profile, Pcs> {
         let pad = PadCommitmentSetup::from_expanded(
             Arc::clone(&self.expanded),
             self.params,

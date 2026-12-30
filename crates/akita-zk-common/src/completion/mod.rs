@@ -135,7 +135,7 @@ pub use pcs::{
     CompletionAux2, CompletionFp64Aux2, CompletionFp64Z18, CompletionFp64Z19, CompletionFp64Z20,
     CompletionFp64Z26, CompletionPcsVerifier, CompletionZ19, CompletionZ20, CompletionZ24,
     CompletionZ25, CompletionZ26, CompletionZ27, CompletionZ28, CompletionZ29, CompletionZ30,
-    CompletionZ31,
+    CompletionZ31, CompletionZWidth,
 };
 
 mod matrix;

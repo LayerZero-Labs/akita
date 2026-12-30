@@ -11,6 +11,7 @@ use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};
 use alloc::{format, sync::Arc};
 use jolt_zk::masking::PadLayout;
 
+use crate::completion::CompletionZWidth;
 use crate::pad_commit::{PadCommitmentParams, PadCommitmentSetup};
 use crate::sigma::{
     first_message_matrix_elements, slices_for_profile, FirstMessageCommitSetup,
@@ -43,6 +44,28 @@ fn shared_matrix_elements(
             first_msg_len,
             slices_for_profile(pad.modulus_profile)?,
         )?))
+}
+
+// Spec A14 step 1 commits z directly with a signed width covering β, so the
+// width must hold every value in [-β, β].
+fn check_completion_width(
+    pcs: &impl CompletionZWidth,
+    sigma_params: &SigmaParams,
+) -> Result<(), AkitaError> {
+    let Some(width) = pcs.completion_z_width() else {
+        return Ok(());
+    };
+    let beta = sigma_params.z_linf_bound();
+    let covers = width
+        .checked_sub(1)
+        .and_then(|shift| 1u64.checked_shl(shift))
+        .is_some_and(|edge| u64::from(beta) < edge);
+    if !covers {
+        return Err(AkitaError::InvalidSetup(format!(
+            "completion z width {width} does not cover the response bound {beta}"
+        )));
+    }
+    Ok(())
 }
 
 /// Complete public setup for the Akita ZK backend.
@@ -83,14 +106,18 @@ impl<
     /// The caller provides the completion verifier for its selected row.
     /// This constructor derives the coefficient matrices from the seed and
     /// leaves the prover's CRT-NTT caches uninitialized. It derives the
-    /// response parameters from the layout ([`SigmaParams`]).
+    /// response parameters from the layout ([`SigmaParams`]) and rejects a
+    /// completion verifier whose z width does not cover the response bound.
     pub fn new_verifier_only(
         seed: AkitaSetupSeed,
         pad_params: PadCommitmentParams,
         pad_layout: &PadLayout,
         residual: Option<(ResidualGeometry, usize)>,
         completion_pcs: Pcs,
-    ) -> Result<Self, AkitaError> {
+    ) -> Result<Self, AkitaError>
+    where
+        Pcs: CompletionZWidth,
+    {
         if pad_layout.num_pads != pad_params.num_pads
             || pad_layout.operand_pads.len() != pad_params.num_operand_pads
         {
@@ -102,6 +129,7 @@ impl<
             &pad_params,
             residual.as_ref().map(|(geometry, len)| (geometry, *len)),
         )?;
+        check_completion_width(&completion_pcs, &sigma_params)?;
         let expanded = Arc::new(AkitaExpandedSetup::derive_stream(seed, required)?);
         let pad = PadCommitmentSetup::from_expanded(
             Arc::clone(&expanded),
@@ -195,16 +223,21 @@ impl<
     ///
     /// Deterministically derives `A_fm` ([`FirstMessageCommitSetup`]), the
     /// exact Group 0 / Group 1 [`SigmaWitnessLayout`] and the response
-    /// parameters ([`SigmaParams`]).
+    /// parameters ([`SigmaParams`]). Rejects a completion PCS whose z width
+    /// does not cover the response bound.
     pub fn new(
         pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
         residual_setup: Option<ResidualCommitmentSetup<F, D1, D2, N>>,
         completion_pcs: Pcs,
-    ) -> Result<Self, AkitaError> {
+    ) -> Result<Self, AkitaError>
+    where
+        Pcs: CompletionZWidth,
+    {
         let (first_msg_len, required, sigma_params) = Self::preflight(
             &pad_setup.params(),
             residual_setup.as_ref().map(|r| (r.geometry(), r.w_k_len())),
         )?;
+        check_completion_width(&completion_pcs, &sigma_params)?;
         if pad_setup.expanded().shared_matrix().num_field_elements() < required {
             return Err(AkitaError::InvalidSetup(format!(
                 "Akita ZK tail requires {required} shared matrix elements"
@@ -585,5 +618,49 @@ mod tests {
         layout.operand_pads.clear();
         layout.num_pads = usize::MAX;
         assert!(params(&layout).is_err());
+    }
+
+    #[test]
+    fn setup_rejects_a_completion_z_width_below_the_response_bound() {
+        use akita_config::CommitmentConfig;
+
+        // A completion PCS that only reports its z width.
+        struct Width(u32);
+        impl CompletionZWidth for Width {
+            fn completion_z_width(&self) -> Option<u32> {
+                Some(self.0)
+            }
+        }
+        type Setup = AkitaZkSetup<Q128Profile, Width>;
+        let params = |num_pads| {
+            let layout = PadLayout::new(num_pads, 0).unwrap();
+            let params =
+                PadCommitmentParams::new(Q128Profile::MODULUS_PROFILE, 256, 6, &layout).unwrap();
+            (layout, params)
+        };
+        let build = |num_pads, width| {
+            let (layout, params) = params(num_pads);
+            Setup::new_verifier_only([29; 32].into(), params, &layout, None, Width(width))
+        };
+        // This response bound needs 20 signed bits. The setup rejects a
+        // `CompletionZ19` verifier before it derives any matrix.
+        let beta = Setup::preflight(&params(32_768).1, None)
+            .unwrap()
+            .2
+            .z_linf_bound();
+        assert!((1 << 18..1 << 19).contains(&beta));
+        let z19 = crate::CompletionZ19::decomposition().log_commit_bound;
+        assert!(matches!(
+            build(32_768, z19),
+            Err(AkitaError::InvalidSetup(reason)) if reason.contains("does not cover")
+        ));
+        // A small layout accepts its narrowest width and rejects one bit less.
+        let beta = build(1, 64).unwrap().sigma_params().z_linf_bound();
+        let narrowest = u32::BITS - beta.leading_zeros() + 1;
+        assert!(build(1, narrowest).is_ok());
+        assert!(matches!(
+            build(1, narrowest - 1),
+            Err(AkitaError::InvalidSetup(_))
+        ));
     }
 }

@@ -214,9 +214,26 @@ mod width_tests {
     }
 }
 
+/// Reports the signed bit width of the `z` group that a completion PCS commits.
+///
+/// Spec A14 step 1 commits `z` directly, so [`crate::ProfileSetup`] rejects a
+/// completion PCS whose width does not cover the response bound
+/// `SigmaParams::z_linf_bound`.
+pub trait CompletionZWidth {
+    /// Signed bit width of the pinned `z` row. Only `()` returns `None`: a
+    /// setup over `()` sizes the completion groups and cannot prove or verify.
+    fn completion_z_width(&self) -> Option<u32>;
+}
+
+impl CompletionZWidth for () {
+    fn completion_z_width(&self) -> Option<u32> {
+        None
+    }
+}
+
 /// Verifier-side polynomial commitment scheme interface for Whiteout's clear
 /// two-group completion (`Group 0: Z` of `2^{nu_z}`, `Group 1: Aux` of `2^{nu_aux}`).
-pub trait CompletionPcsVerifier<F: Field, E: Field = F> {
+pub trait CompletionPcsVerifier<F: Field, E: Field = F>: CompletionZWidth {
     /// Serialized completion root commitments `(cm_z, cm_aux)`.
     type Commitment: Clone + Debug + PartialEq + Eq + Serialize + for<'de> Deserialize<'de>;
     /// Serialized unified opening proof for `(Z(r_z), Aux(r_aux))`.

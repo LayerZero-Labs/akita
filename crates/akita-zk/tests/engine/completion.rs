@@ -51,6 +51,13 @@ fn hash_direct_commit(z: &[i32], aux: &[i8]) -> [u8; 32] {
     out
 }
 
+// The proof carries z as `i32`, so every signed 32-bit response fits.
+impl CompletionZWidth for DirectUnitPcs {
+    fn completion_z_width(&self) -> Option<u32> {
+        Some(32)
+    }
+}
+
 impl<B: jolt_field::Field, F: jolt_field::ExtField<B>> CompletionPcsVerifier<B, F>
     for DirectUnitPcs
 {
