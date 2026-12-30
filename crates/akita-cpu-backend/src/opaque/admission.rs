@@ -30,7 +30,7 @@ impl<F: Field, E> CpuBackend<F, E> {
         binding: &crate::opaque::OperationBinding,
     ) -> Result<(akita_params::GroupOpenPhaseParams, usize), AkitaError> {
         self.validate_binding(binding)?;
-        let (schedule, _) = binding.scope_lease().proof_plan()?;
+        let schedule = binding.scope_lease().fold_schedule()?;
         let level = if binding.fold_level() == 0 {
             &schedule.root.params
         } else {

@@ -119,7 +119,7 @@ fn prepared_relation_group_rejects_stale_shape_and_claims() {
     };
     let valid = vec![PreparedRelationGroupPublic::new(
         packing(point),
-        vec![E::from_u64(7), E::from_u64(11)],
+        akita_types::Secret::new(vec![E::from_u64(7), E::from_u64(11)], false),
     )];
     validate_prepared_relation_groups(&valid, &params, &opening_batch, &relation).unwrap();
 
@@ -156,7 +156,7 @@ fn prepared_relation_group_rejects_stale_shape_and_claims() {
     ] {
         let stale = vec![PreparedRelationGroupPublic::new(
             packing(stale_point),
-            vec![E::from_u64(7), E::from_u64(11)],
+            akita_types::Secret::new(vec![E::from_u64(7), E::from_u64(11)], false),
         )];
         assert!(
             validate_prepared_relation_groups(&stale, &params, &opening_batch, &relation,).is_err()
@@ -178,7 +178,7 @@ fn prepared_relation_group_rejects_stale_shape_and_claims() {
     .unwrap();
     let stale = vec![PreparedRelationGroupPublic::new(
         packing(wrong_point),
-        vec![E::from_u64(7), E::from_u64(11)],
+        akita_types::Secret::new(vec![E::from_u64(7), E::from_u64(11)], false),
     )];
     assert!(validate_prepared_relation_groups(&stale, &params, &opening_batch, &relation).is_err());
 
@@ -186,7 +186,7 @@ fn prepared_relation_group_rejects_stale_shape_and_claims() {
         OpeningFamily::SubringCoefficientPacking(
             valid[0].coefficient_packing_tables().unwrap().clone(),
         ),
-        vec![E::from_u64(7)],
+        akita_types::Secret::new(vec![E::from_u64(7)], false),
     )];
     assert!(
         validate_prepared_relation_groups(&missing_claim, &params, &opening_batch, &relation,)

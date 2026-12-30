@@ -74,6 +74,9 @@ where
     ///
     /// Returns an error when the statement does not match the setup or the
     /// selected schedule, or when the proof is invalid.
+    ///
+    /// A zero-knowledge configuration is refused before any transcript
+    /// operation ([`akita_config::require_clear_opening`]).
     #[inline(never)]
     #[tracing::instrument(skip_all, name = "AkitaVerifier::batched_verify_embedded")]
     pub fn batched_verify_embedded(
@@ -98,11 +101,7 @@ where
         setup_policy: &mut SetupPolicy<'_, '_, Cfg::ExtField>,
     ) -> Result<PendingEof, AkitaError> {
         let result = (|| {
-            if Cfg::IS_ZK {
-                return Err(AkitaError::InvalidSetup(
-                    "clear verifier does not support zero-knowledge configurations".into(),
-                ));
-            }
+            akita_config::require_clear_opening::<Cfg>()?;
             if self.setup_mode == crate::SetupMode::Defer
                 && matches!(setup_policy, SetupPolicy::Check(_))
             {
@@ -131,6 +130,7 @@ where
                 .map(|(level, _)| *level);
             let opening = self.plan_opening(selection, &claims, basis, batch_level)?;
             let schedule = opening.schedule;
+            let binding_span = tracing::info_span!("verify_bind_instance").entered();
             akita_transcript::bind_instance(state, &opening.descriptor_bytes)?;
             let mut grinding = akita_types::VerifierGrinding::new(state, &opening.grinding_plan);
             if let Some((level, batch)) = setup_policy.accumulator().and_then(|a| a.batch.as_ref())
@@ -141,8 +141,10 @@ where
                     batch,
                 )?;
             }
+            drop(binding_span);
             let raw_claims = opening.raw_claims(&claims)?;
             let openings = raw_claims.flat_evaluations();
+            let root_span = tracing::info_span!("verify_root_fold", level = 0).entered();
             let root = verify_root::<Cfg::Field, Cfg::ExtField, _>(
                 setup,
                 &mut grinding,
@@ -155,6 +157,7 @@ where
                 &schedule.terminal,
                 setup_policy,
             )?;
+            drop(root_span);
             verify_suffix::<Cfg::Field, Cfg::ExtField>(
                 setup,
                 &self.terminal_ntt,
@@ -178,6 +181,7 @@ where
     ///
     /// Extension seam: zero knowledge (akita#120). A masked verifier plans its opening
     /// here and replays its levels up to the cut.
+    #[tracing::instrument(skip_all)]
     pub(crate) fn plan_opening(
         &self,
         selection: akita_params::OpeningScheduleSelection,

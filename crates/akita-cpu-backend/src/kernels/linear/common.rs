@@ -11,6 +11,21 @@ pub(super) fn accumulate_pointwise_product_into<W: PrimeWidth, const K: usize, c
     acc.add_assign_pointwise_mul(lhs, rhs, params);
 }
 
+/// Transform-domain rows, wiped on drop when secret.
+pub(super) type NttRows<W, const K: usize, const D: usize> =
+    Secret<Box<[CyclotomicCrtNtt<W, K, D>]>>;
+
+/// Allocate `len` zero transform-domain rows.
+pub(super) fn ntt_rows<W: PrimeWidth, const K: usize, const D: usize>(
+    len: usize,
+    secret: bool,
+) -> NttRows<W, K, D> {
+    Secret::new(
+        vec![CyclotomicCrtNtt::zero(); len].into_boxed_slice(),
+        secret,
+    )
+}
+
 #[inline]
 pub(super) fn is_zero_plane<const D: usize>(plane: &[i8; D]) -> bool {
     plane.iter().all(|&d| d == 0)
@@ -150,6 +165,89 @@ pub(super) fn validate_digit_rows_for_log_basis<const D: usize>(
             .find(|&(_, _, coeff)| !(-bound..bound).contains(&i16::from(coeff)));
         Err(AkitaError::InvalidInput(format!(
             "predecomposed digit row contains a coefficient outside the balanced log_basis range {context}: log_basis={log_basis}, offending={offending:?}"
+        )))
+    }
+}
+
+/// Balanced-digit alphabet specification for a secret digit vector whose
+/// leading `prefix_len` ring columns (message) and optional trailing columns
+/// (hiding masks) may use different balanced bases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SecretDigitSpanSpec {
+    /// Number of leading ring columns governed by `prefix_log_basis`.
+    /// Any remaining columns are governed by `suffix_log_basis`.
+    pub(crate) prefix_len: usize,
+    /// Balanced log-basis of the leading message columns.
+    pub(crate) prefix_log_basis: u32,
+    /// Balanced log-basis of the trailing hiding-mask columns.
+    pub(crate) suffix_log_basis: u32,
+}
+
+impl SecretDigitSpanSpec {
+    /// Uniform alphabet across every column of a secret digit vector.
+    #[inline]
+    pub(crate) const fn uniform(log_basis: u32) -> Self {
+        Self {
+            prefix_len: usize::MAX,
+            prefix_log_basis: log_basis,
+            suffix_log_basis: log_basis,
+        }
+    }
+
+    /// Split alphabet: first `prefix_len` ring columns at `prefix_log_basis`,
+    /// remaining columns at `suffix_log_basis`.
+    #[inline]
+    pub(crate) const fn split(
+        prefix_len: usize,
+        prefix_log_basis: u32,
+        suffix_log_basis: u32,
+    ) -> Self {
+        Self {
+            prefix_len,
+            prefix_log_basis,
+            suffix_log_basis,
+        }
+    }
+
+    /// Public arithmetic basis covering both spans (`max(prefix, suffix)`).
+    #[inline]
+    pub(crate) const fn effective_log_basis(self) -> u32 {
+        if self.prefix_log_basis >= self.suffix_log_basis {
+            self.prefix_log_basis
+        } else {
+            self.suffix_log_basis
+        }
+    }
+}
+
+/// Validate secret digit rows across both spans without short-circuiting on
+/// individual coefficients or reporting offending secret values or offsets.
+#[inline]
+pub(super) fn validate_secret_digit_rows_for_spans<const D: usize>(
+    rows: &[[i8; D]],
+    len: usize,
+    spec: SecretDigitSpanSpec,
+    context: &str,
+) -> Result<(), AkitaError> {
+    validate_i8_log_basis(spec.prefix_log_basis)?;
+    validate_i8_log_basis(spec.suffix_log_basis)?;
+    let active_len = len.min(rows.len());
+    let split = spec.prefix_len.min(active_len);
+    let prefix_ok = digit_rows_within_digit_bound(
+        &rows[..split],
+        split,
+        balanced_digit_abs_bound(spec.prefix_log_basis),
+    );
+    let suffix_ok = digit_rows_within_digit_bound(
+        &rows[split..active_len],
+        active_len - split,
+        balanced_digit_abs_bound(spec.suffix_log_basis),
+    );
+    if prefix_ok & suffix_ok {
+        Ok(())
+    } else {
+        Err(AkitaError::InvalidInput(format!(
+            "secret digit rows lie outside the configured balanced basis {context}"
         )))
     }
 }

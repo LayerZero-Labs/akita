@@ -1,0 +1,127 @@
+//! Prover backend for the Whiteout residual proof and standalone Akita ZK.
+
+use crate::{
+    prove_completion, prove_sigma, AkitaZkProverError, CompletionPcsProver, PadOpening,
+    ResidualWitness,
+};
+use akita_algebra::{CanonicalEncoding, Field};
+use akita_prover::ResidualOpening;
+use jolt_transcript::ProverTranscript;
+use jolt_zk::masking::CommittedPads;
+use rand_core::{CryptoRng, RngCore};
+
+use akita_zk_common::{backend::*, CompletionPcsVerifier, ResidualCommitment};
+use alloc::boxed::Box;
+use jolt_transcript::FieldTranscript;
+use jolt_zk::masking::{ResidualRelation, ZkError};
+
+mod setup;
+pub use setup::prepare_prover;
+mod standalone;
+pub use standalone::prove_standalone_zk_opening;
+
+/// Build the tail commitment from the masked prefix prover's cut payload.
+#[must_use]
+pub fn residual_commitment_from_opening<F: Field, E: Field>(
+    opening: &ResidualOpening<F, E>,
+) -> ResidualCommitment<F, E> {
+    akita_zk_common::ResidualCommitment {
+        cm_u_res: opening.residual_payload.clone(),
+        eval_point_htl: opening.point.as_slice().to_vec(),
+    }
+}
+
+/// Prove the residual relation of a finished masked session.
+///
+/// The relation must use every committed pad, and the residual commitment
+/// and witness must be present exactly when the setup has a residual.
+#[allow(clippy::type_complexity)]
+pub fn prove<
+    T,
+    R,
+    F,
+    E,
+    Pcs,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const S: usize,
+>(
+    setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
+    relation: &ResidualRelation<E>,
+    pads: CommittedPads<E, PadOpening<F, E>>,
+    residual_commitment: Option<&ResidualCommitment<F, E>>,
+    residual_witness: Option<&ResidualWitness<F>>,
+    transcript: &mut T,
+    rng: &mut R,
+) -> Result<
+    AkitaZkProof<
+        F,
+        <Pcs::Verifier as CompletionPcsVerifier<F, E>>::Commitment,
+        <Pcs::Verifier as CompletionPcsVerifier<F, E>>::OpeningProof,
+        E,
+    >,
+    ZkError,
+>
+where
+    F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
+    E: akita_types::FpExtEncoding<F>
+        + jolt_field::Unreduced
+        + jolt_field::Fold
+        + spongefish::Encoding
+        + jolt_transcript::ChallengeCodec
+        + 'static,
+    T: FieldTranscript<E>
+        + FieldTranscript<jolt_transcript::ChallengeBytes<24>>
+        + ProverTranscript
+        + Send
+        + Sync,
+    R: RngCore + CryptoRng,
+    Pcs: CompletionPcsProver<F, E>,
+{
+    if relation.layout != *pads.layout() || pads.layout() != setup.pad_layout() {
+        return Err(ZkError::InvalidLayout {
+            reason: "relation, committed pads and setup disagree on the pad layout",
+        });
+    }
+    pads.finish()?;
+
+    let has_residual = setup.residual_setup().is_some();
+    if residual_commitment.is_some() != has_residual || residual_witness.is_some() != has_residual {
+        return Err(ZkError::InvalidRelation {
+            reason: "residual commitment or witness presence disagrees with setup",
+        });
+    }
+
+    prepare_prover(setup).map_err(|e| ZkError::Whiteout(Box::new(e)))?;
+    let pad_cm_payload = &pads.opening().compressed().payload;
+    let sigma_out = prove_sigma(
+        relation,
+        setup.pad_setup(),
+        pads.opening(),
+        setup.residual_setup(),
+        residual_commitment,
+        residual_witness,
+        setup.first_msg_setup(),
+        setup.layout(),
+        setup.sigma_params(),
+        transcript,
+        rng,
+    )
+    .map_err(AkitaZkProverError::into_zk_error)?;
+
+    let completion = prove_completion(
+        setup,
+        &sigma_out,
+        pad_cm_payload,
+        residual_commitment,
+        transcript,
+    )
+    .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
+
+    Ok(AkitaZkProof {
+        sigma: sigma_out.message.clone(),
+        completion,
+    })
+}

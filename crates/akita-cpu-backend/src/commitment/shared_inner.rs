@@ -1,7 +1,7 @@
 //! Immutable sharing of equal setup-prefix inner ring commitments.
 use akita_error::{checked, AkitaError};
 use akita_serialization::{AkitaSerialize, Compress, SerializationError};
-use akita_types::RingVec;
+use akita_types::{RingVec, Secret};
 use jolt_field::{CanonicalEncoding, Field};
 use std::{
     borrow::Cow,
@@ -50,9 +50,12 @@ impl<F: Field + CanonicalEncoding> InnerRowPool<F> {
     }
 }
 
+/// Contiguous rows are wiped on drop when secret.
+pub(crate) type OwnedRows<F> = Arc<Secret<Vec<RingVec<F>>>>;
+
 #[derive(Clone)]
 pub(crate) enum InnerRows<F: Field> {
-    Owned(Vec<RingVec<F>>),
+    Owned(OwnedRows<F>),
     Shared {
         ring_dim: usize,
         rows: Vec<Vec<Arc<[F]>>>,
@@ -104,10 +107,29 @@ std::thread_local! {
     pub(crate) static SHARED_MATERIALIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+impl<F: Field> From<Vec<RingVec<F>>> for InnerRows<F> {
+    fn from(rows: Vec<RingVec<F>>) -> Self {
+        Self::Owned(Arc::new(Secret::new(rows, false)))
+    }
+}
+
 impl<F: Field> InnerRows<F> {
+    /// Borrow a shared handle to secret wiping rows without cloning their
+    /// coefficients.
+    pub(crate) fn secret_arc(&self) -> Option<OwnedRows<F>> {
+        match self {
+            Self::Owned(rows) if rows.is_secret() => Some(Arc::clone(rows)),
+            Self::Owned(_) | Self::Shared { .. } => None,
+        }
+    }
+
+    pub(crate) fn is_secret(&self) -> bool {
+        matches!(self, Self::Owned(rows) if rows.is_secret())
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = InnerRow<'_, F>> {
         let owned = match self {
-            Self::Owned(rows) => rows.as_slice(),
+            Self::Owned(rows) => &rows[..],
             Self::Shared { .. } => &[],
         };
         let (ring_dim, shared) = match self {
@@ -135,7 +157,7 @@ impl<F: Field> InnerRows<F> {
 
     pub(crate) fn materialize(&self) -> Result<Cow<'_, [RingVec<F>]>, AkitaError> {
         match self {
-            Self::Owned(rows) => Ok(Cow::Borrowed(rows)),
+            Self::Owned(rows) => Ok(Cow::Borrowed(&rows[..])),
             Self::Shared { ring_dim, rows } => {
                 #[cfg(test)]
                 SHARED_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
@@ -200,6 +222,12 @@ impl<F: Field> InnerRows<F> {
             ));
         }
         let shared = match self {
+            Self::Owned(rows) if rows.is_secret() => {
+                return Err(AkitaError::InvalidInput(
+                    "secret commitment rows cannot be interned into the public setup-prefix pool"
+                        .into(),
+                ));
+            }
             Self::Owned(rows) => {
                 if rows.iter().any(|row| {
                     row.ring_dim() != ring_dim || !row.coeff_len().is_multiple_of(ring_dim)
@@ -248,7 +276,6 @@ impl<F: Field> InnerRows<F> {
 impl<F: Field> PartialEq for InnerRows<F> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Owned(a), Self::Owned(b)) => a == b,
             (
                 Self::Shared {
                     ring_dim: a,
@@ -259,17 +286,22 @@ impl<F: Field> PartialEq for InnerRows<F> {
                     rows: br,
                 },
             ) => a == b && ar == br,
-            (Self::Owned(owned), Self::Shared { ring_dim, rows })
-            | (Self::Shared { ring_dim, rows }, Self::Owned(owned)) => {
+            (Self::Shared { ring_dim, rows }, contiguous)
+            | (contiguous, Self::Shared { ring_dim, rows }) => {
+                let owned = match contiguous {
+                    Self::Owned(rows) => &rows[..],
+                    Self::Shared { .. } => return false,
+                };
                 owned.len() == rows.len()
-                    && owned.iter().zip(rows).all(|(owned, blocks)| {
-                        owned.ring_dim() == *ring_dim
-                            && owned
+                    && owned.iter().zip(rows).all(|(row, blocks)| {
+                        row.ring_dim() == *ring_dim
+                            && row
                                 .coeffs()
                                 .iter()
                                 .eq(blocks.iter().flat_map(|block| block.iter()))
                     })
             }
+            (Self::Owned(a), Self::Owned(b)) => a[..] == b[..],
         }
     }
 }
@@ -304,8 +336,8 @@ mod tests {
             RingVec::from_coeffs_with_ring_dim(values.iter().copied().map(F::from_u64).collect(), 2)
                 .unwrap()
         };
-        let mut small = InnerRows::Owned(vec![row(&[1, 2, 3, 4])]);
-        let mut large = InnerRows::Owned(vec![row(&[1, 2, 3, 4, 5, 6])]);
+        let mut small = InnerRows::from(vec![row(&[1, 2, 3, 4])]);
+        let mut large = InnerRows::from(vec![row(&[1, 2, 3, 4, 5, 6])]);
         let expected = large.clone();
         small.share(&pool, 2).unwrap();
         large.share(&pool, 2).unwrap();
@@ -330,7 +362,7 @@ mod tests {
         let first = InnerRowPool::default();
         let second = InnerRowPool::default();
         let row = || {
-            InnerRows::Owned(vec![RingVec::from_coeffs_with_ring_dim(
+            InnerRows::from(vec![RingVec::from_coeffs_with_ring_dim(
                 vec![F::from_u64(1), F::from_u64(2)],
                 2,
             )

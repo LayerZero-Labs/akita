@@ -108,6 +108,49 @@ pub(crate) fn mat_vec_mul_ntt_blocks_i8<
     }
 }
 
+/// [`mat_vec_mul_ntt_blocks_i8`] with [`I8CommitPolicy::ConstantTime`] and no
+/// zero check, the only route secret digit planes take. Building just this
+/// route keeps each source of secret planes from also compiling the
+/// zero-checking and single-row kernels.
+pub(crate) fn mat_vec_mul_ntt_blocks_i8_secret<
+    F: Field + CanonicalEncoding,
+    S: I8Rows<D>,
+    const D: usize,
+>(
+    slot: &PreparedNttCache<D>,
+    num_rows: usize,
+    num_cols: usize,
+    source: &S,
+    blocks: &[Range<usize>],
+    shape: DigitShape,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+    validate_i8_log_basis(shape.log_basis)?;
+    fn driver<
+        F: Field + CanonicalEncoding,
+        S: I8Rows<D>,
+        W: PrimeWidth,
+        const K: usize,
+        const D: usize,
+    >(
+        matrix: &[&[CyclotomicCrtNtt<W, K, D>]],
+        source: &S,
+        blocks: &[Range<usize>],
+        shape: DigitShape,
+        params: &CrtNttParamSet<W, K, D>,
+    ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+        mat_vec_mul_blocks_i8_with_params_impl::<F, S, W, K, D, false>(
+            matrix,
+            source,
+            blocks,
+            shape,
+            I8CommitPolicy::ConstantTime,
+            "i8 matvec CRT capacity cannot fit a single term",
+            params,
+        )
+    }
+    dispatch_slot!(F, slot, num_rows, num_cols, driver, source, blocks, shape)
+}
+
 /// Column-tiled A*x across multiple blocks of pre-decomposed i8 digit planes.
 ///
 /// This uses one inner digit per coefficient. It skips the `CyclotomicRing -> i8 digit plane`
@@ -121,15 +164,7 @@ pub fn mat_vec_mul_ntt_digits_i8<F: Field + CanonicalEncoding, const D: usize>(
     blocks: &[&[[i8; D]]],
     log_basis: u32,
 ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
-    validate_i8_log_basis(log_basis)?;
-    for block in blocks {
-        validate_digit_rows_for_log_basis(
-            block,
-            num_cols.min(block.len()),
-            log_basis,
-            "for predecomposed digit mat-vec",
-        )?;
-    }
+    validate_digit_blocks(num_cols, blocks, log_basis)?;
     dispatch_slot!(
         F,
         slot,
@@ -139,4 +174,65 @@ pub fn mat_vec_mul_ntt_digits_i8<F: Field + CanonicalEncoding, const D: usize>(
         blocks,
         log_basis
     )
+}
+
+/// [`mat_vec_mul_ntt_digits_i8`] in time and with memory addresses
+/// independent of the digits ([`I8CommitPolicy::ConstantTime`]), validating
+/// message and hiding-mask spans against their respective alphabets without
+/// disclosing secret values or offsets and sizing CRT arithmetic for the
+/// public bound covering both spans.
+#[tracing::instrument(skip_all, name = "mat_vec_mul_ntt_digits_i8_ct")]
+pub(crate) fn mat_vec_mul_ntt_digits_i8_ct<F: Field + CanonicalEncoding, const D: usize>(
+    slot: &PreparedNttCache<D>,
+    num_rows: usize,
+    num_cols: usize,
+    blocks: &[&[[i8; D]]],
+    spec: SecretDigitSpanSpec,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+    validate_secret_digit_blocks(num_cols, blocks, spec)?;
+    let effective_log_basis = spec.effective_log_basis();
+    dispatch_slot!(
+        F,
+        slot,
+        num_rows,
+        num_cols,
+        mat_vec_mul_digits_i8_ct_with_params,
+        blocks,
+        effective_log_basis
+    )
+}
+
+fn validate_digit_blocks<const D: usize>(
+    num_cols: usize,
+    blocks: &[&[[i8; D]]],
+    log_basis: u32,
+) -> Result<(), AkitaError> {
+    validate_i8_log_basis(log_basis)?;
+    for block in blocks {
+        validate_digit_rows_for_log_basis(
+            block,
+            num_cols.min(block.len()),
+            log_basis,
+            "for predecomposed digit mat-vec",
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_secret_digit_blocks<const D: usize>(
+    num_cols: usize,
+    blocks: &[&[[i8; D]]],
+    spec: SecretDigitSpanSpec,
+) -> Result<(), AkitaError> {
+    validate_i8_log_basis(spec.prefix_log_basis)?;
+    validate_i8_log_basis(spec.suffix_log_basis)?;
+    for block in blocks {
+        validate_secret_digit_rows_for_spans(
+            block,
+            num_cols.min(block.len()),
+            spec,
+            "for predecomposed secret digit mat-vec",
+        )?;
+    }
+    Ok(())
 }

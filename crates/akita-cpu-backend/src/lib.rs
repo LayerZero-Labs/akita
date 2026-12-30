@@ -7,6 +7,7 @@
 pub(crate) mod arithmetic;
 mod cache;
 pub(crate) mod commitment;
+mod hiding;
 pub(crate) mod kernels;
 pub(crate) mod opaque;
 mod portable_witness;
@@ -25,6 +26,7 @@ pub use commitment::{
     GroupContext, PortableCompressionOutput, PortableCompressionState, SetupPrefixProverRegistry,
     SetupPrefixSlot,
 };
+pub use hiding::HidingRandomness;
 pub use opaque::standalone;
 pub use opaque::{
     evaluate_root_polynomial, CpuBackend, CpuExportPacket, CpuImportPacket, CpuPacketDescriptor,
@@ -90,17 +92,20 @@ pub mod benchmark_support {
 ///
 /// Ring dimension is stored by the single flat A-ring buffer. Public commit
 /// parameters own the source-block and row boundaries.
-pub(crate) fn typed_inner_rows<F: Field, const D: usize>(
-    recomposed_inner_rows: Vec<Vec<CyclotomicRing<F, D>>>,
-) -> Result<RingVec<F>, AkitaError> {
-    let row_count = checked::sum(recomposed_inner_rows.iter().map(Vec::len))
+pub(crate) fn typed_inner_rows<F: Field, B, const D: usize>(
+    recomposed_inner_rows: &[B],
+) -> Result<RingVec<F>, AkitaError>
+where
+    B: std::ops::Deref<Target = [CyclotomicRing<F, D>]>,
+{
+    let row_count = checked::sum(recomposed_inner_rows.iter().map(|block| block.len()))
         .ok_or_else(|| AkitaError::Internal("inner commitment row count overflow".into()))?;
     let coefficient_count = checked::product([row_count, D]).ok_or_else(|| {
         AkitaError::Internal("inner commitment coefficient count overflow".into())
     })?;
     let mut coefficients = Vec::with_capacity(coefficient_count);
     for block in recomposed_inner_rows {
-        for row in block {
+        for row in block.iter() {
             coefficients.extend_from_slice(row.coefficients());
         }
     }

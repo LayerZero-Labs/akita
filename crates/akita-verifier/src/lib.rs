@@ -27,6 +27,7 @@ mod benchmark_support;
 mod claims;
 mod coefficient_packing_relation;
 mod fold;
+mod masked;
 mod prepared_cache;
 mod relation;
 mod setup_contribution;
@@ -41,6 +42,7 @@ pub use benchmark_support::{
     relation_evaluator_benchmark_case, relation_evaluator_benchmark_case_with_chunks,
     RelationEvaluatorBenchmarkCase,
 };
+pub use masked::{MaskedPrefix, MaskedPrefixLayout, MaskedPrefixRows, ResidualClaim};
 pub use prepared_cache::{build_riscv64_terminal_ntt_cache, TrustedTerminalCache};
 pub use relation::RelationMatrixEvaluator;
 pub use setup_contribution::{DirectScan, PreparedCoefficientFunctional, SetupIndexWeightMle};

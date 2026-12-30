@@ -75,8 +75,8 @@ proof_input_roots=(
     crates/akita-types/src
     crates/akita-params/src
     crates/akita-challenges/src
-    crates/akita-sumcheck/src
     crates/akita-prover/src/protocol
+    crates/akita-prover/src/sumcheck
     crates/akita-verifier/src
 )
 

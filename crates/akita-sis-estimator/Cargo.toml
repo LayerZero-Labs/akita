@@ -27,6 +27,12 @@ parallel = ["dep:rayon"]
 transcript-blake2b = ["akita-params/transcript-blake2b"]
 transcript-keccak = ["akita-params/transcript-keccak"]
 
+# Run this example's tests with the crate's tests: they check that the
+# checked-in Σ-binding table matches the checked-in CSVs.
+[[example]]
+name = "sigma_binding_width_table"
+test = true
+
 [[bench]]
 name = "fixed_infinity"
 harness = false

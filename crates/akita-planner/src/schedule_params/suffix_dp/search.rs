@@ -70,7 +70,9 @@ fn plan_candidate_children(
             .is_some_and(|successor| successor.params.setup_prefix().is_some())
     });
     let input_chunks = plan.chunk_shape.map(Arc::new);
+    let offload_forced = state.level == 0 && ctx.root_offload != RootOffload::Priced;
     let direct_child = if guided_successor_is_offloaded == Some(true)
+        || offload_forced
         || !plan.direct_edge_is_admissible
         || plan.prune_direct_edge
     {
@@ -117,7 +119,13 @@ fn plan_candidate_children(
         plan.params.payload_mode,
         plan.natural_setup_field_len,
     )
-    .filter(|_| guided_successor_is_offloaded != Some(false) && offload_search_enabled)
+    .filter(|_| {
+        guided_successor_is_offloaded != Some(false)
+            && offload_search_enabled
+            && ctx
+                .zk
+                .is_none_or(|zk| zk.config().allows_setup_prefix_at(state.level + 1))
+    })
     .map(|topology| {
         derive_selected_suffix_schedule(
             ctx,
@@ -177,6 +185,13 @@ fn price_planned_fold_candidate(
         || active_setup_field_len(&params, search.opening_layout),
         Ok,
     )?;
+    if let RootOffload::Forced { required_elements } = ctx.root_offload {
+        if state.level == 0
+            && akita_params::padded_setup_prefix_len(natural_len) < required_elements
+        {
+            return Ok(());
+        }
+    }
     let offloaded_setup_field_len = natural_len.max(
         ctx.root_lookup_key
             .filter(|_| ctx.level_zero_is_root && state.level == 0)

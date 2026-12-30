@@ -168,9 +168,9 @@ impl<F: Field> CommitmentSource<F> for crate::opaque::RecursiveWitnessFlat {
     ) -> Result<AvailablePolynomialTypes, AkitaError> {
         validate_plan_extents(&<Self as CommitmentSource<F>>::descriptor(self)?, plan)?;
         let (_, signed_bit_width, _, _) = self.packed_representation_parts();
-        AvailablePolynomialTypes::new(vec![PolynomialType::ShortNorm(ShortNormType::new(
-            signed_bit_width,
-        )?)])
+        AvailablePolynomialTypes::new(vec![PolynomialType::ShortNorm(
+            ShortNormType::new_with_secrecy(signed_bit_width, self.packed_digits().is_secret())?,
+        )])
     }
 
     fn represent_as(

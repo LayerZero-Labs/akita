@@ -39,6 +39,21 @@ impl_proof_optimized_preset!(
     schedule_family = "fp64_dense",
     ring_dimension_schedule = ADAPTIVE_RING_DIMENSION_SCHEDULE
 );
+/// Bounded dense source for fp64 response commitments, with full-width openings.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DenseBounded;
+
+impl_proof_optimized_preset!(
+    DenseBounded,
+    Field,
+    ExtensionField,
+    akita_params::SisModulusProfileId::Q64Offset59,
+    64,
+    26,
+    source = balanced_digits,
+    schedule_family = "fp64_dense_bounded",
+    ring_dimension_schedule = ADAPTIVE_RING_DIMENSION_SCHEDULE
+);
 impl_proof_optimized_preset!(
     OneHot,
     Field,

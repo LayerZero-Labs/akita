@@ -41,10 +41,11 @@ pub use ntt::{
 };
 pub use ring::{
     balanced_decompose_coefficients_pow2_i8_into, balanced_decompose_coefficients_pow2_i8_into_ct,
-    cyclic_ntt_with_i16_tail_to_ring, mat_vec_i16_with_tail, ntt_with_i16_tail_to_ring,
-    residue_kernel, terminal_residue_kernel, CenteredMontLut, CrtNttConvertibleField,
-    CrtNttParamSet, CyclotomicCrtNtt, CyclotomicRing, DigitMontLut, I16TailParams, Ifma52NttMatrix,
-    Ifma52Params, ResidueKernelPoint, RADIX_SUM_BITS, RADIX_SUM_PLANES,
+    balanced_decompose_coefficients_pow2_i8_secret_into, cyclic_ntt_with_i16_tail_to_ring,
+    karatsuba_product, mat_vec_i16_with_tail, ntt_with_i16_tail_to_ring, residue_kernel,
+    terminal_residue_kernel, CenteredMontLut, CrtNttConvertibleField, CrtNttParamSet,
+    CyclotomicCrtNtt, CyclotomicRing, DigitMontLut, I16TailParams, Ifma52NttMatrix, Ifma52Params,
+    ResidueKernelPoint, RADIX_SUM_BITS, RADIX_SUM_PLANES,
 };
 
 /// Fallible parallel fold-reduce over a range.

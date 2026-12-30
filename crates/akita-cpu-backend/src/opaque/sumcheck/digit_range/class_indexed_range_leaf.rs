@@ -16,7 +16,7 @@ use super::{
 };
 use akita_algebra::{gruen_split_eq, GruenSplitEqPolynomial};
 use akita_error::AkitaError;
-use akita_sumcheck::EqFactoredSumcheckInstanceProver;
+use akita_prover::sumcheck::EqFactoredSumcheckInstanceProver;
 use jolt_field::{Field, Ring};
 use jolt_field::{Fold, Unreduced};
 use jolt_poly::OmittedConstantPoly;

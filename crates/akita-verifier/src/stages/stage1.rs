@@ -126,7 +126,8 @@ impl<E: Field + Ring + AkitaSerialize> Stage1Verifier<E> {
         })
     }
 
-    /// Replay the non-L2 stage-1 proof directly from Spongefish.
+    /// Replay Stage 1 and pass its leaf check to the claim domain.
+    /// The physical L2 route requires clear claims.
     pub(crate) fn verify<F, G>(
         &self,
         grinding: &mut G,

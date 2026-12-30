@@ -13,14 +13,19 @@ orchestration lives in `akita-pcs`.
 |-------|------|
 | `akita-error` | Shared protocol error and reusable checked integer formulas for exact sizes, offsets, and ranges |
 | `jolt-field` (external) | Shared field traits, prime and extension fields, packed and unreduced kernels, parallel helpers |
+| `jolt-poly` (external) | Multilinear points and equality polynomials |
+| `jolt-transcript` (external) | Shared transcript interfaces and channels |
+| `jolt-zk` (external) | Masking sessions, pad layouts, and residual relations |
+| `jolt-inlines-ntt` (external) | Optional NTT kernels for `akita-algebra` |
 | `akita-serialization` | Serialization, validation, and compression traits |
-| `akita-projection` | Validates projection plans and reproduces blocks of public coefficients from a seed |
+| `akita-projection` | Projection plans, seeded coefficients, forward and transpose evaluation, and response encoding |
 | `akita-algebra` | Modules, vectors, NTTs, cyclotomic rings, sparse challenges, polynomials |
 | `akita-transcript` | Spongefish-backed Fiat-Shamir transcript, descriptor preamble, logging checks |
 | `akita-challenges` | Fiat-Shamir challenge sampling helpers |
-| `akita-sumcheck` | Sumcheck proofs, drivers, compact folding, batching, accumulation |
+| `jolt-sumcheck` (external) | Shared single-instance sumcheck verifier traversal and shapes (`visit_single_rounds`, `SingleReduction`, `SumcheckShape`) |
 | `akita-params` | Parameter geometry, sizing, SIS tables, schedules, compression plans, witness layout, dispatch, and grinding plans |
 | `akita-types` | Proof, setup, and claim wire values, shared protocol math, and native transcript replay |
+| `akita-sis-estimator` | Offline cost estimates and artifact certification |
 | `akita-planner` | `Cfg`-free offline schedule search and artifact emission |
 | `akita-schedules` | Versioned schedule artifacts, semantic row audit, and validated owned catalogs |
 | `akita-config` | Runtime presets, the `CommitmentConfig` trait, trusted artifact loading, `policy_of::<Cfg>(chunking)`, and transcript binding |
@@ -29,6 +34,11 @@ orchestration lives in `akita-pcs`.
 | `akita-prover` | Protocol sequencing, public geometry checks, proof assembly, opaque operation contracts |
 | `akita-cpu-backend` | Backend-owned sources, commitment and witness arithmetic, prepared setup resources, caches |
 | `akita-pcs` | Umbrella crate: `AkitaCommitmentScheme`, re-exports, examples, benches, integration tests |
+| `akita-constant-time` | Dedicated worker pool for secret prover operations, with Arm data-independent timing where supported |
+| `akita-zk-common` | Whiteout public setup, schedule manifests, proof types, and shared arithmetic |
+| `akita-zk-prover` | Pad commitments, response sampling, and completion proofs |
+| `akita-zk-verifier` | Masked prefix replay, residual checks, and verification of the clear completion |
+| `akita-zk` | Public Whiteout API for standalone openings and Jolt masking |
 
 **Dependency graph and ownership rules:** [`docs/crate-graph.md`](https://github.com/LayerZero-Labs/akita/blob/main/docs/crate-graph.md).
 CI enforces one-way boundaries via `scripts/check-crate-deps.sh`.
@@ -44,12 +54,16 @@ Key structural facts:
   search is `Cfg`-free and is not on the verifier runtime dependency path. The
   optional `catalog-gen` feature enables `akita-config`, so artifact-emission
   binaries may name concrete `CommitmentConfig` presets.
-- `akita-verifier` depends on `akita-config`, `akita-schedules`, and
-  `akita-params`. It receives a validated trusted catalog and never reaches
-  planner search.
-- Verifier-only integrations should use `akita-verifier` + `akita-types` + `akita-config`, not the umbrella `akita-pcs` package.
+- For clear verification, use `akita-verifier`, `akita-types`, and
+  `akita-config`. The verifier receives a trusted catalog through
+  `akita-config` and never runs planner search.
+- For Whiteout verification, use `akita-zk-verifier` directly or disable
+  default features on `akita-zk` and select the transcript backend used by
+  the prover. The default features of `akita-zk` include `prover`.
 
 ## End-to-end lifecycle
+
+The following steps describe a clear opening.
 
 1. **Preset and trusted catalog selection.** The caller picks a `CommitmentConfig` preset and loads the matching schedule artifact from the same trusted parameter source used for setup or preprocessing. The caller constructs one `AkitaCommitmentScheme<Cfg>` with that catalog. The catalog contains complete expanded rows. Planner search remains offline. Each row selects `SubringCoefficientPacking` or `EvaluationTrace` for every nonterminal fold. EOR is present only for an evaluation trace opening over a proper extension field. See [Fold path and field geometry](./proving/fold-path.md).
 2. **Setup.** `akita-setup` scans the rows in the scheme's trusted catalog and expands the setup (Ajtai matrices and stride envelopes) to cover the requested capacity.
@@ -71,6 +85,32 @@ degree-two sumcheck over the native setup domain.
 Its round count and planned size do not depend on the successor witness length.
 The [setup offloading chapter](./setup-offloading.md) follows this path from
 offline planning through the recursive verifier handoff.
+
+### Standalone Whiteout openings
+
+Whiteout hides the opening evaluations and intermediate claims with random
+values called pads. In `akita-zk`, `prove_standalone_zk_opening` commits to
+the pads and calls `akita-prover` to prove the masked folds through the
+scheduled cut. For example, a cut of 3 includes levels 0 through 3.
+After Stage 2 of the last masked fold, `akita-prover` returns a
+`ResidualOpening` with the private witness and its public commitment.
+
+At the cut, the verifier still has equations to check against the pads and
+the committed witness from the last masked fold. These equations form the
+*residual relation*. The prover and verifier use the same code in
+`akita-zk-verifier` to derive it from the public statement and masked prefix.
+The prover passes the private witness to `akita-zk-prover` to produce the
+response and completion proof.
+
+Call `verify_standalone_zk_opening` to check the whole opening. It replays
+the masked prefix, checks the response against the residual relation, and
+verifies a clear Akita opening for two groups, the response and the auxiliary
+values. Replaying the prefix alone leaves the residual relation unchecked.
+
+By default, `AkitaCompletionVerifier` evaluates the setup matrix terms
+directly. With `with_tail_offload`, the caller selects an admitted schedule
+that includes those terms in the clear opening. Both modes call
+`akita-verifier` to check the two groups.
 
 ## Prover consumer boundary
 

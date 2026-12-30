@@ -375,7 +375,7 @@ pub(crate) fn replay_stage2<F, E, G: ClaimReplay<F, E>>(
     stage1: &Stage1Replay<'_, E, G::Claim>,
     relation_claim: E,
     opening_semantics: &Stage2OpeningSemantics<'_, E, G::Claim>,
-    shape: akita_sumcheck::SumcheckShape,
+    shape: akita_params::SumcheckShape,
 ) -> Result<Stage2RoundReplay<E, G::Claim>, AkitaError>
 where
     F: Field + CanonicalEncoding,
@@ -464,7 +464,18 @@ where
         physical_l2_families: stage1.physical_l2_families,
     })?;
 
-    let weights = stage2_verifier.oracle_weights(&replay.challenges)?;
+    // The oracle weights (the level's setup scan) only enter this check's
+    // value, which a counting replay never reads.
+    let weights = if G::COUNTS_ONLY {
+        Stage2OracleWeights {
+            binary: E::zero(),
+            linear: E::zero(),
+        }
+    } else if let Some(weights) = grinding.next_proved_stage2_weights() {
+        weights
+    } else {
+        stage2_verifier.oracle_weights(&replay.challenges)?
+    };
     grinding.check_stage2_oracle(weights, witness_eval.clone(), replay.output_claim)?;
     Ok(Stage2Output {
         point: replay.challenges,

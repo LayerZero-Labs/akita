@@ -15,12 +15,15 @@ orchestration lives in `akita-pcs`.
 |-------|------|
 | `akita-error` | Shared protocol error and reusable checked integer formulas |
 | `jolt-field` (external) | Shared field traits, prime and extension fields, packed and unreduced kernels, parallel helpers |
+| `jolt-poly` (external) | Multilinear points and equality polynomials |
+| `jolt-transcript` (external) | Shared transcript interfaces and channels |
+| `jolt-zk` (external) | Masking sessions, pad layouts, and residual relations |
 | `akita-serialization` | Serialization, validation, compression traits |
-| `akita-projection` | Validates projection plans and reproduces blocks of public coefficients from a seed |
+| `akita-projection` | Validates projection plans, reproduces blocks of public coefficients from a seed, and evaluates forward projections and their transposes |
 | `akita-algebra` | Modules, NTTs, cyclotomic rings, polynomials |
 | `akita-transcript` | Fiat-Shamir transcript and descriptor preamble |
 | `akita-challenges` | Challenge sampling helpers |
-| `akita-sumcheck` | Sumcheck proofs, drivers, folding, batching |
+| `jolt-sumcheck` (external) | Shared single-instance sumcheck verifier traversal and shapes (`visit_single_rounds`, `SingleReduction`, `SumcheckShape`) |
 | `akita-params` | Parameter geometry, sizing, SIS tables, schedules, compression plans, witness layout, dispatch, and grinding plans |
 | `akita-types` | Proof, setup, and claim wire values, shared protocol math, and native transcript replay |
 | `akita-sis-estimator` | Offline scalar SIS attack-cost estimation and artifact certification |
@@ -32,8 +35,15 @@ orchestration lives in `akita-pcs`.
 | `akita-prover` | Generic protocol sequencing and opaque backend contracts |
 | `akita-cpu-backend` | Owning CPU sources, commitments, witness arithmetic, and caches |
 | `akita-pcs` | Umbrella orchestration, examples, integration tests |
+| `akita-constant-time` | Dedicated worker pool for secret prover operations, with Arm data-independent timing where supported |
+| `akita-zk-common` | Whiteout public setup, schedule manifests, proof types, and shared arithmetic |
+| `akita-zk-prover` | Pad commitments, response sampling, and completion proofs |
+| `akita-zk-verifier` | Masked prefix replay, residual checks, and verification of the clear completion |
+| `akita-zk` | Public Whiteout API for standalone openings and Jolt masking |
 
 ## Dependency Layers
+
+Dotted arrows name the feature that enables an optional dependency.
 
 ```mermaid
 graph TD
@@ -44,7 +54,7 @@ graph TD
   Algebra["akita-algebra"]
   Transcript["akita-transcript"]
   Challenges["akita-challenges"]
-  Sumcheck["akita-sumcheck"]
+  Sumcheck["jolt-sumcheck (external)"]
   Params["akita-params"]
   Types["akita-types"]
   SisEstimator["akita-sis-estimator"]
@@ -56,25 +66,32 @@ graph TD
   Cpu["akita-cpu-backend"]
   Setup["akita-setup"]
   Pcs["akita-pcs"]
+  ConstantTime["akita-constant-time"]
+  Common["akita-zk-common"]
+  ZkProver["akita-zk-prover"]
+  ZkVerifier["akita-zk-verifier"]
+  Zk["akita-zk"]
+  Poly["jolt-poly (external)"]
+  JoltTranscript["jolt-transcript (external)"]
+  JoltZk["jolt-zk (external)"]
 
   Algebra --> Error
   Algebra --> Field
   Algebra --> Ser
   Projection --> Error
+  Projection --> Algebra
+  Projection --> Field
   Transcript --> Error
   Transcript --> Field
+  Transcript --> Sumcheck
   Challenges --> Error
   Challenges --> Field
   Challenges --> Transcript
-  Sumcheck --> Error
-  Sumcheck --> Algebra
-  Sumcheck --> Field
-  Sumcheck --> Ser
-  Sumcheck --> Transcript
   Params --> Error
   Params --> Algebra
   Params --> Challenges
   Params --> Field
+  Params --> Projection
   Params --> Ser
   Params --> Sumcheck
   Params --> Transcript
@@ -86,6 +103,7 @@ graph TD
   Types --> Ser
   Types --> Sumcheck
   Types --> Transcript
+  Types --> JoltZk
   SisEstimator --> Params
   Planner --> Error
   Planner --> Challenges
@@ -110,9 +128,10 @@ graph TD
   Verifier --> Config
   Verifier --> Field
   Verifier --> Ser
-  Verifier --> Sumcheck
   Verifier --> Transcript
   Verifier --> Types
+  Verifier --> Sumcheck
+  Verifier --> JoltZk
   Prover --> Params
   Prover --> Error
   Prover --> Algebra
@@ -120,9 +139,10 @@ graph TD
   Prover --> Config
   Prover --> Field
   Prover --> Ser
-  Prover --> Sumcheck
   Prover --> Transcript
   Prover --> Types
+  Prover --> JoltTranscript
+  Prover --> JoltZk
   Cpu --> Prover
   Cpu --> Params
   Cpu --> Error
@@ -131,9 +151,9 @@ graph TD
   Cpu --> Config
   Cpu --> Field
   Cpu --> Ser
-  Cpu --> Sumcheck
   Cpu --> Transcript
   Cpu --> Types
+  Cpu --> JoltTranscript
   Setup --> Params
   Setup --> Error
   Setup --> Algebra
@@ -152,10 +172,62 @@ graph TD
   Pcs --> Cpu
   Pcs --> Ser
   Pcs --> Setup
-  Pcs --> Sumcheck
   Pcs --> Transcript
   Pcs --> Types
   Pcs --> Verifier
+  Common --> Algebra
+  Common --> Challenges
+  Common --> Config
+  Common --> Error
+  Common --> Params
+  Common --> Projection
+  Common --> Ser
+  Common --> Types
+  Common --> Field
+  Common --> Poly
+  Common --> JoltTranscript
+  Common --> JoltZk
+  ZkProver --> Algebra
+  ZkProver --> Config
+  ZkProver --> ConstantTime
+  ZkProver --> Error
+  ZkProver --> Params
+  ZkProver --> Projection
+  ZkProver --> Prover
+  ZkProver --> Ser
+  ZkProver --> Transcript
+  ZkProver --> Types
+  ZkProver --> Common
+  ZkProver --> Field
+  ZkProver --> JoltTranscript
+  ZkProver --> JoltZk
+  ZkVerifier --> Algebra
+  ZkVerifier --> Config
+  ZkVerifier --> Error
+  ZkVerifier --> Params
+  ZkVerifier --> Projection
+  ZkVerifier --> Ser
+  ZkVerifier --> Transcript
+  ZkVerifier --> Types
+  ZkVerifier --> Verifier
+  ZkVerifier --> Common
+  ZkVerifier --> Field
+  ZkVerifier --> Poly
+  ZkVerifier --> Sumcheck
+  ZkVerifier --> JoltTranscript
+  ZkVerifier --> JoltZk
+  Zk -. prover .-> Config
+  Zk -. prover .-> Params
+  Zk -. prover .-> Prover
+  Zk -. prover .-> Ser
+  Zk -. prover .-> Transcript
+  Zk -. prover .-> Types
+  Zk -. prover .-> Verifier
+  Zk --> Common
+  Zk -. prover .-> ZkProver
+  Zk --> ZkVerifier
+  Zk -. prover .-> Field
+  Zk -. prover .-> JoltZk
 ```
 
 ## Ownership Rules
@@ -218,6 +290,21 @@ graph TD
   `AkitaCommitmentScheme` orchestration, re-exports the full public surface, and
   hosts examples and integration tests. Verifier-only integrations should not use
   it; prefer `akita-verifier` + `akita-types` + `akita-config`.
+- Both Whiteout engines use `akita-zk-common` for public data and arithmetic.
+  The common crate depends on neither engine. In `akita-projection`, the
+  prover applies the seeded projection and the verifier evaluates its
+  transpose at the sumcheck point.
+- `akita-zk-prover` uses `akita-prover` for the masked folds and
+  `akita-constant-time` for selected secret operations. Only its tests
+  depend on `akita-zk-verifier`.
+- `akita-zk-verifier` uses `akita-verifier` for the masked folds and the clear
+  completion opening. Its dependency graph excludes both provers, the CPU
+  backend, and the secret worker pool.
+- `akita-zk` always exposes verification. Its default `prover` feature adds
+  proving and connects the two engines. The standalone prover calls the
+  verifier's prefix code to derive the same remaining equations from the
+  public statement. This keeps the verifier dependency out of the prover
+  engine itself.
 
 CI runs `scripts/check-crate-deps.sh` to guard the important one-way boundaries,
 including that `akita-prover` and `akita-verifier` source does not name
