@@ -36,8 +36,7 @@ pub mod planner_support {
     };
     pub use crate::runtime::{
         first_direct_setup_capacity_for_schedule, first_direct_setup_field_len_for_schedule,
-        materialize_candidate_schedule, nonterminal_level_payload_bytes,
-        nonterminal_level_relation_geometry, planned_next_witness_len,
+        materialize_candidate_schedule, nonterminal_level_payload_bytes, planned_next_witness_len,
         stage3_payload_bytes_for_successor, validate_policy, CandidateFoldStep,
         CandidateMaterializationCost, CandidateTerminalResponse, NonterminalLevelPayloadBytes,
         MAX_RECURSION_DEPTH,
