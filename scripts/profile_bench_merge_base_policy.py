@@ -19,6 +19,9 @@ from pathlib import Path
 MODES_RS = "crates/akita-pcs/examples/profile/modes.rs"
 PCS_TOML = "crates/akita-pcs/Cargo.toml"
 CATALOG = "artifacts/schedule-catalog.tsv"
+# Extension seam: projected L2 norm check (#538), whose schedule set has a
+# catalog of its own.
+PROJECTED_L2_CATALOG = "artifacts/schedule-catalog-projected-l2.tsv"
 PROFILE_CI_MARKER = "const PROFILE_CI_MODES"
 PROFILE_SELECTED_MARKER = "const PROFILE_SELECTED_MODES"
 PROFILE_ALL_MARKER = "const PROFILE_ALL_MODES"
@@ -189,19 +192,27 @@ def resolve_baseline(merge_base_ref: str, case_specs: list[str]) -> dict[str, ob
         raise ValueError("duplicate benchmark cases")
     modes = merge_base_profile_modes(merge_base_ref)
     workloads = load_workloads(merge_base_ref)
-    table = csv.DictReader(io.StringIO(git_show(merge_base_ref, CATALOG)), delimiter="\t")
-    if not {"family", "logical_key", "lookup_key_digest"}.issubset(table.fieldnames or []):
-        raise ValueError("invalid merge-base catalog header")
     keys = set()
-    for row in table:
-        if (
-            not row["family"]
-            or not row["logical_key"].startswith("final=")
-            or ";precommitted=" not in row["logical_key"]
-            or not re.fullmatch(r"[0-9a-f]{64}", row["lookup_key_digest"])
-        ):
-            raise ValueError("invalid merge-base catalog row")
-        keys.add((row["family"], row["logical_key"]))
+    for path in (CATALOG, PROJECTED_L2_CATALOG):
+        try:
+            text = git_show(merge_base_ref, path)
+        except subprocess.CalledProcessError:
+            # A merge base older than the projected-L2 set has no such catalog.
+            if path == CATALOG:
+                raise
+            continue
+        table = csv.DictReader(io.StringIO(text), delimiter="\t")
+        if not {"family", "logical_key", "lookup_key_digest"}.issubset(table.fieldnames or []):
+            raise ValueError("invalid merge-base catalog header")
+        for row in table:
+            if (
+                not row["family"]
+                or not row["logical_key"].startswith("final=")
+                or ";precommitted=" not in row["logical_key"]
+                or not re.fullmatch(r"[0-9a-f]{64}", row["lookup_key_digest"])
+            ):
+                raise ValueError("invalid merge-base catalog row")
+            keys.add((row["family"], row["logical_key"]))
     decisions = []
     for case in cases:
         reason = ""

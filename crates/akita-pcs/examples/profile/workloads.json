@@ -198,32 +198,12 @@
     "final_polys": null
   },
   {
-    "mode": "dense_fp128_planned",
-    "setup_mode": "direct",
-    "family": "fp128_dense",
-    "num_vars": null,
-    "num_polys": [
-      1
-    ],
-    "precommitted": [],
-    "final_polys": null
-  },
-  {
     "mode": "dense_fp128_projected_l2",
     "setup_mode": "direct",
-    "family": "fp128_dense",
-    "num_vars": null,
-    "num_polys": [
-      1
+    "family": "fp128_dense_projected_l2",
+    "num_vars": [
+      26
     ],
-    "precommitted": [],
-    "final_polys": null
-  },
-  {
-    "mode": "onehot_fp128_planned",
-    "setup_mode": "direct",
-    "family": "fp128_onehot",
-    "num_vars": null,
     "num_polys": [
       1
     ],
@@ -233,8 +213,23 @@
   {
     "mode": "onehot_fp128_projected_l2",
     "setup_mode": "direct",
-    "family": "fp128_onehot",
-    "num_vars": null,
+    "family": "fp128_onehot_projected_l2",
+    "num_vars": [
+      30
+    ],
+    "num_polys": [
+      1
+    ],
+    "precommitted": [],
+    "final_polys": null
+  },
+  {
+    "mode": "dense_fp64_projected_l2",
+    "setup_mode": "direct",
+    "family": "fp64_dense_projected_l2",
+    "num_vars": [
+      26
+    ],
     "num_polys": [
       1
     ],

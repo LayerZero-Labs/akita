@@ -3,7 +3,8 @@
     allow(dead_code)
 )]
 
-mod planned;
+#[cfg(feature = "projected-l2")]
+mod projected_l2;
 
 use crate::report::print_layout;
 use crate::workload::{
@@ -33,12 +34,30 @@ fn fp128_prime_label() -> String {
     }
 }
 
-fn run_dense_mode<const D: usize, Cfg: CommitmentConfig<Field = F, ExtField = F>>(
+fn run_dense_mode<FF, const D: usize, Cfg: CommitmentConfig<Field = FF>>(
     scheme: &AkitaCommitmentScheme<Cfg>,
     label: &str,
     title: &str,
     nv: usize,
-) {
+) where
+    FF: CanonicalEncoding
+        + CanonicalBytes
+        + CanonicalEncoding
+        + Field
+        + Ring
+        + PseudoMersenne
+        + Field
+        + Unreduced
+        + WithCommitAccumulator
+        + Valid
+        + AkitaDeserialize<Context = ()>
+        + AkitaSerialize
+        + 'static,
+    Cfg::ExtField: ExtField<FF> + FpExtEncoding<FF> + Unreduced + Fold + AkitaSerialize + Valid,
+{
+    // The dense profile opens one polynomial at one point, so the schedule key
+    // is the singleton root the prover actually resolves via
+    // `new_from_opening_batch`.
     let group = PolynomialGroupLayout::singleton(nv);
     let layout = resolve_layout(scheme.schedules(), group);
     let plan = scheme
@@ -49,7 +68,7 @@ fn run_dense_mode<const D: usize, Cfg: CommitmentConfig<Field = F, ExtField = F>
         .clone();
     tracing::info!("{}", title);
     print_layout(&layout, 1, Cfg::decomposition().field_bits()).expect("profile B geometry");
-    run_dense_for::<F, D, Cfg>(scheme, label, nv, &layout, Some(&plan), true);
+    run_dense_for::<FF, D, Cfg>(scheme, label, nv, &layout, Some(&plan), true);
 }
 
 fn run_dense_mode_for<FF, const D: usize, Cfg: CommitmentConfig<Field = FF>>(
@@ -76,20 +95,7 @@ fn run_dense_mode_for<FF, const D: usize, Cfg: CommitmentConfig<Field = FF>>(
     crate::contract::attest::<Cfg>(label, nv, num_polys);
     let scheme = load_workspace_scheme::<Cfg>(ChunkedWitnessCfg::default_non_chunked())
         .expect("workspace schedule artifact");
-    // The dense profile opens one polynomial at one point, so the schedule key
-    // is the singleton root the prover actually resolves via
-    // `new_from_opening_batch`.
-    let group = PolynomialGroupLayout::singleton(nv);
-    let layout = resolve_layout(scheme.schedules(), group);
-    let plan = scheme
-        .schedules()
-        .resolve_key(&ScheduleLookupKey::single(group))
-        .expect("schedule plan")
-        .schedule()
-        .clone();
-    tracing::info!("{}", title);
-    print_layout(&layout, 1, Cfg::decomposition().field_bits()).expect("profile B geometry");
-    run_dense_for::<FF, D, Cfg>(&scheme, label, nv, &layout, Some(&plan), true);
+    run_dense_mode::<FF, D, Cfg>(&scheme, label, title, nv);
 }
 
 fn run_onehot_mode_for<FF, const D: usize, Cfg: CommitmentConfig<Field = FF>>(
@@ -262,23 +268,18 @@ const PROFILE_SELECTED_MODES: &[ProfileMode] = &[
     },
     #[cfg(feature = "profile-ci-projected-l2")]
     ProfileMode {
-        name: "dense_fp128_planned",
-        run: planned::run_profile_dense_fp128_planned,
-    },
-    #[cfg(feature = "profile-ci-projected-l2")]
-    ProfileMode {
         name: "dense_fp128_projected_l2",
-        run: planned::run_profile_dense_fp128_projected_l2,
-    },
-    #[cfg(feature = "profile-ci-projected-l2")]
-    ProfileMode {
-        name: "onehot_fp128_planned",
-        run: planned::run_profile_onehot_fp128_planned,
+        run: projected_l2::run_profile_dense_fp128_projected_l2,
     },
     #[cfg(feature = "profile-ci-projected-l2")]
     ProfileMode {
         name: "onehot_fp128_projected_l2",
-        run: planned::run_profile_onehot_fp128_projected_l2,
+        run: projected_l2::run_profile_onehot_fp128_projected_l2,
+    },
+    #[cfg(feature = "profile-ci-projected-l2")]
+    ProfileMode {
+        name: "dense_fp64_projected_l2",
+        run: projected_l2::run_profile_dense_fp64_projected_l2,
     },
 ];
 
@@ -339,21 +340,20 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
         name: "onehot_fp64",
         run: run_profile_onehot_fp64,
     },
-    ProfileMode {
-        name: "dense_fp128_planned",
-        run: planned::run_profile_dense_fp128_planned,
-    },
+    #[cfg(feature = "projected-l2")]
     ProfileMode {
         name: "dense_fp128_projected_l2",
-        run: planned::run_profile_dense_fp128_projected_l2,
+        run: projected_l2::run_profile_dense_fp128_projected_l2,
     },
-    ProfileMode {
-        name: "onehot_fp128_planned",
-        run: planned::run_profile_onehot_fp128_planned,
-    },
+    #[cfg(feature = "projected-l2")]
     ProfileMode {
         name: "onehot_fp128_projected_l2",
-        run: planned::run_profile_onehot_fp128_projected_l2,
+        run: projected_l2::run_profile_onehot_fp128_projected_l2,
+    },
+    #[cfg(feature = "projected-l2")]
+    ProfileMode {
+        name: "dense_fp64_projected_l2",
+        run: projected_l2::run_profile_dense_fp64_projected_l2,
     },
 ];
 
@@ -386,12 +386,11 @@ const EXCLUDED_FROM_ALL_SWEEP: &[&str] = &[
     "onehot_fp32",
     "dense_fp64",
     "onehot_fp64",
-    // Each run plans its schedule in process, which takes seconds to tens of
-    // seconds. The projected-L2 modes also need the `projected-l2` feature.
-    "dense_fp128_planned",
+    // The projected-L2 set's rows, each at its one shape, under the
+    // `projected-l2` feature.
     "dense_fp128_projected_l2",
-    "onehot_fp128_planned",
     "onehot_fp128_projected_l2",
+    "dense_fp64_projected_l2",
 ];
 
 const SMALL_FIELD_SCHEDULE_SOURCE: &str = "generated schedule catalog";
@@ -429,9 +428,9 @@ fn run_profile_dense_fp128(nv: usize, num_polys: usize) {
     let root_dimension =
         resolve_layout(scheme.schedules(), PolynomialGroupLayout::singleton(nv)).d_a();
     match root_dimension {
-        256 => run_dense_mode::<256, Cfg>(&scheme, "dense_fp128", &title, nv),
-        512 => run_dense_mode::<512, Cfg>(&scheme, "dense_fp128", &title, nv),
-        1024 => run_dense_mode::<1024, Cfg>(&scheme, "dense_fp128", &title, nv),
+        256 => run_dense_mode::<F, 256, Cfg>(&scheme, "dense_fp128", &title, nv),
+        512 => run_dense_mode::<F, 512, Cfg>(&scheme, "dense_fp128", &title, nv),
+        1024 => run_dense_mode::<F, 1024, Cfg>(&scheme, "dense_fp128", &title, nv),
         dimension => panic!("dense_fp128 profile does not compile ring dimension D={dimension}"),
     }
 }
@@ -442,7 +441,7 @@ fn run_profile_dense_fp128_multi_chunk_w8r2(nv: usize, num_polys: usize) {
     let prime = fp128_prime_label();
     let scheme = load_workspace_scheme::<Cfg>(MultiChunkProfileId::W8R2.cfg())
         .expect("workspace schedule artifact");
-    run_dense_mode::<256, Cfg>(
+    run_dense_mode::<F, 256, Cfg>(
         &scheme,
         "dense_fp128_multi_chunk_w8r2",
         &format!(

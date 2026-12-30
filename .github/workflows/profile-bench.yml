@@ -106,16 +106,13 @@ jobs:
               onehot_fp128_multi_chunk_w2r2:29:1
               onehot_fp128_multi_chunk_w4r2:29:1
               onehot_fp128_multi_chunk_w8r2:29:1
-          # Each pair plans its schedule at runtime at one shape: `_planned`
-          # under the preset's default policy, `_projected_l2` with a
-          # projected-L2 level. Planning is timed apart from prove and verify.
+          # The projected-L2 schedule set's rows, each at its one shape.
           - name: 8-projected-l2
             profile_feature: profile-ci-projected-l2
             cases: |
-              dense_fp128_planned:28:1
-              dense_fp128_projected_l2:28:1
-              onehot_fp128_planned:33:1
-              onehot_fp128_projected_l2:33:1
+              dense_fp128_projected_l2:26:1
+              onehot_fp128_projected_l2:30:1
+              dense_fp64_projected_l2:26:1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

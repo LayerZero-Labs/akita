@@ -69,6 +69,34 @@ class BaselinePolicyTests(unittest.TestCase):
         )
         self.assertEqual([x["supported"] for x in result["cases"]], [True, False])
 
+    def test_projected_l2_rows_come_from_the_projected_l2_catalog(self):
+        catalogs = {
+            policy.CATALOG: self.catalog([("fp128_dense", "final=28:1;precommitted=")]),
+            policy.PROJECTED_L2_CATALOG: self.catalog(
+                [("fp128_dense_projected_l2", "final=26:1;precommitted=")]
+            ),
+        }
+        cases = ["dense_fp128:28:1", "dense_fp128_projected_l2:26:1"]
+        modes = {"dense_fp128", "dense_fp128_projected_l2"}
+        workloads = json.loads(pathlib.Path(policy.WORKLOADS).read_text())
+
+        def resolve(git_show):
+            with (
+                mock.patch.object(policy, "merge_base_profile_modes", return_value=modes),
+                mock.patch.object(policy, "git_show", side_effect=git_show),
+                mock.patch.object(policy, "load_workloads", return_value=workloads),
+            ):
+                return [x["supported"] for x in policy.resolve_baseline("main", cases)["cases"]]
+
+        self.assertEqual(resolve(lambda ref, path: catalogs[path]), [True, True])
+
+        def without_projected_l2(ref, path):
+            if path == policy.PROJECTED_L2_CATALOG:
+                raise subprocess.CalledProcessError(128, "git")
+            return catalogs[path]
+
+        self.assertEqual(resolve(without_projected_l2), [True, False])
+
     def test_missing_mode_is_explicitly_unsupported(self):
         result = self.resolve([], ["onehot_fp32:31:1"], {"dense_fp32"})
         self.assertIn("does not define mode", result["cases"][0]["reason"])

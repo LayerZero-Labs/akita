@@ -26,15 +26,13 @@ full downloadable artifact.
 | `onehot_fp128_multi_chunk_w2r2` | 1 at nv29 | Direct |
 | `onehot_fp128_multi_chunk_w4r2` | 1 at nv29 | Direct |
 | `onehot_fp128_multi_chunk_w8r2` | 1 at nv29 | Direct |
-| `dense_fp128_planned` | 1 at nv28 | Direct |
-| `dense_fp128_projected_l2` | 1 at nv28 | Direct |
-| `onehot_fp128_planned` | 1 at nv33 | Direct |
-| `onehot_fp128_projected_l2` | 1 at nv33 | Direct |
+| `dense_fp128_projected_l2` | 1 at nv26 | Direct |
+| `onehot_fp128_projected_l2` | 1 at nv30 | Direct |
+| `dense_fp64_projected_l2` | 1 at nv26 | Direct |
 
 The workflow splits these cases into narrow feature groups so each runner
 compiles only the profile modes it measures. Each runner loads the matching
-checked-in `.aks` schedule artifact at runtime, except in the planned group
-described below.
+checked-in `.aks` schedule artifact at runtime.
 
 ## What each statement means
 
@@ -59,14 +57,10 @@ W2R2, W4R2, and W8R2 divide the witness relation into 2, 4, or 8 chunks during
 the first folds. The generated schedule may choose different A, B, and D ring
 dimensions at each level.
 
-The planned cases come in pairs at one shape, for the projected L2 norm check
-(#538). Both run the schedule planner in the measured process instead of
-loading a catalog row, and report that planning time apart from setup. The
-`_planned` case plans under the fp128 preset's own policy. The `_projected_l2`
-case plans the same shape with a projected-L2 level required at the placement
-in `crates/akita-pcs/examples/profile/modes/planned.rs`, and the report lists
-the level and its response digits. The group builds with
-`profile-ci-projected-l2`, which enables `projected-l2`.
+The `_projected_l2` cases prove the rows of the projected-L2 schedule set,
+`artifacts/schedules-projected-l2/`, under the projected L2 norm check (#538).
+The set holds one row per family, so each case runs at that row's shape. The
+group builds with `profile-ci-projected-l2`, which enables `projected-l2`.
 
 ## Work performed by one sample
 

@@ -112,20 +112,20 @@ class DensityTests(unittest.TestCase):
 
 
 class OrchestrationFailureTests(unittest.TestCase):
-    def test_all_missing_shards_still_report_all_seventeen_cases(self):
+    def test_all_missing_shards_still_report_all_sixteen_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             collect(root / "parts", root / "head", root / "base",
                     Path(".github/workflows/profile-bench.yml"))
             payload = json.loads((root / "head/summary.json").read_text())
-            self.assertEqual(len(payload["cases"]), 17)
+            self.assertEqual(len(payload["cases"]), 16)
             self.assertTrue(all(case["exit_code"] == 1 for case in payload["cases"]))
             output = io.StringIO()
             args = argparse.Namespace(summary=str(root / "head/summary.json"),
                                       main_baseline_dir="", previous_baseline_dir="", compact=True)
             with contextlib.redirect_stdout(output):
                 self.assertEqual(report.render_report(args), 0)
-            self.assertIn("0 of 17 profiles passed", output.getvalue())
+            self.assertIn("0 of 16 profiles passed", output.getvalue())
             self.assertIn("Failed cases", output.getvalue())
 
     def test_missing_case_preserves_its_passing_neighbor(self):
@@ -138,7 +138,7 @@ class OrchestrationFailureTests(unittest.TestCase):
             collect(root / "parts", root / "head", root / "base",
                     Path(".github/workflows/profile-bench.yml"))
             cases = json.loads((root / "head/summary.json").read_text())["cases"]
-            self.assertEqual(len(cases), 17)
+            self.assertEqual(len(cases), 16)
             self.assertEqual(sum(case["exit_code"] == 0 for case in cases), 1)
 
     def test_missing_supported_baseline_is_a_failure(self):
