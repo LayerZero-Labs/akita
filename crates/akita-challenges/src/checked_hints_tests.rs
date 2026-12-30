@@ -101,7 +101,7 @@ fn checked_hint_sessions_reuse_the_same_thread_after_success_and_failure() {
     crate::install_checked_hints(HINTS, HINTS.len()).unwrap();
     assert!(draw().unwrap().is_some());
     crate::finish_checked_hints().unwrap();
-    // Unhinted decoding must no longer select an exhausted hint tape.
+    // Unhinted decoding does not select an exhausted hint tape.
     assert!(draw().unwrap().is_some());
 }
 
