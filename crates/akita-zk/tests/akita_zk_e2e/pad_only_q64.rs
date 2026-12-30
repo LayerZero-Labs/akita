@@ -78,6 +78,19 @@ fn q64_ext2_real_pcs_pad_only_rejects_tampering() {
         let mut changed = proof.clone();
         changed.sigma.attempt_nonce[31] ^= 1;
         assert!(verify(seed, &changed).is_err());
+        // The relation has no product rows, so a product sumcheck is stray.
+        assert!(proof.completion.product_sumcheck.is_none());
+        let mut stray = proof.clone();
+        stray.completion.product_sumcheck = Some((
+            E::zero(),
+            akita_zk_common::ProductSumcheckProof {
+                round_polys: Vec::new(),
+                round_nonces: Vec::new(),
+                v_u: E::zero(),
+                v_w: E::zero(),
+            },
+        ));
+        assert!(matches!(verify(seed, &stray), Err(err) if is_invalid_proof(&err)));
         let mut changed = proof.clone();
         let mut response =
             ProjectionResponse::decode_packed(&plan, &proof.completion.packed_projection).unwrap();

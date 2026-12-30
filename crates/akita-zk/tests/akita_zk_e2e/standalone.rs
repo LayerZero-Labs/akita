@@ -1,4 +1,5 @@
 use super::*;
+use akita_types::{Commitment, CommittedGroup, RingVec};
 use akita_zk::{
     AkitaZkProfile, CompletionFp64Aux2, CompletionFp64Z26, ProfileSetup, Q128Profile,
     Q64Ext2Profile,
@@ -165,6 +166,18 @@ fn q64_completion(nz: usize, na: usize) -> Arc<Q64Completion> {
 #[path = "pad_only_q64.rs"]
 mod pad_only_q64;
 
+// The Akita error that a Whiteout rejection carries, if any.
+fn akita_error(err: &ZkError) -> Option<&AkitaError> {
+    match err {
+        ZkError::Whiteout(source) => source.downcast_ref::<AkitaError>(),
+        _ => None,
+    }
+}
+
+fn is_invalid_proof(err: &ZkError) -> bool {
+    matches!(akita_error(err), Some(AkitaError::InvalidProof))
+}
+
 fn run_standalone<
     F,
     E,
@@ -305,11 +318,11 @@ fn run_standalone<
     let placeholder_openings: MaskedOpeningClaims<E> = (0..num_polys)
         .map(|idx| AffineRow::masked(E::zero(), PadIndex(idx)))
         .collect();
-    let make_statement = || {
+    let statement_at = |point: &[E]| {
         GroupBatchStatement::new(
             selection,
             OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
-                point.clone(),
+                point.to_vec(),
                 vec![E::zero(); num_polys],
                 &committed_group,
             )
@@ -318,6 +331,7 @@ fn run_standalone<
         )
         .unwrap()
     };
+    let make_statement = || statement_at(&point);
     let count_layout = verifier
         .count_masked_prefix(
             &mut count_view,
@@ -471,6 +485,115 @@ fn run_standalone<
             .clear()
     });
     reject(|p| p.masked_evals[0] += E::from_base_fn(|_| F::one()));
+
+    // These cases each cost a full verification, so run them once per field,
+    // on the direct-completion fixtures with 256-dimensional pads.
+    if pad_dim == 256 && !A::recursive_setup_planning() {
+        let mut other_point = point.clone();
+        other_point[0] += E::from_base_fn(|_| F::one());
+        let mut rows = committed_group.rows().coeffs().to_vec();
+        rows[0] += F::one();
+        let other_group = CommittedGroup::new(
+            *committed_group.profile(),
+            Commitment::new(RingVec::from_coeffs(rows)),
+        )
+        .unwrap();
+        let verify_with = |domain: &[u8], statement, setup: &_| {
+            verify_standalone_zk_opening::<Cfg, _, _, _, _, _, _>(
+                domain,
+                &verifier,
+                statement,
+                setup,
+                &zk_proof,
+                BasisMode::Lagrange,
+            )
+            .expect_err("accepted a proof for another statement")
+        };
+        let other_commitment = GroupBatchStatement::new(
+            selection,
+            OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
+                point.clone(),
+                vec![E::zero(); num_polys],
+                &other_group,
+            )
+            .unwrap()])
+            .unwrap(),
+        )
+        .unwrap();
+        for statement in [statement_at(&other_point), other_commitment] {
+            let err = verify_with(domain, statement, &zk_setup_v);
+            assert!(is_invalid_proof(&err), "{err:?}");
+        }
+        assert!(is_invalid_proof(&verify_with(
+            b"another-domain",
+            make_statement(),
+            &zk_setup_v
+        )));
+        // Move one pad from the base range into the auxiliary range. The pad
+        // count and operand pads, and so the pad commitment, stay the same.
+        let mut shifted = pad_layout.clone();
+        shifted.auxiliary = shifted.auxiliary.start - 1..shifted.auxiliary.end;
+        let shifted_setup = ProfileSetup::<F, E, _, D, D1, D2, N, NS>::new_verifier_only(
+            setup.expanded.descriptor().setup_seed.clone(),
+            pad_params,
+            &shifted,
+            Some((
+                zk_setup_v.residual_setup().unwrap().geometry().clone(),
+                w_k_len,
+            )),
+            comp_harness.verifier_pcs(),
+        )
+        .unwrap();
+        assert!(matches!(
+            akita_error(&verify_with(domain, make_statement(), &shifted_setup)),
+            Some(AkitaError::InvalidSetup(reason)) if reason.contains("base pad range")
+        ));
+
+        assert!(is_invalid_proof(&reject(|p| {
+            p.masked_prefix_narg.pop();
+        })));
+        assert!(is_invalid_proof(&reject(|p| {
+            let n = &mut p.akita_zk_proof.completion.alpha_eval_nonce;
+            *n = Some(n.map_or(0, |n| n ^ 1));
+        })));
+        assert!(is_invalid_proof(&reject(|p| {
+            let n = &mut p.akita_zk_proof.completion.lambda_nonce;
+            *n = Some(n.map_or(0, |n| n ^ 1));
+        })));
+        assert!(is_invalid_proof(&reject(|p| {
+            let n = &mut p.akita_zk_proof.completion.eta_tau_pad_nonce;
+            *n = Some(n.map_or(0, |n| n ^ 1));
+        })));
+        assert!(is_invalid_proof(&reject(|p| {
+            let n = &mut p.akita_zk_proof.completion.tau_aux_nonce;
+            *n = Some(n.map_or(0, |n| n ^ 1));
+        })));
+        assert!(is_invalid_proof(&reject(|p| {
+            let n = &mut p.akita_zk_proof.completion.gamma_zeta_nonce;
+            *n = Some(n.map_or(0, |n| n ^ 1));
+        })));
+        // These relations have product rows, so dropping the product
+        // sumcheck removes a required part. The Q64 pad-only test covers a
+        // stray product sumcheck.
+        assert!(zk_proof
+            .akita_zk_proof
+            .completion
+            .product_sumcheck
+            .is_some());
+        assert!(is_invalid_proof(&reject(|p| {
+            p.akita_zk_proof.completion.product_sumcheck = None;
+        })));
+        assert!(is_invalid_proof(&reject(|p| p
+            .akita_zk_proof
+            .completion
+            .root_commitment
+            .cm_z_bytes[0] ^= 1)));
+        assert!(is_invalid_proof(&reject(|p| p
+            .akita_zk_proof
+            .completion
+            .root_commitment
+            .cm_aux_bytes[0] ^= 1)));
+    }
 
     if A::recursive_setup_planning() {
         use akita_zk::CompletionPcsVerifier;
