@@ -55,6 +55,30 @@ impl ResponsePlaneWeights {
         })
     }
 
+    /// `(−lo, hi)` for `[lo, hi]` the range of the top digit of the balanced
+    /// digits of every integer `y ∈ [−negative, positive]`: the lower digits
+    /// recompose the residue of `y` in `[−H_low, M − 1 − H_low]`, so the top
+    /// digit is `⌊(y + H_low)/M⌋`. `None` on overflow.
+    pub(crate) fn top_digit_reach(self, negative: u128, positive: u128) -> Option<(u128, u128)> {
+        let above = positive.checked_add(self.low_reach)? / self.top_weight;
+        let below = negative
+            .saturating_sub(self.low_reach)
+            .div_ceil(self.top_weight);
+        Some((below, above))
+    }
+
+    /// `(⌈negative/M⌉, ⌈positive/M⌉)`, the reach of the top digit of the
+    /// balanced digits of `x + T` for every `x ∈ [−negative, positive]` and
+    /// every shift `T ∈ [−H_low, M − 1 − H_low]` within the lower planes'
+    /// reach: [`Self::top_digit_reach`] over `x + T` gives
+    /// `⌊(x + T + H_low)/M⌋ ∈ [⌊x/M⌋, ⌈x/M⌉]`.
+    pub(crate) fn shifted_top_digit_reach(self, negative: u128, positive: u128) -> (u128, u128) {
+        (
+            negative.div_ceil(self.top_weight),
+            positive.div_ceil(self.top_weight),
+        )
+    }
+
     /// `B² + 2`, twelve times `u_B`.
     pub(crate) fn twelve_u(self) -> Option<u128> {
         self.radix.checked_mul(self.radix)?.checked_add(2)

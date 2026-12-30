@@ -1,6 +1,7 @@
 //! Extension seam: projected L2 norm check (#538). Replays a projected-L2
 //! study row through the planner and prints, per level, the planner's form
-//! and bytes beside the row's.
+//! and bytes beside the row's, and whether the planned schedule passes the
+//! trusted-catalog audit.
 //!
 //! ```text
 //! cargo run --release -p akita-planner --features catalog-gen,akita-params/projected-l2 \
@@ -19,13 +20,15 @@ use std::collections::BTreeSet;
 use akita_config::{policy_of, proof_optimized, CommitmentConfig};
 use akita_params::{
     ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode, CommitmentRingDims,
-    PlannedFoldSchedule, PolynomialGroupLayout, ProjectedL2Levels, ProjectedL2Placement,
-    ProjectedResponseDigits, ScheduleLookupKey, SisTableDigest, TerminalResponsePolicyId,
+    CommittedGroupBatchProfile, GroupCommitPhaseParams, PlannedFoldSchedule, PolynomialGroupLayout,
+    ProjectedL2Levels, ProjectedL2Placement, ProjectedResponseDigits, ScheduleLookupKey,
+    SisTableDigest, TerminalResponsePolicyId,
 };
 use akita_planner::{
     find_schedule_replaying, PlannerPolicy, ProjectedL2Replay, ReplayLevel, ReplayOpening,
     ReplayRoot,
 };
+use akita_schedules::ValidatedScheduleCatalog;
 use serde_json::{json, Value};
 
 struct Options {
@@ -152,6 +155,10 @@ fn planned_levels(planned: &PlannedFoldSchedule) -> Vec<Value> {
                 "payload": format!("{:?}", params.payload_mode),
                 "positions_per_block": params.blocks().positions_per_block,
                 "bytes": bytes.get(index),
+                "acceptance_cap": params.projected_l2.as_ref().map(|p| p.response_acceptance_cap.to_string()),
+                "challenge_l2_sq": params.fold_challenge_config().challenge_l2_sq_max().to_string(),
+                "shifts": format!("{:?}", params.projected_l2.as_ref().map(|p| p.shifts)),
+                "witness_abs": planned.schedule.witness_coeff_abs(index).ok().map(|bound| bound.abs()),
             })
         })
         .collect()
@@ -207,7 +214,8 @@ fn replay<Cfg: CommitmentConfig>(
         schedule.potential_b_dimensions = widen(schedule.potential_b_dimensions);
         schedule.potential_d_dimensions = widen(schedule.potential_d_dimensions);
         policy.sis_table_digest = policy.ring_dimension_schedule.sis_table_digest();
-        if policy.sis_table_digest != SisTableDigest::RING32_OUTER_OPENING {
+        // A build without the ring-32 table keeps the current one.
+        if policy.sis_table_digest == SisTableDigest::CURRENT {
             return Err("ring 32 needs the ring-32 SIS table".into());
         }
     }
@@ -248,8 +256,27 @@ fn replay<Cfg: CommitmentConfig>(
     Ok(match planned {
         Ok((planned, objective)) => {
             let estimate = &planned.estimate;
+            let audit = GroupCommitPhaseParams::try_from_params(
+                key.final_group,
+                &planned.schedule.root.params,
+            )
+            .and_then(|final_group| {
+                ValidatedScheduleCatalog::try_new(
+                    Cfg::schedule_family_name(),
+                    [(
+                        CommittedGroupBatchProfile {
+                            final_group,
+                            precommitteds: key.precommitteds.clone(),
+                        },
+                        planned.schedule.clone(),
+                    )],
+                    &policy,
+                    Cfg::ring_challenge_config,
+                )
+            });
             json!({
                 "status": "planned",
+                "audit": audit.map_or_else(|error| format!("{error:?}"), |_| "passed".into()),
                 "seconds": seconds,
                 "unexpressed": unexpressed,
                 "model_bytes": estimate.estimated_proof_payload_bytes().map_err(|error| format!("{error:?}"))?,
