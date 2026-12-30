@@ -234,7 +234,7 @@ fn response_terms<
         }
         let columns: Vec<_> = col_range.map(|col| col_eq.evaluate_index(col)).collect();
         for (row, dst) in row_range.zip(weights.chunks_exact_mut(cols)) {
-            let scale = row_eq.evaluate_index(row) * batch.eta_scale;
+            let scale = row_eq.evaluate_index(row);
             for (weight, &column) in dst.iter_mut().zip(&columns) {
                 *weight = scale.mul_add(column, *weight);
             }

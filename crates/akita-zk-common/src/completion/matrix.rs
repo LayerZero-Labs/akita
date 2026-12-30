@@ -66,9 +66,7 @@ impl<E: Field> TailSetupQueries<E> {
         SetupBatchStatement::new(self.polynomial, self.coefficient_len, claims)
     }
 
-    /// Build the unscaled matrix weights. The prover has already absorbed
-    /// gamma_lin into eta_w, whereas verifier replay multiplies by gamma_lin
-    /// outside the terminal adjoints. Re-expand eta without dividing by gamma.
+    /// Build the setup queries from the unit-scale matrix weights in `batch`.
     #[allow(clippy::too_many_arguments)]
     pub fn new<
         B: Field + CanonicalEncoding,
@@ -103,13 +101,7 @@ impl<E: Field> TailSetupQueries<E> {
         {
             return Err(invalid());
         }
-        let unscaled;
-        let eta = if batch.eta_scale == E::one() {
-            &batch.eta_w
-        } else {
-            unscaled = akita_algebra::eq_evals_prefix(&batch.eta_point, batch.eta_w.len())?;
-            &unscaled
-        };
+        let eta = &batch.eta_w;
         let rows = batch.rows;
         let lift = *eta.get(rows.lift_row).ok_or_else(invalid)?;
         let z = match params.ring_dim {

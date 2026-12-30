@@ -36,7 +36,6 @@ where
     prove_fused_sumcheck_with_weights::<B, F, T, false>(
         instance,
         &projection,
-        instance.gamma_lin,
         z,
         aux,
         a_z_lin,
@@ -45,11 +44,12 @@ where
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn prove_fused_sumcheck_with_weights<B, F, T, const PREWEIGHTED_BINARY: bool>(
+/// Prove the fused sumcheck with a projection the caller already sampled from
+/// `instance.seed_pi`. With `BINARY_AUX`, every `aux` entry must be `0` or
+/// `-1`, and the prover folds it with constant-time masks.
+pub fn prove_fused_sumcheck_with_weights<B, F, T, const BINARY_AUX: bool>(
     instance: &FusedSumcheckInstance<F>,
     projection: &Projection,
-    pad_gamma: F,
     z: &[i32],
     aux: &[i8],
     a_z_lin: &[F],
@@ -95,10 +95,9 @@ where
         Ok((nonce, r))
     };
     let prove = |bind: &mut dyn FnMut([F; 3]) -> Result<(Option<u64>, F), AkitaError>| {
-        prove_rounds::<B, F, PREWEIGHTED_BINARY>(
+        prove_rounds::<B, F, BINARY_AUX>(
             instance,
             projection,
-            pad_gamma,
             z,
             aux,
             a_z_lin,
@@ -153,11 +152,10 @@ where
 fn prove_rounds<
     B: Field + CanonicalEncoding,
     F: ExtField<B> + jolt_field::Unreduced + Fold + 'static,
-    const PREWEIGHTED_BINARY: bool,
+    const BINARY_AUX: bool,
 >(
     instance: &FusedSumcheckInstance<F>,
     projection: &Projection,
-    pad_gamma: F,
     z: &[i32],
     aux: &[i8],
     a_z_lin: &[F],
@@ -169,21 +167,17 @@ fn prove_rounds<
     let nu_aux = instance.nu_aux;
     let nu = instance.nu();
 
-    let pad_z_scale = pad_gamma * (F::one() - instance.tau_grp);
-    let pad_aux_scale = pad_gamma * instance.tau_grp;
+    let gamma_lin = instance.gamma_lin;
+    let pad_z_scale = gamma_lin * (F::one() - instance.tau_grp);
+    let pad_aux_scale = gamma_lin * instance.tau_grp;
     let split_pad_z = tensor_eq_table(&instance.tau_pad[..nu_z])?;
     let split_pad_aux = tensor_eq_table(&instance.tau_pad[..nu_aux])?;
-    let gamma_lin = instance.gamma_lin;
     let active_z_len = instance.active_z_len;
     let active_aux_len = instance.active_aux_len;
 
     let eval_aaux = |idx: usize| -> F {
         let weight = a_aux_lin.get(idx).copied().unwrap_or_else(F::zero);
-        let mut val = if PREWEIGHTED_BINARY {
-            weight
-        } else {
-            gamma_lin * weight
-        };
+        let mut val = gamma_lin * weight;
         if idx >= active_aux_len {
             val += pad_aux_scale * split_pad_aux.evaluate_index(idx);
         }
@@ -198,11 +192,7 @@ fn prove_rounds<
         for (local, slot) in out.iter_mut().enumerate() {
             let idx = start + local;
             if let Some(&value) = a_z_lin.get(idx) {
-                if PREWEIGHTED_BINARY {
-                    *slot += value;
-                } else {
-                    *slot = gamma_lin.mul_add(value, *slot);
-                }
+                *slot = gamma_lin.mul_add(value, *slot);
             }
             if idx >= active_z_len {
                 *slot += pad_z_scale * split_pad_z.evaluate_index(idx);
@@ -231,8 +221,7 @@ fn prove_rounds<
     #[cfg(not(feature = "parallel"))]
     fill_serial(&mut lz_f)?;
 
-    let [y0, y1, y2, y3] =
-        eval_round_zero::<B, F, PREWEIGHTED_BINARY>(instance, z, aux, &lz_f, eval_aaux)?;
+    let [y0, y1, y2, y3] = eval_round_zero::<B, F, BINARY_AUX>(instance, z, aux, &lz_f, eval_aaux)?;
     if y0 + y1 != initial_claim {
         return Err(AkitaError::InvalidInput(
             "fused sumcheck round-0 polynomial does not match initial claim".into(),
@@ -288,7 +277,7 @@ fn prove_rounds<
     fill_pairs(&mut aux_f, &mut laux_f, |p, value, weight| {
         let a = i64::from(aux.get(2 * p).copied().unwrap_or(0));
         let b = i64::from(aux.get(2 * p + 1).copied().unwrap_or(0));
-        *value = if PREWEIGHTED_BINARY {
+        *value = if BINARY_AUX {
             mask_field(binary_fold[0], (a & 1) as u64) + mask_field(binary_fold[1], (b & 1) as u64)
         } else {
             r0.mul_add(
@@ -319,12 +308,7 @@ fn prove_rounds<
                 let start = index << round;
                 let remaining = weights.get(start..).unwrap_or_default();
                 let block = &remaining[..remaining.len().min(1 << round)];
-                let linear = eval_segment_mle_le(0, block, &r_full)?;
-                let linear = if PREWEIGHTED_BINARY {
-                    linear
-                } else {
-                    gamma_lin * linear
-                };
+                let linear = gamma_lin * eval_segment_mle_le(0, block, &r_full)?;
                 Ok::<_, AkitaError>(
                     linear
                         + scale

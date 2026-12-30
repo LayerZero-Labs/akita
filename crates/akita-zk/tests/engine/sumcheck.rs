@@ -234,29 +234,17 @@ fn fused_sumcheck_completeness_across_nu_z_and_aux_orderings() {
         let mut p_tr = new_prover_channel(b"akita-zk-fused-sc-test");
         let (proof, p_ver) =
             prove_fused_sumcheck(&instance, &z, &aux, &a_z_lin, &a_aux_lin, &mut p_tr).unwrap();
-        // The completion path skips the zero Aux suffix, seeds affine
-        // weights with gamma, and uses the binary-only round-zero formula.
-        // The resulting proof and transcript must match the dense path.
+        // The completion path skips the zero Aux suffix and uses the
+        // binary-only round-zero formula. The resulting proof and transcript
+        // must match the dense path.
         let mut compact_tr = new_prover_channel(b"akita-zk-fused-sc-test");
-        let mut scaled = instance.clone();
-        scaled.b_eta *= instance.gamma_lin;
-        scaled.gamma_lin = F::one();
-        let scaled_z: Vec<_> = a_z_lin[..active_z]
-            .iter()
-            .map(|w| *w * instance.gamma_lin)
-            .collect();
-        let scaled_aux: Vec<_> = a_aux_lin[..active_aux]
-            .iter()
-            .map(|w| *w * instance.gamma_lin)
-            .collect();
         let compact = prove_fused_sumcheck_with_weights::<F, F, _, true>(
-            &scaled,
+            &instance,
             &Projection::sample(instance.projection_plan, instance.seed_pi),
-            instance.gamma_lin,
             &z[..active_z],
             &aux[..active_aux],
-            &scaled_z,
-            &scaled_aux,
+            &a_z_lin[..active_z],
+            &a_aux_lin[..active_aux],
             &mut compact_tr,
         )
         .unwrap();

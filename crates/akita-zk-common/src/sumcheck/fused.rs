@@ -56,6 +56,42 @@ pub struct FusedSumcheckInstance<F> {
 }
 
 impl<F: Field> FusedSumcheckInstance<F> {
+    /// Build the completion's fused instance (Section 4.3, step 6). Prover
+    /// and verifier both call this, so `b_eta` comes from the unit-scale
+    /// weights in `batch` on both sides and `gamma_lin` scales them inside
+    /// the sumcheck. `pad` is `tau_grp` followed by `tau_pad`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_completion(
+        projection_plan: ProjectionPlan,
+        seed_pi: [u8; 32],
+        layout: &crate::SigmaWitnessLayout,
+        response: akita_projection::ProjectionResponse,
+        batch: &crate::completion::weights::AffineBatchWeights<F>,
+        lambda: Vec<F>,
+        pad: &[F],
+        tau_aux: Vec<F>,
+        [gamma_lin, zeta]: [F; 2],
+    ) -> Result<Self, AkitaError> {
+        let (&tau_grp, tau_pad) = pad.split_first().ok_or(AkitaError::InvalidProof)?;
+        Ok(Self {
+            projection_plan,
+            seed_pi,
+            active_z_len: layout.n_z,
+            nu_aux: layout.nu_aux,
+            active_aux_len: layout.n_aux,
+            sum_sq_z: response.sum_sq_z,
+            y_pi: response.y,
+            b_eta: batch.b_eta,
+            lambda,
+            tau_grp,
+            tau_pad: tau_pad.to_vec(),
+            tau_aux,
+            gamma_lin,
+            zeta,
+            pow_bits_per_round: FUSED_SUMCHECK_POW_BITS,
+        })
+    }
+
     /// Domain exponent `nu_z` of Group 0 (`[z]`).
     #[inline]
     #[must_use]

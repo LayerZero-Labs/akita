@@ -84,7 +84,7 @@ pub fn eval_verifier_linear_weights<
             };
             let g_t = a_setup.eval_g_outer_transpose_mle_le(
                 &batch.eta_point,
-                batch.eta_scale,
+                F::one(),
                 rows.res_inner_rows_start + blk * block_fa_len,
                 layout.t_hat_res_offset + blk * block_t_len,
                 r_z,
@@ -354,7 +354,6 @@ where
     let (eta, pad) = eta_and_pad
         .split_at_checked(row_layout.b_row)
         .ok_or(AkitaError::InvalidProof)?;
-    let (&tau_grp, tau_pad) = pad.split_first().ok_or(AkitaError::InvalidProof)?;
 
     transcript
         .check_public_grind(TAU_AUX_POW_BITS, proof.tau_aux_nonce)
@@ -393,26 +392,19 @@ where
         alpha_eval,
         prod_claims,
         eta,
-        F::one(),
     )?;
 
-    let fused_instance = FusedSumcheckInstance {
-        projection_plan: params.projection_plan(),
+    let fused_instance = FusedSumcheckInstance::for_completion(
+        params.projection_plan(),
         seed_pi,
-        active_z_len: layout.n_z,
-        nu_aux,
-        active_aux_len: layout.n_aux,
-        sum_sq_z: proj_resp.sum_sq_z,
-        y_pi: proj_resp.y,
-        b_eta: batch.b_eta,
+        layout,
+        proj_resp,
+        &batch,
         lambda,
-        tau_grp,
-        tau_pad: tau_pad.to_vec(),
+        pad,
         tau_aux,
-        gamma_lin,
-        zeta,
-        pow_bits_per_round: FUSED_SUMCHECK_POW_BITS,
-    };
+        [gamma_lin, zeta],
+    )?;
 
     let polynomial = pcs.tail_polynomial(pad_setup.expanded())?;
     let answers = polynomial

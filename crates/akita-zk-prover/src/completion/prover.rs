@@ -44,8 +44,7 @@ fn add_pad_matrix_adjoints<
     let start = batch.rows.pad_rows_start;
     if start.is_multiple_of(D) {
         let (low, high) = batch.eta_point.split_at(D.ilog2() as usize);
-        let eta_scale = batch.eta_scale;
-        let scales = akita_algebra::eq_evals_mapped(high, |w| w * eta_scale)?;
+        let scales = akita_algebra::eq_evals(high)?;
         aligned_transpose::<B, E, D>(
             setup,
             matrix.total_cols,
@@ -125,8 +124,7 @@ pub fn build_prover_linear_weights<
                 let block_fa_len = rank * d;
                 let log_d = d.trailing_zeros() as usize;
                 let (lo, hi) = batch.eta_point.split_at(log_d);
-                let eta_scale = batch.eta_scale;
-                let eq_hi = akita_algebra::eq_evals_mapped(hi, |w| w * eta_scale)?;
+                let eq_hi = akita_algebra::eq_evals(hi)?;
                 // The row index starts at zero; the low log2(d) bits
                 // are shared by every row of every inner residual block.
                 let mut row_bases = vec![F::zero(); rank * block_w_len];
@@ -562,9 +560,7 @@ where
     let eta_and_pad = transcript
         .challenge_vector(row_layout.b_row + 1 + nu)
         .map_err(|_| AkitaError::InvalidProof)?;
-    let eta = &eta_and_pad[..row_layout.b_row];
-    let tau_grp = eta_and_pad[row_layout.b_row];
-    let tau_pad = eta_and_pad[row_layout.b_row + 1..].to_vec();
+    let (eta, pad) = eta_and_pad.split_at(row_layout.b_row);
 
     let tau_aux_nonce = transcript
         .public_grind(TAU_AUX_POW_BITS)
@@ -579,8 +575,6 @@ where
     let gz = transcript
         .challenge_vector(2)
         .map_err(|_| AkitaError::InvalidProof)?;
-    let gamma_lin = gz[0];
-    let zeta = gz[1];
 
     // 5. Build exact batched affine weights (a_z_lin, a_aux_lin, b_eta).
     let prod_claims = prod_verif.as_ref().map(|(v_prod, pv)| ProdTerminalClaims {
@@ -602,7 +596,6 @@ where
         alpha_eval,
         prod_claims,
         eta,
-        gamma_lin,
     )?;
     let (a_z_lin, a_aux_lin) = build_prover_linear_weights(
         &batch,
@@ -616,28 +609,21 @@ where
     )?;
 
     // 6. Run single fused nu-round degree-3 sumcheck.
-    let fused_instance = FusedSumcheckInstance {
+    let fused_instance = FusedSumcheckInstance::for_completion(
         projection_plan,
         seed_pi,
-        active_z_len: layout.n_z,
-        nu_aux,
-        active_aux_len: layout.n_aux,
-        sum_sq_z: proj_resp.sum_sq_z,
-        y_pi: proj_resp.y,
-        b_eta: batch.b_eta,
+        layout,
+        proj_resp,
+        &batch,
         lambda,
-        tau_grp,
-        tau_pad,
+        pad,
         tau_aux,
-        gamma_lin: F::one(),
-        zeta,
-        pow_bits_per_round: FUSED_SUMCHECK_POW_BITS,
-    };
+        [gz[0], gz[1]],
+    )?;
     let (fused_sumcheck, fused_verif) =
         crate::sumcheck::prove_fused_sumcheck_with_weights::<B, F, T, true>(
             &fused_instance,
             &projection,
-            gamma_lin,
             &sigma_out.z,
             &sigma_out.aux,
             &a_z_lin,

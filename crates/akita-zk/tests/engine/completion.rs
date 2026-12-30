@@ -343,7 +343,6 @@ fn check_completion<
             F::from_u64(11),
             Some(prod_claims),
             &eta,
-            F::one(),
         )
         .unwrap();
         let weights = |threads| {
@@ -735,7 +734,6 @@ fn fused_shared_matrix_scan_matches_individual_adjoints() {
             F::from_u64(11),
             None,
             &eta,
-            F::one(),
         )
         .unwrap();
         let r_z: Vec<_> = (0..layout.n_z.next_power_of_two().trailing_zeros())
@@ -1056,7 +1054,6 @@ fn check_tail_queries<
             random(),
             None,
             &eta,
-            E::one(),
         )
         .unwrap();
         let (z, aux) =

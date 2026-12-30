@@ -100,11 +100,13 @@ impl AffineRowLayout {
 }
 
 /// Shared row-weight breakdown computed from `eta` (small, `O(num_rows)` where `num_rows ~ 2000..5000`).
+///
+/// The weights carry unit scale. The fused sumcheck multiplies them, and
+/// `b_eta`, by `gamma_lin`.
 pub struct AffineBatchWeights<F: Field> {
     pub rows: AffineRowLayout,
     pub eta_w: Vec<F>,
     pub eta_point: Vec<F>,
-    pub eta_scale: F,
     pub b_eta: F,
     /// Combined weights on `first_msg` (`f_res_inner || f_res_outer || f_pad || e0 || e1 || e2`), length `layout.first_msg_len`.
     pub first_msg_weights: Vec<F>,
@@ -266,7 +268,6 @@ pub fn compute_affine_batch_weights<
     alpha_eval: F,
     prod_claims: Option<ProdTerminalClaims<'_, F>>,
     eta: &[F],
-    eta_scale: F,
 ) -> Result<AffineBatchWeights<F>, AkitaError> {
     // Reject mismatched commitments before indexing rows or combining payloads
     // with zip, which would silently discard a missing or extra coefficient.
@@ -291,8 +292,7 @@ pub fn compute_affine_batch_weights<
             actual: eta.len(),
         });
     }
-    let mut eta_w = eq_evals_prefix(eta, rows.num_rows)?;
-    eta_w.iter_mut().for_each(|weight| *weight *= eta_scale);
+    let eta_w = eq_evals_prefix(eta, rows.num_rows)?;
 
     let c_ring = challenge.to_ring::<F>();
     let c_sq = c_ring * c_ring;
@@ -455,7 +455,6 @@ pub fn compute_affine_batch_weights<
         rows,
         eta_w,
         eta_point: eta.to_vec(),
-        eta_scale,
         b_eta,
         first_msg_weights,
         theta_weights,
@@ -835,7 +834,6 @@ mod tests {
             E::zero(),
             None,
             &vec![E::zero(); rows.b_row],
-            E::zero(),
         );
         assert!(matches!(result, Err(AkitaError::InvalidSetup(_))));
     }
@@ -862,7 +860,6 @@ mod tests {
             E::zero(),
             None,
             &eta,
-            E::zero(),
         )
     }
 
