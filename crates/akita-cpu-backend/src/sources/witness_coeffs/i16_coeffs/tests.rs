@@ -92,7 +92,7 @@ fn the_16_bit_first_bind_folds_the_lifted_cells() {
 type Readings = (
     Vec<F>,
     (CyclotomicRing<F, D>, Vec<CyclotomicRing<F, D>>),
-    Vec<crate::opaque::FoldResponse>,
+    Vec<crate::opaque::DecomposeFoldWitness>,
     Vec<Vec<CyclotomicRing<F, D>>>,
     Vec<Vec<CyclotomicRing<F, D>>>,
 );

@@ -5,10 +5,10 @@ use crate::arithmetic::coefficient_packing::{
 };
 use crate::commitment::{SignedBlocks, SignedValues};
 use crate::opaque::{
-    CpuBackend, CpuFoldResponses, DecomposeFoldBatchPlan, DecomposeFoldPlan, DecomposeFoldWitness,
-    FoldResponse, OpeningBatchKernel, OpeningFoldKernel, OpeningFoldOutput, OpeningFoldPlan,
-    SubringCoefficientPackingBatchKernel, SubringCoefficientPackingPartials,
-    SubringCoefficientPackingPlan,
+    aggregate_decompose_fold_witnesses, CpuBackend, CpuFoldResponses, DecomposeFoldBatchPlan,
+    DecomposeFoldPlan, DecomposeFoldWitness, OpeningBatchKernel, OpeningFoldKernel,
+    OpeningFoldOutput, OpeningFoldPlan, SubringCoefficientPackingBatchKernel,
+    SubringCoefficientPackingPartials, SubringCoefficientPackingPlan,
 };
 use crate::sources::block_digits::evaluate::{evaluate_and_fold_base, evaluate_and_fold_ring};
 use crate::sources::block_digits::{DigitShape, RingValueSource, RingValues};
@@ -238,7 +238,7 @@ fn fold_chunks<F, St, const D: usize>(
     ranges: &[Range<usize>],
     positions: usize,
     shape: DigitShape,
-) -> Result<Vec<FoldResponse>, AkitaError>
+) -> Result<Vec<DecomposeFoldWitness>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     St: SignedStorage,
@@ -260,7 +260,7 @@ fn fold_batch_polynomial<F, const D: usize>(
     live_blocks: usize,
     positions: usize,
     shape: DigitShape,
-) -> Result<FoldResponse, AkitaError>
+) -> Result<DecomposeFoldWitness, AkitaError>
 where
     F: Field + CanonicalEncoding,
 {
@@ -346,7 +346,7 @@ where
         }
         with_source!(blocks, source => {
             let rows = fold_chunks::<F, _, D>(&source, plan.challenges, std::slice::from_ref(&(0..live_blocks)), plan.num_positions_per_block, DigitShape { num_digits: plan.num_digits, log_basis: plan.log_basis })?;
-            rows.into_iter().next().ok_or_else(|| AkitaError::Internal("signed block fold omitted its output".into()))?.into_narrow()
+            rows.into_iter().next().ok_or_else(|| AkitaError::Internal("signed block fold omitted its output".into()))
         })
     }
 }
@@ -415,9 +415,9 @@ where
                     let responses = window.iter().map(&fold).collect::<Vec<_>>();
                     responses
                 });
-                Ok(CpuFoldResponses::from_global(FoldResponse::sum::<D>(
-                    folded,
-                )?))
+                Ok(CpuFoldResponses::sparse(
+                    aggregate_decompose_fold_witnesses::<D>(folded)?,
+                ))
             }
             DecomposeFoldBatchPlan::SparseChunked {
                 challenges,
@@ -436,10 +436,10 @@ where
                         chunk.push(Ok(witness));
                     }
                 }
-                CpuFoldResponses::from_chunks::<D>(
+                CpuFoldResponses::chunked::<D>(
                     by_chunk
                         .into_iter()
-                        .map(FoldResponse::sum::<D>)
+                        .map(aggregate_decompose_fold_witnesses::<D>)
                         .collect::<Result<Vec<_>, _>>()?,
                 )
             }
@@ -492,7 +492,6 @@ where
 mod tests {
     use super::*;
     use crate::commitment::SignedBlockDecoder;
-    use crate::opaque::aggregate_decompose_fold_witnesses;
     use jolt_field::Prime128Offset6A23801F as F;
     use jolt_field::Ring;
 
@@ -753,10 +752,7 @@ mod tests {
                 .collect::<Vec<_>>();
             let [batch, one_by_one] = batch_and_one_by_one(wide_sources, &challenges, 2);
             assert_eq!(batch, one_by_one);
-            assert_eq!(
-                batch.unwrap().global.into_narrow().unwrap().row_count(),
-                2 * POSITIONS
-            );
+            assert_eq!(batch.unwrap().global.row_count(), 2 * POSITIONS);
 
             let tables = i8_tables(count);
             let decoders = tables.iter().cloned().map(TableDecoder).collect::<Vec<_>>();

@@ -197,8 +197,7 @@ pub struct ProverCapacity {
     pub cell_abs: u64,
     /// The readers with a kernel for packed cells only.
     pub packed_only_consumers: &'static [WitnessConsumer],
-    /// Largest magnitude of the integer a fold response is accumulated and
-    /// carried in.
+    /// Largest magnitude of the integer a fold response is accumulated in.
     pub response_abs: u128,
     /// Whether the backend multiplies an inner matrix exactly by signed
     /// values of magnitude at most the given bound.
@@ -215,9 +214,6 @@ pub const PROVER_CAPACITY: ProverCapacity = ProverCapacity {
     exact_product_fits: portable_exact_product_fits,
 };
 
-const ACCEPTED: &str = "an honest accepted fold response";
-const BLOCK: &str = "one block's worst-case fold contribution";
-
 /// `root fold` or `recursive fold {index}` for nonterminal fold `level`, the
 /// root at level 0.
 pub(super) fn nonterminal_fold_label(level: usize) -> String {
@@ -230,8 +226,8 @@ pub(super) fn nonterminal_fold_label(level: usize) -> String {
 impl ProverCapacity {
     /// The part of [`FoldSchedule::validate_fold_response_capacity`] that
     /// reads one nonterminal fold, at `level` (the root at 0) and reading the
-    /// witness `predecessor` names: its accepted response and one block's
-    /// contribution within the response carrier, the witness it emits within
+    /// witness `predecessor` names: its worst-case honest response within the
+    /// response accumulator, the witness it emits within
     /// the widest cell store and, past the packed range, read by no
     /// digit-range prover of its own, its witness digits on the `i8` kernel,
     /// its shifted opening and inner-image digits within the balanced range
@@ -250,13 +246,9 @@ impl ProverCapacity {
     ) -> Result<WitnessCoeffBound, AkitaError> {
         let fold = nonterminal_fold_label(level);
         let predecessor_coeff_abs = predecessor.witness_coeff_abs()?;
-        let accepted = params.accepted_fold_response_abs(predecessor_coeff_abs)?;
-        if accepted > self.response_abs {
-            return Err(self.over_carrier(&fold, ACCEPTED, accepted));
-        }
-        let block = params.block_contribution_abs(predecessor_coeff_abs)?;
-        if block > self.response_abs {
-            return Err(self.over_carrier(&fold, BLOCK, block));
+        let response = params.fold_response_abs(predecessor_coeff_abs)?;
+        if response > self.response_abs {
+            return Err(self.over_accumulator(&fold, response));
         }
         let witness = params.witness_coeff_abs(predecessor_coeff_abs)?;
         if !witness.fits_cells(self.cell_abs) {
@@ -366,13 +358,14 @@ impl ProverCapacity {
         self.exact_commit(&committer, inner, Some(committed))
     }
 
-    /// The admission of the terminal fold's response, one block of which
-    /// must stay within the response carrier at the producer's witness
-    /// bound `witness_abs` ([`FoldSchedule::validate_fold_response_capacity`]).
+    /// The admission of the terminal fold's response, whose worst case over
+    /// every live block must stay within the response accumulator at the
+    /// producer's witness bound `witness_abs`
+    /// ([`FoldSchedule::validate_fold_response_capacity`]).
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::UnsupportedSchedule`] over the carrier, and
+    /// Returns [`AkitaError::UnsupportedSchedule`] over the accumulator, and
     /// [`AkitaError::InvalidSetup`] when the bound overflows.
     pub fn admit_terminal_response(
         &self,
@@ -380,23 +373,23 @@ impl ProverCapacity {
         extension_degree: usize,
         witness_abs: u64,
     ) -> Result<(), AkitaError> {
-        let block = response_abs(
-            1,
+        let response = response_abs(
+            terminal.blocks.live_blocks,
             1,
             &terminal.fold_challenge_config,
             terminal.d_a(),
             terminal.committed_source_abs(extension_degree, witness_abs)?,
         )?;
-        if block > self.response_abs {
-            return Err(self.over_carrier("terminal fold", BLOCK, block));
+        if response > self.response_abs {
+            return Err(self.over_accumulator("terminal fold", response));
         }
         Ok(())
     }
 
-    fn over_carrier(&self, fold: &str, bound: &str, abs: u128) -> AkitaError {
+    fn over_accumulator(&self, fold: &str, abs: u128) -> AkitaError {
         AkitaError::UnsupportedSchedule(format!(
-            "{fold}: {bound} can reach {abs} in absolute value, above the prover backend's \
-             response carrier {}",
+            "{fold}: an honest fold response can reach {abs} in absolute value, above the \
+             prover backend's response accumulator {}",
             self.response_abs
         ))
     }
@@ -702,45 +695,11 @@ impl CommittedGroupParams {
         Ok(max)
     }
 
-    /// Largest absolute coefficient of a response of this fold that its
-    /// honest prover can have accepted, over its groups.
-    ///
-    /// A group's accepted response is within both its worst case and the
-    /// range the fold acceptance check enforces on each chunk response. A
-    /// chunked fold also carries the sum of its chunk responses. The own
-    /// group of a projected-L2 fold accepts on `Σ_i ‖z^{(i)}‖² ≤ Z_acc`
-    /// instead, with no digit range: the sum of its `C` chunk responses is
-    /// within `min(β_∞, ⌊√(C·Z_acc)⌋)`
-    /// ([`ProjectedL2Params::accepted_response_coeff_abs`]).
-    ///
-    /// [`ProjectedL2Params::accepted_response_coeff_abs`]: crate::ProjectedL2Params::accepted_response_coeff_abs
-    fn accepted_fold_response_abs(
-        &self,
-        predecessor_coeff_abs: Option<u64>,
-    ) -> Result<u128, AkitaError> {
-        let num_chunks = self.witness_chunk.num_chunks.max(1) as u128;
-        let digit_range_abs = |group: &GroupOpenPhaseParams, source_coeff_abs| {
-            let (negative, positive) = group.fold_acceptance_digit_bounds();
-            Ok(
-                group_response_abs(group, group.num_live_blocks(), source_coeff_abs)?
-                    .min(negative.max(positive).saturating_mul(num_chunks)),
-            )
-        };
-        let Some(stored) = &self.projected_l2 else {
-            return self.max_over_groups(predecessor_coeff_abs, digit_range_abs);
-        };
-        let own = self.own_group();
-        let accepted_sum = stored
-            .accepted_response_coeff_abs(self.witness_chunk.num_chunks)
-            .ok_or_else(overflow)?;
-        let own_abs = group_response_abs(
-            own,
-            own.num_live_blocks(),
-            self.own_source_abs(predecessor_coeff_abs)?,
-        )?
-        .min(accepted_sum);
-        self.preceding_group_iter().try_fold(own_abs, |max, group| {
-            Ok(max.max(digit_range_abs(group, inner_digit_abs(group)?)?))
+    /// Worst-case absolute coefficient of an honest fold response of this
+    /// fold, over its groups and every live block.
+    fn fold_response_abs(&self, predecessor_coeff_abs: Option<u64>) -> Result<u128, AkitaError> {
+        self.max_over_groups(predecessor_coeff_abs, |group, source_coeff_abs| {
+            group_response_abs(group, group.num_live_blocks(), source_coeff_abs)
         })
     }
 
@@ -1008,17 +967,6 @@ impl CommittedGroupParams {
                 AkitaError::InvalidSetup("projected L2 witness bound overflows u64".into())
             })
     }
-
-    /// Largest worst-case contribution of one block to a response of this
-    /// fold, over its groups.
-    fn block_contribution_abs(
-        &self,
-        predecessor_coeff_abs: Option<u64>,
-    ) -> Result<u128, AkitaError> {
-        self.max_over_groups(predecessor_coeff_abs, |group, source_coeff_abs| {
-            group_response_abs(group, 1, source_coeff_abs)
-        })
-    }
 }
 
 impl FoldSchedule {
@@ -1118,8 +1066,7 @@ impl FoldSchedule {
     /// successor's committed source cells ([`WitnessCoeffBound::committed_source`])
     /// must fit the widest cell store, a witness whose cells leave the packed
     /// range must reach no reader with a kernel for packed cells only, and an
-    /// honest fold must stay within the response carrier, in a response its
-    /// prover accepted and in one block's contribution to a response. Neither
+    /// honest fold response must stay within the response accumulator. Neither
     /// the inner basis that commits a witness nor the radix of a fold's
     /// response digits is a further limit: the CPU backend commits a cell past
     /// the basis as it is, and stores a response digit of any radix in a
@@ -1129,16 +1076,13 @@ impl FoldSchedule {
     /// dishonest one. A witness is bounded by
     /// [`CommittedGroupParams::witness_coeff_abs`]. A group's response is
     /// bounded by the worst-case ring-product envelope
-    /// `sis::fold_witness_beta_inf`, the one the planner sizes responses
-    /// with, and by the range the fold acceptance check admits, or on a
-    /// projected-L2 fold by `min(β_∞, ⌊√Z_acc⌋)`; one block's contribution is
-    /// bounded by the same envelope at one block. The envelope's source bound
-    /// is the balanced digit bound of the inner basis for the root's groups
-    /// and for a setup prefix, and the predecessor's witness bound for a
-    /// recursive fold's own group and for the terminal fold, doubled under
-    /// the tensor subfield projection. A terminal response is accepted only
-    /// within its cell width, at most [`crate::TERMINAL_I32_CELL_LIMIT`]
-    /// (below `i32::MAX`), so the terminal fold is checked for one block only.
+    /// `sis::fold_witness_beta_inf` over every live block, the one the
+    /// planner sizes responses with. Its source bound is the balanced digit
+    /// bound of the inner basis for the root's groups and for a setup prefix,
+    /// and the predecessor's witness bound for a recursive fold's own group
+    /// and for the terminal fold, doubled under the tensor subfield
+    /// projection. The CPU backend accumulates every fold in `i32` cells, so
+    /// the whole worst case must fit, not only an accepted response.
     ///
     /// A native root does not run the root fold checked here, and its first
     /// successor reads the native root's digits; `audit_native_root` keeps
@@ -1162,10 +1106,7 @@ impl FoldSchedule {
     /// proof starts.
     ///
     /// A prover backend calls this at admission with its [`ProverCapacity`];
-    /// the CPU backend's is [`PROVER_CAPACITY`]. The worst case over every
-    /// block is no limit: the CPU backend accumulates in narrow cells only
-    /// over block ranges, at least one block long, that the same envelope
-    /// certifies, and sums the ranges exactly. This is not part of
+    /// the CPU backend's is [`PROVER_CAPACITY`]. This is not part of
     /// [`Self::validate_structure`]: the verifier carries no such integer, so
     /// one backend's capacity must not decide which schedules verify.
     ///

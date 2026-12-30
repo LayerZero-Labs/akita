@@ -1005,7 +1005,7 @@ fn a_terminal_after_a_projected_level_fits_the_pool_exhaustion_margin() {
 
 /// The fold reading a projected-L2 witness is admitted at the witness's
 /// bound: from a `2^28`-bounded source its responses exceed the prover's
-/// `i32` response carrier (`ProverCapacity::admit_fold`), so no fold reads it,
+/// `i32` fold accumulator (`ProverCapacity::admit_fold`), so no fold reads it,
 /// while a source at the balanced bound of its basis is read.
 #[test]
 fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {

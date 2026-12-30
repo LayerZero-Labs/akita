@@ -7,8 +7,6 @@ use crate::{
     TerminalFoldParams, TerminalSource, TERMINAL_I32_CELL_LIMIT,
 };
 
-const I32_CAPACITY: u128 = i32::MAX as u128;
-
 /// The widest shipped root: 16-bit inner digits, 2048 live blocks, one
 /// polynomial, challenge L1 norm 31.
 fn widest_shipped_root() -> CommittedGroupParams {
@@ -264,36 +262,6 @@ fn projected_digit_planes_bound_the_top_plane_by_the_response() {
     // Under the acceptance cap 2^30 the response is at most 2^15.
     let capped = lp.projected_cell_bounds(Some(1 << 14)).unwrap().unwrap();
     assert_eq!(capped.parts, vec![4, (32_768 + 4) / 8]);
-}
-
-#[test]
-fn a_projected_level_accepts_within_its_acceptance_cap_not_a_digit_range() {
-    let (_, lp) = projected(1);
-    // One balanced radix-8 digit reaches at most 4; the projected level's
-    // response reaches `min(β_∞, 2^15)`: 51·4 at the root, 2^15 under a
-    // predecessor bound of 2^14.
-    assert_eq!(lp.accepted_fold_response_abs(None).unwrap(), 51 * 4);
-    assert_eq!(
-        lp.accepted_fold_response_abs(Some(1 << 14)).unwrap(),
-        1 << 15
-    );
-}
-
-#[test]
-fn a_chunked_projected_level_bounds_the_sum_of_its_chunk_responses() {
-    let (_, mut lp) = projected(1);
-    lp.projected_l2.as_mut().unwrap().response_acceptance_cap = 1 << 61;
-    // `β_∞ = 51·2^26` is above `2^31`, so the acceptance cap binds.
-    let predecessor = Some(1 << 26);
-    // One chunk's response is at most `⌊√2^61⌋`, within `i32`.
-    let one_chunk = lp.accepted_fold_response_abs(predecessor).unwrap();
-    assert_eq!(one_chunk, 1_518_500_249);
-    assert!(one_chunk <= PROVER_CAPACITY.response_abs);
-    // The sum of two chunk responses reaches `⌊√2^62⌋ = 2^31`, past it.
-    lp.witness_chunk.num_chunks = 2;
-    let two_chunks = lp.accepted_fold_response_abs(predecessor).unwrap();
-    assert_eq!(two_chunks, 1 << 31);
-    assert!(two_chunks > PROVER_CAPACITY.response_abs);
 }
 
 #[test]
@@ -692,32 +660,6 @@ fn a_wide_witness_reaches_no_reader_without_a_wide_kernel() {
             1
         ),
         WitnessConsumer::DigitRange
-    );
-}
-
-#[test]
-fn accepted_response_is_capped_by_the_acceptance_range() {
-    let mut params = widest_shipped_root();
-    params.own_group_mut().profile.group = PolynomialGroupLayout::new(20, 3);
-    assert!(own_worst_response(&params, None) > I32_CAPACITY);
-
-    // Three balanced base-2^8 digits reach at most 128 * (1 + 2^8 + 2^16).
-    let opening = &mut params.own_group_mut().opening;
-    opening.log_basis_open = 8;
-    opening.num_digits_fold = 3;
-    let accepted = params.accepted_fold_response_abs(None).unwrap();
-    assert_eq!(accepted, 128 * (1 + 256 + 65_536));
-
-    params.witness_chunk.num_chunks = 8;
-    assert_eq!(
-        params.accepted_fold_response_abs(None).unwrap(),
-        8 * accepted
-    );
-
-    params.own_group_mut().opening.num_digits_fold = 5;
-    assert_eq!(
-        params.accepted_fold_response_abs(None).unwrap(),
-        own_worst_response(&params, None)
     );
 }
 

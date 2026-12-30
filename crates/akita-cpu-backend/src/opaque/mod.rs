@@ -73,7 +73,6 @@ pub(crate) use contracts::{
     TerminalFoldResponseKernel,
 };
 pub use decompose_fold::DecomposeFoldWitness;
-pub(crate) use decompose_fold::{sparse_challenge_norms, FoldAccumulatorRanges, FoldResponse};
 pub(crate) use eor_plans::{
     PreparedWitnessOpening, ValidatedWitnessEorPlan, ValidatedWitnessOpeningPlan,
 };
