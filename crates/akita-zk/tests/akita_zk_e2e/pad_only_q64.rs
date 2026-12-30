@@ -18,13 +18,14 @@ fn q64_ext2_real_pcs_pad_only_rejects_tampering() {
         };
         // The layout fixes the response bound, so a setup without a
         // completion PCS sizes the completion groups.
-        let sizing = AkitaZkSetup::<Q64Ext2Profile, ()>::new(pad(), None, ()).unwrap();
+        let sizing = AkitaZkSetup::<Q64Ext2Profile, ()>::new(pad(), &layout, None, ()).unwrap();
         let (shape, sigma) = (sizing.layout(), sizing.sigma_params());
         assert_eq!(shape.n_aux, 302_976);
         assert_eq!(shape.nu_aux, 19);
         let plan = sigma.projection_plan();
         let pcs = q64_completion(plan.nu_z() as usize, shape.nu_aux);
-        let prover = AkitaZkSetup::<Q64Ext2Profile, _>::new(pad(), None, pcs.prover_pcs()).unwrap();
+        let prover =
+            AkitaZkSetup::<Q64Ext2Profile, _>::new(pad(), &layout, None, pcs.prover_pcs()).unwrap();
         let domain = b"q64-ext2-real-pad-only";
         let mut tr = new_prover_channel(domain);
         let mut rng = ChaCha20Rng::from_seed([13; 32]);

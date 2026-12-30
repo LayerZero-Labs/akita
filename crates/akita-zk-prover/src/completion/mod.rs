@@ -9,6 +9,7 @@ use akita_params::BasisMode;
 use akita_projection::ProjectionResponse;
 use akita_serialization::{AkitaDeserialize, AkitaSerialize, Valid};
 use akita_types::{CommittedGroup, FpExtEncoding, OpeningClaims, PolynomialGroupClaims};
+use akita_zk_common::backend::ProfileSetup;
 use akita_zk_common::completion::adjoint::*;
 use akita_zk_common::completion::weights::*;
 use akita_zk_common::completion::*;

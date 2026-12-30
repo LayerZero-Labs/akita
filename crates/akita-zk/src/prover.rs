@@ -12,7 +12,7 @@ use jolt_field::{
     AdditiveGroup, CanonicalEncoding, ExtField, Fold, MulBaseUnreduced, PseudoMersenne, Ring,
     Unreduced,
 };
-use jolt_zk::masking::{PadLayout, ZkError};
+use jolt_zk::masking::ZkError;
 use rand_core::{CryptoRng, RngCore};
 
 /// Prove a standalone Akita ZK opening against the supplied clear verifier.
@@ -37,7 +37,6 @@ pub fn prove_standalone_zk_opening<
     opening: SelectedProverOpeningData<'_, Cfg::ExtField, B::CommitmentHandle, Cfg::Field>,
     statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
     evaluations: &[Cfg::ExtField],
-    pad_layout: &PadLayout,
     akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N, S>,
     basis: BasisMode,
     rng: &mut R,
@@ -85,7 +84,6 @@ where
         prefixes,
         opening,
         evaluations,
-        pad_layout,
         akita_zk_setup,
         basis,
         rng,
@@ -94,8 +92,6 @@ where
             let result = akita_zk_verifier::lower_proved_standalone_prefix(
                 verifier,
                 statement,
-                evaluations.len(),
-                pad_layout,
                 akita_zk_setup,
                 prefix,
                 basis,

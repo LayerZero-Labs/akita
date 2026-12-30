@@ -11,6 +11,7 @@ use akita_types::{
     CommittedGroup, FpExtEncoding, GroupBatchStatement, OpeningClaims, PolynomialGroupClaims,
 };
 use akita_verifier::{AkitaVerifier, SetupPolicy};
+use akita_zk_common::backend::ProfileSetup;
 use akita_zk_common::completion::adjoint::*;
 use akita_zk_common::completion::weights::*;
 use akita_zk_common::completion::*;

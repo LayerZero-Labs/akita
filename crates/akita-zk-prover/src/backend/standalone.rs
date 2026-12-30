@@ -76,7 +76,6 @@ pub fn prove_standalone_zk_opening<
     prefixes: &SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
     opening: SelectedProverOpeningData<'_, Cfg::ExtField, B::CommitmentHandle, Cfg::Field>,
     evaluations: &[Cfg::ExtField],
-    pad_layout: &PadLayout,
     akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N, S>,
     basis: BasisMode,
     rng: &mut R,
@@ -142,8 +141,12 @@ where
 
     // 1. Commit pads on the shared transcript.
     let mut p_tr = new_prover_channel(domain);
-    let (mut pads, pad_commitment) =
-        commit_pads(akita_zk_setup.pad_setup(), pad_layout, &mut p_tr, rng)?;
+    let (mut pads, pad_commitment) = commit_pads(
+        akita_zk_setup.pad_setup(),
+        akita_zk_setup.pad_layout(),
+        &mut p_tr,
+        rng,
+    )?;
 
     // 2. Mask polynomial evaluations and bind them on the same transcript.
     let (masked_openings, masked_evals) =

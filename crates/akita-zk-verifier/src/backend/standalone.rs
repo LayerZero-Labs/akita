@@ -13,7 +13,8 @@ use jolt_zk::masking::{CommittedPadsView, ResidualRows};
 ///
 /// Replay the masked prefix, check that it consumed every pad, and verify
 /// the residual proof and two-group opening on the same transcript. Reject
-/// any unread prefix bytes before returning success.
+/// any unread prefix bytes before returning success. The statement fixes the
+/// number of masked evaluations and the setup fixes the pad layout.
 ///
 /// The caller supplies a decoded proof. Before decoding untrusted input,
 /// bound the encoded size and collection lengths using the trusted setup
@@ -31,8 +32,6 @@ pub fn verify_standalone_zk_opening<
     domain: &[u8],
     verifier: &AkitaVerifier<Cfg>,
     statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
-    num_polys: usize,
-    pad_layout: &PadLayout,
     akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N, S>,
     proof: &StandaloneZkOpeningProof<Cfg::Field, Pcs::Commitment, Pcs::OpeningProof, Cfg::ExtField>,
     basis: BasisMode,
@@ -50,8 +49,7 @@ where
     let mut v_tr = new_verifier_channel(domain, &proof.masked_prefix_narg);
     let (relation, residual_cm) = lower_prefix(
         verifier,
-        num_polys,
-        pad_layout,
+        num_masked_evals(&statement)?,
         akita_zk_setup,
         &proof.prefix(),
         &mut v_tr,
@@ -62,7 +60,6 @@ where
     VerifierBackend::verify_residual_inner(
         akita_zk_setup,
         &relation,
-        pad_layout,
         &proof.pad_commitment.payload,
         Some(&residual_cm),
         &proof.akita_zk_proof,
@@ -73,6 +70,20 @@ where
 }
 
 type ResidualStatement<F, E> = (ResidualRelation<E>, ResidualCommitment<F, E>);
+
+// One masked evaluation per claimed polynomial.
+fn num_masked_evals<E: Clone, F: akita_algebra::Field>(
+    statement: &GroupBatchStatement<'_, E, F>,
+) -> Result<usize, ZkError> {
+    statement
+        .claims()
+        .groups()
+        .iter()
+        .try_fold(0usize, |n, group| n.checked_add(group.num_evaluations()))
+        .ok_or(ZkError::InvalidLayout {
+            reason: "claimed polynomial count overflows usize",
+        })
+}
 
 /// Lower the local prover's prefix using its folded Stage 2 oracle weights,
 /// or recompute the weights when the prover exported none.
@@ -93,8 +104,6 @@ pub fn lower_proved_standalone_prefix<
 >(
     verifier: &AkitaVerifier<Cfg>,
     statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
-    num_polys: usize,
-    pad_layout: &PadLayout,
     akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N, S>,
     prefix: &StandaloneZkPrefix<'_, Cfg::Field, Cfg::ExtField>,
     basis: BasisMode,
@@ -112,8 +121,7 @@ where
 {
     lower_prefix(
         verifier,
-        num_polys,
-        pad_layout,
+        num_masked_evals(&statement)?,
         akita_zk_setup,
         prefix,
         transcript,
@@ -153,7 +161,6 @@ fn lower_prefix<
 >(
     verifier: &AkitaVerifier<Cfg>,
     num_polys: usize,
-    pad_layout: &PadLayout,
     akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N, S>,
     prefix: &StandaloneZkPrefix<'_, Cfg::Field, Cfg::ExtField>,
     transcript: &mut VerifierChannel<'_>,
@@ -188,7 +195,7 @@ where
     let compressor = residual_setup.u_res_compression();
     if prefix.masked_evals.len() != num_polys {
         return Err(ZkError::InvalidLayout {
-            reason: "masked evaluation count differs from num_polys",
+            reason: "masked evaluation count differs from the claimed polynomial count",
         });
     }
 
@@ -198,6 +205,7 @@ where
             reason: "compressed pad commitment payload length mismatch",
         });
     }
+    let pad_layout = akita_zk_setup.pad_layout();
     let mut pads_view = receive_pad_commitment(
         akita_zk_setup.pad_setup(),
         pad_layout,

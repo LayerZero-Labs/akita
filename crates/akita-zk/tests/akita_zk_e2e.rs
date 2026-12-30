@@ -247,7 +247,7 @@ fn build_pad_only_relation(
 struct PadOnlySetup {
     expanded: Arc<AkitaExpandedSetup<F>>,
     params: PadCommitmentParams,
-    operand_pads: Vec<PadIndex>,
+    layout: PadLayout,
 }
 
 impl PadOnlySetup {
@@ -266,7 +266,7 @@ impl PadOnlySetup {
         Self {
             expanded,
             params,
-            operand_pads: layout.operand_pads.clone(),
+            layout: layout.clone(),
         }
     }
 
@@ -278,10 +278,10 @@ impl PadOnlySetup {
         let pad = PadCommitmentSetup::from_expanded(
             Arc::clone(&self.expanded),
             self.params,
-            self.operand_pads.clone(),
+            self.layout.operand_pads.clone(),
         )
         .unwrap();
-        AkitaZkSetup::<Q128Profile, Pcs>::new(pad, None, pcs).unwrap()
+        AkitaZkSetup::<Q128Profile, Pcs>::new(pad, &self.layout, None, pcs).unwrap()
     }
 }
 

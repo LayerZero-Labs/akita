@@ -439,8 +439,10 @@ pub fn build_prover_linear_weights<
 }
 
 /// Execute the prover side of Whiteout's unexpanded two-group clear completion
-/// (Section 4.3) in the exact Fiat-Shamir transcript order.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// (Section 4.3) in the exact Fiat-Shamir transcript order. The setup
+/// supplies the commitment setups, the witness layout derived from them, the
+/// response parameters and the completion PCS.
+#[allow(clippy::type_complexity)]
 pub fn prove_completion<
     B,
     F,
@@ -452,15 +454,10 @@ pub fn prove_completion<
     const N: usize,
     const S: usize,
 >(
+    setup: &ProfileSetup<B, F, Pcs, D, D1, D2, N, S>,
     sigma_out: &SigmaProverOutput<B, F>,
-    pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
     pad_cm_payload: &[B],
-    residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
     residual_cm: Option<&ResidualCommitment<B, F>>,
-    first_msg_setup: &FirstMessageCommitSetup<B, D, D1, D2, N, S>,
-    layout: &SigmaWitnessLayout,
-    params: &SigmaParams,
-    pcs: &Pcs,
     transcript: &mut T,
 ) -> Result<
     CompletionProof<
@@ -476,6 +473,10 @@ where
     T: FieldTranscript<F> + ProverTranscript,
     Pcs: CompletionPcsProver<B, F>,
 {
+    let pad_setup = setup.pad_setup();
+    let residual_setup = setup.residual_setup();
+    let first_msg_setup = setup.first_msg_setup();
+    let (layout, params, pcs) = (setup.layout(), setup.sigma_params(), setup.completion_pcs());
     let projection_plan = params.projection_plan();
     let nu_z = projection_plan.nu_z() as usize;
     let nu_aux = layout.nu_aux;

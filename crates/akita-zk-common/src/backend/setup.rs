@@ -85,6 +85,7 @@ pub struct ProfileSetup<
     pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
     residual_setup: Option<ResidualCommitmentSetup<F, D1, D2, N>>,
     first_msg_setup: FirstMessageCommitSetup<F, D, D1, D2, N, S>,
+    pad_layout: PadLayout,
     layout: SigmaWitnessLayout,
     sigma_params: SigmaParams,
     completion_pcs: Pcs,
@@ -139,7 +140,14 @@ impl<
         let residual = residual
             .map(|(geometry, w_k_len)| ResidualCommitmentSetup::new(geometry, expanded, w_k_len))
             .transpose()?;
-        Self::assemble(pad, residual, sigma_params, completion_pcs, first_msg_len)
+        Self::assemble(
+            pad,
+            pad_layout.clone(),
+            residual,
+            sigma_params,
+            completion_pcs,
+            first_msg_len,
+        )
     }
 
     // Size the response from the layout and check every binding rank before
@@ -223,16 +231,21 @@ impl<
     ///
     /// Deterministically derives `A_fm` ([`FirstMessageCommitSetup`]), the
     /// exact Group 0 / Group 1 [`SigmaWitnessLayout`] and the response
-    /// parameters ([`SigmaParams`]). Rejects a completion PCS whose z width
-    /// does not cover the response bound.
+    /// parameters ([`SigmaParams`]). Rejects a pad layout that disagrees
+    /// with `pad_setup`, and a completion PCS whose z width does not cover
+    /// the response bound.
     pub fn new(
         pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
+        pad_layout: &PadLayout,
         residual_setup: Option<ResidualCommitmentSetup<F, D1, D2, N>>,
         completion_pcs: Pcs,
     ) -> Result<Self, AkitaError>
     where
         Pcs: CompletionZWidth,
     {
+        pad_setup.validate_layout(pad_layout).map_err(|_| {
+            AkitaError::InvalidSetup("pad layout differs from the pad setup".into())
+        })?;
         let (first_msg_len, required, sigma_params) = Self::preflight(
             &pad_setup.params(),
             residual_setup.as_ref().map(|r| (r.geometry(), r.w_k_len())),
@@ -245,6 +258,7 @@ impl<
         }
         Self::assemble(
             pad_setup,
+            pad_layout.clone(),
             residual_setup,
             sigma_params,
             completion_pcs,
@@ -254,6 +268,7 @@ impl<
 
     fn assemble(
         mut pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
+        pad_layout: PadLayout,
         mut residual_setup: Option<ResidualCommitmentSetup<F, D1, D2, N>>,
         sigma_params: SigmaParams,
         completion_pcs: Pcs,
@@ -300,6 +315,7 @@ impl<
             pad_setup,
             residual_setup,
             first_msg_setup,
+            pad_layout,
             layout,
             sigma_params,
             completion_pcs,
@@ -325,6 +341,14 @@ impl<
     #[must_use]
     pub fn first_msg_setup(&self) -> &FirstMessageCommitSetup<F, D, D1, D2, N, S> {
         &self.first_msg_setup
+    }
+
+    /// Pad layout the setup was built for: pad count, auxiliary range and
+    /// operand pads.
+    #[inline]
+    #[must_use]
+    pub fn pad_layout(&self) -> &PadLayout {
+        &self.pad_layout
     }
 
     /// Deterministic Group 0 / Group 1 witness offset layout.
@@ -444,13 +468,22 @@ mod tests {
         assert_eq!(residual.t_hat_res_len(), 256 * 256);
         assert_eq!(residual.r_res_len(), 129 * 256);
 
-        let pad_setup =
-            PadCommitmentSetup::from_expanded(Arc::clone(expanded), pad, layout.operand_pads)
-                .unwrap();
+        let pad_setup = PadCommitmentSetup::from_expanded(
+            Arc::clone(expanded),
+            pad,
+            layout.operand_pads.clone(),
+        )
+        .unwrap();
         let direct = ResidualCommitmentSetup::new(geometry, Arc::clone(expanded), logical).unwrap();
-        let assembled = Setup::new(pad_setup, Some(direct), ()).unwrap();
+        let assembled = Setup::new(pad_setup, &layout, Some(direct), ()).unwrap();
         assert_eq!(assembled.layout(), setup.layout());
         assert_eq!(assembled.sigma_params(), &sigma);
+        assert_eq!(assembled.pad_layout(), &layout);
+        let pad_setup = PadCommitmentSetup::from_expanded(Arc::clone(expanded), pad, Vec::new());
+        assert!(matches!(
+            Setup::new(pad_setup.unwrap(), &PadLayout::new(2, 0).unwrap(), None, ()),
+            Err(AkitaError::InvalidSetup(_))
+        ));
     }
 
     #[test]

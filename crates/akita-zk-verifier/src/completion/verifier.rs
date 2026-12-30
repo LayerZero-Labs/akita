@@ -237,7 +237,9 @@ pub fn eval_verifier_linear_weights<
 /// Verify Whiteout's unexpanded two-group clear completion over a [`CheckedTranscript`].
 ///
 /// Check the projection bounds, replay the product and fused sumchecks,
-/// and verify both terminal claims in one clear Akita opening.
+/// and verify both terminal claims in one clear Akita opening. The setup
+/// supplies the commitment setups, the witness layout derived from them, the
+/// response parameters and the completion PCS.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_completion<
     B,
@@ -250,17 +252,12 @@ pub fn verify_completion<
     const N: usize,
     const S: usize,
 >(
+    setup: &ProfileSetup<B, F, Pcs, A_FM, D1, D2, N, S>,
     quadratic: &CompiledResidualQuadratic<F>,
     challenge: &ChallengeLift,
     cm_t_fm_payload: &[B],
-    pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
     pad_cm_payload: &[B],
-    residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
     residual_cm: Option<&ResidualCommitment<B, F>>,
-    first_msg_setup: &FirstMessageCommitSetup<B, A_FM, D1, D2, N, S>,
-    layout: &SigmaWitnessLayout,
-    params: &SigmaParams,
-    pcs: &Pcs,
     proof: &CompletionProof<F, Pcs::Commitment, Pcs::OpeningProof>,
     transcript: &mut T,
 ) -> Result<(), AkitaError>
@@ -270,6 +267,10 @@ where
     T: FieldTranscript<F> + CheckedTranscript,
     Pcs: CompletionPcsVerifier<B, F>,
 {
+    let pad_setup = setup.pad_setup();
+    let residual_setup = setup.residual_setup();
+    let first_msg_setup = setup.first_msg_setup();
+    let (layout, params, pcs) = (setup.layout(), setup.sigma_params(), setup.completion_pcs());
     // Direct callers can bypass the backend. Check every compressed target
     // before the affine batch pairs its coefficients with row weights.
     if pad_cm_payload.len() != D2
@@ -281,14 +282,13 @@ where
     }
 
     let nu_z = params.projection_plan().nu_z() as usize;
-    // Check the caller's offsets and dimensions before touching the transcript.
-    if *layout != SigmaWitnessLayout::compute(residual_setup, pad_setup, first_msg_setup)?
-        || nu_z > MAX_FUSED_SUMCHECK_VARS
+    // Check the sumcheck and projection dimensions before touching the transcript.
+    if nu_z > MAX_FUSED_SUMCHECK_VARS
         || layout.n_z > params.n_z()
         || layout.n_z > params.projection_plan().domain_len()
     {
         return Err(AkitaError::InvalidSetup(
-            "completion layout disagrees with commitment setups or projection".into(),
+            "completion layout exceeds the fused sumcheck or the projection".into(),
         ));
     }
     let nu_aux = layout.nu_aux;

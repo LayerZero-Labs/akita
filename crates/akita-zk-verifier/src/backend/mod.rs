@@ -11,7 +11,7 @@ use jolt_zk::masking::{FinishedMaskedSession, MaskedSession};
 use akita_zk_common::backend::*;
 use alloc::boxed::Box;
 use jolt_transcript::FieldTranscript;
-use jolt_zk::masking::{PadLayout, ResidualRelation, ZkError};
+use jolt_zk::masking::{ResidualRelation, ZkError};
 
 mod standalone;
 #[cfg(feature = "prover")]
@@ -85,7 +85,6 @@ where
     pub(crate) fn verify_residual_inner<T>(
         setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
         relation: &ResidualRelation<E>,
-        pad_layout: &PadLayout,
         pad_payload: &[F],
         residual_commitment: Option<&ResidualCommitment<F, E>>,
         proof: &AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>,
@@ -95,9 +94,9 @@ where
         E: akita_types::FpExtEncoding<F>,
         T: FieldTranscript<E> + FieldTranscript<ChallengeBytes<24>> + CheckedTranscript,
     {
-        if relation.layout != *pad_layout {
+        if relation.layout != *setup.pad_layout() {
             return Err(ZkError::InvalidLayout {
-                reason: "relation pad layout differs from committed pad layout",
+                reason: "relation pad layout differs from the setup's pad layout",
             });
         }
         if pad_payload.len() != D2 {
@@ -130,17 +129,12 @@ where
         )?;
 
         verify_completion(
+            setup,
             &v_sigma.quadratic,
             &v_sigma.lift,
             &proof.sigma.cm_t_fm,
-            setup.pad_setup(),
             pad_payload,
-            setup.residual_setup(),
             residual_commitment,
-            setup.first_msg_setup(),
-            setup.layout(),
-            setup.sigma_params(),
-            setup.completion_pcs(),
             &proof.completion,
             transcript,
         )
@@ -184,10 +178,14 @@ where
     where
         E: akita_types::FpExtEncoding<F>,
     {
+        if session.pads().layout() != setup.pad_layout() {
+            return Err(ZkError::InvalidLayout {
+                reason: "committed pad layout differs from the setup's pad layout",
+            });
+        }
         Self::verify_residual_inner(
             setup,
             relation,
-            session.pads().layout(),
             &session.pads().commitment().payload,
             residual.as_ref(),
             proof,

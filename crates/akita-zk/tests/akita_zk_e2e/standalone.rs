@@ -373,6 +373,7 @@ fn run_standalone<
             pad_layout.operand_pads.clone(),
         )
         .unwrap(),
+        &pad_layout,
         Some(ResidualCommitmentSetup::new(geometry, Arc::clone(&expanded), w_k_len).unwrap()),
         (),
     )
@@ -400,12 +401,14 @@ fn run_standalone<
 
     let zk_setup_p = ProfileSetup::<F, E, _, D, D1, D2, N, NS>::new(
         pad_setup_p,
+        &pad_layout,
         Some(residual_setup_p),
         comp_harness.prover_pcs(),
     )
     .unwrap();
     let zk_setup_v = ProfileSetup::<F, E, _, D, D1, D2, N, NS>::new(
         pad_setup_v,
+        &pad_layout,
         Some(residual_setup_v),
         comp_harness.verifier_pcs(),
     )
@@ -424,7 +427,6 @@ fn run_standalone<
         opening_data,
         make_statement(),
         &evaluations,
-        &pad_layout,
         &zk_setup_p,
         BasisMode::Lagrange,
         &mut rng,
@@ -436,8 +438,6 @@ fn run_standalone<
             domain,
             &verifier,
             make_statement(),
-            num_polys,
-            &pad_layout,
             &zk_setup_v,
             proof,
             BasisMode::Lagrange,
@@ -495,8 +495,6 @@ fn run_standalone<
                 domain,
                 &verifier,
                 make_statement(),
-                num_polys,
-                &pad_layout,
                 &direct,
                 &zk_proof,
                 BasisMode::Lagrange,

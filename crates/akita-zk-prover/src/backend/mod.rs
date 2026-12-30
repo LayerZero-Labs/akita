@@ -13,7 +13,7 @@ use rand_core::{CryptoRng, RngCore};
 use akita_zk_common::{backend::*, CompletionPcsVerifier, ResidualCommitment};
 use alloc::boxed::Box;
 use jolt_transcript::FieldTranscript;
-use jolt_zk::masking::{PadLayout, ResidualRelation, ZkError};
+use jolt_zk::masking::{ResidualRelation, ZkError};
 
 mod setup;
 pub use setup::prepare_prover;
@@ -80,9 +80,9 @@ where
     R: RngCore + CryptoRng,
     Pcs: CompletionPcsProver<F, E>,
 {
-    if relation.layout != *pads.layout() {
+    if relation.layout != *pads.layout() || pads.layout() != setup.pad_layout() {
         return Err(ZkError::InvalidLayout {
-            reason: "relation pad layout differs from committed pads",
+            reason: "relation, committed pads and setup disagree on the pad layout",
         });
     }
     pads.finish()?;
@@ -112,15 +112,10 @@ where
     .map_err(AkitaZkProverError::into_zk_error)?;
 
     let completion = prove_completion(
+        setup,
         &sigma_out,
-        setup.pad_setup(),
         pad_cm_payload,
-        setup.residual_setup(),
         residual_commitment,
-        setup.first_msg_setup(),
-        setup.layout(),
-        setup.sigma_params(),
-        setup.completion_pcs(),
         transcript,
     )
     .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
