@@ -674,6 +674,13 @@ pub(super) struct EligibleLevel {
     pub(super) relation_domain: RelationSearchDomain,
 }
 
+impl EligibleLevel {
+    /// Whether the level reads a projected-L2 witness.
+    pub(super) const fn reads_projected_witness(&self) -> bool {
+        matches!(self.source, HonestSource::ProjectedL2 { .. })
+    }
+}
+
 /// The level `request` plans under fold work `work`, when it may carry
 /// projected-L2 forms: a level the search offers forms at, at an opening
 /// radix of the placement's range, reading balanced digits or a projected-L2
@@ -774,11 +781,10 @@ pub(super) fn projected_level_candidates(
     // what follows, the terminal above all, reads the witness's bound and
     // energy as well as its length, so a longer witness of a smaller bound
     // can be the cheaper one.
-    let successor_policy = match level.source {
-        HonestSource::ProjectedL2 { .. } => SuccessorPolicy::AllowNonContracting,
-        HonestSource::Root(_) | HonestSource::Coefficients(_) => {
-            SuccessorPolicy::RequireContraction
-        }
+    let successor_policy = if level.reads_projected_witness() {
+        SuccessorPolicy::AllowNonContracting
+    } else {
+        SuccessorPolicy::RequireContraction
     };
     level_candidates(request, search, level, successor_policy)
 }
