@@ -5,7 +5,7 @@ use akita_algebra::eq_evals;
 use jolt_poly::UnivariatePoly;
 
 use akita_error::{checked, AkitaError};
-use akita_sumcheck::SumcheckKernel;
+use akita_prover::sumcheck::SumcheckKernel;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{Field, MulBaseUnreduced, Ring, Zero};
 use std::sync::Arc;

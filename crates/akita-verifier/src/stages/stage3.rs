@@ -43,7 +43,8 @@ where
     E: ExtField<F> + ChallengeCodec,
 {
     let input = statement.input_claim(coefficients)?;
-    // Public in both modes, as the prover sends them.
+    // Public in both modes, as the prover sends them: the rounds fold
+    // and check in the clear even over a masked channel.
     let (challenges, output_claim) = grinding.public_sumcheck(
         akita_params::SumcheckProtocol::Stage3,
         level,
@@ -58,9 +59,7 @@ where
     )?;
     let value = akita_types::stage3_prefix_eval::<F, E, _>(grinding, level, E::zero())?;
     let weight = statement.evaluate_weight(coefficients, &challenges)?;
-    if output_claim != value * weight {
-        return Err(AkitaError::InvalidProof);
-    }
+    grinding.check_public(output_claim == value * weight)?;
     Ok(SetupSumcheckReplay {
         claim,
         setup_prefix_eval: value,
@@ -334,40 +333,13 @@ mod tests {
 
     #[test]
     fn stage3_checks_the_terminal_equation_even_without_rounds() {
+        use crate::claims::emit_zero_sumcheck_rounds;
         use akita_params::{ChallengeFieldOrder, GrindingPlan};
-        use akita_sumcheck::SumcheckKernel;
         use akita_types::setup_claims::{
             SetupBatchStatement, SetupClaim, SetupPolynomialId, SetupQuery,
         };
         use akita_types::{ProverGrinding, VerifierGrinding};
         use jolt_field::One;
-        use jolt_poly::UnivariatePoly;
-
-        struct ConstantClaim(F);
-        impl SumcheckKernel<F> for ConstantClaim {
-            fn num_rounds(&self) -> usize {
-                0
-            }
-            fn degree_bound(&self) -> usize {
-                SETUP_SUMCHECK_DEGREE
-            }
-            fn input_claim(&self) -> F {
-                self.0
-            }
-            fn round_polynomial(
-                &mut self,
-                _: usize,
-                _: F,
-            ) -> Result<UnivariatePoly<F>, AkitaError> {
-                Err(AkitaError::InvalidProof)
-            }
-            fn bind_challenge(&mut self, _: usize, _: F) -> Result<(), AkitaError> {
-                Err(AkitaError::InvalidProof)
-            }
-            fn finish(&mut self) -> Result<(), AkitaError> {
-                Ok(())
-            }
-        }
         let setup = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
             AkitaSetupDescriptor {
                 max_num_vars: 0,
@@ -404,10 +376,10 @@ mod tests {
                     0,
                     0,
                 );
-                akita_sumcheck::prove_sumcheck::<F, F, _, _>(
-                    &mut ConstantClaim(coefficient * value),
+                emit_zero_sumcheck_rounds::<F, F, _>(
                     &mut channel,
-                    akita_sumcheck::SumcheckShape::new(0, SETUP_SUMCHECK_DEGREE).unwrap(),
+                    coefficient * value,
+                    akita_params::SumcheckShape::new(0, SETUP_SUMCHECK_DEGREE).unwrap(),
                     0,
                 )
                 .unwrap();

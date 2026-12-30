@@ -1,7 +1,10 @@
 //! Canonical compression digit emission shared with portable witness patches.
 
+use crate::sources::packed_digits::PackedSignedDigitWriter;
 use akita_algebra::{
-    balanced_decompose_coefficients_pow2_i8_into, ring::cyclotomic::BalancedDecomposePow2Params,
+    balanced_decompose_coefficients_pow2_i8_into,
+    balanced_decompose_coefficients_pow2_i8_secret_into,
+    ring::cyclotomic::BalancedDecomposePow2Params,
 };
 use akita_error::{checked, AkitaError};
 use akita_params::{CompressionWitnessSpan, PackedNegativeBinary, WitnessQuotientRowLayout};
@@ -38,11 +41,11 @@ pub(crate) fn emit_packed_negative_binary(
     Ok(())
 }
 
-pub(crate) fn quotient_digits<F: Field + CanonicalEncoding>(
+fn quotient_digit_count<F: Field + CanonicalEncoding>(
     coefficients: &[F],
     row: &WitnessQuotientRowLayout,
     params: &BalancedDecomposePow2Params<F>,
-) -> Result<Vec<i8>, AkitaError> {
+) -> Result<usize, AkitaError> {
     let expected_len =
         checked::product([params.levels(), row.geometry().physical_coefficient_width()])
             .ok_or_else(|| AkitaError::Internal("R witness row length overflow".into()))?;
@@ -59,7 +62,32 @@ pub(crate) fn quotient_digits<F: Field + CanonicalEncoding>(
             coefficients.len(),
         )));
     }
+    Ok(expected_len)
+}
+
+pub(crate) fn quotient_digits<F: Field + CanonicalEncoding>(
+    coefficients: &[F],
+    row: &WitnessQuotientRowLayout,
+    params: &BalancedDecomposePow2Params<F>,
+) -> Result<Vec<i8>, AkitaError> {
+    let expected_len = quotient_digit_count(coefficients, row, params)?;
     let mut digits = vec![0i8; expected_len];
     balanced_decompose_coefficients_pow2_i8_into(coefficients, &mut digits, params);
     Ok(digits)
+}
+
+pub(super) fn write_quotient<F: Field + CanonicalEncoding>(
+    out: &mut PackedSignedDigitWriter,
+    coefficients: &[F],
+    row: &WitnessQuotientRowLayout,
+    params: &BalancedDecomposePow2Params<F>,
+) -> Result<(), AkitaError> {
+    let len = quotient_digit_count(coefficients, row, params)?;
+    out.write_with_scratch(row.range().start, len, |digits, secret| {
+        if secret {
+            balanced_decompose_coefficients_pow2_i8_secret_into(coefficients, digits, params);
+        } else {
+            balanced_decompose_coefficients_pow2_i8_into(coefficients, digits, params);
+        }
+    })
 }

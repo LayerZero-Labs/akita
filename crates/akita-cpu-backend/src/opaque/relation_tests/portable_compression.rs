@@ -114,13 +114,16 @@ fn portable_fragments_match_complete_cpu_witness_in_both_modes() {
             )
             .unwrap();
             let d = match mode {
-                RingRelationMode::QuotientLift => RelationDQuotientWitness::QuotientLift(
-                    RingVec::from_coeffs_with_ring_dim(
-                        vec![ReducedF::zero(); opening_plan.source_coefficients()],
-                        REDUCED_D,
-                    )
-                    .unwrap(),
-                ),
+                RingRelationMode::QuotientLift => {
+                    RelationDQuotientWitness::QuotientLift(akita_types::Secret::new(
+                        RingVec::from_coeffs_with_ring_dim(
+                            vec![ReducedF::zero(); opening_plan.source_coefficients()],
+                            REDUCED_D,
+                        )
+                        .unwrap(),
+                        false,
+                    ))
+                }
                 RingRelationMode::ReducedEvaluation => RelationDQuotientWitness::ReducedEvaluation,
             };
             let full = cpu_recursive_witness_build(

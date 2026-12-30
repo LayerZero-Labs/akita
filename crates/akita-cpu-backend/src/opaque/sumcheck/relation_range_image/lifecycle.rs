@@ -269,10 +269,17 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn expected_final_claim(&self) -> Result<E, AkitaError> {
-        let phase = &self.phase;
         let witness = self.final_w_eval()?;
-        let virtual_claim = self.state.split_eq.current_scalar() * witness * (witness + E::one());
+        let weights = self.final_oracle_weights()?;
+        Ok(witness * (weights.binary * (witness + E::one()) + weights.linear))
+    }
+
+    pub(crate) fn final_oracle_weights(
+        &self,
+    ) -> Result<akita_types::Stage2OracleWeights<E>, AkitaError> {
+        let phase = &self.phase;
         let relation_weight = match phase {
             Phase::CompactPrefix { weights, .. }
             | Phase::Coefficient {
@@ -301,8 +308,13 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
             .state
             .additional_relation_terms
             .as_ref()
-            .map_or(Ok(E::zero()), |terms| terms.final_claim(witness))?;
-        Ok(virtual_claim + witness * relation_weight + additional)
+            .map(|terms| terms.final_weights())
+            .transpose()?;
+        Ok(akita_types::Stage2OracleWeights {
+            binary: self.state.split_eq.current_scalar()
+                + additional.map_or(E::zero(), |w| w.binary),
+            linear: relation_weight + additional.map_or(E::zero(), |w| w.linear),
+        })
     }
 
     pub(super) fn additional_round_message(&self) -> Option<RoundMessage<E>> {

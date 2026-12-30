@@ -59,6 +59,7 @@ impl AcceptedFoldMetadata {
 pub struct RelationWitnessFinalClaims<E: Field> {
     witness_evaluation: E,
     final_claim: E,
+    oracle_weights: Option<akita_types::Stage2OracleWeights<E>>,
 }
 
 impl<E: Field> RelationWitnessFinalClaims<E> {
@@ -66,8 +67,20 @@ impl<E: Field> RelationWitnessFinalClaims<E> {
         Self {
             witness_evaluation,
             final_claim,
+            oracle_weights: None,
         }
     }
+    /// Attach the public polynomial weights folded by this session.
+    pub fn with_oracle_weights(mut self, weights: akita_types::Stage2OracleWeights<E>) -> Self {
+        self.oracle_weights = Some(weights);
+        self
+    }
+
+    /// The terminal weights, when exported by the prover backend.
+    pub fn oracle_weights(&self) -> Option<akita_types::Stage2OracleWeights<E>> {
+        self.oracle_weights
+    }
+
     pub fn witness_evaluation(&self) -> E {
         self.witness_evaluation
     }
@@ -86,11 +99,16 @@ pub type PreparedRelationOpening<F, E> = akita_types::OpeningFamily<
 #[derive(Clone)]
 pub struct PreparedRelationGroupPublic<F: Field, E: Field> {
     kind: PreparedRelationOpening<F, E>,
-    scalar_openings: Vec<E>,
+    scalar_openings: akita_types::Secret<Vec<E>>,
 }
 
 impl<F: Field, E: Field> PreparedRelationGroupPublic<F, E> {
-    pub fn new(kind: PreparedRelationOpening<F, E>, scalar_openings: Vec<E>) -> Self {
+    /// Pair public opening metadata with its scalar openings. Secret openings
+    /// wipe on drop.
+    pub fn new(
+        kind: PreparedRelationOpening<F, E>,
+        scalar_openings: akita_types::Secret<Vec<E>>,
+    ) -> Self {
         Self {
             kind,
             scalar_openings,
@@ -103,6 +121,11 @@ impl<F: Field, E: Field> PreparedRelationGroupPublic<F, E> {
 
     pub fn scalar_openings(&self) -> &[E] {
         &self.scalar_openings
+    }
+
+    /// Promote clear storage into wiping storage in place (zero copy).
+    pub(crate) fn mark_secret(&mut self) {
+        self.scalar_openings.mark_secret();
     }
 
     pub(crate) fn coefficient_packing_tables(

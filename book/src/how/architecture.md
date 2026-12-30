@@ -14,11 +14,11 @@ orchestration lives in `akita-pcs`.
 | `akita-error` | Shared protocol error and reusable checked integer formulas for exact sizes, offsets, and ranges |
 | `jolt-field` (external) | Shared field traits, prime and extension fields, packed and unreduced kernels, parallel helpers |
 | `akita-serialization` | Serialization, validation, and compression traits |
-| `akita-projection` | Validates projection plans and reproduces blocks of public coefficients from a seed |
+| `akita-projection` | Validates projection plans, reproduces blocks of public coefficients from a seed, and evaluates forward projections and their transposes |
 | `akita-algebra` | Modules, vectors, NTTs, cyclotomic rings, sparse challenges, polynomials |
 | `akita-transcript` | Spongefish-backed Fiat-Shamir transcript, descriptor preamble, logging checks |
 | `akita-challenges` | Fiat-Shamir challenge sampling helpers |
-| `akita-sumcheck` | Sumcheck proofs, drivers, compact folding, batching, accumulation |
+| `jolt-sumcheck` (external) | Shared single-instance sumcheck verifier traversal and shapes (`visit_single_rounds`, `SingleReduction`, `SumcheckShape`) |
 | `akita-params` | Parameter geometry, sizing, SIS tables, schedules, compression plans, witness layout, dispatch, and grinding plans |
 | `akita-types` | Proof, setup, and claim wire values, shared protocol math, and native transcript replay |
 | `akita-planner` | `Cfg`-free offline schedule search and artifact emission |

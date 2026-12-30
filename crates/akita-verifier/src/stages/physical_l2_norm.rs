@@ -5,8 +5,8 @@ use akita_algebra::{eq_mle, eq_prefix_sum};
 use akita_error::AkitaError;
 use akita_params::{PhysicalL2NormProofShape, SisModulusProfileId};
 use akita_serialization::AkitaSerialize;
-use akita_sumcheck::SumcheckInstanceVerifier;
 use akita_transcript::ChallengeCodec;
+use akita_types::SumcheckInstanceVerifier;
 use akita_types::{reconstruct_l2_sq_from_gram, FpExtEncoding, PhysicalResponsePlan};
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
 
@@ -261,6 +261,8 @@ where
     let norm_merge =
         grinding.grinded_ext_challenge::<E>(akita_params::GrindingSite::L2NormMerge { level })?;
     let input_claim = range.input_claim + norm_merge * norm_input_claim;
+    // The physical L2 route is never scheduled at a masked level, so only the
+    // clear verifier replays it.
     let (challenges, output_claim) = grinding.single_sumcheck(
         akita_params::SumcheckProtocol::PhysicalL2,
         level,
@@ -281,7 +283,8 @@ where
         akita_transcript::extension_slots::<E, _>(grinding.state_mut(), virtual_count)?;
     akita_types::l2_virtual_evaluations::<F, E, _>(grinding, level, &mut virtual_evaluations)?;
     let range_image_evaluation =
-        akita_types::stage1_range_image::<F, E, _>(grinding, level, range.range_stage, E::zero())?;
+        akita_types::stage1_range_image::<F, E, _>(grinding, level, range.range_stage, E::zero())?
+            .0;
     validate_integer_claim::<F, E>(
         plan,
         response_l2_sq,

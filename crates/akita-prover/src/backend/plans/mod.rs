@@ -38,6 +38,7 @@ pub struct ValidatedFoldAcceptancePlan {
     digit_negative_abs_bound: u128,
     digit_positive_bound: u128,
     response_l2_sq_cap: Option<u128>,
+    suppress_diagnostics: bool,
 }
 
 impl ValidatedFoldAcceptancePlan {
@@ -51,7 +52,20 @@ impl ValidatedFoldAcceptancePlan {
             digit_negative_abs_bound,
             digit_positive_bound,
             response_l2_sq_cap,
+            suppress_diagnostics: false,
         }
+    }
+
+    /// Suppress optional response-model energy diagnostics on secret/masked paths.
+    #[must_use]
+    pub const fn with_suppress_diagnostics(mut self, suppress: bool) -> Self {
+        self.suppress_diagnostics = suppress;
+        self
+    }
+
+    /// Whether optional response-model diagnostics are suppressed for this probe.
+    pub const fn suppress_diagnostics(&self) -> bool {
+        self.suppress_diagnostics
     }
 
     /// Largest admitted absolute value on the negative side.

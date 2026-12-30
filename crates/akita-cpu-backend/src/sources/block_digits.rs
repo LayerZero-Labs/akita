@@ -9,6 +9,7 @@ use akita_algebra::CyclotomicRing;
 use akita_challenges::SparseChallenge;
 use akita_error::AkitaError;
 use akita_params::SignedDigitKernel;
+use akita_types::Secret;
 use jolt_field::{CanonicalEncoding, Field};
 use std::ops::Range;
 
@@ -310,21 +311,29 @@ pub(crate) struct PackedDigits<'a> {
     pub(crate) num_rings: usize,
 }
 
+impl<F: Field, const D: usize> RingValues<F, D> for Secret<[i8; D]> {
+    fn coeff(&self, k: usize) -> F {
+        F::from_i8(self[k])
+    }
+}
+
 impl<F: Field, const D: usize> RingValueSource<F, D> for PackedDigits<'_> {
     type Values<'a>
-        = [i8; D]
+        = Secret<[i8; D]>
     where
         Self: 'a;
     fn num_rings(&self) -> usize {
         self.num_rings
     }
     fn values(&self, ring: usize) -> Result<Self::Values<'_>, AkitaError> {
-        self.digits.decode_array(ring * D)
+        let mut scratch = Secret::new([0; D], self.digits.is_secret());
+        self.digits.decode_range(ring * D, &mut scratch[..])?;
+        Ok(scratch)
     }
 }
 
 impl<const D: usize> BlockDigits<D> for PackedDigits<'_> {
-    type Scratch = [i8; D];
+    type Scratch = Secret<[i8; D]>;
     type Planes<'a>
         = &'a [i8; D]
     where
@@ -332,9 +341,18 @@ impl<const D: usize> BlockDigits<D> for PackedDigits<'_> {
     fn num_rings(&self) -> usize {
         self.num_rings
     }
-    fn digit_abs_bound(&self, _shape: DigitShape) -> u64 {
-        let bounds = self.digits.bounds();
-        u64::from(bounds.negative_abs_max().max(bounds.positive_max()))
+    fn digit_abs_bound(&self, shape: DigitShape) -> u64 {
+        if self.digits.is_secret() {
+            // Secret packed witnesses must size CRT chunks from public plan
+            // geometry and public packed bit width, never observed digit extrema.
+            let width_bound = 1u64 << (u32::from(self.digits.bit_width()) - 1);
+            let plan_bound = akita_params::balanced_signed_digit_abs_bound(shape.log_basis.min(8))
+                .unwrap_or(128);
+            plan_bound.max(width_bound)
+        } else {
+            let bounds = self.digits.bounds();
+            u64::from(bounds.negative_abs_max().max(bounds.positive_max()))
+        }
     }
     fn i8_digit_span(&self, shape: DigitShape) -> Option<I8DigitSpan> {
         Some(bounded_i8_digit_span(
@@ -342,7 +360,7 @@ impl<const D: usize> BlockDigits<D> for PackedDigits<'_> {
         ))
     }
     fn scratch(&self, _shape: DigitShape, _max_rings: usize) -> Self::Scratch {
-        [0; D]
+        Secret::new([0; D], self.digits.is_secret())
     }
     fn digit_planes<'a>(
         &'a self,
@@ -351,15 +369,15 @@ impl<const D: usize> BlockDigits<D> for PackedDigits<'_> {
         s: &'a mut Self::Scratch,
     ) -> Result<Self::Planes<'a>, AkitaError> {
         debug_assert_eq!(shape.num_digits, 1);
-        self.digits.decode_range(ring * D, s)?;
-        Ok(s)
+        self.digits.decode_range(ring * D, &mut s[..])?;
+        Ok(&**s)
     }
 }
 
 impl<const D: usize> I8Rows<D> for PackedDigits<'_> {
-    type I8Scratch = Vec<[i8; D]>;
+    type I8Scratch = Secret<Vec<[i8; D]>>;
     fn i8_scratch(&self, _shape: DigitShape, max_rings: usize) -> Self::I8Scratch {
-        vec![[0; D]; max_rings]
+        Secret::new(vec![[0; D]; max_rings], self.digits.is_secret())
     }
     fn digit_abs_bound(&self, shape: DigitShape) -> u64 {
         <Self as BlockDigits<D>>::digit_abs_bound(self, shape)
@@ -385,11 +403,11 @@ impl<const D: usize> I8Rows<D> for PackedDigits<'_> {
 }
 
 impl<const D: usize> I16Rows<D> for PackedDigits<'_> {
-    type I16Scratch = (Vec<[i8; D]>, Vec<[i16; D]>);
+    type I16Scratch = (Secret<Vec<[i8; D]>>, Secret<Vec<[i16; D]>>);
     fn i16_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I16Scratch {
         (
             <Self as I8Rows<D>>::i8_scratch(self, shape, max_rings),
-            vec![[0; D]; max_rings],
+            Secret::new(vec![[0; D]; max_rings], self.digits.is_secret()),
         )
     }
     fn i16_rows<'a>(
@@ -428,11 +446,12 @@ impl<F: Field + CanonicalEncoding> DecomposedPackedDigits<'_, F> {
 }
 
 impl<F: Field + CanonicalEncoding, const D: usize> I8Rows<D> for DecomposedPackedDigits<'_, F> {
-    type I8Scratch = (Vec<[i8; D]>, Vec<[i8; D]>);
+    type I8Scratch = (Secret<Vec<[i8; D]>>, Secret<Vec<[i8; D]>>);
     fn i8_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I8Scratch {
+        let secret = self.packed.digits.is_secret();
         (
-            vec![[0; D]; max_rings],
-            vec![[0; D]; shape.num_digits * max_rings],
+            Secret::new(vec![[0; D]; max_rings], secret),
+            Secret::new(vec![[0; D]; shape.num_digits * max_rings], secret),
         )
     }
     fn digit_abs_bound(&self, shape: DigitShape) -> u64 {
@@ -459,11 +478,12 @@ impl<F: Field + CanonicalEncoding, const D: usize> I8Rows<D> for DecomposedPacke
 }
 
 impl<F: Field + CanonicalEncoding, const D: usize> I16Rows<D> for DecomposedPackedDigits<'_, F> {
-    type I16Scratch = (Vec<[i8; D]>, Vec<[i16; D]>);
+    type I16Scratch = (Secret<Vec<[i8; D]>>, Secret<Vec<[i16; D]>>);
     fn i16_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I16Scratch {
+        let secret = self.packed.digits.is_secret();
         (
-            vec![[0; D]; max_rings],
-            vec![[0; D]; shape.num_digits * max_rings],
+            Secret::new(vec![[0; D]; max_rings], secret),
+            Secret::new(vec![[0; D]; shape.num_digits * max_rings], secret),
         )
     }
     fn i16_rows<'a>(

@@ -1,0 +1,104 @@
+use super::*;
+
+/// satisfying `G_1 * Bin(values) == values`, the inverse of
+/// [`TwoLevelBinaryCompression::apply_g1`](akita_zk_common::TwoLevelBinaryCompression::apply_g1).
+pub fn encode_negative_binary_bit_major<F: Field + CanonicalEncoding>(
+    values: &[F],
+) -> Result<Vec<i8>, AkitaError> {
+    let mut out = zeroize::Zeroizing::new(Vec::new());
+    encode_negative_binary_bit_major_into(values, &mut out)?;
+    let out = core::mem::take(&mut *out);
+    Ok(out)
+}
+
+pub(super) fn encode_negative_binary_bit_major_into<F: Field + CanonicalEncoding>(
+    values: &[F],
+    out: &mut Vec<i8>,
+) -> Result<(), AkitaError> {
+    let field_bits = usize::try_from(F::MODULUS_BITS)
+        .map_err(|_| AkitaError::InvalidSetup("field bit width overflow".into()))?;
+    let n = values.len();
+    let total = n
+        .checked_mul(field_bits)
+        .ok_or_else(|| AkitaError::InvalidSetup("negative-binary length overflow".into()))?;
+    if field_bits > u128::BITS as usize {
+        return Err(AkitaError::InvalidSetup(
+            "field bit width exceeds u128".into(),
+        ));
+    }
+    out.resize(total, 0);
+    // Each worker owns a contiguous panel of output bit planes. Decode
+    // canonical field values once for the workers to share.
+    #[cfg(feature = "parallel")]
+    if n >= 2048 && akita_constant_time::in_secret_pool() {
+        use rayon::prelude::*;
+        let mut words = zeroize::Zeroizing::new(vec![0u128; n]);
+        words
+            .par_iter_mut()
+            .with_min_len(512)
+            .zip(values)
+            .try_for_each(|(word, &value)| {
+                *word = (-value)
+                    .to_u128_checked()
+                    .ok_or_else(|| AkitaError::InvalidSetup("field element exceeds u128".into()))?;
+                Ok::<_, AkitaError>(())
+            })?;
+        const PANEL_BITS: usize = 8;
+        out.par_chunks_mut(PANEL_BITS * n)
+            .enumerate()
+            .for_each(|(panel, dst)| {
+                for (bit, plane) in dst.chunks_exact_mut(n).enumerate() {
+                    let shift = panel * PANEL_BITS + bit;
+                    for (dst, &word) in plane.iter_mut().zip(words.iter()) {
+                        *dst = -(((word >> shift) & 1) as i8);
+                    }
+                }
+            });
+        return Ok(());
+    }
+    for (idx, &val) in values.iter().enumerate() {
+        // (-val) in [0, q-1] has unsigned bits b_k ∈ {0, 1}; setting d_k = -b_k ∈ {-1, 0}
+        // gives sum_k 2^k d_k = -(-val) = val (mod q).
+        let neg_raw = (-val)
+            .to_u128_checked()
+            .ok_or_else(|| AkitaError::InvalidSetup("field element exceeds u128".into()))?;
+        for bit in 0..field_bits {
+            out[bit * n + idx] = -(((neg_raw >> bit) & 1) as i8);
+        }
+    }
+    Ok(())
+}
+
+fn r64_polynomial_product<F: Field>(
+    a: &[F; CHALLENGE_RING_DIM],
+    b: &[F; CHALLENGE_RING_DIM],
+) -> crate::secret::SecretFields<F, [F; 2 * CHALLENGE_RING_DIM]> {
+    use crate::secret::SecretFields;
+    let mut out = SecretFields::new([F::zero(); 2 * CHALLENGE_RING_DIM]);
+    let mut scratch = SecretFields::new([F::zero(); 4 * CHALLENGE_RING_DIM]);
+    akita_algebra::karatsuba_product(a, b, &mut out[..], &mut scratch[..]);
+    out
+}
+
+pub(super) fn mul_r64<F: Field>(
+    a: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+    b: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
+    let out = r64_polynomial_product(a.coefficients(), b.coefficients());
+    CyclotomicRing::from_coefficients(core::array::from_fn(|i| {
+        out[i] - out[i + CHALLENGE_RING_DIM]
+    }))
+}
+
+/// Accumulate the degree-at-most-126 product before reduction by X^64 + 1.
+pub(super) fn add_unreduced_r64_poly_mul<F: Field>(
+    scale: F,
+    a: &[F; CHALLENGE_RING_DIM],
+    b: &[F; CHALLENGE_RING_DIM],
+    acc: &mut [F; 2 * CHALLENGE_RING_DIM - 1],
+) {
+    let out = r64_polynomial_product(a, b);
+    for (dst, &value) in acc.iter_mut().zip(out.iter()) {
+        *dst = scale.mul_add(value, *dst);
+    }
+}

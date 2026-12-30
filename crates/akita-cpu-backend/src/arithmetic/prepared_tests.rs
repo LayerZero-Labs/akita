@@ -301,6 +301,8 @@ fn ring_switch_d_role_prepares_both_domains_at_exact_extent() {
                 n_a: 0,
                 log_basis_open: 2,
                 log_basis_outer: 2,
+                d_secret: false,
+                b_secret: None,
             },
         )
         .expect("ring-switch rows");
@@ -337,6 +339,8 @@ fn cyclic_only_ring_switch_rows_do_not_prepare_negacyclic_state() {
                 n_a: 0,
                 log_basis_open: 2,
                 log_basis_outer: 2,
+                d_secret: false,
+                b_secret: None,
             },
         )
         .expect("B-only ring-switch rows");

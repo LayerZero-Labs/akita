@@ -18,8 +18,8 @@ use jolt_poly::UnivariatePoly;
 
 use akita_error::AkitaError;
 use akita_params::{CommittedGroupParams, RelationAddressGeometry};
+use akita_prover::sumcheck::SumcheckKernel;
 use akita_serialization::AkitaSerialize;
-use akita_sumcheck::SumcheckKernel;
 use akita_types::{
     ensure_setup_envelope, setup_prefix_coverage_eval_len, shared_setup_fold_gadget,
     AkitaExpandedSetup, FpExtEncoding, PreparedRelationAddress, RingRelationInstance,

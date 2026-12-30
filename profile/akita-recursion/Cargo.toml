@@ -64,7 +64,6 @@ akita-prover = { path = "../../crates/akita-prover" }
 akita-schedules = { path = "../../crates/akita-schedules" }
 akita-serialization = { path = "../../crates/akita-serialization" }
 akita-setup = { path = "../../crates/akita-setup" }
-akita-sumcheck = { path = "../../crates/akita-sumcheck" }
 akita-transcript = { path = "../../crates/akita-transcript" }
 akita-types = { path = "../../crates/akita-types" }
 akita-verifier = { path = "../../crates/akita-verifier" }

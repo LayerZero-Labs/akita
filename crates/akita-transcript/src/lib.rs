@@ -20,10 +20,12 @@ pub use grinding::{
     GRINDING_CHECK_BYTES, GRINDING_LITTLE_ENDIAN_BIT_ORDER, GRINDING_NONCE_SLACK_BITS,
     MAX_GRINDING_BITS,
 };
+pub use jolt_sumcheck::PadSlots;
 pub use jolt_transcript::{ChallengeCodec, ProverTranscript, VerifierTranscript};
 #[cfg(feature = "logging-transcript")]
 pub use logging::{
-    clear_thread_events, thread_events, thread_proof_ranges, ProofMessageRange, TranscriptEvent,
+    clear_thread_events, mark_masked, thread_events, thread_proof_ranges, ProofMessageRange,
+    TranscriptEvent,
 };
 #[cfg(feature = "logging-transcript")]
 pub use proof_stream::finish_proof_ranges;
@@ -44,6 +46,7 @@ pub use proof_stream::{
 pub use proof_stream::{field_digest, receive_field_digest, send_field_digest, FIELD_DIGEST_BYTES};
 #[cfg(feature = "prover")]
 pub use proof_stream::{new_prover_channel, FoldPreview, FoldWork};
+pub use spongefish::{Encoding, FromNarg};
 
 /// Sponge backend selected by the active transcript feature.
 #[cfg(feature = "transcript-blake2b")]

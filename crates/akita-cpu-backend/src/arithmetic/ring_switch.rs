@@ -3,7 +3,7 @@ use crate::arithmetic::requirements::NttOperationCluster;
 use crate::kernels::linear::{
     centered_quotient_rows_with_i16_tail, centered_rows_abs_bound, digit_relation_matrix_extent,
     digit_relation_rows_cached_prover_bounds, digit_relation_rows_streamed_prover_bounds,
-    fused_quotient_matrix_extent, fused_split_eq_quotients_prover_bounds,
+    fused_quotient_matrix_extent, fused_split_eq_quotients_prover_bounds_with_policy,
     fused_split_eq_quotients_streamed_prover_bounds, DigitRelationRows, FusedQuotientRows,
 };
 use crate::opaque::plans::RingSwitchRelationRows;
@@ -11,7 +11,9 @@ use crate::opaque::RingSwitchRelationKernel;
 use crate::opaque::RingSwitchRelationPlan;
 use crate::opaque::RingSwitchRelationView;
 use akita_error::AkitaError;
-use akita_types::{centered_quotient_requires_i16_tail_for_field, NttCacheKey, NttTransformDomain};
+use akita_types::{
+    centered_quotient_requires_i16_tail_for_field, NttCacheKey, NttTransformDomain, Secret,
+};
 use jolt_field::{CanonicalEncoding, Field};
 
 fn validate_role_shape(role: &str, rows: usize, width: usize) -> Result<(), AkitaError> {
@@ -46,7 +48,7 @@ fn cached_b_a_rows<F: Field + CanonicalEncoding, const D: usize>(
         .ok_or_else(|| AkitaError::InvalidSetup("ring-switch relation has no B/A rows".into()))?;
     prepared.with_shared_ntt::<D, _>(cyclic_requirement, |cyclic_ntt| {
         if plan.n_a == 0 {
-            let rows = fused_split_eq_quotients_prover_bounds(
+            let rows = fused_split_eq_quotients_prover_bounds_with_policy(
                 cyclic_ntt,
                 cyclic_ntt,
                 plan.n_b,
@@ -55,6 +57,7 @@ fn cached_b_a_rows<F: Field + CanonicalEncoding, const D: usize>(
                 &[],
                 0,
                 plan.log_basis_outer,
+                plan.b_secret,
             )?;
             return Ok(rows);
         }
@@ -71,7 +74,7 @@ fn cached_b_a_rows<F: Field + CanonicalEncoding, const D: usize>(
                     NttTransformDomain::I16TailBothTransforms,
                 )?;
                 return prepared.with_shared_ntt::<D, _>(tail_requirement, |tail_ntt| {
-                    let b_rows = fused_split_eq_quotients_prover_bounds(
+                    let b_rows = fused_split_eq_quotients_prover_bounds_with_policy(
                         negacyclic_ntt,
                         cyclic_ntt,
                         plan.n_b,
@@ -80,6 +83,7 @@ fn cached_b_a_rows<F: Field + CanonicalEncoding, const D: usize>(
                         &[],
                         0,
                         plan.log_basis_outer,
+                        plan.b_secret,
                     )?;
                     let a_quotients = centered_quotient_rows_with_i16_tail(
                         negacyclic_ntt,
@@ -95,7 +99,7 @@ fn cached_b_a_rows<F: Field + CanonicalEncoding, const D: usize>(
                     })
                 });
             }
-            let rows = fused_split_eq_quotients_prover_bounds(
+            let rows = fused_split_eq_quotients_prover_bounds_with_policy(
                 negacyclic_ntt,
                 cyclic_ntt,
                 plan.n_b,
@@ -104,6 +108,7 @@ fn cached_b_a_rows<F: Field + CanonicalEncoding, const D: usize>(
                 z,
                 z_inf_norm,
                 plan.log_basis_outer,
+                plan.b_secret,
             )?;
             Ok(rows)
         })
@@ -140,6 +145,7 @@ pub(crate) fn relation_b_a_rows<F: Field + CanonicalEncoding, E, const D: usize>
         z,
         z_inf_norm,
         plan.log_basis_outer,
+        plan.b_secret,
     )
 }
 
@@ -175,7 +181,7 @@ where
             let d_rows = if plan.n_d == 0 {
                 DigitRelationRows {
                     negacyclic: Vec::new(),
-                    cyclic: Vec::new(),
+                    cyclic: Secret::new(Vec::new(), false),
                 }
             } else {
                 digit_relation_rows_streamed_prover_bounds(
@@ -183,6 +189,7 @@ where
                     plan.n_d,
                     source.e_hat,
                     plan.log_basis_open,
+                    plan.d_secret,
                 )?
             };
             let rows = relation_b_a_rows(self, prepared, source.t_hat, &[], 0, plan)?;
@@ -197,7 +204,7 @@ where
         let d_rows = if plan.n_d == 0 {
             DigitRelationRows {
                 negacyclic: Vec::new(),
-                cyclic: Vec::new(),
+                cyclic: Secret::new(Vec::new(), false),
             }
         } else {
             let negacyclic_requirement = NttCacheKey::from_matrix_shape(
@@ -220,6 +227,7 @@ where
                         plan.n_d,
                         source.e_hat,
                         plan.log_basis_open,
+                        plan.d_secret,
                     )
                 })
             })?

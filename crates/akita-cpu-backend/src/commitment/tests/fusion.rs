@@ -8,13 +8,15 @@ use crate::commitment::{
     OuterCommitOperation, OuterCompressionState, PolynomialType, PortableCommitmentState,
     PortableCompressionState, PortableCompressionStateExport, PortableStatePolicy,
     PreparedCommitmentResources, PreparedCompression, PreparedFusedCommitment,
-    PreparedInnerCommitment, ResidentStatePolicy, ResolvedCommitSource, StageDimensionCapabilities,
-    StageResources, TerminalTFieldsMessage, UncompressedCommitPlan, UncompressedCommitmentOutput,
+    PreparedInnerCommitment, ResidentStatePolicy, ResolvedCommitSource, ShortNormType,
+    StageDimensionCapabilities, StageResources, TerminalTFieldsMessage, UncompressedCommitPlan,
+    UncompressedCommitmentOutput,
 };
+use crate::hiding::{seeded_coins_for_test, HidingCoins};
 use crate::opaque::{
     ComputeBackendSetup, CpuBackend, CpuCompressionOperation, CpuInnerCommitOperation,
     CpuOuterCommitOperation, CpuPreparedSetup, NttCacheOwnerId, NttOperationCluster,
-    RoutedNttRequirement,
+    RecursiveWitnessFlat, RoutedNttRequirement,
 };
 use crate::{AkitaProverSetup, DensePoly};
 use akita_challenges::SparseChallengeConfig;
@@ -23,6 +25,7 @@ use akita_params::{
     CommittedGroupParams, SetupMatrixCapacity, SisModulusProfileId, TerminalFoldParams,
 };
 use akita_types::RingVec;
+use akita_types::Secret;
 use jolt_field::Prime64Offset59;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -111,9 +114,10 @@ impl InnerCommitOperation<F> for RecordingInner<'_> {
         state: &CommitmentStateBinding,
         plan: &crate::opaque::CommitInnerPlan,
         sources: &[ResolvedCommitSource<'_, F>],
+        secret: bool,
     ) -> Result<InnerCommitOutput, AkitaError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.operation.commit_inner(state, plan, sources)
+        self.operation.commit_inner(state, plan, sources, secret)
     }
 }
 
@@ -127,7 +131,7 @@ impl InnerImageExportOperation<F> for RecordingInnerConsumer {
         &self,
         plan: &crate::opaque::CommitInnerPlan,
         image: &BackendStateRef<InnerImage>,
-    ) -> Result<Vec<RingVec<F>>, AkitaError> {
+    ) -> Result<Secret<Vec<RingVec<F>>>, AkitaError> {
         self.events
             .lock()
             .map_err(|_| AkitaError::Internal("fused event recorder is poisoned".into()))?
@@ -174,12 +178,14 @@ impl FusedInnerOuterOperation<F> for RecordingFused<'_> {
         for _ in 0..self.attempts_per_call.load(Ordering::SeqCst) {
             self.record(FusedEvent::SubmitFused)?;
         }
-        let inner = self.inner.commit_inner(state, plan.inner(), sources)?;
+        let inner = self
+            .inner
+            .commit_inner(state, plan.inner(), sources, false)?;
         self.record(FusedEvent::DeviceAComplete)?;
         self.record(FusedEvent::DeviceBBegin)?;
         let u = self
             .outer
-            .commit_outer(plan, InnerImageInput::Owned(inner.image()))?;
+            .commit_outer(plan, InnerImageInput::Owned(inner.image()), &[], false)?;
         let output = UncompressedCommitmentOutput::new(inner.into_image(), u, plan)?;
         self.record(FusedEvent::HostResult)?;
         Ok(output)
@@ -581,7 +587,12 @@ fn fused_only_executor_needs_no_split_registration_or_inner_exporter() {
                 fused_context,
                 CommitmentRequestCapabilities::fused::<FusedContext, FusedCommand>(
                     BackendKindId::of::<FusedBackend>("fused-only").unwrap(),
-                    vec![PolynomialType::Dense(DenseType::Coefficients)],
+                    vec![
+                        PolynomialType::Dense(DenseType::Coefficients),
+                        PolynomialType::ShortNorm(
+                            ShortNormType::new_with_secrecy(2, true).unwrap(),
+                        ),
+                    ],
                 ),
                 StageDimensionCapabilities::new(vec![64]).unwrap(),
                 None,
@@ -638,6 +649,38 @@ fn fused_only_executor_needs_no_split_registration_or_inner_exporter() {
             FusedEvent::DeviceBBegin,
             FusedEvent::HostResult,
         ]
+    );
+
+    // Fused routes run clear kernels: a hiding plan fails before it draws a
+    // coin, and a secret source fails before submission.
+    events.lock().unwrap().clear();
+    let seed = [0x44; 32];
+    let coins = Arc::new(HidingCoins::from_owned(seeded_coins_for_test(seed)));
+    let executor = executor.with_hiding_coins(coins.clone());
+    let hiding_plan = CommitmentExecutionPlan::for_root(
+        &crate::hiding::integration_tests::hiding_profile_from(params.own_group().profile, 2),
+    )
+    .unwrap()
+    .with_randomness_log_basis(3);
+    let rejects_fused = |plan: &CommitmentExecutionPlan, sources: &[&dyn CommitmentSource<F>]| {
+        let Err(AkitaError::UnsupportedSchedule(message)) =
+            executor.execute_uncompressed_stages(plan, sources, None)
+        else {
+            panic!("fused route accepted secret work");
+        };
+        assert!(message.starts_with("fused commitment routes"), "{message}");
+    };
+    rejects_fused(&hiding_plan, &sources);
+    let secret_witness =
+        RecursiveWitnessFlat::from_tensor_packed_i8_digits_with_secrecy(&[1; 512], 512, Some(2))
+            .unwrap();
+    let secret_sources: [&dyn CommitmentSource<F>; 1] = [&secret_witness];
+    rejects_fused(&plan, &secret_sources);
+    assert!(events.lock().unwrap().is_empty());
+    let untouched = HidingCoins::from_owned(seeded_coins_for_test(seed));
+    assert_eq!(
+        coins.sample(64, 3).unwrap(),
+        untouched.sample(64, 3).unwrap()
     );
 
     struct InnerOnlyContext;

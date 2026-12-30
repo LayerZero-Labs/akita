@@ -33,7 +33,8 @@ use akita_error::AkitaError;
 
 /// What a committed source must **be**, independent of how wide its
 /// coefficients are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum CommittedSourceClass {
     /// Structurally `{0, 1}`, with at most one hot position per
     /// `source_chunk_size` source coefficients.
@@ -95,10 +96,26 @@ impl CommittedSourceClass {
 /// `log_commit_bound - 1`, which on a zero bound would panic in debug and wrap in
 /// release — silently reporting an invalid declaration as *unconstrained*, the
 /// most permissive answer possible.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "CommittedSourceContractEncoding")]
 pub struct CommittedSourceContract {
     class: CommittedSourceClass,
     decomposition: DecompositionParams,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommittedSourceContractEncoding {
+    class: CommittedSourceClass,
+    decomposition: DecompositionParams,
+}
+
+impl TryFrom<CommittedSourceContractEncoding> for CommittedSourceContract {
+    type Error = AkitaError;
+
+    fn try_from(raw: CommittedSourceContractEncoding) -> Result<Self, Self::Error> {
+        Self::try_new(raw.class, raw.decomposition)
+    }
 }
 
 /// Unrounded norms of a source under its selected inner decomposition.
@@ -263,6 +280,30 @@ impl CommittedSourceContract {
     #[must_use]
     pub const fn decomposition(self) -> DecompositionParams {
         self.decomposition
+    }
+
+    /// Append the canonical little-endian byte encoding of this producer
+    /// contract. Two contracts produce identical bytes if and only if they are
+    /// equal.
+    pub fn append_canonical_bytes(self, bytes: &mut Vec<u8>) {
+        match self.class {
+            CommittedSourceClass::BalancedSignedDigit => {
+                bytes.push(0);
+            }
+            CommittedSourceClass::UnitOneHot { source_chunk_size } => {
+                bytes.push(1);
+                crate::descriptor_bytes::push_usize(bytes, source_chunk_size);
+            }
+        }
+        crate::descriptor_bytes::push_u32(bytes, self.decomposition.log_basis);
+        crate::descriptor_bytes::push_u32(bytes, self.decomposition.log_commit_bound);
+        match self.decomposition.log_open_bound {
+            None => bytes.push(0),
+            Some(value) => {
+                bytes.push(1);
+                crate::descriptor_bytes::push_u32(bytes, value);
+            }
+        }
     }
 
     /// Centered interval the **declared bound alone** admits, as
@@ -581,6 +622,58 @@ mod tests {
                     .accepted_bounds(log_basis_inner, num_digits_inner)
                     .1,
                 Some(declared)
+            );
+        }
+    }
+
+    #[test]
+    fn serde_validates_contract_and_canonical_bytes_distinguish_all_fields() {
+        let balanced_a = balanced(64);
+        let onehot_a = one_hot(1);
+        for contract in [balanced_a, onehot_a] {
+            let encoded = serde_json::to_string(&contract).expect("serialize contract");
+            let decoded: CommittedSourceContract =
+                serde_json::from_str(&encoded).expect("deserialize valid contract");
+            assert_eq!(decoded, contract);
+        }
+
+        // Deserialization rejects invalid decomposition bounds, bad one-hot
+        // chunk sizes, and unknown fields.
+        for bad_json in [
+            r#"{"class":"BalancedSignedDigit","decomposition":{"log_basis":0,"log_commit_bound":64,"log_open_bound":128}}"#,
+            r#"{"class":{"UnitOneHot":{"source_chunk_size":3}},"decomposition":{"log_basis":3,"log_commit_bound":1,"log_open_bound":128}}"#,
+            r#"{"class":"BalancedSignedDigit","decomposition":{"log_basis":3,"log_commit_bound":64,"log_open_bound":128},"extra":1}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<CommittedSourceContract>(bad_json).is_err(),
+                "must reject invalid contract JSON: {bad_json}"
+            );
+        }
+
+        // Canonical bytes distinguish contracts differing in any field,
+        // including default `decomposition.log_basis` and `Some(128)` vs `None`.
+        let onehot_alt_basis = CommittedSourceContract::try_new(
+            onehot_a.class(),
+            DecompositionParams {
+                log_basis: onehot_a.decomposition().log_basis + 1,
+                ..onehot_a.decomposition()
+            },
+        )
+        .expect("alternate basis contract");
+        let full_some = balanced(128);
+        let full_none = CommittedSourceContract::try_new(
+            CommittedSourceClass::BalancedSignedDigit,
+            decomposition(128, None),
+        )
+        .expect("full-field None open bound");
+
+        let mut encoded = std::collections::BTreeSet::new();
+        for contract in [balanced_a, onehot_a, onehot_alt_basis, full_some, full_none] {
+            let mut bytes = Vec::new();
+            contract.append_canonical_bytes(&mut bytes);
+            assert!(
+                encoded.insert(bytes),
+                "canonical bytes collided for {contract:?}"
             );
         }
     }

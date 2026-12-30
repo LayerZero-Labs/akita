@@ -5,6 +5,7 @@ Agent hot-path summary: [`AGENTS.md`](../AGENTS.md).
 
 Verifier-reachable execution is a **no-panic boundary**.
 Any malformed verifier-facing proof, setup, schedule, public claim, opening point, commitment, direct witness, or transcript input must be rejected with `AkitaError` or `SerializationError`, not by panicking.
+`akita-zk-verifier` reports failures through `ZkError`.
 `InvalidProof` is for checks on proof bytes; statement, setup, and
 internal-consistency failures use their own error variants.
 `AkitaError` has one canonical definition in `akita-error`.
@@ -12,7 +13,10 @@ internal-consistency failures use their own error variants.
 ## In scope
 
 - `akita-verifier`
-- Verifier-reachable code in `akita-types` (including SIS derivation and table materialization), `akita-serialization`, `akita-algebra`, `akita-sumcheck`, `akita-transcript`, `akita-challenges`, and verifier-used `jolt-field` paths
+- `akita-zk-verifier`
+- Public setup and completion arithmetic in `akita-zk-common`
+- Verifier-reachable code in `akita-types` (including SIS derivation and table materialization), `akita-serialization`, `akita-algebra`, `akita-transcript`, `akita-challenges`, and `akita-params` (sumcheck shape checks)
+- Verifier-reachable code in `jolt-field`, `jolt-sumcheck`, and `jolt-poly` (round evaluation)
 - `akita-config` policy validation and trusted artifact binding used by `batched_verify`
 - `akita-schedules` trusted artifact decoding, row identity, row resolution,
   and canonical resolved-row audit paths
@@ -36,6 +40,11 @@ recomputes it or authenticates bytes that a party it trusts derived;
 [`security-posture.md`](security-posture.md#verifier-preprocessing) states
 the model. This contract still applies to their bytes: malformed
 preprocessing is rejected with an error, never a panic.
+
+The Whiteout standalone proof's Serde implementation assumes trusted
+storage. Before allocating collections from untrusted bytes, a decoder must
+enforce a separate byte budget and derive each length from the public
+statement and setup.
 
 The accepted proof topology is structural: a root fold, zero or more recursive
 folds, and one terminal cleartext witness. The proof carries no shape header.

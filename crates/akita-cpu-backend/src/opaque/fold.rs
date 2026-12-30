@@ -232,35 +232,36 @@ impl<F: Field> CpuAcceptedFold<F> {
                 centered.len(),
             )));
         }
-        let plane_count = rows
-            .len()
-            .checked_mul(plan.num_digits_fold())
-            .ok_or_else(|| AkitaError::Internal("Z plane count overflow".into()))?;
-        let mut planes = vec![[0i8; D]; plane_count];
-        // Each row owns a disjoint `num_digits_fold`-wide plane window, so the
-        // decomposition is embarrassingly parallel and byte-identical either
-        // way. Keep the parallel form this path had before the kernel move.
         let num_digits_fold = plan.num_digits_fold();
-        let log_basis_open = plan.log_basis_open();
-        cfg_iter!(rows)
-            .zip(cfg_chunks_mut!(&mut planes, num_digits_fold))
-            .for_each(|(row, row_planes)| {
-                balanced_decompose_centered_i32_i8_into(row, row_planes, log_basis_open);
-            });
-        let expected_planes = plan
-            .num_positions_per_block()
-            .checked_mul(plan.num_digits_inner())
-            .and_then(|count| count.checked_mul(plan.num_digits_fold()))
-            .ok_or_else(|| AkitaError::Internal("witness Z plane count overflow".into()))?;
+        let plane_count = akita_error::checked::product([rows.len(), num_digits_fold])
+            .ok_or_else(|| AkitaError::Internal("Z plane count overflow".into()))?;
+        let expected_planes = akita_error::checked::product([
+            plan.num_positions_per_block(),
+            plan.num_digits_inner(),
+            num_digits_fold,
+        ])
+        .ok_or_else(|| AkitaError::Internal("witness Z plane count overflow".into()))?;
         let range = plan.range();
-        if planes.len() != expected_planes || planes.as_flattened().len() != range.len() {
+        let digit_count = akita_error::checked::product([plane_count, D])
+            .ok_or_else(|| AkitaError::Internal("Z digit count overflow".into()))?;
+        if plane_count != expected_planes || digit_count != range.len() {
             return Err(AkitaError::Internal(format!(
                 "fold Z plane extent mismatch: expected {}, actual {}",
                 range.len(),
-                planes.as_flattened().len(),
+                digit_count,
             )));
         }
-        builder.write_at(range.start, planes.as_flattened())
+        let log_basis_open = plan.log_basis_open();
+        builder.write_with_scratch(range.start, digit_count, |digits, _| {
+            // Each row owns a disjoint window of fold planes.
+            let (planes, remainder) = digits.as_chunks_mut::<D>();
+            debug_assert!(remainder.is_empty());
+            cfg_iter!(rows)
+                .zip(cfg_chunks_mut!(planes, num_digits_fold))
+                .for_each(|(row, row_planes)| {
+                    balanced_decompose_centered_i32_i8_into(row, row_planes, log_basis_open);
+                });
+        })
     }
 
     pub(crate) fn a_relation_quotients<const D: usize>(
@@ -294,6 +295,8 @@ impl<F: Field> CpuAcceptedFold<F> {
                 n_a,
                 log_basis_open,
                 log_basis_outer,
+                d_secret: false,
+                b_secret: None,
             },
         )?;
         if !rows.b_cyclic.is_empty() || rows.a_quotients.len() != n_a {
@@ -785,9 +788,10 @@ where
         }
     };
     let responses = backend.decompose_fold_batch(prepared, source, batch_plan)?;
-    let mut observed_l2_sq = (plan.acceptance().response_l2_sq_cap().is_some()
-        || response_model_diagnostics_enabled())
-    .then_some(0);
+    let collect_diagnostics =
+        !plan.acceptance().suppress_diagnostics() && response_model_diagnostics_enabled();
+    let mut observed_l2_sq =
+        (plan.acceptance().response_l2_sq_cap().is_some() || collect_diagnostics).then_some(0);
     let chunks = match responses.chunks {
         None => {
             if !admit_fold_response(&responses.global, plan, &mut observed_l2_sq)? {

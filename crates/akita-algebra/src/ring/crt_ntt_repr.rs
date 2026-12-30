@@ -23,6 +23,13 @@ pub struct CyclotomicCrtNtt<W: PrimeWidth, const K: usize, const D: usize> {
     pub limbs: [[MontCoeff<W>; D]; K],
 }
 
+/// Volatile-zeroes every residue limb, so secret transform scratch is cleared.
+impl<W: PrimeWidth, const K: usize, const D: usize> zeroize::Zeroize for CyclotomicCrtNtt<W, K, D> {
+    fn zeroize(&mut self) {
+        self.limbs.zeroize();
+    }
+}
+
 /// Field types that can convert to/from the CRT+NTT representation.
 ///
 /// Blanket-implemented for all `Field + CanonicalEncoding` types.
@@ -145,6 +152,30 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CrtNttParamSet<W, K, D> {
         from_fn(|index| {
             self.garner
                 .digits_to_field(&from_fn(|limb| digits[limb][index]), &weights)
+        })
+    }
+
+    /// Constant-time CRT reconstruction sharing [`GarnerData`]'s precomputed
+    /// inverse, Shoup quotient, and lift tables.
+    ///
+    /// Uses masked centering and Garner mixed-radix reduction with biased field
+    /// lifts ([`crate::lift_biased`]) so neither control flow nor multiplier
+    /// operands depend on zero or sign bits of secret digits, and wipes the
+    /// intermediate mixed-radix digit buffer on both normal return and unwind
+    /// exits.
+    fn reconstruct_ct<F: CrtNttConvertibleField>(&self, canonical: &[[W; D]; K]) -> [F; D] {
+        let (weights, _) = self.garner.field_weights::<F>();
+        let mut digits =
+            zeroize::Zeroizing::new(canonical.map(|limb| limb.map(|residue| residue.to_i64())));
+        self.garner.centered_mixed_radix_ct(&mut digits);
+        let bias = weights.iter().fold(F::zero(), |sum, &weight| sum + weight)
+            * F::from_u64(crate::LIFT_BIAS);
+        from_fn(|index| {
+            crate::ntt::crt::digits_to_field_ct(
+                &from_fn(|limb| digits[limb][index]),
+                &weights,
+                bias,
+            )
         })
     }
 }

@@ -858,9 +858,6 @@ impl FoldPreview {
     /// Copy the public state for a one-shot fold response, which sends no
     /// nonce: its counter is 0 and nothing is absorbed before the proof of
     /// work.
-    ///
-    /// Extension seam: zero knowledge (akita#120). Only a run with `nonce_bits = 0`
-    /// previews this way, and `main` schedules none.
     #[must_use]
     pub fn one_shot(state: &ProverChannel) -> Self {
         Self::detached(state, 0)
