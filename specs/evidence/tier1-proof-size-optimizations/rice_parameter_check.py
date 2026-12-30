@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Checks of the two Rice parameter rules of
-specs/tier1-proof-size-optimizations.md.
+"""Checks of the two Rice parameter rules of the proof-size
+specs (the parts are listed in README.md).
 
 Part 5 fixes the Rice parameter of the carry payload with the rule
 

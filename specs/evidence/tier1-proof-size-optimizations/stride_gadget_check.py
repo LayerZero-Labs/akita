@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Exhaustive check of the stride gadget of Part 4 of
-specs/tier1-proof-size-optimizations.md.
+"""Exhaustive check of the stride gadget of Part 4
+(specs/stride-gadget.md).
 
 For every basis b in {4, 8, 16}, digit count d in {2, 3} and stride g in
 [1, b^(d-1)], with weights (1, b, ..., b^(d-2), g) and every digit in

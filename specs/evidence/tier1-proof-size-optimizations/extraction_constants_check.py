@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Numeric checks of the constants in Part 2 of
-specs/tier1-proof-size-optimizations.md.
+"""Numeric checks of the constants in Part 2
+(specs/extraction-constant.md).
 
 These are checks of arithmetic, not of the extraction argument. The script
 checks

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The three byte quantities of the terminal `z` payload, on the catalog.
 
-specs/tier1-proof-size-optimizations.md separates three quantities:
+specs/per-proof-rice-parameter.md separates three quantities:
 
   parser maximum                the scheduled byte budget `z_payload_bytes`,
                                 which the parser and the prover enforce

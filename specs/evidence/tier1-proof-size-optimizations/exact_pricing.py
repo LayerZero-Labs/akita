@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Static pricing of the catalog's A matrices under the parts of
-specs/tier1-proof-size-optimizations.md.
+"""Static pricing of the catalog's A matrices under the parts of the
+proof-size specs (listed in README.md).
 
 "Static" means that every schedule stays as it is on `main` (shapes, digits,
 challenge families, witness lengths) and only the price of one A matrix

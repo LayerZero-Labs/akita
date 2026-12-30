@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Structure of the two generated SIS tables of the checked-out commit.
 
-Part 1 of specs/tier1-proof-size-optimizations.md adds keys to both tables
+Part 1 (specs/finer-sis-tables.md) adds keys to both tables
 and states its rules on the *effective* rows, not on the generated rows.
 This script measures what those rules rest on:
 

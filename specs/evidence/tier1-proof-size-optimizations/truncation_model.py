@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Arithmetic model of truncated terminal inner images.
 
-The model follows Part 5 of specs/tier1-proof-size-optimizations.md. It does
+The model follows Part 5 (specs/truncated-terminal-inner-images.md). It does
 not model the matrix A. It is a model of the arithmetic and of the size of
 the folded residual, not a measurement of proofs: the acceptance rule of the
 spec asks for that measurement from the implementation.

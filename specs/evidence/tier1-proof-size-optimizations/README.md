@@ -1,7 +1,23 @@
 # Tier-1 proof-size reductions evidence
 
-Evidence for
-[`specs/tier1-proof-size-optimizations.md`](../../tier1-proof-size-optimizations.md).
+Evidence for the six proof-size specs. The scripts, their outputs and this
+README were written for one long draft that held all six as numbered parts,
+and they keep that numbering:
+
+| Part | Spec |
+|---|---|
+| 1 | [`finer-sis-tables.md`](../../finer-sis-tables.md) |
+| 2 | [`extraction-constant.md`](../../extraction-constant.md) |
+| 3 | [`euclidean-pricing-of-linf-folds.md`](../../euclidean-pricing-of-linf-folds.md) |
+| 4 | [`stride-gadget.md`](../../stride-gadget.md) |
+| 5 | [`truncated-terminal-inner-images.md`](../../truncated-terminal-inner-images.md) |
+| 6 | [`per-proof-rice-parameter.md`](../../per-proof-rice-parameter.md) |
+
+Below, "the spec" means the spec of the part in question. A numbered
+invariant, alternative or precondition refers to the long draft, which is
+`specs/tier1-proof-size-optimizations.md` at commit `927b5df6b`; the six
+specs state the same rules without those numbers.
+
 Every Python script needs only the standard library and runs from the
 repository root. All data is tied to `main` at `72d0519a4`.
 
