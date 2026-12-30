@@ -1,0 +1,32 @@
+fp32 (k = 4)
+  packing folds: 38, with padding under the collapsed layout: 10
+  D ring columns, historical layout (sum): 113162
+  D ring columns, collapsed layout (sum): 28332
+  per-fold ratio historical / collapsed: 3.6000 to 4.0000 (18/5 to 4)
+  terminals: 20, inner digits per coordinate: 1
+  L2 terminals: 15, d_A 128, live blocks 5 to 7, partial-opening payload 512 to 768 base-field elements = 2048 to 3072 bytes
+  Linf terminals: 5, d_A 128, live blocks 5 to 58, partial-opening payload 512 to 7296 base-field elements = 2048 to 29184 bytes
+
+fp64 (k = 2)
+  packing folds: 54, with padding under the collapsed layout: 11
+  D ring columns, historical layout (sum): 284092
+  D ring columns, collapsed layout (sum): 142152
+  per-fold ratio historical / collapsed: 1.8889 to 2.0000 (17/9 to 2)
+  terminals: 18, inner digits per coordinate: 1
+  L2 terminals: 18, d_A 64, live blocks 5 to 6, partial-opening payload 256 to 320 base-field elements = 2048 to 2560 bytes
+  Linf terminals: 0
+
+fp128 (k = 1)
+  packing folds: 186, with padding under the collapsed layout: 0
+  D ring columns, historical layout (sum): 32479331
+  D ring columns, collapsed layout (sum): 32479331
+  per-fold ratio historical / collapsed: 1.0000 to 1.0000 (1 to 1)
+  terminals: 88, inner digits per coordinate: 1
+  L2 terminals: 81, d_A 64, live blocks 6 to 7, partial-opening payload 320 to 384 base-field elements = 5120 to 6144 bytes
+  Linf terminals: 7, d_A 64 to 128, live blocks 4 to 22, partial-opening payload 192 to 1344 base-field elements = 3072 to 21504 bytes
+
+worked example: fp32_dense, artifact row 0, logical key final=20:1;precommitted=20:1
+  level 0: groups 1x32x11@s64/dA2048,1x32x11@s64/dA2048, d_D 256, output witness 3407872 coordinates
+    D ring columns 704 -> 176 (ratio 4.0000), coordinates 180224 -> 45056, padding 0
+  level 1: groups 1x26x8@s64/dA2048, d_D 256, output witness 953344 coordinates
+    D ring columns 208 -> 56 (ratio 3.7143), coordinates 53248 -> 14336, padding 1

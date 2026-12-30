@@ -20,9 +20,16 @@ Rows of an artifact are stored in row-digest order. The script recovers
 each row's logical key by sorting the catalog rows of the same family by
 `row_digest`, and checks the row counts and the fold-level counts.
 
+`--summary` prints, per profile, what the spec's Performance section quotes:
+the range of the per-fold ratio of the two widths, the clear partial-opening
+payload of every terminal (`e_field_elems` times the base-field element
+size), the inner digit count of the terminals, and the folds of the worked
+example with its catalog logical key.
+
 It needs only the Python standard library.
 
     python3 specs/evidence/galois-collapsed-packing/d_width_census.py > out.tsv
+    python3 specs/evidence/galois-collapsed-packing/d_width_census.py --summary
     python3 specs/evidence/galois-collapsed-packing/d_width_census.py --self-test
 """
 import csv
@@ -30,8 +37,13 @@ import glob
 import json
 import os
 import sys
+from fractions import Fraction
 
 EXT_DEGREE = {"Q32Offset99": 4, "Q64Offset59": 2, "Q128Offset6A23801F": 1}
+# canonical bytes of one base-field element, by the family name's profile
+BASE_FIELD_BYTES = {"fp32": 4, "fp64": 8, "fp128": 16}
+# the fold pair the spec's Performance section works through
+WORKED_EXAMPLE = ("fp32_dense", 0)
 NA = "-"
 
 
@@ -144,7 +156,27 @@ def logical_keys(root):
     return by_family
 
 
-def census(root):
+def terminal_row(family, logical_key, row_index, terminal):
+    """The terminal's clear partial-opening payload and what sizes it."""
+    layout = terminal["response_shape"]["layout"]
+    e_field_elems = sum(group["e_field_elems"] for group in layout["groups"])
+    return {
+        "family": family,
+        "logical_key": logical_key,
+        "row": row_index,
+        "profile": family.split("_")[0],
+        "route": next(iter(terminal["inner"]["matrix"]["security_route"])),
+        "d_A": layout["ring_dimension"],
+        "live_blocks": terminal["blocks"]["live_blocks"],
+        "inner_digits": terminal["inner"]["digits"]["num_digits"],
+        "e_field_elems": e_field_elems,
+        "e_payload_bytes": e_field_elems * BASE_FIELD_BYTES[family.split("_")[0]],
+    }
+
+
+def census(root, terminals=None, schedules=None):
+    """One record per nonterminal fold. `terminals` and `schedules`, when
+    given, collect one record per terminal and each (family, row) schedule."""
     catalog = logical_keys(root)
     out = []
     for path in sorted(glob.glob(os.path.join(root, "artifacts", "schedules", "*.aks"))):
@@ -161,7 +193,72 @@ def census(root):
             assert int(key["fold_levels"]) == len(levels) + 1, (family, row_index)
             for level, fold in enumerate(levels):
                 out.append(fold_row(family, key["logical_key"], row_index, level, fold["params"]))
+            if terminals is not None:
+                terminals.append(terminal_row(family, key["logical_key"], row_index, schedule["terminal"]))
+            if schedules is not None:
+                schedules[(family, row_index)] = levels
     return out
+
+
+def width_ratios(rows):
+    """Smallest and largest historical / collapsed width over the given folds."""
+    ratios = [Fraction(r["D_width_historical"], r["D_width_collapsed"]) for r in rows]
+    return min(ratios), max(ratios)
+
+
+def spread(values):
+    low, high = min(values), max(values)
+    return str(low) if low == high else f"{low} to {high}"
+
+
+def summary_lines(root):
+    terminals, schedules = [], {}
+    out = census(root, terminals, schedules)
+    lines = []
+    for profile in ("fp32", "fp64", "fp128"):
+        folds = [r for r in out if r["packing"] and r["family"].split("_")[0] == profile]
+        k = folds[0]["k"]
+        defined = [r for r in folds if r["D_width_historical"] != NA]
+        low, high = width_ratios(defined)
+        lines.append(f"{profile} (k = {k})")
+        lines.append(f"  packing folds: {len(folds)}, with padding under the collapsed layout: "
+                     f"{sum(r['padding'] for r in folds)}")
+        lines.append(f"  D ring columns, historical layout (sum): {sum(r['D_width_historical'] for r in defined)}")
+        lines.append(f"  D ring columns, collapsed layout (sum): {sum(r['D_width_collapsed'] for r in folds)}")
+        lines.append(f"  per-fold ratio historical / collapsed: {float(low):.4f} to {float(high):.4f} "
+                     f"({low} to {high})")
+        mine = [t for t in terminals if t["profile"] == profile]
+        lines.append(f"  terminals: {len(mine)}, inner digits per coordinate: "
+                     f"{spread([t['inner_digits'] for t in mine])}")
+        for route in ("L2", "Linf"):
+            group = [t for t in mine if t["route"] == route]
+            if not group:
+                lines.append(f"  {route} terminals: 0")
+                continue
+            lines.append(
+                f"  {route} terminals: {len(group)}, d_A {spread([t['d_A'] for t in group])}, "
+                f"live blocks {spread([t['live_blocks'] for t in group])}, "
+                f"partial-opening payload {spread([t['e_field_elems'] for t in group])} "
+                f"base-field elements = {spread([t['e_payload_bytes'] for t in group])} bytes"
+            )
+        lines.append("")
+    family, row_index = WORKED_EXAMPLE
+    levels = schedules[(family, row_index)]
+    rows = [r for r in out if r["family"] == family and r["row"] == row_index]
+    lines.append(f"worked example: {family}, artifact row {row_index}, logical key {rows[0]['logical_key']}")
+    for r in rows[:2]:
+        output_len = levels[r["level"]]["output_witness_len"]
+        historical, collapsed = r["D_width_historical"], r["D_width_collapsed"]
+        lines.append(
+            f"  level {r['level']}: groups {r['groups']}, d_D {r['d_D']}, output witness "
+            f"{output_len} coordinates"
+        )
+        lines.append(
+            f"    D ring columns {historical} -> {collapsed} "
+            f"(ratio {float(Fraction(historical, collapsed)):.4f}), coordinates "
+            f"{historical * r['d_D']} -> {collapsed * r['d_D']}, padding {r['padding']}"
+        )
+    return lines
 
 
 def self_test():
@@ -180,6 +277,22 @@ def self_test():
     assert historical_width(1, 64, 64, 2, 7, 5) == 70
     # d_D > s with one chunk: 26 blocks in units of 4 leave two unused slots
     assert collapsed_width(64, 256, 1, 8, [26]) == (7 * 8, True)
+    # the summary's helpers: ratio range, value spread, terminal payload
+    rows = [
+        {"D_width_historical": 208, "D_width_collapsed": 56},
+        {"D_width_historical": 704, "D_width_collapsed": 176},
+    ]
+    assert width_ratios(rows) == (Fraction(26, 7), Fraction(4))
+    assert spread([5, 5]) == "5" and spread([7, 5, 6]) == "5 to 7"
+    terminal = {
+        "blocks": {"live_blocks": 7},
+        "inner": {"digits": {"num_digits": 1}, "matrix": {"security_route": {"L2": {}}}},
+        "response_shape": {"layout": {"ring_dimension": 128, "groups": [{"e_field_elems": 768}]}},
+    }
+    record = terminal_row("fp32_dense", "final=20:1", 0, terminal)
+    assert record["route"] == "L2" and record["e_field_elems"] == 6 * 128
+    assert record["e_payload_bytes"] == 3072 and record["inner_digits"] == 1
+    assert terminal_row("fp64_dense", "final=20:1", 0, terminal)["e_payload_bytes"] == 6144
     print("self-test ok")
 
 
@@ -188,6 +301,11 @@ def main():
         self_test()
         return
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
+    if sys.argv[1:] == ["--summary"]:
+        print("\n".join(summary_lines(root)))
+        return
+    if sys.argv[1:]:
+        sys.exit(f"unknown arguments: {' '.join(sys.argv[1:])}")
     out = census(root)
     cols = list(out[0].keys())
     print("\t".join(cols))

@@ -1,0 +1,13 @@
+catalog rows: 126
+
+fp32 (k = 4): 20 rows
+  opening reduction grinding entries removed, one nonce each: 16 to 92 (mean 65)
+  collapse grinding entries added, one nonce each: 2 to 7 (mean 6)
+
+fp64 (k = 2): 18 rows
+  opening reduction grinding entries removed, one nonce each: 54 to 94 (mean 76)
+  collapse grinding entries added, one nonce each: 5 to 8 (mean 7)
+
+fp128 (k = 1): 88 rows
+  opening reduction grinding entries removed, one nonce each: 0 to 0 (mean 0)
+  collapse grinding entries added, one nonce each: 0 to 0 (mean 0)

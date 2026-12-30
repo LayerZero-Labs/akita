@@ -83,8 +83,8 @@ input width under two layouts at the same geometry:
 - `collapsed`: partial width `s`, with D source units formed inside each
   (chunk, claim) as the spec defines them.
 
-The `matches` column says which layout equals the artifact's width, so the
-same script serves the base commit and the head commit. A value that a
+Because the `matches` column says which layout equals the artifact's
+width, the same script serves the base commit and the head commit. A value that a
 layout does not define is printed as `-`. The script follows
 `witness_block_ranges`: the last group of a level that carries
 `witness_chunk_ends` uses those ends, and every other group uses the
@@ -121,27 +121,111 @@ No packing fold over an extension field has more than one chunk on that
 commit. The multi-chunk branch of the collapsed layout with `slots > 1` is
 exercised only by the self-test.
 
+`--summary` prints, per profile, what the spec's Performance section
+quotes: the number of packing folds and of folds with padding, the summed
+D ring columns under both layouts, the smallest and largest per-fold ratio
+of the two widths, and, for the terminals of each security route, the
+A-ring dimension, the live block counts, and the partial-opening payload
+that the terminal sends today in base-field elements and bytes. It also
+prints the worked example of the spec with its catalog logical key and its
+artifact row, level by level.
+
+```text
+python3 specs/evidence/galois-collapsed-packing/d_width_census.py --summary
+```
+
+`d-width-summary-72d0519a4.txt` is its output on `main` at `72d0519a4`.
+The terminal payload there is today's, `(B - 1) d_A` base-field elements
+for `B` live blocks. The spec's packing terminal sends `(B - 1) s`.
+
 ## Opening-method census
 
 `opening_method_census.py` reads the `policy` column of
-`artifacts/schedule-catalog.tsv`. Per row it counts the folds of each
-opening method and relation mode, sums the extension-opening-reduction
-bytes at nonterminal folds and at the terminal, and subtracts one collapse
-message per fold and terminal (98 bytes at `k = 4`, 34 at `k = 2`, with the
-largest nonce). The result is the spec's "net bytes saved at unchanged
-geometry". It fails if a reduced-evaluation fold is not an evaluation-trace
-fold or if the terminal method is not the evaluation trace, which are the
-two facts about today's catalog the estimate relies on.
+`artifacts/schedule-catalog.tsv`. It parses every level, every group
+record (`witness=`, `preN=`, `prefix=`), and the terminal record on its
+own, and rejects a record with a missing, repeated, or unknown field. It
+checks the catalog against one of three formats, which the spec's
+"Catalog report" section defines:
+
+| Mode | Catalog | What it requires beyond the format |
+|---|---|---|
+| `--mode historical` (default) | the base commit | `k s` divides `d_A` at a packing record; every reduced-evaluation fold is an evaluation-trace fold; every packing fold is on the Linf route; the terminal is an evaluation-trace terminal |
+| `--mode transition --step N`, `N` in 2 to 5 | after step `N` of the spec | step 2: `k s` divides `d_A`; from step 3: `s` divides `d_A`; from step 4: a packing fold may use reduced evaluation (`quotient=0`) and the L2 route; step 5: the terminal may be a packing terminal and its record carries `s=`. The `src=` and `eor=` fields must match the record's own method |
+| `--mode final` | after step 6 | every group and the terminal use packing; no `src=` and no `eor=` field |
+
+`--packing-only`, with `--mode transition`, also fails if any group or
+terminal still selects the evaluation trace. The spec requires that check
+on the step-5 catalog before step 6 starts. `--catalog PATH` reads another
+catalog file.
+
+In historical mode the script prints a summary. Per row it counts the
+folds of each opening method and relation mode, sums the fixed message
+bytes of the extension opening reduction at nonterminal folds and at the
+terminal (the `eor=` fields), and subtracts the largest collapse charge:
+one collapse message per fold and one at the terminal (98 bytes at
+`k = 4`, 34 at `k = 2`, each with the largest nonce). The summary line
+"net bytes saved at unchanged geometry" is that difference. It is not a
+net proof-size change: the `eor=` field does not include the reduction's
+own grinding nonces, and the planner re-selects every geometry after the
+change.
+
+`--grinding-entries` counts those nonces. Per profile it prints how many
+grinding-plan entries of the reduction the spec removes (one for the
+opening point and one per sum-check round, each with one nonce in the
+proof) and how many collapse entries it adds. It counts entries and does
+not price their nonce bytes.
 
 ```text
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --rows
+python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --grinding-entries
+python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 4
+python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode transition --step 5 --packing-only
+python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --mode final
 python3 specs/evidence/galois-collapsed-packing/opening_method_census.py --self-test
 ```
 
-`opening-method-census-72d0519a4.txt` is its summary output on `main` at
-`72d0519a4`. The numbers are an estimate of what the removal is worth, not a
-proof size: the planner re-selects every geometry after the change.
+`opening-method-census-72d0519a4.txt` is the summary and
+`opening-method-grinding-entries-72d0519a4.txt` the `--grinding-entries`
+output on `main` at `72d0519a4`. On that commit the transition and final
+modes reject the catalog, as they must, because it is in the base format.
+
+The self-test builds catalogs in every format and runs accepting and
+rejecting fixtures for every mode, including a reduced-evaluation packing
+fold, a packing fold on the L2 route, a packing terminal with `s = d_A`
+and with `s < d_A`, a leftover `src=` or `eor=` field in final mode, and a
+catalog of one step read in the mode of another. The transition and final
+modes are tested on these fixtures only, because no catalog of steps 2 to
+6 exists yet.
+
+## Removal inventory
+
+`removal_inventory.py` lists the files that step 6 of the spec deletes and
+counts their lines at the checked-out commit. Each file has a class:
+`whole` (deleted whole), `test` (tests and benchmarks of the removed code,
+deleted whole), or `shared` (a file that packing also uses, from which only
+the evaluation-trace items leave). It fails if a listed file is missing,
+or if a tracked file under `crates/` has a removed module name in its path
+and is not listed.
+
+```text
+python3 specs/evidence/galois-collapsed-packing/removal_inventory.py
+python3 specs/evidence/galois-collapsed-packing/removal_inventory.py --identifiers
+python3 specs/evidence/galois-collapsed-packing/removal_inventory.py --check-removed
+python3 specs/evidence/galois-collapsed-packing/removal_inventory.py --self-test
+```
+
+`--identifiers` counts the removed names in the tracked Rust files under
+`crates/`. It splits every identifier into its words, at underscores and
+at case changes, and matches a removed name as a whole run of words:
+`reorder` and `error` do not match `eor`. `--check-removed` exits with an
+error while any removed name is present; the step-6 PR must pass it.
+
+`removal-inventory-72d0519a4.txt` and `removal-identifiers-72d0519a4.tsv`
+are the outputs of the first two commands on `main` at `72d0519a4`: 3,816
+lines in 10 files deleted whole, 334 lines in 4 test and benchmark files,
+and 1,457 lines in the 2 shared files. The script does not split the
+shared files, and it does not count branches inside other files.
 
 ## Catalog comparison
 
