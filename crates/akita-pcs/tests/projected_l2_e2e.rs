@@ -19,9 +19,11 @@
 //! packed fold 1, drawing certified challenges at the packing subring,
 //! proves and verifies with a packed fold 2 reading the level's wide
 //! witness. The first schedule with its level in the twelve-group
-//! projection layout proves and verifies under its own golden line. Each
-//! submodule under `projected_l2_e2e/` holds the rows of one
-//! feature.
+//! projection layout proves and verifies under its own golden line. The
+//! dense `2^26` and one-hot `2^30` schedules with a projected-L2 level at
+//! every fold, replayed through the planner, prove and verify (ignored by
+//! default for their size). Each submodule under `projected_l2_e2e/` holds
+//! the rows of one feature.
 
 #![allow(missing_docs)]
 
@@ -40,15 +42,15 @@ use akita_cpu_backend::{
 use akita_error::AkitaError;
 use akita_params::sis::{collision_bound, num_digits_open, sis_l2_table_key_for_collision_sq};
 use akita_params::{
-    lagrange_weights, padded_boolean_opening_vars, projected_acceptance_cap, BasisMode,
-    BlockGeometry, ChallengeFilter, CheckedFoldLevel, ChunkedWitnessCfg,
-    CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldSchedule,
-    GroupCommitPhaseParams, HonestSource, MultiChunkProfileId, OpenCommitMatrixParams,
-    OpeningMethod, OpeningScheduleSelection, OuterCommitMatrixParams, PhysicalL2NormProofShape,
-    PolynomialGroupLayout, ProjectedCells, ProjectedL2Levels, ProjectedL2Params,
-    ProjectedL2Placement, ProjectedLayout, ProjectedResponseDigits, RingRelationMode,
-    ScheduleLookupKey, ScheduleSisBound, SegmentBound, SisL2TableKey, SisModulusProfileId,
-    TerminalResponsePolicyId, TerminalResponseShape,
+    lagrange_weights, padded_boolean_opening_vars, projected_acceptance_cap,
+    shifted_field_segment_digits, BasisMode, BlockGeometry, ChallengeFilter, CheckedFoldLevel,
+    ChunkedWitnessCfg, CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams,
+    FoldSchedule, GroupCommitPhaseParams, HonestSource, MultiChunkProfileId,
+    OpenCommitMatrixParams, OpeningMethod, OpeningScheduleSelection, OuterCommitMatrixParams,
+    PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells, ProjectedL2Levels,
+    ProjectedL2Params, ProjectedL2Placement, ProjectedLayout, ProjectedResponseDigits,
+    ProjectedShifts, RingRelationMode, ScheduleLookupKey, ScheduleSisBound, SegmentBound,
+    SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId, TerminalResponseShape,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
@@ -244,6 +246,8 @@ mod layout;
 mod packed_shifts;
 #[path = "projected_l2_e2e/root.rs"]
 mod root;
+#[path = "projected_l2_e2e/study_rows.rs"]
+mod study_rows;
 
 type F = <fp128::Dense as CommitmentConfig>::Field;
 type E = <fp128::Dense as CommitmentConfig>::ExtField;
@@ -260,25 +264,26 @@ const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();
 const GOLDEN: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=71055 proof=b4e785cebedfb07f4e5f332658597630aafb7a3426749033910521c8fa71a374";
 
 /// Commitment digest, proof length and proof digest of the opening below on
-/// the schedule whose projected level shifts its response.
-const GOLDEN_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73982 proof=0d7e50f3211a3dba78502a2fbcaa45d13dcb5e8b0fb13d302146341cf29c40e4";
+/// the schedule whose projected level shifts its response alone.
+const GOLDEN_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=74919 proof=5b16b21dba018495b560aa95db253518e000be813d28878d77b6e608d9123243";
 
 /// Commitment digest, proof length and proof digest of the opening below on
-/// the schedule whose projected level shifts its opening digits.
+/// the schedule ending at its projected level, which shifts its opening
+/// digits alone.
 const GOLDEN_OPENING_SHIFTED: &str =
-    "fp128_dense_projected_opening_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=73992 proof=4ff2f9c1c10f9560988fa59c6d22f677805dab336bdee523da8555464cc80a04";
+    "fp128_dense_projected_opening_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=92676 proof=652701952695f28ee24296d5d4c1610ca9b59b993b6c8e82fb901e6824fdd001";
 
 /// [`GOLDEN`] for the schedule whose terminal reads the projected-L2
 /// witness.
-const GOLDEN_TERMINAL_AFTER_PROJECTED: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=83928 proof=35b1bf82eb46664de3896992c42f419ae7a877d6b332864bc1d55c7ee20512ba";
+const GOLDEN_TERMINAL_AFTER_PROJECTED: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=83959 proof=889de2814e6f2b68f2e751231d2f9c3dbd02ec6428ba892491d417da79f23320";
 
 /// [`GOLDEN_TERMINAL_AFTER_PROJECTED`] for the schedule whose projected level
 /// opens at radix 2^10 ([`LevelEdit::WideOpening`]).
-const GOLDEN_WIDE_OPENING: &str = "fp128_dense_projected_wide_opening final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=95756 proof=3011210caa2e59c3f0e226efe88ed53ce1e26a79d2328155b5d8795d77c36606";
+const GOLDEN_WIDE_OPENING: &str = "fp128_dense_projected_wide_opening final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=95742 proof=3819e0a460f36b47be8c9372890d728987cdbeac63806dba3236a126eef57bc2";
 
-/// [`GOLDEN_SHIFTED`] for the schedule whose terminal reads the shifted
-/// projected-L2 witness.
-const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=87265 proof=4fb64ae565c0eff94d557b32d831438f0fe564054b0a37acac027797e3c467a6";
+/// [`GOLDEN_SHIFTED`] for the schedule whose terminal reads the projected-L2
+/// witness, the level's response shifted alone.
+const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=87248 proof=358381edfc14dafb9ebeaa397a4fb4a86c4fa9465902c6906b9a6378bc414817";
 
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the schedule whose packed fold 1 is projected.
@@ -296,10 +301,14 @@ const GOLDEN_PLANNED_PACKED: &str = "fp128_onehot_w2r3_planned_projected final=1
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LevelEdit {
     Nothing,
-    /// Shifts the response ([`ProjectedL2Params::shift_response`]).
+    /// Gives the level its unshifted stored form ([`unshift_level`]); the
+    /// planner's own form may shift the level's segments.
+    Unshifted,
+    /// Gives the level its unshifted stored form, then shifts its response
+    /// alone ([`ProjectedL2Params::shift_response`]).
     Response,
-    /// Shifts the opening digits `ê`
-    /// ([`ProjectedL2Params::shift_field_segment`]).
+    /// Gives the level its unshifted stored form, then shifts its opening
+    /// digits `ê` alone ([`ProjectedL2Params::shift_field_segment`]).
     Opening,
     /// Opens at radix [`WIDE_OPENING_LOG_BASIS`] ([`open_projected_level_at`]).
     WideOpening,
@@ -312,6 +321,7 @@ impl LevelEdit {
     fn label(self) -> &'static str {
         match self {
             Self::Nothing => "fp128_dense_projected",
+            Self::Unshifted => "fp128_dense_projected_unshifted",
             Self::Response => "fp128_dense_projected_shifted",
             Self::Opening => "fp128_dense_projected_opening_shifted",
             Self::WideOpening => "fp128_dense_projected_wide_opening",
@@ -387,35 +397,60 @@ fn planned_catalog<Cfg: CommitmentConfig>(
             response_digits.log_basis(params.open().digits.log_basis)
         )
     );
+    let planned_output = planned.schedule.recursive_folds[fold_level - 1].output_witness_len;
+    if edit == LevelEdit::Unshifted {
+        assert_eq!(suffix, ProjectedL2Suffix::Terminal);
+    }
+    if matches!(
+        edit,
+        LevelEdit::Unshifted | LevelEdit::Response | LevelEdit::Opening
+    ) {
+        unshift_level(&mut planned.schedule, &policy, fold_level - 1, suffix);
+    }
+    let params = &mut planned.schedule.recursive_folds[fold_level - 1].params;
     if edit == LevelEdit::Opening {
-        // D is priced at the opening digits' segment bound, which the shift
-        // lowers, so the planned D still covers it.
-        let digits = params.open().digits;
-        let modulus = params.inner().matrix.sis_modulus_profile().modulus();
-        assert!(params
-            .projected_l2
-            .as_mut()
-            .unwrap()
-            .shift_field_segment(ProjectedCells::Opening, digits, modulus)
-            .unwrap());
+        let opening = Shifts {
+            opening: true,
+            ..Shifts::default()
+        };
+        shift_level(params, &policy, opening);
+        assert_eq!(
+            params.projected_l2.as_ref().unwrap().shifts,
+            ProjectedShifts {
+                opening: true,
+                ..ProjectedShifts::default()
+            }
+        );
     }
     if edit == LevelEdit::TwelveGroup {
         params.projected_l2.as_mut().unwrap().layout = ProjectedLayout::TwelveGroup;
     }
     if edit == LevelEdit::Response {
-        assert!(params
-            .projected_l2
-            .as_mut()
-            .unwrap()
-            .shift_response(digits)
-            .unwrap());
-        // A is priced at the level's `cap_Z2`, which the shift changes; the
-        // re-priced A keeps its rank, so the schedule's geometry stands.
-        let rank = params.inner().matrix.output_rank();
-        price_projected_a(params, &policy);
-        assert_eq!(params.inner().matrix.output_rank(), rank);
+        let response = Shifts {
+            response: true,
+            ..Shifts::default()
+        };
+        shift_level(params, &policy, response);
+        assert_eq!(
+            params.projected_l2.as_ref().unwrap().shifts,
+            ProjectedShifts {
+                response: true,
+                ..ProjectedShifts::default()
+            }
+        );
+    }
+    if matches!(edit, LevelEdit::Response | LevelEdit::Opening) {
+        // The terminal reads the shifted level's witness at its energy;
+        // a successor fold stands only on the planned witness length.
         if suffix == ProjectedL2Suffix::Terminal {
+            carry_output(&mut planned.schedule, &policy, fold_level - 1);
             reprice_terminal(&mut planned.schedule, &policy);
+        } else {
+            carry_output(&mut planned.schedule, &policy, fold_level - 1);
+            assert_eq!(
+                planned.schedule.recursive_folds[fold_level - 1].output_witness_len,
+                planned_output
+            );
         }
     }
     if edit == LevelEdit::WideOpening {
@@ -423,6 +458,116 @@ fn planned_catalog<Cfg: CommitmentConfig>(
         open_projected_level_at(&mut planned.schedule, &policy, WIDE_OPENING_LOG_BASIS);
     }
     planned_trusted_catalog(&key, planned.schedule, &policy, CHUNKING)
+}
+
+/// What a projected-L2 level shifts and flips.
+#[derive(Clone, Copy, Default)]
+struct Shifts {
+    response: bool,
+    opening: bool,
+    inner_image: bool,
+    flip: bool,
+}
+
+impl Shifts {
+    const ALL: Self = Self {
+        response: true,
+        opening: true,
+        inner_image: true,
+        flip: true,
+    };
+
+    /// Gives each field segment of `lp` that `self` shifts the depth its
+    /// shift stores ([`shifted_field_segment_digits`]): one more digit, a
+    /// carry plane, where the canonical depth leaves no room above the field.
+    /// A segment with no stored depth, as at radix `2`, keeps its own for the
+    /// audit to refuse. B's and D's widths follow when their keys are priced.
+    fn deepen(self, lp: &mut CommittedGroupParams) {
+        let modulus = lp.inner().matrix.sis_modulus_profile().modulus();
+        if self.opening {
+            if let Some(digits) = shifted_field_segment_digits(lp.open().digits, modulus) {
+                lp.own_group_mut().opening.num_digits_open = digits.num_digits;
+            }
+        }
+        if self.inner_image {
+            if let Some(digits) = shifted_field_segment_digits(lp.outer().digits, modulus) {
+                lp.own_group_mut().profile.outer.digits = digits;
+            }
+        }
+    }
+
+    /// Shifts the stored form of the projected-L2 level `lp` as `self` says.
+    fn apply(self, lp: &mut CommittedGroupParams) {
+        let response = lp.projected_response_digits().unwrap();
+        let (opening, inner_image) = (lp.open().digits, lp.outer().digits);
+        let modulus = lp.inner().matrix.sis_modulus_profile().modulus();
+        let stored = lp.projected_l2.as_mut().unwrap();
+        if self.response {
+            assert!(stored.shift_response(response).unwrap());
+        }
+        if self.opening {
+            assert!(stored
+                .shift_field_segment(ProjectedCells::Opening, opening, modulus)
+                .unwrap());
+        }
+        if self.inner_image {
+            assert!(stored
+                .shift_field_segment(ProjectedCells::InnerImage, inner_image, modulus)
+                .unwrap());
+        }
+        stored.shifts.compression_flip = self.flip;
+    }
+}
+
+/// Shifts the projected-L2 level `lp` as `shifts` says and prices its keys
+/// under the shifted form ([`price_projected_keys`]). A's rank sizes `t̂`, so
+/// when it moves, the stored form is rebuilt at the level's acceptance cap,
+/// response radix and filter ([`attach_stored_form`]) and shifted again.
+fn shift_level(lp: &mut CommittedGroupParams, policy: &PlannerPolicy, shifts: Shifts) {
+    let planned = lp.projected_l2.clone().unwrap();
+    loop {
+        let rank = lp.inner().matrix.output_rank();
+        shifts.apply(lp);
+        price_projected_keys(lp, policy);
+        if lp.inner().matrix.output_rank() == rank {
+            return;
+        }
+        attach_stored_form(
+            lp,
+            policy,
+            planned.response_acceptance_cap,
+            planned.response_log_basis,
+            planned.challenge_filter,
+        );
+    }
+}
+
+/// Gives `schedule.recursive_folds[fold]`, a projected-L2 level, its
+/// unshifted stored form at its acceptance cap, with A, B and D re-priced
+/// ([`rebuild_stored_form`]). Under [`ProjectedL2Suffix::Terminal`] its output
+/// is carried into the terminal, which is re-priced ([`reprice_terminal`]);
+/// a successor fold is left as planned, for an edit that restores the
+/// planned witness length.
+fn unshift_level(
+    schedule: &mut FoldSchedule,
+    policy: &PlannerPolicy,
+    fold: usize,
+    suffix: ProjectedL2Suffix,
+) {
+    let params = &mut schedule.recursive_folds[fold].params;
+    let stored = params.projected_l2.clone().unwrap();
+    rebuild_stored_form(
+        params,
+        policy,
+        stored.response_acceptance_cap,
+        stored.response_log_basis,
+        stored.challenge_filter,
+    );
+    assert!(params.projected_l2.as_ref().unwrap().shifts.is_none());
+    if suffix == ProjectedL2Suffix::Terminal {
+        carry_output(schedule, policy, fold);
+        reprice_terminal(schedule, policy);
+    }
 }
 
 /// The trusted catalog of `schedule` for `key` under `policy`, loaded through the audit.
@@ -515,6 +660,28 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The multilinear extension of `evals` at `point`, in the Lagrange basis:
+/// the little-endian equality table is the tensor of the tables of the
+/// point's low and high halves, so neither table outgrows the bound
+/// [`lagrange_weights`] enforces.
+fn lagrange_opening(evals: &[F], point: &[F]) -> F {
+    let (low, high) = point.split_at(point.len() / 2);
+    let low = lagrange_weights(low).unwrap();
+    let high = lagrange_weights(high).unwrap();
+    evals
+        .chunks(low.len())
+        .zip(high)
+        .fold(F::from_u64(0), |sum, (chunk, high)| {
+            let inner = chunk
+                .iter()
+                .zip(&low)
+                .fold(F::from_u64(0), |sum, (&value, &weight)| {
+                    sum + weight * value
+                });
+            sum + high * inner
+        })
+}
+
 /// The planned scheme, its prover setup and the CPU backend over it.
 struct Fixture<Cfg: CommitmentConfig> {
     scheme: AkitaCommitmentScheme<Cfg>,
@@ -556,10 +723,7 @@ impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
             )
             .unwrap();
         let commitment = output.committed_group;
-        let opening = evals
-            .iter()
-            .zip(lagrange_weights(&point).unwrap())
-            .fold(F::from_u64(0), |sum, (&value, weight)| sum + weight * value);
+        let opening = lagrange_opening(&evals, &point);
         let group =
             PolynomialGroupClaims::new(point.clone(), vec![opening], commitment.clone()).unwrap();
         let prover_data = SelectedProverOpeningData::from_committed_claims::<Cfg>(
@@ -626,35 +790,60 @@ impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {
     }
 }
 
+/// The error of a verifier set up to check its setup obligations, under a
+/// deferred setup policy, on an empty proof of the fixture opening of
+/// `catalog`'s schedule; the policy's accumulator is left with no pending
+/// claim.
+fn deferred_setup_error<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
+    catalog: TrustedScheduleCatalog<Cfg>,
+) -> AkitaError {
+    let fixture = Fixture::<Cfg>::new(catalog);
+    let (commitment, point, opening, prover_data) = fixture.commit();
+    let polynomial = SetupPolynomialId::new::<F, E>(&fixture.setup.expanded, 32).unwrap();
+    let mut accumulator = SetupClaimAccumulator::new(polynomial);
+    let error = fixture
+        .verify(
+            &[],
+            prover_data.selection(),
+            (&commitment, &point, opening),
+            SetupPolicy::Defer(&mut accumulator),
+        )
+        .unwrap_err();
+    assert!(accumulator.into_pending().is_empty());
+    error
+}
+
 /// A verifier set up to check its setup obligations, replaying a level with
-/// its response or opening digits shifted under a deferred setup policy,
+/// its response alone, or, on the schedule ending at the level, its opening
+/// digits alone, shifted under a deferred setup policy,
 /// refuses the schedule before it reads a proof byte: the level's `ω₀` reads
 /// the relation's setup share, which a deferred contribution leaves to an
-/// external claim. The unshifted schedule reaches the empty proof instead.
+/// external claim. The schedule ending at the level, with the level
+/// unshifted, reaches the empty proof instead.
 #[test]
 fn a_deferred_setup_policy_refuses_a_shifted_level_before_reading_the_proof() {
     common::run_on_large_stack(|| {
-        for edit in [LevelEdit::Nothing, LevelEdit::Response, LevelEdit::Opening] {
-            let shifted = edit != LevelEdit::Nothing;
-            let fixture =
-                Fixture::<Fp128DenseProjected>::new(planned_catalog(ProjectedL2Suffix::Raw, edit));
-            let (commitment, point, opening, prover_data) = fixture.commit();
-            let polynomial = SetupPolynomialId::new::<F, E>(&fixture.setup.expanded, 32).unwrap();
-            let mut accumulator = SetupClaimAccumulator::new(polynomial);
-            let error = fixture
-                .verify(
-                    &[],
-                    prover_data.selection(),
-                    (&commitment, &point, opening),
-                    SetupPolicy::Defer(&mut accumulator),
-                )
-                .unwrap_err();
-            assert_eq!(
-                matches!(error, AkitaError::UnsupportedSchedule(_)),
-                shifted,
-                "{error:?}"
+        let unshifted = deferred_setup_error(planned_catalog::<Fp128DenseProjectedI32Terminal>(
+            ProjectedL2Suffix::Terminal,
+            LevelEdit::Unshifted,
+        ));
+        assert!(
+            !matches!(unshifted, AkitaError::UnsupportedSchedule(_)),
+            "{unshifted:?}"
+        );
+        let response = deferred_setup_error(planned_catalog::<Fp128DenseProjected>(
+            ProjectedL2Suffix::Raw,
+            LevelEdit::Response,
+        ));
+        let opening = deferred_setup_error(planned_catalog::<Fp128DenseProjectedI32Terminal>(
+            ProjectedL2Suffix::Terminal,
+            LevelEdit::Opening,
+        ));
+        for shifted in [response, opening] {
+            assert!(
+                matches!(shifted, AkitaError::UnsupportedSchedule(_)),
+                "{shifted:?}"
             );
-            assert!(accumulator.into_pending().is_empty());
         }
     });
 }
@@ -731,9 +920,9 @@ fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
     );
 }
 
-/// The level's response shift costs the shift message and one linear sum per
-/// plane, which the byte model prices; the proof verifies and a wrong claim
-/// is rejected.
+/// The level's response shift, its only shift, costs the shift message and
+/// one linear sum per plane, which the byte model prices; the proof verifies
+/// and a wrong claim is rejected.
 #[test]
 fn a_shifted_projected_level_proves_verifies_and_keeps_its_bytes() {
     assert_keeps_its_bytes::<Fp128DenseProjected>(
@@ -744,13 +933,16 @@ fn a_shifted_projected_level_proves_verifies_and_keeps_its_bytes() {
     );
 }
 
-/// The level's opening shift `T_E` costs one canonical field element after
-/// its opening payload, which the byte model prices. The proof verifies, and
-/// a wrong claim and the proof with `T_E + 1` in its place are rejected.
+/// The level's opening shift `T_E`, its only shift, costs one canonical field
+/// element after its opening payload, which the byte model prices. The
+/// schedule ends at the level: with its response unshifted, A takes a higher
+/// rank and the level's witness outgrows the planned successor fold. The
+/// proof verifies, and a wrong claim and the proof with `T_E + 1` in its
+/// place are rejected.
 #[test]
 fn a_projected_level_with_its_opening_shifted_proves_verifies_and_keeps_its_bytes() {
-    assert_keeps_its_bytes::<Fp128DenseProjected>(
-        ProjectedL2Suffix::Raw,
+    assert_keeps_its_bytes::<Fp128DenseProjectedI32Terminal>(
+        ProjectedL2Suffix::Terminal,
         LevelEdit::Opening,
         GOLDEN_OPENING_SHIFTED,
         |proof| {
@@ -797,8 +989,9 @@ fn a_projected_level_opening_at_radix_2_10_proves_verifies_and_keeps_its_bytes()
     );
 }
 
-/// The terminal reads the shifted level's witness at the acceptance cap of
-/// its shifted envelopes, which the audit derives, and the proof verifies.
+/// The terminal reads the witness of the level with its response shifted
+/// alone, at the acceptance cap of its shifted envelopes, which the audit
+/// derives, and the proof verifies.
 #[test]
 fn a_terminal_reading_a_shifted_projected_witness_proves_verifies_and_keeps_its_bytes() {
     assert_keeps_its_bytes::<Fp128DenseProjectedI32Terminal>(
@@ -854,13 +1047,26 @@ fn projected_draw(
     );
     lp.own_group_mut().opening.fold_challenge_config = config;
     let acceptance_cap = projected_acceptance_cap(config.challenge_l2_sq_max(), energy).unwrap();
-    attach_stored_form(&mut lp, policy, acceptance_cap, log_basis, filter);
-    price_projected_keys(&mut lp, policy);
-    // A's rank and the level's block count size `t̂` and `ê`, so the stored
-    // form is rebuilt once A, B and D take their ranks and widths.
-    attach_stored_form(&mut lp, policy, acceptance_cap, log_basis, filter);
-    price_projected_keys(&mut lp, policy);
+    rebuild_stored_form(&mut lp, policy, acceptance_cap, log_basis, filter);
     lp
+}
+
+/// Gives `lp` the unshifted stored form of a projected-L2 level of one part
+/// at `acceptance_cap` ([`attach_stored_form`]) with its keys priced under it
+/// ([`price_projected_keys`]). A's rank and the level's block count size `t̂`
+/// and `ê`, so the stored form is rebuilt once A, B and D take their ranks and
+/// widths.
+fn rebuild_stored_form(
+    lp: &mut CommittedGroupParams,
+    policy: &PlannerPolicy,
+    acceptance_cap: u128,
+    log_basis: u32,
+    filter: ChallengeFilter,
+) {
+    for _ in 0..2 {
+        attach_stored_form(lp, policy, acceptance_cap, log_basis, filter);
+        price_projected_keys(lp, policy);
+    }
 }
 
 /// Gives `lp` the stored form of a projected-L2 level of one part at
@@ -1004,10 +1210,10 @@ fn honest_source(schedule: &FoldSchedule, policy: &PlannerPolicy, fold: usize) -
 
 /// Makes the projected-L2 level of `schedule`, which its terminal reads,
 /// open at radix `2^log_basis`: the canonical opening depth there and D's
-/// segment width at that depth, the stored form rebuilt over the resized `ê` as one
-/// part ([`attach_stored_form`]) at the planned acceptance cap, response
-/// radix and challenge filter, its keys priced under that form
-/// ([`price_projected_keys`]), and the terminal fitted to the resized witness
+/// segment width at that depth, the unshifted stored form rebuilt over the
+/// resized `ê` as one part at the planned acceptance cap, response radix and
+/// challenge filter, with its keys priced under it ([`rebuild_stored_form`]),
+/// and the terminal fitted to the resized witness
 /// ([`carry_output`]) and re-priced ([`reprice_terminal`]). The level keeps
 /// its reduced evaluation relation, the one under which the prover admits
 /// `i16` opening digits.
@@ -1029,14 +1235,13 @@ fn open_projected_level_at(schedule: &mut FoldSchedule, policy: &PlannerPolicy, 
         ..policy.decomposition
     });
     lp.open_matrix = lp.open_matrix.with_input_width(d_width(lp));
-    attach_stored_form(
+    rebuild_stored_form(
         lp,
         policy,
         planned.response_acceptance_cap,
         planned.response_log_basis,
         planned.challenge_filter,
     );
-    price_projected_keys(lp, policy);
     carry_output(schedule, policy, fold);
     reprice_terminal(schedule, policy);
 }

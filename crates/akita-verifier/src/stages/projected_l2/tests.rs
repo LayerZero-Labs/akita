@@ -786,14 +786,14 @@ fn segment_shifted_level(mode: RingRelationMode) -> RingSwitchLevel {
             .shift_field_segment(
                 ProjectedCells::Opening,
                 fixture.lp.open().digits,
-                fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
+                ProjectedL2Fixture::SEGMENT_MODULUS,
             )
             .unwrap());
         assert!(stored
             .shift_field_segment(
                 ProjectedCells::InnerImage,
                 fixture.lp.outer().digits,
-                fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
+                ProjectedL2Fixture::SEGMENT_MODULUS,
             )
             .unwrap());
         stored
@@ -890,7 +890,7 @@ fn carrying_level() -> RingSwitchLevel {
         .shift_field_segment(
             ProjectedCells::InnerImage,
             fixture.lp.outer().digits,
-            fixture.lp.inner().matrix.sis_modulus_profile().modulus(),
+            ProjectedL2Fixture::SEGMENT_MODULUS,
         )
         .unwrap());
     successor.projected_l2 = Some(successor_form);

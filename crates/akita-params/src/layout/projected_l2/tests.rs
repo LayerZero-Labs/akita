@@ -1202,7 +1202,8 @@ fn derive_after_level(
     )
 }
 
-/// The fixture's stored form with its `cells` segments shifted.
+/// The fixture's stored form with its `cells` segments shifted, enveloped as
+/// segments of [`Fixture::SEGMENT_MODULUS`].
 fn shifted_segments(fixture: &Fixture, cells: &[ProjectedCells]) -> ProjectedL2Params {
     let mut stored = fixture.stored();
     for &cells in cells {
@@ -1210,8 +1211,9 @@ fn shifted_segments(fixture: &Fixture, cells: &[ProjectedCells]) -> ProjectedL2P
             ProjectedCells::Opening => fixture.lp.open().digits,
             _ => fixture.lp.outer().digits,
         };
-        let modulus = fixture.lp.inner().matrix.sis_modulus_profile().modulus();
-        assert!(stored.shift_field_segment(cells, digits, modulus).unwrap());
+        assert!(stored
+            .shift_field_segment(cells, digits, Fixture::SEGMENT_MODULUS)
+            .unwrap());
     }
     stored
 }

@@ -759,8 +759,9 @@ fn offloaded_contraction_includes_full_field_setup_prefix() {
 /// the balanced digits of the basis its successor commits it in; the
 /// successor's fold accepts responses of an `X`-bounded source, and the
 /// modeled witness carries the response planes' radix-256 low digits. The
-/// level is planned on a raw payload, where `X` crosses a fold-digit step of
-/// the successor; on the cheaper compressed payload it does not.
+/// level opens at radix `2^3` and is planned on a raw payload, where `X`
+/// crosses a fold-digit step of the successor; on the cheaper compressed
+/// payload, or opened at radix `2^5`, it does not.
 #[test]
 fn a_projected_successor_is_priced_at_the_producer_bound() {
     use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
@@ -776,7 +777,7 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
             response_digits,
         },
         outer_opening_ring_dims: &[64, 128, 256],
-        opening_basis_range: (3, 6),
+        opening_basis_range: (3, 3),
     };
     if !crate::projected_l2_build() {
         return;

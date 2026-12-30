@@ -450,7 +450,10 @@ pub(crate) struct ProjectedAncestor {
 }
 
 /// Extension seam: projected L2 norm check (#538). The witness a
-/// projected-L2 level emits, as the level after it reads it.
+/// projected-L2 level emits, as the level after it reads it, at the exact
+/// bounds the level checks give: the next level's acceptance cap and the
+/// terminal's are sized from them as the audit derives them, the terminal's
+/// at equality (`specs/projected-l2-norm-check.md`, Placement).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ProjectedSource {
     /// The closed bound of its cells ([`CommittedGroupParams::witness_coeff_abs`]),
