@@ -10,8 +10,9 @@ use akita_params::{CommitmentRingDims, CommittedGroupParams, GadgetDigits, Openi
 use akita_schedules::planner_support::MAX_RECURSION_DEPTH;
 
 use super::{
-    complete_root_is_skipped, derive_selected_suffix_schedule, CompleteObjectiveBound,
-    FoldCandidate, QuerySearch, ScheduleMemo, ScheduleMemoKey, SuffixCtx, SuffixState,
+    complete_root_is_skipped, derive_selected_suffix_schedule, score_per_contracted_bit,
+    CompleteObjectiveBound, FoldCandidate, QuerySearch, ScheduleMemo, ScheduleMemoKey, SuffixCtx,
+    SuffixState,
 };
 use crate::schedule_params::{
     select_scored_complete_candidate, CompleteScheduleScore, ScheduleCandidate,
@@ -19,9 +20,21 @@ use crate::schedule_params::{
 
 /// The partial schedules the beam keeps at each depth. On
 /// `an_every_level_placement_never_worsens_the_objective` at `2^12` with the
-/// test's placement, a width of 8 plans 65,946 bytes and widths of 1 and 4
-/// plan 67,966.
+/// test's placement, a width of 1 plans 67,966 bytes and widths of 4 to 32
+/// plan 67,961; the fp128 dense figures at [`CHILDREN_PER_NODE`] are at
+/// this width.
 const BEAM_WIDTH: usize = 8;
+
+/// The most children of one partial schedule the beam completes, those
+/// first in rollout key ([`ListedFold::rollout_key`]). The roots are not
+/// capped: each root's edge bound bounds every schedule it starts, so the
+/// beam completes only the roots the best schedule found does not rule out
+/// (`complete_root_is_skipped`). For `2^26` fp128 dense coefficients under
+/// an every-level placement of ring-32 B and D and opening radices `2^3` to
+/// `2^8`, `find_schedule` plans 64,264 model bytes in 867 s single-threaded
+/// with a cap of 64 and 65,788 in 582 s with 32, and does not finish in 30
+/// minutes without a cap.
+const CHILDREN_PER_NODE: usize = 64;
 
 /// What a search pinned to a [`LevelPath`] does at the level after its folds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,6 +60,19 @@ pub(super) struct ListedFold {
     pub(super) open_log_basis: u32,
     pub(super) edge_lower_bound: CompleteObjectiveBound,
     pub(super) candidate: FoldCandidate,
+}
+
+impl ListedFold {
+    /// The exact score of the fold's edge bound per bit it contracts its
+    /// witness by, the order a rollout prices forms in
+    /// (`score_per_contracted_bit`).
+    fn rollout_key(&self) -> u128 {
+        score_per_contracted_bit(
+            self.edge_lower_bound.exact_score(),
+            self.state.current_witness_len,
+            self.candidate.next_witness_len,
+        )
+    }
 }
 
 /// A schedule prefix a search is pinned to: each level below `folds.len()`
@@ -147,13 +173,27 @@ struct PathNode {
     fold: ListedFold,
 }
 
+impl PathNode {
+    /// Whether the node may take a place in the beam: a root does, and so
+    /// does a later fold whose next witness is shorter than the one it reads.
+    /// A fold that lengthens its witness brings its path no nearer the
+    /// terminal, so the beam spends no place on extending it; its completion
+    /// still competes for the result.
+    const fn extends(&self) -> bool {
+        self.parent.is_none()
+            || self.fold.candidate.next_witness_len < self.fold.state.current_witness_len
+    }
+}
+
 /// The every-level beam search: at each depth it keeps the [`BEAM_WIDTH`]
 /// partial schedules whose completions ([`PathSearch::Complete`]) score
-/// best, one of each path shape ([`FoldShape`]), and extends each by every
-/// fold its next level offers. A root whose lower bound rules it out against
-/// the best schedule found is not completed (`complete_root_is_skipped`).
-/// Every completion competes for the result, so the search returns the best
-/// schedule any path reached.
+/// best, one of each path shape ([`FoldShape`]), and extends each by the
+/// [`CHILDREN_PER_NODE`] folds its next level offers first in rollout key.
+/// A root whose lower bound rules it out against the best schedule found is
+/// not completed (`complete_root_is_skipped`). Every completion competes for
+/// the result, so the search returns the best schedule any path reached,
+/// including those through a fold that takes no place in the beam
+/// ([`PathNode::extends`]).
 pub(crate) struct EveryLevelBeam<'c, 'a> {
     ctx: &'c SuffixCtx<'a>,
     initial_state: SuffixState<'a>,
@@ -194,7 +234,9 @@ impl<'c, 'a> EveryLevelBeam<'c, 'a> {
                         continue;
                     }
                     if let Some(score) = self.completed(child)? {
-                        scored.push((score, child));
+                        if self.nodes[child].extends() {
+                            scored.push((score, child));
+                        }
                     }
                 }
             }
@@ -276,14 +318,21 @@ impl<'c, 'a> EveryLevelBeam<'c, 'a> {
             })
     }
 
-    /// The children of `node`, or of the empty path: the folds its next
-    /// level offers, in order of their edges' lower bounds.
+    /// The roots, in order of their edges' lower bounds, or the
+    /// [`CHILDREN_PER_NODE`] children of `node` first in rollout key
+    /// ([`ListedFold::rollout_key`]); ties in the order the level offers
+    /// them.
     fn listed(&mut self, node: Option<usize>) -> Result<Vec<usize>, AkitaError> {
         let folds = self.path(node);
         let path = LevelPath::new(&folds, PathSearch::ListNext);
         self.run(&path)?;
         let mut listed = path.into_listed();
-        listed.sort_by_key(|fold| fold.edge_lower_bound);
+        if node.is_some() {
+            listed.sort_by_key(ListedFold::rollout_key);
+            listed.truncate(CHILDREN_PER_NODE);
+        } else {
+            listed.sort_by_key(|fold| fold.edge_lower_bound);
+        }
         let first = self.nodes.len();
         self.nodes.extend(
             listed

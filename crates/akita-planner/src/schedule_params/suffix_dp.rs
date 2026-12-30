@@ -48,6 +48,7 @@ pub(crate) use level_path::{EveryLevelBeam, LevelPath};
 pub(super) use precommit_openings::packing_precommit_opening_products;
 pub(crate) use precommit_openings::MAX_PRECOMMIT_OPENING_PRODUCTS;
 pub(crate) use search::derive_selected_suffix_schedule;
+use search::score_per_contracted_bit;
 use source::attach_source_moments;
 #[cfg(test)]
 pub(crate) use state::ProjectedSource;

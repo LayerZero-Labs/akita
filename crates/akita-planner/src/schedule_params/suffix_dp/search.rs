@@ -567,7 +567,7 @@ impl Rollout {
 /// coefficients to `next_witness_len` contracts it by, in units of `2^-16`
 /// of a score per bit, rounded down; the largest key when it does not
 /// contract.
-fn score_per_contracted_bit(
+pub(super) fn score_per_contracted_bit(
     exact_score: u128,
     current_witness_len: usize,
     next_witness_len: usize,
