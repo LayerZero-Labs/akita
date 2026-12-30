@@ -19,9 +19,8 @@ use crate::sis::{
 use crate::{
     balanced_signed_digit_abs_bound, is_i8_log_basis, CommittedGroupParams, GadgetDigits,
     GroupOpenPhaseParams, InnerCommitMatrixParams, InnerRoleParams, OpeningMethod,
-    ProjectedCellBounds, ProjectedCells, ProjectedL2Params, RingRelationMode, SignedDigitKernel,
-    SisModulusProfileId, TerminalCoeffWidth, TerminalFoldParams, TerminalResponsePolicyId,
-    MAX_I16_LOG_BASIS,
+    ProjectedCellBounds, ProjectedCells, ProjectedL2Params, SignedDigitKernel, TerminalCoeffWidth,
+    TerminalFoldParams, TerminalResponsePolicyId, MAX_I16_LOG_BASIS,
 };
 
 fn overflow() -> AkitaError {
