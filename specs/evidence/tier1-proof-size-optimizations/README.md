@@ -11,10 +11,23 @@ The spec labels each number. This folder produces every kind but the last:
 |---|---|
 | census | read from the checked-in artifacts, catalog and SIS tables |
 | exact | the SIS estimator, run at the exact bound of a matrix |
+| ladder-derived | a rank read from a generated or regenerated table at a ladder key, with the schedule held fixed |
 | re-plan | the planner, re-run on the whole catalog with a prototype of the pricing |
 | measured | proofs produced by the profile example |
 | model | a Python model of the arithmetic or of the response distribution |
 | to be measured | not known; the spec says which PR measures it |
+
+To check that every saved output still comes out of its script, run this
+from the repository root. It writes nothing and takes about four minutes
+(`--skip-model` leaves out the three minutes of `truncation_model.py`):
+
+```text
+python3 -I -B specs/evidence/tier1-proof-size-optimizations/check_outputs.py
+```
+
+It does not re-run the planner or the SIS estimator. The re-planned
+catalogs, the score lines, the two estimator data files and the measured
+Rice sizes are inputs to it; the sections below say how each was produced.
 
 ## Files
 
@@ -23,7 +36,10 @@ The spec labels each number. This folder produces every kind but the last:
 | `sizing_census.py`, `sizing-census-72d0519a4.tsv` | one row per A matrix of every catalog row |
 | `exact-width-rows-72d0519a4.tsv` | estimator widths at bounds that are not table keys |
 | `l2-eighth-octave-table-72d0519a4.tsv` | the Euclidean table on the eighth-octave ladder, ring dimensions 64 and 128 |
+| `check_outputs.py` | runs every script and compares its output with the saved file |
 | `exact_pricing.py`, `exact-pricing-output.txt` | static pricing of every matrix under each part |
+| `table_structure_check.py`, `table-structure-output.txt` | structure of the two SIS tables: raw and effective rows, total dimension, key lists of Part 1 |
+| `byte_quantities.py`, `byte-quantities-output.txt` | budget, estimate and measured size of the terminal `z` payload, and the estimate under Part 6 |
 | `truncation_model.py`, `truncation-model-output.txt` | arithmetic model of Part 5 |
 | `extraction_constants_check.py` | arithmetic of Part 2 |
 | `stride_gadget_check.py` | exhaustive check of Part 4 |
@@ -32,6 +48,8 @@ The spec labels each number. This folder produces every kind but the last:
 | `replan/catalog-*.tsv`, `replan/results.txt` | the re-planned catalogs and their comparison with `main` |
 | `replan/compare_catalogs.py`, `replan/schedule_shapes.py` | comparison and shape summary of a re-planned catalog |
 | `replan/apply_truncation.py` | subtracts the Part 5 saving from a re-planned catalog |
+| `replan/score-main.txt`, `replan/score-ladder8-stride.txt` | the objective terms of the planner's winner on every row, with every switch off and with the stride |
+| `replan/objective_terms.py`, `replan/objective-terms.txt` | compares those terms on the rows that grow under the stride |
 | `replan/exact_width_jobs.py`, `replan/l2_table_to_tsv.py` | reproduce the two data files above |
 | `replan/rice-measured.txt` | `z` payload sizes of real proofs at each Rice parameter |
 
@@ -70,7 +88,7 @@ Summary:
 | of which Euclidean route | 15 | 18 | 81 |
 | Terminal payloads as a share of `proof_bytes`, min / median / max | 59% / 64% / 98% | 55% / 57% / 72% | 56% / 64% / 96% |
 | Terminals whose Rice parameter is not the model's minimizer | 0 of 15 | 18 of 18 | 0 of 81 |
-| Model bytes saved at the minimizer | 0 | 289 to 387 | 0 |
+| Model bytes saved at the minimizer, before the header byte of Part 6 | 0 | 289 to 387 | 0 |
 | Model bytes of the Rice code above the entropy, scheduled parameter | 168 to 240 | 530 to 604 | 272 to 342 |
 | the same at the model's minimizer | 168 to 240 | 217 to 242 | 272 to 342 |
 
@@ -78,6 +96,56 @@ The Rice rows are a model. The model draws each response coordinate from a
 centered Gaussian whose variance is the response cap of the artifact, divided
 by the planner's two margins (`40/39` and `1.03`) and by the number of
 coordinates.
+
+The share row covers every terminal, with `z` at its byte budget.
+`byte_quantities.py` gives the share on the Euclidean-route terminals
+alone, with `z` at its byte budget (55% to 74%) and as the catalog counts
+it (55% to 72%).
+
+## Table structure
+
+`table_structure_check.py` reads the two generated SIS tables under
+`crates/akita-params/src/sis/` and the census.
+
+```text
+python3 specs/evidence/tier1-proof-size-optimizations/table_structure_check.py \
+  > specs/evidence/tier1-proof-size-optimizations/table-structure-output.txt
+```
+
+It prints five sections and asserts every figure that Part 1 of the spec
+takes from it:
+
+1. the raw rows of both tables, and the cells where a width rises with the
+   key or falls with the rank;
+2. the effective rows (the suffix maximum over larger keys), the cells they
+   raise, the regression fixtures of the spec, and that no catalog matrix
+   changes rank under them;
+3. the pairs of cells with the same total dimension `rank * d`, and how
+   many satisfy `width(2d, r) = floor(width(d, 2r) / 2)`;
+4. the key counts and the size of the generated source files;
+5. the role-A keys of the infinity-norm table today and on the
+   quarter-octave ladder of Part 1, per cell, with the count and the SHA-256
+   of each key list. It derives them with a port of
+   `derive_inner_coeff_linf_bounds`, which it checks against the keys of
+   the generated table.
+
+## Byte quantities
+
+`byte_quantities.py` reads the census and `replan/rice-measured.txt`.
+
+```text
+python3 specs/evidence/tier1-proof-size-optimizations/byte_quantities.py \
+  > specs/evidence/tier1-proof-size-optimizations/byte-quantities-output.txt
+```
+
+For every Euclidean-route terminal it computes the byte budget of `z` (the
+parser maximum), the estimate that the catalog counts (the smaller of the
+budget and the formula `E`), and the estimate under Part 6. It prints, per
+field size: the ranges of the three, on how many terminals the catalog
+counts the estimate (96 of 114) and on how many the budget (the 18 of
+fp64), the change of the estimate under Part 6, the terminal's share of
+`proof_bytes` under both countings, and the eight measured payloads next to
+their budget and estimate.
 
 ## Exact pricing
 
@@ -92,11 +160,13 @@ python3 specs/evidence/tier1-proof-size-optimizations/replan/exact_width_jobs.py
 cargo run -p akita-sis-estimator --release --example exact_width_rows -- jobs.txt
 ```
 
-The first command writes one job for each bound that `exact_pricing.py` looks
-up: 1,846 jobs. The second runs in a checkout with `replan/prototype.patch`
-applied and prints the rows of `exact-width-rows-72d0519a4.tsv`. The
-checked-in file has every key that the job file names, with a wider range of
-ranks on some keys.
+The first command writes one job for each bound and rank range that
+`exact_pricing.py` looks up: 1,928 jobs on 1,846 distinct keys (a key is a
+norm, a profile, a ring dimension and a bound). The second runs in a
+checkout with `replan/prototype.patch` applied and prints the rows of
+`exact-width-rows-72d0519a4.tsv`, without a header line. The checked-in file
+has the header and every key and rank that the job file names, with a wider
+range of ranks on some keys; `check_outputs.py` checks the coverage.
 
 `l2-eighth-octave-table-72d0519a4.tsv` is the Euclidean table regenerated on
 the eighth-octave ladder, restricted to ring dimensions 64 and 128. To
@@ -120,7 +190,9 @@ python3 specs/evidence/tier1-proof-size-optimizations/exact_pricing.py \
   > specs/evidence/tier1-proof-size-optimizations/exact-pricing-output.txt
 ```
 
-It prints five sections; `exact-pricing-output.txt` is its output.
+It prints seven sections; `exact-pricing-output.txt` is its output. Sections
+3 and 4 import `table_structure_check.py` for the effective rows and the
+ladder keys.
 
 1. Euclidean-route matrices that get a lower rank, for each extraction
    constant, at the exact bound and on ladders of 1, 2, 4 and 8 keys per
@@ -129,9 +201,16 @@ It prints five sections; `exact-pricing-output.txt` is its output.
    bytes saved, for each constant and ladder.
 3. Infinity-route terminals: the bytes Part 5 saves under the six-sigma gate
    of the spec and under the deterministic bound.
-4. Infinity-route folds priced on the Euclidean table (Part 3).
+4. Infinity-route folds priced on the Euclidean table (Part 3): with the
+   threshold of the ring that the fold draws in, with the digits fixed, and
+   then together with a sampled set of strides of Part 4.
 5. Infinity-route matrices at their exact bound, and with an unrestricted
    stride (Parts 1 and 4).
+6. The drop counts `d_t` at which each carry variant of Part 5 meets its
+   preconditions, per terminal shape.
+7. Figures that the spec quotes: the rounding loss of the ladders, the rank
+   frontier, the savings as a share of the payloads, and the estimate of `z`
+   under separate caps and under one joint cap (Alternative 8 of the spec).
 
 ## Planner re-plans
 
@@ -145,8 +224,11 @@ the pricing.
 `replan/prototype.patch` applies to `72d0519a4`. It changes pricing only. It
 produces no proofs, and the verifier and prover do not implement any part. It
 omits the regenerated table files, which the command above produces. Each
-part is off unless its environment variable is set, and with every variable
-unset the patched planner reproduces the checked-in catalog on all 126 rows.
+part is off unless its environment variable is set. With every variable
+unset the patched planner selects, on all 126 rows, a schedule with the
+setup capacity, setup size, fold levels and `proof_bytes` of the checked-in
+catalog (`replan/score-main.txt`, checked by `replan/objective_terms.py`).
+The catalog's `row_digest` column was not compared.
 
 | Variable | Effect |
 |---|---|
@@ -157,20 +239,23 @@ unset the patched planner reproduces the checked-in catalog on all 126 rows.
 | `AKITA_PROTO_STRIDE=1` | the stride gadget on infinity-route folds (Part 4) |
 | `AKITA_PROTO_TRUNC=1` | truncated inner images on Euclidean-route terminals (Part 5) |
 | `AKITA_PROTO_RICE_DUMP=1` | the decoder of the terminal `z` payload prints the payload size at each Rice parameter |
+| `AKITA_PROTO_SCORE_DUMP=1` | the planner prints the objective terms of the winning schedule of each row |
 
 Differences from the design:
 
 - **Ladder.** The prototype puts the ladder at every exponent; the spec
   restricts it to `2^32 <= key < 2^68`. Every Euclidean key that the
   re-planned schedules select lies in that range
-  (`replan/schedule_shapes.py`), so the restriction does not change the
-  result. The prototype's table has sixteen keys per octave, so that one
+  (`replan/schedule_shapes.py`). The restriction therefore does not change
+  the result. The prototype's table has sixteen keys per octave, so that one
   build can run every ladder; the spec proposes eight.
 - **`1543/100`.** The design allows it on a fold with at most eight challenge
   coordinates. `terminal_1543_100` applies it to the terminal only, which the
-  design allows (the terminals have 5 to 7 blocks), so its result is
-  reachable. `1543_100` applies it everywhere, which the design does not
-  allow on the wide folds, so its result is an upper bound on the saving.
+  design allows (the terminals have 5 to 7 blocks). `1543_100` applies it
+  everywhere, which the design does not allow on the wide folds: 144 of the
+  264 Euclidean-route fold matrices of that re-plan have more than eight
+  blocks. Its result is an experimental comparison. It is not a result the
+  design reaches, and it is not a bound on what the design reaches.
 - **Part 5.** The prototype prices truncation at the rank that the planner
   selected for the terminal. It does not search a higher rank with more
   dropped bits; `exact_pricing.py` finds no terminal where that wins. While
@@ -184,14 +269,18 @@ Differences from the design:
   `exact_pricing.py`, at the planned rank and on the eighth-octave ladder)
   and subtracts it. The checked-in catalogs of the truncation variants hold
   the result.
-- **Part 4.** The stride bound is rounded up to a key of today's
-  infinity-norm table, not to the three added bounds of Part 1. The schedule
-  audit is switched off for the stride's bound, because the audit of `main`
-  recomputes the bound without the stride.
+- **Part 4.** The prototype forces the stride on every infinity-route fold;
+  the design lets the planner choose. The stride bound is rounded up to a
+  key of today's infinity-norm table, not to the quarter-octave ladder of
+  Part 1. With `AKITA_PROTO_STRIDE=1` the function `audit_bound` of the
+  schedule audit accepts every comparison that goes through it, not only
+  the stride's bound, because the audit of `main` recomputes the bound
+  without the stride.
 - **Parts 3 and 6** and the finer infinity-norm table are not in the
   prototype.
-- No part's grinding cost is priced. `1543/100` adds `F + 1` grinding bits on
-  each fold that uses it.
+- No part's grinding cost is priced: not the `F + 1` grinding bits that
+  `1543/100` adds on each fold that uses it, and not the dither entry of
+  Part 5. The per-matrix constant tag of Part 2 is not priced either.
 
 ### Commands
 
@@ -218,7 +307,20 @@ python3 specs/evidence/tier1-proof-size-optimizations/replan/apply_truncation.py
   OUT 256/9 OUT/catalog-truncated.tsv
 ```
 
-One re-plan of the catalog takes 12 to 25 minutes on 5 threads.
+One re-plan of the catalog took 12 to 25 minutes on 5 threads when the
+checked-in catalogs were made. No script recorded those times, and the
+re-plan's artifacts are not checked in, only its catalog.
+
+The score lines come from the same binary. With `AKITA_PROTO_SCORE_DUMP=1` it
+prints one line per catalog row to standard error, starting with `SCORE`.
+`replan/score-main.txt` holds those lines of a run with every other switch
+off, and `replan/score-ladder8-stride.txt` those of the `ladder8-stride` run.
+`replan/objective_terms.py` matches the lines to the catalog rows by their
+values, whatever their order:
+
+```text
+python3 specs/evidence/tier1-proof-size-optimizations/replan/objective_terms.py
+```
 
 ### Variants
 
@@ -265,17 +367,28 @@ Change of `proof_bytes`, mean / median / best row:
 
 Notes:
 
-- The unpatched planner reproduces the checked-in catalog on all 126 rows.
+- The `no-growth` figures of `compare_catalogs.py` count a row that grows as
+  unchanged, which is what Invariant 4 of the spec does to it.
 - Three rows carry the large savings of the stride variants:
   `fp32_dense_recursive` at 20 and 24 variables and `fp128_dense_recursive`
   at 20 variables. On `main` each ends in an infinity-route terminal with 22
-  to 58 blocks.
-- The rows that grow are recursive-setup rows of the stride variants. The
-  planner minimizes its own estimate, so a row that grows means that the
-  estimate and the final bytes disagree under the prototype's stride
-  pricing. The cause is not known.
-- `ladder8-trunc-stride-c1543` is an upper bound: the design does not allow
-  `1543/100` on a fold with more than eight challenge coordinates.
+  to 58 blocks. Two of them get a deeper schedule; the 20-variable fp32 row
+  keeps its three levels.
+- Four rows grow under `ladder8-stride`, by 1 B to 2,942 B.
+  `replan/objective_terms.py` prints the planner's objective terms of each on
+  `main` and with the stride. The planner orders schedules by setup capacity,
+  then by an exact score of bytes and work, then by bytes. On
+  `fp32_dense_recursive` at 28 variables the stride winner has half the setup
+  capacity, which ranks before bytes: the planner prefers it by design. On
+  the three fp128 rows the setup capacity is equal and the stride winner has
+  the larger exact score, which means that the schedule of `main` would win
+  if it were a candidate at the cost it has on `main`. Under the forced
+  stride it is not: every infinity-route fold of every candidate is priced
+  with a stride. Which comparison of the search differs on those three rows
+  was not traced; the PR of Part 4 reports it.
+- `ladder8-trunc-stride-c1543` is an experimental comparison: the design
+  does not allow `1543/100` on a fold with more than eight challenge
+  coordinates.
 
 ## Truncation model
 
@@ -290,10 +403,23 @@ challenges at each attempt.
 python3 specs/evidence/tier1-proof-size-optimizations/truncation_model.py
 ```
 
-It takes about three minutes. `truncation-model-output.txt` is its output. On
-twelve cases (the six Euclidean-route terminal shapes at the `d_t` the spec
-derives, one fp128 case with `d_t = 24`, and two infinity-route terminals) it
-asserts:
+It takes about three minutes. `truncation-model-output.txt` is its output.
+The random draws are seeded, and the output is the same on every run. The
+twelve cases are ten Euclidean-route terminals (three fp128 cases with `d_t`
+8, 10 and 9, four fp32 cases, two fp64 cases, and one fp128 case with
+`d_t = 24`, where only the carry is admissible) and two infinity-route
+terminals. Each case has three kinds of trial:
+
+- *residual trials*: 10,000 per Euclidean case and 3,000 per infinity case.
+  Each draws inner images, a dither and filtered fold challenges, and
+  evaluates the gate on `f`;
+- *response trials*: 300 per Euclidean case. Each also draws a response
+  from the response model and evaluates both caps, `||z||^2 <= S` and
+  `||f||^2 <= R`;
+- *arithmetic trials*: 6 per case. Each runs the prover's truncation and the
+  verifier's recovery on full-width integers.
+
+On every case it asserts:
 
 - every residual lies in `[-Delta/2, Delta/2)`, also for inner images in the
   top `Delta` values below `q` and for all-zero inner images;
@@ -301,19 +427,25 @@ asserts:
 - `|Q| <= Q_cap`, and the carry of each admissible variant is within its cap;
 - the verifier's recovery of the last block reproduces the block that the
   prover truncated;
-- with the wrap, no second pair of carry and wrap within the caps gives the
-  same right-hand side;
-- the carry payload, coded as one Rice vector with the scheduled parameter,
-  fits its byte budget, and its mean size is within 15% of the planner's
-  estimate;
+- with the wrap, no other wrap within `2 Q_cap` of the true one, in either
+  direction, gives the same right-hand side with a carry within its cap;
+- the carry payload, coded with the scheduled Rice parameter, fits the
+  per-segment byte budget of the spec, and its mean size is within 15% of
+  the planner's estimate;
 - a fold challenge is invertible modulo `2^w` exactly when it has an odd
   number of odd coefficients.
 
-It reports the rate at which the gate on the folded residual fails: 0 of
-4,872 attempts over all cases. It also reports that all-zero inner images
-with the dither give `||f||^2` at 0.935 times the model mean, and that
-residuals at the edge of the range with random signs give 3.035 times the
-mean, above the cap of 1.250 times.
+It reports the rate at which the gate on the folded residual fails: 13 of
+the 106,000 residual trials, all on Euclidean cases, with 0 to 3 failures
+per case and a one-sided 95% upper bound of `3.00 * 10^-4` to
+`7.75 * 10^-4` per case. No response trial fails either cap, and no
+infinity-route trial fails (upper bound `9.98 * 10^-4`). For residuals that
+are fixed over the attempts of one proof it reports that the cap is 14.1 to
+17.1 standard deviations of `kappa * sum ||r_b||^2` above its mean. It also
+reports that all-zero inner images with the dither give `||f||^2` at 1.003
+times the model mean, and that residuals at the edge of the range give
+2.980 times the mean, above the cap of 1.250 times; the dither is what
+keeps an honest proof away from that edge.
 
 ## Stride gadget check
 
@@ -359,7 +491,11 @@ python3 specs/evidence/tier1-proof-size-optimizations/rice_parameter_check.py
   the Rice parameter with the smallest expected length is the smallest `k`
   with `sigma <= 1.2863 * 2^k`. The script compares the rule with a direct
   search at 80 values of `sigma`, and the integer form of the rule with the
-  real form.
+  real form. The constant is the crossover from `k = 6` on; for smaller `k`
+  the crossover of the model is lower (`1.2822 * 2^k` at `k = 2`), and at
+  the variance 108,434 the rule gives 9 where 8 is shorter by `0.00000393`
+  bits per coordinate. The spec defines `rice(x)` by the rule, not by the
+  minimum of the model.
 - The canonical parameter of Part 6: on 52 sampled responses, the window
   contains the scheduled parameter, exactly one header byte is accepted for
   each response, and the one-pass bit count equals the encoder's length. On
@@ -372,7 +508,7 @@ python3 specs/evidence/tier1-proof-size-optimizations/rice_parameter_check.py
 proofs at each Rice parameter. The proofs come from `main` at `72d0519a4`
 with one change, the print behind `AKITA_PROTO_RICE_DUMP` (the hunk of
 `replan/prototype.patch` on `crates/akita-types/src/proof/tail_segments.rs`,
-applied alone), so the schedules are those of `main`:
+applied alone). The schedules are therefore those of `main`:
 
 ```text
 cargo build --release -p akita-pcs --example profile --no-default-features \

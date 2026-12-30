@@ -1,0 +1,70 @@
+1  raw rows of the infinity-norm table
+   q32: rows 239 cells 4780 | width falls at the next rank: 29 | width rises at the next key: 491
+   q64: rows 464 cells 9280 | width falls at the next rank: 50 | width rises at the next key: 673
+   q128: rows 352 cells 7040 | width falls at the next rank: 1 | width rises at the next key: 616
+2  effective rows of the infinity-norm table
+   q32: cells 4780 | effective width differs from the raw width: 843
+   q64: cells 9280 | effective width differs from the raw width: 2155
+   q128: cells 7040 | effective width differs from the raw width: 1645
+   catalog matrices on this table: 546 | with a lower rank on the effective row: q32 0, q64 0, q128 0
+   regression fixtures, q32, d = 64 (raw width -> effective width):
+      key 1428 rank 4: 8 -> 11
+      key 1484 rank 4: 11 -> 11
+      key 52020 rank 4: 0 -> 7
+      key 54060 rank 4: 7 -> 7
+      key 104244 rank 4: 0 -> 7
+      key 104244 rank 8: 0 -> 15
+
+1  raw rows of the Euclidean table
+   q32: rows 315 cells 6300 | width falls at the next rank: 0 | width rises at the next key: 0
+   q64: rows 420 cells 8400 | width falls at the next rank: 0 | width rises at the next key: 0
+   q128: rows 420 cells 8400 | width falls at the next rank: 0 | width rises at the next key: 0
+2  effective rows of the Euclidean table
+   q32: cells 6300 | effective width differs from the raw width: 0
+   q64: cells 8400 | effective width differs from the raw width: 0
+   q128: cells 8400 | effective width differs from the raw width: 0
+   catalog matrices on this table: 378 | with a lower rank on the effective row: q32 0, q64 0, q128 0
+
+3  total dimension, Euclidean table: width(2d, r) against floor(width(d, 2r) / 2)
+   q32: pairs 2520 | equal 828 | unequal with a width at the search cap 1692 | unequal below the cap 0
+   q64: pairs 3360 | equal 1013 | unequal with a width at the search cap 2347 | unequal below the cap 0
+   q128: pairs 3360 | equal 556 | unequal with a width at the search cap 2804 | unequal below the cap 0
+3  total dimension, infinity-norm table: width(2d, r) against floor(width(d, 2r) / 2)
+   q32: pairs 910 | equal 910 | unequal with a width at the search cap 0 | unequal below the cap 0
+   q64: pairs 3160 | equal 3160 | unequal with a width at the search cap 0 | unequal below the cap 0
+   q128: pairs 2170 | equal 2170 | unequal with a width at the search cap 0 | unequal below the cap 0
+
+4  keys and stored size
+   Euclidean q32: ring dimensions [32, 64, 128, 256, 512] | keys 63 (2^1 to 2^63) | keys on the eighth-octave ladder 287 | cells per key 100 | distinct total dimensions 60
+   infinity q32: keys per ring dimension {64: 32, 128: 21, 256: 33, 512: 38, 1024: 51, 2048: 64}
+   Euclidean q64: ring dimensions [32, 64, 128, 256, 512] | keys 84 (2^1 to 2^84) | keys on the eighth-octave ladder 336 | cells per key 100 | distinct total dimensions 60
+   infinity q64: keys per ring dimension {32: 1, 64: 48, 128: 48, 256: 67, 512: 80, 1024: 100, 2048: 120}
+   Euclidean q128: ring dimensions [32, 64, 128, 256, 512] | keys 84 (2^1 to 2^84) | keys on the eighth-octave ladder 336 | cells per key 100 | distinct total dimensions 60
+   infinity q128: keys per ring dimension {16: 1, 32: 1, 64: 51, 128: 47, 256: 70, 512: 82, 1024: 100}
+   generated_l2_sis_table: mod.rs 1340, q32.rs 104321, q64.rs 143460, q128.rs 158306 | total 407427 bytes
+   generated_sis_table: mod.rs 1833, q32.rs 69586, q64.rs 137040, q128.rs 108664 | total 317123 bytes
+
+5  role-A keys of the infinity-norm table: today, and on the quarter-octave ladder of Part 1
+   q32 d=64: keys today 24 | on the ladder 140 | largest 264358488 | sha256 of the comma-separated list cba55d9ecc639fe0150326d049d6af5a43add99a221db9c9432e5e7dbc198c00
+   q32 d=128: keys today 13 | on the ladder 73 | largest 260046724 | sha256 of the comma-separated list c5fd542902c2734be9b11e1c5394cecf5825487b582416b00a0df9dbb948130a
+   q32 d=256: keys today 25 | on the ladder 144 | largest 254382696 | sha256 of the comma-separated list 7b5eb76795a57775b69b1869f132f4135386d1526e82513cd866abb420322e8f
+   q32 d=512: keys today 38 | on the ladder 218 | largest 268050100 | sha256 of the comma-separated list c2bb585124080bb42362032d3fbe70912074067fe67ae56324b1b655939e7244
+   q32 d=1024: keys today 51 | on the ladder 294 | largest 268435392 | sha256 of the comma-separated list d1322c856e46962d32227395e4956f8d5777ce8f90490f2421edb8030682f45d
+   q32 d=2048: keys today 64 | on the ladder 369 | largest 268050100 | sha256 of the comma-separated list aa504c4b2bab3a3d40ab5e06070b30bfea7646f47cfd92aa86294a189bc5994d
+   q64 d=64: keys today 40 | on the ladder 242 | largest 1821066133292 | sha256 of the comma-separated list 90532d3150133b0c12e150d734d273faddde2699cc78a2d96ac556955e1c86ea
+   q64 d=128: keys today 40 | on the ladder 242 | largest 1752346656564 | sha256 of the comma-separated list e8f331fc6cd72db9cb6c24071eb9600440975e1ed286de864b30a2b0183b1503
+   q64 d=256: keys today 60 | on the ladder 363 | largest 1752346656564 | sha256 of the comma-separated list d10f01764cf0f5c6705a1132a4f9e35a5936178746ad88c81fbd65a9dd0464ca
+   q64 d=512: keys today 80 | on the ladder 483 | largest 1752346656564 | sha256 of the comma-separated list baaaf57e0714e0ff8eff882d99292da9eceb208f53602abcaaad501e51fb4f64
+   q64 d=1024: keys today 100 | on the ladder 604 | largest 1752346656564 | sha256 of the comma-separated list 5b982d1111fc00acf5c65ee63c3bf5d631fd3f789f3db3f5488954bbc7d7c381
+   q64 d=2048: keys today 120 | on the ladder 725 | largest 1752346656564 | sha256 of the comma-separated list 12dc3f62b4c045e5ba75afbc59f3b5c155b95aee593beafeab6932eb896c1f5a
+   q128 d=64: keys today 43 | on the ladder 245 | largest 1821066133292 | sha256 of the comma-separated list 5fcf94fff61b535eb4c4e6a3f4f66512c3b09fa85f1f9db0f2f7f551465b5e4d
+   q128 d=128: keys today 40 | on the ladder 242 | largest 1752346656564 | sha256 of the comma-separated list e8f331fc6cd72db9cb6c24071eb9600440975e1ed286de864b30a2b0183b1503
+   q128 d=256: keys today 63 | on the ladder 366 | largest 1752346656564 | sha256 of the comma-separated list 235a4e7fcc13d39cda5eb61ba02bf42f78e54047f3ac9a2302f233e2a3c507de
+   q128 d=512: keys today 82 | on the ladder 485 | largest 1752346656564 | sha256 of the comma-separated list 37b4ee4e9aa489cab6f974a11c7dcef055fa2eacf1dbcbb4b56944b093ae7650
+   q128 d=1024: keys today 100 | on the ladder 604 | largest 1752346656564 | sha256 of the comma-separated list 5b982d1111fc00acf5c65ee63c3bf5d631fd3f789f3db3f5488954bbc7d7c381
+   all cells: keys today 983 | on the ladder 5839
+   response differences of the first three octaves: 7, 9, 11, 13, 15, 19, 22, 26, 31, 38, 45, 53
+   golden list, q32 d=128, first 16 keys: 868, 1116, 1364, 1612, 1860, 2356, 2728, 3224, 3844, 4712, 5580, 6572, 7812, 9424, 11160, 13268
+   golden list, q32 d=128, last 4 keys: 154624776, 183880840, 218672388, 260046724
+   golden list, q128 d=64, first 12 keys: 1428, 1484, 1836, 1908, 2244, 2332, 2652, 2756, 3060, 3180, 3876, 4028
+all checks hold

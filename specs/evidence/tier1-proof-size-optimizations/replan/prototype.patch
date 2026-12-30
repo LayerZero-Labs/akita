@@ -232,6 +232,34 @@ index 233f18e03..1e00b9606 100644
      let Ok(inner_commit_matrix) = InnerCommitMatrixParams::try_new_with_min_rank(
          sis_key_at_dimension(policy, akita_params::SisMatrixRole::Inner, d_a, norm_s),
          width_s,
+diff --git a/crates/akita-planner/src/schedule_params/objective.rs b/crates/akita-planner/src/schedule_params/objective.rs
+index 0967bc9ca..e9f4ebf80 100644
+--- a/crates/akita-planner/src/schedule_params/objective.rs
++++ b/crates/akita-planner/src/schedule_params/objective.rs
+@@ -259,6 +259,23 @@ pub(crate) fn select_complete_candidate<'a>(
+             best = Some((score, candidate));
+         }
+     }
++    if std::env::var_os("AKITA_PROTO_SCORE_DUMP").is_some() {
++        if let Some((_, candidate)) = best.as_ref() {
++            let metrics = candidate.metrics();
++            let bytes = metrics.proof_bytes();
++            let work = metrics.cost.exact_score()
++                - (bytes as u128) * crate::schedule_params::WORK_ELEMENTS_PER_OBJECTIVE_BYTE;
++            eprintln!(
++                "SCORE cap={} out={} bytes={} work={} setup={} levels={}",
++                metrics.first_direct_setup_capacity.field_elements(),
++                metrics.first_direct_output_witness_len,
++                bytes,
++                work,
++                metrics.setup_field_elements,
++                candidate.folds.len(),
++            );
++        }
++    }
+     Ok(best.map(|(_, candidate)| candidate))
+ }
+
 diff --git a/crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs b/crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs
 index 3048c4e0c..0dcb676dc 100644
 --- a/crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs

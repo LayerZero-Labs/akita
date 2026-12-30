@@ -4,7 +4,10 @@
 Reads the census TSV and prints one job per (norm, profile, ring dimension,
 bound, rank range) that `exact_pricing.py` looks up: the exact bound of every
 matrix under each extraction constant, the stride-gadget bounds, and the
-Euclidean bound of every infinity-route fold.
+Euclidean bound of every infinity-route fold. On the census of `72d0519a4`
+that is 1,928 jobs on 1,846 distinct (norm, profile, ring dimension, bound)
+keys: a key can have two rank ranges. The example prints one row per key
+and rank, without a header line.
 
     python3 specs/evidence/tier1-proof-size-optimizations/replan/exact_width_jobs.py \
       specs/evidence/tier1-proof-size-optimizations/sizing-census-72d0519a4.tsv > jobs.txt

@@ -12,7 +12,9 @@ the expected length is smallest at the smallest k with
 sigma <= 1.2863 * 2^k. The script
 
   1. finds, for each k from 2 to 10, the sigma at which k and k + 1 cost the
-     same, and checks that it is 1.2863 * 2^k;
+     same, and checks that it is 1.2863 * 2^k to within 0.005 * 2^k for k
+     below 5 and to within 0.0001 * 2^k from k = 5 on; it also checks one
+     variance next to a crossover where the rule is not the minimizer;
   2. checks the rule against a direct search on a grid of sigma;
   3. checks that the integer form rice(x) is the same rule.
 
@@ -165,6 +167,11 @@ def check_threshold():
             checked += 1
         sigma *= 1.07
     print(f"rule equals the direct search at {checked} values of sigma")
+    # next to a crossover the integer rule is not the exact minimizer
+    x = 108434
+    gap = expected_bits(math.sqrt(x), 9) - expected_bits(math.sqrt(x), 8)
+    assert rice(x) == 9 and 0 < gap < 1e-5, (rice(x), gap)
+    print(f"variance {x}: the rule gives 9, and 8 is shorter by {gap:.8f} bits per coordinate")
 
 
 def check_canonical():
