@@ -24,6 +24,7 @@ PACKAGES = (
     "akita-zk-common",
     "akita-zk-verifier",
     "akita-zk-prover",
+    "akita-zk",
     # Last: the missing-package test drops it.
     "akita-setup",
 )
