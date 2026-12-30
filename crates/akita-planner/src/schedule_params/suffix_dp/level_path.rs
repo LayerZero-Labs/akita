@@ -30,8 +30,9 @@ enum PathSearch {
     ListNext,
     /// Complete the path: a level reading an L∞ witness takes L∞ levels and
     /// the terminal, and a level reading a projected-L2 witness the terminal
-    /// or the first of its projected-L2 forms whose suffix completes, in
-    /// order of exact score per contracted bit (`score_per_contracted_bit`).
+    /// or the first of its projected-L2 forms, over every opening radix,
+    /// whose suffix completes, in order of exact score per contracted bit
+    /// (`score_per_contracted_bit`).
     Complete,
 }
 

@@ -325,6 +325,7 @@ pub(super) fn process_candidate_batch(
     generated: candidates::GeneratedCandidates,
     frontiers: &mut StateFrontiers,
     query_search: &QuerySearch,
+    rollout: Option<&mut Vec<RolloutForm>>,
 ) -> Result<(), AkitaError> {
     let generated_candidate_count = generated
         .terminal
@@ -420,15 +421,7 @@ pub(super) fn process_candidate_batch(
             candidates_with_source,
         )?
     };
-    // Past a beam path, a level reading a projected-L2 witness takes the
-    // first of its forms whose suffix completes, in order of exact score per
-    // contracted bit.
-    let rolls_out = state.projected_source().is_some()
-        && ctx
-            .level_path
-            .is_some_and(|path| path.completes_at(state.level));
-    let candidates = if rolls_out {
-        let mut ordered = Vec::with_capacity(candidates.len());
+    if let Some(rollout) = rollout {
         for candidate in candidates {
             let lower_bound = direct_edge_lower_bound(
                 ctx.policy,
@@ -438,21 +431,18 @@ pub(super) fn process_candidate_batch(
                 candidate.next_witness_len,
                 active_setup_field_len(&candidate.params, opening_layout)?,
             )?;
-            let key = score_per_contracted_bit(
-                lower_bound.exact_score(),
-                state.current_witness_len,
-                candidate.next_witness_len,
-            );
-            ordered.push((key, candidate));
+            rollout.push(RolloutForm {
+                key: score_per_contracted_bit(
+                    lower_bound.exact_score(),
+                    state.current_witness_len,
+                    candidate.next_witness_len,
+                ),
+                open_log_basis,
+                candidate,
+            });
         }
-        ordered.sort_by_key(|&(key, _)| key);
-        ordered
-            .into_iter()
-            .map(|(_, candidate)| candidate)
-            .collect()
-    } else {
-        candidates
-    };
+        return Ok(());
+    }
     if let Some(path) = ctx.level_path.filter(|path| path.lists_at(state.level)) {
         let state_key = state.memo_key(ctx.policy);
         for candidate in candidates {
@@ -501,13 +491,17 @@ pub(super) fn process_candidate_batch(
             guide_scope,
             query_search: query_search.clone(),
         };
-        if price_planned_fold_candidate(ctx, memo, &search, guide, candidate, frontiers)?
-            && rolls_out
-        {
-            break;
-        }
+        price_planned_fold_candidate(ctx, memo, &search, guide, candidate, frontiers)?;
     }
     Ok(())
+}
+
+/// A projected-L2 form a rolled-out state offers at one opening radix, keyed
+/// by its exact score per contracted bit (`score_per_contracted_bit`).
+pub(super) struct RolloutForm {
+    key: u128,
+    open_log_basis: u32,
+    candidate: PlannedFoldCandidate,
 }
 
 /// `exact_score` per bit a fold contracting a witness of `current_witness_len`
@@ -624,6 +618,17 @@ pub(crate) fn derive_selected_suffix_schedule(
     let root_level_key = candidate_domain.root_level_key;
     let opening_layout = &candidate_domain.opening_layout;
     let mut frontiers = StateFrontiers::new();
+    // Past a beam path, a level reading a projected-L2 witness takes the
+    // terminal or the first of its forms, over every opening radix, whose
+    // suffix completes, in order of exact score per contracted bit. A level
+    // with an incoming setup prefix offers no forms (`eligibility`).
+    let mut rollout = (root_level_key.is_none()
+        && state.projected_source().is_some()
+        && state.topology.incoming_setup_prefix().is_none()
+        && ctx
+            .level_path
+            .is_some_and(|path| path.completes_at(state.level)))
+    .then(Vec::new);
     if let Some(pinned) = ctx
         .level_path
         .and_then(|path| path.pinned_fold(state.level))
@@ -645,6 +650,7 @@ pub(crate) fn derive_selected_suffix_schedule(
                 },
                 &mut frontiers,
                 &query_search,
+                None,
             )?;
         }
     }
@@ -672,6 +678,7 @@ pub(crate) fn derive_selected_suffix_schedule(
                         generated,
                         &mut frontiers,
                         &query_search,
+                        None,
                     )
                 },
             )?;
@@ -696,7 +703,33 @@ pub(crate) fn derive_selected_suffix_schedule(
                 generated,
                 &mut frontiers,
                 &query_search,
+                rollout.as_mut(),
             )?;
+        }
+    }
+    if let Some(mut forms) = rollout {
+        forms.sort_by_key(|form| form.key);
+        for RolloutForm {
+            open_log_basis,
+            candidate,
+            ..
+        } in forms
+        {
+            let opening_layout = candidate
+                .params
+                .opening_layout_for_final_group(candidate.params.group())?;
+            let search = OpeningSearch {
+                state,
+                depth,
+                open_log_basis,
+                opening_layout: &opening_layout,
+                require_child_fold: candidate_domain.require_child_fold,
+                guide_scope: None,
+                query_search: query_search.clone(),
+            };
+            if price_planned_fold_candidate(ctx, memo, &search, None, candidate, &mut frontiers)? {
+                break;
+            }
         }
     }
     if let Some(diagnostics) = ctx.diagnostics {

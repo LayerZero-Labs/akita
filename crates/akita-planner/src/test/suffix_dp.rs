@@ -650,6 +650,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         generated,
         &mut frontiers,
         &super::QuerySearch::Restricted(prefix.clone()),
+        None,
     )
     .unwrap();
     assert!(frontiers
