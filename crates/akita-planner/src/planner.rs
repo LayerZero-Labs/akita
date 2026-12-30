@@ -41,6 +41,9 @@ use crate::PlannerPolicy;
 #[cfg(test)]
 #[path = "test/adapted_schedule.rs"]
 mod adapted_schedule_tests;
+#[cfg(all(test, feature = "catalog-gen", feature = "projected-l2"))]
+#[path = "test/pinned_root_replay.rs"]
+mod pinned_root_replay_tests;
 #[cfg(test)]
 #[path = "test/projected_placement.rs"]
 mod projected_placement_tests;

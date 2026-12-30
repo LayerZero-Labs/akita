@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 
 struct Options {
     row: String,
-    root: ReplayRoot,
+    root: ReplayRoot<'static>,
     prefix: Option<usize>,
 }
 

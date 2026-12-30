@@ -134,11 +134,13 @@ const ONE_HOT_KEY: PolynomialGroupLayout = PolynomialGroupLayout::singleton(30);
 const DENSE_ROWS: &[ReplayedRow] = &[ReplayedRow {
     key: DENSE_KEY,
     replay: DENSE_REPLAY,
+    pinned_root: None,
 }];
 
 const ONE_HOT_ROWS: &[ReplayedRow] = &[ReplayedRow {
     key: ONE_HOT_KEY,
     replay: ONE_HOT_REPLAY,
+    pinned_root: None,
 }];
 
 /// Every family of the projected-L2 schedule set, each row replayed. Each
