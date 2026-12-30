@@ -3,7 +3,7 @@
 
 use super::ResponsePlanes;
 use akita_algebra::EqPolynomial;
-use akita_error::{checked, AkitaError};
+use akita_error::AkitaError;
 use jolt_field::Field;
 use std::ops::Range;
 
@@ -34,14 +34,14 @@ impl SquareSetCells {
     /// r_mid)`, with `r_mid` the variables of address bits `log₂ a ≤ t <
     /// log₂(δ·a)`: the interval factor reads only the bits at or above
     /// `log₂(δ·a)` and the plane factor only the middle bits, so the product
-    /// of the two extensions is the extension of the product. Any other plane
-    /// span evaluates through `plane_automaton_indicator`.
+    /// of the two extensions is the extension of the product.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSize`] when the span does not fit the
     /// `2^point.len()` addresses, and [`AkitaError::UnsupportedSchedule`] for
-    /// a plane at or past `δ`, or whose `δ` or `a` is not a power of two.
+    /// a plane whose span ends are not multiples of `δ·a`, at or past `δ`, or
+    /// whose `δ` or `a` is not a power of two.
     pub fn indicator_at<E: Field>(&self, point: &[E]) -> Result<E, AkitaError> {
         match self {
             Self::Interval(span) => interval_indicator(span, point),
@@ -50,19 +50,16 @@ impl SquareSetCells {
                 plane,
                 planes,
             } => {
+                let stride = planes.stride();
                 if !planes.count().is_power_of_two()
                     || !planes.width().is_power_of_two()
+                    || !span.start.is_multiple_of(stride)
+                    || !span.end.is_multiple_of(stride)
                     || *plane >= planes.count()
                 {
                     return Err(AkitaError::UnsupportedSchedule(
-                        "a projected L2 plane past its fold digits or of a period that is not a \
-                         power of two"
-                            .into(),
+                        "a projected L2 plane off its fold digits or plane period".into(),
                     ));
-                }
-                let stride = planes.stride();
-                if !(span.start.is_multiple_of(stride) && span.end.is_multiple_of(stride)) {
-                    return plane_automaton_indicator(span, *plane, *planes, point);
                 }
                 let low = planes.width().trailing_zeros() as usize;
                 let middle = point
@@ -90,9 +87,9 @@ impl SquareSetCells {
     /// The cells inside `window`, as ascending, disjoint, nonempty runs: the
     /// clipped span of an interval, and for plane `k` the `a` cells at offset
     /// `k·a` of every period of `δ·a` cells along the span. For a plane below
-    /// `δ`, which `indicator_at` requires and the level checks ensure, these
-    /// are the cells whose indicator [`Self::indicator_at`] extends; `runs`
-    /// does not check it.
+    /// `δ` whose span ends are multiples of `δ·a`, which `indicator_at`
+    /// requires and the level checks ensure, these are the cells whose
+    /// indicator [`Self::indicator_at`] extends; `runs` checks neither.
     pub fn runs(&self, window: Range<usize>) -> impl Iterator<Item = Range<usize>> {
         let (span, offset, len, period) = match self {
             Self::Interval(span) => (span.clone(), 0, span.len(), span.len()),
@@ -119,79 +116,6 @@ impl SquareSetCells {
             .take_while(move |run| run.start < hi)
             .filter(|run| !run.is_empty())
     }
-}
-
-/// The extension of plane `plane`'s indicator over `span = [x, x + L)` at
-/// `point`, for any `x`: the weight that an automaton reading the address
-/// `i` from bit 0 up accepts with, each bit `v` at `point[t]` weighted
-/// `point[t]` for `v = 1` and `1 − point[t]` for `v = 0`.
-///
-/// The automaton forms `j = i − x` bit by bit, with borrow `u`, and compares
-/// the bits of `j` read so far with those of `L`. On `v` at bit `t`,
-/// `j_t = v ⊕ x_t ⊕ u` and the borrow becomes `[v < x_t + u]`; the comparison
-/// becomes `j_t < L_t` or `j_t > L_t` where they differ and stays otherwise.
-/// At a middle bit, `log₂ a ≤ t < log₂(δ·a)`, a `j_t` other than bit
-/// `t − log₂ a` of `plane` has no successor. A run accepts with no final
-/// borrow, so `i ≥ x`, and `j < L`. On a point of `{0,1}^ν` the weight is
-/// that of the one path of `i`, the indicator; it is affine in each
-/// coordinate, so it is the multilinear extension.
-fn plane_automaton_indicator<E: Field>(
-    span: &Range<usize>,
-    plane: usize,
-    planes: ResponsePlanes,
-    point: &[E],
-) -> Result<E, AkitaError> {
-    let fits = checked::pow2(point.len()).is_none_or(|addresses| span.end <= addresses);
-    if span.start > span.end || !fits {
-        return Err(AkitaError::InvalidSize {
-            expected: span.end,
-            actual: point.len(),
-        });
-    }
-    let (start, len) = (span.start, span.end - span.start);
-    let low = planes.width().trailing_zeros() as usize;
-    let middle = low..low + planes.count().trailing_zeros() as usize;
-    if middle.end > point.len() {
-        return Err(AkitaError::InvalidSize {
-            expected: middle.end,
-            actual: point.len(),
-        });
-    }
-    let bit = |value: usize, t: usize| {
-        u32::try_from(t)
-            .ok()
-            .and_then(|t| value.checked_shr(t))
-            .is_some_and(|shifted| shifted & 1 == 1)
-    };
-    // State `3·u + c`, with `c` indexing `<`, `=` and `>`.
-    let (less, equal, greater) = (0, 1, 2);
-    let mut weights = [E::zero(); 6];
-    weights[equal] = E::one();
-    for (t, &coordinate) in point.iter().enumerate() {
-        let (start_bit, len_bit) = (bit(start, t), bit(len, t));
-        let plane_bit = middle.contains(&t).then(|| bit(plane, t - low));
-        let mut next = [E::zero(); 6];
-        for (state, &weight) in weights.iter().enumerate() {
-            let (borrow, comparison) = (state >= 3, state % 3);
-            for v in [false, true] {
-                let difference_bit = v ^ start_bit ^ borrow;
-                if plane_bit.is_some_and(|plane_bit| plane_bit != difference_bit) {
-                    continue;
-                }
-                let next_borrow = u8::from(v) < u8::from(start_bit) + u8::from(borrow);
-                let next_comparison = match difference_bit.cmp(&len_bit) {
-                    std::cmp::Ordering::Less => less,
-                    std::cmp::Ordering::Equal => comparison,
-                    std::cmp::Ordering::Greater => greater,
-                };
-                let factor = if v { coordinate } else { E::one() - coordinate };
-                let target = &mut next[3 * usize::from(next_borrow) + next_comparison];
-                *target += weight * factor;
-            }
-        }
-        weights = next;
-    }
-    Ok(weights[less])
 }
 
 fn interval_indicator<E: Field>(span: &Range<usize>, point: &[E]) -> Result<E, AkitaError> {
@@ -260,27 +184,6 @@ mod tests {
                 plane: 3,
                 planes,
             },
-            // Off the plane period `δ·a = 8`, through the automaton.
-            SquareSetCells::Plane {
-                span: 3..43,
-                plane: 1,
-                planes,
-            },
-            SquareSetCells::Plane {
-                span: 13..62,
-                plane: 2,
-                planes,
-            },
-            SquareSetCells::Plane {
-                span: 4..36,
-                plane: 1,
-                planes: ResponsePlanes::new(GadgetDigits::new(3, 2), 4).unwrap(),
-            },
-            SquareSetCells::Plane {
-                span: 1..64,
-                plane: 0,
-                planes: ResponsePlanes::new(GadgetDigits::new(3, 1), 8).unwrap(),
-            },
         ];
         for cells in &cases {
             let point = random_point(6, &mut rng);
@@ -311,11 +214,6 @@ mod tests {
                 plane: 0,
                 planes,
             },
-            SquareSetCells::Plane {
-                span: 3..43,
-                plane: 1,
-                planes,
-            },
         ];
         for cells in &cases {
             for window in [0..64, 0..0, 5..6, 9..10, 13..31, 40..70, 64..80] {
@@ -336,31 +234,18 @@ mod tests {
     }
 
     #[test]
-    fn a_point_without_the_plane_bits_is_refused() {
-        let cells = SquareSetCells::Plane {
-            span: 1..3,
-            plane: 1,
-            planes: ResponsePlanes::new(GadgetDigits::new(3, 2), 4).unwrap(),
-        };
-        assert!(matches!(
-            cells.indicator_at(&[F::from_u64(5), F::from_u64(7)]),
-            Err(AkitaError::InvalidSize {
-                expected: 3,
-                actual: 2
-            })
-        ));
-    }
-
-    #[test]
-    fn a_plane_past_its_fold_digits_is_refused() {
-        let cells = SquareSetCells::Plane {
-            span: 4..36,
-            plane: 2,
-            planes: ResponsePlanes::new(GadgetDigits::new(3, 2), 4).unwrap(),
-        };
-        assert!(matches!(
-            cells.indicator_at(&[F::from_u64(3); 6]),
-            Err(AkitaError::UnsupportedSchedule(_))
-        ));
+    fn a_plane_off_its_period_or_its_fold_digits_is_refused() {
+        let planes = ResponsePlanes::new(GadgetDigits::new(3, 2), 4).unwrap();
+        for (span, plane) in [(4..36, 1), (0..32, 2)] {
+            let cells = SquareSetCells::Plane {
+                span,
+                plane,
+                planes,
+            };
+            assert!(matches!(
+                cells.indicator_at(&[F::from_u64(3); 6]),
+                Err(AkitaError::UnsupportedSchedule(_))
+            ));
+        }
     }
 }

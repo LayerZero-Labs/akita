@@ -2,50 +2,12 @@ use super::coefficient_packing;
 use super::d_rows;
 use super::finalize::{RelationDQuotientWitness, RingRelationGroupWitness};
 use crate::opaque::OperationCtx;
-use crate::validation::signed_digit_kernel_for_setup;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
-use akita_algebra::CyclotomicRing;
 use akita_error::AkitaError;
-use akita_params::{CommittedGroupParams, SignedDigitKernel};
+use akita_params::CommittedGroupParams;
 use akita_types::{DigitBlocks, RingVec};
 use jolt_field::{CanonicalEncoding, Field};
 use std::sync::Arc;
-
-/// The opening digits `ê`, at the width their radix selects
-/// ([`SignedDigitKernel::for_log_basis`]). `I16` digits come only from an
-/// evaluation trace on a level `akita_params::ProverCapacity::admit_fold`
-/// admits them on, and the kernels with no 16-bit form refuse them.
-#[derive(Clone, Debug)]
-pub(crate) enum OpeningDigits {
-    I8(DigitBlocks),
-    I16(DigitBlocks<i16>),
-}
-
-impl OpeningDigits {
-    pub(crate) fn digit_stride(&self) -> usize {
-        match self {
-            Self::I8(digits) => digits.digit_stride(),
-            Self::I16(digits) => digits.digit_stride(),
-        }
-    }
-
-    pub(crate) fn total_planes(&self) -> usize {
-        match self {
-            Self::I8(digits) => digits.total_planes(),
-            Self::I16(digits) => digits.total_planes(),
-        }
-    }
-
-    /// The digits as 8-bit planes, for `reader`, which has no 16-bit form.
-    pub(crate) fn i8_digits(&self, reader: &str) -> Result<&DigitBlocks, AkitaError> {
-        match self {
-            Self::I8(digits) => Ok(digits),
-            Self::I16(_) => Err(AkitaError::UnsupportedSchedule(format!(
-                "16-bit opening digits reach {reader}, which reads 8-bit planes only"
-            ))),
-        }
-    }
-}
 
 #[derive(Clone)]
 enum ConsumerOpeningKind<F: Field> {
@@ -61,60 +23,37 @@ enum ConsumerOpeningKind<F: Field> {
 /// Cloning it shares its rows and digits.
 #[derive(Clone)]
 pub(crate) struct PreparedOpeningWitness<F: Field> {
-    e_hat: Arc<OpeningDigits>,
+    e_hat: Arc<DigitBlocks>,
     kind: ConsumerOpeningKind<F>,
 }
 
 fn decompose_opening_rows<F: Field + CanonicalEncoding, const D: usize>(
-    pre_folded_e: &[&[CyclotomicRing<F, D>]],
+    pre_folded_e: &[&[akita_algebra::CyclotomicRing<F, D>]],
     role_subcolumns: usize,
     depth_open: usize,
     log_basis: u32,
-) -> Result<OpeningDigits, AkitaError> {
+) -> Result<DigitBlocks, AkitaError> {
+    let params = BalancedDecomposePow2Params::new(depth_open, log_basis);
     let total_rows: usize = pre_folded_e.iter().map(|rows| rows.len()).sum();
     if role_subcolumns == 0 || !total_rows.is_multiple_of(role_subcolumns) {
         return Err(AkitaError::Internal(
             "E rows do not form complete native-role subcolumn groups".into(),
         ));
     }
-    if depth_open == 0 {
-        return Err(AkitaError::Internal("E rows have no opening digits".into()));
-    }
     let planes_per_semantic = role_subcolumns
         .checked_mul(depth_open)
         .ok_or_else(|| AkitaError::Internal("E digit block width overflow".into()))?;
-    let block_sizes = vec![planes_per_semantic; total_rows / role_subcolumns];
-    let kernel = signed_digit_kernel_for_setup(log_basis, "for prover opening decomposition")?;
-    let params = BalancedDecomposePow2Params::new(depth_open, log_basis);
-    Ok(match kernel {
-        SignedDigitKernel::I8 => OpeningDigits::I8(decompose_rows_into(
-            pre_folded_e,
-            block_sizes,
-            depth_open,
-            |row, planes| row.balanced_decompose_pow2_i8_into_with_params(planes, &params),
-        )?),
-        SignedDigitKernel::I16 => OpeningDigits::I16(decompose_rows_into(
-            pre_folded_e,
-            block_sizes,
-            depth_open,
-            |row, planes| row.balanced_decompose_pow2_i16_into(planes, &params),
-        )?),
-    })
-}
-
-fn decompose_rows_into<F: Field, T: Copy + Default, const D: usize>(
-    pre_folded_e: &[&[CyclotomicRing<F, D>]],
-    block_sizes: Vec<usize>,
-    depth_open: usize,
-    decompose: impl Fn(&CyclotomicRing<F, D>, &mut [[T; D]]),
-) -> Result<DigitBlocks<T>, AkitaError> {
-    let mut e_hat = DigitBlocks::zeroed(block_sizes, D)?;
-    let mut planes = e_hat.typed_planes_mut::<D>()?.chunks_exact_mut(depth_open);
-    for row in pre_folded_e.iter().flat_map(|rows| rows.iter()) {
-        let out = planes
-            .next()
-            .ok_or_else(|| AkitaError::Internal("E rows exceed their digit planes".into()))?;
-        decompose(row, out);
+    let mut e_hat =
+        DigitBlocks::zeroed(vec![planes_per_semantic; total_rows / role_subcolumns], D)?;
+    let mut offset = 0usize;
+    for folded_rows in pre_folded_e {
+        for row in *folded_rows {
+            row.balanced_decompose_pow2_i8_into_with_params(
+                &mut e_hat.typed_planes_mut::<D>()?[offset..offset + depth_open],
+                &params,
+            );
+            offset += depth_open;
+        }
     }
     Ok(e_hat)
 }
@@ -164,14 +103,14 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
             &partials_by_claim,
         )?;
         Ok(Self {
-            e_hat: Arc::new(OpeningDigits::I8(e_hat)),
+            e_hat: Arc::new(e_hat),
             kind: ConsumerOpeningKind::CoefficientPacking {
                 partials_by_claim: partials_by_claim.into(),
             },
         })
     }
 
-    fn e_hat(&self) -> &OpeningDigits {
+    fn e_hat(&self) -> &DigitBlocks {
         &self.e_hat
     }
 
@@ -185,14 +124,9 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
         depth_open: usize,
         log_basis: u32,
     ) -> Result<F, AkitaError> {
-        let OpeningDigits::I8(e_hat) = Arc::get_mut(&mut self.e_hat).ok_or_else(|| {
+        let e_hat = Arc::get_mut(&mut self.e_hat).ok_or_else(|| {
             AkitaError::Internal("opening digits are shared before their shift".into())
-        })?
-        else {
-            return Err(AkitaError::UnsupportedSchedule(
-                "a shifted opening segment of 16-bit opening digits".into(),
-            ));
-        };
+        })?;
         crate::projected_l2::shift_field_planes::<F, D>(
             e_hat.typed_planes_mut::<D>()?,
             depth_open,
@@ -286,10 +220,9 @@ where
                 opening_batch,
                 &openings
                     .iter()
-                    .map(|opening| opening.e_hat().i8_digits("the multi-group D input"))
-                    .collect::<Result<Vec<_>, _>>()?,
+                    .map(PreparedOpeningWitness::e_hat)
+                    .collect::<Vec<_>>(),
             )
-            .map(OpeningDigits::I8)
         })
         .transpose()?;
     let e_hat = concatenated
@@ -304,12 +237,11 @@ where
     // opening columns, matching the widened D view.
     let hidden = (!randomness.is_empty())
         .then(|| {
-            let e_hat = e_hat.i8_digits("the D hiding randomness")?;
             let mut digits = e_hat.digits().to_vec();
             digits.extend_from_slice(randomness);
             let mut block_sizes = e_hat.block_sizes().to_vec();
             block_sizes.push(randomness.len() / D);
-            DigitBlocks::new(digits, block_sizes, D).map(OpeningDigits::I8)
+            DigitBlocks::new(digits, block_sizes, D)
         })
         .transpose()?;
     let e_hat = hidden.as_ref().unwrap_or(e_hat);
@@ -339,52 +271,5 @@ where
             RingVec::from_ring_elems(&reduced),
             RelationDQuotientWitness::ReducedEvaluation,
         )),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use akita_params::sis::compute_num_digits_field_width;
-    use jolt_field::{Prime64Offset59, Ring};
-
-    type F = Prime64Offset59;
-    const D: usize = 64;
-
-    fn recompose<T: Copy + Into<i64>>(planes: &[[T; D]], log_basis: u32) -> CyclotomicRing<F, D> {
-        let radix = F::from_u64(1 << log_basis);
-        let coeffs = std::array::from_fn(|k| {
-            planes.iter().rev().fold(F::from_u64(0), |acc, plane| {
-                acc * radix + F::from_i64(plane[k].into())
-            })
-        });
-        CyclotomicRing::from_coefficients(coeffs)
-    }
-
-    /// Opening digits take the width their radix selects and recompose
-    /// their row; past radix 2^16 no kernel holds them.
-    #[test]
-    fn opening_digits_take_the_width_of_their_radix_and_recompose_their_row() {
-        let row = CyclotomicRing::<F, D>::from_coefficients(std::array::from_fn(|k| {
-            -F::from_u64(0x9e37_79b9_7f4a_7c15u64.wrapping_mul(k as u64 + 1))
-        }));
-        for (log_basis, wide) in [(8, false), (9, true), (16, true)] {
-            let depth = compute_num_digits_field_width(F::MODULUS_BITS, log_basis);
-            let digits = decompose_opening_rows::<F, D>(&[&[row]], 1, depth, log_basis).unwrap();
-            let recomposed = match &digits {
-                OpeningDigits::I8(digits) => {
-                    recompose(digits.typed_planes::<D>().unwrap(), log_basis)
-                }
-                OpeningDigits::I16(digits) => {
-                    recompose(digits.typed_planes::<D>().unwrap(), log_basis)
-                }
-            };
-            assert_eq!(matches!(digits, OpeningDigits::I16(_)), wide, "{log_basis}");
-            assert_eq!(recomposed, row, "{log_basis}");
-        }
-        assert!(matches!(
-            decompose_opening_rows::<F, D>(&[&[row]], 1, 8, 17),
-            Err(AkitaError::InvalidSetup(_))
-        ));
     }
 }

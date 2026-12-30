@@ -203,26 +203,19 @@ fn evaluation_trace_group_on_a_projected_level_draws_under_its_filter() {
         FoldChallengeSymmetry::SignedAutomorphism
     );
 
-    // At 256 and 512 the certified family is the production shell under its
-    // projected-L2 certificate row. The 512 group takes the 256 group's
+    // At 256 and 512 no certificate row covers the production shell, so a
+    // certified choice is refused. The 512 group takes the 256 group's
     // geometry with A and the family at 512.
-    for (ring_d, rejection) in [
-        (256, OperatorNormRejection::D256_PROJECTED_L2),
-        (512, OperatorNormRejection::D512_PROJECTED_L2),
-    ] {
+    for ring_d in [256, 512] {
         let mut group = group(256, true);
         let width = group.profile.inner.matrix.input_width();
         group.profile.inner.matrix = l2_inner_matrix(ring_d, width);
         group.opening.fold_challenge_config =
             FoldChallengeDistribution::production_for_ring_dim(ring_d).unwrap();
-        let certified = group
-            .fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Certified))
-            .unwrap();
-        assert_eq!(certified.rejection(), Some(rejection));
-        assert_eq!(certified.collision_operator_bound(), 11);
-        assert_eq!(
-            certified.symmetry(),
-            FoldChallengeSymmetry::SignedAutomorphism
-        );
+        assert!(matches!(
+            group.fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Certified)),
+            Err(akita_error::AkitaError::InvalidSetup(message))
+                if message.contains("without a certificate row")
+        ));
     }
 }

@@ -354,15 +354,7 @@ impl NttExecutionRequirements {
             RingRelationMode::QuotientLift => {
                 // A projected-L2 response has no digit range.
                 let folded_abs = match &params.projected_l2 {
-                    Some(stored) => {
-                        stored
-                            .accepted_response_coeff_abs(num_chunks)
-                            .ok_or_else(|| {
-                                AkitaError::InvalidSetup(
-                                    "projected L2 accepted response bound overflows u128".into(),
-                                )
-                            })?
-                    }
+                    Some(stored) => stored.accepted_response_coeff_abs(),
                     None => digit_range_folded_abs(
                         params.open().digits.log_basis,
                         params.num_digits_fold(),
@@ -396,19 +388,6 @@ impl NttExecutionRequirements {
     ) -> Result<(), AkitaError> {
         let open = &params.open().matrix;
         let extent = matrix_extent(open.output_rank(), open.input_width())?;
-        let log_basis = params.open().digits.log_basis;
-        let reduced_domain =
-            match crate::validation::signed_digit_kernel_for_setup(log_basis, "for the D product")?
-            {
-                akita_params::SignedDigitKernel::I8 => NttTransformDomain::Negacyclic,
-                akita_params::SignedDigitKernel::I16 => NttTransformDomain::ExactNegacyclicI16 {
-                    width: open.input_width(),
-                    rhs_abs_bound: akita_params::balanced_signed_digit_abs_bound(log_basis)
-                        .ok_or_else(|| {
-                            AkitaError::InvalidSetup("invalid signed digit basis".into())
-                        })?,
-                },
-            };
         self.add_matrix(
             level,
             NttOperationCluster::RingSwitch,
@@ -416,7 +395,7 @@ impl NttExecutionRequirements {
                 open.ring_dimension(),
                 open.output_rank(),
                 open.input_width(),
-                reduced_domain,
+                NttTransformDomain::Negacyclic,
             )?,
             extent,
         )?;

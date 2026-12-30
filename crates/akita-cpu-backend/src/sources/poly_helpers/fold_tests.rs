@@ -5,7 +5,7 @@ use super::{
     sparse_mul_acc_i16_scalar, sparse_mul_acc_scalar, SignedDigitBasis, ValidatedSparseChallenge,
     ValidatedSparseChallenges,
 };
-use crate::opaque::FoldResponse;
+use crate::opaque::DecomposeFoldWitness;
 use crate::sources::block_digits::{CachedDigits, DigitShape};
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_algebra::CyclotomicRing;
@@ -32,11 +32,11 @@ fn cached_fold<const D: usize>(
             log_basis,
         },
     )
-    .map(|mut chunks| narrow_rows(chunks.pop().unwrap()))
+    .map(|mut chunks| response_rows(chunks.pop().unwrap()))
 }
 
-fn narrow_rows<const D: usize>(response: FoldResponse) -> Vec<[i32; D]> {
-    response.into_narrow().unwrap().centered_coeffs_owned::<D>()
+fn response_rows<const D: usize>(response: DecomposeFoldWitness) -> Vec<[i32; D]> {
+    response.centered_coeffs_owned::<D>()
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn partitioned_fold_matches_scalar_for_window_grid_challenges() {
                 log_basis: 8,
             },
         )
-        .map(|mut chunks| narrow_rows(chunks.pop().unwrap()))
+        .map(|mut chunks| response_rows(chunks.pop().unwrap()))
         .unwrap();
         let expected_lowest = expected
             .iter()
@@ -274,7 +274,7 @@ fn all_fold_sources_share_rotated_narrow_and_chunked_results() {
             log_basis: 8,
         },
     )
-    .map(|mut chunks| narrow_rows(chunks.pop().unwrap()))
+    .map(|mut chunks| response_rows(chunks.pop().unwrap()))
     .unwrap();
     let mut expected = vec![[0i32; D]; POSITIONS];
     for (block, challenge) in challenges.iter().enumerate() {

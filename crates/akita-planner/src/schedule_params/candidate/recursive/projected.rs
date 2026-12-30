@@ -25,7 +25,7 @@ const HONEST_ABORT_BITS: u32 = 40;
 /// family at `s` (`SubringCoefficientPackingGeometry::fold_challenge_config`).
 /// A certified draw needs a certificate row for its family at the draw
 /// dimension (`ChallengeFilter::check_config`), which the production family
-/// has at 128, 256 and 512 and the `(31, 11)` shell at 64. The planner keeps
+/// has at 128 and the `(31, 11)` shell at 64. The planner keeps
 /// the cheapest, here and at a terminal reading a projected-L2 witness,
 /// which draws as an evaluation-trace level does.
 pub(crate) fn projected_draws(
@@ -167,13 +167,12 @@ impl ProjectedLevel<'_> {
         Ok(Some(()))
     }
 
-    /// Whether the level may shift its field segment `cells`: over one
-    /// witness chunk, the opening digits `ê` after the root, and the
-    /// inner-image digits `t̂` after a projected-L2 level, which sends their
-    /// shift (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip
-    /// bits).
+    /// Whether the level may shift its field segment `cells`: the opening
+    /// digits `ê` after the root, and the inner-image digits `t̂` after a
+    /// projected-L2 level, which sends their shift
+    /// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
     fn admits_field_shift(&self, cells: ProjectedCells) -> bool {
-        let shifts_after_root = self.fold_level > 0 && self.one_chunk();
+        let shifts_after_root = self.fold_level > 0;
         match cells {
             ProjectedCells::Opening => shifts_after_root,
             ProjectedCells::InnerImage => {
@@ -181,15 +180,6 @@ impl ProjectedLevel<'_> {
             }
             _ => false,
         }
-    }
-
-    /// Whether the level's witness is one chunk, as every shifted segment
-    /// needs.
-    fn one_chunk(&self) -> bool {
-        self.policy
-            .witness_chunk_at_level(self.fold_level)
-            .num_chunks
-            == 1
     }
 
     /// The digits `ê` and `t̂` store under `shifts`, over `canonical`
@@ -216,9 +206,9 @@ impl ProjectedLevel<'_> {
     /// Give the stored form of `params` every shift, and the flip bit, that
     /// the level checks ([`CheckedFoldLevel::new`]) and the prover's
     /// admission accept (`specs/projected-l2-norm-check.md`, Protocol: shifts
-    /// and flip bits). A shifted segment needs one witness chunk: the
-    /// response on the digit-norm route, at the root too, when its square
-    /// sets are whole planes; and each field segment the level may shift
+    /// and flip bits): the response on the digit-norm route, at the root
+    /// too, when its square sets are whole planes; and each field segment the
+    /// level may shift
     /// ([`Self::admits_field_shift`]) at its shifted depth
     /// ([`Self::field_depths`]). The flip bit needs a compressed payload.
     /// Returns whether `params` is a shifted form: it shifts something, and
@@ -245,12 +235,10 @@ impl ProjectedLevel<'_> {
                 "a projected-L2 candidate without its stored form".into(),
             ));
         };
-        if self.one_chunk() {
-            if let (ProjectedResponseDigits::DigitNorm { .. }, Some(digits)) =
-                (self.response_digits, response_digits)
-            {
-                stored.shift_response(digits)?;
-            }
+        if let (ProjectedResponseDigits::DigitNorm { .. }, Some(digits)) =
+            (self.response_digits, response_digits)
+        {
+            stored.shift_response(digits)?;
         }
         for (cells, digits) in field_segments {
             if !self.admits_field_shift(cells) {
@@ -567,9 +555,9 @@ impl RecursiveCandidateContext<'_, '_> {
 }
 
 /// Extension seam: projected L2 norm check (#538). The projected-L2 forms of
-/// the root `seed`, an L∞ root of one group opened by `opening` over a
-/// source of `source_contract`, in each response digits `offer` names at the
-/// root, under every draw, A matrix and shift choice
+/// the root `seed`, an L∞ root of one group and one witness chunk opened by
+/// `opening` over a source of `source_contract`, in each response digits
+/// `offer` names at the root, under every draw, A matrix and shift choice
 /// [`ProjectedLevel::inner_routes`] offers, and B over A's rank.
 pub(crate) fn projected_root_forms(
     policy: &PlannerPolicy,
@@ -583,7 +571,10 @@ pub(crate) fn projected_root_forms(
         let (min, max) = placement.opening_basis_range;
         (min..=max).contains(&log_basis_open)
     });
-    if !in_opening_range || !seed.precommitted_groups().is_empty() || seed.setup_prefix().is_some()
+    if !in_opening_range
+        || !seed.precommitted_groups().is_empty()
+        || seed.setup_prefix().is_some()
+        || seed.witness_chunk.num_chunks != 1
     {
         return Ok(Vec::new());
     }
@@ -653,6 +644,8 @@ pub(super) enum ProjectedLevelRefusal {
     /// The level's witness is neither balanced digits nor a projected-L2
     /// witness, so it has no predecessor bound.
     UnbalancedSource,
+    /// The level's witness has more than one chunk.
+    MultiChunk,
     /// The level follows a layout guide.
     LayoutGuide,
     /// The level carries a setup prefix. [`projected_level_candidates`]
@@ -684,11 +677,11 @@ impl EligibleLevel {
 /// The level `request` plans under fold work `work`, when it may carry
 /// projected-L2 forms: a level the search offers forms at, at an opening
 /// radix of the placement's range, reading balanced digits or a projected-L2
-/// witness, with no setup prefix or layout guide, and with no projected-L2
-/// level before it unless the offer chains them. It may open by evaluation
-/// trace or by coefficient packing, on one witness chunk or several, with a
-/// raw or a compressed payload. It reads the request and the work alone, so
-/// a search refuses a level before deriving anything for it.
+/// witness, on one witness chunk, with no setup prefix or layout guide, and
+/// with no projected-L2 level before it unless the offer chains them. It may
+/// open by evaluation trace or by coefficient packing, with a raw or a
+/// compressed payload. It reads the request and the work alone, so a search
+/// refuses a level before deriving anything for it.
 ///
 /// # Errors
 ///
@@ -741,6 +734,9 @@ pub(super) fn eligibility(
             return Err(ProjectedLevelRefusal::UnbalancedSource)
         }
     };
+    if request.policy.chunks_at_level(request.fold_level) != 1 {
+        return Err(ProjectedLevelRefusal::MultiChunk);
+    }
     if request.guide.is_some() {
         return Err(ProjectedLevelRefusal::LayoutGuide);
     }

@@ -7,8 +7,6 @@ use crate::{
     TerminalFoldParams, TerminalSource, TERMINAL_I32_CELL_LIMIT,
 };
 
-const I32_CAPACITY: u128 = i32::MAX as u128;
-
 /// The widest shipped root: 16-bit inner digits, 2048 live blocks, one
 /// polynomial, challenge L1 norm 31.
 fn widest_shipped_root() -> CommittedGroupParams {
@@ -267,36 +265,6 @@ fn projected_digit_planes_bound_the_top_plane_by_the_response() {
 }
 
 #[test]
-fn a_projected_level_accepts_within_its_acceptance_cap_not_a_digit_range() {
-    let (_, lp) = projected(1);
-    // One balanced radix-8 digit reaches at most 4; the projected level's
-    // response reaches `min(β_∞, 2^15)`: 51·4 at the root, 2^15 under a
-    // predecessor bound of 2^14.
-    assert_eq!(lp.accepted_fold_response_abs(None).unwrap(), 51 * 4);
-    assert_eq!(
-        lp.accepted_fold_response_abs(Some(1 << 14)).unwrap(),
-        1 << 15
-    );
-}
-
-#[test]
-fn a_chunked_projected_level_bounds_the_sum_of_its_chunk_responses() {
-    let (_, mut lp) = projected(1);
-    lp.projected_l2.as_mut().unwrap().response_acceptance_cap = 1 << 61;
-    // `β_∞ = 51·2^26` is above `2^31`, so the acceptance cap binds.
-    let predecessor = Some(1 << 26);
-    // One chunk's response is at most `⌊√2^61⌋`, within `i32`.
-    let one_chunk = lp.accepted_fold_response_abs(predecessor).unwrap();
-    assert_eq!(one_chunk, 1_518_500_249);
-    assert!(one_chunk <= PROVER_CAPACITY.response_abs);
-    // The sum of two chunk responses reaches `⌊√2^62⌋ = 2^31`, past it.
-    lp.witness_chunk.num_chunks = 2;
-    let two_chunks = lp.accepted_fold_response_abs(predecessor).unwrap();
-    assert_eq!(two_chunks, 1 << 31);
-    assert!(two_chunks > PROVER_CAPACITY.response_abs);
-}
-
-#[test]
 fn a_projected_producer_bounds_its_witness_by_its_response_digits() {
     let mut lp = projected_planes();
     // Radix 8 at two digits: at the root the response is at most 51·4,
@@ -488,69 +456,17 @@ fn the_prover_admission_refuses_an_exact_commit_product_just_past_its_capacity()
     }
 }
 
-fn open_at(level: &CommittedGroupParams, log_basis: u32) -> FoldSchedule {
-    let mut wide = level.clone();
-    wide.own_group_mut().opening.log_basis_open = log_basis;
-    schedule(sample_level_params(), vec![wide])
-}
-
-fn refusal(capacity: &ProverCapacity, schedule: &FoldSchedule) -> String {
-    match schedule.validate_fold_response_capacity(1, capacity) {
-        Err(AkitaError::UnsupportedSchedule(message)) => message,
-        other => panic!("{other:?}"),
-    }
-}
-
-/// A projected-L2 level under a reduced-evaluation relation opens on 16-bit
-/// digit planes up to the widest cell store: balanced digits of radix 2^15
-/// reach `-2^14`, and of radix 2^16 `i16::MIN`, whose closed bound `2^15`
-/// no `i16` cell holds.
 #[test]
-fn a_reduced_evaluation_projected_level_opens_on_16_bit_digit_planes() {
+fn a_projected_producers_digits_stay_within_the_8_bit_digit_planes() {
     let (_, mut projected) = projected(1);
-    projected.ring_relation_mode = RingRelationMode::ReducedEvaluation;
-    for log_basis in [8, 9, 15] {
-        admit(&open_at(&projected, log_basis), 1).unwrap();
-    }
-    assert!(refusal(&PROVER_CAPACITY, &open_at(&projected, 16))
-        .starts_with("recursive fold 0: a witness cell can reach 32768 "));
-}
-
-/// Opening digits past radix 2^8 need a projected-L2 level under a
-/// reduced-evaluation relation, its opening unshifted and D's exact product
-/// within capacity. A digit-range level's prover reads packed cells only,
-/// and a backend without that limit still decomposes its digits into 8-bit
-/// planes.
-#[test]
-fn sixteen_bit_opening_digits_need_an_unshifted_reduced_evaluation_projected_level() {
-    let (_, mut projected) = projected(1);
-    assert!(refusal(&PROVER_CAPACITY, &open_at(&projected, 10))
-        .ends_with("of radix 2^10 leave the prover backend's 8-bit digit planes under a quotient-lift relation"));
-    projected.ring_relation_mode = RingRelationMode::ReducedEvaluation;
-    let mut shifted = projected.clone();
-    shifted.projected_l2.as_mut().unwrap().shifts.opening = true;
-    assert!(refusal(&PROVER_CAPACITY, &open_at(&shifted, 10)).ends_with(" shifted"));
-    let narrow = ProverCapacity {
-        exact_product_fits: |product| {
-            product.rhs_abs_bound != 1 << 9 && (PROVER_CAPACITY.exact_product_fits)(product)
-        },
-        ..PROVER_CAPACITY
-    };
-    open_at(&projected, 9)
-        .validate_fold_response_capacity(1, &narrow)
-        .unwrap();
-    assert!(
-        refusal(&narrow, &open_at(&projected, 10)).contains("past the exact-product capacity of D")
-    );
-    let digit_range = sample_level_params();
-    assert!(refusal(&PROVER_CAPACITY, &open_at(&digit_range, 9)).contains("DigitRange reads"));
-    let wide_digit_range = ProverCapacity {
-        packed_only_consumers: &[],
-        ..PROVER_CAPACITY
-    };
-    assert!(
-        refusal(&wide_digit_range, &open_at(&digit_range, 9)).ends_with("on a digit-range level")
-    );
+    projected.own_group_mut().opening.log_basis_open = 8;
+    admit(&schedule(sample_level_params(), vec![projected.clone()]), 1).unwrap();
+    projected.own_group_mut().opening.log_basis_open = 9;
+    assert!(matches!(
+        admit(&schedule(sample_level_params(), vec![projected]), 1),
+        Err(AkitaError::UnsupportedSchedule(message))
+            if message.starts_with("recursive fold 0: its opening and outer digits of radix 2^9 ")
+    ));
 }
 
 #[test]
@@ -744,32 +660,6 @@ fn a_wide_witness_reaches_no_reader_without_a_wide_kernel() {
             1
         ),
         WitnessConsumer::DigitRange
-    );
-}
-
-#[test]
-fn accepted_response_is_capped_by_the_acceptance_range() {
-    let mut params = widest_shipped_root();
-    params.own_group_mut().profile.group = PolynomialGroupLayout::new(20, 3);
-    assert!(own_worst_response(&params, None) > I32_CAPACITY);
-
-    // Three balanced base-2^8 digits reach at most 128 * (1 + 2^8 + 2^16).
-    let opening = &mut params.own_group_mut().opening;
-    opening.log_basis_open = 8;
-    opening.num_digits_fold = 3;
-    let accepted = params.accepted_fold_response_abs(None).unwrap();
-    assert_eq!(accepted, 128 * (1 + 256 + 65_536));
-
-    params.witness_chunk.num_chunks = 8;
-    assert_eq!(
-        params.accepted_fold_response_abs(None).unwrap(),
-        8 * accepted
-    );
-
-    params.own_group_mut().opening.num_digits_fold = 5;
-    assert_eq!(
-        params.accepted_fold_response_abs(None).unwrap(),
-        own_worst_response(&params, None)
     );
 }
 

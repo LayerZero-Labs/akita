@@ -119,8 +119,9 @@ fn complement_correction<const D: usize>(challenge: &SparseChallenge) -> Vec<i32
 /// [`WideShiftedChallenge::new`] bounds every strip sum: its check
 /// `digit_abs_bound · ‖c‖₁ <= i32::MAX` covers every partial sum of the
 /// terms and the correction, for planes whose digits `digit_abs_bound`
-/// bounds. The caller's `FoldAccumulatorRanges` certificate bounds the
-/// accumulator cells.
+/// bounds. The prover admission bounds the accumulator cells: it refuses a
+/// schedule whose worst-case fold response can leave `i32`
+/// (`akita_params::FoldSchedule::validate_fold_response_capacity`).
 #[inline]
 pub(super) fn wide_shifted_mul_acc<T: Copy + Into<i16> + Into<i32>, const D: usize>(
     plane: &[T; D],

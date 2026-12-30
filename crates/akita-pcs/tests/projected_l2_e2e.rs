@@ -1,29 +1,21 @@
 //! End-to-end checks of a projected-L2 level (#538) that the planner places:
 //! dense fp128 schedules whose fold-2 level bounds its response by the
-//! projected L2 norm check under the digit-norm route, two fold digits of
-//! radix `2^8`. At this size the digit-range route is cheaper, so the tests
-//! plan with the placement required. One schedule folds on after the level
-//! with the cheapest suffix; the other ends there, its terminal reading the
-//! level's witness under the `I32` terminal policy that the terminal's
-//! response bound needs. Each proof's length matches the schedule's byte
-//! model, and its commitment and proof bytes are pinned by a golden line.
-//! Each schedule with the level's response shifted, and the first with its
-//! opening digits shifted, proves and verifies under its own golden line;
-//! those folding on past the level plan it on a raw payload, and the one
-//! ending at the level with its response shifted is planned over
-//! quotient-lift relations. The schedule ending at the level, with the level
-//! opening at radix `2^10`, proves its opening digits in 16-bit planes.
-//! Checked-in one-hot schedules whose fold 1 packs, on one chunk and on two,
-//! prove and verify with that fold made a projected-L2 level. The planner's
-//! own W2R3 schedule with a `Direct` level at its compressed, two-chunk
-//! packed fold 1, drawing certified challenges at the packing subring,
-//! proves and verifies with a packed fold 2 reading the level's wide
-//! witness. The first schedule with its level in the twelve-group
-//! projection layout proves and verifies under its own golden line. The
-//! dense `2^26` and one-hot `2^30` schedules with a projected-L2 level at
-//! every fold, replayed through the planner, prove and verify (ignored by
-//! default for their size). Each submodule under `projected_l2_e2e/` holds
-//! the rows of one feature.
+//! projected L2 norm check under the digit-norm route, two fold digits of radix
+//! `2^8`. At this size the digit-range route is cheaper, so the tests plan with
+//! the placement required. One schedule folds on after the level with the
+//! cheapest suffix; the other ends there, its terminal reading the level's
+//! witness under the `I32` terminal policy that the terminal's response bound
+//! needs. Each proof's length matches the schedule's byte model, and its
+//! commitment and proof bytes are pinned by a golden line. Each schedule with
+//! the level's response shifted, and the first with its opening digits shifted,
+//! proves and verifies under its own golden line; those folding on past the
+//! level plan it on a raw payload, and the one ending at the level with its
+//! response shifted is planned over quotient-lift relations. A checked-in
+//! one-hot schedule whose fold 1 packs on one chunk proves and verifies with
+//! that fold made a projected-L2 level. The dense `2^26` and one-hot `2^30`
+//! schedules with a projected-L2 level at every fold, replayed through the
+//! planner, prove and verify (ignored by default for their size). Each
+//! submodule under `projected_l2_e2e/` holds the rows of one feature.
 
 #![allow(missing_docs)]
 
@@ -40,17 +32,17 @@ use akita_cpu_backend::{
     AkitaProverSetup, CommitOutput, CommitmentHandle, CpuBackend, DensePoly, GroupContext,
 };
 use akita_error::AkitaError;
-use akita_params::sis::{collision_bound, num_digits_open, sis_l2_table_key_for_collision_sq};
+use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq};
 use akita_params::{
     lagrange_weights, padded_boolean_opening_vars, projected_acceptance_cap,
     shifted_field_segment_digits, BasisMode, BlockGeometry, ChallengeFilter, CheckedFoldLevel,
-    ChunkedWitnessCfg, CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams,
-    FoldSchedule, GroupCommitPhaseParams, HonestSource, MultiChunkProfileId,
-    OpenCommitMatrixParams, OpeningMethod, OpeningScheduleSelection, OuterCommitMatrixParams,
-    PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells, ProjectedL2Levels,
-    ProjectedL2Params, ProjectedL2Placement, ProjectedLayout, ProjectedResponseDigits,
-    ProjectedShifts, RingRelationMode, ScheduleLookupKey, ScheduleSisBound, SegmentBound,
-    SisL2TableKey, SisModulusProfileId, TerminalResponsePolicyId, TerminalResponseShape,
+    ChunkedWitnessCfg, CommittedGroupBatchProfile, CommittedGroupParams, FoldSchedule,
+    GroupCommitPhaseParams, HonestSource, OpenCommitMatrixParams, OpeningMethod,
+    OpeningScheduleSelection, OuterCommitMatrixParams, PhysicalL2NormProofShape,
+    PolynomialGroupLayout, ProjectedCells, ProjectedL2Levels, ProjectedL2Params,
+    ProjectedL2Placement, ProjectedResponseDigits, ProjectedShifts, RingRelationMode,
+    ScheduleLookupKey, ScheduleSisBound, SegmentBound, SisL2TableKey, SisModulusProfileId,
+    TerminalResponsePolicyId, TerminalResponseShape,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
@@ -146,102 +138,13 @@ dense_projected_config!(
     TerminalResponsePolicyId::I32CellsSearchedRiceV1
 );
 
-type W2R3 = fp128::OneHotMultiChunkW2R3;
-
-/// A config with every parameter of [`fp128::OneHotMultiChunkW2R3`], a
-/// `Direct` projected-L2 placement at its fold 1, which packs on two chunks,
-/// and the terminal response policy `$terminal_policy`.
-macro_rules! w2r3_projected_config {
-    ($(#[$doc:meta])* $config:ident, $family:literal, $terminal_policy:expr) => {
-        $(#[$doc])*
-        #[derive(Clone, Copy, Debug, Default)]
-        struct $config;
-
-        impl CommitmentConfig for $config {
-            type Field = <W2R3 as CommitmentConfig>::Field;
-            type ExtField = <W2R3 as CommitmentConfig>::ExtField;
-
-            const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
-                <W2R3 as CommitmentConfig>::RING_DIMENSION_SCHEDULE;
-            const ROOT_ROW_BATCHING: akita_config::RootRowBatching =
-                <W2R3 as CommitmentConfig>::ROOT_ROW_BATCHING;
-            const EXT_DEGREE: usize = <W2R3 as CommitmentConfig>::EXT_DEGREE;
-            const IS_ZK: bool = <W2R3 as CommitmentConfig>::IS_ZK;
-            const ZK_SCHEDULE_FAMILY_NAME: Option<&'static str> =
-                <W2R3 as CommitmentConfig>::ZK_SCHEDULE_FAMILY_NAME;
-
-            fn decomposition() -> akita_params::DecompositionParams {
-                W2R3::decomposition()
-            }
-            fn ring_challenge_config(
-                d: usize,
-            ) -> Result<akita_challenges::FoldChallengeDistribution, AkitaError> {
-                W2R3::ring_challenge_config(d)
-            }
-            fn sis_modulus_profile() -> SisModulusProfileId {
-                W2R3::sis_modulus_profile()
-            }
-            fn opening_basis_range() -> (u32, u32) {
-                W2R3::opening_basis_range()
-            }
-            fn inner_basis_range() -> (u32, u32) {
-                W2R3::inner_basis_range()
-            }
-            fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
-                W2R3::committed_source_class()
-            }
-            fn recursive_setup_planning() -> bool {
-                W2R3::recursive_setup_planning()
-            }
-            fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
-                W2R3::selective_l2_response_model()
-            }
-            fn terminal_response_policy() -> TerminalResponsePolicyId {
-                $terminal_policy
-            }
-            fn projected_l2_placement() -> Option<ProjectedL2Placement> {
-                Some(ProjectedL2Placement {
-                    levels: ProjectedL2Levels::At {
-                        fold_level: 1,
-                        response_digits: ProjectedResponseDigits::Direct,
-                    },
-                    outer_opening_ring_dims: &[64],
-                    opening_basis_range: (3, 6),
-                })
-            }
-            fn schedule_family_name() -> &'static str {
-                $family
-            }
-        }
-    };
-}
-
-w2r3_projected_config!(
-    /// [`fp128::OneHotMultiChunkW2R3`] with a `Direct` projected-L2 level at
-    /// its fold 1.
-    Fp128OneHotW2R3Projected,
-    "test_fp128_onehot_w2r3_projected_l2",
-    W2R3::terminal_response_policy()
-);
-w2r3_projected_config!(
-    /// [`Fp128OneHotW2R3Projected`] under the `I32` terminal policy, which a
-    /// terminal reading a projected-L2 witness needs.
-    Fp128OneHotW2R3ProjectedI32Terminal,
-    "test_fp128_onehot_w2r3_projected_l2_i32_terminal",
-    TerminalResponsePolicyId::I32CellsSearchedRiceV1
-);
-
 // Declared after the config macros, which these modules invoke.
 #[path = "projected_l2_e2e/direct.rs"]
 mod direct;
-#[path = "projected_l2_e2e/every_recursive_fold.rs"]
-mod every_recursive_fold;
 #[path = "projected_l2_e2e/fp64_tensor.rs"]
 mod fp64_tensor;
 #[path = "projected_l2_e2e/image_check_retry.rs"]
 mod image_check_retry;
-#[path = "projected_l2_e2e/layout.rs"]
-mod layout;
 #[path = "projected_l2_e2e/packed_shifts.rs"]
 mod packed_shifts;
 #[path = "projected_l2_e2e/root.rs"]
@@ -277,10 +180,6 @@ const GOLDEN_OPENING_SHIFTED: &str =
 /// witness.
 const GOLDEN_TERMINAL_AFTER_PROJECTED: &str = "fp128_dense_projected final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=83959 proof=889de2814e6f2b68f2e751231d2f9c3dbd02ec6428ba892491d417da79f23320";
 
-/// [`GOLDEN_TERMINAL_AFTER_PROJECTED`] for the schedule whose projected level
-/// opens at radix 2^10 ([`LevelEdit::WideOpening`]).
-const GOLDEN_WIDE_OPENING: &str = "fp128_dense_projected_wide_opening final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=95742 proof=3819e0a460f36b47be8c9372890d728987cdbeac63806dba3236a126eef57bc2";
-
 /// [`GOLDEN_SHIFTED`] for the schedule whose terminal reads the projected-L2
 /// witness, the level's response shifted alone.
 const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final=16:1 commitments=e35f20c835b4dae33abd63ee14faa7657994115e78cb698da1635a57a4a96290 proof_len=87248 proof=358381edfc14dafb9ebeaa397a4fb4a86c4fa9465902c6906b9a6378bc414817";
@@ -288,14 +187,6 @@ const GOLDEN_TERMINAL_AFTER_SHIFTED: &str = "fp128_dense_projected_shifted final
 /// Commitment digest, proof length and proof digest of the one-hot opening on
 /// the schedule whose packed fold 1 is projected.
 const GOLDEN_PACKED: &str = "fp128_onehot_packed_projected final=15:4 commitments=3e20ae00a41f71da3d39d4cd9321e4c53859c6859df0f91236749ba8a2b2a6c7 proof_len=64160 proof=c2bd0c401a380f0004a2e1b89a38b3187946b2e72f2e616f2054224fc402669f";
-
-/// Commitment digest, proof length and proof digest of the one-hot opening on
-/// the two-chunk schedule whose packed fold 1 is projected.
-const GOLDEN_PACKED_TWO_CHUNK: &str = "fp128_onehot_w2r3_packed_projected final=16:1 commitments=a5ad8d85c307bb34b43589b417fa33d48ad48d220f8befff3471889f46647b9e proof_len=77286 proof=9d6c8463fbef2b28411c08e0e1bff4638968f9b47fc850098557a76c136f46c1";
-
-/// Commitment digest, proof length and proof digest of the one-hot opening on
-/// the planned two-chunk schedule whose packed fold 1 is projected.
-const GOLDEN_PLANNED_PACKED: &str = "fp128_onehot_w2r3_planned_projected final=16:1 commitments=a5ad8d85c307bb34b43589b417fa33d48ad48d220f8befff3471889f46647b9e proof_len=73378 proof=d4995a7de3f5c96ae4edf71fe4655ab41bdc52e673e3887c30383ebd7cec186f";
 
 /// What a test changes on the schedule's planned projected level.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -310,10 +201,6 @@ enum LevelEdit {
     /// Gives the level its unshifted stored form, then shifts its opening
     /// digits `ê` alone ([`ProjectedL2Params::shift_field_segment`]).
     Opening,
-    /// Opens at radix [`WIDE_OPENING_LOG_BASIS`] ([`open_projected_level_at`]).
-    WideOpening,
-    /// Plans the level's parts in the twelve-group projection layout.
-    TwelveGroup,
 }
 
 impl LevelEdit {
@@ -324,15 +211,9 @@ impl LevelEdit {
             Self::Unshifted => "fp128_dense_projected_unshifted",
             Self::Response => "fp128_dense_projected_shifted",
             Self::Opening => "fp128_dense_projected_opening_shifted",
-            Self::WideOpening => "fp128_dense_projected_wide_opening",
-            Self::TwelveGroup => "fp128_dense_projected_twelve_group",
         }
     }
 }
-
-/// An opening radix past the 8-bit digit planes, whose digits `ê` the
-/// prover stores in `i16` cells.
-const WIDE_OPENING_LOG_BASIS: u32 = 10;
 
 /// Plans the single-group schedule of `Cfg` with `suffix` after its
 /// projected-L2 level and returns the trusted catalog holding it, after
@@ -422,9 +303,6 @@ fn planned_catalog<Cfg: CommitmentConfig>(
             }
         );
     }
-    if edit == LevelEdit::TwelveGroup {
-        params.projected_l2.as_mut().unwrap().layout = ProjectedLayout::TwelveGroup;
-    }
     if edit == LevelEdit::Response {
         let response = Shifts {
             response: true,
@@ -452,10 +330,6 @@ fn planned_catalog<Cfg: CommitmentConfig>(
                 planned_output
             );
         }
-    }
-    if edit == LevelEdit::WideOpening {
-        assert_eq!(suffix, ProjectedL2Suffix::Terminal);
-        open_projected_level_at(&mut planned.schedule, &policy, WIDE_OPENING_LOG_BASIS);
     }
     planned_trusted_catalog(&key, planned.schedule, &policy, CHUNKING)
 }
@@ -975,20 +849,6 @@ fn a_terminal_reading_a_projected_witness_proves_verifies_and_keeps_its_bytes() 
     );
 }
 
-/// A projected level opening at radix 2^10 decomposes its opening digits
-/// `ê` into 16-bit planes, multiplies them by D exactly, and writes them into
-/// 16-bit witness cells, which the terminal reads; the proof matches the byte
-/// model and verifies, and a wrong claim is rejected.
-#[test]
-fn a_projected_level_opening_at_radix_2_10_proves_verifies_and_keeps_its_bytes() {
-    assert_keeps_its_bytes::<Fp128DenseProjectedI32Terminal>(
-        ProjectedL2Suffix::Terminal,
-        LevelEdit::WideOpening,
-        GOLDEN_WIDE_OPENING,
-        |_| Vec::new(),
-    );
-}
-
 /// The terminal reads the witness of the level with its response shifted
 /// alone, at the acceptance cap of its shifted envelopes, which the audit
 /// derives, and the proof verifies.
@@ -1208,44 +1068,6 @@ fn honest_source(schedule: &FoldSchedule, policy: &PlannerPolicy, fold: usize) -
     }
 }
 
-/// Makes the projected-L2 level of `schedule`, which its terminal reads,
-/// open at radix `2^log_basis`: the canonical opening depth there and D's
-/// segment width at that depth, the unshifted stored form rebuilt over the
-/// resized `ê` as one part at the planned acceptance cap, response radix and
-/// challenge filter, with its keys priced under it ([`rebuild_stored_form`]),
-/// and the terminal fitted to the resized witness
-/// ([`carry_output`]) and re-priced ([`reprice_terminal`]). The level keeps
-/// its reduced evaluation relation, the one under which the prover admits
-/// `i16` opening digits.
-fn open_projected_level_at(schedule: &mut FoldSchedule, policy: &PlannerPolicy, log_basis: u32) {
-    let fold = FOLD_LEVEL - 1;
-    let lp = &mut schedule.recursive_folds[fold].params;
-    assert_eq!(lp.ring_relation_mode, RingRelationMode::ReducedEvaluation);
-    let planned = lp.projected_l2.clone().unwrap();
-    let d_width = |lp: &CommittedGroupParams| {
-        lp.own_group()
-            .d_segment_width(policy.claim_ext_degree, lp.open_matrix.ring_dimension())
-            .unwrap()
-    };
-    assert_eq!(d_width(lp), lp.open_matrix.input_width());
-    let opening = &mut lp.own_group_mut().opening;
-    opening.log_basis_open = log_basis;
-    opening.num_digits_open = num_digits_open(DecompositionParams {
-        log_basis,
-        ..policy.decomposition
-    });
-    lp.open_matrix = lp.open_matrix.with_input_width(d_width(lp));
-    rebuild_stored_form(
-        lp,
-        policy,
-        planned.response_acceptance_cap,
-        planned.response_log_basis,
-        planned.challenge_filter,
-    );
-    carry_output(schedule, policy, fold);
-    reprice_terminal(schedule, policy);
-}
-
 /// Sets the output of `schedule.recursive_folds[fold]` to the length its
 /// geometry produces and carries it into its successor, a fold or the
 /// terminal, whose block count and group grow with it.
@@ -1320,37 +1142,6 @@ fn edited_catalog<Base: CommitmentConfig, Cfg: CommitmentConfig>(
 ) -> TrustedScheduleCatalog<Cfg> {
     let validated = audited_edit::<Base, Cfg>(chunking, layout, edit).unwrap();
     TrustedScheduleCatalog::new(validated, chunking).unwrap()
-}
-
-/// The checked-in `Cfg` catalog's schedule for a group of `layout`, whose
-/// fold 1 packs at `s` on `num_chunks` chunks, with that fold made a
-/// projected-L2 level ([`project_fold`]).
-fn packed_projected_catalog<Cfg: CommitmentConfig>(
-    chunking: ChunkedWitnessCfg,
-    layout: PolynomialGroupLayout,
-    (s, num_chunks): (usize, usize),
-    log_basis: u32,
-) -> TrustedScheduleCatalog<Cfg> {
-    edited_catalog::<Cfg, Cfg>(chunking, layout, |schedule, policy| {
-        let lp = &schedule.recursive_folds[0].params;
-        assert_eq!(
-            (lp.opening_method(), lp.witness_chunk.num_chunks),
-            (
-                OpeningMethod::SubringCoefficientPacking {
-                    challenge_subring_dimension: s,
-                },
-                num_chunks
-            )
-        );
-        let production = FoldChallengeDistribution::production_for_ring_dim(s).unwrap();
-        project_fold(
-            schedule,
-            policy,
-            0,
-            log_basis,
-            (production, ChallengeFilter::Unfiltered),
-        );
-    })
 }
 
 /// Commits a group of `layout` one-hot polynomials under `catalog`, proves
@@ -1428,70 +1219,29 @@ where
 #[test]
 fn a_packed_projected_fold_one_proves_and_verifies() {
     common::run_on_large_stack(|| {
-        let chunking = ChunkedWitnessCfg::default_non_chunked();
         let layout = PolynomialGroupLayout::new(15, 4);
-        let catalog = packed_projected_catalog::<fp128::OneHot>(chunking, layout, (128, 1), 4);
+        let catalog =
+            edited_catalog::<fp128::OneHot, fp128::OneHot>(CHUNKING, layout, |schedule, policy| {
+                let lp = &schedule.recursive_folds[0].params;
+                assert_eq!(
+                    (lp.opening_method(), lp.witness_chunk.num_chunks),
+                    (
+                        OpeningMethod::SubringCoefficientPacking {
+                            challenge_subring_dimension: 128,
+                        },
+                        1
+                    )
+                );
+                let production = FoldChallengeDistribution::production_for_ring_dim(128).unwrap();
+                project_fold(
+                    schedule,
+                    policy,
+                    0,
+                    4,
+                    (production, ChallengeFilter::Unfiltered),
+                );
+            });
         let actual = prove_and_verify_one_hot(catalog, "fp128_onehot_packed_projected", layout);
         assert_golden(&actual, GOLDEN_PACKED);
-    });
-}
-
-/// A two-chunk fold-1 level that packs at `s = d_A = 64` proves as a
-/// projected-L2 level, whose pieces each lie in one chunk's segment and whose
-/// acceptance bounds the sum of the chunks' squared response norms.
-#[test]
-fn a_packed_two_chunk_projected_fold_proves_and_verifies() {
-    common::run_on_large_stack(|| {
-        let chunking = MultiChunkProfileId::W2R3.cfg();
-        let layout = PolynomialGroupLayout::singleton(16);
-        let catalog =
-            packed_projected_catalog::<fp128::OneHotMultiChunkW2R3>(chunking, layout, (64, 2), 5);
-        let actual =
-            prove_and_verify_one_hot(catalog, "fp128_onehot_w2r3_packed_projected", layout);
-        assert_golden(&actual, GOLDEN_PACKED_TWO_CHUNK);
-    });
-}
-
-/// The planner's schedule for [`Fp128OneHotW2R3Projected`]: its compressed,
-/// two-chunk packed fold 1 is a `Direct` projected-L2 level drawing the
-/// certified production family at `s = 256`, so its challenges are
-/// symmetrized; its witness outgrows the packed cells, and its packed fold 2
-/// reads that witness.
-#[test]
-fn a_planned_packed_projected_level_proves_and_verifies() {
-    common::run_on_large_stack(|| {
-        let chunking = MultiChunkProfileId::W2R3.cfg();
-        validate_config_policy::<Fp128OneHotW2R3Projected>(chunking).unwrap();
-        let layout = PolynomialGroupLayout::singleton(NV);
-        let key = ScheduleLookupKey::single(layout);
-        let policy = policy_of::<Fp128OneHotW2R3Projected>(chunking);
-        let schedule = akita_planner::find_schedule_with_required_projected_l2_level(
-            &key,
-            Fp128OneHotW2R3Projected::committed_source_contract().unwrap(),
-            &[],
-            &policy,
-            Fp128OneHotW2R3Projected::ring_challenge_config,
-            ProjectedL2Suffix::Searched,
-            TestRelationModeFilter::All,
-        )
-        .unwrap()
-        .schedule;
-        let level = &schedule.recursive_folds[0].params;
-        assert_eq!(
-            level.opening_method(),
-            OpeningMethod::SubringCoefficientPacking {
-                challenge_subring_dimension: 256
-            }
-        );
-        assert_eq!(
-            level.projected_l2.as_ref().unwrap().challenge_filter,
-            ChallengeFilter::Unfiltered
-        );
-        assert!(!schedule.witness_coeff_abs(1).unwrap().fits_packed());
-        let catalog: TrustedScheduleCatalog<Fp128OneHotW2R3Projected> =
-            planned_trusted_catalog(&key, schedule, &policy, chunking);
-        let actual =
-            prove_and_verify_one_hot(catalog, "fp128_onehot_w2r3_planned_projected", layout);
-        assert_golden(&actual, GOLDEN_PLANNED_PACKED);
     });
 }

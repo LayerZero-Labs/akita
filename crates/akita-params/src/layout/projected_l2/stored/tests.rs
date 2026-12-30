@@ -1,6 +1,6 @@
 use super::{
-    ChallengeFilter, ProjectedCells, ProjectedL2Params, ProjectedLayout, ProjectedPart,
-    ProjectedPiece, ProjectedShifts,
+    ChallengeFilter, ProjectedCells, ProjectedL2Params, ProjectedPart, ProjectedPiece,
+    ProjectedShifts,
 };
 use crate::test_fixtures::ProjectedL2Fixture;
 
@@ -27,7 +27,6 @@ fn a_stored_form_appends_its_frozen_descriptor_to_the_level_descriptor() {
         ],
         challenge_filter: ChallengeFilter::Unfiltered,
         shifts: ProjectedShifts::default(),
-        layout: Default::default(),
     };
     let fixture = ProjectedL2Fixture::new(1);
     let plain = fixture.lp.canonical_descriptor_bytes();
@@ -39,32 +38,28 @@ fn a_stored_form_appends_its_frozen_descriptor_to_the_level_descriptor() {
         compression_flip: true,
         ..ProjectedShifts::default()
     };
-    let none = ProjectedShifts::default();
-    let both = ProjectedShifts {
-        response: true,
-        compression_flip: true,
-        ..ProjectedShifts::default()
-    };
-    let (four_group, four_layer, twelve_group) = (
-        ProjectedLayout::FourGroup,
-        ProjectedLayout::FourLayer,
-        ProjectedLayout::TwelveGroup,
-    );
-    for (filter, shifts, layout, tail) in [
-        (ChallengeFilter::Unfiltered, none, four_group, "00"),
-        (ChallengeFilter::Certified, none, four_group, "01"),
-        (ChallengeFilter::Unfiltered, shifted, four_group, "0201"),
-        (ChallengeFilter::Certified, shifted, four_group, "0301"),
-        (ChallengeFilter::Unfiltered, flipped, four_group, "0202"),
-        (ChallengeFilter::Certified, both, four_group, "0303"),
-        (ChallengeFilter::Unfiltered, none, four_layer, "040001"),
-        (ChallengeFilter::Unfiltered, none, twelve_group, "040002"),
-        (ChallengeFilter::Certified, shifted, twelve_group, "050102"),
-        (ChallengeFilter::Certified, both, four_layer, "050301"),
+    for (filter, shifts, tail) in [
+        (
+            ChallengeFilter::Unfiltered,
+            ProjectedShifts::default(),
+            "00",
+        ),
+        (ChallengeFilter::Certified, ProjectedShifts::default(), "01"),
+        (ChallengeFilter::Unfiltered, shifted, "0201"),
+        (ChallengeFilter::Certified, shifted, "0301"),
+        (ChallengeFilter::Unfiltered, flipped, "0202"),
+        (
+            ChallengeFilter::Certified,
+            ProjectedShifts {
+                response: true,
+                compression_flip: true,
+                ..ProjectedShifts::default()
+            },
+            "0303",
+        ),
     ] {
         form.challenge_filter = filter;
         form.shifts = shifts;
-        form.layout = layout;
         let mut lp = fixture.lp.clone();
         lp.projected_l2 = Some(form.clone());
         let bytes = lp.canonical_descriptor_bytes();
@@ -80,9 +75,7 @@ fn a_stored_form_appends_its_frozen_descriptor_to_the_level_descriptor() {
 /// `b"akita-projected-l2-v1"`, then `Z_acc`, the response radix, the parts
 /// and the pieces in little-endian fixed width, each piece its cell tag
 /// (and plane), span, part and cap, before the filter byte, which a
-/// shifted form raises by two and follows with its shift flags, and a form
-/// of a layout other than the four-group one raises by four and follows
-/// with its shift flags and layout byte.
+/// shifted form raises by two and follows with its shift flags.
 const FROZEN_FORM_DESCRIPTOR: &str = "616b6974612d70726f6a65637465642d6c322d7631\
     00000040000000000000000000000000\
     06000000\
@@ -109,6 +102,25 @@ const FROZEN_FORM_DESCRIPTOR: &str = "616b6974612d70726f6a65637465642d6c322d7631
     1000000000000000\
     00000000\
     07000000000000000000000000000000";
+
+/// A stored form names no projection layout: the text form has no `layout`
+/// field, and the binary form's tail has no state past the shifted one.
+#[test]
+fn a_form_naming_a_projection_layout_is_refused() {
+    let stored = ProjectedL2Fixture::new(1).stored();
+    let text = serde_json::to_string(&stored).unwrap();
+    let laid = format!("{},\"layout\":\"TwelveGroup\"}}", &text[..text.len() - 1]);
+    assert!(serde_json::from_str::<ProjectedL2Params>(&laid)
+        .unwrap_err()
+        .to_string()
+        .contains("unknown field `layout`"));
+
+    let mut binary = postcard::to_allocvec(&stored).unwrap();
+    assert_eq!(binary.last(), Some(&0));
+    *binary.last_mut().unwrap() = 3;
+    binary.extend([0, 0, 2]);
+    assert!(postcard::from_bytes::<ProjectedL2Params>(&binary).is_err());
+}
 
 #[cfg(not(feature = "projected-l2"))]
 #[test]

@@ -7,7 +7,7 @@ use crate::ProverOpeningData;
 use akita_challenges::Challenges;
 use akita_error::AkitaError;
 use akita_params::dispatch_for_field;
-use akita_params::{CommittedGroupParams, SignedDigitKernel, MAX_I16_LOG_BASIS};
+use akita_params::{CommittedGroupParams, SignedDigitKernel, MAX_I8_LOG_BASIS};
 use akita_transcript::ChallengeCodec;
 use akita_types::GrindingReplay;
 #[cfg(test)]
@@ -23,12 +23,12 @@ use super::prove::PreparedGroupOpening;
 use crate::backend::PreparedRelationGroupPublic;
 
 #[inline]
-fn validate_setup_log_basis(log_basis: u32, context: &str) -> Result<(), AkitaError> {
-    if SignedDigitKernel::for_log_basis(log_basis).is_some() {
+fn validate_i8_setup_log_basis(log_basis: u32, context: &str) -> Result<(), AkitaError> {
+    if SignedDigitKernel::for_log_basis(log_basis) == Some(SignedDigitKernel::I8) {
         Ok(())
     } else {
         Err(AkitaError::InvalidSetup(format!(
-            "log_basis must be in 1..={MAX_I16_LOG_BASIS} {context}"
+            "log_basis must be in 1..={MAX_I8_LOG_BASIS} {context}"
         )))
     }
 }
@@ -204,9 +204,9 @@ impl RingRelationProver {
             .map(PreparedGroupOpening::into_opening_handle)
             .collect::<Vec<_>>();
         let prepare_span = tracing::info_span!("ring_relation_prepare_inputs").entered();
-        validate_setup_log_basis(
+        validate_i8_setup_log_basis(
             lp.open().digits.log_basis,
-            "for prover opening decomposition",
+            "for i8 prover opening decomposition",
         )?;
         validate_chunked_witness_cfg(&lp)?;
         let dims = lp.role_dims();

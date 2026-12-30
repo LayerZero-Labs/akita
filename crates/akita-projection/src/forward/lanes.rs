@@ -55,8 +55,7 @@ const TABLES0: usize = 4;
 const TABLES1: usize = 8;
 
 /// The leading layers of `projection` whose sums fit in `i32` lanes: zero,
-/// one (layer zero) or, on three layers only, two (layer zero and the middle
-/// layer).
+/// one (layer zero) or two (layer zero and a middle layer).
 pub(super) fn lane_layers(projection: &Projection) -> usize {
     let cores = projection.cores();
     let plan = projection.plan();
@@ -70,7 +69,7 @@ pub(super) fn lane_layers(projection: &Projection) -> usize {
     };
     if cores.len() < 2 || !shaped(0, K0) || !fits(1) {
         0
-    } else if cores.len() == 3 && shaped(1, K1) && fits(2) {
+    } else if cores.len() > 2 && shaped(1, K1) && fits(2) {
         2
     } else {
         1
