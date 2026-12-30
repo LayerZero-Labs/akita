@@ -5,7 +5,7 @@
 | Author(s) | Quang Dao |
 | Created | 2026-12-30 |
 | Status | proposed |
-| PR | PR_PLACEHOLDER (this spec); implementation PRs target `main` |
+| PR | [#612](https://github.com/LayerZero-Labs/akita/pull/612) (this spec); implementation PRs target `main` |
 | Supersedes | |
 | Superseded-by | |
 | Book-chapter | book/src/how/verifying/terminal.md |
