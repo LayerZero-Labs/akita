@@ -273,13 +273,13 @@ impl ScheduleMemo {
         self.entries.len()
     }
 
-    #[cfg(test)]
     /// Every completed state's key and result.
     #[cfg(test)]
     pub(super) fn entries(&self) -> impl Iterator<Item = (&ScheduleMemoKey, &Arc<SuffixResult>)> {
         self.entries.iter().map(|(key, entry)| (key, &entry.result))
     }
 
+    #[cfg(test)]
     pub(super) fn contains(&self, key: &ScheduleMemoKey) -> bool {
         self.entries.contains_key(key)
     }
