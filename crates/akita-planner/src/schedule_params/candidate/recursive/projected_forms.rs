@@ -19,15 +19,19 @@ use crate::InnerBasisSource;
 /// x86-64 a request's key takes 176 bytes, held once behind an `Arc`, and
 /// shares its chunk shape with the suffix memo; a form takes 464 bytes plus
 /// its parameters' heap. The keys of a full cache, with the map's and the
-/// queue's slots, take about 140 MiB.
+/// queue's slots, take about 140 MiB. A key keeps its chunk shape alive after
+/// the suffix memo evicts the state that planned it; only a multi-chunk level
+/// under a placement keys one, so at most `2^19` shapes stay alive, 800 bytes
+/// each with the `Arc`'s counts: 400 MiB.
 const MAX_CACHED_WEIGHT: usize = 1 << 19;
 
 /// What the projected-L2 forms of an eligible level read of its request, and
 /// the relation modes searched. No form reads the request's source moment
-/// (`projected_forms_do_not_read_the_source_moment` pins it), and eligibility
-/// reads only whether a projected-L2 level precedes the level and whether a
-/// layout guide constrains it. The policy and the offer are the search's own,
-/// fixed for one cache. The chunk shape is the suffix memo's own.
+/// (`projected_forms_do_not_read_the_source_moment` pins it). Only
+/// [`eligibility`], which the cache runs first, reads whether a projected-L2
+/// level precedes the level, and an eligible level has no layout guide. The
+/// policy and the offer are the search's own, fixed for one cache. The chunk
+/// shape is the suffix memo's own.
 #[derive(PartialEq, Eq, Hash)]
 struct ProjectedFormsKey {
     payload_mode: CommitmentPayloadMode,
@@ -40,8 +44,6 @@ struct ProjectedFormsKey {
     log_basis_open: u32,
     fold_level: usize,
     relation_traversal_order: RelationTraversalOrder,
-    follows_projected_level: bool,
-    guided: bool,
     relation_domain: RelationSearchDomain,
 }
 
@@ -60,9 +62,9 @@ impl ProjectedFormsKey {
             fold_level,
             source_moment: _,
             relation_traversal_order,
-            projected_ancestor,
+            projected_ancestor: _,
             projected_l2_offer: _,
-            guide,
+            guide: _,
         } = *request;
         Self {
             payload_mode,
@@ -75,8 +77,6 @@ impl ProjectedFormsKey {
             log_basis_open,
             fold_level,
             relation_traversal_order,
-            follows_projected_level: projected_ancestor.is_some(),
-            guided: guide.is_some(),
             relation_domain,
         }
     }
