@@ -1,6 +1,6 @@
-//! Two-round prefix cache for the Stage 2 range-image norm term.
+//! Two-round prefix cache for the Stage 2 digit-range norm term.
 //!
-//! Stage 2 (`b = 4`, `8` or `16`): domain `{0, 1, Infinity}^2`, 9-point range-image
+//! Stage 2 (`b = 4`, `8` or `16`): domain `{0, 1, Infinity}^2`, 9-point digit-range
 //! grid built from an equality-weighted histogram of witness quad digit
 //! classes. The relation term is linear in the witness and does not use the
 //! grid.
@@ -19,7 +19,7 @@ pub(super) enum PrefixBasis {
     B16,
 }
 
-/// Range-image grid values of one basis-16 quad class.
+/// Digit-range grid values of one basis-16 quad class.
 ///
 /// Basis 16 has `2^16` classes, so its rows are computed during the single
 /// histogram pass instead of being stored in a static table.
@@ -28,7 +28,7 @@ fn stage2_b16_norm_lookup_row(class: usize) -> [i64; STAGE2_PREFIX_POINT_COUNT] 
     STAGE2_PREFIX_LOOKUP_POINTS_I64.map(|(x, y)| stage2_local_norm_raw_eval_i64(quad, x, y))
 }
 
-/// Range-image grid of the first two stage-2 rounds.
+/// Digit-range grid of the first two stage-2 rounds.
 ///
 /// Each witness quad `[w00, w10, w01, w11]` spans the first two coefficient
 /// variables. The grid holds, for every point of `{0, 1, Infinity}^2`, the sum
@@ -95,7 +95,7 @@ impl<E: Field + Unreduced> Stage2PrefixCache<E> {
 }
 
 impl<E: Field + Ring> Stage2PrefixCache<E> {
-    /// Range-image message of round 0, including the batching coefficient.
+    /// Digit-range message of round 0, including the batching coefficient.
     pub(super) fn round0_norm_poly(&self) -> UnivariatePoly<E> {
         let norm_q = add_quadratic_coeffs(
             scale_quadratic_coeffs(self.norm_x_row_coeffs[0], E::one() - self.tau1),
@@ -106,7 +106,7 @@ impl<E: Field + Ring> Stage2PrefixCache<E> {
         UnivariatePoly::new(coeffs.to_vec())
     }
 
-    /// Range-image message of round 1 after challenge `r0`, including the
+    /// Digit-range message of round 1 after challenge `r0`, including the
     /// batching coefficient.
     pub(super) fn round1_norm_poly(&self, r0: E) -> UnivariatePoly<E> {
         let norm_y_values: [E; 3] =

@@ -3,7 +3,7 @@
 
 use super::ResponsePlanes;
 use akita_algebra::EqPolynomial;
-use akita_error::AkitaError;
+use akita_error::{checked, AkitaError};
 use jolt_field::Field;
 use std::ops::Range;
 
@@ -141,10 +141,7 @@ fn plane_automaton_indicator<E: Field>(
     planes: ResponsePlanes,
     point: &[E],
 ) -> Result<E, AkitaError> {
-    let fits = u32::try_from(point.len())
-        .ok()
-        .and_then(|vars| 1usize.checked_shl(vars))
-        .is_none_or(|addresses| span.end <= addresses);
+    let fits = checked::pow2(point.len()).is_none_or(|addresses| span.end <= addresses);
     if span.start > span.end || !fits {
         return Err(AkitaError::InvalidSize {
             expected: span.end,
