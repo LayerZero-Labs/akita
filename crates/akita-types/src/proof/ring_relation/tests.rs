@@ -598,7 +598,7 @@ fn multi_group_segment_layout_resolves_group_shard_product() {
         )
         .expect("T digits");
         for unit in layout.units_for_group(group_index).expect("units") {
-            emit_witness_e_planes::<MULTI_GROUP_D, i8>(
+            emit_witness_e_planes::<MULTI_GROUP_D>(
                 &mut emitted,
                 unit,
                 MULTI_GROUP_D,
@@ -775,7 +775,7 @@ fn packing_instance_emits_all_physical_e_coordinate_planes() {
     )
     .expect("packing digits");
     let mut emitted = vec![0i8; layout.live_coeff_len()];
-    emit_witness_e_planes::<PACK_D_D, i8>(
+    emit_witness_e_planes::<PACK_D_D>(
         &mut emitted,
         unit,
         packing_geometry.partial_base_field_width(),

@@ -992,8 +992,8 @@ pub(crate) use witness_build::{
     fold_coefficient_packing_group, materialize_coefficient_packing_d_input,
     materialize_compression_witness, multi_group_quotient_calls, quotient_decomposition_calls,
     reset_multi_group_quotient_calls, reset_quotient_decomposition_calls, CompressionSourceId,
-    CompressionSourceWitness, CompressionWitnessMaterialization, OpeningDigits,
-    RelationDQuotientWitness, RingRelationGroupWitness,
+    CompressionSourceWitness, CompressionWitnessMaterialization, RelationDQuotientWitness,
+    RingRelationGroupWitness,
 };
 
 pub(crate) mod fold;

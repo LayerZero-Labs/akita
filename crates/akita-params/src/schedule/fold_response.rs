@@ -19,8 +19,8 @@ use crate::sis::{
 use crate::{
     balanced_signed_digit_abs_bound, is_i8_log_basis, CommittedGroupParams, GadgetDigits,
     GroupOpenPhaseParams, InnerCommitMatrixParams, InnerRoleParams, OpeningMethod,
-    ProjectedCellBounds, ProjectedCells, RingRelationMode, SignedDigitKernel, SisModulusProfileId,
-    TerminalCoeffWidth, TerminalFoldParams, TerminalResponsePolicyId, MAX_I16_LOG_BASIS,
+    ProjectedCellBounds, ProjectedCells, SignedDigitKernel, TerminalCoeffWidth, TerminalFoldParams,
+    TerminalResponsePolicyId, MAX_I16_LOG_BASIS,
 };
 
 fn overflow() -> AkitaError {
@@ -200,31 +200,9 @@ pub struct ProverCapacity {
     /// Largest magnitude of the integer a fold response is accumulated and
     /// carried in.
     pub response_abs: u128,
-    /// Whether the backend multiplies a matrix exactly by signed values of
-    /// magnitude at most the product's bound.
-    pub exact_product_fits: fn(ExactProduct) -> bool,
-}
-
-/// An exact product of a commitment matrix by a vector of signed values: the
-/// matrix's modulus, ring dimension and input width, and the largest
-/// magnitude of a value it multiplies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExactProduct {
-    pub modulus: SisModulusProfileId,
-    pub ring_dimension: usize,
-    pub width: usize,
-    pub rhs_abs_bound: u64,
-}
-
-impl ExactProduct {
-    fn of_inner(matrix: &InnerCommitMatrixParams, rhs_abs_bound: u64) -> Self {
-        Self {
-            modulus: matrix.sis_modulus_profile(),
-            ring_dimension: matrix.ring_dimension(),
-            width: matrix.input_width(),
-            rhs_abs_bound,
-        }
-    }
+    /// Whether the backend multiplies an inner matrix exactly by signed
+    /// values of magnitude at most the given bound.
+    pub exact_product_fits: fn(&InnerCommitMatrixParams, u64) -> bool,
 }
 
 /// The CPU backend's capacity: `I16` cells beside the packed store (with only
@@ -255,13 +233,11 @@ impl ProverCapacity {
     /// witness `predecessor` names: its accepted response and one block's
     /// contribution within the response carrier, the witness it emits within
     /// the widest cell store and, past the packed range, read by no
-    /// digit-range prover of its own, its inner-image digits on the `i8`
-    /// kernel, its opening digits on the `i8` kernel or, on an unshifted
-    /// projected-L2 level under a reduced-evaluation relation, on the `i16`
-    /// kernel with D's exact product within capacity, its shifted opening and
-    /// inner-image digits within the balanced range the backend's D and B
-    /// kernels read, and the exact products of a recursive fold's preceding
-    /// groups. Returns the bound of the witness the fold emits.
+    /// digit-range prover of its own, its witness digits on the `i8` kernel,
+    /// its shifted opening and inner-image digits within the balanced range
+    /// the backend's D and B kernels read, and the exact products of a
+    /// recursive fold's preceding groups. Returns the bound of the witness the
+    /// fold emits.
     ///
     /// # Errors
     ///
@@ -293,29 +269,12 @@ impl ProverCapacity {
         if !witness.fits_packed() {
             self.refuse_packed_only_consumer(&fold, |consumer| consumer.reads_in_producer(params))?;
         }
-        for group in params.groups() {
-            let outer_log_basis = group.log_basis_outer();
-            if !is_i8_log_basis(outer_log_basis) {
-                return Err(AkitaError::UnsupportedSchedule(format!(
-                    "{fold}: its inner-image digits of radix 2^{outer_log_basis} leave the \
-                     prover backend's 8-bit digit planes"
-                )));
-            }
-        }
-        let open_log_basis = params
-            .groups()
-            .iter()
-            .map(GroupOpenPhaseParams::log_basis_open)
-            .fold(params.open().digits.log_basis, u32::max);
-        match SignedDigitKernel::for_log_basis(open_log_basis) {
-            Some(SignedDigitKernel::I8) => {}
-            Some(SignedDigitKernel::I16) => self.admit_i16_opening_digits(&fold, params)?,
-            None => {
-                return Err(AkitaError::UnsupportedSchedule(format!(
-                    "{fold}: its opening digits of radix 2^{open_log_basis} leave the prover \
-                     backend's 16-bit digit planes"
-                )))
-            }
+        let digit_log_basis = params.witness_log_basis();
+        if !is_i8_log_basis(digit_log_basis) {
+            return Err(AkitaError::UnsupportedSchedule(format!(
+                "{fold}: its opening and outer digits of radix 2^{digit_log_basis} leave the \
+                 prover backend's 8-bit digit planes"
+            )));
         }
         if let Some(stored) = &params.projected_l2 {
             let modulus = params.inner().matrix.sis_modulus_profile().modulus();
@@ -346,58 +305,6 @@ impl ProverCapacity {
             }
         }
         Ok(witness)
-    }
-
-    /// The opening digits `ê` of a fold whose radix selects the `i16` kernel,
-    /// which the backend decomposes and multiplies by D exactly
-    /// ([`ExactProduct`]) only on a projected-L2 level, whose norm check
-    /// bounds them in place of the digit-range prover's 8-bit planes; under a
-    /// reduced-evaluation relation, as the quotient lift reads D's cyclic
-    /// product and decomposes its quotient at the same radix on 8-bit
-    /// kernels; unshifted, as the field-segment shift scans 8-bit digits; and
-    /// without preceding groups, whose D inputs the backend concatenates in
-    /// 8-bit planes.
-    fn admit_i16_opening_digits(
-        &self,
-        fold: &str,
-        params: &CommittedGroupParams,
-    ) -> Result<(), AkitaError> {
-        let GadgetDigits {
-            log_basis,
-            num_digits,
-        } = params.open().digits;
-        let refuse = |reason: &str| {
-            Err(AkitaError::UnsupportedSchedule(format!(
-                "{fold}: its {num_digits} opening digits of radix 2^{log_basis} leave the prover \
-                 backend's 8-bit digit planes {reason}"
-            )))
-        };
-        let Some(stored) = &params.projected_l2 else {
-            return refuse("on a digit-range level");
-        };
-        if params.ring_relation_mode != RingRelationMode::ReducedEvaluation {
-            return refuse("under a quotient-lift relation");
-        }
-        if stored.shifts.opening {
-            return refuse("shifted");
-        }
-        if params.has_preceding_groups() {
-            return refuse("beside preceding groups");
-        }
-        let open = params.open().matrix;
-        let product = ExactProduct {
-            modulus: open.sis_modulus_profile(),
-            ring_dimension: open.ring_dimension(),
-            width: open.input_width(),
-            rhs_abs_bound: balanced_signed_digit_abs_bound(log_basis).ok_or_else(overflow)?,
-        };
-        if !(self.exact_product_fits)(product) {
-            return refuse(&format!(
-                "past the exact-product capacity of D at width {} and ring dimension {}",
-                product.width, product.ring_dimension
-            ));
-        }
-        Ok(())
     }
 
     /// The part of [`FoldSchedule::validate_fold_response_capacity`] that
@@ -519,7 +426,7 @@ impl ProverCapacity {
         cells: Option<WitnessCoeffBound>,
     ) -> Result<(), AkitaError> {
         match exact_commit_abs(inner, cells) {
-            Some(abs) if !(self.exact_product_fits)(ExactProduct::of_inner(&inner.matrix, abs)) => {
+            Some(abs) if !(self.exact_product_fits)(&inner.matrix, abs) => {
                 Err(AkitaError::UnsupportedSchedule(format!(
                     "{fold}: its inner commitment multiplies values up to {abs} exactly at width \
                      {} and ring dimension {}, past the prover backend's exact-product capacity",
@@ -535,13 +442,14 @@ impl ProverCapacity {
 /// Whether every CPU plans the exact product of `matrix` by values of
 /// magnitude at most `rhs_abs_bound` ([`exact_product_fits_portably`]): a
 /// commitment's product spans whole matrix rows.
-fn portable_exact_product_fits(product: ExactProduct) -> bool {
+fn portable_exact_product_fits(matrix: &InnerCommitMatrixParams, rhs_abs_bound: u64) -> bool {
+    let profile = matrix.sis_modulus_profile();
     exact_product_fits_portably(
-        &product.modulus.protocol_crt_capacity(),
-        product.width,
-        product.ring_dimension,
-        product.modulus.modulus(),
-        product.rhs_abs_bound,
+        &profile.protocol_crt_capacity(),
+        matrix.input_width(),
+        matrix.ring_dimension(),
+        profile.modulus(),
+        rhs_abs_bound,
     )
 }
 
@@ -1237,13 +1145,10 @@ impl FoldSchedule {
     /// those within the root's witness bound, so the check stays
     /// conservative.
     ///
-    /// Every fold's inner-image digits take the `i8` kernel
+    /// Every fold's witness digits, at its opening and outer bases
+    /// ([`CommittedGroupParams::witness_log_basis`]), take the `i8` kernel
     /// ([`is_i8_log_basis`]): the CPU backend decomposes them into 8-bit
-    /// planes. Its opening digits take the `i8` kernel too, except on the
-    /// projected-L2 levels [`ProverCapacity::admit_fold`] admits on the `i16`
-    /// kernel, whose D product at their balanced digit bound is checked
-    /// against [`ProverCapacity::exact_product_fits`]. An inner commitment of
-    /// more than one digit represents every
+    /// planes. An inner commitment of more than one digit represents every
     /// witness cell in its balanced digits
     /// ([`balanced_digit_representable_bounds`]), the range the backend
     /// decomposes without wrapping.

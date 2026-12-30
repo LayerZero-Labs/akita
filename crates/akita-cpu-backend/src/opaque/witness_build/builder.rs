@@ -4,7 +4,6 @@ use crate::sources::packed_digits::PackedSignedDigitWriter;
 use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_error::AkitaError;
 use akita_params::{WitnessCoeffBound, PROVER_CAPACITY};
-use akita_types::WitnessCoefficientSink;
 
 /// Stack buffer through which an `i16` write narrows into the packed writer.
 const NARROW_CHUNK: usize = 4096;
@@ -94,8 +93,7 @@ impl CpuRecursiveWitnessBuilder {
     }
 
     /// Writes `values`, promoting the store when one leaves the packed range:
-    /// the response digits `ẑ` of a projected-L2 level whose bound leaves it,
-    /// and its 16-bit opening digits `ê`.
+    /// the response digits `ẑ` of a projected-L2 level whose bound leaves it.
     ///
     /// # Errors
     ///
@@ -177,15 +175,9 @@ impl CpuRecursiveWitnessBuilder {
     }
 }
 
-impl WitnessCoefficientSink for CpuRecursiveWitnessBuilder {
+impl akita_types::WitnessCoefficientSink for CpuRecursiveWitnessBuilder {
     fn write_coefficients(&mut self, start: usize, coefficients: &[i8]) -> Result<(), AkitaError> {
         self.write_at(start, coefficients)
-    }
-}
-
-impl WitnessCoefficientSink<i16> for CpuRecursiveWitnessBuilder {
-    fn write_coefficients(&mut self, start: usize, coefficients: &[i16]) -> Result<(), AkitaError> {
-        self.write_i16_at(start, coefficients)
     }
 }
 
