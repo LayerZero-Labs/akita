@@ -108,6 +108,49 @@ pub(crate) fn mat_vec_mul_ntt_blocks_i8<
     }
 }
 
+/// [`mat_vec_mul_ntt_blocks_i8`] with [`I8CommitPolicy::ConstantTime`] and no
+/// zero check, the only route secret digit planes take. Building just this
+/// route keeps each source of secret planes from also compiling the
+/// zero-checking and single-row kernels.
+pub(crate) fn mat_vec_mul_ntt_blocks_i8_secret<
+    F: Field + CanonicalEncoding,
+    S: I8Rows<D>,
+    const D: usize,
+>(
+    slot: &PreparedNttCache<D>,
+    num_rows: usize,
+    num_cols: usize,
+    source: &S,
+    blocks: &[Range<usize>],
+    shape: DigitShape,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+    validate_i8_log_basis(shape.log_basis)?;
+    fn driver<
+        F: Field + CanonicalEncoding,
+        S: I8Rows<D>,
+        W: PrimeWidth,
+        const K: usize,
+        const D: usize,
+    >(
+        matrix: &[&[CyclotomicCrtNtt<W, K, D>]],
+        source: &S,
+        blocks: &[Range<usize>],
+        shape: DigitShape,
+        params: &CrtNttParamSet<W, K, D>,
+    ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+        mat_vec_mul_blocks_i8_with_params_impl::<F, S, W, K, D, false>(
+            matrix,
+            source,
+            blocks,
+            shape,
+            I8CommitPolicy::ConstantTime,
+            "i8 matvec CRT capacity cannot fit a single term",
+            params,
+        )
+    }
+    dispatch_slot!(F, slot, num_rows, num_cols, driver, source, blocks, shape)
+}
+
 /// Column-tiled A*x across multiple blocks of pre-decomposed i8 digit planes.
 ///
 /// This uses one inner digit per coefficient. It skips the `CyclotomicRing -> i8 digit plane`
