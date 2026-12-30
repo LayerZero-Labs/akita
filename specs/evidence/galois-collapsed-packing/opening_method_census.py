@@ -59,7 +59,7 @@ reads, is taken from the artifact's methods after this comparison, and not
 from the policy text.
 
 It has three modes, one per catalog format of
-`specs/galois-collapsed-packing.md` (section "Catalog report"):
+the Galois collapse specs (`specs/galois-collapse.md` and the three after it):
 
 historical (default)
     The catalog of the base commit. Packing records print `h=` and the

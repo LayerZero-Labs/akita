@@ -1,4 +1,4 @@
-"""Numeric check of the identities in specs/galois-collapsed-packing.md.
+"""Numeric check of the identities in specs/galois-collapse.md.
 
 Small parameters only, one group. E is realised as the subfield
 K[Y^m + Y^-m] of S = K[Y]/(Y^s + 1), so an element of E is the vector of its k

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What the benchmark report gives for peak memory and proof length.
 
-`specs/galois-collapsed-packing.md` decides a benchmark from the median of
+`specs/galois-collapse.md` decides a benchmark from the median of
 three measured runs. This script loads `scripts/profile_bench_report.py`
 of the checked-out commit, combines three runs whose peak RSS and
 serialized proof length are both 100, 120, and 101, and prints what the

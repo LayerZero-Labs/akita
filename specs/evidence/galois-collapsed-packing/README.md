@@ -1,6 +1,11 @@
 # Galois-collapsed packing evidence
 
-Evidence for [`specs/galois-collapsed-packing.md`](../../galois-collapsed-packing.md).
+Evidence for the four Galois collapse specs:
+[`galois-collapse.md`](../../galois-collapse.md),
+[`packing-fold-l2-route.md`](../../packing-fold-l2-route.md),
+[`packing-terminal.md`](../../packing-terminal.md), and
+[`evaluation-trace-removal.md`](../../evaluation-trace-removal.md). Below,
+"the spec" means the one of the four that holds the statement.
 
 ## Identity check
 
@@ -228,7 +233,7 @@ terminal is therefore rejected in every mode and cannot pass
 `--packing-only`.
 
 *The formats.* It checks the catalog against one of three formats, which
-the spec's "Catalog report" section defines:
+the script's docstring defines:
 
 | Mode | Catalog | What it requires beyond the format |
 |---|---|---|
@@ -496,7 +501,7 @@ shared files, and it does not count branches inside other files.
 
 ## Catalog comparison
 
-Steps 2 to 6 of the spec's Execution section each add five files here,
+Steps 2 to 6 of the four specs each add five files here,
 with the prefix `step2-` to `step6-`: `base.tsv`, `head.tsv`,
 `comparison.tsv`, `levels-base.tsv`, and `levels-head.tsv`.
 

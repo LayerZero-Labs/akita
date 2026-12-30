@@ -10,7 +10,7 @@ the D input width under two layouts:
   historical  partial width k*s, defined only when d_D divides k*s
               (specs/subring-coefficient-packing.md);
   collapsed   partial width s, D source units formed inside each
-              (chunk, claim) (specs/galois-collapsed-packing.md).
+              (chunk, claim) (specs/galois-collapse.md).
 
 The `matches` column says which of the two equals the artifact's width, so
 the same script gives the baseline on the base commit and the result on the

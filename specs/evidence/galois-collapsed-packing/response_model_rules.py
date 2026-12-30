@@ -3,7 +3,7 @@
 
 The script restates four integer formulas of
 `crates/akita-planner/src/response_model.rs` and checks what
-`specs/galois-collapsed-packing.md` says about them:
+`specs/evaluation-trace-removal.md` says about them:
 
 - `round_moment_up` keeps seven significant bits and rounds upward;
 - `tensor_packed_moments` maps a logical energy `e` to
