@@ -275,6 +275,28 @@ Next-witness cells summed over levels (prover memory proxy):
 - A finer search grid plans the one-hot Base schedule at 74,719 B, 20 B below
   the Base column.
 
+**Projected-L2 schedule set.** The checked-in set (Architecture: schedule
+artifacts) holds one row per family, each replaying its shape through the
+planner and its audit under its family's policy: the preset's objective, B
+and D with ring dimension 32 added, an every-level placement and the
+`I32CellsSearchedRiceV1` terminal. The shapes come from the planner's replay
+tables (`crates/akita-planner/src/generated_families/projected_l2.rs`), each
+within the catalog's setup on the planner's every-level offers, so each row's
+setup field elements and first direct capacity are the shipped row's. The
+64-bit row's root is the one its policy plans without a placement
+(`ReplayRoot::PolicyRoot`): the shipped row's geometry, priced on the ring-32
+L∞ table its policy names. The row replays every later fold. The one-hot
+root stores its unit source bound (Completeness: root source bound).
+Modelled proof bytes and setup as the snapshot records them:
+
+| Family | Root | Proof bytes (current catalog) | Setup field elements (first direct) | Audit |
+|---|---|---|---|---|
+| `fp128_dense_projected_l2`, `2^26` | projected L2 | 60,592 (77,707) | 2,097,152 (2,097,152) | passes |
+| `fp128_onehot_projected_l2`, `2^30` | projected L2 | 59,603 (76,321) | 2,097,152 (2,097,152) | passes |
+| `fp64_dense_projected_l2`, `2^26` | the policy's, without a placement | 61,204 (75,062) | 1,441,792 (2,097,152) | passes |
+
+The trusted-artifact guard accepts every row.
+
 Prove and verify times await measured runs of the end-to-end schedules and the
 planner search (Known Limitations). Each projected part costs the verifier one
 transpose evaluation (measured 0.26–0.87 ms per evaluation for domains
@@ -1041,6 +1063,25 @@ ChaCha12 expansion; and every non-projected level's per-attempt rate (failure
 target). Everything else on projected-L2 levels and on a terminal that reads a
 projected-L2 witness is proved.
 
+**Root source bound.** A projected-L2 root whose source contract bounds its
+coefficients below the inner digit bound stores that bound in its form
+(`ProjectedL2Params::root_source_coeff_abs`, the honest bound
+`CommittedGroupParams::root_source_coeff_abs`: 1 for a unit one-hot source).
+Every bound read from the root's source takes the smaller of the two
+(`own_source_abs`): the response bound `β_∞ = blocks·κ₁·|s|∞`, and from it
+the cell bounds `X_j` and projection plan, the next fold's witness bound, the
+terminal width, the prover's storage admission and the CPU backend's stores,
+and a balanced-digit source's honest energy. A unit one-hot root over 512
+blocks at `κ₁ = 31` bounds its response cells at 15,872, not `512·31·4`
+capped at `⌊√Z_acc⌋`, which an `i16` store does not hold. None of these is
+a soundness input: `X_j` sizes only the projection's `i64` non-overflow
+certificate, and each bound the verifier relies on is one it enforces. The
+config binding refuses a stored bound below its contract's honest bound
+(`ValidatedScheduleCatalog::validate_source_contract`), so the bound stays a
+completeness premise the catalog checks. A form without it keeps its bytes;
+one with it takes a fourth binary tail state and a descriptor filter byte
+raised by four, and the decode refuses a zero bound.
+
 ### Prover storage
 
 The prover stores every witness cell in the narrowest width that holds the
@@ -1729,10 +1770,11 @@ never reads `dev-protocol` (Invariant 2).
   digest (Invariant 2). `TrustedScheduleCatalog::<Cfg>` then binds these
   artifacts unchanged, and every existing config rejects them by policy.
 - The planner lists these families in a generated-family table of their
-  own, behind `projected-l2`. `gen_schedule_artifacts`, the trusted-artifact
-  guard (`crates/akita-config/tests/trusted_schedule_artifact/`) and
+  own, behind `projected-l2`. `gen_schedule_artifacts` and
   `catalog_security` take an artifact-set argument that selects that table
-  and the directory, as the binary stage-3 fixtures name
+  and the directory, and the trusted-artifact guard
+  (`crates/akita-config/tests/trusted_schedule_artifact/`) reads the set's
+  directory, as the binary stage-3 fixtures name
   `schedules-binary-stage3`; `scripts/generate-schedule-artifacts.sh
   --projected-l2` passes it, as `--dev` selects the dev set.
   `SCHEDULE_ARTIFACT_SET` and `SCHEDULE_CATALOG_SNAPSHOT` keep their two
@@ -1742,16 +1784,50 @@ never reads `dev-protocol` (Invariant 2).
 - The set is generated without `dev-protocol`, so it is priced for the
   current wire format; a `dev-protocol` build does not read it, as it does
   not read `artifacts/schedules/`.
-- The set starts with the three Performance configurations. A CI job beside
-  `test-dev-protocol-drift` runs the trusted-artifact guard on the set,
-  regenerates the set into temporary storage with
+- The set's families are `proof_optimized::projected_l2::{Fp128DenseProjectedL2,
+  Fp128OneHotProjectedL2, Fp64DenseProjectedL2}` in `akita-config`, the three
+  Performance configurations, keyed at `2^26` dense and `2^30` one-hot. Each
+  forwards its shipped preset (`fp128::Dense`, `fp128::OneHot`,
+  `fp64::Dense`) and names three policy items explicitly: its ring-dimension
+  schedule, the terminal policy `I32CellsSearchedRiceV1`, and the placement
+  `ProjectedL2Levels::Every`. The
+  families add ring dimension 32 to the preset's B and D domains. The dense
+  128-bit family places B and D at 32, 64 and 128, the one-hot at 32 and 128,
+  both opening at radices `2^3` to `2^8`; the 64-bit family places them at 32
+  to 256, opening at its preset's radices `2^3` to `2^6`. The planner table is
+  `PROJECTED_L2_GENERATED_FAMILIES`
+  (`crates/akita-planner/src/generated_families/projected_l2.rs`), and
+  `ScheduleArtifactSet` names each set's table and directory; the directory
+  name is `akita_params::PROJECTED_L2_SCHEDULE_ARTIFACT_SET`, and the
+  snapshot is `artifacts/schedule-catalog-projected-l2.tsv`.
+- Each row of the set replays a level-by-level shape (`DENSE_REPLAY`,
+  `ONE_HOT_REPLAY`, `FP64_DENSE_REPLAY`, a `ReplayedRow` of its family)
+  through `find_schedule_replaying` and the audit, at the family's policy,
+  its terminal on `d_A = 64`; the generator plans it as a preplanned row of
+  the family's spec, and refuses an explicit sweep of such a family.
+  `find_schedule_replaying` refuses a replayed level whose B or D ring is in
+  neither the placement nor the policy's domains, and resolves a
+  `ReplayRoot::PolicyRoot` (the 64-bit row) to the root `find_schedule`
+  plans for the key under the policy without its placement; that replay's
+  levels start at fold 1. One command regenerates the set and its snapshot,
+  in about 8 minutes on four cores, most of it the 64-bit row's policy root:
+  `scripts/generate-schedule-artifacts.sh --projected-l2 --catalog-snapshot artifacts/schedule-catalog-projected-l2.tsv`.
+- The CI job `test-projected-l2-drift`, beside `test-dev-protocol-drift`, runs
+  the generator's tests and the planner's set-family and policy-root replay
+  tests; runs the trusted-artifact guard on the set (`trusted_schedule_artifact`
+  `projected_l2_set`: the directory holds an artifact of each family of the
+  set and no other, each binds as trusted in canonical bytes, and each is
+  refused by policy under the preset it mirrors), regenerates the set into temporary storage with
   `--catalog-baseline artifacts/schedule-catalog-projected-l2.tsv --require-catalog-baseline-match`,
-  diffs it, and runs `catalog_security --check` on it. Step 3 of the `main` sync
-  procedure in `docs/branches.md` runs the `--projected-l2` regeneration,
-  because a `main` change to shared pricing can move these bytes.
-- The end-to-end schedules store their one-row catalogs beside their tests, as
-  `crates/akita-pcs/tests/small_modulus_root/schedule_row.json` does, and do not
-  depend on the set.
+  diffs it, and runs `catalog_security --artifact-set projected-l2 --check` on
+  it. Step 3 of the `main` sync procedure in `docs/branches.md` runs the
+  `--projected-l2` regeneration, because a `main` change to shared pricing can
+  move these bytes.
+- The end-to-end schedules other than the set's store their one-row catalogs
+  beside their tests, as
+  `crates/akita-pcs/tests/small_modulus_root/schedule_row.json` does; the
+  set's rows prove from the set's artifacts
+  (`crates/akita-pcs/tests/projected_l2_e2e/schedule_set.rs`).
 
 Guardrails per pull request: bytes exact (golden digests, artifact drift);
 kernel benchmarks within ±2% (`scripts/bench_ab.py`); end-to-end phases within
@@ -2038,6 +2114,16 @@ cases within ±2%.
   and the planner search. The Base and Filters column definitions are revised with
   the deterministic schedules, in which the Shifts and Filters schedules are
   byte-identical.
+- **Every-level search time.** Under an every-level placement the planner
+  search does not finish at the Performance configurations: a state after a
+  projected-L2 level keys its memo entry by that level's exact witness bounds
+  (`ProjectedSource`), so chains of projected-L2 levels share few entries, and
+  the search runs past 70 CPU-minutes per family where the search without a
+  placement plans the same rows in 18 to 269 s. The set's rows therefore
+  replay fixed shapes. The replay plans without a setup budget, so the set's
+  tables hold shapes chosen within the shipped setup. A search that
+  finishes would plan within the shipped setup itself (Parameters:
+  placement).
 
 ## Documentation
 
@@ -2066,8 +2152,6 @@ they change behaviour; #538 tracks their pull requests. Remaining:
 
 - the `I32` cell store, needed only by a schedule whose deterministic cell
   bound exceeds `2^15 − 1` (Prover storage: wider cells);
-- the projected-L2 schedule set, its configs and set argument, its CI drift
-  job and the sync-procedure step (Architecture: schedule artifacts);
 - the planner's rank test for packed same-shell filters and, optionally,
   per-level pools (Known Limitations: pool exhaustion of large filtered
   draws);

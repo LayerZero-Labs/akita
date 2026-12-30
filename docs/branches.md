@@ -162,6 +162,24 @@ branches share its code.
 | --- | --- | --- |
 | *(none)* | | `main` adopted the former `RECOMPUTE_LAST_BLOCK` change unconditionally in #293, so the dev protocol currently equals the current protocol. |
 
+### The projected-L2 schedule set
+
+Schedules that place a projected-L2 level (the `projected-l2` feature,
+`specs/projected-l2-norm-check.md`) have their own set,
+`artifacts/schedules-projected-l2/`, and catalog snapshot,
+`artifacts/schedule-catalog-projected-l2.tsv`. Neither set above can hold
+them: `main`'s readers reject their stored forms, and the dev set is priced
+for the dev protocol. Each family in the set is a configuration of its own
+whose policy carries the projected-L2 placement, so no existing configuration
+binds to these artifacts. The set is generated without `dev-protocol`:
+
+```bash
+scripts/generate-schedule-artifacts.sh --projected-l2 --catalog-snapshot artifacts/schedule-catalog-projected-l2.tsv
+```
+
+The CI job `test-projected-l2-drift` runs the trusted-artifact guard on the
+set, regenerates it against its snapshot, and checks its modeled SIS cost.
+
 ## Keep `dev` close to `main`
 
 A merge conflict between the branches occurs where both branches change the
@@ -232,7 +250,10 @@ conflict resolution to `main`, which only maintainers can approve.
 2. Resolve conflicts in favor of the `main` code, then reattach the extension at
    its seam.
 3. Regenerate generated files instead of merging them by hand. Run
-   `scripts/generate-schedule-artifacts.sh` for schedule artifacts. For a
+   `scripts/generate-schedule-artifacts.sh` for schedule artifacts, and
+   `scripts/generate-schedule-artifacts.sh --projected-l2 --catalog-snapshot artifacts/schedule-catalog-projected-l2.tsv`
+   for the [projected-L2 set](#the-projected-l2-schedule-set), whose bytes
+   move with `main`'s shared pricing. For a
    `Cargo.lock` conflict, start from the `main` version and let a Cargo build
    add the `dev` entries. Do not run `cargo update`.
 4. Confirm that no existing schedule artifact changed (rule 6). This command

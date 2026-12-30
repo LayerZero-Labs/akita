@@ -161,10 +161,17 @@ pub enum ReplayRoot {
     Replayed,
     /// The root takes any L∞ form.
     Linf,
+    /// The root takes exactly the root the policy plans for the key without
+    /// its placement, on its rings: the digit-range root a shipped preset's
+    /// schedule takes. Every other root candidate is dropped before its
+    /// suffix is searched.
+    PolicyRoot,
 }
 
 /// Extension seam: projected L2 norm check (#538). A schedule an every-level
-/// search replays, level by level from the root. With a terminal ring
+/// search replays, level by level. Under [`ReplayRoot::Replayed`],
+/// `levels[i]` names fold level `i`; under the other roots the root is not
+/// replayed and `levels[i]` names fold level `i + 1`. With a terminal ring
 /// dimension, the terminal follows the last replayed level on that A ring;
 /// without one, the levels after them are searched.
 #[cfg_attr(
@@ -182,35 +189,75 @@ pub struct ProjectedL2Replay<'a> {
 }
 
 impl ProjectedL2Replay<'_> {
+    /// The replayed level of fold level `level`, `None` at a root the replay
+    /// does not replay and past the last replayed level.
+    pub(crate) fn replayed_level(&self, level: usize) -> Option<&ReplayLevel> {
+        match self.root {
+            ReplayRoot::Replayed => self.levels.get(level),
+            ReplayRoot::Linf | ReplayRoot::PolicyRoot => level
+                .checked_sub(1)
+                .and_then(|level| self.levels.get(level)),
+        }
+    }
+
+    /// The fold levels the replay fixes, the root included: the terminal's
+    /// fold level.
+    fn fixed_levels(&self) -> usize {
+        match self.root {
+            ReplayRoot::Replayed => self.levels.len(),
+            ReplayRoot::Linf | ReplayRoot::PolicyRoot => self.levels.len() + 1,
+        }
+    }
+}
+
+/// A replay whose [`ReplayRoot::PolicyRoot`] is resolved to the root the
+/// policy plans ([`crate::find_schedule_replaying`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResolvedReplay<'a> {
+    pub(crate) replay: &'a ProjectedL2Replay<'a>,
+    /// The policy's root, under [`ReplayRoot::PolicyRoot`].
+    pub(crate) policy_root: Option<&'a CommittedGroupParams>,
+}
+
+impl ResolvedReplay<'_> {
     /// Whether fold level `level` may take the fold `params`.
     pub(crate) fn admits_fold(&self, level: usize, params: &CommittedGroupParams) -> bool {
-        if level == 0 && self.root == ReplayRoot::Linf {
-            return params.projected_l2.is_none();
+        if level == 0 {
+            match (self.replay.root, self.policy_root) {
+                (ReplayRoot::Linf, _) => return params.projected_l2.is_none(),
+                (ReplayRoot::PolicyRoot, root) => return root == Some(params),
+                (ReplayRoot::Replayed, _) => {}
+            }
         }
-        self.levels
-            .get(level)
-            .map_or(self.terminal_ring_dimension.is_none(), |replayed| {
+        self.replay
+            .replayed_level(level)
+            .map_or(self.replay.terminal_ring_dimension.is_none(), |replayed| {
                 replayed.admits(params)
             })
     }
 
-    /// The rings fold level `level` takes: a replayed level's own, and the
-    /// terminal's A ring after the last one, its B and D no wider than A or
-    /// `ceiling`'s. `None` at an L∞ root and past them, where the policy's
-    /// domain is searched.
+    /// The rings fold level `level` takes: the policy root's or a replayed
+    /// level's own, and the terminal's A ring after the last one, its B and D
+    /// no wider than A or `ceiling`'s. `None` at an L∞ root and past them,
+    /// where the policy's domain is searched.
     pub(crate) fn dimensions_at(
         &self,
         level: usize,
         ceiling: CommitmentRingDims,
     ) -> Option<CommitmentRingDims> {
-        if level == 0 && self.root == ReplayRoot::Linf {
-            return None;
+        if level == 0 {
+            match self.replay.root {
+                ReplayRoot::Linf => return None,
+                ReplayRoot::PolicyRoot => return self.policy_root.map(|root| root.role_dims()),
+                ReplayRoot::Replayed => {}
+            }
         }
-        match self.levels.get(level) {
+        match self.replay.replayed_level(level) {
             Some(replayed) => Some(replayed.dimensions),
             None => self
+                .replay
                 .terminal_ring_dimension
-                .filter(|_| level == self.levels.len())
+                .filter(|_| level == self.replay.fixed_levels())
                 .map(|inner| CommitmentRingDims {
                     inner,
                     outer: ceiling.d_b().min(inner),
@@ -221,9 +268,10 @@ impl ProjectedL2Replay<'_> {
 
     /// Whether fold level `level` may take the terminal `params`.
     pub(crate) fn admits_terminal(&self, level: usize, params: &CommittedGroupParams) -> bool {
-        match self.terminal_ring_dimension {
-            Some(dimension) => level == self.levels.len() && params.d_a() == dimension,
-            None => level >= self.levels.len(),
+        let fixed = self.replay.fixed_levels();
+        match self.replay.terminal_ring_dimension {
+            Some(dimension) => level == fixed && params.d_a() == dimension,
+            None => level >= fixed,
         }
     }
 }

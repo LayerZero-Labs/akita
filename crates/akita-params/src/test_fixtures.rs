@@ -753,6 +753,7 @@ impl ProjectedL2Fixture {
             ],
             challenge_filter: ChallengeFilter::Unfiltered,
             shifts: ProjectedShifts::default(),
+            root_source_coeff_abs: None,
         }
     }
 
@@ -802,6 +803,7 @@ impl ProjectedL2Fixture {
             pieces,
             challenge_filter: ChallengeFilter::Unfiltered,
             shifts: ProjectedShifts::default(),
+            root_source_coeff_abs: None,
         }
     }
 }

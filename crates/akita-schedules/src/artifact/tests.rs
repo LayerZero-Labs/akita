@@ -246,6 +246,7 @@ fn euclidean_keys_and_projected_l2_forms_have_frozen_text_and_binary_forms() {
         ],
         challenge_filter: ChallengeFilter::Certified,
         shifts: ProjectedShifts::default(),
+        root_source_coeff_abs: None,
     };
     assert_eq!(
         serde_json::to_string(&form).unwrap(),
@@ -371,6 +372,7 @@ fn a_view_takes_version_3_for_either_third_slot_state() {
         pieces: Vec::new(),
         challenge_filter: ChallengeFilter::Unfiltered,
         shifts: ProjectedShifts::default(),
+        root_source_coeff_abs: None,
     });
     assert!(verifier_view::needs_version_3(&schedule));
 }
@@ -388,6 +390,7 @@ fn a_terminal_reading_a_projected_l2_witness_on_an_linf_route_is_invalid() {
         pieces: Vec::new(),
         challenge_filter: ChallengeFilter::Unfiltered,
         shifts: ProjectedShifts::default(),
+        root_source_coeff_abs: None,
     });
     assert!(matches!(
         schedule.validate_structure(),
@@ -432,6 +435,7 @@ fn the_terminal_draws_by_the_witness_it_reads() {
                 pieces: Vec::new(),
                 challenge_filter: ChallengeFilter::Unfiltered,
                 shifts: ProjectedShifts::default(),
+                root_source_coeff_abs: None,
             });
         }
         let terminal = &mut schedule.terminal;
@@ -571,6 +575,7 @@ fn a_projected_level_draws_the_shell_its_filter_selects() {
             pieces: Vec::new(),
             challenge_filter,
             shifts: ProjectedShifts::default(),
+            root_source_coeff_abs: None,
         });
     };
     set_filter(&mut schedule, ChallengeFilter::Unfiltered);

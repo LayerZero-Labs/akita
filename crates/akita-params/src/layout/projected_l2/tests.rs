@@ -276,6 +276,29 @@ fn rejects_a_masked_opening() {
     assert_rejects(fixture.derive_level(&lp), "masks its opening");
 }
 
+/// A root source bound has one encoding: below the root's inner digit bound
+/// (4 at radix 8), and on the root alone.
+#[test]
+fn rejects_a_root_source_bound_off_its_one_encoding() {
+    let fixture = Fixture::new(1);
+    let bounded = |bound| {
+        let mut stored = fixture.stored();
+        stored.root_source_coeff_abs = Some(bound);
+        fixture.lp_with(stored)
+    };
+    assert!(fixture.derive_level(&bounded(3)).is_ok());
+    for bound in [4, 5] {
+        assert_rejects(
+            fixture.derive_level(&bounded(bound)),
+            "is not below the inner digit bound",
+        );
+    }
+    assert_rejects(
+        derive_after_level(&fixture, &bounded(3), None),
+        "a root source bound on a level past the root",
+    );
+}
+
 #[test]
 fn rejects_a_small_modulus_group() {
     let fixture = Fixture::new(1);

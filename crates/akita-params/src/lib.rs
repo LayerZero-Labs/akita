@@ -49,6 +49,8 @@ pub use golomb_rice::{
 };
 #[cfg(feature = "projected-l2")]
 pub use layout::SquareSetCells;
+#[cfg(feature = "projected-l2")]
+pub use layout::PROJECTED_L2_SCHEDULE_ARTIFACT_SET;
 pub use layout::{
     accumulate_matrix_field_elements_for_level, accumulate_terminal_matrix_field_elements,
     active_setup_field_len, basis_weights, basis_weights_prefix, checked_opening_source_index,

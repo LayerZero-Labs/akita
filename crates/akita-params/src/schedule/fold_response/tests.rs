@@ -687,3 +687,51 @@ fn terminal_beta_inf_folds_the_producer_witness_bound_over_the_live_blocks() {
         TerminalCoeffWidth::I16
     );
 }
+
+/// A unit one-hot root over 512 blocks at challenge L1 norm 31 stores its
+/// source bound 1, below the radix-8 digit bound 4, and its response cells
+/// are then `512·31·1 = 15,872`, not `512·31·4`. A balanced-digit source
+/// of full-width coefficients stores none.
+#[test]
+fn a_one_hot_projected_root_stores_its_unit_source_bound() {
+    let (_, mut lp) = projected(1);
+    let own = lp.own_group_mut();
+    own.profile.blocks.live_blocks = 512;
+    own.profile.group = PolynomialGroupLayout::new(10, 1);
+    own.opening.fold_challenge_config = FoldChallengeDistribution::pm1_only(31);
+    // A one-hot source commits one inner digit plane.
+    own.profile.inner.digits.num_digits = 1;
+    // The digit bound gives `512·31·4`, which the acceptance cap 2^30
+    // bounds at 2^15.
+    assert_eq!(own_worst_response(&lp, None), 512 * 31 * 4);
+    assert_eq!(
+        lp.projected_cell_bounds(None).unwrap().unwrap().response,
+        1 << 15
+    );
+    let one_hot = source_contract(CommittedSourceClass::UnitOneHot {
+        source_chunk_size: 16,
+    });
+    assert_eq!(lp.root_source_coeff_abs(one_hot).unwrap(), 1);
+    let stored = lp.stored_root_source_coeff_abs(one_hot).unwrap();
+    assert_eq!(stored, Some(1));
+    lp.projected_l2.as_mut().unwrap().root_source_coeff_abs = stored;
+    assert_eq!(
+        lp.projected_cell_bounds(None).unwrap().unwrap().response,
+        15_872
+    );
+    assert_eq!(own_worst_response(&lp, None), 15_872);
+    // A recursive level reads its predecessor's bound, not the root's.
+    assert_eq!(own_worst_response(&lp, Some(3)), 512 * 31 * 3);
+    // A balanced-digit source of full-width coefficients fills its digits.
+    let dense = CommittedSourceContract::try_new(
+        CommittedSourceClass::BalancedSignedDigit,
+        crate::DecompositionParams {
+            log_basis: 3,
+            log_commit_bound: 128,
+            log_open_bound: Some(128),
+        },
+    )
+    .unwrap();
+    assert_eq!(lp.root_source_coeff_abs(dense).unwrap(), 4);
+    assert_eq!(lp.stored_root_source_coeff_abs(dense).unwrap(), None);
+}

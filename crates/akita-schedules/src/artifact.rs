@@ -411,7 +411,9 @@ impl ValidatedScheduleCatalog {
 
     /// Refuse a row whose root is a projected-L2 level with an acceptance cap
     /// below the honest prover's for a source of `contract`
-    /// (`audit_projected_acceptance_cap`). A row stores no
+    /// (`audit_projected_acceptance_cap`), or a stored root source bound
+    /// below the contract's honest coefficient bound
+    /// ([`akita_params::CommittedGroupParams::root_source_coeff_abs`]). A row stores no
     /// source class, so the schedule audit leaves the root to this check,
     /// which a catalog bound to a config runs with the config's contract.
     ///
@@ -424,9 +426,24 @@ impl ValidatedScheduleCatalog {
         contract: CommittedSourceContract,
     ) -> Result<(), AkitaError> {
         for row in &self.rows_by_digest {
+            let root = &row.schedule().root.params;
+            // Extension seam: projected L2 norm check (#538).
+            let stored = root
+                .projected_l2
+                .as_ref()
+                .and_then(|stored| stored.root_source_coeff_abs);
+            if let Some(stored) = stored {
+                let honest = root.root_source_coeff_abs(contract)?;
+                if stored < honest {
+                    return Err(AkitaError::InvalidSetup(format!(
+                        "the root's stored source bound {stored} falls below the honest \
+                         source's {honest}"
+                    )));
+                }
+            }
             crate::audit::audit_projected_acceptance_cap(
                 ScheduleGroupPosition::RootFinal,
-                &row.schedule().root.params,
+                root,
                 HonestSource::Root(contract),
             )?;
         }

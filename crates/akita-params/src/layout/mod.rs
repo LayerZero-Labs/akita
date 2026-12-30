@@ -55,6 +55,8 @@ pub use prefix::NttPrefixRequirement;
 pub use projected_l2::shifted_field_segment_digits;
 #[cfg(feature = "projected-l2")]
 pub use projected_l2::SquareSetCells;
+#[cfg(feature = "projected-l2")]
+pub use projected_l2::PROJECTED_L2_SCHEDULE_ARTIFACT_SET;
 pub use projected_l2::{
     choose_response_shift, projected_acceptance_cap, signed_value_bytes, ChallengeFilter,
     FieldSegmentShift, FoldAcceptance, FoldChallengeRule, ProjectedCellBounds, ProjectedCells,

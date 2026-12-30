@@ -8,6 +8,15 @@ use crate::{
 };
 use akita_error::AkitaError;
 
+/// Extension seam: projected L2 norm check (#538). Directory under the
+/// workspace `artifacts/` that holds the schedules planned under a
+/// projected-L2 placement, one `.aks` file per family. Neither
+/// [`SCHEDULE_ARTIFACT_SET`](crate::SCHEDULE_ARTIFACT_SET) can hold them: the
+/// current set's readers on `main` reject their stored forms, and the
+/// dev-protocol set is priced for another wire format.
+#[cfg(feature = "projected-l2")]
+pub const PROJECTED_L2_SCHEDULE_ARTIFACT_SET: &str = "schedules-projected-l2";
+
 /// Extension seam: projected L2 norm check (#538). Where the planner places
 /// projected-L2 levels, the response digits it gives them and the rings B
 /// and D their forms may take. A policy without one places none.

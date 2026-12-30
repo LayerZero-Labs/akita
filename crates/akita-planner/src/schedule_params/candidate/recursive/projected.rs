@@ -147,7 +147,7 @@ impl ProjectedLevel<'_> {
         let opening_layout = params.opening_layout_for_final_group(params.group())?;
         // `None` on envelopes past `u128`, which a root's wide inner digits
         // reach, or a response that does not split into its planes.
-        let Some(stored) = ProjectedL2Params::whole_segments(
+        let Some(mut stored) = ProjectedL2Params::whole_segments(
             params,
             &opening_layout,
             self.policy.claim_ext_degree,
@@ -160,6 +160,11 @@ impl ProjectedLevel<'_> {
         else {
             return Ok(None);
         };
+        // A root stores its source's coefficient bound where the contract's is
+        // below the inner digit bound, which every cell bound downstream reads.
+        if let HonestSource::Root(contract) = self.source {
+            stored.root_source_coeff_abs = params.stored_root_source_coeff_abs(contract)?;
+        }
         params.projected_l2 = Some(stored);
         if shifts == FormShifts::Admitted && !self.shift(params)? {
             return Ok(None);

@@ -4,13 +4,19 @@
 //! trusted-catalog audit.
 //!
 //! ```text
-//! cargo run --release -p akita-planner --features catalog-gen,akita-params/projected-l2 \
-//!     --example projected_l2_replay -- <study.json> [row] [--linf-root] [--prefix <levels>]
+//! cargo run --release -p akita-planner --features catalog-gen,projected-l2 \
+//!     --example projected_l2_replay -- <study.json> [row] [--linf-root | --policy-root] \
+//!     [--prefix <levels>]
 //! ```
 //!
 //! `study.json` is a study output (`fp128-dense-26.json`, `fp128-onehot-30.json`
 //! or `fp64-dense-26.json`); `row` defaults to `recommended`. `--linf-root`
-//! replaces the replayed root with the planner's best L∞ root. `--prefix k`
+//! replaces the replayed root with the planner's best L∞ root, and
+//! `--policy-root` with the root the replay's policy plans for the row's key
+//! without its placement ([`ReplayRoot::PolicyRoot`]), as a row that keeps
+//! the catalog's root does. Under either, the row's root entry is not
+//! replayed.
+//! `--prefix k`
 //! replays the first `k` levels and searches the rest, which finds the first
 //! level the planner refuses.
 #![expect(clippy::print_stdout, reason = "the example prints its report")]
@@ -190,7 +196,11 @@ fn replay<Cfg: CommitmentConfig>(
         .ok_or("row has no levels")?;
     let mut levels = Vec::new();
     let mut unexpressed = Vec::new();
+    let root_unread = options.root != ReplayRoot::Replayed;
     for (index, level) in study_levels.iter().enumerate() {
+        if index == 0 && root_unread {
+            continue;
+        }
         let (replayed, missing) = replay_level(level)?;
         levels.push(replayed);
         unexpressed.extend(
@@ -241,13 +251,13 @@ fn replay<Cfg: CommitmentConfig>(
         }
         None => Some(usize_at(row, &["terminal", "ring_dims", "A"])?),
     };
+    let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(num_vars));
+    let source = Cfg::committed_source_contract().map_err(|error| format!("{error:?}"))?;
     let replay = ProjectedL2Replay {
         root: options.root,
         levels: &levels,
         terminal_ring_dimension,
     };
-    let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(num_vars));
-    let source = Cfg::committed_source_contract().map_err(|error| format!("{error:?}"))?;
     let started = std::time::Instant::now();
     let planned =
         find_schedule_replaying(&key, source, &policy, Cfg::ring_challenge_config, &replay);
@@ -304,9 +314,9 @@ fn replay<Cfg: CommitmentConfig>(
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let path = args
-        .next()
-        .ok_or("usage: projected_l2_replay <study.json> [row] [--linf-root] [--prefix k]")?;
+    let path = args.next().ok_or(
+        "usage: projected_l2_replay <study.json> [row] [--linf-root | --policy-root] [--prefix k]",
+    )?;
     let mut options = Options {
         row: "recommended".into(),
         root: ReplayRoot::Replayed,
@@ -315,6 +325,7 @@ fn main() -> Result<(), String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--linf-root" => options.root = ReplayRoot::Linf,
+            "--policy-root" => options.root = ReplayRoot::PolicyRoot,
             "--prefix" => {
                 options.prefix = Some(
                     args.next()

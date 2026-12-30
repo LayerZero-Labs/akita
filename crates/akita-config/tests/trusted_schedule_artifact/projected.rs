@@ -408,6 +408,7 @@ fn project_level(
         pieces,
         challenge_filter: filter,
         shifts: ProjectedShifts::default(),
+        root_source_coeff_abs: None,
     });
 
     let ranks = (
@@ -1040,6 +1041,52 @@ fn a_packed_projected_root_loads_on_an_l2_a_route() {
     );
     schedule.root.params.projected_l2 = None;
     assert_packing_refused(admit::<fp128::OneHot>((profiles, schedule)));
+}
+
+/// A projected one-hot root stores its unit source bound, which the binding
+/// to its own contract admits, and which the binding to a contract of wider
+/// honest coefficients refuses.
+#[cfg(feature = "projected-l2")]
+#[test]
+fn the_binding_refuses_a_root_source_bound_below_the_contract() {
+    let policy = policy::<fp128::OneHot>();
+    let chunking = ChunkedWitnessCfg::default_non_chunked();
+    let catalog = checked_in_catalog::<fp128::OneHot>(chunking);
+    let row = catalog
+        .rows()
+        .find(|row| {
+            let schedule = row.schedule();
+            !schedule.recursive_folds.is_empty() && ROOT_D256.matches(&schedule.root.params)
+        })
+        .expect("a root of the pinned geometry with a recursive successor");
+    let mut profiles = row.profiles().clone();
+    let mut schedule = row.schedule().clone();
+    let root = &mut schedule.root.params;
+    project_level(
+        root,
+        &policy,
+        &ROOT_D256,
+        ChallengeFilter::Unfiltered,
+        &ROOT_D256_UNFILTERED,
+    );
+    let one_hot = fp128::OneHot::committed_source_contract().unwrap();
+    let bound = root.stored_root_source_coeff_abs(one_hot).unwrap();
+    assert_eq!(bound, Some(1));
+    root.projected_l2.as_mut().unwrap().root_source_coeff_abs = bound;
+    profiles.final_group = root.own_group().profile;
+    let num_polys = profiles.final_group.group.num_polynomials();
+    carry_output(&mut schedule, &policy, 0, num_polys);
+    let admitted = admit::<fp128::OneHot>((profiles, schedule)).expect("a bounded projected root");
+    admitted
+        .validate_source_contract(one_hot)
+        .expect("the bound of the root's own contract");
+    let dense = fp128::Dense::committed_source_contract().unwrap();
+    let error = admitted.validate_source_contract(dense).unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::InvalidSetup(message)
+            if message.contains("stored source bound 1 falls below")),
+        "{error:?}"
+    );
 }
 
 #[cfg(feature = "projected-l2")]

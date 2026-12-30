@@ -4,7 +4,7 @@ use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use super::ExplicitRows;
+use super::{ExplicitRows, ScheduleArtifactSet};
 
 pub(super) fn resolved_output_path(path: &Path) -> Result<PathBuf, String> {
     let absolute = if path.is_absolute() {
@@ -52,8 +52,12 @@ pub(super) fn resolved_output_path(path: &Path) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
+/// Refuse an explicit sweep whose output lies in `artifact_set`'s checked-in
+/// directory. Extension seam: projected L2 norm check (#538), whose set has a
+/// directory of its own.
 pub(super) fn validate_explicit_output_isolation(
     base_dir: &Path,
+    artifact_set: ScheduleArtifactSet,
     explicit_rows: &ExplicitRows,
 ) -> Result<(), String> {
     if explicit_rows.final_group.is_none() {
@@ -62,7 +66,7 @@ pub(super) fn validate_explicit_output_isolation(
     let checked_in_generated_dir = resolved_output_path(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../artifacts")
-            .join(akita_params::SCHEDULE_ARTIFACT_SET),
+            .join(artifact_set.directory()),
     )?;
     let requested_dir = resolved_output_path(base_dir)?;
     if requested_dir.starts_with(&checked_in_generated_dir) {

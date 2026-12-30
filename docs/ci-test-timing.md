@@ -10,6 +10,7 @@ Every pull request run of the workspace test pass gets an upserted timing commen
 - **Generic CI and Jolt smoke jobs** load tracked external schedule artifacts at runtime.
 - **`test-schedule-artifact-drift`** regenerates the schedules that default builds load. It writes every family artifact to a temporary directory and rejects any byte difference from `artifacts/schedules/`.
 - **`test-dev-protocol-drift`** does the same for `artifacts/schedules-dev/`, the set for the dev protocol.
+- **`test-projected-l2-drift`** does the same for `artifacts/schedules-projected-l2/`, the projected-L2 schedule set (`projected-l2` feature), and also runs the generator's tests, the set's trusted-artifact guard, the planner's set-family and policy-root replay tests, and `catalog_security --check` on the set. It has a 20-minute timeout.
 - **`test-dev-protocol`** in `.github/workflows/full-tests.yml` runs the same nextest command as `test` with `dev-protocol` on, under the same policy and gate. It uploads no timing artifacts.
 - **`test-timing`** merges the JUnit output into `summary.json` (schema v2, single pass `ci`) and uploads artifact `ci-test-timing-data`. The comment compares against the latest successful merge queue run into `main`.
 

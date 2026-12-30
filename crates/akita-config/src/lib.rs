@@ -20,8 +20,30 @@ use std::sync::Arc;
 
 /// Bind a separately named catalog family to the base cryptographic policy.
 /// Geometry is supplied by the catalog's caller, independently of this type.
+///
+/// Extension seam: projected L2 norm check (#538). The long form also names
+/// the family's ring-dimension schedule, terminal response policy and
+/// projected-L2 placement; the short form forwards all three from the base.
 macro_rules! impl_catalog_family {
     ($cfg:ty, $base:ty, $family:literal) => {
+        impl_catalog_family!(
+            $cfg,
+            $base,
+            $family,
+            ring_dimension_schedule = <$base as $crate::CommitmentConfig>::RING_DIMENSION_SCHEDULE,
+            terminal_response_policy =
+                <$base as $crate::CommitmentConfig>::terminal_response_policy(),
+            projected_l2_placement = <$base as $crate::CommitmentConfig>::projected_l2_placement(),
+        );
+    };
+    (
+        $cfg:ty,
+        $base:ty,
+        $family:literal,
+        ring_dimension_schedule = $ring_dimension_schedule:expr,
+        terminal_response_policy = $terminal_response_policy:expr,
+        projected_l2_placement = $projected_l2_placement:expr $(,)?
+    ) => {
         impl $crate::CommitmentConfig for $cfg {
             type Field = <$base as $crate::CommitmentConfig>::Field;
             type ExtField = <$base as $crate::CommitmentConfig>::ExtField;
@@ -29,7 +51,7 @@ macro_rules! impl_catalog_family {
                 $family
             }
             const RING_DIMENSION_SCHEDULE: akita_schedules::RingDimensionSchedule =
-                <$base as $crate::CommitmentConfig>::RING_DIMENSION_SCHEDULE;
+                $ring_dimension_schedule;
             const ROOT_ROW_BATCHING: $crate::RootRowBatching =
                 <$base as $crate::CommitmentConfig>::ROOT_ROW_BATCHING;
             const EXT_DEGREE: usize = <$base as $crate::CommitmentConfig>::EXT_DEGREE;
@@ -63,10 +85,10 @@ macro_rules! impl_catalog_family {
                 <$base as $crate::CommitmentConfig>::selective_l2_response_model()
             }
             fn terminal_response_policy() -> akita_params::TerminalResponsePolicyId {
-                <$base as $crate::CommitmentConfig>::terminal_response_policy()
+                $terminal_response_policy
             }
             fn projected_l2_placement() -> Option<akita_params::ProjectedL2Placement> {
-                <$base as $crate::CommitmentConfig>::projected_l2_placement()
+                $projected_l2_placement
             }
         }
     };
@@ -221,8 +243,8 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the config policy is invalid,
     /// the view is rejected by [`ValidatedScheduleCatalog::from_verifier_view`],
-    /// or a projected-L2 root's acceptance cap is below the honest one for
-    /// `Cfg`'s committed source
+    /// or a projected-L2 root's acceptance cap or stored source bound is
+    /// below the honest one for `Cfg`'s committed source
     /// ([`ValidatedScheduleCatalog::validate_source_contract`]), and
     /// [`AkitaError::UnsupportedSchedule`] when the policy names a terminal
     /// response policy this build does not admit
@@ -323,8 +345,9 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
         Ok(rows)
     }
 
-    /// Binds `catalog` to `Cfg` once its projected-L2 roots carry the honest
-    /// acceptance cap of `Cfg`'s committed source
+    /// Binds `catalog` to `Cfg` once its projected-L2 roots carry at least the
+    /// honest acceptance cap and, where they store one, the honest source
+    /// bound of `Cfg`'s committed source
     /// ([`ValidatedScheduleCatalog::validate_source_contract`]).
     fn from_validated(catalog: ValidatedScheduleCatalog) -> Result<Self, AkitaError> {
         catalog.validate_source_contract(Cfg::committed_source_contract()?)?;

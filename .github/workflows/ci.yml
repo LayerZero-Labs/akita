@@ -287,6 +287,54 @@ jobs:
             --features catalog-security,dev-protocol \
             --example catalog_security -- --check
 
+  # The projected-L2 schedule set is planned under the projected L2 norm
+  # check (#538), without `dev-protocol`, so its drift check runs apart from
+  # the other two.
+  test-projected-l2-drift:
+    name: Projected-L2 schedule artifact drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        with:
+          cache: false
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ci-test-projected-l2-drift
+          add-job-id-key: false
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Projected-L2 set generator plumbing
+        run: |
+          cargo test --release -p akita-planner --features catalog-gen,projected-l2 --bin gen_schedule_artifacts
+      - name: Projected-L2 set families and the policy-root replay
+        run: |
+          cargo test --release -p akita-planner --features catalog-gen,projected-l2 --lib -- \
+            policy_root each_projected_l2_family
+      - name: Trusted projected-L2 artifact guard
+        run: |
+          cargo test --release -p akita-config --features projected-l2,test-support --test trusted_schedule_artifact -- projected_l2_set
+      - name: Regenerate projected-L2 schedule artifacts in temporary storage
+        env:
+          AKITA_SCHEDULE_GEN_JOBS: 2
+        run: |
+          artifact_dir="$RUNNER_TEMP/akita-schedule-artifacts-projected-l2"
+          mkdir -p "$artifact_dir"
+          cargo run --release -p akita-planner --features catalog-gen,projected-l2 \
+            --bin gen_schedule_artifacts -- "$artifact_dir" --artifact-set projected-l2 \
+            --row-progress \
+            --catalog-baseline artifacts/schedule-catalog-projected-l2.tsv \
+            --require-catalog-baseline-match \
+            --catalog-report "$RUNNER_TEMP/akita-schedule-projected-l2-baseline-comparison.tsv"
+          diff -ru artifacts/schedules-projected-l2 "$artifact_dir"
+      - name: Direct modeled SIS cost for every projected-L2 schedule
+        run: |
+          cargo run --release -p akita-planner \
+            --features catalog-security,projected-l2 \
+            --example catalog_security -- --artifact-set projected-l2 --check
+
   test-transcript-backends:
     name: Transcript semantics (${{ matrix.backend }})
     runs-on: ubuntu-latest
@@ -460,7 +508,7 @@ jobs:
       - name: Check the opt-in projected L2 targets
         run: |
           cargo clippy -p akita-challenges -p akita-params -p akita-types -p akita-schedules -p akita-config -p akita-verifier --all-targets --release --features akita-challenges/parallel,akita-params/projected-l2,akita-types/projected-l2,akita-types/prover,akita-config/projected-l2,akita-verifier/projected-l2 -- -D warnings
-          cargo clippy -p akita-planner --all-targets --release --features catalog-gen,test-support,akita-params/projected-l2 -- -D warnings
+          cargo clippy -p akita-planner --all-targets --release --features catalog-security,test-support,projected-l2 -- -D warnings
           cargo clippy -p akita-challenges --all-targets --release --no-default-features --features projected-l2,transcript-keccak -- -D warnings
           cargo clippy -p akita-sis-estimator --all-targets --release --features parallel,projected-l2 -- -D warnings
           cargo clippy -p akita-pcs --test outer_opening_ring32 --test projected_l2_e2e --release --features projected-l2 -- -D warnings
@@ -505,6 +553,7 @@ jobs:
       - doc
       - test-schedule-artifact-drift
       - test-dev-protocol-drift
+      - test-projected-l2-drift
       - test-transcript-backends
       - test-inline-backends
       - test-proof-stream-roundtrips

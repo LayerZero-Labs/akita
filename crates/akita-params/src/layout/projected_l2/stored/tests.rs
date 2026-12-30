@@ -27,6 +27,7 @@ fn a_stored_form_appends_its_frozen_descriptor_to_the_level_descriptor() {
         ],
         challenge_filter: ChallengeFilter::Unfiltered,
         shifts: ProjectedShifts::default(),
+        root_source_coeff_abs: None,
     };
     let fixture = ProjectedL2Fixture::new(1);
     let plain = fixture.lp.canonical_descriptor_bytes();
@@ -104,7 +105,8 @@ const FROZEN_FORM_DESCRIPTOR: &str = "616b6974612d70726f6a65637465642d6c322d7631
     07000000000000000000000000000000";
 
 /// A stored form names no projection layout: the text form has no `layout`
-/// field, and the binary form's tail has no state past the shifted one.
+/// field, and the binary form's tail has no state past the source-bounded
+/// one.
 #[test]
 fn a_form_naming_a_projection_layout_is_refused() {
     let stored = ProjectedL2Fixture::new(1).stored();
@@ -117,8 +119,8 @@ fn a_form_naming_a_projection_layout_is_refused() {
 
     let mut binary = postcard::to_allocvec(&stored).unwrap();
     assert_eq!(binary.last(), Some(&0));
-    *binary.last_mut().unwrap() = 3;
-    binary.extend([0, 0, 2]);
+    *binary.last_mut().unwrap() = 4;
+    binary.extend([0, 0, 1, 2]);
     assert!(postcard::from_bytes::<ProjectedL2Params>(&binary).is_err());
 }
 
@@ -147,4 +149,59 @@ fn without_the_feature_a_projected_level_has_no_shape() {
         message.contains("requires the projected-l2 feature"),
         "{message}"
     );
+}
+
+/// A root source bound has one encoding: the binary tail's fourth state, a
+/// text field, and a descriptor filter byte raised by four that its shift
+/// flags and the bound follow. A form without one keeps every byte, and the
+/// decode refuses a zero bound in either form.
+#[test]
+fn a_root_source_bound_has_one_encoding_and_its_absence_keeps_every_byte() {
+    let fixture = ProjectedL2Fixture::new(1);
+    let plain = fixture.stored();
+    let plain_binary = postcard::to_allocvec(&plain).unwrap();
+    let (plain_tail, body) = plain_binary.split_last().unwrap();
+    assert_eq!(*plain_tail, 0, "an unfiltered unshifted form's tail");
+    let plain_text = serde_json::to_string(&plain).unwrap();
+    assert!(!plain_text.contains("root_source_coeff_abs"));
+
+    let mut bounded = plain.clone();
+    bounded.root_source_coeff_abs = Some(300);
+    let binary = postcard::to_allocvec(&bounded).unwrap();
+    let mut tail = vec![3, 0];
+    tail.extend(postcard::to_allocvec(&ProjectedShifts::default()).unwrap());
+    tail.extend([0xac, 0x02]);
+    assert_eq!(binary[..body.len()], *body);
+    assert_eq!(binary[body.len()..], tail);
+    assert_eq!(
+        postcard::from_bytes::<ProjectedL2Params>(&binary).unwrap(),
+        bounded
+    );
+    let text = serde_json::to_string(&bounded).unwrap();
+    assert!(text.ends_with(",\"root_source_coeff_abs\":300}"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<ProjectedL2Params>(&text).unwrap(),
+        bounded
+    );
+
+    let mut lp = fixture.lp.clone();
+    lp.projected_l2 = Some(plain);
+    let plain_descriptor = lp.canonical_descriptor_bytes();
+    lp.projected_l2 = Some(bounded);
+    let descriptor = lp.canonical_descriptor_bytes();
+    let (filter, prefix) = plain_descriptor.split_last().unwrap();
+    assert_eq!(*filter, 0);
+    let mut bound = vec![4, 0];
+    bound.extend(300u128.to_le_bytes());
+    assert_eq!(descriptor.strip_prefix(prefix).unwrap(), bound);
+
+    let mut zero = binary[..body.len()].to_vec();
+    zero.extend(&tail[..tail.len() - 2]);
+    zero.push(0);
+    assert!(postcard::from_bytes::<ProjectedL2Params>(&zero).is_err());
+    let zero_text = text.replace(":300}", ":0}");
+    assert!(serde_json::from_str::<ProjectedL2Params>(&zero_text)
+        .unwrap_err()
+        .to_string()
+        .contains("root source bound of zero"));
 }

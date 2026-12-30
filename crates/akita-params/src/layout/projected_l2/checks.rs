@@ -205,6 +205,7 @@ pub(crate) fn check_level(
         ));
     }
     check_compression_flip(lp, stored)?;
+    lp.check_stored_root_source_coeff_abs(predecessor_coeff_abs)?;
     // Integer quotient digits have no projected bound.
     if matches!(
         lp.inner().matrix.security_route(),

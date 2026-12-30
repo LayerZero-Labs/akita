@@ -48,6 +48,13 @@ binary = [
   "akita-schedules/binary",
 ]
 dev-protocol = ["akita-params/dev-protocol"]
+# The projected L2 norm check (#538): plans projected-L2 placements and lists
+# the projected-L2 schedule families.
+projected-l2 = [
+  "akita-params/projected-l2",
+  "akita-config?/projected-l2",
+  "akita-sis-estimator?/projected-l2",
+]
 
 [dev-dependencies]
 akita-config = { version = "0.1.0", path = "../akita-config", default-features = false, features = [
@@ -76,7 +83,7 @@ required-features = ["catalog-gen"]
 [[example]]
 name = "projected_l2_replay"
 path = "examples/projected_l2_replay.rs"
-required-features = ["catalog-gen"]
+required-features = ["catalog-gen", "projected-l2"]
 
 [[example]]
 name = "catalog_security"
