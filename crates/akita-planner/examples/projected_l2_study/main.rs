@@ -717,6 +717,9 @@ fn definition(group: &str) -> Option<&'static str> {
         "+7-capped-planner" => Some(
             "+7-capped with every level limited to the production planner's offers: digit bases at most 2^8 and its every-level response digits",
         ),
+        "+7-capped-planner-scan" => Some(
+            "+7-capped-planner with the verifier's setup scan total at most the baseline's",
+        ),
         "+7-capped-scan" => Some(
             "+7-capped with the verifier's setup scan total at most the baseline's",
         ),
@@ -749,7 +752,8 @@ fn status(group: &str) -> &'static str {
         | "+7-capped-resident"
         | "+7-capped-kept1"
         | "+7-capped-planner"
-        | "+7-capped-planner-kept1" => "sensitivity",
+        | "+7-capped-planner-kept1"
+        | "+7-capped-planner-scan" => "sensitivity",
         "+7+e0" | "+6-untied" | "+5-packed-kept" | "A+6" | "recommended+6" => "proposed",
         _ => "sensitivity",
     }
@@ -861,6 +865,15 @@ fn study_runs(case: usize, kept_max: usize) -> Vec<Run> {
             "+7-capped-resident",
             Axes {
                 verifier_cap: Some(VerifierCap::Resident),
+                ..capped(stack)
+            },
+            identity,
+        );
+        push(
+            "+7-capped-planner-scan",
+            Axes {
+                planner_offers: true,
+                verifier_cap: Some(VerifierCap::ScanTotal),
                 ..capped(stack)
             },
             identity,
