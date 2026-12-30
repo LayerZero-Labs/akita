@@ -4,12 +4,6 @@ use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{compiler_fence, Ordering};
 use jolt_field::Zero;
 
-/// Lift a signed word without branching on its sign.
-pub fn field_from_i64_ct<F: Field>(value: i64) -> F {
-    let biased = (value as u64) ^ (1 << 63);
-    F::from_u64(biased) - F::from_u64(1 << 63)
-}
-
 /// Select a field value with a residue mask. The bit is always zero or one.
 #[inline]
 pub(crate) fn mask_field<F: Field + 'static>(value: F, bit: u64) -> F {

@@ -15,9 +15,8 @@ pub(crate) use root_openings::smallest_witness_root_candidates;
 use akita_error::{checked, AkitaError};
 use akita_params::sis::{
     decomposed_s_block_ring_count, num_digits_open, rounded_up_collision_inf_norm,
-    rounded_up_role_a_inf_norm, BalancedSignedDigitFoldPolicy, CommittedSourceContract,
-    FoldWitnessNorms, HonestFoldPolicy, HonestFoldSizingQuery, OpenCommitMatrixParams,
-    SisMatrixRole,
+    rounded_up_role_a_inf_norm, CommittedSourceContract, HonestFoldPolicy, HonestFoldSizingQuery,
+    OpenCommitMatrixParams, SisMatrixRole,
 };
 use akita_params::ScheduleLookupKey;
 use akita_params::{
@@ -118,20 +117,19 @@ fn materialize_precommitted_group_for_open_basis(
     opening: PlannerOpeningCandidate,
     shared_opening_ring_dimension: usize,
     log_basis_open: u32,
-    masking: crate::schedule_params::LevelMasking,
+    masking: akita_params::zk::ZkLevel,
 ) -> Result<Option<GroupOpenPhaseParams>, AkitaError> {
     let field_bits = source_contract.decomposition().field_bits();
     let ring_dimension = layout.inner.matrix.ring_dimension();
     let group_claims = layout.group.num_polynomials();
-    // A masked root sizes a precommitted group by the universal balanced
-    // policy on its inner digit alphabet, the bound zero-knowledge admission
-    // recomputes without the producer contract, which no row records.
+    // A masked root sizes a precommitted group the way zero-knowledge
+    // admission recomputes it, without the producer contract, which no row
+    // records.
     let (honest_fold_policy, witness_norms) = if masking.hiding() {
-        (
-            akita_params::sis::HonestFoldPolicySpec::BalancedSignedDigit(
-                BalancedSignedDigitFoldPolicy::universal(field_bits),
-            ),
-            FoldWitnessNorms::bounded(layout.inner.digits.log_basis, ring_dimension),
+        akita_params::zk::masked_digit_fold_sizing(
+            field_bits,
+            layout.inner.digits.log_basis,
+            ring_dimension,
         )
     } else {
         (
@@ -266,7 +264,7 @@ impl PreparedRootProducers {
         opening: PlannerOpeningCandidate,
         precommitted_class_openings: &[PlannerOpeningCandidate],
         candidate_log_basis_open: u32,
-        masking: crate::schedule_params::LevelMasking,
+        masking: akita_params::zk::ZkLevel,
     ) -> Result<Option<Self>, AkitaError> {
         dimensions.validate_role_projection()?;
         opening.validate_for(policy.claim_ext_degree, dimensions)?;
@@ -426,44 +424,6 @@ pub fn find_schedule(
     )
 }
 
-/// Plan a clear opening whose root and inherited claims share one setup
-/// prefix. Constrain the root before committing so its natural padded slot
-/// covers the inherited stream. The same zero-accumulation row then serves
-/// both commitment lookup and opening, without a second profile or catalog row.
-///
-/// # Errors
-///
-/// Reject nonrecursive policies, nonzero accumulation keys and empty domains.
-/// Return an unsupported schedule if no admissible root covers the stream.
-pub fn find_root_setup_batch_schedule(
-    key: &ScheduleLookupKey,
-    required_elements: usize,
-    final_source_contract: CommittedSourceContract,
-    precommitted_source_contracts: &[CommittedSourceContract],
-    policy: &PlannerPolicy,
-    ring_challenge_config: impl Fn(usize) -> Result<akita_challenges::SparseChallengeConfig, AkitaError>,
-) -> Result<PlannedFoldSchedule, AkitaError> {
-    if !policy.recursive_setup_planning
-        || key.root_accumulated_setup_prefix_len != 0
-        || required_elements == 0
-    {
-        return Err(AkitaError::InvalidInput(
-            "root setup batch needs recursive planning, a base key and a nonempty stream".into(),
-        ));
-    }
-    find_schedule_in_relation_order(
-        key,
-        final_source_contract,
-        precommitted_source_contracts,
-        policy,
-        ring_challenge_config,
-        ScheduleSearchOptions {
-            root_offload: super::schedule_params::RootOffload::Forced { required_elements },
-            ..ScheduleSearchOptions::canonical()
-        },
-    )
-}
-
 /// Adapt a validated scalar main row to an exact grouped-root key.
 ///
 /// The main row's root A/B geometry and opening plan are frozen. Its recursive
@@ -620,7 +580,6 @@ pub fn find_schedule_for_test_relation_mode(
 ///
 /// Masked folds get one response attempt and carry no nonce. The search
 /// considers both direct and offloaded root setup when policy permits.
-/// Use [`find_zk_schedule_offloading_the_root`] to require offloading.
 pub fn find_zk_schedule(
     key: &ScheduleLookupKey,
     final_source_contract: CommittedSourceContract,
@@ -640,38 +599,14 @@ pub fn find_zk_schedule(
     )
 }
 
-/// Plan a zero-knowledge opening whose first recursive fold consumes the
-/// root setup as a public prefix. All other [`find_zk_schedule`] constraints
-/// still apply, including the required reduction in the first direct setup.
-/// This choice applies only to the opening root. The completion has its own
-/// setup policy.
+/// [`find_zk_schedule`] with an explicit root-offload choice. Tests force
+/// offloading through it.
 ///
-/// # Errors
-///
-/// As [`find_zk_schedule`]; [`AkitaError::UnsupportedSchedule`] when no
-/// admissible row offloads the root.
-pub fn find_zk_schedule_offloading_the_root(
-    key: &ScheduleLookupKey,
-    final_source_contract: CommittedSourceContract,
-    precommitted_source_contracts: &[CommittedSourceContract],
-    policy: &PlannerPolicy,
-    ring_challenge_config: impl Fn(usize) -> Result<akita_challenges::SparseChallengeConfig, AkitaError>,
-    zk: akita_params::zk::ZkOpeningSchedule,
-) -> Result<PlannedFoldSchedule, AkitaError> {
-    find_zk_schedule_with(
-        key,
-        final_source_contract,
-        precommitted_source_contracts,
-        policy,
-        ring_challenge_config,
-        zk,
-        super::schedule_params::RootOffload::Forced {
-            required_elements: 0,
-        },
-    )
-}
-
-fn find_zk_schedule_with(
+/// The search skips candidates that break a [`akita_params::zk::ZkLevel`]
+/// rule, and `admit` then rechecks the winner as a consistency check. When a
+/// candidate filter misses an admission rule, planning fails with the
+/// admission error. It does not fall back to the next candidate.
+pub(crate) fn find_zk_schedule_with(
     key: &ScheduleLookupKey,
     final_source_contract: CommittedSourceContract,
     precommitted_source_contracts: &[CommittedSourceContract],
@@ -680,6 +615,17 @@ fn find_zk_schedule_with(
     zk: akita_params::zk::ZkOpeningSchedule,
     root_offload: super::schedule_params::RootOffload,
 ) -> Result<PlannedFoldSchedule, AkitaError> {
+    // Admission requires one witness chunk at every masked level, and the
+    // policy fixes the chunk count per level, so reject a multi-chunk policy
+    // before the search.
+    if let Some(level) =
+        (0..=zk.cut_level() as usize).find(|&level| policy.chunks_at_level(level) != 1)
+    {
+        return Err(AkitaError::UnsupportedSchedule(format!(
+            "zero-knowledge level {level} folds {} witness chunks; masked levels fold one",
+            policy.chunks_at_level(level)
+        )));
+    }
     let planned = find_schedule_in_relation_order(
         key,
         final_source_contract,

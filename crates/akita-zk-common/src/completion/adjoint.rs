@@ -2,22 +2,32 @@ use super::*;
 
 /// Evaluate `sum_{k=0}^{w.len()-1} sum_{bit=0}^{127} (2^bit * w[k]) * eq_LE(r, offset + bit * w.len() + k)`
 /// with `O(1024)` memory without materializing the `128 * w.len()` vector.
+///
+/// # Errors
+///
+/// Returns [`AkitaError::InvalidInput`] if the bit planes end past `2^r.len()`.
 pub fn eval_g1_transpose_mle_le<B: Field + CanonicalEncoding, F: Field>(
     offset: usize,
     w: &[F],
     r: &[F],
-) -> F {
+) -> Result<F, AkitaError> {
     if w.is_empty() {
-        return F::zero();
+        return Ok(F::zero());
+    }
+    let planes = B::MODULUS_BITS as usize;
+    let fits = akita_error::checked::mul_add(planes, w.len(), offset)
+        .is_some_and(|end| akita_error::checked::pow2(r.len()).is_none_or(|domain| end <= domain));
+    if !fits {
+        return Err(AkitaError::InvalidInput(
+            "G_1 adjoint exceeds the evaluation domain".into(),
+        ));
     }
     // All bit planes share the low tensor on their common alignment.
     let lo_bits = (offset | w.len()).trailing_zeros().min(r.len() as u32) as usize;
     let width = 1usize << lo_bits;
-    let lo = eq_table_le(&r[..lo_bits]);
-    let hi = crate::sumcheck::SplitEqLe::new(&r[lo_bits..]);
+    let lo = eq_evals(&r[..lo_bits])?;
     let groups = w.len() / width;
     let start = offset / width;
-    let planes = B::MODULUS_BITS as usize;
     let hi_point = &r[lo_bits..];
     if groups == 1 && planes.is_power_of_two() && start.is_multiple_of(planes) {
         let plane_bits = planes.trailing_zeros() as usize;
@@ -29,11 +39,12 @@ pub fn eval_g1_transpose_mle_le<B: Field + CanonicalEncoding, F: Field>(
                 plane_eval *= (radix - F::one()).mul_add(coordinate, F::one());
                 radix *= radix;
             }
-            return F::dot_product(w, &lo)
+            return Ok(F::dot_product(w, &lo)
                 * plane_eval
-                * eq_eval_le_index(row_point, start / planes);
+                * eq_eval_at_index(row_point, start / planes));
         }
     }
+    let hi = tensor_eq_table(hi_point)?;
     let mut power = F::one();
     let mut powers = [F::zero(); 128];
     let powers = &mut powers[..planes];
@@ -45,28 +56,33 @@ pub fn eval_g1_transpose_mle_le<B: Field + CanonicalEncoding, F: Field>(
         let mut tensor = [F::zero(); 128];
         let tensor = &mut tensor[..powers.len()];
         for (bit, slot) in tensor.iter_mut().enumerate() {
-            *slot = hi.eval(start + bit * groups + group);
+            *slot = hi.evaluate_index(start + bit * groups + group);
         }
         F::dot_product(weights, &lo) * F::dot_product(powers, tensor)
     };
     #[cfg(feature = "parallel")]
     if groups >= 64 {
         use rayon::prelude::*;
-        return w
+        return Ok(w
             .par_chunks_exact(width)
             .enumerate()
             .with_min_len(16)
             .map(group_value)
-            .reduce(F::zero, |a, b| a + b);
+            .reduce(F::zero, |a, b| a + b));
     }
-    w.chunks_exact(width)
+    Ok(w.chunks_exact(width)
         .enumerate()
         .map(group_value)
-        .fold(F::zero(), |a, b| a + b)
+        .fold(F::zero(), |a, b| a + b))
 }
 
 /// Add the adjoint weights of `w̃_k(eval_point_htl)` lifted via `w_r64`
 /// into `dst_w_k` (length `w_k_padded_len`).
+///
+/// # Errors
+///
+/// Returns [`AkitaError::InvalidSize`] if `dst_w_k` is shorter than the
+/// ring-padded live prefix of `w_k`.
 pub fn add_residual_mle_adjoint_into<
     B: Field + CanonicalEncoding,
     F: Field,
@@ -78,9 +94,9 @@ pub fn add_residual_mle_adjoint_into<
     eval_point_htl: &[F],
     w_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
     dst_w_k: &mut [F],
-) {
+) -> Result<(), AkitaError> {
     if w_r64.coefficients().iter().all(|v| v.is_zero()) {
-        return;
+        return Ok(());
     }
     let d_a = residual.ring_dim();
     let stride = d_a / CHALLENGE_RING_DIM;
@@ -89,11 +105,18 @@ pub fn add_residual_mle_adjoint_into<
     rev_point.reverse();
     let log_d = d_a.trailing_zeros() as usize;
     let log_s = stride.trailing_zeros() as usize;
-    let live = w_k_len.min(1 << rev_point.len());
+    let live = w_k_len.min(akita_error::checked::pow2(rev_point.len()).unwrap_or(usize::MAX));
+    let required = live.div_ceil(d_a) * d_a;
+    if dst_w_k.len() < required {
+        return Err(AkitaError::InvalidSize {
+            expected: required,
+            actual: dst_w_k.len(),
+        });
+    }
     rev_point.resize(rev_point.len().max(log_d), F::zero());
-    let eq_hi = eq_table_le(&rev_point[log_d..]);
-    let eq_t = eq_table_le(&rev_point[log_s..log_d]);
-    let eq_s = eq_table_le(&rev_point[..log_s]);
+    let eq_hi = eq_evals(&rev_point[log_d..])?;
+    let eq_t = eq_evals(&rev_point[log_s..log_d])?;
+    let eq_s = eq_evals(&rev_point[..log_s])?;
     let full = live / d_a;
     let prod = CyclotomicRing::from_slice(&eq_t) * w_r64;
     let low: Vec<_> = (0..d_a)
@@ -136,10 +159,15 @@ pub fn add_residual_mle_adjoint_into<
             }
         }
     }
+    Ok(())
 }
 
 /// Succinctly evaluate the MLE at `r_z` of the `w_k` evaluation adjoint in
 /// `O(nu_z + d_a)` field operations (zero `O(w_k_len)` loop!).
+///
+/// # Errors
+///
+/// See [`eval_residual_mle_adjoint_inner`].
 pub fn eval_residual_mle_adjoint_at_r_z<
     B: Field + CanonicalEncoding,
     F: Field,
@@ -152,7 +180,7 @@ pub fn eval_residual_mle_adjoint_at_r_z<
     scale: F,
     w_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
     r_z: &[F],
-) -> F {
+) -> Result<F, AkitaError> {
     eval_residual_mle_adjoint_inner(
         residual.ring_dim(),
         residual.w_k_len(),
@@ -163,6 +191,14 @@ pub fn eval_residual_mle_adjoint_at_r_z<
     )
 }
 
+/// Evaluate the `w_k` adjoint of [`eval_residual_mle_adjoint_at_r_z`] from
+/// the residual ring dimension `d_a` and the length `w_k_len`.
+///
+/// # Errors
+///
+/// Returns [`AkitaError::InvalidInput`] if `d_a` is not a power of two of at
+/// least 64, if `r_z` has fewer than `log2(d_a)` coordinates, or if the live
+/// prefix of `w_k` ends past `2^r_z.len()`.
 pub fn eval_residual_mle_adjoint_inner<F: Field>(
     d_a: usize,
     w_k_len: usize,
@@ -170,22 +206,27 @@ pub fn eval_residual_mle_adjoint_inner<F: Field>(
     scale: F,
     w_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
     r_z: &[F],
-) -> F {
+) -> Result<F, AkitaError> {
+    let invalid = || AkitaError::InvalidInput("invalid residual adjoint geometry".into());
+    let nu_z = r_z.len();
+    if !d_a.is_power_of_two() || d_a < CHALLENGE_RING_DIM || nu_z < d_a.trailing_zeros() as usize {
+        return Err(invalid());
+    }
+    let cut_vars = eval_point_htl.len();
+    let eff_len = w_k_len.min(akita_error::checked::pow2(cut_vars).unwrap_or(usize::MAX));
+    if akita_error::checked::pow2(nu_z).is_some_and(|domain| eff_len > domain) {
+        return Err(invalid());
+    }
     if scale.is_zero() {
-        return F::zero();
+        return Ok(F::zero());
     }
     let stride = d_a / CHALLENGE_RING_DIM;
     let log_s = stride.trailing_zeros() as usize;
     let log_d = d_a.trailing_zeros() as usize;
-    debug_assert_eq!(log_d, log_s + 6);
-    let nu_z = r_z.len();
-    debug_assert!(nu_z >= log_d);
 
     // Reverse HIGH_TO_LOW point to little-endian; pad/align to nu_z.
     let mut rev_point = eval_point_htl.to_vec();
     rev_point.reverse();
-    let cut_vars = rev_point.len();
-    let eff_len = w_k_len.min(1usize << cut_vars);
 
     // Build full cut_point padded with 0s to at least max(cut_vars, nu_z) so
     // eq_LE(cut_ext, idx) == eq_LE(rev_point, idx) for idx < 2^cut_vars and 0 past it.
@@ -219,16 +260,16 @@ pub fn eval_residual_mle_adjoint_inner<F: Field>(
             F::one()
         };
 
-        let r_sum = eq_eval_le(&cut_r, &r_z[..log_s]);
-        let eq_cut_t = eq_table_le(&cut_t);
-        let eq_rz_t = eq_table_le(&r_z[log_s..log_d]);
+        let r_sum = eq_mle(&cut_r, &r_z[..log_s])?;
+        let eq_cut_t = eq_evals(&cut_t)?;
+        let eq_rz_t = eq_evals(&r_z[log_s..log_d])?;
         let prod_t = CyclotomicRing::<F, CHALLENGE_RING_DIM>::from_slice(&eq_cut_t) * w_r64;
         let t_sum = F::dot_product(prod_t.coefficients(), &eq_rz_t);
 
         // sum_{ring=0}^{full_rings-1} eq_LE(cut_hi, ring) * eq_LE(r_z[log_d..], ring)
-        //   = eq_eval_le(cut_hi, r_z[log_d..]) - eval_suffix_eq_mle(hi_vars, full_rings, cut_hi, r_z[log_d..])
-        let ring_sum = eq_eval_le(&cut_hi, &r_z[log_d..])
-            - eval_suffix_eq_mle(hi_vars, full_rings, &cut_hi, &r_z[log_d..]);
+        //   = eq_mle(cut_hi, r_z[log_d..]) - eval_suffix_eq_mle(hi_vars, full_rings, cut_hi, r_z[log_d..])
+        let ring_sum = eq_mle(&cut_hi, &r_z[log_d..])?
+            - eval_suffix_eq_mle(hi_vars, full_rings, &cut_hi, &r_z[log_d..])?;
 
         total += extra_cut_hi * ring_sum * r_sum * t_sum;
     }
@@ -236,8 +277,8 @@ pub fn eval_residual_mle_adjoint_inner<F: Field>(
     if rem > 0 {
         // Handle the single partial tail ring `ring_idx = full_rings` explicitly in O(d_a).
         let ring_base = full_rings * d_a;
-        let eq_rz_ring = eq_eval_le_index(&r_z[log_d..], full_rings);
-        let eq_rz_lo = eq_table_le(&r_z[..log_d]);
+        let eq_rz_ring = eq_eval_at_index(&r_z[log_d..], full_rings);
+        let eq_rz_lo = eq_evals(&r_z[..log_d])?;
         let mut ring_acc = F::zero();
         for r in 0..stride {
             let mut beta_coeffs = [F::zero(); CHALLENGE_RING_DIM];
@@ -246,7 +287,7 @@ pub fn eval_residual_mle_adjoint_inner<F: Field>(
                 let in_ring = t * stride + r;
                 if in_ring < rem {
                     let idx = ring_base + in_ring;
-                    let w = eq_eval_le_index(&rev_point, idx);
+                    let w = eq_eval_at_index(&rev_point, idx);
                     if !w.is_zero() {
                         *beta = w;
                         any = true;
@@ -265,5 +306,5 @@ pub fn eval_residual_mle_adjoint_inner<F: Field>(
         total += eq_rz_ring * ring_acc;
     }
 
-    scale * total
+    Ok(scale * total)
 }

@@ -84,13 +84,18 @@ Reject arithmetic overflow.
 
 **Schedule search.** Before the pad layout is known,
 `residual_sigma_binding_min_rank` uses the following floors for each matrix
-width, with a minimum rank of two.
+width, with a minimum rank of two. A collision bucket covers every response
+in its range. The floor is only a starting point: setup certifies the
+committed ranks against the actual collision bound (see the response
+planner below). When that certification fails, setup calls
+`AkitaZkConfig::check_residual_response` to report whether the response left
+the range that the floor covers.
 
-| Profile | Source of the floor |
-|---|---|
-| Q64, either D | Squared Euclidean collision bucket `2^71` |
-| Q128, D = 7, d = 128 or 256 | Squared Euclidean collision bucket `2^80` |
-| Other supported Q128 cases | Generated coefficient-bound table for D |
+| Profile | Source of the floor | Responses covered |
+|---|---|---|
+| Q64, either D | Squared Euclidean collision bucket `2^71` | Signed 19-bit coefficients, N ≤ 2^20 |
+| Q128, D = 7, d = 128 or 256 | Squared Euclidean collision bucket `2^80` | Signed 20-bit coefficients, N ≤ 2^27 |
+| Other supported Q128 cases | Generated coefficient-bound table for D | Any |
 
 The Q128 tables use the exact modulus and the local-minimum profile.
 The reference radius is `8 × 53 × 8 × (16^D − 1) / 15`. D selects a
@@ -124,7 +129,9 @@ Use the current Euclidean Module-SIS table at squared collision bound
 `(8 × 192)² × H`, where 192 is the lift operator norm bound. Recompute
 blinding columns, dimensions, bounds and ranks until all three ranks
 stabilize. Reject after 16 iterations, on missing table coverage, or if the
-residual inner or outer rank would have to change. Select a certified
+residual inner or outer rank would have to change. When the residual ranks
+fail, the error names the schedule floor's range if the response is outside
+it. Select a certified
 projection covering N with the default 40-bit honest-abort target.
 The general planner can search dimensions 256 and 512 when unspecified.
 A fixed residual uses its committed dimension.
@@ -152,9 +159,10 @@ prefixes at levels 0, k and k + 1.
 
 Catalog rows may share a lookup key across distinct cuts. Reject duplicate
 key and cut pairs. Set `FoldSchedule.zk` to `None` for clear literals.
-Regenerate raw binary serde caches for the added schedule and blinding
-fields. Check clear JSON omission rules and the separate `AKSCVFY2`
-verifier format independently.
+Regenerate raw binary serde caches and verifier views for the added
+schedule and blinding fields. Check the clear JSON omission rules
+independently: clear JSON rows keep their bytes, while every postcard
+encoding, including the `AKSCVFY3` verifier view, carries the new fields.
 
 ### A10. Private commitments
 

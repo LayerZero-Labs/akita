@@ -50,6 +50,12 @@ transcript-keccak = [
   "akita-params/transcript-keccak",
 ]
 benchmark-support = []
+# Prover side only: lowers the local prover's own masked prefix with the
+# Stage 2 weights from its folded tables. Verifiers of received proofs never
+# enable it. It adds no dependencies: only `akita-types/prover` can build the
+# weights, so the verifier's graph never reaches prover-only transcript or
+# entropy features.
+prover = []
 # Optional (default off): the setup scan's cached structured
 # E, T and Z contractions sum their two-factor products through
 # `Field::sum_of_products` / `Field::dot_product` (same field values; one

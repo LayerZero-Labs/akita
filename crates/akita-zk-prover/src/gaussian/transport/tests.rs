@@ -97,26 +97,54 @@ struct Histogram {
     z: [usize; 15],
 }
 
-fn chi_square(counts: &[usize], weights: &[f64]) -> f64 {
+/// Pool tail bins inward until every expected count is at least 5. Return
+/// the chi-square statistic and its degrees of freedom.
+fn chi_square(counts: &[usize], weights: &[f64]) -> (f64, usize) {
     let scale = counts.iter().sum::<usize>() as f64 / weights.iter().sum::<f64>();
-    counts
+    let mut bins: Vec<(f64, f64)> = counts
         .iter()
         .zip(weights)
-        .map(|(&count, &w)| {
-            let expected = scale * w;
-            assert!(expected >= 5.);
-            (count as f64 - expected).powi(2) / expected
-        })
-        .sum()
+        .map(|(&count, &w)| (count as f64, scale * w))
+        .collect();
+    while bins.len() > 2 && bins[0].1 < 5. {
+        let (count, expected) = bins.remove(0);
+        bins[0].0 += count;
+        bins[0].1 += expected;
+    }
+    while bins.len() > 2 && bins[bins.len() - 1].1 < 5. {
+        let (count, expected) = bins.pop().unwrap();
+        let last = bins.last_mut().unwrap();
+        last.0 += count;
+        last.1 += expected;
+    }
+    assert!(bins.iter().all(|&(_, expected)| expected >= 5.));
+    let statistic = bins
+        .iter()
+        .map(|&(count, expected)| (count - expected).powi(2) / expected)
+        .sum();
+    (statistic, bins.len() - 1)
 }
 
-#[test]
-#[ignore = "two million full N=256 attempts, run in release mode"]
-fn transport_distribution() {
+/// Wilson-Hilferty approximation to the upper 10^-6 quantile of the
+/// chi-square distribution. It gives 39.7 for 6 and 55.5 for 14 degrees
+/// of freedom.
+fn chi_square_bound(dof: usize) -> f64 {
+    // The upper 10^-6 quantile of the standard normal distribution.
+    const Z: f64 = 4.753;
+    let k = dof as f64;
+    let a = 2. / (9. * k);
+    k * (1. - a + Z * a.sqrt()).powi(3)
+}
+
+/// Draw `batches * 1000` full N=256 attempts for each of two witnesses.
+/// Check the survival rate, each residue's lift distribution and the first
+/// response coordinate against their targets.
+fn check_transport_distribution(batches: usize) {
     #[cfg(feature = "parallel")]
     use rayon::prelude::*;
     const SIGMA: u32 = 64;
-    const RUNS: usize = 1_000_000;
+    const RUNS_PER_BATCH: usize = 1000;
+    let runs = batches * RUNS_PER_BATCH;
     let l2 = z_l2_sq_bound(SIGMA, 256).unwrap();
     let linf = z_linf_bound(SIGMA, 256).unwrap();
     let plan = SamplerPlan::for_sigma(f64::from(SIGMA)).unwrap();
@@ -134,7 +162,7 @@ fn transport_distribution() {
                 seed[..8].copy_from_slice(&(i as u64).to_le_bytes());
                 let mut rng = SecretRng::from_seed(&seed);
                 let mut counts = Histogram::default();
-                for _ in 0..RUNS / 1000 {
+                for _ in 0..RUNS_PER_BATCH {
                     let c0 = start::sample(&mut rng);
                     let mut z = [0; 256];
                     plan.sample_into(&mut z, &mut rng).unwrap();
@@ -158,9 +186,9 @@ fn transport_distribution() {
                 counts
             };
             #[cfg(feature = "parallel")]
-            let batches = (0..1000).into_par_iter().map(batch).collect::<Vec<_>>();
+            let batches = (0..batches).into_par_iter().map(batch).collect::<Vec<_>>();
             #[cfg(not(feature = "parallel"))]
-            let batches = (0..1000).map(batch).collect::<Vec<_>>();
+            let batches = (0..batches).map(batch).collect::<Vec<_>>();
             let mut total = Histogram::default();
             for h in batches {
                 total.accepted += h.accepted;
@@ -178,9 +206,9 @@ fn transport_distribution() {
         .unwrap();
         let p = (2f64.powi(80) / (TRANSPORT_M_NUM as f64 * DUMMY_TEST_M_NUM as f64)).powi(64);
         let deviation =
-            (counts.accepted as f64 - RUNS as f64 * p) / (RUNS as f64 * p * (1. - p)).sqrt();
+            (counts.accepted as f64 - runs as f64 * p) / (runs as f64 * p * (1. - p)).sqrt();
         assert!(deviation.abs() < 6., "survival deviation {deviation}");
-        let lift_chi: [f64; 4] = core::array::from_fn(|r| {
+        let lift_chi: [(f64, usize); 4] = core::array::from_fn(|r| {
             let mut mass = [0.; 7];
             for k in -20i32..=20 {
                 mass[(k + 3).clamp(0, 6) as usize] +=
@@ -196,68 +224,31 @@ fn transport_distribution() {
         let z_chi = chi_square(&counts.z, &mass);
         writeln!(
             std::io::stdout().lock(),
-            "witness={id} accepted={} deviation={deviation} lift_chi={lift_chi:?} z_chi={z_chi}",
+            "witness={id} accepted={} deviation={deviation} lift_chi={lift_chi:?} z_chi={z_chi:?}",
             counts.accepted
         )
         .unwrap();
-        // Chi-square upper tails below 10^-6 for 6 and 14 degrees of freedom.
-        assert!(lift_chi.iter().all(|&x| x < 40.) && z_chi < 56.);
+        // Each statistic exceeds its bound with probability below 10^-6.
+        for (statistic, dof) in lift_chi.into_iter().chain([z_chi]) {
+            assert!(
+                statistic < chi_square_bound(dof),
+                "chi-square {statistic} with {dof} degrees of freedom"
+            );
+        }
     }
 }
 
-/// The cut-3 J20 row, with the measured dimensions supplied by the catalog.
+/// The full-size check. The Full tests workflow runs it on every merge.
 #[test]
-#[ignore = "run separately with RAYON_NUM_THREADS=1 and 16 in release mode"]
-fn bench_transport_j20() {
-    use std::hint::black_box;
-    use std::time::Instant;
-    let parameter = |key: &str| std::env::var(key).unwrap().parse::<usize>().unwrap();
-    let n = parameter("TRANSPORT_N");
-    let pad = parameter("TRANSPORT_PAD");
-    let sigma = parameter("TRANSPORT_SIGMA") as u32;
-    let plan = SamplerPlan::for_sigma(f64::from(sigma)).unwrap();
-    let l2 = z_l2_sq_bound(sigma, n).unwrap();
-    let linf = z_linf_bound(sigma, n).unwrap();
-    let layout = RingLayout(vec![(0..n - pad, 256), (n - pad..n, 256)]);
-    run_secret(|| {
-        let mut rng = SecretRng::from_seed(&[0xab; 32]);
-        let s: Vec<i8> = (0..n).map(|_| (rng.next_u32() & 7) as i8 - 4).collect();
-        let t0 = Instant::now();
-        let sampler = TransportSampler::new(&s, layout, sigma).unwrap();
-        let setup = t0.elapsed();
-        let mut scalar = Vec::new();
-        let mut full = Vec::new();
-        let mut z = vec![0; n];
-        let mut y = vec![0; n];
-        for i in 0..12 {
-            let begin = Instant::now();
-            let c = start::sample(&mut rng);
-            plan.sample_into(&mut z, &mut rng).unwrap();
-            let d = sampler.windows.mask_and_correlations(&z, &c, &mut y);
-            let mut label = Label([0; 16]);
-            rng.fill_bytes(&mut label.0);
-            let before = Instant::now();
-            let (t, ok) = sampler.run_steps(&c, &d, &label, &mut rng);
-            let elapsed = before.elapsed();
-            let norms = sampler.windows.response_and_norms(&mut z, &t);
-            let lift = ChallengeLift(core::array::from_fn(|j| c[j] + t[j]));
-            black_box((accept(ok, &lift, norms, l2, linf), &y, &z));
-            if i != 0 {
-                full.push(begin.elapsed());
-                scalar.push(elapsed);
-            }
-        }
-        scalar.sort();
-        full.sort();
-        writeln!(
-            std::io::stdout().lock(),
-            "n={n} pad={pad} sigma={sigma} setup={setup:?} steps={:?} full={:?}",
-            scalar[5],
-            full[5]
-        )
-        .unwrap();
-    })
-    .unwrap();
+#[ignore = "two million full N=256 attempts, run in release mode"]
+fn transport_distribution() {
+    check_transport_distribution(1000);
+}
+
+/// A 50,000-attempt sample of the full check for every test run.
+#[test]
+fn transport_distribution_sample() {
+    check_transport_distribution(50);
 }
 
 #[test]

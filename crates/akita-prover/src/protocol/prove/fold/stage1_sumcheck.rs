@@ -238,6 +238,16 @@ where
             "physical L2 norm requires a clear channel".into(),
         ));
     }
+    // The masked range leaf below batches one leaf polynomial, so it needs a
+    // range check without product stages. Masked admission ensures this
+    // (basis 8); reject other schedules before Stage 1 sends anything.
+    if !plan.digit_range_plan().product_stage_arities().is_empty()
+        && akita_transcript::PrivateProofChannel::is_masked(grinding.state_mut())
+    {
+        return Err(AkitaError::UnsupportedSchedule(
+            "a masked Stage 1 range check has product stages".into(),
+        ));
+    }
     let equality_coordinates = equality_point.clone().into_coordinates();
     let stage1_plan = crate::backend::ValidatedStage1Plan::new(
         plan.digit_range_plan(),
@@ -262,6 +272,7 @@ where
     let (mut claim, equality_coordinates) = prove_stage1_products::<F, E, _, _>(
         &mut steps,
         digit_range,
+        rounds,
         equality_coordinates,
         grinding,
         level,
@@ -327,7 +338,7 @@ where
         let (point, output_claim) = crate::sumcheck::prove_sumcheck::<F, E, _, _>(
             &mut kernel,
             &mut channel,
-            crate::sumcheck::SumcheckShape::new(rounds, digit_range.leaf_degree() + 1)?,
+            akita_params::SumcheckShape::new(rounds, digit_range.leaf_degree() + 1)?,
             0,
         )?;
         claim = output_claim;
@@ -355,6 +366,7 @@ where
         let leaf = prove_stage1_leaf::<F, E, _, _>(
             &mut steps,
             digit_range,
+            rounds,
             claim,
             equality_coordinates,
             grinding,
@@ -364,8 +376,7 @@ where
         final_point = leaf.point;
         (leaf.range_image, None)
     };
-    let range_leaf = if norm_proof.is_none() && grinding.state_mut().masks() {
-        // Masked admission requires basis 8, which has no product stages.
+    let range_leaf = if norm_proof.is_none() && grinding.state_mut().is_masked() {
         let leaf = akita_types::RangeLeaf::new(
             digit_range,
             &digit_range.batch_leaf_polynomials(&[E::one()], &digit_range.leaf_coeffs::<E>())?,
@@ -444,11 +455,13 @@ where
     })
 }
 
-/// Stage 1's product stages: each an eq-factored sumcheck, its child claims,
-/// and their batch. Returns the leaf's input claim and its equality point.
+/// Stage 1's product stages: each an eq-factored sumcheck of `rounds`
+/// rounds, its child claims, and their batch. Returns the leaf's input claim
+/// and its equality point.
 fn prove_stage1_products<F, E, S, C>(
     steps: &mut S,
     plan: DigitRangePlan,
+    rounds: usize,
     mut equality_coordinates: Vec<E>,
     grinding: &mut ProverGrinding<'_, C>,
     level: u32,
@@ -459,7 +472,6 @@ where
     S: DigitRangeSteps<E>,
     C: ProverGrindingChannel + PrivateProofChannel<F>,
 {
-    let rounds = equality_coordinates.len();
     let mut claim = E::zero();
     for stage_index in 0..plan.product_stage_arities().len() {
         let shape = plan
@@ -484,9 +496,8 @@ where
         );
         let (challenges, _output_claim) = crate::sumcheck::prove_eq_factored_sumcheck::<F, E, _, _>(
             &mut kernel,
-            &equality_coordinates,
             &mut channel,
-            crate::sumcheck::SumcheckShape::new(rounds, shape.sumcheck_proof.1)?,
+            akita_params::SumcheckShape::new(rounds, shape.sumcheck_proof.1)?,
             0,
         )?;
         let crate::backend::Stage1PublicTransition::ProductChildClaims(mut child_claims) =
@@ -523,11 +534,12 @@ struct Stage1Leaf<E> {
     range_image: E,
 }
 
-/// Stage 1's L∞ range leaf: an eq-factored sumcheck from `claim` at
-/// `equality_coordinates`, then the final transition.
+/// Stage 1's L∞ range leaf: an eq-factored sumcheck of `rounds` rounds from
+/// `claim` at `equality_coordinates`, then the final transition.
 fn prove_stage1_leaf<F, E, S, C>(
     steps: &mut S,
     plan: DigitRangePlan,
+    rounds: usize,
     claim: E,
     equality_coordinates: Vec<E>,
     grinding: &mut ProverGrinding<'_, C>,
@@ -542,7 +554,6 @@ where
     let step = crate::backend::Stage1Step::RangeLeaf;
     let stage = u32::try_from(plan.product_stage_arities().len())
         .map_err(|_| AkitaError::Internal("stage 1 leaf stage index exceeds u32".into()))?;
-    let rounds = equality_coordinates.len();
     let degree = plan.leaf_degree();
     let mut kernel = Stage1EqSumcheck {
         session: &mut *steps,
@@ -560,9 +571,8 @@ where
     );
     let (point, output_claim) = crate::sumcheck::prove_eq_factored_sumcheck::<F, E, _, _>(
         &mut kernel,
-        &equality_coordinates,
         &mut channel,
-        crate::sumcheck::SumcheckShape::new(rounds, degree)?,
+        akita_params::SumcheckShape::new(rounds, degree)?,
         0,
     )?;
     let crate::backend::Stage1PublicTransition::Final {

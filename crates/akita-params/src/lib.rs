@@ -21,7 +21,7 @@ mod setup_mode;
 pub use setup_mode::SetupMode;
 pub mod signed_digit;
 pub mod sis;
-pub mod sumcheck;
+mod sumcheck;
 pub mod tail_golomb_rice_low_bits;
 mod transcript_grinding;
 #[path = "transcript_grinding/plan.rs"]
@@ -89,12 +89,10 @@ pub use signed_digit::{
     MIN_SIGNED_DIGIT_LOG_BASIS,
 };
 pub use sis::{
-    sigma_binding_min_rank_for_digits, sigma_binding_radius, InnerCommitMatrixParams,
-    InnerCommitSecurityRoute, OpenCommitMatrixParams, OuterCommitMatrixParams,
-    PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest, SisL2TableKey, SisMatrixRole,
-    SisModulusProfileId, SisRoleCell, SisSecurityPolicyId, SisTableDigest, SisTableKey,
-    DEFAULT_SIS_SECURITY_POLICY, SIGMA_BINDING_TABLE_DIGEST_D7, SIGMA_BINDING_TABLE_DIGEST_D8,
-    SIGMA_CHALLENGE_L1_NORM, SIGMA_RESPONSE_LOG_BASIS,
+    InnerCommitMatrixParams, InnerCommitSecurityRoute, OpenCommitMatrixParams,
+    OuterCommitMatrixParams, PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest,
+    SisL2TableKey, SisMatrixRole, SisModulusProfileId, SisRoleCell, SisSecurityPolicyId,
+    SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
 };
 pub use sumcheck::{
     try_alloc_sumcheck_vec, uniform_sumcheck_shape, EqFactoredSumcheckProofShape, SumcheckBuffers,
@@ -122,7 +120,7 @@ pub use witness::{
     WitnessLayout, WitnessQuotientRowLayout, WitnessRandomnessLayout, WitnessTailShape,
     WitnessUnitLayout, MAX_WITNESS_CHUNKS,
 };
-pub use zk::*;
+pub use zk::AkitaZkConfig;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_fixtures;

@@ -19,9 +19,10 @@ use akita_serialization::{AkitaSerialize, Valid};
 use akita_transcript::{PrivateProofChannel, VerifierChannel};
 use akita_types::zk::ImageCompression;
 use akita_types::{
-    CommittedGroup, CountingGrinding, FoldResponseReplay, FpExtEncoding, GroupBatchStatement,
-    MaskedOpeningClaims, MaskedVerifierChannel, OpeningClaims, Stage2OracleWeights,
-    VerifierGrinding, VerifierGrindingChannel, MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS,
+    BoundMaskedClaims, CommittedGroup, CountingGrinding, FoldResponseReplay, FpExtEncoding,
+    GroupBatchStatement, MaskedOpeningClaims, MaskedVerifierChannel, OpeningClaims,
+    Stage2OracleWeights, VerifierGrinding, VerifierGrindingChannel,
+    MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, PseudoMersenne, Ring};
 use jolt_zk::masking::{CommittedPadsView, ResidualVar};
@@ -58,12 +59,9 @@ where
     /// arrived, and the [`ResidualClaim`] at the cut.
     ///
     /// `statement` supplies the commitments, points, and schedule selection;
-    /// its evaluations are not read. The claims are `openings`, affine forms
-    /// over pads strictly before `pads.used()` in group order.
-    ///
-    /// Before calling this method, absorb the pad commitment and then the
-    /// masked statement claims into `state`. Consume the statement pads from
-    /// `pads` in the same order.
+    /// its evaluations are not read. The claims are `masked`, which
+    /// [`akita_types::bind_masked_claims`] bound into `state` over pads that
+    /// `pads` took right after it received the pad commitment.
     ///
     /// A successful replay leaves the stage checks and the residual opening
     /// pending. The caller must verify both before accepting the opening.
@@ -85,39 +83,69 @@ where
         state: &mut VerifierChannel<'_>,
         pads: &mut CommittedPadsView<C>,
         statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
-        openings: MaskedOpeningClaims<Cfg::ExtField>,
+        masked: BoundMaskedClaims<Cfg::ExtField>,
         compression: &dyn ImageCompression<Cfg::Field>,
         basis: BasisMode,
     ) -> Result<MaskedPrefix<Cfg::ExtField, Cfg::Field>, AkitaError> {
-        self.lower_proved_masked_prefix(state, pads, statement, openings, compression, basis, &[])
+        self.replay_masked_prefix(state, pads, statement, masked, compression, basis, None)
     }
 
-    /// Lower masked rows for a prefix just produced by the local prover.
+    /// Lowers the local prover's own masked prefix into the same checks as
+    /// [`Self::verify_masked_prefix`], with the Stage 2 oracle weights the
+    /// prover read from its folded tables in place of the setup scan.
     ///
-    /// The supplied weights come from the prover's folded Stage 2 tables, in
-    /// level order. An empty slice requests the normal setup scan. Verification
-    /// of a received proof must call [`Self::verify_masked_prefix`].
+    /// The weights are trusted, so only the prover that wrote the proof bytes
+    /// in `state` may call this. A verifier of a received proof calls
+    /// [`Self::verify_masked_prefix`], which recomputes them. Verifier builds
+    /// do not have this method: it needs this crate's `prover` feature.
     ///
     /// # Errors
     ///
-    /// Returns an error for mismatched level counts or invalid prefix syntax.
+    /// As [`Self::verify_masked_prefix`], and [`AkitaError::InvalidInput`] if
+    /// `weights` does not hold one entry per prefix level.
+    #[cfg(feature = "prover")]
     #[allow(clippy::too_many_arguments)]
-    #[tracing::instrument(skip_all, name = "masked_prefix")]
     pub fn lower_proved_masked_prefix<C>(
         &self,
         state: &mut VerifierChannel<'_>,
         pads: &mut CommittedPadsView<C>,
         statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
-        openings: MaskedOpeningClaims<Cfg::ExtField>,
+        masked: BoundMaskedClaims<Cfg::ExtField>,
         compression: &dyn ImageCompression<Cfg::Field>,
         basis: BasisMode,
-        proved_stage2: &[Stage2OracleWeights<Cfg::ExtField>],
+        weights: &akita_types::FoldedStage2Weights<Cfg::ExtField>,
     ) -> Result<MaskedPrefix<Cfg::ExtField, Cfg::Field>, AkitaError> {
+        self.replay_masked_prefix(
+            state,
+            pads,
+            statement,
+            masked,
+            compression,
+            basis,
+            Some(weights.levels()),
+        )
+    }
+
+    /// The masked prefix replay behind both entry points. `proved_stage2` is
+    /// `None` for a received proof, which recomputes the Stage 2 weights.
+    #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(skip_all, name = "masked_prefix")]
+    fn replay_masked_prefix<C>(
+        &self,
+        state: &mut VerifierChannel<'_>,
+        pads: &mut CommittedPadsView<C>,
+        statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
+        masked: BoundMaskedClaims<Cfg::ExtField>,
+        compression: &dyn ImageCompression<Cfg::Field>,
+        basis: BasisMode,
+        proved_stage2: Option<&[Stage2OracleWeights<Cfg::ExtField>]>,
+    ) -> Result<MaskedPrefix<Cfg::ExtField, Cfg::Field>, AkitaError> {
+        let openings = masked.into_openings();
         let selection = statement.selection();
         let claims = statement.into_claims();
         let (opening, cut) =
             self.plan_masked_opening(selection, &claims, &openings, compression, basis)?;
-        if !proved_stage2.is_empty() && proved_stage2.len() != cut.level as usize + 1 {
+        if proved_stage2.is_some_and(|weights| weights.len() != cut.level as usize + 1) {
             return Err(AkitaError::InvalidInput(
                 "prover Stage 2 weight count differs from prefix levels".into(),
             ));
@@ -145,7 +173,7 @@ where
                     basis,
                     cut,
                     base_pads,
-                    proved_stage2,
+                    proved_stage2.unwrap_or_default(),
                 )?;
                 grinding.finish_through(cut.level)?;
                 replayed
@@ -241,8 +269,7 @@ where
                 "masked statement claims differ from the opening layout".into(),
             ));
         }
-        let image_len =
-            ResidualGeometry::new(admitted, Cfg::Field::MODULUS_BITS)?.commitment_len()?;
+        let image_len = ResidualGeometry::new(admitted)?.commitment_len()?;
         let payload_len = compression.payload_len(image_len)?;
         if payload_len > MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS {
             return Err(AkitaError::InvalidSetup(

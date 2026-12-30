@@ -26,18 +26,6 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
         }
     }
 
-    /// Overwrite every residue limb with zero using a volatile write so the
-    /// compiler cannot elide clearing secret transform scratch.
-    #[inline]
-    pub fn wipe(&mut self) {
-        // SAFETY: `self.limbs` is a valid, aligned `[[MontCoeff<W>; D]; K]`
-        // of plain integer residues.
-        unsafe {
-            core::ptr::write_volatile(&mut self.limbs, [[MontCoeff::from_raw(W::default()); D]; K]);
-        }
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-    }
-
     /// Largest subplane bit-width in `1..=RADIX_SUM_BITS` whose unsigned digit
     /// maximum `2^b - 1` keeps every [`Self::radix_sum_to_ring`] plane below
     /// `P / 4`.

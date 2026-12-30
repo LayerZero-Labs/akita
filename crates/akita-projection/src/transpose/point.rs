@@ -18,7 +18,7 @@ const BATCH_ROWS: usize = 16;
 
 /// Dot product using a single extension reduction for the Q64 claim field.
 #[inline]
-pub fn dot_product<F: Field + 'static>(a: &[F], b: &[F]) -> F {
+fn dot_product<F: Field + 'static>(a: &[F], b: &[F]) -> F {
     type Ext = Ext2<Prime64Offset59>;
     let mut result = F::zero();
     if let Some(output) = (&mut result as &mut dyn Any).downcast_mut::<Ext>() {

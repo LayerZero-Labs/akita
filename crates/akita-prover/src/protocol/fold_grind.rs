@@ -149,7 +149,7 @@ where
     #[cfg(not(feature = "response-model-diagnostics"))]
     let _ = (nonce, diagnostics);
     #[cfg(feature = "response-model-diagnostics")]
-    if !akita_types::ProverGrindingChannel::masks(grinding.state_mut())
+    if !akita_transcript::PrivateProofChannel::<F>::is_masked(grinding.state_mut())
         && response_model_diagnostics_enabled()
     {
         let sparse = &params.fold_challenge_config;
@@ -238,7 +238,7 @@ fn replay_multi_group_fold_decompose_witnesses<F, E, B, C>(
     max_grind_attempts: u32,
 ) -> Result<Vec<FoldProbeOutput<B::AcceptedFoldHandle>>, FoldResponseError>
 where
-    C: akita_types::ProverGrindingChannel,
+    C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring + Unreduced + 'static,
     <F as Unreduced>::Wide: From<F>,
     E: akita_types::FpExtEncoding<F>
@@ -250,7 +250,7 @@ where
         return Err(AkitaError::Internal("fold grind batch has no groups".to_string()).into());
     }
     let site = akita_params::GrindingSite::FoldResponse { level };
-    let is_masked = grinding.state_mut().masks();
+    let is_masked = grinding.state_mut().is_masked();
     let search = grinding.fold_response_search(site)?;
     let (counter, (work, mut candidate_outputs)) =
         accepted_fold_response(search, level, max_grind_attempts, |counter| {
@@ -431,7 +431,7 @@ pub(crate) fn sample_multi_group_fold_decompose_witnesses<F, E, B, C>(
     _tail_t_vectors: Option<usize>,
 ) -> Result<Vec<FoldProbeOutput<B::AcceptedFoldHandle>>, FoldResponseError>
 where
-    C: akita_types::ProverGrindingChannel,
+    C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring + Unreduced + 'static,
     <F as Unreduced>::Wide: From<F>,
     E: akita_types::FpExtEncoding<F>

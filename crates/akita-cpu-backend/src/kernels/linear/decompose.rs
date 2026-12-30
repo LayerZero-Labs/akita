@@ -1,6 +1,6 @@
 use super::*;
-use crate::opaque::opening_data::OpeningData;
 use akita_types::DigitBlocks;
+use akita_types::Secret;
 
 /// Decompose a block of ring elements into signed byte digit planes.
 #[cfg(test)]
@@ -61,7 +61,7 @@ pub(crate) fn decompose_commit_blocks_into<F, const D_A: usize, const D_ROLE: us
     num_digits_open: usize,
     log_basis: u32,
     secret: bool,
-) -> Result<OpeningData<DigitBlocks>, AkitaError>
+) -> Result<Secret<DigitBlocks>, AkitaError>
 where
     F: Field + CanonicalEncoding,
 {
@@ -90,11 +90,7 @@ where
                 })
         })
         .collect::<Result<_, _>>()?;
-    let mut out = OpeningData::new(
-        DigitBlocks::zeroed(block_sizes, D_ROLE)?,
-        secret,
-        DigitBlocks::zeroize_digits,
-    );
+    let mut out = Secret::new(DigitBlocks::zeroed(block_sizes, D_ROLE)?, secret);
     let dst_blocks = out.split_typed_blocks_mut::<D_ROLE>()?;
     let params = BalancedDecomposePow2Params::new(num_digits_open, log_basis);
     #[cfg(feature = "parallel")]

@@ -130,6 +130,11 @@ rayon = { version = "1.10", optional = true }
 akita-types = { version = "0.1.0", path = "../akita-types", default-features = false, features = [
   "test-support",
 ] }
+# Test-only: the masked prefix test lowers its own proof with the prover's
+# folded Stage 2 weights.
+akita-verifier = { version = "0.1.0", path = "../akita-verifier", default-features = false, features = [
+  "prover",
+] }
 jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false }
 jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false }
 jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false, features = [

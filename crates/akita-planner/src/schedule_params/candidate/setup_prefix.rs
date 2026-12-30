@@ -13,7 +13,7 @@ struct SetupPrefixSearchKey {
     inner_ring_dimension: usize,
     outer_ring_dimension: usize,
     guide: Option<SetupPrefixLayoutGuide>,
-    masking: LevelMasking,
+    masking: ZkLevel,
 }
 
 #[derive(Default)]
@@ -41,7 +41,7 @@ pub(crate) struct SetupPrefixSearchRequest<'a> {
     /// Masking of the consuming level. A masked level sizes the prefix's
     /// one-shot response for the level's target; its public commitment
     /// carries no randomness either way.
-    pub(crate) masking: LevelMasking,
+    pub(crate) masking: ZkLevel,
 }
 
 type SetupPrefixFrontierEntry = (
@@ -71,7 +71,7 @@ struct SetupPrefixCandidateContext<'a> {
     num_chunks: usize,
     num_digits_outer: usize,
     num_digits_open: usize,
-    masking: LevelMasking,
+    masking: ZkLevel,
 }
 
 impl SetupPrefixCandidateContext<'_> {
@@ -433,7 +433,7 @@ mod tests {
             inner_ring_dimension: 64,
             outer_ring_dimension: 64,
             guide,
-            masking: LevelMasking::Clear,
+            masking: ZkLevel::Clear,
         };
         let unguided = derive_setup_prefix_groups(&mut cache, request(None))
             .expect("unguided setup-prefix frontier");

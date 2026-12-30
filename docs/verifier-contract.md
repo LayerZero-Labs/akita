@@ -16,7 +16,7 @@ internal-consistency failures use their own error variants.
 
 - `akita-verifier`
 - `akita-zk-verifier` and the verification entry points in `akita-zk`
-- Public setup, proof types, completion arithmetic and manifest decoding in `akita-zk-common`
+- Public setup, proof types and completion arithmetic in `akita-zk-common`
 - Verifier-reachable code in `akita-params` and `akita-types`, including SIS
   derivation and table materialization
 - Verifier-reachable code in `akita-projection`, `akita-serialization`,
@@ -45,6 +45,11 @@ recomputes it or authenticates bytes that a party it trusts derived;
 [`security-posture.md`](security-posture.md#verifier-preprocessing) states
 the model. This contract still applies to their bytes: malformed
 preprocessing is rejected with an error, never a panic.
+
+The Whiteout standalone proof's Serde implementation assumes trusted
+storage. Before allocating collections from untrusted bytes, a decoder must
+enforce a separate byte budget and derive each length from the public
+statement and setup.
 
 ## Clear openings
 
@@ -84,9 +89,7 @@ for the caller contract and cleanup requirements.
 ## Standalone Whiteout openings
 
 `verify_standalone_zk_opening` takes a decoded `StandaloneZkOpeningProof`.
-Before allocating for untrusted input, the caller must bound the encoded
-size and each collection length using the trusted schedule, statement, and
-pad layout. The schedule manifest size limit applies only to manifests.
+Decoding it from untrusted bytes follows the Serde rule above.
 
 The verifier must check that the prefix and residual setup agree on the
 public setup seed and cut level. It checks the masked evaluation count and

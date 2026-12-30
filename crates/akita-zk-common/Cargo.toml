@@ -11,12 +11,10 @@ readme = "../../README.md"
 [dependencies]
 jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false }
 akita-algebra = { version = "0.1.0", path = "../akita-algebra", default-features = false }
-akita-challenges = { version = "0.1.0", path = "../akita-challenges", default-features = false }
 akita-config = { version = "0.1.0", path = "../akita-config", default-features = false }
 akita-error = { version = "0.1.0", path = "../akita-error", default-features = false }
 akita-params = { version = "0.1.0", path = "../akita-params", default-features = false }
 akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false }
-akita-serialization = { version = "0.1.0", path = "../akita-serialization", default-features = false }
 akita-types = { version = "0.1.0", path = "../akita-types", default-features = false }
 jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false, features = [
   "asm",
@@ -29,20 +27,19 @@ serde = { version = "1", features = ["derive"] }
 spongefish = { version = "=0.8.0", default-features = false }
 
 [features]
-default = ["std", "transcript-keccak"]
+default = ["transcript-keccak"]
+# Test-only `SigmaParams::with_test_caps`.
+test-support = []
 transcript-blake2b = [
-  "akita-challenges/transcript-blake2b",
   "akita-config/transcript-blake2b",
   "akita-params/transcript-blake2b",
   "akita-types/transcript-blake2b",
 ]
 transcript-keccak = [
-  "akita-challenges/transcript-keccak",
   "akita-config/transcript-keccak",
   "akita-params/transcript-keccak",
   "akita-types/transcript-keccak",
 ]
-std = []
 parallel = [
   "dep:rayon",
   "akita-algebra/parallel",

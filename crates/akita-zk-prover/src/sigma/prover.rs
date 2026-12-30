@@ -2,9 +2,10 @@ use super::*;
 use akita_constant_time::run_secret;
 use akita_error::checked::ceil_log2;
 use akita_types::zk::ImageCompression;
-use std::time::Instant;
+use akita_zk_common::absorb_sigma_statement;
 
 use crate::completion::SharedCompletionCoordinates;
+use crate::profile::Stopwatch;
 
 use crate::gaussian::transport::{accept, start, TransportSampler};
 use crate::gaussian::{SamplerPlan, SecretRng};
@@ -15,9 +16,12 @@ mod secret;
 use crate::secret::{wipe_fields, SecretFields};
 use secret::{SecretRing, SecretRings};
 
-/// Sigma proving subphase timings, summed across attempts in nanoseconds.
+/// Sigma attempt count and subphase timings, summed across attempts in
+/// nanoseconds. The prover records them only with the `profiling` feature.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SigmaTimings {
+    /// Attempts executed before acceptance (`1..=max_attempts`).
+    pub attempts: usize,
     /// ChaCha20 coin generation, summed across sampler workers.
     pub coins_ns: u64,
     /// CDT comparisons, summed across sampler workers.
@@ -37,7 +41,7 @@ pub struct SigmaTimings {
 }
 
 /// Compute `f = opening_matrix * v_full` (`f_res_inner || f_res_outer || f_pad`) on a full Group-0 vector `v_full: &[i32]`.
-pub fn apply_linear_map_n_i32<
+pub(crate) fn apply_linear_map_n_i32<
     F: Field + CanonicalEncoding,
     E: jolt_field::ExtField<F>,
     const D1: usize,
@@ -60,12 +64,15 @@ pub fn apply_linear_map_n_i32<
         let apply_block = |(blk, dst): (usize, &mut [F])| -> Result<(), AkitaError> {
             let w_start = layout.w_k_offset + blk * block_w_len;
             let t_start = layout.t_hat_res_offset + blk * block_t_len;
-            let aw = SecretFields::new(
-                a.apply_a_res_block_i32(&v_full[w_start..w_start + block_w_len])?,
-            );
-            let gt = SecretFields::new(
-                a.apply_g_outer_block_i32(&v_full[t_start..t_start + block_t_len])?,
-            );
+            let aw = SecretFields::new(apply_residual(
+                a,
+                false,
+                &v_full[w_start..w_start + block_w_len],
+            )?);
+            let gt = SecretFields::new(super::residual::apply_g_outer_block(
+                a,
+                &v_full[t_start..t_start + block_t_len],
+            )?);
             for ((dest, &lhs), &rhs) in dst.iter_mut().zip(aw.iter()).zip(gt.iter()) {
                 *dest = lhs - rhs;
             }
@@ -88,11 +95,11 @@ pub fn apply_linear_map_n_i32<
             .try_for_each(apply_block)?;
 
         let b_input = &v_full[layout.t_hat_res_offset..layout.pad_offset];
-        let b_out = SecretFields::new(a.apply_b_res_i32(b_input)?);
+        let b_out = SecretFields::new(apply_residual(a, true, b_input)?);
         f.extend_from_slice(&b_out);
     }
     let v_p = &v_full[layout.pad_offset..layout.pad_offset + layout.pad_len];
-    let f_pad = SecretFields::new(pad_setup.apply_a_p_i32(v_p)?);
+    let f_pad = SecretFields::new(apply_a_p(pad_setup, v_p)?);
     f.extend_from_slice(&f_pad);
     Ok(core::mem::take(&mut *f))
 }
@@ -114,9 +121,8 @@ pub struct SigmaProverOutput<F: Field + CanonicalEncoding, E: Field = F> {
     pub theta: [E; QUOTIENT_THETA_LEN],
     /// First-message witness `first_msg = (f, e0, e1, e2)`.
     pub first_msg: Vec<F>,
-    /// Number of attempts executed before acceptance (`1..=max_attempts`).
-    pub attempts_used: usize,
-    /// Time spent in each proving phase across all attempts.
+    /// Attempt count and time spent in each proving phase.
+    #[cfg(feature = "profiling")]
     pub timings: SigmaTimings,
     pub(crate) response_pairs: (SecretRings<E>, SecretRings<E>),
 }
@@ -161,7 +167,7 @@ fn apply_sliced_first_message<
             actual: slice.len(),
         });
     }
-    let matrix = setup.a_fm_ntt();
+    let matrix = setup.a_fm_ntt()?;
     for (s, output) in t_fm.chunks_exact_mut(FIRST_MSG_RANK * D).enumerate() {
         let coords: &[i8] = if S == 1 {
             bin_first_msg
@@ -187,12 +193,13 @@ fn apply_sliced_first_message<
 }
 
 /// Precomputes `e2 = Q_\mu(1, s)` and `L s = L r_p` once, then runs up to
-/// `params.max_attempts` Gaussian transport attempts using a
+/// `params.max_attempts()` Gaussian transport attempts using a
 /// non-mutating transcript oracle before committing only the accepted
 /// `(cm(t_fm), attempt_nonce, lift)` to `transcript`.
 ///
-/// Before calling, bind the public statement with
-/// [`akita_zk_common::absorb_sigma_statement`] using the same inputs as the verifier.
+/// It first binds the statement with
+/// [`akita_zk_common::absorb_sigma_statement`]: the pad setup seed, σ from
+/// `params`, the pad payload of `pad_opening` and `residual_commitment`.
 ///
 /// # Errors
 ///
@@ -234,13 +241,13 @@ where
             "residual setup, commitment, and witness presence must match".into(),
         ));
     }
-    if !(1..=DEFAULT_MAX_SIGMA_ATTEMPTS).contains(&params.max_attempts) {
+    if !(1..=DEFAULT_MAX_SIGMA_ATTEMPTS).contains(&params.max_attempts()) {
         return Err(AkitaZkProverError::InvalidParameters(format!(
             "max_attempts must be in 1..={DEFAULT_MAX_SIGMA_ATTEMPTS}"
         )));
     }
 
-    if layout.n_z > params.n_z() || layout.n_z > params.projection_plan.domain_len() {
+    if layout.n_z > params.n_z() || layout.n_z > params.projection_plan().domain_len() {
         return Err(AkitaZkProverError::InvalidParameters(
             "response length exceeds the admitted Gaussian precision budget".into(),
         ));
@@ -287,7 +294,13 @@ where
     // Step 1: Draw rho with local PoW pricing.
     let ell = compute_aggregation_ell(relation, pad_setup.params().num_operand_pads)?;
     let rho_pow_bits = aggregation_rho_pow_bits(ell);
-    transcript.append_bytes(SIGMA_TRANSCRIPT_DOMAIN);
+    absorb_sigma_statement::<F, E>(
+        transcript,
+        &pad_setup.seed(),
+        params.sigma(),
+        &pad_opening.compressed().payload,
+        residual_commitment,
+    );
     let rho_pow_nonce = transcript
         .public_grind(rho_pow_bits)
         .map_err(|_| AkitaError::InvalidProof)?;
@@ -321,7 +334,7 @@ where
                     a_setup,
                     &a_cm.eval_point_htl,
                     &s_i32[..layout.w_k_padded_len],
-                ),
+                )?,
                 _ => zero_r64,
             });
 
@@ -350,7 +363,7 @@ where
             let l_s_ring = SecretRing(CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
                 *pad_opening.cross_term_image(),
             ));
-            (
+            Ok::<_, AkitaError>((
                 s_i8,
                 xs_one,
                 ys_one,
@@ -358,9 +371,9 @@ where
                 l_s_ring,
                 residual_mle_s,
                 witness_satisfies_relation,
-            )
+            ))
         })
-        .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))?;
+        .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
 
     // Report only whether the caller supplied a valid witness for the relation.
     if !witness_satisfies_relation {
@@ -369,12 +382,14 @@ where
         }));
     }
 
-    let transport = run_secret(|| TransportSampler::new(&s_i8, layout.ring_layout(), params.sigma))
-        .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
+    let transport =
+        run_secret(|| TransportSampler::new(&s_i8, layout.ring_layout(), params.sigma()))
+            .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
     drop(s_i8);
-    let sampler = SamplerPlan::for_sigma(f64::from(params.sigma))?;
+    let sampler = SamplerPlan::for_sigma(f64::from(params.sigma()))?;
     let mut timings = SigmaTimings::default();
-    for attempt in 1..=params.max_attempts {
+    for _ in 0..params.max_attempts() {
+        timings.attempts += 1;
         let mut seed = Zeroizing::new([0u8; 32]);
         rng.fill_bytes(&mut *seed);
         let accepted = run_secret(|| -> Result<_, AkitaZkProverError> {
@@ -405,27 +420,27 @@ where
             let map_ns = &mut timings.map_ns;
             #[cfg_attr(feature = "parallel", allow(unused_mut))]
             let mut linear = || {
-                let start = Instant::now();
+                let start = Stopwatch::start();
                 let out = apply_linear_map_n_i32(y_full, layout, residual_setup, pad_setup)
                     .map(SecretFields::new);
-                *map_ns += start.elapsed().as_nanos() as u64;
+                start.add_to(map_ns);
                 out
             };
             let quadratic_ns = &mut timings.quadratic_ns;
             #[cfg_attr(feature = "parallel", allow(unused_mut))]
             let mut quadratic_terms = || -> Result<_, AkitaError> {
-                let start = Instant::now();
+                let start = Stopwatch::start();
                 let y_blinding =
                     &y_full[layout.pad_offset + pad_setup.params().blinding_digit_offset()..];
-                let l_y_ring = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
-                    pad_setup.apply_l_i32(y_blinding)?,
-                );
+                let l_y_ring = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(apply_l(
+                    pad_setup, y_blinding,
+                )?);
                 let residual_mle_y = SecretRing(match (residual_setup, residual_commitment) {
                     (Some(a_setup), Some(a_cm)) => eval_residual_mle_r64_i32(
                         a_setup,
                         &a_cm.eval_point_htl,
                         &y_full[..layout.w_k_padded_len],
-                    ),
+                    )?,
                     _ => zero_r64,
                 });
 
@@ -454,7 +469,7 @@ where
                     ys.0.push(y_y.0);
                 }
                 e1.0 += eval_lambda_tot_r64(&quadratic, residual_mle_y.0, &pads_y);
-                *quadratic_ns += start.elapsed().as_nanos() as u64;
+                start.add_to(quadratic_ns);
 
                 Ok((e0, e1, residual_mle_y, xs, ys))
             };
@@ -475,14 +490,13 @@ where
             }
             debug_assert_eq!(first_msg.len(), layout.first_msg_len);
 
-            let start = Instant::now();
+            let start = Stopwatch::start();
             super::ring::encode_negative_binary_bit_major_into(&first_msg, &mut bin_first_msg)?;
-            timings.bin_ns += start.elapsed().as_nanos() as u64;
-            let start = Instant::now();
+            start.add_to(&mut timings.bin_ns);
+            let start = Stopwatch::start();
             apply_sliced_first_message(first_msg_setup, &bin_first_msg, &mut bin_slice, &mut t_fm)?;
-            let compressed_fm =
-                PreparedCompression(first_msg_setup.compression()).compress(&t_fm)?;
-            timings.commit_ns += start.elapsed().as_nanos() as u64;
+            let compressed_fm = compress_image(first_msg_setup.compression(), &t_fm)?;
+            start.add_to(&mut timings.commit_ns);
             debug_assert_eq!(compressed_fm.payload.len(), D2);
 
             let mut cm_t_fm = SecretFields::new(compressed_fm.payload);
@@ -492,7 +506,7 @@ where
                 transcript.verifier_message_oracle(),
                 &mut attempt_rng,
             )?;
-            let start = Instant::now();
+            let start = Stopwatch::start();
             let (t, ok) = transport.run_steps(&c0, &dots, &query.label, &mut attempt_rng);
             let (l2, linf) = transport.windows.response_and_norms(&mut z, &t);
             let mut lift = ChallengeLift(core::array::from_fn(|j| c0[j] + t[j]));
@@ -500,13 +514,13 @@ where
                 ok,
                 &lift,
                 (l2, linf),
-                params.z_l2_sq_bound,
-                params.z_linf_bound,
+                params.z_l2_sq_bound(),
+                params.z_linf_bound(),
             );
             // This is the only sampler decision disclosed by the attempt.
             if !core::hint::black_box(accepted) {
                 lift.0.zeroize();
-                timings.response_ns += start.elapsed().as_nanos() as u64;
+                start.add_to(&mut timings.response_ns);
                 return Ok(None);
             }
 
@@ -547,9 +561,9 @@ where
                 }
                 let z_blinding =
                     &z[layout.pad_offset + pad_setup.params().blinding_digit_offset()..];
-                let l_z = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
-                    pad_setup.apply_l_i32(z_blinding)?,
-                );
+                let l_z = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(apply_l(
+                    pad_setup, z_blinding,
+                )?);
                 let lam_z = eval_lambda_tot_r64(&quadratic, residual_mle_z.0, &pads_z);
                 let c_sq = c_ring * c_ring;
                 let kappa_c_sq = CyclotomicRing::from_coefficients(
@@ -583,7 +597,7 @@ where
             aux.extend_from_slice(&compression_witness);
             debug_assert_eq!(aux.len(), layout.n_aux);
 
-            timings.response_ns += start.elapsed().as_nanos() as u64;
+            start.add_to(&mut timings.response_ns);
             let payload = core::mem::take(&mut *cm_t_fm);
             let nonce = core::mem::take(&mut query.nonce);
             Ok(Some((
@@ -628,14 +642,14 @@ where
             aux: aux.into(),
             theta: *theta,
             first_msg: core::mem::take(&mut *first_msg),
-            attempts_used: attempt,
+            #[cfg(feature = "profiling")]
             timings,
             response_pairs,
         });
     }
 
     Err(AkitaZkProverError::AttemptsExhausted {
-        attempts: params.max_attempts,
+        attempts: params.max_attempts(),
     })
 }
 
@@ -699,6 +713,35 @@ mod tests {
             F::dot_product(&weights, &actual),
             F::dot_product(&adjoint, &x)
         );
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn parallel_sigma_linear_map_matches_sequential() {
+        use akita_zk_common::{AkitaZkProfile, Q128Profile};
+        use jolt_zk::masking::PadLayout;
+        type F = Prime128Offset6A23801F;
+        let mut pad_layout = PadLayout::new(4, 1).unwrap();
+        pad_layout.operand_pads = vec![PadIndex(0), PadIndex(1)];
+        let pad_setup =
+            PadCommitmentSetup::<F>::for_layout([0x51; 32], 128, 2, &pad_layout).unwrap();
+        assert!(pad_setup.params().total_cols > 16);
+        let first_msg_len = SigmaWitnessLayout::required_v_len(None, &pad_setup.params()).unwrap();
+        let first_message =
+            FirstMessageCommitSetup::<_, 128, 32, 16, 6, { Q128Profile::FIRST_MSG_SLICES }>::new(
+                [0x52; 32],
+                first_msg_len,
+            )
+            .unwrap();
+        let layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_message).unwrap();
+        let coords: Vec<i32> = (0..layout.n_z)
+            .map(|i| (i as i32).wrapping_mul(1_234_567) >> 3)
+            .collect();
+        let sequential = apply_linear_map_n_i32(&coords, &layout, None, &pad_setup).unwrap();
+        let parallel = run_secret(|| apply_linear_map_n_i32(&coords, &layout, None, &pad_setup))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parallel, sequential);
     }
 
     #[test]

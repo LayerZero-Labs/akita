@@ -74,6 +74,31 @@ pub struct Stage2OracleWeights<E> {
     pub linear: E,
 }
 
+/// The Stage 2 oracle weights that the local prover read from its own folded
+/// tables, one per masked prefix level in level order.
+///
+/// The verifier takes these only in the prover-side
+/// `AkitaVerifier::lower_proved_masked_prefix`, which needs the verifier's
+/// `prover` feature. A verifier of a received proof recomputes the weights from
+/// the public setup. The type exists in every build, but only this crate's
+/// `prover` feature can construct a value, so a verifier build cannot make one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoldedStage2Weights<E>(Vec<Stage2OracleWeights<E>>);
+
+impl<E> FoldedStage2Weights<E> {
+    /// The weights a prover read from its own folded Stage 2 tables, in level
+    /// order. Never build this from received proof data.
+    #[cfg(feature = "prover")]
+    pub fn from_folded_tables(levels: Vec<Stage2OracleWeights<E>>) -> Self {
+        Self(levels)
+    }
+
+    /// The weights, one per prefix level.
+    pub fn levels(&self) -> &[Stage2OracleWeights<E>] {
+        &self.0
+    }
+}
+
 /// The stage-2 output check `claim = w·(B(w+1) + R)`: one product row with
 /// no auxiliary slot in a masked domain, a comparison in the clear one.
 pub fn check_stage2_oracle<E: Field, D: ClaimDomain<E>>(

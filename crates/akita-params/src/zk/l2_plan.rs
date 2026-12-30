@@ -7,11 +7,11 @@ use akita_projection::{ProjectionPlan, MIN_NU_Z};
 
 use super::transport::{
     gaussian_width, z_l2_sq_bound, z_linf_bound, MAX_TRANSPORT_COORDINATES, MAX_TRANSPORT_SIGMA,
-    MAX_WITNESS_COEFF, WEAK_OPENING_FACTOR,
+    MAX_WITNESS_COEFF, MIN_TRANSPORT_SIGMA, WEAK_OPENING_FACTOR,
 };
 use super::{
-    blinding_cols_for, DigitAlphabet, HiddenImage, HiddenRows, BLINDING_LOG_BASIS,
-    MIN_RESIDUAL_SIGMA_BINDING_RANK,
+    blinding_cols_for, supported_claim_field, AkitaZkConfig, DigitAlphabet, HiddenImage,
+    HiddenRows, BLINDING_LOG_BASIS, MIN_RESIDUAL_SIGMA_BINDING_RANK,
 };
 use crate::sis::{
     min_secure_l2_rank, sis_l2_table_key_for_collision_sq, SisL2TableDigest, SisL2TableKey,
@@ -24,13 +24,15 @@ pub const DEFAULT_PROJECTION_HONEST_ABORT_BITS: u32 = 40;
 const MAX_FIXED_POINT_ITERS: usize = 16;
 
 /// Width and caps for the full response, including public coordinates.
+///
+/// The fields are private so that only [`Self::new`] can produce them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResponseBounds {
     modulus: u128,
     n_z: usize,
-    pub sigma: u32,
-    pub z_l2_sq_bound: u128,
-    pub z_linf_bound: u32,
+    sigma: u32,
+    z_l2_sq_bound: u128,
+    z_linf_bound: u32,
 }
 
 impl ResponseBounds {
@@ -49,7 +51,7 @@ impl ResponseBounds {
             )));
         }
         let sigma = gaussian_width(b_sq)
-            .filter(|&width| (1..=MAX_TRANSPORT_SIGMA).contains(&width))
+            .filter(|&width| (MIN_TRANSPORT_SIGMA..=MAX_TRANSPORT_SIGMA).contains(&width))
             .ok_or_else(invalid)?;
         let z_l2_sq_bound = z_l2_sq_bound(sigma, n_z).ok_or_else(invalid)?;
         if z_l2_sq_bound >= modulus {
@@ -69,6 +71,40 @@ impl ResponseBounds {
         })
     }
 
+    /// Size the response of a fixed public layout (spec A8):
+    /// `B² = W w² + T t² + R × 8²`, where `R` counts the radix-16 blinding
+    /// and pad digits that can be nonzero. The width never depends on
+    /// observed digits.
+    pub fn for_layout(modulus: u128, layout: &ResponseLayout) -> Result<Self, AkitaError> {
+        let term = |count: usize, bound: u64| (count as u128).checked_mul(u128::from(bound).pow(2));
+        let radix_bound = 1u64 << (BLINDING_LOG_BASIS - 1);
+        let b_sq = term(layout.witness_digits, layout.witness_abs_bound)
+            .zip(term(layout.outer_digits, layout.outer_digit_abs_bound))
+            .and_then(|(w, t)| w.checked_add(t))
+            .zip(term(layout.radix_digits, radix_bound))
+            .and_then(|(wt, r)| wt.checked_add(r))
+            .ok_or_else(|| AkitaError::InvalidSetup("response norm bound overflow".into()))?;
+        Self::new(modulus, layout.n_z, b_sq)
+    }
+
+    /// Gaussian standard deviation `σ = ⌈4 B⌉`.
+    #[must_use]
+    pub const fn sigma(&self) -> u32 {
+        self.sigma
+    }
+
+    /// Squared Euclidean cap `H_z < q`.
+    #[must_use]
+    pub const fn z_l2_sq_bound(&self) -> u128 {
+        self.z_l2_sq_bound
+    }
+
+    /// Coordinate cap `β_∞`.
+    #[must_use]
+    pub const fn z_linf_bound(&self) -> u32 {
+        self.z_linf_bound
+    }
+
     /// Certify projection on the smallest supported domain covering `N`.
     pub fn projection(&self, honest_abort_bits: u32) -> Result<ProjectionPlan, AkitaError> {
         let nu_z = checked::ceil_log2(self.n_z)
@@ -82,6 +118,23 @@ impl ResponseBounds {
             honest_abort_bits,
         )
     }
+}
+
+/// Public counts of a fixed response layout (spec A8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResponseLayout {
+    /// Witness digits before final block padding (`W`).
+    pub witness_digits: usize,
+    /// Magnitude bound `w` on witness digits.
+    pub witness_abs_bound: u64,
+    /// Outer gadget digits (`T`).
+    pub outer_digits: usize,
+    /// Magnitude bound `t` on outer gadget digits.
+    pub outer_digit_abs_bound: u64,
+    /// Radix-16 blinding and pad digits that can be nonzero.
+    pub radix_digits: usize,
+    /// Response length `N`, including zero padding and forced zeros.
+    pub n_z: usize,
 }
 
 /// Input specification for [`AkitaZkL2Plan::select`].
@@ -122,34 +175,23 @@ pub struct AkitaZkL2Input {
 }
 
 /// Certified Euclidean response plan for the residual and pad commitments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// The fields are private so that only the planner can produce a plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AkitaZkL2Plan {
-    /// Selected residual ring dimension `d ∈ {128, 256, 512}`.
-    pub ring_dimension: usize,
-    /// Certified 169-bit Euclidean Module-SIS output rank for `A_res` (`>= 2`).
-    pub inner_rank: usize,
-    /// Certified 169-bit Euclidean Module-SIS output rank for `B_res` (`>= 2`).
-    pub outer_rank: usize,
-    /// Certified 169-bit Euclidean Module-SIS output rank for `A_p` (`>= 2`).
-    pub rank_p: usize,
-    /// LHL hiding randomness columns per outer slice of `B_res`.
-    pub residual_blinding_cols: usize,
-    /// Columns hiding the pad image and one 64-coefficient row per claim coordinate.
-    pub pad_blinding_cols: usize,
-    /// Full response length, including public coordinates and zero padding.
-    pub n_z: usize,
-    /// Gaussian standard deviation `σ = ⌈4 B⌉`.
-    pub sigma: u32,
-    /// Squared Euclidean cap `H_z < q`.
-    pub z_l2_sq_bound: u128,
-    /// Coordinate cap `β_∞`.
-    pub z_linf_bound: u32,
-    /// Squared collision bound `WEAK_OPENING_FACTOR² * H_z` for the full response.
-    pub collision_l2_sq: u128,
-    /// Generated 169-bit Euclidean SIS table key used to certify `(inner_rank, outer_rank, rank_p)`.
-    pub sis_l2_key: SisL2TableKey,
-    /// Pre-certified exact-rational structured ternary projection plan.
-    pub projection: ProjectionPlan,
+    ring_dimension: usize,
+    inner_rank: usize,
+    outer_rank: usize,
+    rank_p: usize,
+    residual_blinding_cols: usize,
+    pad_blinding_cols: usize,
+    n_z: usize,
+    sigma: u32,
+    z_l2_sq_bound: u128,
+    z_linf_bound: u32,
+    collision_l2_sq: u128,
+    sis_l2_key: SisL2TableKey,
+    projection: ProjectionPlan,
 }
 
 impl AkitaZkL2Plan {
@@ -173,27 +215,25 @@ impl AkitaZkL2Plan {
         }
 
         let mut best: Option<Self> = None;
-        let mut last_err: Option<AkitaError> = None;
+        let mut errors = Vec::new();
         for d in [256usize, 512usize] {
             match solve_for_dimension(input, d, None) {
                 Ok(cand) => {
-                    let better = match best {
-                        None => true,
-                        Some(cur) => cand.selection_key() < cur.selection_key(),
-                    };
-                    if better {
+                    if best
+                        .as_ref()
+                        .is_none_or(|cur| cand.selection_key() < cur.selection_key())
+                    {
                         best = Some(cand);
                     }
                 }
-                Err(err) => {
-                    last_err = Some(err);
-                }
+                Err(err) => errors.push(format!("d={d}: {err}")),
             }
         }
         best.ok_or_else(|| {
-            last_err.unwrap_or_else(|| {
-                AkitaError::InvalidSetup("no feasible residual ring dimension in {256, 512}".into())
-            })
+            AkitaError::InvalidSetup(format!(
+                "no feasible residual ring dimension in {{256, 512}} ({})",
+                errors.join("; ")
+            ))
         })
     }
 
@@ -201,8 +241,12 @@ impl AkitaZkL2Plan {
     /// the block count times the cells per block. Count zero padding in the response
     /// length and SIS widths, but only live witness and pad digits in B².
     /// `pad_digits` includes the mask and operand constants, excluding blinding.
-    /// The committed ranks must cover the resulting collision bound.
+    /// The committed ranks must cover the resulting collision bound. When they
+    /// do not, the error names the range that `config`'s residual rank floor
+    /// covers if the response lies outside it
+    /// ([`AkitaZkConfig::check_residual_response`]).
     pub fn select_for_residual(
+        config: AkitaZkConfig,
         input: &AkitaZkL2Input,
         witness_len: usize,
         pad_digits: usize,
@@ -232,11 +276,90 @@ impl AkitaZkL2Plan {
         };
         let plan = solve_for_dimension(input, d, Some(layout))?;
         if plan.inner_rank != input.min_inner_rows / d || plan.outer_rank != outer_rank {
+            config.check_residual_response(input.modulus, d, plan.n_z, plan.z_linf_bound)?;
             return Err(AkitaError::InvalidSetup(
                 "committed residual ranks do not cover the transport collision bound".into(),
             ));
         }
         Ok(plan)
+    }
+
+    /// Selected residual ring dimension `d ∈ {128, 256, 512}`.
+    #[must_use]
+    pub const fn ring_dimension(&self) -> usize {
+        self.ring_dimension
+    }
+
+    /// Certified Euclidean Module-SIS output rank of `A_res` (at least 2).
+    #[must_use]
+    pub const fn inner_rank(&self) -> usize {
+        self.inner_rank
+    }
+
+    /// Certified Euclidean Module-SIS output rank of `B_res` (at least 2).
+    #[must_use]
+    pub const fn outer_rank(&self) -> usize {
+        self.outer_rank
+    }
+
+    /// Certified Euclidean Module-SIS output rank of `A_p` (at least 2).
+    #[must_use]
+    pub const fn rank_p(&self) -> usize {
+        self.rank_p
+    }
+
+    /// Hiding columns per outer slice of `B_res`.
+    #[must_use]
+    pub const fn residual_blinding_cols(&self) -> usize {
+        self.residual_blinding_cols
+    }
+
+    /// Columns hiding the pad image and one 64-coefficient row per claim coordinate.
+    #[must_use]
+    pub const fn pad_blinding_cols(&self) -> usize {
+        self.pad_blinding_cols
+    }
+
+    /// Full response length, including public coordinates and zero padding.
+    #[must_use]
+    pub const fn n_z(&self) -> usize {
+        self.n_z
+    }
+
+    /// Gaussian standard deviation `σ = ⌈4 B⌉`.
+    #[must_use]
+    pub const fn sigma(&self) -> u32 {
+        self.sigma
+    }
+
+    /// Squared Euclidean cap `H_z < q`.
+    #[must_use]
+    pub const fn z_l2_sq_bound(&self) -> u128 {
+        self.z_l2_sq_bound
+    }
+
+    /// Coordinate cap `β_∞`.
+    #[must_use]
+    pub const fn z_linf_bound(&self) -> u32 {
+        self.z_linf_bound
+    }
+
+    /// Squared collision bound `WEAK_OPENING_FACTOR² × H_z` for the full response.
+    #[must_use]
+    pub const fn collision_l2_sq(&self) -> u128 {
+        self.collision_l2_sq
+    }
+
+    /// Euclidean SIS table key that certifies the three ranks.
+    #[must_use]
+    pub const fn sis_l2_key(&self) -> SisL2TableKey {
+        self.sis_l2_key
+    }
+
+    /// Certified structured projection for the response.
+    #[must_use]
+    pub const fn projection(&self) -> ProjectionPlan {
+        self.projection
     }
 
     /// Total scalar rows across `(A_a, B_a, A_p)`.
@@ -250,13 +373,6 @@ impl AkitaZkL2Plan {
     const fn selection_key(&self) -> (usize, usize, usize) {
         (self.total_scalar_rows(), self.n_z, self.ring_dimension)
     }
-}
-
-pub(super) fn supported_claim_field(modulus: SisModulusProfileId, degree: usize) -> bool {
-    matches!(
-        (modulus, degree),
-        (SisModulusProfileId::Q128Offset6A23801F, 1) | (SisModulusProfileId::Q64Offset59, 2)
-    )
 }
 
 fn validate_input(input: &AkitaZkL2Input) -> Result<(), AkitaError> {
@@ -365,22 +481,27 @@ fn solve_for_dimension(
 
         // Only the constant coefficient of each operand polynomial can be
         // nonzero. All 64 coefficients still receive a Gaussian start.
-        // At most usize::MAX cells of magnitude ≤127 fit easily in u128.
-        let radix_bound = 1u128 << (BLINDING_LOG_BASIS - 1);
         let (witness_len, live_radix_cells) = match &layout {
             Some(l) => (
                 l.witness_len,
-                a_blinding_cells + l.pad_digits + p_blinding_cells,
+                checked::sum([a_blinding_cells, l.pad_digits, p_blinding_cells]),
             ),
             None => (
                 input.residual_witness_len,
-                radix_cells + input.operand_pad_cells / 64,
+                radix_cells.checked_add(input.operand_pad_cells / 64),
             ),
         };
-        let b_sq = witness_len as u128 * u128::from(input.residual_witness_abs_bound).pow(2)
-            + t_cells as u128 * u128::from(input.outer_digit_abs_bound).pow(2)
-            + live_radix_cells as u128 * radix_bound.pow(2);
-        let bounds = ResponseBounds::new(input.modulus.modulus(), n_z, b_sq)?;
+        let bounds = ResponseBounds::for_layout(
+            input.modulus.modulus(),
+            &ResponseLayout {
+                witness_digits: witness_len,
+                witness_abs_bound: input.residual_witness_abs_bound,
+                outer_digits: t_cells,
+                outer_digit_abs_bound: input.outer_digit_abs_bound,
+                radix_digits: live_radix_cells.ok_or_else(overflow)?,
+                n_z,
+            },
+        )?;
         let collision_l2_sq = u128::from(WEAK_OPENING_FACTOR)
             .pow(2)
             .checked_mul(bounds.z_l2_sq_bound)
@@ -399,10 +520,12 @@ fn solve_for_dimension(
             ))
         })?;
 
+        // Each outer slice of B_res commits its own blocks' digits and its
+        // own hiding columns.
         let width_a = input.residual_block_cells.div_ceil(d) as u64;
         let per_slice = input.residual_block_count.div_ceil(input.outer_slices);
         let b_cells = checked::product([per_slice, rows_a, input.outer_digits])
-            .and_then(|v| v.checked_add(a_blinding_cells))
+            .and_then(|v| v.checked_add(residual_blinding_cols.checked_mul(d)?))
             .ok_or_else(overflow)?;
         let p_cells = checked::sum([input.pad_cells, input.operand_pad_cells, p_blinding_cells])
             .ok_or_else(overflow)?;

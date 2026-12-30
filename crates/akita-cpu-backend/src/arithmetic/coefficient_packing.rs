@@ -1,8 +1,9 @@
 //! Shared checked construction for coefficient-packing backend kernels.
 
-use crate::opaque::{opening_data::OpeningData, SubringCoefficientPackingPlan};
+use crate::opaque::SubringCoefficientPackingPlan;
 use akita_error::{checked, AkitaError};
 use akita_types::FpExtEncoding;
+use akita_types::Secret;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{AdditiveGroup, ExtField, Field, MulBaseUnreduced, Unreduced};
 
@@ -81,7 +82,7 @@ pub(crate) fn coefficient_packing_partials_from_position_source<F, E, P, const D
     secret: bool,
     position_at: impl Fn(usize) -> Result<P, AkitaError> + Sync,
     coefficient: impl Fn(usize, usize, &P) -> F + Sync,
-) -> Result<OpeningData<Vec<F>>, AkitaError>
+) -> Result<Secret<Vec<F>>, AkitaError>
 where
     F: Field,
     E: ExtField<F> + FpExtEncoding<F> + MulBaseUnreduced<F>,
@@ -132,8 +133,7 @@ where
                 .min(point.num_positions_per_block())
                 .min(nonzero_positions.saturating_sub(first_position));
             let packed = if E::SUM_IS_EXACT {
-                let mut products =
-                    OpeningData::coordinates(zero_vec::<<E as Unreduced>::Product>(s)?, secret);
+                let mut products = Secret::new(zero_vec::<<E as Unreduced>::Product>(s)?, secret);
                 // Small strides expose more independent subring accumulators
                 // than products per accumulator. At larger strides, preserve
                 // contiguous source traversal and break the dependency chain
@@ -206,12 +206,12 @@ where
                         debug_assert_eq!(coefficient_index, D);
                     }
                 }
-                OpeningData::coordinates(
+                Secret::new(
                     products.iter().copied().map(E::reduce_product).collect(),
                     secret,
                 )
             } else {
-                let mut reduced = OpeningData::coordinates(zero_vec::<E>(s)?, secret);
+                let mut reduced = Secret::new(zero_vec::<E>(s)?, secret);
                 for (position_in_block, weights) in fused_weights
                     .chunks_exact(stride)
                     .take(live_in_block)
@@ -239,8 +239,7 @@ where
                 reduced
             };
 
-            let mut output_coordinates =
-                OpeningData::coordinates(zero_vec::<F>(partial_width)?, secret);
+            let mut output_coordinates = Secret::new(zero_vec::<F>(partial_width)?, secret);
             for (subring_index, coefficient) in packed.iter().enumerate() {
                 let coordinates = coefficient.ext_coords();
                 if coordinates.len() != geometry.extension_degree() {
@@ -261,7 +260,7 @@ where
             Ok(output_coordinates)
         })
         .collect::<Result<Vec<_>, AkitaError>>()?;
-    let mut output = OpeningData::coordinates(Vec::new(), secret);
+    let mut output = Secret::new(Vec::<F>::new(), secret);
     output.try_reserve_exact(output_len).map_err(|_| {
         AkitaError::InvalidInput(format!(
             "coefficient-packing output allocation failed for {output_len} elements"
@@ -295,6 +294,13 @@ mod tests {
     type F = Prime32Offset99;
     type E = FpExt4<F>;
     const D: usize = 256;
+
+    fn coordinates(partials: &[crate::opaque::SubringCoefficientPackingPartials<F>]) -> Vec<&[F]> {
+        partials
+            .iter()
+            .map(crate::opaque::SubringCoefficientPackingPartials::coordinates)
+            .collect()
+    }
 
     fn prepared_tables() -> SubringCoefficientPackingTables<E> {
         let geometry = SubringCoefficientPackingGeometry::try_new(4, D, 64).unwrap();
@@ -579,7 +585,7 @@ mod tests {
         let onehot_partials = CpuBackend::<F, E>::for_arithmetic_tests()
             .coefficient_packing_partials_batch(None, onehot_batch, plan)
             .unwrap();
-        assert_eq!(dense_partials, onehot_partials);
+        assert_eq!(coordinates(&dense_partials), coordinates(&onehot_partials));
 
         let repeated_refs = vec![&onehot; 8];
         let repeated_batch =
@@ -589,7 +595,7 @@ mod tests {
             .unwrap();
         assert!(repeated_partials
             .iter()
-            .all(|partials| partials == &dense_partials[0]));
+            .all(|partials| partials.coordinates() == dense_partials[0].coordinates()));
     }
 
     #[test]
@@ -700,7 +706,7 @@ mod tests {
         let onehot_partials = CpuBackend::<F, E>::for_arithmetic_tests()
             .coefficient_packing_partials_batch(None, onehot_batch, plan)
             .unwrap();
-        assert_eq!(dense_partials, onehot_partials);
+        assert_eq!(coordinates(&dense_partials), coordinates(&onehot_partials));
     }
 
     #[test]
@@ -772,7 +778,7 @@ mod tests {
             .coefficient_packing_partials_batch(None, dense_batch, plan)
             .unwrap();
 
-        assert_eq!(onehot_partials, dense_partials);
+        assert_eq!(coordinates(&onehot_partials), coordinates(&dense_partials));
     }
 
     #[test]
@@ -816,7 +822,10 @@ mod tests {
         let recursive_partials = CpuBackend::<F, E>::for_arithmetic_tests()
             .coefficient_packing_partials_batch(None, recursive_batch, plan)
             .unwrap();
-        assert_eq!(dense_partials, recursive_partials);
+        assert_eq!(
+            coordinates(&dense_partials),
+            coordinates(&recursive_partials)
+        );
     }
 
     #[test]

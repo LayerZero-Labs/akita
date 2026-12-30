@@ -540,7 +540,7 @@ mod tests {
             0,
         );
         let shape =
-            akita_types::SumcheckShape::new(rounds, EXTENSION_OPENING_REDUCTION_DEGREE).unwrap();
+            akita_params::SumcheckShape::new(rounds, EXTENSION_OPENING_REDUCTION_DEGREE).unwrap();
         emit_zero_sumcheck_rounds::<F, E, _>(
             &mut channel,
             E::zero(),

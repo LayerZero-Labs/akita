@@ -7,11 +7,10 @@ pub mod completion;
 pub mod error;
 pub mod gaussian;
 pub mod pad_commit;
+mod profile;
 mod secret;
 pub mod sigma;
 pub mod sumcheck;
-#[doc(hidden)]
-pub use secret::field_from_i64_ct;
 
 pub use backend::*;
 pub use completion::*;

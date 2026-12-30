@@ -11,7 +11,6 @@ mod eor_plans;
 mod fold_kernels;
 mod handles;
 pub(crate) mod lifecycle;
-pub(crate) mod opening_data;
 mod openings;
 pub(crate) mod operation_plans;
 mod owned;
@@ -310,7 +309,8 @@ where
             build_handle,
             fold_inputs,
             relation,
-            plan,
+            plan.logical_len(),
+            plan.commitment_ring_dimension(),
         )?;
         witness_handle.initialize_relation_plan(relation, &level)?;
         witness_handle.set_operation_binding(self.next_binding(parent_binding)?);

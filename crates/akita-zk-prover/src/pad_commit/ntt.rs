@@ -1,9 +1,14 @@
 use super::*;
+use akita_types::zk::Secret;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-pub(crate) trait CrtNttCoordinates: Sync + Sized {
+/// Signed coordinates that the prover's constant-time NTT matrix products
+/// accept: `i8` digits and `i32` masks and responses.
+pub trait CrtNttCoordinates: Sync + Sized {
+    /// Bound on the absolute value of a coordinate.
     const ABS_BOUND: u64;
+    /// Load one ring of coordinates into CRT-NTT form.
     fn assign<const D: usize, const N: usize>(
         input: &[Self; D],
         output: &mut CyclotomicCrtNtt<i32, N, D>,
@@ -30,18 +35,6 @@ impl CrtNttCoordinates for i32 {
         params: &CrtNttParamSet<i32, N, D>,
     ) {
         output.assign_centered_i32_ct(input, params);
-    }
-}
-
-struct NttScratch<const N: usize, const D: usize, B: AsMut<[CyclotomicCrtNtt<i32, N, D>]>>(B);
-
-impl<const N: usize, const D: usize, B: AsMut<[CyclotomicCrtNtt<i32, N, D>]>> Drop
-    for NttScratch<N, D, B>
-{
-    fn drop(&mut self) {
-        for value in self.0.as_mut() {
-            value.wipe();
-        }
     }
 }
 
@@ -79,16 +72,19 @@ pub(crate) fn apply_ring_matrix<
     }
 
     let accumulate = |start_col: usize, input: &[T]| {
-        let mut accs = NttScratch(vec![CyclotomicCrtNtt::<i32, N, D>::zero(); rows]);
-        let mut col_ntt = NttScratch([CyclotomicCrtNtt::<i32, N, D>::zero()]);
+        let mut accs = Secret::new(
+            vec![CyclotomicCrtNtt::<i32, N, D>::zero(); rows].into_boxed_slice(),
+            true,
+        );
+        let mut col_ntt = Secret::new(CyclotomicCrtNtt::<i32, N, D>::zero(), true);
         for (col, chunk) in (start_col..).zip(input.chunks_exact(D)) {
             T::assign(
                 chunk.try_into().expect("exact ring width"),
-                &mut col_ntt.0[0],
+                &mut col_ntt,
                 params,
             );
-            for (row, acc) in accs.0.iter_mut().enumerate() {
-                acc.add_assign_pointwise_mul(&matrix[row * cols + col], &col_ntt.0[0], params);
+            for (row, acc) in accs.iter_mut().enumerate() {
+                acc.add_assign_pointwise_mul(&matrix[row * cols + col], &col_ntt, params);
             }
         }
         accs
@@ -105,7 +101,7 @@ pub(crate) fn apply_ring_matrix<
                 .enumerate()
                 .map(|(shard, input)| accumulate(shard * cols_per_shard, input))
                 .reduce_with(|mut lhs, rhs| {
-                    for (dst, src) in lhs.0.iter_mut().zip(&rhs.0) {
+                    for (dst, src) in lhs.iter_mut().zip(rhs.iter()) {
                         dst.add_assign_reduced(src, params);
                     }
                     lhs
@@ -121,7 +117,7 @@ pub(crate) fn apply_ring_matrix<
     let accs = accumulate(0, coords);
 
     let mut out = Vec::with_capacity(rows * D);
-    for acc in &accs.0 {
+    for acc in accs.iter() {
         let mut ring = acc.to_ring_ct::<F>(params);
         out.extend_from_slice(ring.coefficients());
         crate::secret::wipe_fields(ring.coefficients_mut());

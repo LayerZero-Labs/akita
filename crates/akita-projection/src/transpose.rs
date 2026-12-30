@@ -84,7 +84,7 @@ use crate::plan::{ProjectionPlan, Q128_MODULUS, Q64_MODULUS};
 mod point;
 mod selectors;
 
-pub use point::{dot_product, eval_transpose_at_point};
+pub use point::eval_transpose_at_point;
 use selectors::{SelectorIndex, SelectorLuts};
 
 fn check_eval_inputs<F: Field>(plan: &ProjectionPlan, lambda: &[F]) -> Result<(), AkitaError> {
@@ -339,30 +339,6 @@ impl<F: Field + 'static, P: Borrow<Projection>, W: AsRef<[F]>> TransposeEvaluato
         }
         Ok(())
     }
-}
-
-/// Evaluate a slab `(Pi^T lambda)[slab_start..slab_start + out.len()]` directly
-/// from `seed`. The evaluator avoids allocating a full-domain vector.
-///
-/// For streaming many consecutive slabs in a fused sumcheck, prefer reusing a
-/// single [`TransposeEvaluator`] so cores and upper-layer contractions are not
-/// recomputed per slab.
-///
-/// # Errors
-///
-/// - Returns [`AkitaError::InvalidSetup`] if the characteristic of `F` differs
-///   from the plan's modulus.
-/// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != plan.num_outputs()`
-///   or `slab_start + out.len() > plan.domain_len()`.
-pub fn eval_transpose_slab<F: Field + 'static>(
-    plan: &ProjectionPlan,
-    seed: [u8; 32],
-    lambda: &[F],
-    slab_start: usize,
-    out: &mut [F],
-) -> Result<(), AkitaError> {
-    let mut eval = TransposeEvaluator::from_seed(*plan, seed, lambda)?;
-    eval.eval_slab(slab_start, out)
 }
 
 #[cfg(test)]

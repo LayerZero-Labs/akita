@@ -13,9 +13,11 @@ pub struct SigmaVerifierState<F: Field> {
 /// (`\rho`, PoW check, `cm(t_fm)`, 1-bit work gate `W = 0`, and challenge `c`)
 /// over a [`CheckedTranscript`].
 ///
-/// Before calling, bind the public statement with
-/// [`akita_zk_common::absorb_sigma_statement`] using the same inputs as the prover.
-/// This checks only the transcript prefix. The response still needs a completion proof.
+/// It first binds the statement with
+/// [`akita_zk_common::absorb_sigma_statement`]: the pad setup seed, σ from
+/// `params`, `pad_payload` and `residual`, which is present exactly when the
+/// relation has a cut-level residual. This checks only the transcript
+/// prefix. The response still needs a completion proof.
 ///
 /// # Errors
 ///
@@ -24,7 +26,9 @@ pub struct SigmaVerifierState<F: Field> {
 pub fn verify_sigma_transcript<F, E, T, const D1: usize, const D2: usize, const N: usize>(
     relation: &ResidualRelation<E>,
     pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
-    has_residual: bool,
+    params: &SigmaParams,
+    pad_payload: &[F],
+    residual: Option<&ResidualCommitment<F, E>>,
     message: &SigmaProofMessage<F>,
     transcript: &mut T,
 ) -> Result<SigmaVerifierState<E>, ZkError>
@@ -42,13 +46,20 @@ where
     // 1. Replay rho with PoW check.
     let ell = compute_aggregation_ell(relation, pad_setup.params().num_operand_pads)?;
     let rho_pow_bits = aggregation_rho_pow_bits(ell);
-    transcript.append_bytes(SIGMA_TRANSCRIPT_DOMAIN);
+    absorb_sigma_statement::<F, E>(
+        transcript,
+        &pad_setup.seed(),
+        params.sigma(),
+        pad_payload,
+        residual,
+    );
     transcript
         .check_public_grind(rho_pow_bits, message.rho_pow_nonce)
         .map_err(|_| ZkError::TranscriptRejected)?;
     let rho = FieldTranscript::<E>::challenge_vector(transcript, ell)
         .map_err(|_| ZkError::ChallengeRejected)?;
-    let quadratic = CompiledResidualQuadratic::compile(relation, pad_setup, has_residual, &rho)?;
+    let quadratic =
+        CompiledResidualQuadratic::compile(relation, pad_setup, residual.is_some(), &rho)?;
 
     // 2. Absorb cm(t_fm) and attempt_nonce; verify 1-bit work gate W == 0 and decode c.
     transcript.append_values(&message.cm_t_fm);

@@ -112,7 +112,7 @@ where
         level,
         0,
     );
-    let shape = crate::sumcheck::SumcheckShape::new(
+    let shape = akita_params::SumcheckShape::new(
         max_tail_vars,
         akita_params::EXTENSION_OPENING_REDUCTION_DEGREE,
     )?;

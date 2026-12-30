@@ -18,16 +18,16 @@ use akita_config::TrustedScheduleCatalog;
 use akita_params::zk::{AdmittedZkSchedule, ResidualGeometry};
 use akita_params::OpeningScheduleSelection;
 use akita_transcript::{CommitmentDigest, ProverChannel};
-use akita_types::zk::{ImageCompressor, SecretFieldVec};
+use akita_types::zk::{ImageCompressor, Secret, Wipe};
 use akita_types::{
-    check_range_leaf, AkitaSetupDescriptor, MaskedOpeningClaims, MaskedProverChannel,
-    ProverGrinding,
+    check_range_leaf, AkitaSetupDescriptor, BoundMaskedClaims, FoldedStage2Weights,
+    MaskedProverChannel, ProverGrinding,
 };
 use jolt_field::AdditiveGroup;
 use jolt_poly::{Point, HIGH_TO_LOW};
 use jolt_zk::masking::{CommittedPads, ValuesDomain};
 use std::borrow::Cow;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 /// What the masked prefix hands the residual back end at the cut: the opening
 /// of the residual commitment `u_res`, `[B | B′](t_hat_res, r_res) = u_res` with
@@ -38,19 +38,27 @@ use zeroize::{Zeroize, Zeroizing};
 /// The digit alphabets come from the schedule's [`ResidualGeometry`], which
 /// also places the public spans of `w_k` and the opening rows for the
 /// Σ-protocol.
-pub struct ResidualOpening<F, E> {
+///
+/// The fields are public because the residual back end takes this value
+/// apart field by field. Every secret field holds a buffer that wipes on
+/// drop, so a buffer moved out keeps wiping.
+pub struct ResidualOpening<F, E: Copy> {
     /// The last masked level.
     pub cut_level: u32,
     /// The evaluation point ([`akita_types::residual_point`]).
     pub point: Point<HIGH_TO_LOW, E>,
-    /// `w̃_k(point)`, the cut level's witness evaluation.
-    pub witness_eval: E,
+    /// `w̃_k(point)`, the cut level's witness evaluation and the value of the
+    /// residual relation's `Witness(0)`, as one secret value that wipes on
+    /// drop.
+    pub witness_eval: Secret<Vec<E>>,
     /// `u_res`, the raw outer commitment.
     pub residual_commitment: Vec<F>,
     /// `cm(u_res)`, the cut level's message for `u_res`.
     pub residual_payload: Vec<F>,
-    /// Public Stage 2 oracle weights, in level order, if the backend exports them.
-    pub stage2_oracle_weights: Option<Vec<akita_types::Stage2OracleWeights<E>>>,
+    /// The Stage 2 oracle weights from the folded tables, if the backend
+    /// exports them. Only this prover may pass them to
+    /// `AkitaVerifier::lower_proved_masked_prefix`.
+    pub stage2_oracle_weights: Option<FoldedStage2Weights<E>>,
     /// The short signed witness returned by the same `compression.compress(u_res)`
     /// call that produced [`Self::residual_payload`].
     pub u_res_compression_witness: Zeroizing<Vec<i8>>,
@@ -72,6 +80,7 @@ pub struct ResidualOpening<F, E> {
 
 /// Drop guard around `jolt_zk::masking::ValuesDomain` so accumulated secret
 /// auxiliary values wipe on early error and unwind as well as normal drop.
+/// [`Secret`] cannot hold the domain: its claim checks grow the values.
 struct WipingValuesDomain<E: Copy> {
     inner: ValuesDomain<E>,
 }
@@ -86,16 +95,14 @@ impl<E: Copy> WipingValuesDomain<E> {
         Self { inner }
     }
 
-    fn into_secret(mut self) -> SecretFieldVec<E> {
-        let values = std::mem::take(&mut self.inner.auxiliary);
-        SecretFieldVec::from_vec(values)
+    fn into_secret(mut self) -> Secret<Vec<E>> {
+        Secret::new(std::mem::take(&mut self.inner.auxiliary), true)
     }
 }
 
 impl<E: Copy> Drop for WipingValuesDomain<E> {
     fn drop(&mut self) {
-        self.inner.auxiliary.clear();
-        self.inner.auxiliary.spare_capacity_mut().zeroize();
+        self.inner.auxiliary.wipe();
     }
 }
 
@@ -169,10 +176,10 @@ impl<F: Field> SuccessorPayload<F> for CutPayload<'_, F> {
 /// sending every witness-dependent message masked by `pads` on `state`, and
 /// stops after the cut level's Stage 2.
 ///
-/// `openings` are the statement claims as affine forms over the pads, in
-/// group order; each must decode under `pads` to the claim in `opening`. The
-/// result is the cut's [`ResidualOpening`] and Akita's auxiliary values in a
-/// wiping [`SecretFieldVec`], in slot order: the Stage-1 leaf check's one
+/// `masked` holds the statement claims that [`akita_types::mask_and_bind_claims`]
+/// bound into `state` right after `pads` absorbed the pad commitment; each
+/// must decode under `pads` to the claim in `opening`. The result is the cut's [`ResidualOpening`] and Akita's auxiliary values in a
+/// wiping [`Secret`], in slot order: the Stage-1 leaf check's one
 /// auxiliary slot per masked level.
 ///
 /// The cut level sends `u_res` as its compression under `compression`, the
@@ -185,7 +192,7 @@ impl<F: Field> SuccessorPayload<F> for CutPayload<'_, F> {
 /// [`AkitaError::InvalidSetup`] or [`AkitaError::UnsupportedSchedule`] if the
 /// selected schedule is not an admitted zero-knowledge schedule,
 /// [`AkitaError::InvalidInput`] if `opening` carries a nonempty setup batch
-/// or `openings` do not decode to the claims,
+/// or `masked` does not decode to the claims,
 /// [`AkitaError::Internal`] on a caught prover panic, and the fold prover's
 /// errors otherwise.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -195,7 +202,7 @@ pub fn prove_masked_prefix<Cfg, B, O>(
     backend: &B,
     prefixes: &SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
     opening: SelectedProverOpeningData<'_, Cfg::ExtField, B::CommitmentHandle, Cfg::Field>,
-    openings: &MaskedOpeningClaims<Cfg::ExtField>,
+    masked: &BoundMaskedClaims<Cfg::ExtField>,
     pads: &mut CommittedPads<Cfg::ExtField, O>,
     state: &mut ProverChannel,
     compression: &dyn ImageCompressor<Cfg::Field>,
@@ -203,7 +210,7 @@ pub fn prove_masked_prefix<Cfg, B, O>(
 ) -> Result<
     (
         ResidualOpening<Cfg::Field, Cfg::ExtField>,
-        SecretFieldVec<Cfg::ExtField>,
+        Secret<Vec<Cfg::ExtField>>,
     ),
     crate::FoldResponseError,
 >
@@ -245,8 +252,7 @@ where
                 AkitaError::UnsupportedSchedule("a zero-knowledge cut at the root".into()).into(),
             );
         }
-        let geometry =
-            ResidualGeometry::new(admitted, <Cfg::Field as CanonicalEncoding>::MODULUS_BITS)?;
+        let geometry = ResidualGeometry::new(admitted)?;
         let image_len = geometry.commitment_len()?;
         let expected_payload_len = compression.payload_len(image_len)?;
         if expected_payload_len > akita_types::MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS {
@@ -255,6 +261,7 @@ where
             )
             .into());
         }
+        let openings = masked.openings();
         let base_pads = pads.layout().auxiliary.start;
         let entry_cursor = pads.mask(&[])?.0.start;
         if entry_cursor > base_pads {
@@ -280,7 +287,7 @@ where
                 .into());
             }
         }
-        let mut decoded = SecretFieldVec::with_capacity(openings.len());
+        let mut decoded = Secret::new(Vec::<Cfg::ExtField>::with_capacity(openings.len()), true);
         for form in openings {
             decoded.push(form.evaluate(pads.pads(), &[])?);
         }
@@ -394,10 +401,13 @@ where
             ResidualOpening {
                 cut_level,
                 point: akita_types::residual_point(public.sumcheck_challenges, w_k.len()),
-                witness_eval: public.opening,
+                witness_eval: Secret::new(vec![public.opening], true),
                 residual_commitment: residual_commitment.coeffs().to_vec(),
                 residual_payload,
-                stage2_oracle_weights: oracle_weights.into_iter().collect(),
+                stage2_oracle_weights: oracle_weights
+                    .into_iter()
+                    .collect::<Option<Vec<_>>>()
+                    .map(FoldedStage2Weights::from_folded_tables),
                 u_res_compression_witness,
                 w_k,
                 w_k_log_basis: geometry.witness_log_basis,
@@ -422,8 +432,7 @@ impl<F: Field, E: Field, M, W> ProveLevelOutput<F, E, M, W> {
         } = self.range_leaf.as_ref().ok_or_else(|| {
             AkitaError::Internal("a masked level has no Stage-1 leaf check".into())
         })?;
-        check_range_leaf(values, leaf, *range_image, *claim)?;
-        Ok(())
+        check_range_leaf(values, leaf, *range_image, *claim).map_err(akita_types::zk::zk_error)
     }
 }
 

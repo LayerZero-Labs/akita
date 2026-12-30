@@ -32,41 +32,6 @@ impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningD
         handles: Vec<H>,
         schedules: &TrustedScheduleCatalog<Cfg>,
     ) -> Result<Self, AkitaError> {
-        Self::from_committed_claims_selecting::<Cfg>(claims, handles, |profile| {
-            Ok(schedules.resolve_profiles(profile, 0)?.selection())
-        })
-    }
-
-    /// Pair committed claims with a row the caller already chose, such as the
-    /// row at one cut level in a catalog that holds several.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the claims and handles disagree, or when
-    /// `selection` is not a catalog row for the claims' profiles without an
-    /// accumulated setup prefix.
-    pub fn from_committed_claims_with_selection<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
-        claims: OpeningClaims<'a, E, CommittedGroup<F>>,
-        handles: Vec<H>,
-        schedules: &TrustedScheduleCatalog<Cfg>,
-        selection: OpeningScheduleSelection,
-    ) -> Result<Self, AkitaError> {
-        Self::from_committed_claims_selecting::<Cfg>(claims, handles, |profile| {
-            let row = schedules.resolve_selection(selection)?;
-            if row.profiles() != profile || row.schedule().root_accumulated_setup_prefix_len != 0 {
-                return Err(AkitaError::InvalidInput(
-                    "selected schedule row does not open the committed profiles".into(),
-                ));
-            }
-            Ok(selection)
-        })
-    }
-
-    fn from_committed_claims_selecting<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
-        claims: OpeningClaims<'a, E, CommittedGroup<F>>,
-        handles: Vec<H>,
-        select: impl FnOnce(&CommittedGroupBatchProfile) -> Result<OpeningScheduleSelection, AkitaError>,
-    ) -> Result<Self, AkitaError> {
         let claims = ProverClaims::new(claims, Cfg::IS_ZK);
         if claims.num_groups() != handles.len() {
             return Err(AkitaError::InvalidInput(
@@ -80,7 +45,7 @@ impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningD
                 .map(|group| *group.commitment().profile())
                 .collect(),
         )?;
-        let selection = select(&profile)?;
+        let selection = schedules.resolve_profiles(&profile, 0)?.selection();
         let opening_layout = claims.committed_layout()?;
         for ((layout, handle), claim) in opening_layout
             .groups()

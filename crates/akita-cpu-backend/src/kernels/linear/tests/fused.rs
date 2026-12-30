@@ -176,7 +176,7 @@ fn fused_split_eq_q128_cyclic_i8_chunks_before_crt_wrap() {
         acc
     });
 
-    assert_eq!(d_rows, vec![expected]);
+    assert_eq!(&d_rows[..], &[expected]);
 }
 
 #[test]

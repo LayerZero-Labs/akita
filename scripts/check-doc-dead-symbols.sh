@@ -14,7 +14,18 @@ if ! command -v rg >/dev/null 2>&1; then
   exit 2
 fi
 
+removed_sumcheck_patterns=(
+  '\bakita-sumcheck([^\w-]|$)'
+  '\bakita_sumcheck\b'
+  '\badvance_eq_factored_claim\b'
+  '\bSumcheckRoundResult\b'
+  '\bSplitEqEvals\b'
+  '\bGruenSplitEq\b'
+  '\bPreparedLinearQRecovery\b'
+)
+
 dead_patterns=(
+  "${removed_sumcheck_patterns[@]}"
   'CpuBackend::with_resource_limits'
   'commit_scratch_bytes_per_worker'
   'DEFAULT_COMMIT_SCRATCH_BYTES_PER_WORKER'
@@ -33,6 +44,7 @@ dead_patterns=(
 pattern="$(IFS='|'; echo "${dead_patterns[*]}")"
 
 removed_api_patterns=(
+  "${removed_sumcheck_patterns[@]}"
   'CommitmentExecutionSchedule'
   'CommitmentRoundStep'
   'InnerOuterRouteKind'

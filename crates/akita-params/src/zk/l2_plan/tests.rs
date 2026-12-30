@@ -141,15 +141,25 @@ fn rejects_invalid_geometry_and_out_of_table_collisions() {
         ));
     }
 
-    // The width still fits, but 1536² H_z exceeds the 2^84 table.
+    // The width still fits, but 1536² H_z exceeds the 2^84 table. The
+    // dimension search reports the failure at both dimensions.
     let large = AkitaZkL2Input {
         residual_witness_len: 1 << 25,
         residual_witness_abs_bound: 32,
         ..input
     };
-    assert!(
-        matches!(AkitaZkL2Plan::select(&large), Err(AkitaError::InvalidSetup(msg)) if msg.contains("collision_l2_sq"))
-    );
+    assert!(matches!(
+        AkitaZkL2Plan::select(&large),
+        Err(AkitaError::InvalidSetup(msg)) if msg.contains("collision_l2_sq")
+    ));
+    assert!(matches!(
+        AkitaZkL2Plan::select(&AkitaZkL2Input {
+            ring_dimension: None,
+            ..large
+        }),
+        Err(AkitaError::InvalidSetup(msg))
+            if msg.contains("collision_l2_sq") && msg.contains("d=256: ") && msg.contains("d=512: ")
+    ));
 }
 
 #[test]
@@ -221,6 +231,11 @@ fn q64_extension_certifies_single_limb_response_at_each_dimension() {
     }
 }
 
+/// Configuration whose residual rank floor `fixed_residual_input` uses.
+fn fixed_residual_config() -> AkitaZkConfig {
+    AkitaZkConfig::new(3, 7, 256).unwrap()
+}
+
 fn fixed_residual_input() -> AkitaZkL2Input {
     let mut input = headline_k3_input(Some(256));
     input.min_inner_rows = 3 * 256;
@@ -233,7 +248,9 @@ fn fixed_residual_charges_only_live_digits_but_keeps_the_full_response() {
     let input = fixed_residual_input();
     let witness = input.residual_witness_len - 1024;
     let pads = input.pad_cells + input.operand_pad_cells / 64 - 96;
-    let plan = AkitaZkL2Plan::select_for_residual(&input, witness, pads, 4).unwrap();
+    let plan =
+        AkitaZkL2Plan::select_for_residual(fixed_residual_config(), &input, witness, pads, 4)
+            .unwrap();
     let base = AkitaZkL2Plan::select(&input).unwrap();
     assert_eq!(plan.outer_rank, 4);
     assert_eq!(
@@ -253,7 +270,10 @@ fn fixed_residual_charges_only_live_digits_but_keeps_the_full_response() {
         (witness, pads, 1),
         (witness, pads, 2),
     ] {
-        assert!(AkitaZkL2Plan::select_for_residual(&input, w, p, rank).is_err());
+        assert!(
+            AkitaZkL2Plan::select_for_residual(fixed_residual_config(), &input, w, p, rank)
+                .is_err()
+        );
     }
 }
 
@@ -272,7 +292,13 @@ fn fixed_residual_requires_padded_length_to_match_block_capacity() {
             ..input
         };
         assert!(matches!(
-            AkitaZkL2Plan::select_for_residual(&invalid, padded - 1024, pads, 4),
+            AkitaZkL2Plan::select_for_residual(
+                fixed_residual_config(),
+                &invalid,
+                padded - 1024,
+                pads,
+                4
+            ),
             Err(AkitaError::InvalidSetup(_))
         ));
     }
@@ -283,7 +309,7 @@ fn fixed_residual_rejects_missing_dimension_partial_rows_and_overflow() {
     let input = fixed_residual_input();
     let witness = input.residual_witness_len;
     let pads = input.pad_cells + input.operand_pad_cells / 64;
-    AkitaZkL2Plan::select_for_residual(&input, witness, pads, 4).unwrap();
+    AkitaZkL2Plan::select_for_residual(fixed_residual_config(), &input, witness, pads, 4).unwrap();
     for invalid in [
         AkitaZkL2Input {
             ring_dimension: None,
@@ -303,8 +329,47 @@ fn fixed_residual_rejects_missing_dimension_partial_rows_and_overflow() {
         },
     ] {
         assert!(matches!(
-            AkitaZkL2Plan::select_for_residual(&invalid, witness, pads, 4),
+            AkitaZkL2Plan::select_for_residual(fixed_residual_config(), &invalid, witness, pads, 4),
             Err(AkitaError::InvalidSetup(_))
         ));
     }
+}
+
+#[test]
+fn fixed_residual_rejects_an_inner_rank_below_the_collision_bound() {
+    // The headline layout needs rank 3 at d = 256. A committed A_res of
+    // rank 2 is a whole number of rows and meets the rank-two minimum, so
+    // only the certification of the ranks rejects it.
+    let input = AkitaZkL2Input {
+        min_inner_rows: 2 * 256,
+        ..fixed_residual_input()
+    };
+    let witness = input.residual_witness_len;
+    let pads = input.pad_cells + input.operand_pad_cells / 64;
+    assert!(matches!(
+        AkitaZkL2Plan::select_for_residual(fixed_residual_config(), &input, witness, pads, 4),
+        Err(AkitaError::InvalidSetup(message)) if message.contains("do not cover")
+    ));
+}
+
+#[test]
+fn fixed_residual_rejects_a_response_outside_the_floor_range() {
+    // At the largest witness digit the response cap exceeds the signed
+    // 20-bit range that the Q128 floor at D = 7 covers. D = 8 takes its
+    // floor from the coefficient-bound table and covers any response.
+    let input = AkitaZkL2Input {
+        residual_witness_abs_bound: 127,
+        ..fixed_residual_input()
+    };
+    let witness = input.residual_witness_len;
+    let pads = input.pad_cells + input.operand_pad_cells / 64;
+    assert!(matches!(
+        AkitaZkL2Plan::select_for_residual(fixed_residual_config(), &input, witness, pads, 4),
+        Err(AkitaError::InvalidSetup(message)) if message.contains("rank floor covers")
+    ));
+    let d8 = AkitaZkConfig::new(3, 8, 256).unwrap();
+    assert!(!matches!(
+        AkitaZkL2Plan::select_for_residual(d8, &input, witness, pads, 4),
+        Err(AkitaError::InvalidSetup(message)) if message.contains("rank floor covers")
+    ));
 }

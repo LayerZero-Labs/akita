@@ -7,7 +7,9 @@ mod steps;
 mod tests;
 
 use super::AkitaZkProverError;
-use akita_params::zk::transport::{MAX_TRANSPORT_COORDINATES, MAX_TRANSPORT_SIGMA};
+use akita_params::zk::transport::{
+    MAX_TRANSPORT_COORDINATES, MAX_TRANSPORT_SIGMA, MIN_TRANSPORT_SIGMA,
+};
 use akita_zk_common::sigma::{ChallengeLift, Label, RingLayout};
 use passes::Windows;
 use rand_core::RngCore;
@@ -44,7 +46,7 @@ impl TransportSampler {
         }
         if end != s.len()
             || !(1..=MAX_TRANSPORT_COORDINATES).contains(&end)
-            || !(4..=MAX_TRANSPORT_SIGMA).contains(&sigma)
+            || !(MIN_TRANSPORT_SIGMA..=MAX_TRANSPORT_SIGMA).contains(&sigma)
         {
             return Err(invalid());
         }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::secret::{wipe_fields, SecretFields};
-use akita_types::zk::ImageCompressor;
+use akita_types::zk::Secret;
 use jolt_field::ExtField;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -9,12 +9,13 @@ fn sample_uniform_field_rng<F: Field + CanonicalEncoding, R: RngCore + CryptoRng
     rng: &mut R,
     modulus: u128,
 ) -> F {
-    let mut buf = [0u8; 16];
+    // The accepted draw is a secret mask coefficient.
+    let mut buf = Secret::new([0u8; 16], true);
     let bits = u128::BITS - (modulus - 1).leading_zeros();
     let mask = u128::MAX >> (u128::BITS - bits);
     loop {
         rng.fill_bytes(&mut buf[..bits.div_ceil(8) as usize]);
-        let raw = u128::from_le_bytes(buf) & mask;
+        let raw = u128::from_le_bytes(*buf) & mask;
         if raw < modulus {
             return F::from_u128_reduced(raw);
         }
@@ -63,13 +64,6 @@ impl<F: Field + CanonicalEncoding, E: Field> PadOpening<F, E> {
     #[must_use]
     pub fn pad_digits(&self) -> &[i8] {
         &self.witness_digits[..self.params.const_op_digit_offset()]
-    }
-
-    /// Slice of `const_ops` digits (`operand_pad_cols * ring_dim`).
-    #[inline]
-    #[must_use]
-    pub fn const_op_digits(&self) -> &[i8] {
-        &self.witness_digits[self.params.const_op_digit_offset()..self.params.mask_g_digit_offset()]
     }
 
     /// Slice of `dig(g)` digits (`g_mask_cols * ring_dim`).
@@ -272,19 +266,15 @@ where
 
         // 4. Compute the pad commitment image and the cross-term L r_p = stride_0(A_{p,extra} r_p).
         let mut raw_image = SecretFields::new(
-            setup
-                .apply_a_p_i8(&witness_digits)
-                .map_err(|e| ZkError::Whiteout(Box::new(e)))?,
+            apply_a_p(setup, &witness_digits[..]).map_err(|e| ZkError::Whiteout(Box::new(e)))?,
         );
         let cross_term_image = SecretFields::new(
-            setup
-                .apply_l_i8(&witness_digits[params.blinding_digit_offset()..])
+            apply_l(setup, &witness_digits[params.blinding_digit_offset()..])
                 .map_err(|e| ZkError::Whiteout(Box::new(e)))?,
         );
 
         // 5. Compress the image into D2 field elements before transferring ownership.
-        let compressed = PreparedCompression(setup.compression())
-            .compress(&raw_image)
+        let compressed = compress_image(setup.compression(), &raw_image)
             .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
         let payload = PadPayload {
             payload: compressed.payload.clone(),

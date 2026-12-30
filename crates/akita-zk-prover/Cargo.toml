@@ -41,6 +41,7 @@ zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 akita-zk-common.workspace = true
 
 [dev-dependencies]
+akita-zk-common = { workspace = true, features = ["test-support"] }
 akita-zk-verifier.workspace = true
 rand_chacha = { version = "0.3" }
 
@@ -71,6 +72,8 @@ parallel = [
   "jolt-field/parallel",
 ]
 simd = ["akita-projection/simd"]
+# Record the Sigma attempt count and phase timings for benchmarks.
+profiling = []
 
 [lints]
 workspace = true

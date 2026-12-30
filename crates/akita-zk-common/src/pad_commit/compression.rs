@@ -5,8 +5,8 @@ use super::*;
 /// planes to `R_D2`. Both profiles produce a 256-byte commitment.
 pub struct TwoLevelBinaryCompression<
     F: Field + CanonicalEncoding,
-    const D1: usize = COMPRESSION_D1,
-    const D2: usize = COMPRESSION_D2,
+    const D1: usize = { <crate::Q128Profile as crate::AkitaZkProfile>::COMPRESSION_D1 },
+    const D2: usize = { <crate::Q128Profile as crate::AkitaZkProfile>::COMPRESSION_D2 },
     const N: usize = Q128_NUM_PRIMES,
 > {
     image_len: usize,
@@ -103,24 +103,22 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         })
     }
 
-    pub fn k1_ntt(&self) -> &PreparedMatrix<D1, N> {
-        self.k1_ntt.get_or_init(|| {
-            let prefix = self
-                .expanded
-                .shared_matrix()
-                .ring_view::<D1>(1, self.k1_prefix_width)
-                .expect("validated shared compression prefix");
-            PreparedMatrix::new(prefix.as_slice(), self.primes)
-        })
+    pub fn k1_ntt(&self) -> Result<&PreparedMatrix<D1, N>, AkitaError> {
+        prepare_cached(
+            &self.k1_ntt,
+            || {
+                Ok(self
+                    .expanded
+                    .shared_matrix()
+                    .ring_view::<D1>(1, self.k1_prefix_width)?
+                    .as_slice())
+            },
+            self.primes,
+        )
     }
 
-    pub fn k2_ntt(&self) -> &PreparedMatrix<D2, N> {
-        self.k2_ntt.get_or_init(|| {
-            PreparedMatrix::new(
-                self.k2_rings().expect("validated compression view"),
-                self.primes,
-            )
-        })
+    pub fn k2_ntt(&self) -> Result<&PreparedMatrix<D2, N>, AkitaError> {
+        prepare_cached(&self.k2_ntt, || self.k2_rings(), self.primes)
     }
 
     /// The compression maps all view the same offset-zero coefficient stream.
@@ -212,58 +210,8 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         Ok(out)
     }
 
-    /// Apply the transpose of `G_1` to `weights` (length `output_len`), returning a
-    /// length `128 * output_len` vector over `F`.
-    pub fn apply_g1_transpose<E: Field>(weights: &[E]) -> Result<Vec<E>, AkitaError> {
-        let field_bits = usize::try_from(F::MODULUS_BITS)
-            .map_err(|_| AkitaError::InvalidSetup("field bit width overflow".into()))?;
-        let out_len = weights
-            .len()
-            .checked_mul(field_bits)
-            .ok_or_else(|| AkitaError::InvalidSetup("gadget transpose length overflow".into()))?;
-        #[cfg(feature = "parallel")]
-        if out_len >= (1 << 15) {
-            use rayon::prelude::*;
-            const PANEL_BITS: usize = 8;
-            let mut out = vec![E::zero(); out_len];
-            let mut powers = Vec::with_capacity(field_bits.div_ceil(PANEL_BITS));
-            let mut power = E::one();
-            let panel_scale = E::from_u64(1 << PANEL_BITS);
-            for _ in (0..field_bits).step_by(PANEL_BITS) {
-                powers.push(power);
-                power *= panel_scale;
-            }
-            out.par_chunks_mut(PANEL_BITS * weights.len())
-                .zip(powers)
-                .for_each(|(panel, scale)| {
-                    let (first, rest) = panel.split_at_mut(weights.len());
-                    for (dst, &weight) in first.iter_mut().zip(weights) {
-                        *dst = weight * scale;
-                    }
-                    let mut prev = first;
-                    for plane in rest.chunks_exact_mut(weights.len()) {
-                        for (dst, &value) in plane.iter_mut().zip(prev.iter()) {
-                            *dst = value + value;
-                        }
-                        prev = plane;
-                    }
-                });
-            return Ok(out);
-        }
-        let mut out = Vec::with_capacity(out_len);
-        if field_bits > 0 {
-            out.extend_from_slice(weights);
-        }
-        for _ in 1..field_bits {
-            let start = out.len() - weights.len();
-            for i in start..out.len() {
-                out.push(out[i] + out[i]);
-            }
-        }
-        Ok(out)
-    }
-
-    /// Add the scaled transpose of `G_1` in bit-major order.
+    /// Add `scale` times the transpose of `G_1` applied to `weights` into
+    /// `out`, in bit-major order (`out.len() == F::MODULUS_BITS * weights.len()`).
     pub fn add_g1_transpose<E: Field>(
         weights: &[E],
         scale: E,
@@ -316,11 +264,12 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
     /// Apply the transpose of `K_1` (`1 × w_1` over `R_32`) to 32 field weights,
     /// returning length `xi1_len` weights over `F`.
     pub fn apply_k1_transpose(&self, weights: &[F; D1]) -> Result<Vec<F>, AkitaError> {
+        let k1 = self.k1_ntt()?;
         eval_ring_mat_transpose_ntt(
-            &self.k1_ntt().rings[..self.map1.input_width()],
+            &k1.rings[..self.map1.input_width()],
             1,
             self.map1.input_width(),
-            &self.k1_ntt().params,
+            &k1.params,
             weights,
         )
     }
@@ -328,13 +277,8 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
     /// Apply the transpose of `K_2` (`1 × 256` over `R_16`) to 16 field weights,
     /// returning length `xi2_len` weights over `F`.
     pub fn apply_k2_transpose(&self, weights: &[F; D2]) -> Result<Vec<F>, AkitaError> {
-        eval_ring_mat_transpose_ntt(
-            &self.k2_ntt().rings,
-            1,
-            self.map2.input_width(),
-            &self.k2_ntt().params,
-            weights,
-        )
+        let k2 = self.k2_ntt()?;
+        eval_ring_mat_transpose_ntt(&k2.rings, 1, self.map2.input_width(), &k2.params, weights)
     }
 
     /// Succinct verifier MLE evaluation of `K_1^T weights` placed at `offset`
@@ -385,44 +329,14 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
 }
 
 impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>
-    ImageCompression<F> for TwoLevelBinaryCompression<F, D1, D2, N>
+    TwoLevelBinaryCompression<F, D1, D2, N>
 {
-    fn payload_len(&self, image_len: usize) -> Result<usize, AkitaError> {
-        self.check_image_len(image_len)?;
-        Ok(D2)
-    }
-
-    fn witness_len(&self, image_len: usize) -> Result<usize, AkitaError> {
-        self.check_image_len(image_len)?;
-        Ok(self.xi1_len() + self.xi2_len())
-    }
-
-    fn reconstruct(&self, image_len: usize, witness: &[i8]) -> Result<Vec<F>, AkitaError> {
-        self.check_image_len(image_len)?;
-        let expected = self.xi1_len() + self.xi2_len();
-        if witness.len() != expected {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: witness.len(),
-            });
-        }
-        Self::apply_g1(image_len, &witness[..self.xi1_len()])
-    }
-
-    fn reconstruct_transpose(&self, image_len: usize, weights: &[F]) -> Result<Vec<F>, AkitaError> {
-        self.check_image_len(image_len)?;
-        if weights.len() != image_len {
-            return Err(AkitaError::InvalidSize {
-                expected: image_len,
-                actual: weights.len(),
-            });
-        }
-        let mut out = Self::apply_g1_transpose(weights)?;
-        out.resize(self.xi1_len() + self.xi2_len(), F::zero());
-        Ok(out)
-    }
-
-    fn check(&self, image_len: usize, payload: &[F], witness: &[i8]) -> Result<(), AkitaError> {
+    /// Check that `(payload, witness)` compresses an image of `image_len`
+    /// elements: `witness = [xi_1 || xi_2]` has entries in `{-1, 0}`,
+    /// `K_1 xi_1 == G_1 xi_2` and `K_2 xi_2 == payload`. The protocol proves
+    /// this relation inside the completion argument; this direct check is the
+    /// reference for tests.
+    pub fn check(&self, image_len: usize, payload: &[F], witness: &[i8]) -> Result<(), AkitaError> {
         self.check_image_len(image_len)?;
         let xi1_len = self.xi1_len();
         let xi2_len = self.xi2_len();
@@ -445,6 +359,20 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
             return Err(AkitaError::InvalidProof);
         }
         Ok(())
+    }
+}
+
+impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>
+    ImageCompression<F> for TwoLevelBinaryCompression<F, D1, D2, N>
+{
+    fn payload_len(&self, image_len: usize) -> Result<usize, AkitaError> {
+        self.check_image_len(image_len)?;
+        Ok(D2)
+    }
+
+    fn witness_len(&self, image_len: usize) -> Result<usize, AkitaError> {
+        self.check_image_len(image_len)?;
+        Ok(self.xi1_len() + self.xi2_len())
     }
 }
 

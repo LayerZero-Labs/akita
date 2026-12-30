@@ -54,92 +54,32 @@ pub enum FoldProbeOutcome<FoldHandle> {
     },
 }
 
-/// Storage for per-group scalar openings: plain `Vec` on clear proofs (zero
-/// wipe overhead) and a wiping [`akita_types::SecretFieldVec`] on masked/ZK
-/// proofs.
-pub(crate) enum ScalarOpeningsBuf<E: Copy> {
-    Clear(Vec<E>),
-    Secret(akita_types::SecretFieldVec<E>),
-}
-
-impl<E: Copy> Clone for ScalarOpeningsBuf<E> {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Clear(values) => Self::Clear(values.clone()),
-            Self::Secret(values) => {
-                Self::Secret(akita_types::SecretFieldVec::from_vec(values.to_vec()))
-            }
-        }
-    }
-}
-
-impl<E: Copy> ScalarOpeningsBuf<E> {
-    pub(crate) fn clear(values: Vec<E>) -> Self {
-        Self::Clear(values)
-    }
-
-    pub(crate) fn secret(values: Vec<E>) -> Self {
-        Self::Secret(akita_types::SecretFieldVec::from_vec(values))
-    }
-
-    pub(crate) fn as_slice(&self) -> &[E] {
-        match self {
-            Self::Clear(values) => values.as_slice(),
-            Self::Secret(values) => values.as_slice(),
-        }
-    }
-
-    pub(crate) fn mark_secret(&mut self) {
-        if let Self::Clear(values) = self {
-            let owned = std::mem::take(values);
-            *self = Self::Secret(akita_types::SecretFieldVec::from_vec(owned));
-        }
-    }
-
-    pub(crate) fn zeroize(&mut self) {
-        match self {
-            Self::Clear(values) => {
-                use zeroize::Zeroize;
-                values.clear();
-                values.spare_capacity_mut().zeroize();
-            }
-            Self::Secret(values) => {
-                *values = akita_types::SecretFieldVec::with_capacity(0);
-            }
-        }
-    }
-}
-
 /// Scalar openings paired with a private prepared-opening handle.
 pub struct PreparedGroupOpening<E: Field, OpeningHandle> {
-    scalar_openings: ScalarOpeningsBuf<E>,
+    scalar_openings: akita_types::Secret<Vec<E>>,
     opening_handle: OpeningHandle,
 }
 
 impl<E: Field, OpeningHandle> PreparedGroupOpening<E, OpeningHandle> {
-    pub fn new(scalar_openings: Vec<E>, opening_handle: OpeningHandle) -> Self {
+    /// Pair scalar openings with their handle. Secret openings wipe on drop.
+    pub fn new(
+        scalar_openings: akita_types::Secret<Vec<E>>,
+        opening_handle: OpeningHandle,
+    ) -> Self {
         Self {
-            scalar_openings: ScalarOpeningsBuf::clear(scalar_openings),
-            opening_handle,
-        }
-    }
-
-    /// Construct a prepared opening whose scalar openings wipe on drop.
-    pub fn new_secret(scalar_openings: Vec<E>, opening_handle: OpeningHandle) -> Self {
-        Self {
-            scalar_openings: ScalarOpeningsBuf::secret(scalar_openings),
+            scalar_openings,
             opening_handle,
         }
     }
 
     /// Borrow the scalar openings without changing their storage policy.
     pub fn scalar_openings(&self) -> &[E] {
-        self.scalar_openings.as_slice()
+        &self.scalar_openings
     }
 
     /// Whether the scalar openings use wiping secret storage.
-    pub const fn is_secret(&self) -> bool {
-        matches!(self.scalar_openings, ScalarOpeningsBuf::Secret(_))
+    pub fn is_secret(&self) -> bool {
+        self.scalar_openings.is_secret()
     }
 
     /// Borrow the private opening handle mutably without taking apart or
@@ -148,34 +88,15 @@ impl<E: Field, OpeningHandle> PreparedGroupOpening<E, OpeningHandle> {
         &mut self.opening_handle
     }
 
-    /// Map the private opening handle while keeping scalar opening storage
-    /// (clear or wiping secret) intact without cloning.
-    pub fn map_opening_handle<T>(
-        self,
-        f: impl FnOnce(OpeningHandle) -> T,
-    ) -> PreparedGroupOpening<E, T> {
-        PreparedGroupOpening {
-            scalar_openings: self.scalar_openings,
-            opening_handle: f(self.opening_handle),
-        }
-    }
-
     /// Consume the message and return its private handle.
     pub fn into_opening_handle(self) -> OpeningHandle {
         self.opening_handle
     }
 
-    /// Overwrite and clear the scalar opening evaluations across their full
-    /// capacity.
-    pub(crate) fn zeroize_scalar_openings(&mut self) {
-        self.scalar_openings.zeroize();
-    }
-
-    /// Consume the message after wiping its scalar openings, returning its
-    /// private handle.
-    pub(crate) fn into_opening_handle_zeroizing(mut self) -> OpeningHandle {
-        self.zeroize_scalar_openings();
-        self.opening_handle
+    /// Wipe the scalar openings on drop from now on, even if the backend
+    /// returned them as clear.
+    pub(crate) fn mark_secret(&mut self) {
+        self.scalar_openings.mark_secret();
     }
 }
 

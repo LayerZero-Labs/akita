@@ -6,6 +6,7 @@ pub mod field_reduction;
 mod fold_sites;
 pub mod instance_descriptor;
 mod l2_sites;
+mod masked_claims;
 pub mod ntt_cache;
 pub mod opening_claims;
 pub mod proof;
@@ -17,9 +18,6 @@ mod stage_checks;
 mod subring_coefficient_packing;
 pub mod sumcheck;
 pub mod trace_weight;
-pub use akita_transcript::{
-    field_digest, receive_field_digest, send_field_digest, FIELD_DIGEST_BYTES,
-};
 mod transcript_grinding;
 pub use eor_sites::{eor_final_claims, eor_prefix, EorPrefix, EOR_SUMCHECK_INVOCATION};
 pub use extension_opening_reduction::{
@@ -39,6 +37,9 @@ pub use instance_descriptor::{
     TranscriptGrindingBinding,
 };
 pub use l2_sites::{l2_prefix, l2_virtual_evaluations};
+#[cfg(feature = "prover")]
+pub use masked_claims::mask_and_bind_claims;
+pub use masked_claims::{bind_masked_claims, BoundMaskedClaims};
 pub use ntt_cache::{
     build_riscv64_scalar_q128_cache_artifact, centered_quotient_requires_i16_tail,
     centered_quotient_requires_i16_tail_for_field, crt_profile_selectable,
@@ -101,16 +102,16 @@ pub use setup_contribution::{
 pub use stage1_sites::{stage1_child_claims, stage1_range_image};
 pub use stage2_sites::stage2_w_eval;
 pub use stage3_sites::{stage3_claim, stage3_prefix_eval, stage3_public_slot};
-pub use stage_checks::{check_range_leaf, check_stage2_oracle, RangeLeaf, Stage2OracleWeights};
+pub use stage_checks::{
+    check_range_leaf, check_stage2_oracle, FoldedStage2Weights, RangeLeaf, Stage2OracleWeights,
+};
 pub use subring_coefficient_packing::{
     PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables,
 };
 pub use sumcheck::{
-    uniform_sumcheck_shape, verifier_sumcheck_error, verify_eq_factored_sumcheck,
-    verify_eq_factored_sumcheck_rounds, verify_sumcheck, verify_sumcheck_rounds,
-    EqFactoredSumcheckProof, EqFactoredSumcheckProofShape, SumcheckInstanceVerifier, SumcheckProof,
-    SumcheckProofShape, SumcheckProverChannel, SumcheckRole, SumcheckRoundResult, SumcheckShape,
-    SumcheckVerifierChannel, MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS,
+    verify_eq_factored_sumcheck, verify_eq_factored_sumcheck_rounds, verify_sumcheck,
+    verify_sumcheck_rounds, EqFactoredSumcheckProof, SumcheckInstanceVerifier, SumcheckProof,
+    SumcheckProverChannel, SumcheckRole, SumcheckVerifierChannel,
 };
 pub use trace_weight::{
     ensure_trace_stage2_supported, prepare_evaluation_trace_group_parameters,
@@ -147,14 +148,14 @@ pub use setup_contribution::{
 };
 pub mod setup_claims;
 pub mod zk;
-#[cfg(feature = "prover")]
-pub use zk::SecretFieldVec;
 pub use zk::{CompressedImage, ImageCompression, ImageCompressor};
+#[cfg(feature = "prover")]
+pub use zk::{Secret, Wipe};
 
 /// The statement claims of a zero-knowledge opening's masked root, in group
-/// order: each an affine form over the committed pads, built by the caller
-/// (such as Jolt's masked stage-8 claims). They replace the clear evaluations
-/// a clear root absorbs.
+/// order: each an affine form over the committed pads. They replace the clear
+/// evaluations a clear root absorbs. The masked prefix prover and verifier
+/// take them as [`BoundMaskedClaims`], after the transcript bound them.
 pub type MaskedOpeningClaims<F> = Vec<jolt_zk::masking::AffineRow<F>>;
 
 /// The residual witness's evaluation point at a zero-knowledge cut: the cut

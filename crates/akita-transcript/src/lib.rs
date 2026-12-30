@@ -10,11 +10,7 @@ mod grinding;
 mod logging;
 mod proof_stream;
 
-#[cfg(not(any(
-    feature = "transcript-blake2b",
-    feature = "transcript-keccak",
-    feature = "fallback-keccak"
-)))]
+#[cfg(not(any(feature = "transcript-blake2b", feature = "transcript-keccak")))]
 compile_error!("enable exactly one transcript backend: transcript-blake2b or transcript-keccak");
 
 #[cfg(all(feature = "transcript-blake2b", feature = "transcript-keccak"))]
@@ -44,9 +40,8 @@ pub use proof_stream::{
     COMMITMENT_DIGEST_TAG, CONTEXT_DOMAIN, PROTOCOL_TAG, PROTOCOL_VERSION,
     SITE_FAMILY_EXTENSION_OPENING_REDUCTION, SITE_FAMILY_FOLD_BINDING, SITE_FAMILY_FOLD_CHALLENGE,
     SITE_FAMILY_INSTANCE, SITE_FAMILY_NEXT_WITNESS, SITE_FAMILY_OPENING_PAYLOAD,
-    SITE_FAMILY_PHYSICAL_L2, SITE_FAMILY_RESPONSE, SITE_FAMILY_ROOT_STATEMENT, SITE_FAMILY_STAGE1,
-    SITE_FAMILY_STAGE2, SITE_FAMILY_STAGE3, SITE_FAMILY_SUMCHECK, SITE_FAMILY_TERMINAL,
-    STANDALONE_SESSION_TAG,
+    SITE_FAMILY_PHYSICAL_L2, SITE_FAMILY_ROOT_STATEMENT, SITE_FAMILY_STAGE1, SITE_FAMILY_STAGE2,
+    SITE_FAMILY_STAGE3, SITE_FAMILY_SUMCHECK, SITE_FAMILY_TERMINAL, STANDALONE_SESSION_TAG,
 };
 pub use proof_stream::{field_digest, receive_field_digest, send_field_digest, FIELD_DIGEST_BYTES};
 #[cfg(feature = "prover")]
@@ -58,10 +53,7 @@ pub use spongefish::{Encoding, FromNarg};
 pub type TranscriptSponge = jolt_transcript::Blake2b512;
 
 /// Sponge backend selected by the active transcript feature.
-#[cfg(all(
-    not(feature = "transcript-blake2b"),
-    any(feature = "transcript-keccak", feature = "fallback-keccak")
-))]
+#[cfg(feature = "transcript-keccak")]
 pub type TranscriptSponge = spongefish::instantiations::Keccak;
 
 /// Prover end of the proof channel. The prover's private coins come from

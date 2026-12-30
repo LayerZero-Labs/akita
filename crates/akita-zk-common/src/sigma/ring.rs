@@ -1,14 +1,24 @@
 use super::*;
 
 /// Multiply an `R_D` slice of field elements by `c(Y^{D/64})` in `R_D`.
-#[must_use]
+///
+/// # Errors
+///
+/// Returns [`AkitaError::InvalidInput`] unless `ring_dim` is a nonzero
+/// multiple of 64 and `elems` holds whole `R_D` rings.
 pub fn mul_r64_challenge_on_rd_field<F: Field>(
     c_dense: &[i8; CHALLENGE_RING_DIM],
     ring_dim: usize,
     elems: &[F],
-) -> Vec<F> {
-    debug_assert_eq!(ring_dim % CHALLENGE_RING_DIM, 0);
-    debug_assert_eq!(elems.len() % ring_dim, 0);
+) -> Result<Vec<F>, AkitaError> {
+    if ring_dim == 0
+        || !ring_dim.is_multiple_of(CHALLENGE_RING_DIM)
+        || !elems.len().is_multiple_of(ring_dim)
+    {
+        return Err(AkitaError::InvalidInput(
+            "invalid R_64 challenge ring layout".into(),
+        ));
+    }
     let stride = ring_dim / CHALLENGE_RING_DIM;
     let num_rings = elems.len() / ring_dim;
     let mut out = vec![F::zero(); elems.len()];
@@ -29,17 +39,20 @@ pub fn mul_r64_challenge_on_rd_field<F: Field>(
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Apply the transpose of `M_c: v -> c(Y^{D/64}) * v` on `R_D` (equivalently
 /// multiplying each `R_D` ring by `\sigma_{-1}(c)(Y^{D/64})`).
-#[must_use]
+///
+/// # Errors
+///
+/// See [`mul_r64_challenge_on_rd_field`].
 pub fn mul_r64_challenge_transpose_on_rd_field<F: Field>(
     c_dense: &[i8; CHALLENGE_RING_DIM],
     ring_dim: usize,
     weights: &[F],
-) -> Vec<F> {
+) -> Result<Vec<F>, AkitaError> {
     let mut c_conj = [0i8; CHALLENGE_RING_DIM];
     c_conj[0] = c_dense[0];
     for k in 1..CHALLENGE_RING_DIM {

@@ -42,6 +42,17 @@ fn negacyclic_key(extent: usize) -> NttCacheKey {
     NttCacheKey::from_matrix_shape(D, 1, extent, NttTransformDomain::Negacyclic).unwrap()
 }
 
+fn assert_same_rows<G: jolt_field::Field, const RING_D: usize>(
+    streamed: &crate::opaque::plans::RingSwitchRelationRows<G, RING_D>,
+    cached: &crate::opaque::plans::RingSwitchRelationRows<G, RING_D>,
+) {
+    assert_eq!(streamed.d_negacyclic, cached.d_negacyclic);
+    assert_eq!(&streamed.d_cyclic[..], &cached.d_cyclic[..]);
+    assert_eq!(streamed.d_cyclic.is_secret(), cached.d_cyclic.is_secret());
+    assert_eq!(streamed.b_cyclic, cached.b_cyclic);
+    assert_eq!(streamed.a_quotients, cached.a_quotients);
+}
+
 #[test]
 fn ring_switch_cache_limit_defaults_and_boundaries() {
     let default = CpuBackend::<F, F>::for_arithmetic_tests();
@@ -71,25 +82,30 @@ fn configured_ring_switch_routes_preserve_relation_rows() {
         e_hat: &e_hat,
         t_hat: &t_hat,
     };
-    let plan = RingSwitchRelationPlan {
-        n_d: 2,
-        n_b: 2,
-        n_a: 0,
-        log_basis_open: 2,
-        log_basis_outer: 3,
-        d_secret: false,
-        b_secret: None,
-    };
+    for d_secret in [false, true] {
+        let plan = RingSwitchRelationPlan {
+            n_d: 2,
+            n_b: 2,
+            n_a: 0,
+            log_basis_open: 2,
+            log_basis_outer: 3,
+            d_secret,
+            b_secret: None,
+        };
 
-    let cached = cached_backend
-        .relation_rows(&cached_prepared, source, plan)
-        .expect("cached relation rows");
-    let streamed = streamed_backend
-        .relation_rows(&streamed_prepared, source, plan)
-        .expect("streamed relation rows");
+        let cached = cached_backend
+            .relation_rows(&cached_prepared, source, plan)
+            .expect("cached relation rows");
+        let streamed = streamed_backend
+            .relation_rows(&streamed_prepared, source, plan)
+            .expect("streamed relation rows");
 
-    assert_eq!(streamed, cached);
-    assert_eq!(cached.d_negacyclic.len(), plan.n_d);
+        assert_same_rows(&streamed, &cached);
+        assert_eq!(cached.d_negacyclic.len(), plan.n_d);
+        // Secret D digits keep the cyclic rows, which yield the D
+        // quotients, in wiping storage on both routes.
+        assert_eq!(cached.d_cyclic.is_secret(), d_secret);
+    }
     assert!(!cached_prepared
         .shared_ntt_cache_metrics()
         .unwrap()
@@ -177,13 +193,13 @@ fn configured_ring_switch_routes_reject_malformed_active_roles() {
         d_secret: false,
         b_secret: None,
     };
-    assert_eq!(
-        streamed_backend
+    assert_same_rows(
+        &streamed_backend
             .relation_rows(&streamed_prepared, valid_a, valid_plan)
             .unwrap(),
-        cached_backend
+        &cached_backend
             .relation_rows(&cached_prepared, valid_a, valid_plan)
-            .unwrap()
+            .unwrap(),
     );
 }
 
@@ -224,7 +240,7 @@ fn cached_and_streamed_routes_share_acceptance_across_crt_bounds() {
             cached.is_ok(),
             "route acceptance differs at centered bound {centered_bound}"
         );
-        assert_eq!(streamed.unwrap(), cached.unwrap());
+        assert_same_rows(&streamed.unwrap(), &cached.unwrap());
     }
     assert!(streamed_prepared
         .shared_ntt_cache_metrics()
