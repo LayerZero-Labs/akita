@@ -711,6 +711,9 @@ fn definition(group: &str) -> Option<&'static str> {
             "+7-capped without +5: no evaluation-trace filter at 256 or 512",
         ),
         "+7-capped-kept1" => Some("+7-capped with the catalog's root kept as shipped"),
+        "+7-capped-planner-kept1" => Some(
+            "+7-capped-planner with the catalog's root kept as shipped",
+        ),
         "+7-capped-planner" => Some(
             "+7-capped with every level limited to the production planner's offers: digit bases at most 2^8 and its every-level response digits",
         ),
@@ -742,9 +745,11 @@ fn status(group: &str) -> &'static str {
         "typical" | "typical-i8" => "heuristic",
         "+4" => "not-adopted",
         "+6+root" | "+7-capped-proved" | "+7-capped-code-filters" => "ablation",
-        "+7-capped-scan" | "+7-capped-resident" | "+7-capped-kept1" | "+7-capped-planner" => {
-            "sensitivity"
-        }
+        "+7-capped-scan"
+        | "+7-capped-resident"
+        | "+7-capped-kept1"
+        | "+7-capped-planner"
+        | "+7-capped-planner-kept1" => "sensitivity",
         "+7+e0" | "+6-untied" | "+5-packed-kept" | "A+6" | "recommended+6" => "proposed",
         _ => "sensitivity",
     }
@@ -829,6 +834,15 @@ fn study_runs(case: usize, kept_max: usize) -> Vec<Run> {
         push(
             "+7-capped-planner",
             Axes {
+                planner_offers: true,
+                ..capped(stack)
+            },
+            identity,
+        );
+        push(
+            "+7-capped-planner-kept1",
+            Axes {
+                prefix: CatalogPrefix::DigitRange(1),
                 planner_offers: true,
                 ..capped(stack)
             },

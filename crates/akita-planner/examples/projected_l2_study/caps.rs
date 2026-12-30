@@ -59,13 +59,36 @@ impl Caps {
         matches!(self, Self::Shifted { fields: true, .. })
     }
 
-    /// Squared norm of the balanced digits of `cells / digits` field scalars.
+    /// Whether a shifted field segment of radix `2^log_basis` stores a carry plane past its
+    /// canonical depth, as the production planner does
+    /// (`akita_params::shifted_field_segment_digits`): exactly where `log2 b` divides the
+    /// field width, for `b >= 4`, at the 128- and 64-bit fields.
+    pub(crate) fn field_carry_plane(self, field_bits: u32, log_basis: u32) -> bool {
+        self.shifts_fields() && log_basis >= 2 && field_bits % log_basis == 0
+    }
+
+    /// The digit planes a field segment of radix `2^log_basis` stores: its canonical depth,
+    /// and one carry plane more where [`Self::field_carry_plane`].
+    pub(crate) fn field_stored_digits(self, field_bits: u32, log_basis: u32) -> usize {
+        digits_for(field_bits, log_basis)
+            + usize::from(self.field_carry_plane(field_bits, log_basis))
+    }
+
+    /// Squared norm of the balanced digits of `cells / digits` field scalars, `digits` the
+    /// planes [`Self::field_stored_digits`] stores.
     pub(crate) fn field_digits(self, field_bits: u32, log_basis: u32, cells: f64) -> SegmentNorm {
         if self.is_typical() {
             return self.digits(log_basis, cells);
         }
         let digits = digits_for(field_bits, log_basis);
         let basis = f64::from(log_basis).exp2();
+        if self.field_carry_plane(field_bits, log_basis) {
+            // The production carry-plane form: `digits` balanced lower planes after the
+            // shift, and a carry plane in `{-1, 0, 1}`, the envelope `n (digits u_b + 1)`.
+            let per_scalar = digits as f64 * (basis * basis + 2.0) / 12.0 + 1.0;
+            let cap = cells / (digits + 1) as f64 * per_scalar;
+            return SegmentNorm { energy: cap, cap };
+        }
         let per_scalar = if self.shifts_fields() {
             // Shift on fixed integer lifts: the lower planes reach the
             // uniform value, the top digit moves by at most one past its range `[-D, D]`.
@@ -83,6 +106,10 @@ impl Caps {
     /// Largest absolute value of one field-scalar digit: the top digit's bound, or a lower
     /// plane's `b/2` when there is more than one plane.
     pub(crate) fn field_cell_bound(self, field_bits: u32, log_basis: u32) -> f64 {
+        if self.field_carry_plane(field_bits, log_basis) {
+            // A carry plane holds `{-1, 0, 1}`; the lower planes are balanced.
+            return f64::from(log_basis - 1).exp2();
+        }
         let shift = if self.shifts_fields() { 1.0 } else { 0.0 };
         let top = field_top_digit(field_bits, log_basis) + shift;
         if digits_for(field_bits, log_basis) == 1 {

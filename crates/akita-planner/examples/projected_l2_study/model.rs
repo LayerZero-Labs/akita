@@ -228,7 +228,8 @@ pub(crate) struct Axes {
     /// slices, digit bases and payload mode, and the terminal's ring and positions.
     pub(crate) catalog_shapes: bool,
     /// Every level takes only the forms the production planner's every-level placement
-    /// offers: digit bases at most `2^8` (`MAX_I8_LOG_BASIS`) and the response digits of
+    /// offers: digit bases at most `2^8` (`MAX_I8_LOG_BASIS`), filtered draws at ring
+    /// dimension 128 and below, and the response digits of
     /// `ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS` (one digit, two planes of radix
     /// `2^4`, `2^5` or `2^6`, four planes of radix `2^2`, `2^5` or `2^6`).
     pub(crate) planner_offers: bool,
@@ -313,7 +314,7 @@ impl Axes {
                 ""
             },
             if self.planner_offers {
-                " planner-offers(bases<=2^8, every-level response digits)"
+                " planner-offers(bases<=2^8, filters<=128, every-level response digits)"
             } else {
                 ""
             },
@@ -1106,6 +1107,9 @@ pub(crate) fn ceil_log2(value: usize) -> u32 {
     value.max(1).next_power_of_two().trailing_zeros()
 }
 
+/// The largest ring dimension the production planner draws filtered challenges at.
+const PLANNER_MAX_FILTER_RING: usize = 128;
+
 pub(crate) fn digits_for(field_bits: u32, log_basis: u32) -> usize {
     field_bits.div_ceil(log_basis) as usize
 }
@@ -1126,6 +1130,10 @@ impl Model {
     /// The filter offered for `geometry`'s draw, and whether it keeps the production shell.
     fn offered_filter(&self, geometry: &Geometry) -> Option<(Family, bool)> {
         let ring = geometry.ring();
+        // The production planner filters draws at ring dimension 128 and below.
+        if self.axes.planner_offers && ring > PLANNER_MAX_FILTER_RING {
+            return None;
+        }
         let production = unfiltered_family(ring)?;
         let filter = filter_family(ring, self.axes.opnorm, geometry.subring.is_some())?;
         let same_shell =
@@ -1642,20 +1650,12 @@ impl Model {
             }
         })?;
 
-        let digits_t = digits_for(field.bits, log_basis_t);
-        let digits_e = digits_for(field.bits, log_basis_e);
-        let partial_width = geometry
-            .subring
-            .map_or(geometry.d_a, |subring| field.claim_ext_degree * subring);
-        let e_cells = blocks * digits_e * partial_width;
-        let t_cells = blocks * n_a * digits_t * geometry.d_a;
         // Level 0's `ê` keeps its worst-case envelope unless `level0_e_shift` shifts it.
         let e_caps = if index == 0 && !self.axes.level0_e_shift {
             caps.without_shift()
         } else {
             caps
         };
-        let e_norm = e_caps.field_digits(field.bits, log_basis_e, e_cells as f64);
         // The root inner-image digits are fixed at commitment time: their shift is part of
         // the root commitment, or absent when the root commitment carries none.
         let root_unshifted = index == 0 && self.axes.root.unshifted();
@@ -1664,6 +1664,15 @@ impl Model {
         } else {
             caps
         };
+        // A shifted segment stores a carry plane where the production planner does.
+        let digits_t = t_caps.field_stored_digits(field.bits, log_basis_t);
+        let digits_e = e_caps.field_stored_digits(field.bits, log_basis_e);
+        let partial_width = geometry
+            .subring
+            .map_or(geometry.d_a, |subring| field.claim_ext_degree * subring);
+        let e_cells = blocks * digits_e * partial_width;
+        let t_cells = blocks * n_a * digits_t * geometry.d_a;
+        let e_norm = e_caps.field_digits(field.bits, log_basis_e, e_cells as f64);
         let mut t_norm = t_caps.field_digits(field.bits, log_basis_t, t_cells as f64);
         if index == 0 && self.axes.root == RootPin::InnerBasisSetupRandom && !caps.is_typical() {
             let basis = f64::from(log_basis_t).exp2();
