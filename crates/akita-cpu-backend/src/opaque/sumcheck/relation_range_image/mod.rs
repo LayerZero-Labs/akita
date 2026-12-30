@@ -342,7 +342,7 @@ pub(crate) fn accumulate_relation_eval_coeffs_signed<E: Field + Unreduced>(
     accum_small_signed::<E>(rel, 2, dp, dw);
 }
 
-/// Fused relation, structured-linear, and range-image sumcheck prover.
+/// Fused relation, structured-linear, and digit-range sumcheck prover.
 ///
 /// Holds one witness state shared by the digit-range, relation, and structured-linear
 /// terms. The compact prefix is materialized once into the folded field suffix.
