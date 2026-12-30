@@ -1,0 +1,76 @@
+fp128 d=64 rank=4 blocks=6 (31,11) d_t=8 L2
+   residual trials 10000, filtered challenges: gate failures 2, 95% upper bound 6.29e-04
+   response trials 300: ||z||^2 > S on 0, ||f||^2 > R on 0, both on 0
+   arithmetic trials 6: scheduled variant carry and wrap, Rice parameter 3, payload mean 285 max 288 bytes, planner estimate 288, budget 1376; max |Q| 8 of 27; max |f| 4893 of 29245; wrap differences checked 108
+   variants: carry and wrap: cap 116, max 19, 8.91 bits, budget 1376
+fp128 d=64 rank=4 blocks=6 (31,11) d_t=10 L2
+   residual trials 10000, filtered challenges: gate failures 3, 95% upper bound 7.75e-04
+   response trials 300: ||z||^2 > S on 0, ||f||^2 > R on 0, both on 0
+   arithmetic trials 6: scheduled variant carry and wrap, Rice parameter 3, payload mean 286 max 289 bytes, planner estimate 288, budget 1376; max |Q| 8 of 27; max |f| 22064 of 116978; wrap differences checked 108
+   variants: carry and wrap: cap 116, max 22, 8.93 bits, budget 1376
+fp128 d=64 rank=4 blocks=7 (31,11) d_t=9 L2
+   residual trials 10000, filtered challenges: gate failures 1, 95% upper bound 4.74e-04
+   response trials 300: ||z||^2 > S on 0, ||f||^2 > R on 0, both on 0
+   arithmetic trials 6: scheduled variant carry and wrap, Rice parameter 3, payload mean 289 max 293 bytes, planner estimate 288, budget 1440; max |Q| 9 of 27; max |f| 13143 of 63175; wrap differences checked 108
+   variants: carry and wrap: cap 125, max 26, 9.04 bits, budget 1440
+fp32 d=128 rank=8 blocks=5 (31,0) d_t=9 L2
+   residual trials 10000, filtered challenges: gate failures 0, 95% upper bound 3.00e-04
+   response trials 300: ||z||^2 > S on 0, ||f||^2 > R on 0, both on 0
+   arithmetic trials 6: scheduled variant carry, Rice parameter 2, payload mean 506 max 510 bytes, planner estimate 512, budget 8704; max |Q| 6 of 16; max |f| 6640 of 63955; wrap differences checked 0
+   variants: carry: cap 130, max 13, 3.95 bits, budget 8704
+fp32 d=128 rank=7 blocks=5 (31,0) d_t=8 L2
+   residual trials 10000, filtered challenges: gate failures 0, 95% upper bound 3.00e-04
+   response trials 300: ||z||^2 > S on 0, ||f||^2 > R on 0, both on 0
+   arithmetic trials 6: scheduled variant carry, Rice parameter 2, payload mean 450 max 453 bytes, planner estimate 448, budget 7392; max |Q| 6 of 16; max |f| 3293 of 30068; wrap differences checked 0
+   variants: carry: cap 126, max 13, 4.01 bits, budget 7392
+fp32 d=128 rank=7 blocks=7 (31,0) d_t=7 L2
+   residual trials 10000, filtered challenges: gate failures 3, 95% upper bound 7.75e-04
+   response trials 300: ||z||^2 > S on 0, ||f||^2 > R on 0, both on 0
+   arithmetic trials 6: scheduled variant carry, Rice parameter 2, payload mean 482 max 485 bytes, planner estimate 448, budget 8848; max |Q| 6 of 16; max |f| 2041 of 17789; wrap differences checked 0
+   variants: carry: cap 153, max 17, 4.30 bits, budget 8848
+fp32 d=128 rank=6 blocks=7 (31,0) d_t=6 L2
+   residual trials 10000, filtered challenges: gate failures 1, 95% upper bound 4.74e-04
+   response trials 300: ||z||^2 > S on 0, ||f||^2 > R on 0, both on 0
+   arithmetic trials 6: scheduled variant carry, Rice parameter 3, payload mean 436 max 437 bytes, planner estimate 480, budget 4128; max |Q| 6 of 16; max |f| 1167 of 8292; wrap differences checked 0
+   variants: carry: cap 156, max 17, 4.54 bits, budget 4128
+fp64 d=64 rank=8 blocks=5 (31,11) d_t=8 L2
+   residual trials 10000, filtered challenges: gate failures 1, 95% upper bound 4.74e-04
+   response trials 300: ||z||^2 > S on 0, ||f||^2 > R on 0, both on 0
+   arithmetic trials 6: scheduled variant carry, Rice parameter 3, payload mean 299 max 301 bytes, planner estimate 320, budget 2624; max |Q| 10 of 27; max |f| 5362 of 36204; wrap differences checked 0
+   variants: carry: cap 150, max 22, 4.67 bits, budget 2624
+fp64 d=64 rank=8 blocks=6 (31,11) d_t=9 L2
+   residual trials 10000, filtered challenges: gate failures 1, 95% upper bound 4.74e-04
+   response trials 300: ||z||^2 > S on 0, ||f||^2 > R on 0, both on 0
+   arithmetic trials 6: scheduled variant carry, Rice parameter 3, payload mean 306 max 308 bytes, planner estimate 320, budget 2816; max |Q| 9 of 27; max |f| 10906 of 79319; wrap differences checked 0
+   variants: carry: cap 160, max 21, 4.78 bits, budget 2816
+fp128 d=64 rank=4 blocks=6 (31,11) d_t=24 L2
+   residual trials 10000, filtered challenges: gate failures 1, 95% upper bound 4.74e-04
+   response trials 300: ||z||^2 > S on 0, ||f||^2 > R on 0, both on 0
+   arithmetic trials 6: scheduled variant carry, Rice parameter 8, payload mean 326 max 329 bytes, planner estimate 320, budget 1024; max |Q| 9 of 27; max |f| 374449761 of 1916572056; wrap differences checked 0
+   variants: carry: cap 2982, max 962, 10.19 bits, budget 1024
+fp128 d=64 rank=5 blocks=22 (31,10) d_t=4 Linf
+   residual trials 3000, unfiltered challenges: gate failures 0, 95% upper bound 9.98e-04
+   arithmetic trials 6: scheduled variant carry and wrap, Rice parameter 4, payload mean 427 max 429 bytes, planner estimate 440, budget 840; max |Q| 9 of 26; max |f| 628 of 1100; wrap differences checked 104
+   variants: carry and wrap: cap 70, max 39, 10.67 bits, budget 840
+fp32 d=128 rank=9 blocks=58 (31,0) d_t=4 Linf
+   residual trials 3000, unfiltered challenges: gate failures 0, 95% upper bound 9.98e-04
+   arithmetic trials 6: scheduled variant carry, Rice parameter 4, payload mean 880 max 888 bytes, planner estimate 864, budget 3744; max |Q| 6 of 16; max |f| 803 of 1180; wrap differences checked 0
+   variants: carry: cap 174, max 58, 6.11 bits, budget 3744
+filtered family (31,11) at dimension 64: 1500 accepted of 2249 candidates at threshold 18 (floating point)
+filtered family (31,0) at dimension 128: 1500 accepted of 1898 candidates at threshold 13 (floating point)
+fixed residuals, fp128 rank=4 blocks=6 d_t=8: the gate is 15.7 standard deviations of kappa * sum ||r_b||^2 above its mean
+fixed residuals, fp128 rank=4 blocks=6 d_t=10: the gate is 15.7 standard deviations of kappa * sum ||r_b||^2 above its mean
+fixed residuals, fp128 rank=4 blocks=7 d_t=9: the gate is 17.0 standard deviations of kappa * sum ||r_b||^2 above its mean
+fixed residuals, fp32 rank=8 blocks=5 d_t=9: the gate is 14.4 standard deviations of kappa * sum ||r_b||^2 above its mean
+fixed residuals, fp32 rank=7 blocks=5 d_t=8: the gate is 14.4 standard deviations of kappa * sum ||r_b||^2 above its mean
+fixed residuals, fp32 rank=7 blocks=7 d_t=7: the gate is 17.0 standard deviations of kappa * sum ||r_b||^2 above its mean
+fixed residuals, fp32 rank=6 blocks=7 d_t=6: the gate is 17.1 standard deviations of kappa * sum ||r_b||^2 above its mean
+fixed residuals, fp64 rank=8 blocks=5 d_t=8: the gate is 14.1 standard deviations of kappa * sum ||r_b||^2 above its mean
+fixed residuals, fp64 rank=8 blocks=6 d_t=9: the gate is 15.5 standard deviations of kappa * sum ||r_b||^2 above its mean
+fixed residuals, fp128 rank=4 blocks=6 d_t=24: the gate is 15.7 standard deviations of kappa * sum ||r_b||^2 above its mean
+fixed residuals, fp128 rank=5 blocks=22 d_t=4: the variance of a coefficient of f has relative standard deviation 0.0241 over the residuals
+fixed residuals, fp32 rank=9 blocks=58 d_t=4: the variance of a coefficient of f has relative standard deviation 0.0105 over the residuals
+boundary inputs: at t = q - 1 and Delta = 2 the residual is -1 for both dither values; for every t above q - Delta the residual stays in [-Delta/2, Delta/2) and is not uniform; at t = q - Delta it is uniform
+zero inner images, fp64: ||f||^2 over the model mean with the dither 1.003, with residuals at the edge of the range 2.980; cap over mean 1.250
+residual-gate failures over all cases: 13 of 106000 residual trials (Euclidean cases: 13 of 100000; infinity cases: 0 of 6000)
+all checks hold

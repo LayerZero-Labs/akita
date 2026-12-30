@@ -1,0 +1,359 @@
+Re-planned catalogs against artifacts/schedule-catalog.tsv at 72d0519a4.
+Produced by replan/compare_catalogs.py (first block of each variant) and
+replan/schedule_shapes.py on the re-plan's artifacts (second block).
+
+== ladder4
+fp128: rows 88 changed-bytes 1 policy-changed 1 levels-changed 1 bytes min -1910 max 0 mean -22 median 0 percent min -2.23 max 0.00 mean -0.03 median 0.00 grew 0 no-growth percent mean -0.03 median 0.00
+fp32: rows 20 changed-bytes 0 policy-changed 0 levels-changed 0 bytes min 0 max 0 mean 0 median 0 percent min 0.00 max 0.00 mean 0.00 median 0.00 grew 0 no-growth percent mean 0.00 median 0.00
+fp64: rows 18 changed-bytes 11 policy-changed 11 levels-changed 5 bytes min -2537 max 0 mean -388 median -257 percent min -3.43 max 0.00 mean -0.52 median -0.33 grew 0 no-growth percent mean -0.52 median -0.33
+  fp128: rows 88
+    Euclidean keys in use: 17 distinct, 2^42.500 to 2^49.500; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 168
+    Euclidean-route fold matrices: 196, with more than 8 blocks: 100, catalog rows that contain one: 62
+    terminal L2 d=64 rank=4 width=256 blocks=6: 80 rows
+    terminal Linf d=64 rank=4 width=512 blocks=6: 2 rows
+    terminal L2 d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=128 rank=2 width=256 blocks=4: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=6: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=64 rank=4 width=512 blocks=4: 1 rows
+    terminal Linf d=64 rank=5 width=512 blocks=22: 1 rows
+  fp32: rows 20
+    Euclidean keys in use: 7 distinct, 2^39.500 to 2^44.000; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 21
+    Euclidean-route fold matrices: 24, with more than 8 blocks: 8, catalog rows that contain one: 8
+    terminal L2 d=128 rank=8 width=128 blocks=5: 11 rows
+    terminal L2 d=128 rank=7 width=128 blocks=7: 4 rows
+    terminal Linf d=128 rank=7 width=128 blocks=6: 1 rows
+    terminal Linf d=128 rank=7 width=256 blocks=5: 1 rows
+    terminal Linf d=128 rank=8 width=256 blocks=39: 1 rows
+    terminal Linf d=128 rank=8 width=512 blocks=25: 1 rows
+    terminal Linf d=128 rank=9 width=64 blocks=58: 1 rows
+  fp64: rows 18
+    Euclidean keys in use: 10 distinct, 2^43.000 to 2^46.250; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 44
+    Euclidean-route fold matrices: 40, with more than 8 blocks: 15, catalog rows that contain one: 14
+    terminal L2 d=64 rank=8 width=256 blocks=6: 10 rows
+    terminal L2 d=64 rank=8 width=256 blocks=5: 8 rows
+
+== ladder8
+fp128: rows 88 changed-bytes 22 policy-changed 22 levels-changed 10 bytes min -1910 max 0 mean -133 median 0 percent min -2.23 max 0.00 mean -0.16 median 0.00 grew 0 no-growth percent mean -0.16 median 0.00
+fp32: rows 20 changed-bytes 0 policy-changed 0 levels-changed 0 bytes min 0 max 0 mean 0 median 0 percent min 0.00 max 0.00 mean 0.00 median 0.00 grew 0 no-growth percent mean 0.00 median 0.00
+fp64: rows 18 changed-bytes 11 policy-changed 11 levels-changed 5 bytes min -2537 max 0 mean -401 median -257 percent min -3.43 max 0.00 mean -0.54 median -0.33 grew 0 no-growth percent mean -0.54 median -0.33
+  fp128: rows 88
+    Euclidean keys in use: 22 distinct, 2^42.500 to 2^49.375; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 196
+    Euclidean-route fold matrices: 202, with more than 8 blocks: 92, catalog rows that contain one: 62
+    terminal L2 d=64 rank=4 width=256 blocks=6: 80 rows
+    terminal Linf d=64 rank=4 width=512 blocks=6: 2 rows
+    terminal L2 d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=128 rank=2 width=256 blocks=4: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=6: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=64 rank=4 width=512 blocks=4: 1 rows
+    terminal Linf d=64 rank=5 width=512 blocks=22: 1 rows
+  fp32: rows 20
+    Euclidean keys in use: 9 distinct, 2^39.500 to 2^43.875; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 27
+    Euclidean-route fold matrices: 24, with more than 8 blocks: 8, catalog rows that contain one: 8
+    terminal L2 d=128 rank=8 width=128 blocks=5: 11 rows
+    terminal L2 d=128 rank=7 width=128 blocks=7: 4 rows
+    terminal Linf d=128 rank=7 width=128 blocks=6: 1 rows
+    terminal Linf d=128 rank=7 width=256 blocks=5: 1 rows
+    terminal Linf d=128 rank=8 width=256 blocks=39: 1 rows
+    terminal Linf d=128 rank=8 width=512 blocks=25: 1 rows
+    terminal Linf d=128 rank=9 width=64 blocks=58: 1 rows
+  fp64: rows 18
+    Euclidean keys in use: 16 distinct, 2^42.875 to 2^46.250; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 55
+    Euclidean-route fold matrices: 40, with more than 8 blocks: 15, catalog rows that contain one: 14
+    terminal L2 d=64 rank=8 width=256 blocks=6: 10 rows
+    terminal L2 d=64 rank=8 width=256 blocks=5: 8 rows
+
+== ladder16
+fp128: rows 88 changed-bytes 23 policy-changed 23 levels-changed 11 bytes min -2874 max 0 mean -169 median 0 percent min -3.20 max 0.00 mean -0.20 median 0.00 grew 0 no-growth percent mean -0.20 median 0.00
+fp32: rows 20 changed-bytes 0 policy-changed 0 levels-changed 0 bytes min 0 max 0 mean 0 median 0 percent min 0.00 max 0.00 mean 0.00 median 0.00 grew 0 no-growth percent mean 0.00 median 0.00
+fp64: rows 18 changed-bytes 11 policy-changed 11 levels-changed 5 bytes min -2537 max 0 mean -401 median -257 percent min -3.43 max 0.00 mean -0.54 median -0.33 grew 0 no-growth percent mean -0.54 median -0.33
+  fp128: rows 88
+    Euclidean keys in use: 35 distinct, 2^42.500 to 2^49.375; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 202
+    Euclidean-route fold matrices: 203, with more than 8 blocks: 95, catalog rows that contain one: 62
+    terminal L2 d=64 rank=4 width=256 blocks=6: 80 rows
+    terminal Linf d=64 rank=4 width=512 blocks=6: 2 rows
+    terminal L2 d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=128 rank=2 width=256 blocks=4: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=6: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=64 rank=4 width=512 blocks=4: 1 rows
+    terminal Linf d=64 rank=5 width=512 blocks=22: 1 rows
+  fp32: rows 20
+    Euclidean keys in use: 9 distinct, 2^39.500 to 2^43.875; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 39
+    Euclidean-route fold matrices: 24, with more than 8 blocks: 8, catalog rows that contain one: 8
+    terminal L2 d=128 rank=8 width=128 blocks=5: 11 rows
+    terminal L2 d=128 rank=7 width=128 blocks=7: 4 rows
+    terminal Linf d=128 rank=7 width=128 blocks=6: 1 rows
+    terminal Linf d=128 rank=7 width=256 blocks=5: 1 rows
+    terminal Linf d=128 rank=8 width=256 blocks=39: 1 rows
+    terminal Linf d=128 rank=8 width=512 blocks=25: 1 rows
+    terminal Linf d=128 rank=9 width=64 blocks=58: 1 rows
+  fp64: rows 18
+    Euclidean keys in use: 19 distinct, 2^42.875 to 2^46.188; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 58
+    Euclidean-route fold matrices: 40, with more than 8 blocks: 15, catalog rows that contain one: 14
+    terminal L2 d=64 rank=8 width=256 blocks=6: 10 rows
+    terminal L2 d=64 rank=8 width=256 blocks=5: 8 rows
+
+== ladder4-c256
+fp128: rows 88 changed-bytes 37 policy-changed 37 levels-changed 17 bytes min -5307 max 0 mean -464 median 0 percent min -6.47 max 0.00 mean -0.58 median 0.00 grew 0 no-growth percent mean -0.58 median 0.00
+fp32: rows 20 changed-bytes 15 policy-changed 9 levels-changed 0 bytes min -3817 max 0 mean -1951 median -2048 percent min -5.49 max 0.00 mean -2.76 median -3.23 grew 0 no-growth percent mean -2.76 median -3.23
+fp64: rows 18 changed-bytes 18 policy-changed 18 levels-changed 4 bytes min -2684 max -1852 mean -2283 median -2226 percent min -3.67 max -2.43 mean -3.09 median -2.94 grew 0 no-growth percent mean -3.09 median -2.94
+  fp128: rows 88
+    Euclidean keys in use: 17 distinct, 2^40.000 to 2^48.250; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 184
+    Euclidean-route fold matrices: 202, with more than 8 blocks: 108, catalog rows that contain one: 65
+    terminal L2 d=64 rank=4 width=256 blocks=6: 81 rows
+    terminal Linf d=64 rank=4 width=512 blocks=6: 2 rows
+    terminal Linf d=128 rank=2 width=256 blocks=4: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=6: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=64 rank=4 width=512 blocks=4: 1 rows
+    terminal Linf d=64 rank=5 width=512 blocks=22: 1 rows
+  fp32: rows 20
+    Euclidean keys in use: 10 distinct, 2^38.500 to 2^44.000; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 25
+    Euclidean-route fold matrices: 28, with more than 8 blocks: 12, catalog rows that contain one: 12
+    terminal L2 d=128 rank=7 width=128 blocks=5: 15 rows
+    terminal Linf d=128 rank=7 width=128 blocks=6: 1 rows
+    terminal Linf d=128 rank=7 width=256 blocks=5: 1 rows
+    terminal Linf d=128 rank=8 width=256 blocks=39: 1 rows
+    terminal Linf d=128 rank=8 width=512 blocks=25: 1 rows
+    terminal Linf d=128 rank=9 width=64 blocks=58: 1 rows
+  fp64: rows 18
+    Euclidean keys in use: 11 distinct, 2^38.500 to 2^45.000; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 38
+    Euclidean-route fold matrices: 41, with more than 8 blocks: 23, catalog rows that contain one: 17
+    terminal L2 d=64 rank=7 width=256 blocks=7: 17 rows
+    terminal L2 d=64 rank=8 width=256 blocks=6: 1 rows
+
+== ladder8-c256
+fp128: rows 88 changed-bytes 38 policy-changed 38 levels-changed 18 bytes min -5307 max 0 mean -466 median 0 percent min -6.47 max 0.00 mean -0.58 median 0.00 grew 0 no-growth percent mean -0.58 median 0.00
+fp32: rows 20 changed-bytes 15 policy-changed 9 levels-changed 0 bytes min -3817 max 0 mean -1951 median -2048 percent min -5.49 max 0.00 mean -2.76 median -3.23 grew 0 no-growth percent mean -2.76 median -3.23
+fp64: rows 18 changed-bytes 18 policy-changed 18 levels-changed 4 bytes min -3707 max -1852 mean -2458 median -2274 percent min -4.94 max -2.43 mean -3.32 median -3.00 grew 0 no-growth percent mean -3.32 median -3.00
+  fp128: rows 88
+    Euclidean keys in use: 26 distinct, 2^39.875 to 2^48.250; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 283
+    Euclidean-route fold matrices: 204, with more than 8 blocks: 110, catalog rows that contain one: 65
+    terminal L2 d=64 rank=4 width=256 blocks=6: 81 rows
+    terminal Linf d=64 rank=4 width=512 blocks=6: 2 rows
+    terminal Linf d=128 rank=2 width=256 blocks=4: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=6: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=64 rank=4 width=512 blocks=4: 1 rows
+    terminal Linf d=64 rank=5 width=512 blocks=22: 1 rows
+  fp32: rows 20
+    Euclidean keys in use: 12 distinct, 2^38.375 to 2^44.000; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 32
+    Euclidean-route fold matrices: 28, with more than 8 blocks: 12, catalog rows that contain one: 12
+    terminal L2 d=128 rank=7 width=128 blocks=5: 15 rows
+    terminal Linf d=128 rank=7 width=128 blocks=6: 1 rows
+    terminal Linf d=128 rank=7 width=256 blocks=5: 1 rows
+    terminal Linf d=128 rank=8 width=256 blocks=39: 1 rows
+    terminal Linf d=128 rank=8 width=512 blocks=25: 1 rows
+    terminal Linf d=128 rank=9 width=64 blocks=58: 1 rows
+  fp64: rows 18
+    Euclidean keys in use: 16 distinct, 2^38.375 to 2^45.000; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 55
+    Euclidean-route fold matrices: 43, with more than 8 blocks: 25, catalog rows that contain one: 17
+    terminal L2 d=64 rank=7 width=256 blocks=7: 17 rows
+    terminal L2 d=64 rank=8 width=256 blocks=6: 1 rows
+
+== ladder16-c256
+fp128: rows 88 changed-bytes 38 policy-changed 38 levels-changed 18 bytes min -5307 max 0 mean -466 median 0 percent min -6.47 max 0.00 mean -0.58 median 0.00 grew 0 no-growth percent mean -0.58 median 0.00
+fp32: rows 20 changed-bytes 15 policy-changed 9 levels-changed 0 bytes min -3817 max 0 mean -1951 median -2048 percent min -5.49 max 0.00 mean -2.76 median -3.23 grew 0 no-growth percent mean -2.76 median -3.23
+fp64: rows 18 changed-bytes 18 policy-changed 18 levels-changed 4 bytes min -3707 max -1852 mean -2531 median -2338 percent min -4.94 max -2.46 mean -3.41 median -3.20 grew 0 no-growth percent mean -3.41 median -3.20
+  fp128: rows 88
+    Euclidean keys in use: 39 distinct, 2^39.813 to 2^48.188; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 285
+    Euclidean-route fold matrices: 204, with more than 8 blocks: 110, catalog rows that contain one: 65
+    terminal L2 d=64 rank=4 width=256 blocks=6: 81 rows
+    terminal Linf d=64 rank=4 width=512 blocks=6: 2 rows
+    terminal Linf d=128 rank=2 width=256 blocks=4: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=6: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=64 rank=4 width=512 blocks=4: 1 rows
+    terminal Linf d=64 rank=5 width=512 blocks=22: 1 rows
+  fp32: rows 20
+    Euclidean keys in use: 16 distinct, 2^38.313 to 2^43.938; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 36
+    Euclidean-route fold matrices: 28, with more than 8 blocks: 12, catalog rows that contain one: 12
+    terminal L2 d=128 rank=7 width=128 blocks=5: 15 rows
+    terminal Linf d=128 rank=7 width=128 blocks=6: 1 rows
+    terminal Linf d=128 rank=7 width=256 blocks=5: 1 rows
+    terminal Linf d=128 rank=8 width=256 blocks=39: 1 rows
+    terminal Linf d=128 rank=8 width=512 blocks=25: 1 rows
+    terminal Linf d=128 rank=9 width=64 blocks=58: 1 rows
+  fp64: rows 18
+    Euclidean keys in use: 23 distinct, 2^38.375 to 2^45.000; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 60
+    Euclidean-route fold matrices: 44, with more than 8 blocks: 26, catalog rows that contain one: 17
+    terminal L2 d=64 rank=7 width=256 blocks=7: 17 rows
+    terminal L2 d=64 rank=8 width=256 blocks=6: 1 rows
+
+== ladder8-trunc
+fp128: rows 88 changed-bytes 81 policy-changed 25 levels-changed 13 bytes min -2898 max 0 mean -1050 median -988 percent min -3.38 max 0.00 mean -1.34 median -1.37 grew 0 no-growth percent mean -1.34 median -1.37
+fp32: rows 20 changed-bytes 15 policy-changed 11 levels-changed 7 bytes min -4618 max 0 mean -3193 median -4162 percent min -7.17 max 0.00 mean -4.56 median -5.77 grew 0 no-growth percent mean -4.56 median -5.77
+fp64: rows 18 changed-bytes 18 policy-changed 14 levels-changed 8 bytes min -4773 max -1724 mean -2441 median -2450 percent min -6.46 max -2.23 mean -3.29 median -3.29 grew 0 no-growth percent mean -3.29 median -3.29
+  fp128: rows 88
+    Euclidean keys in use: 23 distinct, 2^42.500 to 2^49.375; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 198
+    Euclidean-route fold matrices: 201, with more than 8 blocks: 93, catalog rows that contain one: 63
+    terminal L2 d=64 rank=4 width=256 blocks=6: 77 rows
+    terminal L2 d=64 rank=4 width=256 blocks=7: 4 rows
+    terminal Linf d=64 rank=4 width=512 blocks=6: 2 rows
+    terminal Linf d=128 rank=2 width=256 blocks=4: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=6: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=64 rank=4 width=512 blocks=4: 1 rows
+    terminal Linf d=64 rank=5 width=512 blocks=22: 1 rows
+  fp32: rows 20
+    Euclidean keys in use: 9 distinct, 2^41.625 to 2^43.875; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 29
+    Euclidean-route fold matrices: 18, with more than 8 blocks: 3, catalog rows that contain one: 3
+    terminal L2 d=128 rank=8 width=128 blocks=6: 6 rows
+    terminal L2 d=128 rank=8 width=128 blocks=7: 5 rows
+    terminal L2 d=128 rank=8 width=128 blocks=5: 4 rows
+    terminal Linf d=128 rank=7 width=128 blocks=6: 1 rows
+    terminal Linf d=128 rank=7 width=256 blocks=5: 1 rows
+    terminal Linf d=128 rank=8 width=256 blocks=39: 1 rows
+    terminal Linf d=128 rank=8 width=512 blocks=25: 1 rows
+    terminal Linf d=128 rank=9 width=64 blocks=58: 1 rows
+  fp64: rows 18
+    Euclidean keys in use: 14 distinct, 2^39.375 to 2^46.250; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 54
+    Euclidean-route fold matrices: 39, with more than 8 blocks: 18, catalog rows that contain one: 15
+    terminal L2 d=64 rank=8 width=256 blocks=6: 15 rows
+    terminal L2 d=64 rank=8 width=256 blocks=5: 3 rows
+
+== ladder8-stride
+fp128: rows 88 changed-bytes 49 policy-changed 67 levels-changed 14 bytes min -109926 max 2942 mean -1698 median -12 percent min -59.30 max 3.44 mean -1.24 median -0.02 grew 3 no-growth percent mean -1.28 median -0.02
+fp32: rows 20 changed-bytes 15 policy-changed 18 levels-changed 4 bytes min -129124 max 815 mean -9722 median -355 percent min -64.80 max 1.09 mean -4.60 median -0.55 grew 1 no-growth percent mean -4.66 median -0.55
+fp64: rows 18 changed-bytes 16 policy-changed 17 levels-changed 5 bytes min -2537 max 0 mean -586 median -524 percent min -3.43 max 0.00 mean -0.79 median -0.71 grew 0 no-growth percent mean -0.79 median -0.71
+  fp128: rows 88
+    Euclidean keys in use: 20 distinct, 2^42.625 to 2^49.625; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 183
+    Euclidean-route fold matrices: 190, with more than 8 blocks: 88, catalog rows that contain one: 64
+    terminal L2 d=64 rank=4 width=256 blocks=6: 81 rows
+    terminal Linf d=64 rank=4 width=512 blocks=6: 2 rows
+    terminal L2 d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=128 rank=2 width=256 blocks=4: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=6: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=64 rank=4 width=512 blocks=4: 1 rows
+  fp32: rows 20
+    Euclidean keys in use: 9 distinct, 2^41.375 to 2^43.875; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 37
+    Euclidean-route fold matrices: 27, with more than 8 blocks: 7, catalog rows that contain one: 7
+    terminal L2 d=128 rank=8 width=128 blocks=5: 15 rows
+    terminal L2 d=128 rank=7 width=128 blocks=7: 1 rows
+    terminal Linf d=128 rank=7 width=128 blocks=6: 1 rows
+    terminal Linf d=128 rank=7 width=256 blocks=5: 1 rows
+    terminal Linf d=128 rank=8 width=128 blocks=51: 1 rows
+    terminal Linf d=128 rank=9 width=128 blocks=37: 1 rows
+  fp64: rows 18
+    Euclidean keys in use: 12 distinct, 2^42.875 to 2^46.250; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 58
+    Euclidean-route fold matrices: 40, with more than 8 blocks: 15, catalog rows that contain one: 15
+    terminal L2 d=64 rank=8 width=256 blocks=6: 11 rows
+    terminal L2 d=64 rank=8 width=256 blocks=5: 7 rows
+
+== ladder8-trunc-stride
+fp128: rows 88 changed-bytes 82 policy-changed 67 levels-changed 14 bytes min -110914 max 1954 mean -2622 median -1080 percent min -59.83 max 2.28 mean -2.42 median -1.44 grew 1 no-growth percent mean -2.44 median -1.44
+fp32: rows 20 changed-bytes 18 policy-changed 18 levels-changed 8 bytes min -133216 max 0 mean -13061 median -4542 percent min -66.85 max 0.00 mean -9.17 median -6.61 grew 0 no-growth percent mean -9.17 median -6.61
+fp64: rows 18 changed-bytes 18 policy-changed 18 levels-changed 7 bytes min -4773 max -1733 mean -2630 median -2612 percent min -6.46 max -2.29 mean -3.55 median -3.65 grew 0 no-growth percent mean -3.55 median -3.65
+  fp128: rows 88
+    Euclidean keys in use: 20 distinct, 2^42.625 to 2^49.625; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 183
+    Euclidean-route fold matrices: 190, with more than 8 blocks: 88, catalog rows that contain one: 64
+    terminal L2 d=64 rank=4 width=256 blocks=6: 81 rows
+    terminal Linf d=64 rank=4 width=512 blocks=6: 2 rows
+    terminal L2 d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=128 rank=2 width=256 blocks=4: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=6: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=64 rank=4 width=512 blocks=4: 1 rows
+  fp32: rows 20
+    Euclidean keys in use: 9 distinct, 2^41.375 to 2^43.875; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 31
+    Euclidean-route fold matrices: 20, with more than 8 blocks: 4, catalog rows that contain one: 4
+    terminal L2 d=128 rank=8 width=128 blocks=5: 7 rows
+    terminal L2 d=128 rank=8 width=128 blocks=7: 5 rows
+    terminal L2 d=128 rank=8 width=128 blocks=6: 4 rows
+    terminal Linf d=128 rank=7 width=128 blocks=6: 1 rows
+    terminal Linf d=128 rank=7 width=256 blocks=5: 1 rows
+    terminal Linf d=128 rank=8 width=128 blocks=51: 1 rows
+    terminal Linf d=128 rank=9 width=128 blocks=37: 1 rows
+  fp64: rows 18
+    Euclidean keys in use: 15 distinct, 2^39.500 to 2^46.250; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 57
+    Euclidean-route fold matrices: 40, with more than 8 blocks: 18, catalog rows that contain one: 16
+    terminal L2 d=64 rank=8 width=256 blocks=6: 14 rows
+    terminal L2 d=64 rank=8 width=256 blocks=5: 4 rows
+
+== ladder8-trunc-stride-c256
+fp128: rows 88 changed-bytes 82 policy-changed 75 levels-changed 20 bytes min -111074 max 1794 mean -2996 median -1504 percent min -59.92 max 2.10 mean -2.89 median -2.01 grew 1 no-growth percent mean -2.92 median -2.01
+fp32: rows 20 changed-bytes 19 policy-changed 19 levels-changed 4 bytes min -134500 max 0 mean -14351 median -6233 percent min -67.49 max 0.00 mean -10.95 median -8.68 grew 0 no-growth percent mean -10.95 median -8.68
+fp64: rows 18 changed-bytes 18 policy-changed 18 levels-changed 6 bytes min -5775 max -4222 mean -4942 median -4857 percent min -7.96 max -5.40 mean -6.68 median -6.50 grew 0 no-growth percent mean -6.68 median -6.50
+  fp128: rows 88
+    Euclidean keys in use: 26 distinct, 2^39.875 to 2^48.375; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 275
+    Euclidean-route fold matrices: 194, with more than 8 blocks: 104, catalog rows that contain one: 66
+    terminal L2 d=64 rank=4 width=256 blocks=6: 81 rows
+    terminal Linf d=64 rank=4 width=512 blocks=6: 2 rows
+    terminal L2 d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=128 rank=2 width=256 blocks=4: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=6: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=64 rank=4 width=512 blocks=4: 1 rows
+  fp32: rows 20
+    Euclidean keys in use: 14 distinct, 2^39.500 to 2^42.875; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 38
+    Euclidean-route fold matrices: 25, with more than 8 blocks: 8, catalog rows that contain one: 8
+    terminal L2 d=128 rank=7 width=128 blocks=7: 9 rows
+    terminal L2 d=128 rank=7 width=128 blocks=5: 6 rows
+    terminal L2 d=128 rank=7 width=128 blocks=6: 2 rows
+    terminal Linf d=128 rank=7 width=128 blocks=6: 1 rows
+    terminal Linf d=128 rank=8 width=128 blocks=51: 1 rows
+    terminal Linf d=128 rank=9 width=128 blocks=37: 1 rows
+  fp64: rows 18
+    Euclidean keys in use: 13 distinct, 2^38.375 to 2^42.875; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 52
+    Euclidean-route fold matrices: 36, with more than 8 blocks: 18, catalog rows that contain one: 13
+    terminal L2 d=64 rank=7 width=256 blocks=7: 18 rows
+
+== ladder8-trunc-stride-c256-t1543
+fp128: rows 88 changed-bytes 82 policy-changed 75 levels-changed 20 bytes min -111234 max 1634 mean -3146 median -1664 percent min -60.01 max 1.91 mean -3.08 median -2.23 grew 1 no-growth percent mean -3.11 median -2.23
+fp32: rows 20 changed-bytes 19 policy-changed 19 levels-changed 8 bytes min -134258 max 0 mean -14327 median -6028 percent min -67.37 max 0.00 mean -10.92 median -8.68 grew 0 no-growth percent mean -10.92 median -8.68
+fp64: rows 18 changed-bytes 18 policy-changed 18 levels-changed 6 bytes min -6275 max -4722 mean -5436 median -5356 percent min -8.69 max -6.04 mean -7.35 median -7.17 grew 0 no-growth percent mean -7.35 median -7.17
+  fp128: rows 88
+    Euclidean keys in use: 27 distinct, 2^39.875 to 2^48.375; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 194
+    Euclidean-route fold matrices: 194, with more than 8 blocks: 104, catalog rows that contain one: 66
+    terminal L2 d=64 rank=4 width=256 blocks=6: 81 rows
+    terminal Linf d=64 rank=4 width=512 blocks=6: 2 rows
+    terminal L2 d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=128 rank=2 width=256 blocks=4: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=6: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=64 rank=4 width=512 blocks=4: 1 rows
+  fp32: rows 20
+    Euclidean keys in use: 12 distinct, 2^39.875 to 2^42.875; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 32
+    Euclidean-route fold matrices: 24, with more than 8 blocks: 7, catalog rows that contain one: 7
+    terminal L2 d=128 rank=7 width=128 blocks=5: 8 rows
+    terminal L2 d=64 rank=14 width=256 blocks=7: 4 rows
+    terminal L2 d=128 rank=7 width=128 blocks=7: 3 rows
+    terminal L2 d=128 rank=7 width=128 blocks=6: 2 rows
+    terminal Linf d=128 rank=7 width=128 blocks=6: 1 rows
+    terminal Linf d=128 rank=8 width=128 blocks=51: 1 rows
+    terminal Linf d=128 rank=9 width=128 blocks=37: 1 rows
+  fp64: rows 18
+    Euclidean keys in use: 12 distinct, 2^38.375 to 2^42.125; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 52
+    Euclidean-route fold matrices: 36, with more than 8 blocks: 18, catalog rows that contain one: 13
+    terminal L2 d=128 rank=3 width=128 blocks=7: 18 rows
+
+== ladder8-trunc-stride-c1543
+fp128: rows 88 changed-bytes 82 policy-changed 75 levels-changed 20 bytes min -111234 max 1634 mean -3196 median -1664 percent min -60.01 max 1.91 mean -3.15 median -2.23 grew 1 no-growth percent mean -3.18 median -2.23
+fp32: rows 20 changed-bytes 19 policy-changed 19 levels-changed 2 bytes min -135803 max 0 mean -14954 median -6971 percent min -68.15 max 0.00 mean -11.75 median -9.64 grew 0 no-growth percent mean -11.75 median -9.64
+fp64: rows 18 changed-bytes 18 policy-changed 18 levels-changed 10 bytes min -8790 max -5695 mean -6816 median -7020 percent min -11.89 max -7.78 mean -9.18 median -9.28 grew 0 no-growth percent mean -9.18 median -9.28
+  fp128: rows 88
+    Euclidean keys in use: 27 distinct, 2^39.000 to 2^47.500; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 191
+    Euclidean-route fold matrices: 194, with more than 8 blocks: 104, catalog rows that contain one: 66
+    terminal L2 d=64 rank=4 width=256 blocks=6: 74 rows
+    terminal L2 d=64 rank=4 width=256 blocks=7: 8 rows
+    terminal Linf d=64 rank=4 width=512 blocks=6: 2 rows
+    terminal Linf d=128 rank=2 width=256 blocks=4: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=6: 1 rows
+    terminal Linf d=64 rank=4 width=256 blocks=7: 1 rows
+    terminal Linf d=64 rank=4 width=512 blocks=4: 1 rows
+  fp32: rows 20
+    Euclidean keys in use: 15 distinct, 2^37.375 to 2^42.125; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 40
+    Euclidean-route fold matrices: 32, with more than 8 blocks: 20, catalog rows that contain one: 16
+    terminal L2 d=128 rank=7 width=128 blocks=5: 16 rows
+    terminal L2 d=64 rank=14 width=256 blocks=7: 1 rows
+    terminal Linf d=128 rank=7 width=128 blocks=6: 1 rows
+    terminal Linf d=128 rank=8 width=128 blocks=51: 1 rows
+    terminal Linf d=128 rank=9 width=128 blocks=37: 1 rows
+  fp64: rows 18
+    Euclidean keys in use: 8 distinct, 2^38.625 to 2^41.500; uses outside [2^32, 2^68): 0; uses of a key that is not a power of two: 55
+    Euclidean-route fold matrices: 38, with more than 8 blocks: 20, catalog rows that contain one: 16
+    terminal L2 d=128 rank=3 width=128 blocks=7: 18 rows
+

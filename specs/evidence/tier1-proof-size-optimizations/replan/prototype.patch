@@ -1,0 +1,628 @@
+diff --git a/crates/akita-params/src/sis/l2_table.rs b/crates/akita-params/src/sis/l2_table.rs
+index c84fc43f7..a9269d026 100644
+--- a/crates/akita-params/src/sis/l2_table.rs
++++ b/crates/akita-params/src/sis/l2_table.rs
+@@ -44,6 +44,48 @@ pub struct SisL2TableKey {
+ const MIN_COLLISION_SQ_BUCKET: u128 = 1u128 << 1;
+ const MAX_COLLISION_SQ_BUCKET: u128 = 1u128 << 84;
+ 
++/// Round a complete scalar collision-vector squared L2 norm to the generated
++/// ADPS16 quantum table ladder.
++
++/// PROTOTYPE: sixteenth-octave ladder multipliers, `ceil(2^(i/16) * 2^40)`.
++/// The even entries are the eighth-octave ladder of the spec.
++pub const PROTO_L2_LADDER_MULTIPLIERS: [u128; 16] = [
++    1099511627776,
++    1148191166361,
++    1199025932246,
++    1252111345495,
++    1307547050780,
++    1365437104420,
++    1425890169699,
++    1489019720838,
++    1554944255988,
++    1623787519665,
++    1695678735019,
++    1770752846400,
++    1849150772654,
++    1931019671638,
++    2016513216443,
++    2105791883850,
++];
++
++/// PROTOTYPE: ladder key `ceil(2^(power + step/16))`.
++#[must_use]
++pub fn proto_l2_ladder_key(power: u32, step: usize) -> u128 {
++    ((1u128 << power) * PROTO_L2_LADDER_MULTIPLIERS[step] + (1u128 << 40) - 1) >> 40
++}
++
++fn proto_l2_ladder_stride() -> usize {
++    static STRIDE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    *STRIDE.get_or_init(|| {
++        let steps: usize = std::env::var("AKITA_PROTO_L2_STEPS")
++            .ok()
++            .and_then(|value| value.parse().ok())
++            .unwrap_or(1);
++        assert!(matches!(steps, 1 | 2 | 4 | 8 | 16));
++        16 / steps
++    })
++}
++
+ /// Round a complete scalar collision-vector squared L2 norm to the generated
+ /// ADPS16 quantum table ladder.
+ #[must_use]
+@@ -51,10 +93,21 @@ pub fn ceil_supported_l2_collision_sq(collision_l2_sq: u128) -> Option<u128> {
+     if collision_l2_sq == 0 {
+         return None;
+     }
+-    let bucket = collision_l2_sq
+-        .checked_next_power_of_two()?
+-        .max(MIN_COLLISION_SQ_BUCKET);
+-    (bucket <= MAX_COLLISION_SQ_BUCKET).then_some(bucket)
++    if collision_l2_sq <= MIN_COLLISION_SQ_BUCKET {
++        return Some(MIN_COLLISION_SQ_BUCKET);
++    }
++    if collision_l2_sq > MAX_COLLISION_SQ_BUCKET {
++        return None;
++    }
++    let stride = proto_l2_ladder_stride();
++    let power = 127 - collision_l2_sq.leading_zeros();
++    for step in (0..16).step_by(stride) {
++        let key = proto_l2_ladder_key(power, step);
++        if key >= collision_l2_sq && key <= MAX_COLLISION_SQ_BUCKET {
++            return Some(key);
++        }
++    }
++    Some(1u128 << (power + 1))
+ }
+ 
+ /// Canonical generated-table key for a raw complete squared L2 collision norm.
+diff --git a/crates/akita-params/src/sis/mod.rs b/crates/akita-params/src/sis/mod.rs
+index de7ecc513..228169aed 100644
+--- a/crates/akita-params/src/sis/mod.rs
++++ b/crates/akita-params/src/sis/mod.rs
+@@ -67,8 +67,9 @@ pub use l2_table::{
+ pub(crate) use norm_bound::fold_witness_beta_inf;
+ pub use norm_bound::{
+     certified_terminal_response_linf_cap, checked_centered_l2_sq, fold_witness_linf_cap,
+-    max_response_linf_for_role_a_collision, rademacher_proxy_variance,
+-    role_a_collision_inf_norm_for_response_bound,
++    max_response_linf_for_role_a_collision, proto_role_a_collision_l2_sq,
++    proto_rounded_up_role_a_inf_norm_stride, proto_stride_diameter, proto_stride_enabled,
++    rademacher_proxy_variance, role_a_collision_inf_norm_for_response_bound,
+     role_a_collision_inf_norm_for_response_difference, role_a_collision_l2_sq_for_response_bound,
+     rounded_up_collision_inf_norm, rounded_up_role_a_inf_norm, weak_binding_inf_norm,
+     FoldChallengeNorms, FoldWitnessLinfCapConfig, FoldWitnessNorms,
+diff --git a/crates/akita-params/src/sis/norm_bound.rs b/crates/akita-params/src/sis/norm_bound.rs
+index 17611aee2..6e9a320cc 100644
+--- a/crates/akita-params/src/sis/norm_bound.rs
++++ b/crates/akita-params/src/sis/norm_bound.rs
+@@ -102,9 +102,86 @@ pub fn role_a_collision_l2_sq_for_response_bound(
+     challenge_operator_bound: u128,
+     response_l2_sq_bound: u128,
+ ) -> Option<u128> {
+-    64u128
+-        .checked_mul(challenge_operator_bound.checked_mul(challenge_operator_bound)?)?
+-        .checked_mul(response_l2_sq_bound)
++    proto_role_a_collision_l2_sq(challenge_operator_bound, response_l2_sq_bound, false)
++}
++
++/// PROTOTYPE: the collision bound under `AKITA_PROTO_EXTRACTION`.
++///
++/// `256_9` and `1543_100` apply that constant to every matrix.
++/// `terminal_1543_100` applies `1543/100` to the terminal and `256/9` to
++/// every other matrix.
++#[must_use]
++pub fn proto_role_a_collision_l2_sq(
++    challenge_operator_bound: u128,
++    response_l2_sq_bound: u128,
++    terminal: bool,
++) -> Option<u128> {
++    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
++    let mode = *MODE.get_or_init(
++        || match std::env::var("AKITA_PROTO_EXTRACTION").as_deref() {
++            Ok("256_9") => 1,
++            Ok("1543_100") => 2,
++            Ok("terminal_1543_100") => 3,
++            _ => 0,
++        },
++    );
++    let product = challenge_operator_bound
++        .checked_mul(challenge_operator_bound)?
++        .checked_mul(response_l2_sq_bound)?;
++    match (mode, terminal) {
++        (1, _) | (3, false) => product.checked_mul(256).map(|value| value.div_ceil(9)),
++        (2, _) | (3, true) => product.checked_mul(1543).map(|value| value.div_ceil(100)),
++        _ => product.checked_mul(64),
++    }
++}
++
++/// PROTOTYPE: true when `AKITA_PROTO_STRIDE=1`.
++#[must_use]
++pub fn proto_stride_enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("AKITA_PROTO_STRIDE").is_ok_and(|value| value == "1"))
++}
++
++/// PROTOTYPE: diameter of the response interval with the smallest top-digit
++/// stride whose positive reach covers `cap`.
++#[must_use]
++pub fn proto_stride_diameter(log_basis: u32, digits: usize, cap: u128) -> Option<u128> {
++    if digits < 2 || log_basis < 2 {
++        return None;
++    }
++    let b = 1u128 << log_basis;
++    let top = b.checked_pow(u32::try_from(digits).ok()? - 1)?;
++    let s_low = (top - 1) / (b - 1);
++    let stride = cap.div_ceil(b / 2 - 1).saturating_sub(s_low).clamp(1, top);
++    (top - 1).checked_add((b - 1).checked_mul(stride)?)
++}
++
++/// PROTOTYPE: [`rounded_up_role_a_inf_norm`] with a stride diameter.
++#[must_use]
++#[allow(clippy::too_many_arguments)]
++pub fn proto_rounded_up_role_a_inf_norm_stride(
++    policy: SisSecurityPolicyId,
++    table_digest: SisTableDigest,
++    sis_modulus_profile: SisModulusProfileId,
++    d: usize,
++    fold_challenge_config: &SparseChallengeConfig,
++    diameter: u128,
++    num_response_chunks: usize,
++) -> Option<u128> {
++    let challenge = FoldChallengeNorms::new(fold_challenge_config);
++    let response_difference_bound = diameter.checked_mul(num_response_chunks as u128)?;
++    let collision_linf = role_a_collision_inf_norm_for_response_difference(
++        challenge.l1_norm,
++        response_difference_bound,
++    )?;
++    ceil_supported_linf_bound(
++        policy,
++        table_digest,
++        sis_modulus_profile,
++        SisMatrixRole::Inner,
++        d as u32,
++        collision_linf,
++    )
+ }
+ 
+ /// Checked squared Euclidean norm of centered physical coefficients.
+diff --git a/crates/akita-planner/src/schedule_params/candidate.rs b/crates/akita-planner/src/schedule_params/candidate.rs
+index 233f18e03..1e00b9606 100644
+--- a/crates/akita-planner/src/schedule_params/candidate.rs
++++ b/crates/akita-planner/src/schedule_params/candidate.rs
+@@ -179,7 +179,7 @@ pub(super) fn derive_inner_commitment_candidate(
+                 .min(universal_digits)
+         })
+         .unwrap_or(universal_digits);
+-    let Some(norm_s) = rounded_up_role_a_inf_norm(
++    let Some(mut norm_s) = rounded_up_role_a_inf_norm(
+         policy.sis_security_policy,
+         policy.sis_table_digest,
+         policy.sis_modulus_profile,
+@@ -191,6 +191,31 @@ pub(super) fn derive_inner_commitment_candidate(
+     ) else {
+         return Ok(None);
+     };
++    // PROTOTYPE: stride gadget. The cap is known only when the modeled cap
++    // selected the digit count.
++    if akita_params::sis::proto_stride_enabled() {
++        if let Some(cap) = modeled_linf_cap.filter(|cap| {
++            num_digits_for_linf_cap(*cap, policy.decomposition.field_bits(), log_basis_open)
++                == num_digits_fold
++        }) {
++            if let Some(stride_norm) =
++                akita_params::sis::proto_stride_diameter(log_basis_open, num_digits_fold, cap)
++                    .and_then(|diameter| {
++                        akita_params::sis::proto_rounded_up_role_a_inf_norm_stride(
++                            policy.sis_security_policy,
++                            policy.sis_table_digest,
++                            policy.sis_modulus_profile,
++                            d_a,
++                            ring_challenge_cfg,
++                            diameter,
++                            num_chunks,
++                        )
++                    })
++            {
++                norm_s = norm_s.min(stride_norm);
++            }
++        }
++    }
+     let Ok(inner_commit_matrix) = InnerCommitMatrixParams::try_new_with_min_rank(
+         sis_key_at_dimension(policy, akita_params::SisMatrixRole::Inner, d_a, norm_s),
+         width_s,
+diff --git a/crates/akita-planner/src/schedule_params/objective.rs b/crates/akita-planner/src/schedule_params/objective.rs
+index 0967bc9ca..e9f4ebf80 100644
+--- a/crates/akita-planner/src/schedule_params/objective.rs
++++ b/crates/akita-planner/src/schedule_params/objective.rs
+@@ -259,6 +259,23 @@ pub(crate) fn select_complete_candidate<'a>(
+             best = Some((score, candidate));
+         }
+     }
++    if std::env::var_os("AKITA_PROTO_SCORE_DUMP").is_some() {
++        if let Some((_, candidate)) = best.as_ref() {
++            let metrics = candidate.metrics();
++            let bytes = metrics.proof_bytes();
++            let work = metrics.cost.exact_score()
++                - (bytes as u128) * crate::schedule_params::WORK_ELEMENTS_PER_OBJECTIVE_BYTE;
++            eprintln!(
++                "SCORE cap={} out={} bytes={} work={} setup={} levels={}",
++                metrics.first_direct_setup_capacity.field_elements(),
++                metrics.first_direct_output_witness_len,
++                bytes,
++                work,
++                metrics.setup_field_elements,
++                candidate.folds.len(),
++            );
++        }
++    }
+     Ok(best.map(|(_, candidate)| candidate))
+ }
+
+diff --git a/crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs b/crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs
+index 3048c4e0c..0dcb676dc 100644
+--- a/crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs
++++ b/crates/akita-planner/src/schedule_params/suffix_dp/terminal.rs
+@@ -151,6 +151,10 @@ pub(crate) fn terminal_direct_suffix_cost(
+         &witness_shape,
+         terminal_params.response_l2_sq_cap(),
+     )?;
++    // PROTOTYPE: truncated terminal inner images, priced at width m + n.
++    let estimated_terminal_bytes = estimated_terminal_bytes.saturating_sub(
++        proto_truncation_saving_bytes(policy, &terminal_params, field_bits).unwrap_or(0),
++    );
+     let direct = CandidateTerminalResponse {
+         fold_cost: akita_params::FoldChallengeCost::terminal(&terminal_params)?,
+         params: terminal_params,
+@@ -162,6 +166,85 @@ pub(crate) fn terminal_direct_suffix_cost(
+     Ok((direct, estimated_terminal_bytes))
+ }
+ 
++/// PROTOTYPE: bytes saved by sending only the high bits of the terminal's
++/// inner images, at the terminal's current rank. `AKITA_PROTO_TRUNC=1`.
++fn proto_truncation_saving_bytes(
++    policy: &PlannerPolicy,
++    terminal_params: &akita_params::TerminalFoldParams,
++    field_bits: u32,
++) -> Option<usize> {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    if !*ON.get_or_init(|| std::env::var("AKITA_PROTO_TRUNC").is_ok_and(|value| value == "1")) {
++        return None;
++    }
++    let response_cap = terminal_params.response_l2_sq_cap()?;
++    let d = terminal_params.d_a();
++    let config = &terminal_params.fold_challenge_config;
++    let n = terminal_params.inner.matrix.output_rank();
++    let m = terminal_params.inner_width();
++    let blocks = terminal_params.blocks.live_blocks;
++    if blocks < 2 {
++        return None;
++    }
++    let kappa = config.challenge_l2_sq_max() as u128;
++    let challenge_mass = akita_challenges::selective_l2_operator_norm_rejection(d, config)
++        .map_or_else(
++            || akita_params::sis::FoldChallengeNorms::new(config).l1_norm,
++            |rejection| u128::from(rejection.threshold),
++        );
++    let theta_bits: u32 = match field_bits {
++        32 => 7,
++        64 => 6,
++        _ => 31,
++    };
++    let coeffs = (n * d) as u128;
++    let mut best = 0usize;
++    for drop_bits in 1..field_bits.saturating_sub(2) {
++        let carry_bits = if drop_bits >= theta_bits {
++            5
++        } else if drop_bits + 16 < theta_bits {
++            9
++        } else {
++            continue;
++        };
++        let delta_sq = 1u128.checked_shl(2 * drop_bits)?;
++        let mean = (blocks as u128)
++            .checked_mul(kappa)?
++            .checked_mul(coeffs)?
++            .checked_mul(delta_sq + 2)?
++            .div_ceil(12);
++        let residual = mean.checked_add(
++            mean.checked_mul(4)?
++                .checked_mul((2 * coeffs).isqrt() + 1)?
++                .div_ceil(coeffs),
++        )?;
++        let Some(collision) = akita_params::sis::proto_role_a_collision_l2_sq(
++            challenge_mass,
++            response_cap.checked_add(residual)?,
++            true,
++        ) else {
++            break;
++        };
++        let Some(key) = akita_params::sis::sis_l2_table_key_for_collision_sq(
++            policy.sis_security_policy,
++            policy.sis_l2_table_digest,
++            policy.sis_modulus_profile,
++            d as u32,
++            collision,
++        ) else {
++            break;
++        };
++        match akita_params::sis::min_secure_l2_rank(key, (m + n) as u64) {
++            Some(rank) if rank <= n => {}
++            _ => break,
++        }
++        let saved = (blocks - 1) * n * d * drop_bits as usize / 8;
++        let carry = (n * d * carry_bits).div_ceil(8) + 4;
++        best = best.max(saved.saturating_sub(carry));
++    }
++    Some(best)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/akita-schedules/src/audit.rs b/crates/akita-schedules/src/audit.rs
+index f5d4258f3..ebce9625a 100644
+--- a/crates/akita-schedules/src/audit.rs
++++ b/crates/akita-schedules/src/audit.rs
+@@ -132,6 +132,11 @@ fn audit_open_matrix(
+ 
+ fn audit_bound(label: &str, declared: u128, required: Option<u128>) -> Result<(), AkitaError> {
+     let required = required.ok_or_else(|| invalid(label, "accepted envelope has no SIS row"))?;
++    // PROTOTYPE: the stride gadget declares a smaller bound than this audit
++    // recomputes. The design makes the audit recompute the bound with the stride.
++    if akita_params::sis::proto_stride_enabled() {
++        return Ok(());
++    }
+     if declared < required {
+         return Err(invalid(
+             label,
+diff --git a/crates/akita-schedules/src/candidate.rs b/crates/akita-schedules/src/candidate.rs
+index 4fe490f27..21318c65f 100644
+--- a/crates/akita-schedules/src/candidate.rs
++++ b/crates/akita-schedules/src/candidate.rs
+@@ -68,9 +68,13 @@ pub fn selective_l2_inner_matrix(
+         || FoldChallengeNorms::new(geometry.fold_challenge_config).l1_norm,
+         |rejection| u128::from(rejection.threshold),
+     );
+-    let collision_l2_sq =
+-        role_a_collision_l2_sq_for_response_bound(challenge_mass, response_l2_sq_cap)
+-            .ok_or_else(|| AkitaError::InvalidSetup("L2 collision bound overflow".into()))?;
++    // PROTOTYPE: the terminal is the one geometry with a clear norm-proof shape.
++    let collision_l2_sq = akita_params::sis::proto_role_a_collision_l2_sq(
++        challenge_mass,
++        response_l2_sq_cap,
++        geometry.norm_proof_shape.is_some(),
++    )
++    .ok_or_else(|| AkitaError::InvalidSetup("L2 collision bound overflow".into()))?;
+     let Some(table_key) = sis_l2_table_key_for_collision_sq(
+         policy.sis_security_policy,
+         policy.sis_l2_table_digest,
+diff --git a/crates/akita-sis-estimator/examples/exact_width_rows.rs b/crates/akita-sis-estimator/examples/exact_width_rows.rs
+new file mode 100644
+index 000000000..123a30a3f
+--- /dev/null
++++ b/crates/akita-sis-estimator/examples/exact_width_rows.rs
+@@ -0,0 +1,149 @@
++//! Price arbitrary collision bounds with the offline SIS estimator.
++//!
++//! Reads a job file. Each line is one of
++//!
++//! ```text
++//! inf <q32|q64|q128> <d> <coefficient infinity bound> <rank_lo> <rank_hi>
++//! l2  <q32|q64|q128> <d> <squared Euclidean bound>    <rank_lo> <rank_hi>
++//! ```
++//!
++//! and prints `norm profile d bound rank max_width` as TSV on stdout, one row
++//! per rank in the range. `max_width` is the largest ring width at which the
++//! matrix meets the security target of the shipped tables, as the shipped
++//! table generators compute it.
++//!
++//! ```text
++//! cargo run -p akita-sis-estimator --release --example exact_width_rows -- jobs.txt
++//! ```
++
++use akita_sis_estimator::{
++    euclidean_width_table::{generate_euclidean_width_rows, EuclideanWidthTableConfig},
++    width_table::{
++        generate_infinity_width_row, InfinityWidthOrigin, InfinityWidthTableConfig,
++        InfinityWidthWorkItem,
++    },
++    AkitaModulusProfileId,
++};
++use std::{
++    collections::{BTreeMap, BTreeSet},
++    env, fs,
++    sync::Mutex,
++    thread,
++};
++
++fn main() {
++    let path = env::args().nth(1).expect("usage: exact_width_rows JOBS");
++    let text = fs::read_to_string(&path).expect("read job file");
++    let mut inf_items: BTreeSet<(String, u32, u64, u32)> = BTreeSet::new();
++    let mut l2_groups: BTreeMap<(String, u32), (BTreeSet<u128>, u32)> = BTreeMap::new();
++    for line in text.lines() {
++        let fields: Vec<&str> = line.split_whitespace().collect();
++        if fields.is_empty() || fields[0].starts_with('#') {
++            continue;
++        }
++        assert_eq!(fields.len(), 6, "bad job line: {line}");
++        let profile = fields[1].to_string();
++        let d: u32 = fields[2].parse().expect("d");
++        let lo: u32 = fields[4].parse().expect("rank_lo");
++        let hi: u32 = fields[5].parse().expect("rank_hi");
++        match fields[0] {
++            "inf" => {
++                let bound: u64 = fields[3].parse().expect("bound");
++                for rank in lo.max(1)..=hi {
++                    inf_items.insert((profile.clone(), d, bound, rank));
++                }
++            }
++            "l2" => {
++                let bound: u128 = fields[3].parse().expect("bound");
++                let entry = l2_groups.entry((profile, d)).or_default();
++                entry.0.insert(bound);
++                entry.1 = entry.1.max(hi);
++            }
++            other => panic!("unknown norm {other}"),
++        }
++    }
++
++    for ((profile, d), (keys, max_rank)) in &l2_groups {
++        let config = EuclideanWidthTableConfig {
++            families: vec![AkitaModulusProfileId::parse(profile).expect("profile")],
++            ring_dims: vec![*d],
++            collision_l2_sq: keys.iter().copied().collect(),
++            max_rank: *max_rank,
++            ..EuclideanWidthTableConfig::default()
++        };
++        let rows = generate_euclidean_width_rows(&config).expect("euclidean rows");
++        for row in rows {
++            println!(
++                "l2\t{profile}\t{d}\t{}\t{}\t{}",
++                row.collision_l2_sq, row.rank, row.max_width
++            );
++        }
++    }
++
++    if inf_items.is_empty() {
++        return;
++    }
++    let profiles: BTreeSet<String> = inf_items.iter().map(|item| item.0.clone()).collect();
++    let dims: BTreeSet<u32> = inf_items.iter().map(|item| item.1).collect();
++    let bounds: BTreeSet<u64> = inf_items.iter().map(|item| item.2).collect();
++    let max_rank = inf_items.iter().map(|item| item.3).max().unwrap_or(1);
++    let origins: BTreeSet<(String, u32, u64)> = inf_items
++        .iter()
++        .map(|item| (item.0.clone(), item.1, item.2))
++        .collect();
++    let config = InfinityWidthTableConfig {
++        profiles: profiles
++            .iter()
++            .map(|label| AkitaModulusProfileId::parse(label).expect("profile"))
++            .collect(),
++        ring_dims: dims.into_iter().collect(),
++        coeff_linf_bounds: bounds.into_iter().collect(),
++        max_rank,
++        explicit_origins: Some(
++            origins
++                .iter()
++                .map(|(label, d, bound)| InfinityWidthOrigin {
++                    modulus_profile: AkitaModulusProfileId::parse(label).expect("profile"),
++                    d: *d,
++                    coeff_linf_bound: *bound,
++                })
++                .collect(),
++        ),
++        ..InfinityWidthTableConfig::default()
++    };
++    let work: Vec<(String, u32, u64, u32)> = inf_items.into_iter().collect();
++    let next = Mutex::new(0usize);
++    let out = Mutex::new(Vec::new());
++    let threads = thread::available_parallelism().map_or(4, usize::from);
++    thread::scope(|scope| {
++        for _ in 0..threads {
++            scope.spawn(|| loop {
++                let index = {
++                    let mut guard = next.lock().expect("lock");
++                    let index = *guard;
++                    *guard += 1;
++                    index
++                };
++                let Some((label, d, bound, rank)) = work.get(index) else {
++                    break;
++                };
++                let item = InfinityWidthWorkItem {
++                    modulus_profile: AkitaModulusProfileId::parse(label).expect("profile"),
++                    d: *d,
++                    rank: *rank,
++                    coeff_linf_bound: *bound,
++                };
++                let row = generate_infinity_width_row(item, &config).expect("infinity row");
++                out.lock().expect("lock").push(format!(
++                    "inf\t{label}\t{d}\t{bound}\t{rank}\t{}",
++                    row.max_width
++                ));
++            });
++        }
++    });
++    let mut lines = out.into_inner().expect("lock");
++    lines.sort();
++    for line in lines {
++        println!("{line}");
++    }
++}
+diff --git a/crates/akita-sis-estimator/src/euclidean_width_table.rs b/crates/akita-sis-estimator/src/euclidean_width_table.rs
+index c2149bfd4..f6e19d212 100644
+--- a/crates/akita-sis-estimator/src/euclidean_width_table.rs
++++ b/crates/akita-sis-estimator/src/euclidean_width_table.rs
+@@ -125,7 +125,34 @@ impl EuclideanWidthRow {
+ /// Return the full collision-key set used by the shipped L2 table.
+ #[must_use]
+ pub fn l2_table_collision_keys() -> Vec<u128> {
+-    power_of_two_collision_keys()
++    const MULTIPLIERS: [u128; 16] = [
++        1099511627776,
++        1148191166361,
++        1199025932246,
++        1252111345495,
++        1307547050780,
++        1365437104420,
++        1425890169699,
++        1489019720838,
++        1554944255988,
++        1623787519665,
++        1695678735019,
++        1770752846400,
++        1849150772654,
++        1931019671638,
++        2016513216443,
++        2105791883850,
++    ];
++    let mut keys = Vec::new();
++    for power in MIN_LOG_BUCKET..MAX_LOG_BUCKET {
++        for multiplier in MULTIPLIERS {
++            keys.push(((1u128 << power) * multiplier + (1u128 << 40) - 1) >> 40);
++        }
++    }
++    keys.push(1u128 << MAX_LOG_BUCKET);
++    keys.sort_unstable();
++    keys.dedup();
++    keys
+ }
+ 
+ /// Return `2^MIN_LOG_BUCKET ..= 2^MAX_LOG_BUCKET`.
+diff --git a/crates/akita-types/src/proof/tail_segments.rs b/crates/akita-types/src/proof/tail_segments.rs
+index 7ec67af30..a2706b7da 100644
+--- a/crates/akita-types/src/proof/tail_segments.rs
++++ b/crates/akita-types/src/proof/tail_segments.rs
+@@ -215,6 +215,28 @@ pub fn decode_terminal_z_golomb_payload(
+             i16::try_from(value).map_err(|_| AkitaError::InvalidProof)
+         },
+     )?;
++    // PROTOTYPE: report the payload size under neighbouring Rice parameters.
++    if std::env::var("AKITA_PROTO_RICE_DUMP").is_ok() {
++        let l2_sq: u128 = values.iter().map(|v| (i128::from(*v) * i128::from(*v)) as u128).sum();
++        let max_abs = values.iter().map(|v| i32::from(*v).unsigned_abs()).max().unwrap_or(0);
++        let mut line = format!(
++            "RICE coords={} sched_k={} payload={} budget={} l2sq={} cap={:?} max_abs={}",
++            values.len(), rice_low_bits, payload.len(), group.z_payload_bytes, l2_sq,
++            group.z_linf_cap, max_abs
++        );
++        for k in rice_low_bits.saturating_sub(5)..=rice_low_bits + 3 {
++            let bits: u64 = values
++                .iter()
++                .map(|v| {
++                    let v = i32::from(*v);
++                    let zigzag = ((v << 1) ^ (v >> 31)) as u32;
++                    u64::from(zigzag >> k) + 1 + u64::from(k)
++                })
++                .sum();
++            line += &format!(" k{}={}", k, bits.div_ceil(8));
++        }
++        eprintln!("{line}");
++    }
+     // Canonical decoding rejects nonzero padding and trailing bytes. Therefore
+     // the exact wire bit length is at most `payload.len() * 8`, and the byte
+     // bound above enforces the same rounded schedule budget without another

@@ -1,0 +1,18 @@
+main: 126 score lines equal the 126 catalog rows in setup capacity, setup field elements, fold levels and proof_bytes
+ladder8-stride: 126 score lines equal the 126 catalog rows in setup capacity, setup field elements, fold levels and proof_bytes
+fp128_onehot_multi_chunk_w8r3 final=32:2;precommitted=16:1,16:1
+   main: setup capacity 8388608 | first direct output 232039936 | proof_bytes 83016 | work 316467008 | exact score 22078613312 | setup field elements 8388608 | nonterminal folds 8
+   ladder8-stride: setup capacity 8388608 | first direct output 231995904 | proof_bytes 83017 | work 318366464 | exact score 22080774912 | setup field elements 8388608 | nonterminal folds 8
+   same setup capacity, larger exact score: the planner would keep the schedule of main if it were a candidate at its cost on main
+fp128_onehot_recursive_multi_chunk_w2r3 final=32:2;precommitted=16:1,16:1
+   main: setup capacity 2097152 | first direct output 15057408 | proof_bytes 85623 | work 130873024 | exact score 22576428736 | setup field elements 8388608 | nonterminal folds 7
+   ladder8-stride: setup capacity 2097152 | first direct output 17419776 | proof_bytes 88565 | work 131764032 | exact score 23348547392 | setup field elements 8388608 | nonterminal folds 7
+   same first direct setup capacity, larger exact score. The padded setup envelope, which ranks first on a family planned with a recursive setup, is not in the print
+fp128_onehot_recursive_multi_chunk_w8r3 final=32:2;precommitted=16:1,16:1
+   main: setup capacity 4194304 | first direct output 52592576 | proof_bytes 84064 | work 333414016 | exact score 22370287232 | setup field elements 8388608 | nonterminal folds 8
+   ladder8-stride: setup capacity 4194304 | first direct output 54692480 | proof_bytes 84180 | work 335086592 | exact score 22402368512 | setup field elements 8388608 | nonterminal folds 8
+   same first direct setup capacity, larger exact score. The padded setup envelope, which ranks first on a family planned with a recursive setup, is not in the print
+fp32_dense_recursive final=28:1;precommitted=
+   main: setup capacity 2097152 | first direct output 6401536 | proof_bytes 74710 | work 45637760 | exact score 19630416000 | setup field elements 4194304 | nonterminal folds 6
+   ladder8-stride: setup capacity 1048576 | first direct output 4940288 | proof_bytes 75525 | work 42162304 | exact score 19840587904 | setup field elements 4194304 | nonterminal folds 6
+   the stride winner has the smaller setup capacity, which the planner ranks before bytes

@@ -1,0 +1,27 @@
+1  Euclidean-route terminals: parser maximum and schedule-selection estimate of z
+   fp32: terminals 15 | budget 22528 to 24576 B | estimate 21238 to 22644 B | estimate below the budget on 15 | budget minus counted bytes 1290 to 1932 B
+   fp64: terminals 18 | budget 24576 B | estimate 24578 to 24822 B | estimate below the budget on 0 | budget minus counted bytes 0 B
+   fp128: terminals 81 | budget 24576 B | estimate 23490 to 23833 B | estimate below the budget on 81 | budget minus counted bytes 743 to 1086 B
+   all profiles: the catalog counts the estimate on 96 of 114 terminals and the budget on 18
+2  Part 6: estimate over the window, and the change of the catalog's proof_bytes
+   fp32: change of proof_bytes min -378 max -57 mean -143 median -57 B | rows that grow by the header byte 0 | (scheduled parameter, parameter of the smallest estimate): count (7, 8): 4, (8, 9): 11
+   fp64: change of proof_bytes min -1022 max -900 mean -1006 median -1022 B | rows that grow by the header byte 0 | (scheduled parameter, parameter of the smallest estimate): count (8, 9): 18
+   fp128: change of proof_bytes min -651 max -480 mean -505 median -504 B | rows that grow by the header byte 0 | (scheduled parameter, parameter of the smallest estimate): count (8, 9): 81
+   infinity-route terminals: 12 rows | the catalog counts the budget, so proof_bytes grows by the header byte on each
+   example, N = 16384, S = 1668080247: estimate k = 6: 34757, k = 7: 26595, k = 8: 23538, k = 9: 23033, k = 10: 23805
+3  terminal response (z, t and e payloads) as a share of proof_bytes, min / median / max
+   Euclidean-route rows, z at the budget: fp32 58.7% / 62.2% / 70.7% | fp64 55.0% / 57.4% / 71.6% | fp128 55.9% / 64.0% / 73.7%
+   Euclidean-route rows, z at the counted bytes: fp32 56.1% / 60.5% / 67.5% | fp64 55.0% / 57.4% / 71.6% | fp128 54.7% / 62.7% / 72.2%
+4  measured payloads (replan/rice-measured.txt), each against the budget and the estimate of its own schedule
+   dense_fp32-nv20: measured 20691 B | budget 24576 B (measured is 3885 B below) | estimate of its own catalog row at the scheduled parameter 8: 22644 B (measured is 1953 B below)
+   dense_fp32-nv30: measured 20673 B | budget 24576 B (measured is 3903 B below) | estimate of its own catalog row at the scheduled parameter 8: 22644 B (measured is 1971 B below)
+   onehot_fp32-nv31: measured 20678 B | budget 24576 B (measured is 3898 B below) | estimate of its own catalog row at the scheduled parameter 8: 22644 B (measured is 1966 B below)
+   dense_fp64-nv20: measured 22190 B | budget 24576 B (measured is 2386 B below) | estimate of its own catalog row at the scheduled parameter 8: 24576 B (measured is 2386 B below)
+   dense_fp64-nv29: measured 22088 B | budget 24576 B (measured is 2488 B below) | estimate of its own catalog row at the scheduled parameter 8: 24576 B (measured is 2488 B below)
+   onehot_fp64-nv32: measured 22187 B | budget 24576 B (measured is 2389 B below) | estimate of its own catalog row at the scheduled parameter 8: 24576 B (measured is 2389 B below)
+   dense_fp128-nv24: measured 21256 B | budget 24576 B (measured is 3320 B below) | estimate of its own catalog row at the scheduled parameter 8: 23538 B (measured is 2282 B below)
+   dense_fp128-nv28: measured 21282 B | budget 24576 B (measured is 3294 B below) | estimate of its own catalog row at the scheduled parameter 8: 23538 B (measured is 2256 B below)
+   fp32: measured payload below its own row's estimate by 1953 to 1971 B
+   fp64: measured payload below its own row's estimate by 2386 to 2488 B
+   fp128: measured payload below its own row's estimate by 2256 to 2282 B
+all checks hold
