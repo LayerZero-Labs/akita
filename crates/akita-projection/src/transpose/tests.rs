@@ -122,48 +122,6 @@ fn transpose_inner_product_and_verifier_mle_identities_hold() {
 }
 
 #[test]
-fn a_balanced_q128_plan_agrees_with_its_forward_pass_and_its_table() {
-    let nu_z = 27;
-    let plan = ProjectionPlan::select(nu_z, 1u128 << 40, 1_000_000, 40).unwrap();
-    assert_ne!(plan.radices()[1..], [64, 64]);
-    let seed = [0x27; 32];
-    let lambda = deterministic_field_vec(plan.num_outputs(), 27);
-
-    let z_len = 3 * plan.radices()[0] + 11;
-    let mut state = 0x2700_0000_0000_0001u64;
-    let z: Vec<i32> = (0..z_len)
-        .map(|_| {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-            ((state >> 33) % 2_000_001) as i32 - 1_000_000
-        })
-        .collect();
-    let (y, _bz) = project_and_l2_sq_i32(&plan, seed, &z).unwrap();
-    let lhs = lambda
-        .iter()
-        .zip(&y)
-        .fold(F::zero(), |acc, (&l, &yi)| acc + l * field_from_i64(yi));
-    let mut w = vec![F::zero(); z_len];
-    eval_transpose_slab(&plan, seed, &lambda, 0, &mut w).unwrap();
-    let rhs = w.iter().zip(&z).fold(F::zero(), |acc, (&wi, &zi)| {
-        acc + wi * field_from_i64(i64::from(zi))
-    });
-    assert_eq!(lhs, rhs);
-
-    for address in [0, z_len - 1, (1 << 26) + 12_345, (1 << nu_z) - 1] {
-        let point: Vec<F> = (0..nu_z)
-            .map(|bit| F::from_u64(((address >> bit) & 1) as u64))
-            .collect();
-        let mut entry = [F::zero()];
-        eval_transpose_slab(&plan, seed, &lambda, address, &mut entry).unwrap();
-        assert_eq!(
-            eval_transpose_at_point(&plan, seed, &lambda, &point).unwrap(),
-            entry[0],
-            "address {address}"
-        );
-    }
-}
-
-#[test]
 fn prepared_workers_share_indices_and_seek_independently() {
     let plan = ProjectionPlan::select(18, 1u128 << 60, 1_000_000, 40).unwrap();
     let projection = Projection::sample(plan, [0x36; 32]);
@@ -496,80 +454,76 @@ fn transpose_rejects_mismatched_dimensions() {
 /// At every bound prefix, the eq-weighted sum of a block's cells is the
 /// verifier's point evaluation at the prefix followed by the block's bits,
 /// and the folds return that sum on blocks spread over the domain.
-/// [`TransposeFolds`] of `plan`'s projection from a fixed seed agree, at
-/// every bound prefix of `point`, with the dense block sums of its slab and
-/// with point evaluation on Boolean suffixes.
-fn check_folds<E: Field + 'static>(plan: ProjectionPlan, lambda: &[E], point: &[E]) {
-    let projection = Projection::sample(plan, [0x4b; 32]);
-    let nu_z = plan.nu_z() as usize;
-    let mut cells = vec![E::zero(); plan.domain_len()];
-    TransposeEvaluator::new(projection.clone(), lambda)
-        .unwrap()
-        .eval_slab(0, &mut cells)
-        .unwrap();
-    let prepared = PreparedTranspose::new(&projection, lambda).unwrap();
-    let mut folds = prepared.folds();
-    for k in 0..=nu_z {
-        assert_eq!(folds.bound(), k);
-        let prefix = &point[..k];
-        let blocks = 1usize << (nu_z - k);
-        let eq = EqPolynomial::evals(prefix).unwrap();
-        let dense = |block: usize| -> E {
-            eq.iter()
-                .zip(&cells[block << k..(block + 1) << k])
-                .map(|(&e, &v)| e * v)
-                .sum()
-        };
-        for block in [0, blocks / 3, blocks - 1] {
-            let bits: Vec<E> = (0..nu_z - k)
-                .map(|bit| E::from_u64(((block >> bit) & 1) as u64))
-                .collect();
-            let full: Vec<E> = prefix.iter().chain(&bits).copied().collect();
-            let expected = projection.eval_transpose_at_point(lambda, &full).unwrap();
-            assert_eq!(dense(block), expected, "nu_z {nu_z}, k {k}, block {block}");
-        }
-        let spread: Vec<usize> = (0..blocks).step_by((blocks / 40).max(1)).collect();
-        let expected: Vec<E> = spread.iter().map(|&block| dense(block)).collect();
-        assert_eq!(
-            folds.blocks(&spread).unwrap(),
-            expected,
-            "nu_z {nu_z}, k {k}"
-        );
-        assert!(matches!(
-            folds.blocks(&[0, blocks]),
-            Err(AkitaError::InvalidSize { .. })
-        ));
-        if k < nu_z {
-            folds.bind(point[k]).unwrap();
-        }
-    }
-    assert!(matches!(
-        folds.bind(point[0]),
-        Err(AkitaError::InvalidPointDimension { .. })
-    ));
-}
-
 #[test]
 fn folds_match_point_evaluation_with_boolean_suffix() {
     use jolt_field::{Ext2, FpExt4, Prime64Offset59 as G};
     type G2 = Ext2<G>;
     type G4 = FpExt4<G>;
+    fn check<E: Field + 'static>(plan: ProjectionPlan, lambda: &[E], point: &[E]) {
+        let projection = Projection::sample(plan, [0x4b; 32]);
+        let nu_z = plan.nu_z() as usize;
+        let mut cells = vec![E::zero(); plan.domain_len()];
+        TransposeEvaluator::new(projection.clone(), lambda)
+            .unwrap()
+            .eval_slab(0, &mut cells)
+            .unwrap();
+        let prepared = PreparedTranspose::new(&projection, lambda).unwrap();
+        let mut folds = prepared.folds();
+        for k in 0..=nu_z {
+            assert_eq!(folds.bound(), k);
+            let prefix = &point[..k];
+            let blocks = 1usize << (nu_z - k);
+            let eq = EqPolynomial::evals(prefix).unwrap();
+            let dense = |block: usize| -> E {
+                eq.iter()
+                    .zip(&cells[block << k..(block + 1) << k])
+                    .map(|(&e, &v)| e * v)
+                    .sum()
+            };
+            for block in [0, blocks / 3, blocks - 1] {
+                let bits: Vec<E> = (0..nu_z - k)
+                    .map(|bit| E::from_u64(((block >> bit) & 1) as u64))
+                    .collect();
+                let full: Vec<E> = prefix.iter().chain(&bits).copied().collect();
+                let expected = projection.eval_transpose_at_point(lambda, &full).unwrap();
+                assert_eq!(dense(block), expected, "nu_z {nu_z}, k {k}, block {block}");
+            }
+            let spread: Vec<usize> = (0..blocks).step_by((blocks / 40).max(1)).collect();
+            let expected: Vec<E> = spread.iter().map(|&block| dense(block)).collect();
+            assert_eq!(
+                folds.blocks(&spread).unwrap(),
+                expected,
+                "nu_z {nu_z}, k {k}"
+            );
+            assert!(matches!(
+                folds.blocks(&[0, blocks]),
+                Err(AkitaError::InvalidSize { .. })
+            ));
+            if k < nu_z {
+                folds.bind(point[k]).unwrap();
+            }
+        }
+        assert!(matches!(
+            folds.bind(point[0]),
+            Err(AkitaError::InvalidPointDimension { .. })
+        ));
+    }
     for nu_z in [12, 15] {
         let plan = ProjectionPlan::select(nu_z, 1u128 << 60, 1_000_000, 40).unwrap();
         let lambda = deterministic_field_vec(plan.num_outputs(), 31);
-        check_folds(plan, &lambda, &deterministic_field_vec(nu_z as usize, 32));
+        check(plan, &lambda, &deterministic_field_vec(nu_z as usize, 32));
     }
     let plan = ProjectionPlan::select_for_modulus(Q64_MODULUS, 14, 1u128 << 50, 1000, 40).unwrap();
     let ext = |i: u64| G2::new(G::from_u64(i * 7 + 3), G::from_u64(i * i + 1));
     let lambda: Vec<_> = (0..plan.num_outputs() as u64).map(ext).collect();
     let point: Vec<_> = (100..114).map(ext).collect();
-    check_folds(plan, &lambda, &point);
+    check(plan, &lambda, &point);
     // A field without a lane encoding takes the field-arithmetic paths.
     let lambda: Vec<G4> = (0..plan.num_outputs() as u64)
         .map(|i| G4::from_u64(i * i + 5))
         .collect();
     let point: Vec<G4> = (200..214).map(G4::from_u64).collect();
-    check_folds(plan, &lambda, &point);
+    check(plan, &lambda, &point);
 }
 
 /// Stored lane sums are `Σ_i lanes[i]·2^{16i}` in the field, for every
@@ -675,5 +629,3 @@ fn fallback_topologies_split_upper_layer_rows_at_q64() {
         );
     }
 }
-
-mod layouts;

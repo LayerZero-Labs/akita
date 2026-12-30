@@ -1,5 +1,4 @@
 use super::*;
-use crate::core::Projection;
 use shake::digest::{ExtendableOutput, Update, XofReader};
 use shake::Shake128;
 
@@ -33,7 +32,7 @@ fn headline_operating_points_certify_cleanly() {
     assert!(p_k2_a80.q_z_upper() < Q128_MODULUS);
     assert!(p_k2_a80.layer_det_abs_bounds()[2] > 0);
 
-    // 4. All small and large domains nu_z in 10..=30 work with reasonable bounds.
+    // 4. All small and large domains nu_z in 10..=26 work with reasonable bounds.
     for nu_z in MIN_NU_Z..=MAX_NU_Z {
         let plan = ProjectionPlan::select(nu_z, 1u128 << 50, 1_000_000, 40).unwrap();
         assert_eq!(plan.domain_len(), 1usize << nu_z);
@@ -55,7 +54,7 @@ fn rejects_invalid_inputs_and_overflow_conditions() {
         Err(AkitaError::InvalidSetup(_))
     ));
     assert!(matches!(
-        ProjectionPlan::select(31, 1 << 40, 1000, 40),
+        ProjectionPlan::select(27, 1 << 40, 1000, 40),
         Err(AkitaError::InvalidSetup(_))
     ));
     // Invalid h_z_bound
@@ -131,78 +130,6 @@ fn plans_up_to_2_26_keep_their_radices_and_bounds() {
         hex,
         "a13e4fee2f0b5c070fcd0e00d8caa10fa50b3c1eac15be463f09cbe35c3d9476"
     );
-}
-
-#[test]
-fn primary_plans_past_2_26_balance_radices_up_to_the_accumulator_cap() {
-    // The largest cell bound whose layer-2 accumulator `X·2^ν·43²` fits i64,
-    // `⌊(2^63 − 1) / (2^ν·43²)⌋ ≈ 2^(52.15 − ν)`, and the radices both moduli
-    // balance there. One past it, Q64 has no fallback to take.
-    for (nu_z, z_abs_cap, radices) in [
-        (27, 37_165_752, [16_384, 64, 128]),
-        (28, 18_582_876, [16_384, 128, 128]),
-        (29, 9_291_438, [32_768, 128, 128]),
-        (30, 4_645_719, [32_768, 128, 256]),
-    ] {
-        for modulus in [Q64_MODULUS, Q128_MODULUS] {
-            let plan =
-                ProjectionPlan::select_for_modulus(modulus, nu_z, 1 << 33, z_abs_cap, 40).unwrap();
-            assert_eq!(plan.topology(), &TOPOLOGY_3L_4X_43_43_40);
-            assert_eq!(plan.domain_len(), 1 << nu_z);
-            assert_eq!(plan.radices(), radices);
-            assert!(matches!(
-                ProjectionPlan::select_for_modulus(modulus, nu_z, 1 << 33, z_abs_cap + 1, 40),
-                Err(AkitaError::InvalidSetup(message)) if message.contains("deterministic i64")
-            ));
-        }
-    }
-}
-
-#[test]
-fn q64_falls_back_from_the_primary_topology_only_up_to_2_26() {
-    let high_energy = |nu_z| {
-        ProjectionPlan::select_for_modulus(Q64_MODULUS, nu_z, 250_000_000_000_000_000, 512, 129)
-    };
-    assert_eq!(high_energy(26).unwrap().topology(), &TOPOLOGY_2L_1X_384_384);
-    for nu_z in 27..=MAX_NU_Z {
-        assert!(matches!(
-            high_energy(nu_z),
-            Err(AkitaError::InvalidSetup(message)) if message.contains("integer lift")
-        ));
-    }
-}
-
-/// The storage bounds of [`crate::transpose`] and [`crate::forward`] read
-/// each layer's dense expansion, `groups · c_out · c_in · radix`
-/// coefficients, which sizes its cores.
-#[test]
-fn plans_past_2_26_pin_their_expansions() {
-    for (nu_z, expansions) in [
-        (27, [2_818_048, 473_344, 880_640]),
-        (28, [2_818_048, 946_688, 880_640]),
-        (29, [5_636_096, 946_688, 880_640]),
-        (30, [5_636_096, 946_688, 1_761_280]),
-    ] {
-        for modulus in [Q64_MODULUS, Q128_MODULUS] {
-            for (h_z_bound, honest_abort_bits) in [(1 << 20, 129), (1 << 33, 40)] {
-                let plan = ProjectionPlan::select_for_modulus(
-                    modulus,
-                    nu_z,
-                    h_z_bound,
-                    512,
-                    honest_abort_bits,
-                )
-                .unwrap();
-                let projection = Projection::sample(plan, [7; 32]);
-                let cores = projection.cores();
-                let expansion = |layer: usize| {
-                    let core = &cores[layer];
-                    core.groups * core.c_out * core.c_in * core.radix
-                };
-                assert_eq!([0, 1, 2].map(expansion), expansions);
-            }
-        }
-    }
 }
 
 #[test]
@@ -307,7 +234,6 @@ fn wire_round_trip_and_rejects_invalid_modulus_and_bounds() {
     enum Integer {
         Small(u64),
         Wide(u128),
-        Name(&'static str),
     }
 
     impl<'de> IntoDeserializer<'de, Error> for Integer {
@@ -325,33 +251,19 @@ fn wire_round_trip_and_rejects_invalid_modulus_and_bounds() {
             match self {
                 Self::Small(value) => visitor.visit_u64(value),
                 Self::Wide(value) => visitor.visit_u128(value),
-                Self::Name(name) => visitor.visit_str(name),
-            }
-        }
-
-        fn deserialize_enum<V: Visitor<'de>>(
-            self,
-            name: &'static str,
-            variants: &'static [&'static str],
-            visitor: V,
-        ) -> Result<V::Value, Self::Error> {
-            match self {
-                Self::Name(variant) => IntoDeserializer::<Error>::into_deserializer(variant)
-                    .deserialize_enum(name, variants, visitor),
-                other => other.deserialize_any(visitor),
             }
         }
 
         serde::forward_to_deserialize_any! {
             bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
             bytes byte_buf option unit unit_struct newtype_struct seq tuple
-            tuple_struct map struct identifier ignored_any
+            tuple_struct map struct enum identifier ignored_any
         }
     }
 
     let decode = |wire: ProjectionPlanWire| {
-        use Integer::{Name, Small, Wide};
-        let mut entries = vec![
+        use Integer::{Small, Wide};
+        let entries = [
             ("modulus", Wide(wire.modulus)),
             ("nu_z", Small(u64::from(wire.nu_z))),
             ("h_z_bound", Wide(wire.h_z_bound)),
@@ -361,12 +273,6 @@ fn wire_round_trip_and_rejects_invalid_modulus_and_bounds() {
                 Small(u64::from(wire.honest_abort_bits)),
             ),
         ];
-        let layout = match wire.layout {
-            ProjectionLayout::FourGroup => "FourGroup",
-            ProjectionLayout::FourLayer => "FourLayer",
-            ProjectionLayout::TwelveGroup => "TwelveGroup",
-        };
-        entries.push(("layout", Name(layout)));
         ProjectionPlan::deserialize(MapDeserializer::new(entries.into_iter()))
     };
 
@@ -391,196 +297,6 @@ fn wire_round_trip_and_rejects_invalid_modulus_and_bounds() {
     let mut tampered = ProjectionPlanWire::from(q128);
     tampered.modulus = Q64_MODULUS;
     assert!(decode(tampered).is_err());
-
-    // A plan of another layout names it, and rederives from no other.
-    for (layout, modulus, nu_z) in [
-        (ProjectionLayout::TwelveGroup, Q64_MODULUS, 12),
-        (ProjectionLayout::TwelveGroup, Q128_MODULUS, 26),
-        (ProjectionLayout::FourLayer, Q128_MODULUS, 20),
-        (ProjectionLayout::FourLayer, Q128_MODULUS, 33),
-    ] {
-        let plan =
-            ProjectionPlan::select_with_layout(layout, modulus, nu_z, 1 << 34, 1024, 64).unwrap();
-        let wire = ProjectionPlanWire::from(plan);
-        assert_eq!(wire.layout, layout);
-        assert_eq!(decode(wire).unwrap(), plan);
-        for other in [
-            ProjectionLayout::FourGroup,
-            ProjectionLayout::FourLayer,
-            ProjectionLayout::TwelveGroup,
-        ] {
-            if other != layout {
-                let mut tampered = ProjectionPlanWire::from(plan);
-                tampered.layout = other;
-                assert_ne!(decode(tampered).ok(), Some(plan));
-            }
-        }
-    }
-}
-
-#[test]
-fn four_layers_reach_2_34_at_q128_only() {
-    for nu_z in MAX_NU_Z + 1..=FOUR_LAYER_MAX_NU_Z {
-        let plan = ProjectionPlan::select_with_layout(
-            ProjectionLayout::FourLayer,
-            Q128_MODULUS,
-            nu_z,
-            1 << 40,
-            1024,
-            80,
-        )
-        .unwrap();
-        assert_eq!(plan.topology(), &TOPOLOGY_4L_4X_43_43_43_40);
-        assert_eq!(plan.layout(), ProjectionLayout::FourLayer);
-        assert_eq!(plan.radices().iter().product::<usize>(), 1 << nu_z);
-        assert_eq!(plan.radices()[0], 1 << 15);
-        assert_eq!(plan.num_outputs(), 160);
-        assert!(ProjectionPlan::select_for_modulus(Q128_MODULUS, nu_z, 1 << 40, 1024, 80).is_err());
-        // The deterministic bound z_abs_cap * 2^nu_z * 43^3 caps the box.
-        assert!(ProjectionPlan::select_with_layout(
-            ProjectionLayout::FourLayer,
-            Q128_MODULUS,
-            nu_z,
-            1 << 40,
-            1 << 16,
-            80,
-        )
-        .is_err());
-    }
-    for (modulus, nu_z) in [
-        (Q64_MODULUS, 20),
-        (Q128_MODULUS, MIN_NU_Z - 1),
-        (Q128_MODULUS, FOUR_LAYER_MAX_NU_Z + 1),
-    ] {
-        assert!(matches!(
-            ProjectionPlan::select_with_layout(
-                ProjectionLayout::FourLayer,
-                modulus,
-                nu_z,
-                1 << 40,
-                1024,
-                80
-            ),
-            Err(AkitaError::InvalidSetup(_))
-        ));
-    }
-}
-
-#[test]
-fn twelve_group_layout_takes_its_topologies_by_domain_and_energy() {
-    for (nu_z, expected) in [
-        (MIN_NU_Z, &TOPOLOGY_2L_12X_15_14),
-        (13, &TOPOLOGY_2L_12X_15_14),
-        (14, &TOPOLOGY_3L_12X_15_16_14),
-        (17, &TOPOLOGY_3L_12X_15_16_14),
-        (18, &TOPOLOGY_4L_12X_15_18_18_14),
-        (21, &TOPOLOGY_4L_12X_15_18_18_14),
-        (22, &TOPOLOGY_5L_12X_15_18_18_18_14),
-        (25, &TOPOLOGY_5L_12X_15_18_18_18_14),
-        (26, &TOPOLOGY_6L_12X_15_22_22_22_22_14),
-        (MAX_NU_Z, &TOPOLOGY_6L_12X_15_22_22_22_22_14),
-    ] {
-        for modulus in [Q64_MODULUS, Q128_MODULUS] {
-            let plan = ProjectionPlan::select_with_layout(
-                ProjectionLayout::TwelveGroup,
-                modulus,
-                nu_z,
-                1 << 34,
-                1024,
-                64,
-            )
-            .unwrap();
-            assert_eq!(plan.topology(), expected, "modulus {modulus}, nu_z {nu_z}");
-            assert_eq!(plan.layout(), ProjectionLayout::TwelveGroup);
-            assert_eq!(plan.num_outputs(), 168);
-            assert_eq!(plan.radices().iter().product::<usize>(), 1 << nu_z);
-            assert!(plan.radices()[0] <= 1 << 15);
-        }
-    }
-    // Past the lift headroom of the deeper topologies, Q64 falls back to
-    // the four-layer ones, then admits no plan.
-    let select = |nu_z, h_z| {
-        ProjectionPlan::select_with_layout(
-            ProjectionLayout::TwelveGroup,
-            Q64_MODULUS,
-            nu_z,
-            h_z,
-            4096,
-            64,
-        )
-    };
-    assert_eq!(
-        select(22, 1 << 44).unwrap().topology(),
-        &TOPOLOGY_4L_12X_15_18_18_14
-    );
-    assert_eq!(
-        select(20, 1 << 46).unwrap().topology(),
-        &TOPOLOGY_4L_12X_15_22_22_14
-    );
-    // From nu_z = 14 on, every band admits what the four-layer
-    // 12 x (15, 22, 22, 14) admits; past it, no plan.
-    for nu_z in [14, 17] {
-        assert_eq!(
-            select(nu_z, 1 << 46).unwrap().topology(),
-            &TOPOLOGY_4L_12X_15_22_22_14
-        );
-    }
-    for h_z in [1u128 << 44, 1 << 45, 1 << 46, 3 << 45] {
-        let four_layer =
-            ProjectionPlan::certify(&TOPOLOGY_4L_12X_15_22_22_14, Q64_MODULUS, 14, h_z, 4096, 64)
-                .is_ok();
-        for nu_z in 14..=MAX_NU_Z {
-            assert_eq!(
-                select(nu_z, h_z).is_ok(),
-                four_layer,
-                "nu_z {nu_z}, h_z {h_z}"
-            );
-        }
-    }
-    assert!(select(14, 1 << 50).is_err());
-    assert!(matches!(
-        ProjectionPlan::select_with_layout(
-            ProjectionLayout::TwelveGroup,
-            Q128_MODULUS,
-            MAX_NU_Z + 1,
-            1 << 34,
-            1024,
-            64
-        ),
-        Err(AkitaError::InvalidSetup(_))
-    ));
-}
-
-#[test]
-fn every_layout_round_trips_through_a_positional_binary_wire() {
-    for (layout, modulus, nu_z) in [
-        (ProjectionLayout::FourGroup, Q64_MODULUS, 20),
-        (ProjectionLayout::FourGroup, Q128_MODULUS, 12),
-        (ProjectionLayout::FourLayer, Q128_MODULUS, 33),
-        (ProjectionLayout::TwelveGroup, Q64_MODULUS, 26),
-    ] {
-        let plan =
-            ProjectionPlan::select_with_layout(layout, modulus, nu_z, 1 << 34, 1024, 64).unwrap();
-        let bytes = postcard::to_allocvec(&plan).unwrap();
-        assert_eq!(
-            postcard::from_bytes::<ProjectionPlan>(&bytes).unwrap(),
-            plan
-        );
-        // A plan embedded before another field keeps that field aligned.
-        let pair = postcard::to_allocvec(&(plan, 0xA5u8)).unwrap();
-        assert_eq!(
-            postcard::from_bytes::<(ProjectionPlan, u8)>(&pair).unwrap(),
-            (plan, 0xA5)
-        );
-        // The layout is the wire's last field, one byte.
-        let mut other = bytes.clone();
-        *other.last_mut().unwrap() ^= 1;
-        assert_ne!(
-            postcard::from_bytes::<ProjectionPlan>(&other).ok(),
-            Some(plan)
-        );
-        assert!(postcard::from_bytes::<ProjectionPlan>(&bytes[..bytes.len() - 1]).is_err());
-    }
 }
 
 #[test]
@@ -593,13 +309,6 @@ fn certificate_ids_match_the_pinned_topologies() {
         (TOPOLOGY_2L_2X_128_128, "93325168a9bfa4b88718"),
         (TOPOLOGY_2L_1X_384_384, "53cc43b0d638ec6fa1d3"),
         (TOPOLOGY_2L_1X_512_512, "a870d04b466b99e0e5b2"),
-        (TOPOLOGY_4L_4X_43_43_43_40, "9fda9b7d99b0081702b0"),
-        (TOPOLOGY_2L_12X_15_14, "002f537d8fd9d96c589e"),
-        (TOPOLOGY_3L_12X_15_16_14, "e09f8ed137c5e873897c"),
-        (TOPOLOGY_4L_12X_15_18_18_14, "15cd3d5c9abe8ac73405"),
-        (TOPOLOGY_4L_12X_15_22_22_14, "d3586f2d8e686ff443e7"),
-        (TOPOLOGY_5L_12X_15_18_18_18_14, "baf44c61498ee7116c88"),
-        (TOPOLOGY_6L_12X_15_22_22_22_22_14, "2a1be968d3e31236512b"),
     ] {
         assert_eq!(topology.certificate_hash, id, "{}", topology.name);
     }
@@ -672,12 +381,6 @@ fn exact_rational_constants_verified_by_big_integer_arithmetic() {
     for topo in TOPOLOGIES_BELOW_THREE_LAYER_MIN_NU_Z
         .into_iter()
         .chain(TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z)
-        .chain([&TOPOLOGY_4L_4X_43_43_43_40])
-        .chain(
-            TWELVE_GROUP_TOPOLOGIES
-                .iter()
-                .flat_map(|(_, topologies)| topologies.iter().copied()),
-        )
     {
         assert!(certificate::holds(topo));
         // Check rho_lb_num * 1024^L * 32^e <= 2^64 * 33^e

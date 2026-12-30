@@ -14,13 +14,10 @@
 //! quotient-lift relations. The schedule ending at the level, with the level
 //! opening at radix `2^10`, proves its opening digits in 16-bit planes.
 //! A checked-in one-hot schedule whose fold 1 packs on one chunk proves and
-//! verifies with that fold made a projected-L2 level. The first schedule
-//! with its level in the twelve-group
-//! projection layout proves and verifies under its own golden line. The
-//! dense `2^26` and one-hot `2^30` schedules with a projected-L2 level at
-//! every fold, replayed through the planner, prove and verify (ignored by
-//! default for their size). Each submodule under `projected_l2_e2e/` holds
-//! the rows of one feature.
+//! verifies with that fold made a projected-L2 level. The dense `2^26` and
+//! one-hot `2^30` schedules with a projected-L2 level at every fold, replayed
+//! through the planner, prove and verify (ignored by default for their size).
+//! Each submodule under `projected_l2_e2e/` holds the rows of one feature.
 
 #![allow(missing_docs)]
 
@@ -45,9 +42,9 @@ use akita_params::{
     FoldSchedule, GroupCommitPhaseParams, HonestSource, OpenCommitMatrixParams, OpeningMethod,
     OpeningScheduleSelection, OuterCommitMatrixParams, PhysicalL2NormProofShape,
     PolynomialGroupLayout, ProjectedCells, ProjectedL2Levels, ProjectedL2Params,
-    ProjectedL2Placement, ProjectedLayout, ProjectedResponseDigits, ProjectedShifts,
-    RingRelationMode, ScheduleLookupKey, ScheduleSisBound, SegmentBound, SisL2TableKey,
-    SisModulusProfileId, TerminalResponsePolicyId, TerminalResponseShape,
+    ProjectedL2Placement, ProjectedResponseDigits, ProjectedShifts, RingRelationMode,
+    ScheduleLookupKey, ScheduleSisBound, SegmentBound, SisL2TableKey, SisModulusProfileId,
+    TerminalResponsePolicyId, TerminalResponseShape,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{ProjectedL2Suffix, TestRelationModeFilter};
@@ -150,8 +147,6 @@ mod direct;
 mod fp64_tensor;
 #[path = "projected_l2_e2e/image_check_retry.rs"]
 mod image_check_retry;
-#[path = "projected_l2_e2e/layout.rs"]
-mod layout;
 #[path = "projected_l2_e2e/packed_shifts.rs"]
 mod packed_shifts;
 #[path = "projected_l2_e2e/root.rs"]
@@ -214,8 +209,6 @@ enum LevelEdit {
     Opening,
     /// Opens at radix [`WIDE_OPENING_LOG_BASIS`] ([`open_projected_level_at`]).
     WideOpening,
-    /// Plans the level's parts in the twelve-group projection layout.
-    TwelveGroup,
 }
 
 impl LevelEdit {
@@ -227,7 +220,6 @@ impl LevelEdit {
             Self::Response => "fp128_dense_projected_shifted",
             Self::Opening => "fp128_dense_projected_opening_shifted",
             Self::WideOpening => "fp128_dense_projected_wide_opening",
-            Self::TwelveGroup => "fp128_dense_projected_twelve_group",
         }
     }
 }
@@ -323,9 +315,6 @@ fn planned_catalog<Cfg: CommitmentConfig>(
                 ..ProjectedShifts::default()
             }
         );
-    }
-    if edit == LevelEdit::TwelveGroup {
-        params.projected_l2.as_mut().unwrap().layout = ProjectedLayout::TwelveGroup;
     }
     if edit == LevelEdit::Response {
         let response = Shifts {
