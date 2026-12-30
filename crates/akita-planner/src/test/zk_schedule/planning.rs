@@ -242,7 +242,9 @@ fn forced_root_offload_cannot_fall_back_to_a_direct_root() {
         &policy,
         OneHot::ring_challenge_config,
         ZkOpeningSchedule::DEFAULT,
-        RootOffload::Forced,
+        RootOffload::Forced {
+            required_elements: 0,
+        },
     );
     assert!(matches!(result, Err(AkitaError::UnsupportedSchedule(_))));
 }
@@ -261,7 +263,9 @@ fn zk_schedule_with_forced_root_offload_keeps_setup_prefix_unmasked() {
         &policy,
         Recursive::ring_challenge_config,
         ZkOpeningSchedule::DEFAULT,
-        RootOffload::Forced,
+        RootOffload::Forced {
+            required_elements: 0,
+        },
     )
     .expect("offloaded ZK schedule");
 

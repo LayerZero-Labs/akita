@@ -119,7 +119,7 @@ pub trait SumcheckInstanceVerifier<E: Field>: Send + Sync {
 /// [`AkitaError::InvalidSetup`] (or [`AkitaError::InvalidSize`] for an empty
 /// eq-factored equality point); all proof-reachable failures fail closed as
 /// [`AkitaError::InvalidProof`].
-fn verifier_sumcheck_error<E: Field>(err: SumcheckError<E>) -> AkitaError {
+pub fn verifier_sumcheck_error<E: Field>(err: SumcheckError<E>) -> AkitaError {
     match err {
         SumcheckError::EqFactoredZeroRounds => AkitaError::InvalidSize {
             expected: 1,

@@ -410,11 +410,12 @@ pub(crate) struct SuffixCtx<'a> {
 pub(crate) enum RootOffload {
     /// Price both direct and offloaded root edges.
     Priced,
-    /// Require a setup-prefixed successor. Tests force it to plan a masked
-    /// level that consumes a setup prefix, which the priced search does not
-    /// choose for the tested keys.
-    #[cfg(test)]
-    Forced,
+    /// Require a setup-prefixed successor whose padded root slot holds at
+    /// least `required_elements`, including for inherited batches. Tests
+    /// also force it with zero elements to plan a masked level that consumes
+    /// a setup prefix, which the priced search does not choose for the
+    /// tested keys.
+    Forced { required_elements: usize },
 }
 
 #[derive(Clone, Copy)]
