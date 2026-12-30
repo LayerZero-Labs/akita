@@ -47,10 +47,10 @@ binary = ["dep:num-bigint", "dep:shake"]
 # table reads its base tables from generated static data (same entries).
 ont-static-base = []
 
-# Projected L2 norm check (#538, default off): adds the certified D256 and
-# D512 operator-norm rows, admits coefficient-packing families filtered by a
-# certified operator norm, and adds the signed-automorphism symmetrization of
-# filtered draws. Enabling it selects nothing; no schedule names them.
+# Projected L2 norm check (#538, default off): admits coefficient-packing
+# families filtered by a certified operator norm, adds the signed-automorphism
+# symmetrization of filtered draws, and adds the certified rows'
+# pool-exhaustion bounds. Enabling it selects nothing; no schedule names them.
 projected-l2 = []
 
 [[bench]]

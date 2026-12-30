@@ -16,7 +16,7 @@
 //! Checked-in one-hot schedules whose fold 1 packs, on one chunk and on two,
 //! prove and verify with that fold made a projected-L2 level. The planner's
 //! own W2R3 schedule with a `Direct` level at its compressed, two-chunk
-//! packed fold 1, drawing certified challenges at the packing subring,
+//! packed fold 1, drawing unfiltered challenges at the packing subring,
 //! proves and verifies with a packed fold 2 reading the level's wide
 //! witness. The first schedule with its level in the twelve-group
 //! projection layout proves and verifies under its own golden line. The
@@ -1454,9 +1454,8 @@ fn a_packed_two_chunk_projected_fold_proves_and_verifies() {
 
 /// The planner's schedule for [`Fp128OneHotW2R3Projected`]: its compressed,
 /// two-chunk packed fold 1 is a `Direct` projected-L2 level drawing the
-/// certified production family at `s = 256`, so its challenges are
-/// symmetrized; its witness outgrows the packed cells, and its packed fold 2
-/// reads that witness.
+/// unfiltered production family at `s = 256`; its witness outgrows the
+/// packed cells, and its packed fold 2 reads that witness.
 #[test]
 fn a_planned_packed_projected_level_proves_and_verifies() {
     common::run_on_large_stack(|| {

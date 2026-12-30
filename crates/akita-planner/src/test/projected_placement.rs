@@ -295,7 +295,7 @@ fn planned_w2r3() -> Option<&'static FoldSchedule> {
 }
 
 /// A `Direct` level at a two-chunk packed fold 1 plans: it draws the
-/// certified production family at the packing subring `s = 256` and carries
+/// unfiltered production family at the packing subring `s = 256` and carries
 /// one opening-radix response digit, so its witness outgrows the packed
 /// cells, and the packed fold 2 reads it. The row passes the schedule audit.
 #[test]

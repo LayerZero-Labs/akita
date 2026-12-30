@@ -13,8 +13,6 @@ use akita_error::AkitaError;
 
 #[cfg(feature = "projected-l2")]
 mod pool_exhaustion_table;
-#[cfg(feature = "projected-l2")]
-mod projected_l2;
 
 /// D=64 exact shell used by the selective-L2 operator-norm route.
 ///
@@ -93,41 +91,6 @@ impl OperatorNormRejection {
     }
 }
 
-/// What selects a certified filter.
-///
-/// Extension seam: projected L2 norm check (#538). A certificate that only
-/// the opt-in norm check may select appends a variant here, so the
-/// selective-L2 route never draws under its row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OperatorNormSelection {
-    /// Every fold on the selective-L2 route at the row's ring dimension.
-    SelectiveL2,
-    /// Only a family built with the row's rejection: the family a
-    /// projected-L2 level draws under its challenge filter
-    /// ([`crate::FoldChallengeDistribution::projected_l2_operator_norm_rejection`]).
-    #[cfg(feature = "projected-l2")]
-    ProjectedL2,
-}
-
-/// How a filter's fixed-point root table is built. A table entry decides
-/// which challenges the filter accepts, so a row keeps the construction its
-/// certificate was checked against.
-///
-/// Extension seam: projected L2 norm check (#538). A row added for the
-/// opt-in norm check may name another construction; it appends a variant
-/// here and builds its table through `OpNormTable::from_base_tables`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RootRounding {
-    /// Round the interval enclosure of each signed root coordinate to its
-    /// floor midpoint.
-    SignedEnclosure,
-    /// Take the `SignedEnclosure` entries of the first quadrant and obtain
-    /// every other entry by reflecting one of them, so that the predicate is
-    /// exactly invariant under `x -> x^j` for odd `j`.
-    #[cfg(feature = "projected-l2")]
-    Reflected,
-}
-
 /// Lower bounds used to size an operator-norm candidate pool.
 ///
 /// `accept` is a rational `u / v` for the probability that one candidate is
@@ -150,8 +113,6 @@ pub(crate) struct OperatorNormCertificate {
     pub(crate) ring_dimension: usize,
     pub(crate) config: SparseChallengeConfig,
     pub(crate) rejection: OperatorNormRejection,
-    pub(crate) selection: OperatorNormSelection,
-    pub(crate) root_rounding: RootRounding,
     pub(crate) pool: PoolRates,
     /// `floor(log2)` of the accepted-set size the certificate proves. Fold
     /// grinding prices each challenge as uniform on a set of this size.
@@ -205,8 +166,6 @@ pub(crate) const OPERATOR_NORM_CERTIFICATES: &[OperatorNormCertificate] = &[
         ring_dimension: 64,
         config: D64_SELECTIVE_L2_CHALLENGE_CONFIG,
         rejection: OperatorNormRejection::D64_SELECTIVE_L2,
-        selection: OperatorNormSelection::SelectiveL2,
-        root_rounding: RootRounding::SignedEnclosure,
         pool: PoolRates {
             accept: (3611, 10_000),
             fail_bits: (64, 100),
@@ -223,8 +182,6 @@ pub(crate) const OPERATOR_NORM_CERTIFICATES: &[OperatorNormCertificate] = &[
         ring_dimension: 128,
         config: D128_SELECTIVE_L2_CHALLENGE_CONFIG,
         rejection: OperatorNormRejection::D128_SELECTIVE_L2,
-        selection: OperatorNormSelection::SelectiveL2,
-        root_rounding: RootRounding::SignedEnclosure,
         pool: PoolRates {
             accept: (5999, 10_000),
             fail_bits: (132, 100),
@@ -233,16 +190,12 @@ pub(crate) const OPERATOR_NORM_CERTIFICATES: &[OperatorNormCertificate] = &[
         #[cfg(feature = "projected-l2")]
         pool_exhaustion: pool_exhaustion_table::D128,
     },
-    #[cfg(feature = "projected-l2")]
-    projected_l2::D256_CERTIFICATE,
-    #[cfg(feature = "projected-l2")]
-    projected_l2::D512_CERTIFICATE,
 ];
 
 fn selective_l2_certificate(ring_d: usize) -> Option<&'static OperatorNormCertificate> {
-    OPERATOR_NORM_CERTIFICATES.iter().find(|row| {
-        row.selection == OperatorNormSelection::SelectiveL2 && row.ring_dimension == ring_d
-    })
+    OPERATOR_NORM_CERTIFICATES
+        .iter()
+        .find(|row| row.ring_dimension == ring_d)
 }
 
 /// Challenge family selected by a certified selective-L2 route.
@@ -272,28 +225,17 @@ mod tests {
     const CERTIFICATE_FILES: [&str; OPERATOR_NORM_CERTIFICATES.len()] = [
         "d64/cert_d64_a31_b11_gamma18.json",
         "d128/cert_d128_w31_gamma13.json",
-        #[cfg(feature = "projected-l2")]
-        "d256/cert_d256_w23_gamma11.json",
-        #[cfg(feature = "projected-l2")]
-        "d512/cert_d512_w19_gamma11.json",
     ];
 
     /// The exact checkers under `scripts/operator_norm/` prove each file's
     /// statement; this pins every row to the statement its file makes.
     #[test]
     fn certificate_rows_match_the_shipped_certificates() {
-        // Lookups take the first matching row, by family or by route and
-        // dimension, so neither key may repeat.
+        // Lookups take the first matching row, by family or by dimension,
+        // so no dimension may repeat.
         for (index, row) in OPERATOR_NORM_CERTIFICATES.iter().enumerate() {
             for other in &OPERATOR_NORM_CERTIFICATES[index + 1..] {
-                assert_ne!(
-                    (other.ring_dimension, other.config),
-                    (row.ring_dimension, row.config)
-                );
-                assert_ne!(
-                    (other.selection, other.ring_dimension),
-                    (row.selection, row.ring_dimension)
-                );
+                assert_ne!(other.ring_dimension, row.ring_dimension);
             }
         }
         for (row, file) in OPERATOR_NORM_CERTIFICATES.iter().zip(CERTIFICATE_FILES) {
