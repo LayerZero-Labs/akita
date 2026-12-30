@@ -32,6 +32,15 @@ const fn rings(d_a: usize) -> CommitmentRingDims {
     }
 }
 
+/// `d_A`, `d_B` and `d_D`.
+const fn rings_of(inner: usize, outer: usize, opening: usize) -> CommitmentRingDims {
+    CommitmentRingDims {
+        inner,
+        outer,
+        opening,
+    }
+}
+
 /// One replayed level: its opening radix, response digits, ring dimension
 /// of A, positions per block, opening, filter and payload.
 const fn level(
@@ -43,11 +52,32 @@ const fn level(
     challenge_filter: ChallengeFilter,
     payload_mode: CommitmentPayloadMode,
 ) -> ReplayLevel {
+    level_on(
+        log_basis_open,
+        response_digits,
+        rings(d_a),
+        positions_per_block,
+        opening,
+        challenge_filter,
+        payload_mode,
+    )
+}
+
+/// One replayed level on the rings `dimensions`.
+const fn level_on(
+    log_basis_open: u32,
+    response_digits: ProjectedResponseDigits,
+    dimensions: CommitmentRingDims,
+    positions_per_block: usize,
+    opening: ReplayOpening,
+    challenge_filter: ChallengeFilter,
+    payload_mode: CommitmentPayloadMode,
+) -> ReplayLevel {
     ReplayLevel {
         log_basis_open,
         log_basis_inner: None,
         response_digits,
-        dimensions: rings(d_a),
+        dimensions,
         positions_per_block: Some(positions_per_block),
         opening,
         challenge_filter,
@@ -113,6 +143,177 @@ pub const ONE_HOT_LEVELS: [ReplayLevel; 5] = [
     level(8, Direct, 64, 512, Trace, Certified, Raw),
 ];
 
+/// The 128-bit dense schedule at `2^26` within the catalog's setup (first
+/// direct `2^21`, 2,097,152 setup field elements), every level on the
+/// planner's every-level offers: a packed root over 4 B slices at inner radix
+/// `2^8` with four response digits of radix `2^5`, and `Direct` at fold 5.
+/// It replays under B and D rings 32, 64 and 128 and opening radices `2^3`
+/// to `2^8`, and passes the audit at 67,349 model bytes.
+pub const DENSE_CAPPED_LEVELS: [ReplayLevel; 6] = [
+    ReplayLevel {
+        log_basis_inner: Some(8),
+        ..level_on(
+            4,
+            digit_norm(4, 5),
+            rings_of(512, 128, 128),
+            256,
+            Packed(128),
+            Certified,
+            Compressed,
+        )
+    },
+    level_on(
+        5,
+        digit_norm(2, 5),
+        rings_of(128, 64, 32),
+        2048,
+        Packed(128),
+        Unfiltered,
+        Compressed,
+    ),
+    level_on(
+        5,
+        digit_norm(2, 5),
+        rings_of(128, 32, 32),
+        1024,
+        Trace,
+        Certified,
+        Compressed,
+    ),
+    level_on(
+        4,
+        digit_norm(2, 5),
+        rings_of(64, 32, 32),
+        512,
+        Trace,
+        Certified,
+        Compressed,
+    ),
+    level_on(
+        4,
+        digit_norm(2, 4),
+        rings_of(64, 32, 32),
+        512,
+        Trace,
+        Certified,
+        Compressed,
+    ),
+    level_on(
+        8,
+        Direct,
+        rings_of(128, 32, 32),
+        256,
+        Trace,
+        Unfiltered,
+        Raw,
+    ),
+];
+/// The 128-bit one-hot schedule at `2^30` within the catalog's setup: a packed
+/// `Direct` root over 512 blocks and 2 B slices. The prover admission refuses
+/// that root today, bounding its committed cells by the inner digit bound
+/// rather than the unit one-hot source's.
+pub const ONE_HOT_CAPPED_LEVELS: [ReplayLevel; 5] = [
+    level_on(
+        5,
+        Direct,
+        rings_of(256, 128, 128),
+        8192,
+        Packed(128),
+        Certified,
+        Compressed,
+    ),
+    level_on(
+        5,
+        digit_norm(2, 6),
+        rings_of(128, 32, 32),
+        2048,
+        Packed(128),
+        Unfiltered,
+        Compressed,
+    ),
+    level_on(
+        5,
+        digit_norm(2, 5),
+        rings_of(128, 32, 32),
+        512,
+        Trace,
+        Certified,
+        Compressed,
+    ),
+    level_on(
+        4,
+        digit_norm(2, 5),
+        rings_of(64, 32, 32),
+        512,
+        Trace,
+        Certified,
+        Compressed,
+    ),
+    level_on(8, Direct, rings_of(64, 32, 32), 512, Trace, Certified, Raw),
+];
+/// The 64-bit dense schedule at `2^26` within the catalog's setup: the root
+/// its policy plans without a placement, pinned, then six projected-L2
+/// levels. It replays under B and D rings 32, 64, 128 and 256 and opening
+/// radices `2^3` to `2^8`, and passes the audit at 66,258 model bytes.
+pub const FP64_DENSE_CAPPED_LEVELS: [ReplayLevel; 7] = [
+    // The pinned root's entry, which the replay does not read.
+    level_on(
+        3,
+        Direct,
+        rings_of(2048, 128, 128),
+        128,
+        ReplayOpening::Any,
+        Unfiltered,
+        Compressed,
+    ),
+    level_on(
+        4,
+        digit_norm(2, 5),
+        rings_of(256, 256, 64),
+        1024,
+        Packed(128),
+        Unfiltered,
+        Compressed,
+    ),
+    level_on(
+        6,
+        digit_norm(2, 5),
+        rings_of(256, 64, 64),
+        512,
+        Packed(128),
+        Certified,
+        Compressed,
+    ),
+    level_on(
+        4,
+        digit_norm(2, 5),
+        rings_of(256, 64, 64),
+        256,
+        Packed(128),
+        Certified,
+        Compressed,
+    ),
+    level_on(
+        3,
+        digit_norm(4, 2),
+        rings_of(64, 64, 64),
+        512,
+        Trace,
+        Certified,
+        Compressed,
+    ),
+    level_on(8, Direct, rings_of(128, 32, 32), 256, Trace, Certified, Raw),
+    level_on(
+        6,
+        digit_norm(2, 6),
+        rings_of(64, 32, 32),
+        256,
+        Trace,
+        Certified,
+        Raw,
+    ),
+];
+
 /// The replay of `levels` from the root, the terminal on `d_A = 64`.
 const fn replay(levels: &'static [ReplayLevel]) -> ProjectedL2Replay<'static> {
     ProjectedL2Replay {
@@ -128,19 +329,33 @@ pub const DENSE_REPLAY: ProjectedL2Replay<'static> = replay(&DENSE_LEVELS);
 /// The replay of [`ONE_HOT_LEVELS`].
 pub const ONE_HOT_REPLAY: ProjectedL2Replay<'static> = replay(&ONE_HOT_LEVELS);
 
+/// The replay of [`DENSE_CAPPED_LEVELS`].
+pub const DENSE_CAPPED_REPLAY: ProjectedL2Replay<'static> = replay(&DENSE_CAPPED_LEVELS);
+
+/// The replay of [`ONE_HOT_CAPPED_LEVELS`].
+pub const ONE_HOT_CAPPED_REPLAY: ProjectedL2Replay<'static> = replay(&ONE_HOT_CAPPED_LEVELS);
+
+/// The replay of [`FP64_DENSE_CAPPED_LEVELS`] after a pinned root (a
+/// [`ReplayedRow`] with `pin_root`), the terminal on `d_A = 128`.
+pub const FP64_DENSE_CAPPED_REPLAY: ProjectedL2Replay<'static> = ProjectedL2Replay {
+    root: ReplayRoot::Linf,
+    levels: &FP64_DENSE_CAPPED_LEVELS,
+    terminal_ring_dimension: Some(128),
+};
+
 const DENSE_KEY: PolynomialGroupLayout = PolynomialGroupLayout::singleton(26);
 const ONE_HOT_KEY: PolynomialGroupLayout = PolynomialGroupLayout::singleton(30);
 
 const DENSE_ROWS: &[ReplayedRow] = &[ReplayedRow {
     key: DENSE_KEY,
     replay: DENSE_REPLAY,
-    pinned_root: None,
+    pin_root: false,
 }];
 
 const ONE_HOT_ROWS: &[ReplayedRow] = &[ReplayedRow {
     key: ONE_HOT_KEY,
     replay: ONE_HOT_REPLAY,
-    pinned_root: None,
+    pin_root: false,
 }];
 
 /// Every family of the projected-L2 schedule set, each row replayed. Each

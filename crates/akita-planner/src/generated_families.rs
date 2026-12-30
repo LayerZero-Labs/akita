@@ -325,28 +325,10 @@ pub struct GeneratedFamily {
 pub struct ReplayedRow {
     pub key: PolynomialGroupLayout,
     pub replay: crate::ProjectedL2Replay<'static>,
-    /// The schedule whose root the replay pins
-    /// ([`crate::ReplayRoot::Pinned`]) in place of `replay.root`: a shipped
-    /// preset's own schedule for `key`.
-    pub pinned_root: Option<PinnedRootSchedule>,
-}
-
-/// Extension seam: projected L2 norm check (#538). Plans the schedule whose
-/// root a [`ReplayedRow`] pins, for its key and chunking.
-pub type PinnedRootSchedule = fn(
-    &GenerationPreplans,
-    PolynomialGroupLayout,
-    ChunkedWitnessCfg,
-) -> Result<FoldSchedule, AkitaError>;
-
-/// The schedule `Cfg` plans for `key` under its own policy, a
-/// [`PinnedRootSchedule`] of a shipped preset.
-pub fn shipped_schedule<Cfg: CommitmentConfig + 'static>(
-    preplans: &GenerationPreplans,
-    key: PolynomialGroupLayout,
-    chunking: ChunkedWitnessCfg,
-) -> Result<FoldSchedule, AkitaError> {
-    preplans.scalar::<Cfg>(key, chunking)
+    /// Whether the replay pins ([`crate::ReplayRoot::Pinned`]) the root the
+    /// family's policy plans for `key` without its placement, in place of
+    /// `replay.root`: the digit-range root a shipped preset's schedule takes.
+    pub pin_root: bool,
 }
 
 impl GeneratedFamily {
@@ -720,7 +702,7 @@ pub fn emit_spec_for_family(
     let mut spec = empty_emit_spec(family, chunking, output_dir)?;
     spec.keys = emitted_scalar_keys(family)?;
     spec.grouped_requests = (family.grouped_requests)(preplans, chunking)?;
-    spec.preplanned = replayed_preplans(family, preplans, &spec)?;
+    spec.preplanned = replayed_preplans(family, &spec)?;
     Ok(spec)
 }
 
@@ -729,7 +711,6 @@ pub fn emit_spec_for_family(
 /// fixes each level's form.
 fn replayed_preplans(
     family: &GeneratedFamily,
-    preplans: &GenerationPreplans,
     spec: &EmitSpec,
 ) -> Result<Vec<PreplannedSchedule>, AkitaError> {
     family
@@ -745,8 +726,20 @@ fn replayed_preplans(
             }
             let key = ScheduleLookupKey::single(row.key);
             let pinned = row
-                .pinned_root
-                .map(|plan| plan(preplans, row.key, spec.policy.witness_chunk))
+                .pin_root
+                .then(|| {
+                    find_schedule(
+                        &key,
+                        spec.source_contract,
+                        &[],
+                        &PlannerPolicy {
+                            projected_l2: None,
+                            ..spec.policy
+                        },
+                        family.ring_challenge_config,
+                    )
+                    .map(|planned| planned.schedule)
+                })
                 .transpose()?;
             let replay = crate::ProjectedL2Replay {
                 root: pinned.as_ref().map_or(row.replay.root, |schedule| {
