@@ -2,7 +2,8 @@
 //! verify. The checked-in dense nv16 schedule with every recursive fold
 //! projected and an `I32` terminal reading the last shifts `ẑ` and `ê` and
 //! flips the compression digits of its packed, quotient-lift fold 1, and
-//! shifts `ẑ`, `ê` and `t̂` and flips those of its reduced fold 2. The planned
+//! shifts `ẑ`, `ê` and `t̂` and flips those of its reduced fold 2; with its
+//! last fold below its honest acceptance cap, the audit refuses it. The planned
 //! dense schedule with a projected root shifts the root's `ẑ` and `ẑ`, `ê`
 //! and `t̂` of its packed one-chunk fold 1, every recursive fold projected.
 //! The checked-in dense nv14 schedule shifts `ê` and `t̂` of its fold 2 at
@@ -185,6 +186,36 @@ fn shifted_packed_and_reduced_folds_prove_and_verify() {
         assert_eq!(schedule.terminal_source(), TerminalSource::ProjectedL2);
         let actual = prove_dense(catalog, layout, "fp128_dense_packed_and_reduced_shifted");
         assert_golden(&actual, GOLDEN_PACKED_AND_REDUCED_SHIFTED);
+    });
+}
+
+/// The checked-in dense nv16 schedule with every recursive fold projected and
+/// its last fold, which reads a projected-L2 witness, priced at half the
+/// energy of its honest source: the level is consistent at that cap, and the
+/// audit refuses it as below the honest prover's.
+#[test]
+fn the_audit_refuses_a_projected_fold_below_its_honest_acceptance_cap() {
+    common::run_on_large_stack(|| {
+        let error = audited_edit::<fp128::Dense, Fp128DenseProjectedI32Terminal>(
+            CHUNKING,
+            PolynomialGroupLayout::singleton(NV),
+            |schedule, policy| {
+                project_and_shift_every_recursive_fold(schedule, policy, &[]);
+                let last = schedule.recursive_folds.len() - 1;
+                let source = honest_source(schedule, policy, last);
+                assert!(matches!(source, HonestSource::ProjectedL2 { .. }));
+                let lp = &mut schedule.recursive_folds[last].params;
+                let energy = lp.honest_source_energy(source).unwrap().unwrap() / 2;
+                let log_basis = lp.open().digits.log_basis;
+                let draw = (lp.fold_challenge_config(), ChallengeFilter::Unfiltered);
+                *lp = projected_draw(lp, policy, energy, log_basis, draw);
+                carry_output(schedule, policy, last);
+                reprice_terminal(schedule, policy);
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("falls below the honest prover's"), "{error}");
     });
 }
 

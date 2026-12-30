@@ -1,14 +1,11 @@
 use super::*;
-use akita_config::proof_optimized::fp128::{Dense, OneHot, OneHotMultiChunkW2R3};
+use akita_config::proof_optimized::fp128::{Dense, OneHot};
 use akita_config::{policy_of, CommitmentConfig};
 use akita_params::{
-    ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode, CommittedGroupBatchProfile,
-    FoldSchedule, GadgetDigits, MultiChunkProfileId, OpeningMethod, ProjectedL2Levels,
-    ProjectedL2Placement, ProjectedResponseDigits, ProverCapacity, WitnessConsumer,
-    PROVER_CAPACITY,
+    ChunkedWitnessCfg, CommitmentPayloadMode, CommittedGroupBatchProfile, GadgetDigits,
+    ProjectedL2Levels, ProjectedL2Placement, ProjectedResponseDigits,
 };
 use akita_schedules::ResolvedScheduleRow;
-use std::sync::OnceLock;
 
 use crate::schedule_params::ProjectedL2Route;
 
@@ -249,117 +246,6 @@ fn the_audit_refuses_a_fold_below_its_projected_source_floor() {
         .num_digits_fold = 2;
     let error = ResolvedScheduleRow::try_new(profiles, schedule, &policy).unwrap_err();
     assert!(error.to_string().contains("response floor"), "{error}");
-}
-
-/// The W2R3 one-hot policy with a `Direct` projected-L2 level at fold 1,
-/// which packs on two chunks.
-fn w2r3_policy() -> PlannerPolicy {
-    let mut policy = policy_of::<OneHotMultiChunkW2R3>(MultiChunkProfileId::W2R3.cfg());
-    policy.projected_l2 = Some(ProjectedL2Placement {
-        levels: ProjectedL2Levels::At {
-            fold_level: 1,
-            response_digits: ProjectedResponseDigits::Direct,
-        },
-        outer_opening_ring_dims: &[64],
-        opening_basis_range: (3, 6),
-    });
-    policy
-}
-
-/// The schedule [`w2r3_policy`] plans for one `2^16` polynomial with its
-/// projected-L2 level required; `None` when the build refuses the placement.
-fn planned_w2r3() -> Option<&'static FoldSchedule> {
-    static PLANNED: OnceLock<Option<FoldSchedule>> = OnceLock::new();
-    PLANNED
-        .get_or_init(|| {
-            let planned = find_schedule_in_relation_order(
-                &dense_key(16),
-                OneHotMultiChunkW2R3::committed_source_contract().unwrap(),
-                &[],
-                &w2r3_policy(),
-                OneHotMultiChunkW2R3::ring_challenge_config,
-                ScheduleSearchOptions {
-                    projected_l2_route: ProjectedL2Route::Required(
-                        crate::schedule_params::ProjectedL2Suffix::Searched,
-                    ),
-                    ..ScheduleSearchOptions::canonical()
-                },
-            );
-            if !plans_projected_levels() {
-                assert!(matches!(planned, Err(AkitaError::UnsupportedSchedule(_))));
-                return None;
-            }
-            Some(planned.unwrap().schedule)
-        })
-        .as_ref()
-}
-
-/// A `Direct` level at a two-chunk packed fold 1 plans: it draws the
-/// certified production family at the packing subring `s = 256` and carries
-/// one opening-radix response digit, so its witness outgrows the packed
-/// cells, and the packed fold 2 reads it. The row passes the schedule audit.
-#[test]
-fn a_packed_projected_level_hands_a_wide_witness_to_a_packed_fold() {
-    let Some(schedule) = planned_w2r3() else {
-        return;
-    };
-    let level = &schedule.recursive_folds[0].params;
-    assert_eq!(
-        level.opening_method(),
-        OpeningMethod::SubringCoefficientPacking {
-            challenge_subring_dimension: 256
-        }
-    );
-    assert_eq!(
-        level.projected_l2.as_ref().unwrap().challenge_filter,
-        ChallengeFilter::Unfiltered
-    );
-    assert_eq!(level.witness_chunk.num_chunks, 2);
-    assert_eq!(level.payload_mode, CommitmentPayloadMode::Compressed);
-    assert_eq!(
-        level.projected_response_digits(),
-        Some(GadgetDigits {
-            log_basis: level.open().digits.log_basis,
-            num_digits: 1,
-        })
-    );
-    assert!(matches!(
-        schedule.recursive_folds[1].params.opening_method(),
-        OpeningMethod::SubringCoefficientPacking { .. }
-    ));
-    assert!(!schedule.witness_coeff_abs(1).unwrap().fits_packed());
-    let profiles = CommittedGroupBatchProfile {
-        final_group: schedule.root.params.own_group().profile,
-        precommitteds: vec![],
-    };
-    ResolvedScheduleRow::try_new(profiles, schedule.clone(), &w2r3_policy()).unwrap();
-}
-
-/// The packed fold reading the level's wide witness needs a coefficient
-/// packing kernel for wide cells, which the prover has; a prover with one for
-/// packed cells only refuses the schedule there.
-#[test]
-fn a_wide_witness_needs_a_wide_coefficient_packing_kernel() {
-    let Some(schedule) = planned_w2r3() else {
-        return;
-    };
-    let extension_degree = w2r3_policy().claim_ext_degree;
-    schedule
-        .validate_fold_response_capacity(extension_degree, &PROVER_CAPACITY)
-        .unwrap();
-    let packed_only = ProverCapacity {
-        packed_only_consumers: &[
-            WitnessConsumer::DigitRange,
-            WitnessConsumer::CoefficientPacking,
-        ],
-        ..PROVER_CAPACITY
-    };
-    match schedule.validate_fold_response_capacity(extension_degree, &packed_only) {
-        Err(AkitaError::UnsupportedSchedule(message)) => {
-            assert!(message.contains("CoefficientPacking reads"), "{message}");
-        }
-        other => panic!("{other:?}"),
-    }
 }
 
 /// The one-hot schedule with a `Direct` projected-L2 root required plans

@@ -1,11 +1,9 @@
 //! Exact-rational pre-certified projection plans over Akita's Q64 and Q128 primes.
 //!
 //! [`ProjectionPlan::select_for_modulus`] chooses a pre-certified structured ternary
-//! projection topology for any power-of-two domain `2^nu_z` (`nu_z ∈ 10..=30`)
-//! and bounds `(h_z_bound, z_abs_cap, honest_abort_bits)`;
-//! [`ProjectionPlan::select_with_layout`] chooses one of a named
-//! [`ProjectionLayout`], up to `nu_z = 34` at modulus `Q128` on four layers. Either selection
-//! verifies every exact-rational soundness and deterministic `i64`
+//! projection topology for any power-of-two domain `2^nu_z` (`nu_z ∈ 10..=26`)
+//! and bounds `(h_z_bound, z_abs_cap, honest_abort_bits)`,
+//! verifying every exact-rational soundness and deterministic `i64`
 //! non-overflow invariant before admitting the plan:
 //!
 //! 1. **Honest cap:** `C_z = ceil(H_z * M_num / 2^32)` from pre-certified
@@ -56,44 +54,21 @@ pub const HALF_Q64: u128 = (Q64_MODULUS - 1) / 2;
 /// Minimum supported log2 domain size (`2^10 = 1,024`).
 pub const MIN_NU_Z: u32 = 10;
 
-/// Maximum supported log2 domain size (`2^30 = 1,073,741,824`).
-pub const MAX_NU_Z: u32 = 30;
+/// Maximum supported log2 domain size (`2^26 = 67,108,864`).
+pub const MAX_NU_Z: u32 = 26;
 
 /// Minimum `nu_z` that uses the primary 3-layer topology `FB 4g × (43, 43, 40)`.
 pub const THREE_LAYER_MIN_NU_Z: u32 = 14;
 
-/// Maximum `nu_z` of a [`ProjectionLayout::FourLayer`] plan
-/// (`2^34 = 17,179,869,184`).
-pub const FOUR_LAYER_MAX_NU_Z: u32 = 34;
-
-/// Number of groups of every topology of [`ProjectionLayout::TwelveGroup`].
-const TWELVE_GROUPS: usize = 12;
-
-/// Largest `nu_z` at which a Q128 plan keeps its fixed radices
-/// ([`ProjectionPlan::radices_for`]). The radices feed
-/// [`TernaryCore::layer_key`](crate::core::TernaryCore::layer_key), so
-/// changing them up to this changes proof bytes.
-const Q128_FIXED_RADICES_MAX_NU_Z: u32 = 26;
-
-/// Largest `nu_z` at which a Q64 plan falls back from the primary topology.
-/// Past it only the primary three-layer topology plans: a two-layer
-/// fallback's upper radix reaches `2^(nu_z - 15)`, and `4 x (56, 56, 56)`
-/// reaches `[32768, 256, 128]` at `nu_z = 30`, outgrowing the storage bounds
-/// of [`crate::transpose`] and [`crate::forward`]; one cap keeps the rule
-/// simple.
-const FALLBACK_MAX_NU_Z: u32 = 26;
-
 /// Maximum number of layers in any certified topology.
-pub const MAX_LAYERS: usize = 6;
+pub const MAX_LAYERS: usize = 3;
 
 /// Certified soundness floor in bits for every admitted topology: Whiteout's
 /// per-group bound (Lemma B.1, collapse term included), checked exactly by
 /// `scripts/projection_certificates/topology_bound.py`. The primary
-/// four-layer, three-layer and two-layer bounds are `2^-143.01`, `2^-143.06`
-/// and `2^-143.21` under Aerie's scalar constant (`K = 21/40`, `t = 3`), and
-/// the six topologies of the twelve-group layout reach `2^-136.73` to
-/// `2^-138.57` under the same constant; the fallbacks reach `2^-136.14` to
-/// `2^-145.10` under `K = 681/1250`, `t = 25123/10000`, which
+/// three-layer and two-layer bounds are `2^-143.06` and `2^-143.21` under
+/// Aerie's scalar constant (`K = 21/40`, `t = 3`); the fallbacks reach
+/// `2^-136.14` to `2^-145.10` under `K = 681/1250`, `t = 25123/10000`, which
 /// `scripts/projection_certificates/scalar_bound.py` proves.
 pub const CERTIFIED_SOUNDNESS_BITS: u32 = 136;
 
@@ -127,7 +102,7 @@ pub struct CertifiedTopology {
     pub certificate_hash: &'static str,
     /// Number of independent groups `g`.
     pub groups: usize,
-    /// Number of layers `L` (`2..=MAX_LAYERS`).
+    /// Number of layers `L` (`2` or `3`).
     pub num_layers: usize,
     /// Output channel widths per layer (`widths[..num_layers]`).
     pub widths: [usize; MAX_LAYERS],
@@ -148,13 +123,11 @@ pub struct CertifiedTopology {
 mod certificate;
 mod topologies;
 
-pub use topologies::{
-    TOPOLOGY_2L_12X_15_14, TOPOLOGY_2L_2X_128_128, TOPOLOGY_2L_4X_43_40, TOPOLOGY_2L_4X_64_64,
-    TOPOLOGY_3L_12X_15_16_14, TOPOLOGY_3L_4X_43_43_40, TOPOLOGY_3L_4X_56_56_56,
-    TOPOLOGY_4L_12X_15_18_18_14, TOPOLOGY_4L_12X_15_22_22_14, TOPOLOGY_4L_4X_43_43_43_40,
-    TOPOLOGY_5L_12X_15_18_18_18_14, TOPOLOGY_6L_12X_15_22_22_22_22_14,
-};
 use topologies::{TOPOLOGY_2L_1X_384_384, TOPOLOGY_2L_1X_512_512};
+pub use topologies::{
+    TOPOLOGY_2L_2X_128_128, TOPOLOGY_2L_4X_43_40, TOPOLOGY_2L_4X_64_64, TOPOLOGY_3L_4X_43_43_40,
+    TOPOLOGY_3L_4X_56_56_56,
+};
 
 /// The topologies `select_for_modulus` tries, in order, for `nu_z` below
 /// [`THREE_LAYER_MIN_NU_Z`]; each after the first only at modulus `Q64`.
@@ -177,41 +150,6 @@ const TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z: [&CertifiedTopology; 6] = [
     &TOPOLOGY_2L_1X_512_512,
 ];
 
-/// The topologies [`ProjectionLayout::TwelveGroup`] tries, in order, at
-/// `nu_z` from each bound on: the band's own topology; then the own
-/// topologies of the earlier bands down to 18's, which are shallower and so
-/// admit larger caps under the deterministic `i64` bound; then
-/// `12 × (15, 22, 22, 14)` from 14 on, for its lift headroom, so that every
-/// band from 14 on admits every energy that topology admits.
-const TWELVE_GROUP_TOPOLOGIES: [(u32, &[&CertifiedTopology]); 5] = [
-    (MIN_NU_Z, &[&TOPOLOGY_2L_12X_15_14]),
-    (
-        14,
-        &[&TOPOLOGY_3L_12X_15_16_14, &TOPOLOGY_4L_12X_15_22_22_14],
-    ),
-    (
-        18,
-        &[&TOPOLOGY_4L_12X_15_18_18_14, &TOPOLOGY_4L_12X_15_22_22_14],
-    ),
-    (
-        22,
-        &[
-            &TOPOLOGY_5L_12X_15_18_18_18_14,
-            &TOPOLOGY_4L_12X_15_18_18_14,
-            &TOPOLOGY_4L_12X_15_22_22_14,
-        ],
-    ),
-    (
-        26,
-        &[
-            &TOPOLOGY_6L_12X_15_22_22_22_22_14,
-            &TOPOLOGY_5L_12X_15_18_18_18_14,
-            &TOPOLOGY_4L_12X_15_18_18_14,
-            &TOPOLOGY_4L_12X_15_22_22_14,
-        ],
-    ),
-];
-
 const fn all_hold(topologies: &[&CertifiedTopology]) -> bool {
     let mut rest = topologies;
     while let [topology, tail @ ..] = rest {
@@ -228,47 +166,7 @@ const fn all_hold(topologies: &[&CertifiedTopology]) -> bool {
 const _: () = {
     assert!(all_hold(&TOPOLOGIES_BELOW_THREE_LAYER_MIN_NU_Z));
     assert!(all_hold(&TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z));
-    assert!(all_hold(&[&TOPOLOGY_4L_4X_43_43_43_40]));
-    let mut bands: &[(u32, &[&CertifiedTopology])] = &TWELVE_GROUP_TOPOLOGIES;
-    while let [(_, topologies), tail @ ..] = bands {
-        assert!(all_hold(topologies));
-        bands = tail;
-    }
 };
-
-/// A family of certified topologies: the projections a plan may use.
-///
-/// The layout and the plan inputs determine the plan.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ProjectionLayout {
-    /// The four-group primaries `4 × (43, 40)` and `4 × (43, 43, 40)`; at
-    /// modulus `Q64` up to `nu_z = 26`, the wider fallbacks when a primary
-    /// admits no plan. [`ProjectionPlan::select_for_modulus`] selects this
-    /// layout.
-    FourGroup,
-    /// The four-layer primary `4 × (43, 43, 43, 40)` at modulus `Q128`, up
-    /// to [`FOUR_LAYER_MAX_NU_Z`].
-    FourLayer,
-    /// The twelve-group topologies `12 × (15, ..., 14)` of two to six
-    /// layers. Their narrow layers stream fewer selector bytes at the
-    /// verifier, and their larger `Q_z / H_z` admits less energy at modulus
-    /// `Q64`.
-    TwelveGroup,
-}
-
-impl ProjectionLayout {
-    /// The layout `topology` belongs to.
-    #[must_use]
-    pub(crate) const fn of(topology: &CertifiedTopology) -> Self {
-        if topology.groups == TWELVE_GROUPS {
-            Self::TwelveGroup
-        } else if topology.num_layers == 4 {
-            Self::FourLayer
-        } else {
-            Self::FourGroup
-        }
-    }
-}
 
 impl CertifiedTopology {
     /// Active layer widths (`&self.widths[..self.num_layers]`).
@@ -315,10 +213,9 @@ pub struct ProjectionPlan {
 }
 
 /// Wire schema in serialization order: modulus (`u128`), domain exponent
-/// (`u32`), honest squared norm bound (`u128`), box cap (`u64`), honest
-/// abort bits (`u32`) and layout ([`ProjectionLayout`]). Deserialization
-/// validates the inputs and rederives the topology, radices, and all
-/// certified bounds.
+/// (`u32`), honest squared norm bound (`u128`), box cap (`u64`), and honest
+/// abort bits (`u32`). Deserialization validates the inputs and rederives
+/// the topology, radices, and all certified bounds.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectionPlanWire {
@@ -327,7 +224,6 @@ struct ProjectionPlanWire {
     h_z_bound: u128,
     z_abs_cap: u64,
     honest_abort_bits: u32,
-    layout: ProjectionLayout,
 }
 
 impl From<ProjectionPlan> for ProjectionPlanWire {
@@ -338,7 +234,6 @@ impl From<ProjectionPlan> for ProjectionPlanWire {
             h_z_bound: plan.h_z_bound,
             z_abs_cap: plan.z_abs_cap,
             honest_abort_bits: plan.honest_abort_bits,
-            layout: plan.layout(),
         }
     }
 }
@@ -347,8 +242,7 @@ impl TryFrom<ProjectionPlanWire> for ProjectionPlan {
     type Error = AkitaError;
 
     fn try_from(wire: ProjectionPlanWire) -> Result<Self, Self::Error> {
-        Self::select_with_layout(
-            wire.layout,
+        Self::select_for_modulus(
             wire.modulus,
             wire.nu_z,
             wire.h_z_bound,
@@ -414,8 +308,7 @@ impl ProjectionPlan {
     /// Select and certify a plan for [`Q64_MODULUS`] or [`Q128_MODULUS`].
     ///
     /// Q128 uses either `(43, 40)` or `(43, 43, 40)` according to the domain
-    /// size. Up to `nu_z = 26`, Q64 tries the eligible topologies in
-    /// verifier-work order; past it, only `(43, 43, 40)`.
+    /// size. Q64 tries the eligible topologies in verifier-work order.
     ///
     /// # Errors
     ///
@@ -455,7 +348,7 @@ impl ProjectionPlan {
             )
         };
         let mut plan = certify(primary);
-        if modulus == Q64_MODULUS && nu_z <= FALLBACK_MAX_NU_Z {
+        if modulus == Q64_MODULUS {
             for &topology in fallbacks {
                 if plan.is_ok() {
                     break;
@@ -466,82 +359,9 @@ impl ProjectionPlan {
         plan
     }
 
-    /// Select and certify a plan of `layout` for [`Q64_MODULUS`] or
-    /// [`Q128_MODULUS`].
-    ///
-    /// [`ProjectionLayout::FourGroup`] returns the plan of
-    /// [`Self::select_for_modulus`]. [`ProjectionLayout::FourLayer`] covers
-    /// `nu_z ∈ MIN_NU_Z..=FOUR_LAYER_MAX_NU_Z` at modulus `Q128`, on balanced
-    /// radices. [`ProjectionLayout::TwelveGroup`] covers `nu_z ∈ MIN_NU_Z..=MAX_NU_Z`
-    /// at both moduli; it tries its topologies for `nu_z` in order, each on
-    /// the radices that minimize the selector bytes the verifier streams.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AkitaError::InvalidSetup`] for an unsupported modulus,
-    /// invalid domain exponent or bounds, or when no topology of `layout`
-    /// satisfies the integer lift, layer bounds, and comparison-chain checks.
-    pub fn select_with_layout(
-        layout: ProjectionLayout,
-        modulus: u128,
-        nu_z: u32,
-        h_z_bound: u128,
-        z_abs_cap: u64,
-        honest_abort_bits: u32,
-    ) -> Result<Self, AkitaError> {
-        let (max_nu_z, candidates): (_, &[&'static CertifiedTopology]) = match layout {
-            ProjectionLayout::FourGroup => {
-                return Self::select_for_modulus(
-                    modulus,
-                    nu_z,
-                    h_z_bound,
-                    z_abs_cap,
-                    honest_abort_bits,
-                );
-            }
-            ProjectionLayout::FourLayer => (FOUR_LAYER_MAX_NU_Z, &[&TOPOLOGY_4L_4X_43_43_43_40]),
-            ProjectionLayout::TwelveGroup => (
-                MAX_NU_Z,
-                TWELVE_GROUP_TOPOLOGIES
-                    .iter()
-                    .rev()
-                    .find(|(min_nu_z, _)| nu_z >= *min_nu_z)
-                    .map_or(&[], |(_, topologies)| *topologies),
-            ),
-        };
-        Self::check_inputs(modulus, h_z_bound, z_abs_cap, honest_abort_bits)?;
-        if layout == ProjectionLayout::FourLayer && modulus != Q128_MODULUS {
-            return Err(AkitaError::InvalidSetup(format!(
-                "projection {layout:?} layout plans at modulus {Q128_MODULUS} only"
-            )));
-        }
-        if !(MIN_NU_Z..=max_nu_z).contains(&nu_z) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "projection nu_z {nu_z} is outside the {layout:?} layout's range {MIN_NU_Z}..={max_nu_z}"
-            )));
-        }
-        let mut plan = Err(AkitaError::InvalidSetup(format!(
-            "projection {layout:?} layout has no topology at nu_z {nu_z}"
-        )));
-        for &topology in candidates {
-            plan = Self::certify(
-                topology,
-                modulus,
-                nu_z,
-                h_z_bound,
-                z_abs_cap,
-                honest_abort_bits,
-            );
-            if plan.is_ok() {
-                break;
-            }
-        }
-        plan
-    }
-
     /// Certify a plan of `topology` at `modulus` over `2^nu_z`, on the
     /// radices of [`Self::radices_for`].
-    pub(crate) fn certify(
+    fn certify(
         topology: &'static CertifiedTopology,
         modulus: u128,
         nu_z: u32,
@@ -605,7 +425,7 @@ impl ProjectionPlan {
             .zip(&mut radix_limits)
             .enumerate()
         {
-            // base_tau fits in u64 and the depth is at most MAX_LAYERS.
+            // base_tau fits in u64 and the depth is at most three.
             let next_tau = base_tau << (l - i - 1);
             let tau = base_tau << (l - i);
             if 2 * (next_tau - 1) >= tau {
@@ -690,30 +510,22 @@ impl ProjectionPlan {
     }
 
     /// The radices of a plan of `topology` at `modulus` over `2^nu_z` whose
-    /// Lemma B radix limits are `limits`. A twelve-group topology takes
-    /// [`verifier_radices`]. Otherwise, up to
-    /// [`Q128_FIXED_RADICES_MAX_NU_Z`], Q128 keeps the fixed radices
-    /// `[2^(nu_z - 12), 64, 64]`, or `[2^(nu_z - 6), 64]` on two layers;
-    /// otherwise, and on four layers, [`balanced_radices`] searches for the radices that minimize
-    /// sampled coefficients plus retained prefix entries, so that the
-    /// verifier's transpose evaluation does not grow with a first radix of
-    /// `2^(nu_z - 12)`. `None` when no split fits `limits`.
+    /// Lemma B radix limits are `limits`. Q128 keeps the fixed radices
+    /// `[2^(nu_z - 12), 64, 64]`, or `[2^(nu_z - 6), 64]` on two layers; Q64
+    /// takes [`balanced_radices`]. `None` when no split fits `limits`.
     fn radices_for(
         topology: &CertifiedTopology,
         modulus: u128,
         nu_z: u32,
         limits: [u128; MAX_LAYERS],
     ) -> Option<[usize; MAX_LAYERS]> {
-        if ProjectionLayout::of(topology) == ProjectionLayout::TwelveGroup {
-            return verifier_radices(topology, nu_z, limits);
+        if modulus == Q64_MODULUS {
+            return balanced_radices(topology, nu_z, limits);
         }
-        let radices = match topology.num_layers {
-            _ if modulus == Q64_MODULUS || nu_z > Q128_FIXED_RADICES_MAX_NU_Z => {
-                return balanced_radices(topology, nu_z, limits);
-            }
-            3 => [1usize << (nu_z - 12), 64, 64, 0, 0, 0],
-            2 => [1usize << (nu_z - 6), 64, 0, 0, 0, 0],
-            _ => return balanced_radices(topology, nu_z, limits),
+        let radices = if topology.num_layers == 3 {
+            [1usize << (nu_z - 12), 64, 64]
+        } else {
+            [1usize << (nu_z - 6), 64, 0]
         };
         radices_fit(radices, limits).then_some(radices)
     }
@@ -886,13 +698,6 @@ impl ProjectionPlan {
         &self.layer_det_abs_bounds[..self.num_layers()]
     }
 
-    /// The layout of this plan's topology.
-    #[inline]
-    #[must_use]
-    pub const fn layout(&self) -> ProjectionLayout {
-        ProjectionLayout::of(self.topology)
-    }
-
     /// Static certified topology metadata selected for this plan.
     #[inline]
     #[must_use]
@@ -908,134 +713,44 @@ fn radices_fit(radices: [usize; MAX_LAYERS], limits: [u128; MAX_LAYERS]) -> bool
         .all(|(radix, limit)| radix as u128 <= limit)
 }
 
-/// Largest first-layer exponent of any plan: every first radix is at most
-/// `2^15 = 32,768`.
-const MAX_FIRST_EXPONENT: u32 = 15;
-
-/// The radices `2^e_i` of the splits `e` of `nu_z` into `layers` positive
-/// exponents with `e_0 <= 15` that fit `limits`, passed to `visit` in turn.
-fn visit_splits(
-    layers: usize,
-    nu_z: u32,
-    limits: [u128; MAX_LAYERS],
-    visit: &mut impl FnMut([usize; MAX_LAYERS]),
-) {
-    fn extend(
-        layer: usize,
-        layers: usize,
-        remaining: u32,
-        radices: &mut [usize; MAX_LAYERS],
-        limits: &[u128; MAX_LAYERS],
-        visit: &mut impl FnMut([usize; MAX_LAYERS]),
-    ) {
-        let Some(&limit) = limits.get(layer) else {
-            return;
-        };
-        // Leave one bit for each layer above this one.
-        let upper_layers = (layers - layer - 1) as u32;
-        let (min, max) = if upper_layers == 0 {
-            (remaining, remaining)
-        } else if layer == 0 {
-            (
-                1,
-                remaining
-                    .saturating_sub(upper_layers)
-                    .min(MAX_FIRST_EXPONENT),
-            )
-        } else {
-            (1, remaining.saturating_sub(upper_layers))
-        };
-        for exponent in min.max(1)..=max {
-            let radix = 1usize << exponent;
-            if radix as u128 > limit {
-                break;
-            }
-            radices[layer] = radix;
-            if upper_layers == 0 {
-                visit(*radices);
-            } else {
-                extend(
-                    layer + 1,
-                    layers,
-                    remaining - exponent,
-                    radices,
-                    limits,
-                    visit,
-                );
-            }
-        }
-        radices[layer] = 0;
-    }
-    if (2..=MAX_LAYERS).contains(&layers) {
-        extend(0, layers, nu_z, &mut [0; MAX_LAYERS], &limits, visit);
-    }
-}
-
-/// The split of `nu_z` that minimizes `(V + S, V, S, P, radices)` in the
-/// dense160 cost model, over the splits of [`visit_splits`]: `V` counts the
-/// sampled coefficients, `S` the retained prefix entries and `P` the
-/// prefix-sum work of the prover's forward pass.
+/// The split of `nu_z` into positive exponents, the first at most 15, that
+/// fits `limits` and minimizes `(V + S, V, S, P, radices)` in the dense160
+/// cost model: `V` counts the sampled coefficients, `S` the retained prefix
+/// entries and `P` the prefix-sum work of the prover's forward pass.
 fn balanced_radices(
     topology: &CertifiedTopology,
     nu_z: u32,
     limits: [u128; MAX_LAYERS],
 ) -> Option<[usize; MAX_LAYERS]> {
-    let widths = topology.widths.map(|width| width as u64);
+    let [c0, c1, c2] = topology.widths.map(|width| width as u64);
     let g = topology.groups as u64;
     let mut best = None;
-    visit_splits(topology.num_layers, nu_z, limits, &mut |radices| {
-        let d0 = radices[0] as u64;
-        let (mut v, mut s, mut p) = (g * widths[0] * d0, 0, d0 - 1);
-        let mut upper = (1u64 << nu_z) / d0;
-        for layer in 1..topology.num_layers {
-            let d = radices[layer] as u64;
-            let (c_in, c_out) = (widths[layer - 1], widths[layer]);
-            v += g * c_in * c_out * d;
-            s += g * c_in * upper;
-            p += (g * c_in * (d - 1)).min(d - 1 + g * c_in * c_out);
-            upper /= d;
-        }
-        let score = (v + s, v, s, p, radices);
-        if best.is_none_or(|best| score < best) {
-            best = Some(score);
-        }
-    });
-    best.map(|(_, _, _, _, radices)| radices)
-}
-
-/// The split of `nu_z` that minimizes `(32·B + S, B, V, S, radices)` over
-/// the splits of [`visit_splits`]: `B = Σ_i g·ceil(c_i / 4)·c_{i-1}·d_i`
-/// counts the selector bytes the verifier streams (`c_{-1} = 1`), `V` the
-/// sampled coefficients and `S` the retained prefix entries of the prover's
-/// forward pass.
-fn verifier_radices(
-    topology: &CertifiedTopology,
-    nu_z: u32,
-    limits: [u128; MAX_LAYERS],
-) -> Option<[usize; MAX_LAYERS]> {
-    let widths = topology.widths.map(|width| width as u128);
-    let g = topology.groups as u128;
-    let mut best = None;
-    visit_splits(topology.num_layers, nu_z, limits, &mut |radices| {
-        let (mut bytes, mut v, mut s) = (0, 0, 0);
-        let mut c_in = 1;
-        let mut upper = 1u128 << nu_z;
-        for layer in 0..topology.num_layers {
-            let d = radices[layer] as u128;
-            let c_out = widths[layer];
-            bytes += g * c_out.div_ceil(4) * c_in * d;
-            v += g * c_in * c_out * d;
-            if layer > 0 {
-                s += g * c_in * upper;
+    for e0 in 1..=(nu_z - 1).min(15) {
+        let d0 = 1u64 << e0;
+        let remaining = nu_z - e0;
+        let e1_min = if c2 == 0 { remaining } else { 1 };
+        let e1_max = remaining - u32::from(c2 != 0);
+        for e1 in e1_min..=e1_max {
+            let d1 = 1u64 << e1;
+            let d2 = if c2 == 0 { 0 } else { 1u64 << (remaining - e1) };
+            let radices = [d0 as usize, d1 as usize, d2 as usize];
+            if !radices_fit(radices, limits) {
+                continue;
             }
-            upper /= d;
-            c_in = c_out;
+
+            let v = g * (c0 * d0 + c0 * c1 * d1 + c1 * c2 * d2);
+            let mut s = g * c0 * (1u64 << remaining);
+            let mut p = d0 - 1 + (g * c0 * (d1 - 1)).min(d1 - 1 + g * c0 * c1);
+            if d2 != 0 {
+                s += g * c1 * d2;
+                p += (g * c1 * (d2 - 1)).min(d2 - 1 + g * c1 * c2);
+            }
+            let score = (v + s, v, s, p, radices);
+            if best.is_none_or(|best| score < best) {
+                best = Some(score);
+            }
         }
-        let score = (32 * bytes + s, bytes, v, s, radices);
-        if best.is_none_or(|best| score < best) {
-            best = Some(score);
-        }
-    });
+    }
     best.map(|(_, _, _, _, radices)| radices)
 }
 

@@ -280,23 +280,6 @@ fn a_projected_level_accepts_within_its_acceptance_cap_not_a_digit_range() {
 }
 
 #[test]
-fn a_chunked_projected_level_bounds_the_sum_of_its_chunk_responses() {
-    let (_, mut lp) = projected(1);
-    lp.projected_l2.as_mut().unwrap().response_acceptance_cap = 1 << 61;
-    // `β_∞ = 51·2^26` is above `2^31`, so the acceptance cap binds.
-    let predecessor = Some(1 << 26);
-    // One chunk's response is at most `⌊√2^61⌋`, within `i32`.
-    let one_chunk = lp.accepted_fold_response_abs(predecessor).unwrap();
-    assert_eq!(one_chunk, 1_518_500_249);
-    assert!(one_chunk <= PROVER_CAPACITY.response_abs);
-    // The sum of two chunk responses reaches `⌊√2^62⌋ = 2^31`, past it.
-    lp.witness_chunk.num_chunks = 2;
-    let two_chunks = lp.accepted_fold_response_abs(predecessor).unwrap();
-    assert_eq!(two_chunks, 1 << 31);
-    assert!(two_chunks > PROVER_CAPACITY.response_abs);
-}
-
-#[test]
 fn a_projected_producer_bounds_its_witness_by_its_response_digits() {
     let mut lp = projected_planes();
     // Radix 8 at two digits: at the root the response is at most 51·4,

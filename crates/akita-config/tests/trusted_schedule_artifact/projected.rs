@@ -12,6 +12,8 @@ use akita_error::AkitaError;
 use akita_params::sis::{
     role_a_collision_l2_sq_for_response_bound, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
 };
+#[cfg(feature = "projected-l2")]
+use akita_params::InnerCommitSecurityRoute;
 use akita_params::{
     ChallengeFilter, ChunkedWitnessCfg, CommittedGroupBatchProfile, CommittedGroupParams,
     CommittedSourceEncoding, FoldSchedule, InnerCommitMatrixParams, OpenCommitMatrixParams,
@@ -19,8 +21,6 @@ use akita_params::{
     ProjectedL2Params, ProjectedPart, ProjectedPiece, ProjectedShifts, RingRelationMode,
     SisL2TableKey,
 };
-#[cfg(feature = "projected-l2")]
-use akita_params::{InnerCommitSecurityRoute, MultiChunkProfileId, SegmentBound};
 use akita_schedules::planner_support::planned_next_witness_len;
 use akita_schedules::{PlannerPolicy, SelectiveL2ResponseModelId};
 
@@ -394,7 +394,6 @@ fn project_level(
         pieces,
         challenge_filter: filter,
         shifts: ProjectedShifts::default(),
-        layout: Default::default(),
     });
 
     let ranks = (
@@ -1083,127 +1082,4 @@ fn a_projected_level_past_the_pool_exhaustion_limit_is_refused() {
         Err(AkitaError::InvalidSetup(message))
             if message.starts_with("recursive fold 1:") && message.contains("above the margin")
     ));
-}
-
-/// `cap_Z2` of a packed fold-2 level over two chunks of `N = 512·64 = 32,768`
-/// cells per plane, at two fold digits of radix 64, where
-/// `B(M − 1)/(B − 1) = 64` and `Σ_k B^k = 65`, and `Z_acc = 2^36`: the square
-/// `(√(2·Z_acc) + 2·(√N·64 + 65))²` expanded with each cross term rounded up,
-/// `2^37 + 2^29 + 16,900 + √2^68 + ⌈√(65²·2^41)⌉ + ⌈√(65²·2^33)⌉
-/// = 2^37 + 2^29 + 16,900 + 2^34 + 96,389,177 + 6,024,324`, one above the
-/// square's ceiling `⌈155,258,123,967.53…⌉`. Computed independently at 80
-/// significant digits.
-#[cfg(feature = "projected-l2")]
-const TWO_CHUNK_CAP_Z2: u128 = 155_258_123_969;
-
-#[cfg(feature = "projected-l2")]
-#[test]
-fn a_packed_two_chunk_level_prices_a_at_its_chunked_cap() {
-    let chunking = MultiChunkProfileId::W2R3.cfg();
-    let policy = policy_of::<fp128::OneHotMultiChunkW2R3>(chunking);
-    let catalog = checked_in_catalog::<fp128::OneHotMultiChunkW2R3>(chunking);
-    let row = catalog
-        .rows()
-        .find(|row| {
-            row.schedule().recursive_folds.get(1).is_some_and(|fold| {
-                let lp = &fold.params;
-                lp.witness_chunk.num_chunks == 2
-                    && lp.groups().len() == 1
-                    && lp.opening_method()
-                        == OpeningMethod::SubringCoefficientPacking {
-                            challenge_subring_dimension: 64,
-                        }
-                    && lp.d_a() == 64
-                    && lp.inner().matrix.input_width() == 512
-                    && lp.num_digits_fold() == 2
-            })
-        })
-        .expect("a packed two-chunk fold-2 level of the pinned geometry");
-    let (profiles, mut schedule) = (row.profiles().clone(), row.schedule().clone());
-    let lp = &mut schedule.recursive_folds[1].params;
-    let opening = lp.opening_layout_for_final_group(lp.group()).unwrap();
-    lp.projected_l2 = Some(
-        ProjectedL2Params::whole_segments(
-            lp,
-            &opening,
-            policy.claim_ext_degree,
-            1 << 36,
-            6,
-            ChallengeFilter::Unfiltered,
-            40,
-        )
-        .unwrap()
-        .unwrap(),
-    );
-    assert_eq!(lp.projected_response_cap().unwrap(), Some(TWO_CHUNK_CAP_Z2));
-    let family = lp
-        .own_group()
-        .fold_challenge_family(lp.fold_challenge_rule())
-        .unwrap();
-    assert_eq!(family.collision_operator_bound(), 51);
-    let price_a = |lp: &mut CommittedGroupParams, cap: u128| {
-        lp.own_group_mut().profile.inner.matrix =
-            InnerCommitMatrixParams::try_new_l2_with_min_rank(
-                l2_key(
-                    &policy,
-                    64,
-                    role_a_collision_l2_sq_for_response_bound(51, cap).unwrap(),
-                ),
-                512,
-                cap,
-                PhysicalL2NormProofShape::Direct {
-                    physical_response_len: 512 * 64,
-                },
-            )
-            .unwrap();
-    };
-    // `64·51²·cap_Z2 ≈ 2^54.52` prices A at bucket `2^55`, at the row's
-    // rank 6.
-    let rank = lp.inner().matrix.output_rank();
-    price_a(lp, TWO_CHUNK_CAP_Z2);
-    let InnerCommitSecurityRoute::L2 { table_key, .. } = lp.inner().matrix.security_route() else {
-        panic!("an L2 A route");
-    };
-    assert_eq!(table_key.collision_l2_sq, 1 << 55);
-    assert_eq!((lp.inner().matrix.output_rank(), rank), (6, 6));
-    let stored = lp.projected_l2.clone().unwrap();
-    let bound = |cells| match stored.segment_bound(cells) {
-        Some(SegmentBound::L2Squared { cap }) => cap,
-        bound => panic!("{cells:?} bound {bound:?}"),
-    };
-    let (outer_ring, outer_width) = (
-        lp.outer().matrix.ring_dimension(),
-        lp.outer().matrix.input_width(),
-    );
-    lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::try_new_l2_with_min_rank(
-        l2_key(&policy, outer_ring, 4 * bound(ProjectedCells::InnerImage)),
-        outer_width,
-    )
-    .unwrap();
-    lp.open_matrix = OpenCommitMatrixParams::try_new_l2_with_min_rank(
-        l2_key(
-            &policy,
-            lp.open_matrix.ring_dimension(),
-            4 * bound(ProjectedCells::Opening),
-        ),
-        lp.open_matrix.input_width(),
-    )
-    .unwrap();
-    carry_output(&mut schedule, &policy, 2, 1);
-    let admit = |schedule| {
-        ValidatedScheduleCatalog::try_new(
-            fp128::OneHotMultiChunkW2R3::schedule_family_name(),
-            [(profiles.clone(), schedule)],
-            &policy,
-            fp128::OneHotMultiChunkW2R3::ring_challenge_config,
-        )
-    };
-    admit(schedule.clone()).expect("a packed two-chunk level priced at its chunked cap");
-
-    // A priced at the one-chunk cap `Z_acc`.
-    price_a(&mut schedule.recursive_folds[1].params, 1 << 36);
-    let error = admit(schedule)
-        .expect_err("A priced off the chunked cap")
-        .to_string();
-    assert!(error.contains("L2 A matrix disagrees"), "{error}");
 }

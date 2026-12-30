@@ -24,7 +24,7 @@ pub use stream::SparseChallengeStream;
 use akita_error::AkitaError;
 use std::sync::{Arc, OnceLock};
 
-use crate::operator_norm::{OperatorNormCertificate, RootRounding, OPERATOR_NORM_CERTIFICATES};
+use crate::operator_norm::{OperatorNormCertificate, OPERATOR_NORM_CERTIFICATES};
 
 use op_norm::OpNormTable;
 
@@ -46,12 +46,7 @@ fn op_norm_table(certificate: &OperatorNormCertificate) -> Result<Arc<OpNormTabl
         })?;
     cell.get_or_init(|| {
         let policy = certificate.rejection;
-        let build = match certificate.root_rounding {
-            RootRounding::SignedEnclosure => OpNormTable::new,
-            #[cfg(feature = "projected-l2")]
-            RootRounding::Reflected => OpNormTable::new_reflected,
-        };
-        let table = build(
+        let table = OpNormTable::new(
             certificate.ring_dimension,
             policy.fractional_bits,
             certificate.config.l1_norm() as u64,

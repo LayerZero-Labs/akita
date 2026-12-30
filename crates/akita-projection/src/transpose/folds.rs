@@ -11,8 +11,8 @@
 //! `D_l[a][g][o] = Σ_i C_l[g, o, i, a]·ψ_{l-1}[g][i]`,
 //!
 //! where `u_{l+1}` is `lambda` contracted down to layer `l`'s outputs, which
-//! for a middle layer is the shared top contraction `w`, contracted down
-//! through the layers between, at the block's upper address. The sum over the window is the multilinear fold of `D_l` over
+//! for a middle layer is the shared top contraction `w` at the block's top
+//! address. The sum over the window is the multilinear fold of `D_l` over
 //! the layer's bound variables, so each bind folds the layer's table in
 //! place, halving it, and a block reads one folded row: one `⟨w, D⟩` of
 //! `c_out` terms per group on a middle layer, and one entry on the top
@@ -52,9 +52,8 @@ pub struct TransposeFolds<F: Field + 'static, P = Projection> {
     /// `[group][output]` on a middle layer, `⟨ψ_{layer-1}, w[a]⟩` with one
     /// row on the top layer.
     folded: Vec<F>,
-    /// While `layer` is a middle layer, `lambda` contracted down to its
-    /// outputs at every upper address, laid out
-    /// `[upper address][group][output]`.
+    /// While `layer` is a middle layer, the top contraction `w` laid out
+    /// `[top address][group][output]`.
     top_rows: Vec<F>,
     cells: Vec<F>,
 }
@@ -164,21 +163,7 @@ impl<F: Field + 'static, P: Borrow<Projection>> TransposeFolds<F, P> {
         let deltas = super::wide::forward_columns(core, psi)
             .unwrap_or_else(|| field_forward_columns(core, psi));
         self.folded = transpose(&deltas, core.radix);
-        // `u_{layer+1}` at every upper address `a_{layer+1} + r_{layer+1}·(a_{layer+2} + …)`,
-        // laid out `[upper address][group][output]`: the top contraction
-        // transposed, then contracted down through each layer between.
-        let top = &cores[cores.len() - 1];
-        let mut upper = transpose(top_contracted, top.radix);
-        for middle in cores[layer + 1..cores.len() - 1].iter().rev() {
-            let mut next =
-                Vec::with_capacity(upper.len() / middle.c_out * middle.c_in * middle.radix);
-            for slice in upper.chunks_exact(middle.groups * middle.c_out) {
-                let contracted = super::contract_core_selectors(middle, slice);
-                next.extend_from_slice(&transpose(&contracted, middle.radix));
-            }
-            upper = next;
-        }
-        self.top_rows = upper;
+        self.top_rows = transpose(top_contracted, cores[layer + 1].radix);
     }
 
     /// `MLE(Pi^T lambda)` on each aligned block of `2^k` cells in `blocks`

@@ -15,12 +15,11 @@
 //! provably overflow-free under [`ProjectionPlan::select`].
 //!
 //! On lanes, the pass holds one `i32` per layer-0 fiber and row slot
-//! (`4 * ceil(c_0 / 4)` slots per group: at most 22 MiB, for the 32,768
-//! fibers of a plan over `2^30`), and each worker sixteen fibers of cells,
-//! one table batch (32 KiB) and the sums of sixteen fibers (11 KiB). When
-//! only layer 0 fits on lanes, the pass also holds its rows widened to `i64`
-//! (`groups * c_0` per fiber, 43 MiB over `2^30`) beside the lane rows, 65 MiB
-//! at peak.
+//! (`4 * ceil(c_0 / 4)` slots per group: 2.75 MiB for the 4096 fibers of a
+//! Q128 plan), and each worker sixteen fibers of cells, one table batch
+//! (32 KiB) and the sums of sixteen fibers (11 KiB). When only layer 0 fits
+//! on lanes, the pass also holds its rows widened to `i64` (`groups * c_0`
+//! per fiber, 5.4 MiB for those fibers) beside the lane rows.
 //!
 //! Otherwise, with the [certified radix bounds](crate::transpose), layer zero
 //! holds at most 16 MiB of expanded coefficients and reads at most four
@@ -30,17 +29,8 @@
 //! those tiles and coefficients before expanding up to `512 * 512 * 2048`
 //! bytes (512 MiB) of coefficients. Each active dense worker packs at most
 //! four fibers of `512 * 2048` i64s (32 MiB). These are conservative payload
-//! bounds of the four-group layout across all profiles, excluding the sampled
-//! cores, the input and allocator overhead.
-//!
-//! The other layouts hold more fibers. The four-layer layout reaches 2^19 of
-//! them over `2^34`: on lanes, 352 MiB of lane rows and 688 MiB of widened
-//! rows, 1,040 MiB at peak; otherwise 688 MiB each for layer zero's
-//! output and its collected tiles. The twelve-group layout reaches 2^17
-//! over `2^30`, on `(8192, 32, 16, 16, 16)`: 96 MiB of lane rows and
-//! 180 MiB of widened rows, 276 MiB at peak; otherwise 180 MiB each for the
-//! output and the tiles. Their upper layers stay within the dense bounds
-//! above.
+//! bounds across all profiles, excluding the sampled cores, the input and
+//! allocator overhead.
 
 use akita_error::{checked, AkitaError};
 use std::ops::Range;
@@ -751,39 +741,6 @@ mod tests {
             } else {
                 assert_eq!(read, meeting.start * radix..meeting.end * radix);
             }
-        }
-    }
-
-    /// The twelve-group plans at `ν = 13` on `(256, 32)` and at `ν = 16` on
-    /// `(256, 16, 16)` take one and two lane layers, and match the dense
-    /// columns across several fibers and middle-layer positions.
-    #[test]
-    fn twelve_group_lane_layers_match_dense_columns() {
-        for (nu_z, radices, lane_layers) in [(13, &[256, 32][..], 1), (16, &[256, 16, 16], 2)] {
-            let plan = ProjectionPlan::select_with_layout(
-                crate::ProjectionLayout::TwelveGroup,
-                crate::Q128_MODULUS,
-                nu_z,
-                1 << 40,
-                1000,
-                40,
-            )
-            .unwrap();
-            assert_eq!(plan.radices(), radices);
-            let proj = Projection::sample(plan, [0x5c; 32]);
-            assert_eq!(lanes::lane_layers(&proj), lane_layers, "nu_z {nu_z}");
-            let z = deterministic_z(5000, 1000, u64::from(nu_z));
-            let mut expected = vec![0i128; plan.num_outputs()];
-            for (idx, &zi) in z.iter().enumerate() {
-                for (acc, c) in expected.iter_mut().zip(proj.column_i128(idx)) {
-                    *acc += c * i128::from(zi);
-                }
-            }
-            let expected: Vec<_> = expected
-                .into_iter()
-                .map(|v| i64::try_from(v).unwrap())
-                .collect();
-            assert_eq!(proj.project_and_l2_sq_i32(&z).unwrap().0, expected);
         }
     }
 

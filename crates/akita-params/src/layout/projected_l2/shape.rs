@@ -4,8 +4,7 @@
 #[cfg(feature = "projected-l2")]
 use super::{checks, SquareSetCells};
 use super::{
-    response_norm_bound, response_plane_sums, signed_value_bytes, ProjectedCells, ProjectedLayout,
-    ResponsePlanes,
+    response_norm_bound, response_plane_sums, signed_value_bytes, ProjectedCells, ResponsePlanes,
 };
 use crate::layout::digit_math::isqrt_ceil;
 use akita_error::AkitaError;
@@ -76,7 +75,6 @@ impl ProjectedPartShape {
 pub struct ProjectedSquareSet {
     pub(super) cells: ProjectedCells,
     pub(super) span: Range<usize>,
-    pub(super) chunk: usize,
     pub(super) part: usize,
     pub(super) cap: u128,
 }
@@ -120,13 +118,11 @@ impl ProjectedSquareSet {
 /// form by [`crate::FoldProofShape::derive`] after the level's checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedL2Shape {
-    pub(super) layout: ProjectedLayout,
     pub(super) modulus: u128,
     pub(super) domain_vars: usize,
     pub(super) parts: Vec<ProjectedPartShape>,
     pub(super) square_sets: Vec<ProjectedSquareSet>,
     pub(super) response_planes: ResponsePlanes,
-    pub(super) num_chunks: usize,
     pub(super) cap_z2: u128,
     pub(super) response_shift: Option<ResponseShift>,
     pub(super) compression_flip: bool,
@@ -360,14 +356,12 @@ impl ProjectedL2Shape {
     }
 
     /// Check that the response norm the square sums bound is at most
-    /// `cap_Z2`. On one chunk, with one plane the bound is the sum of the
-    /// square sums of `I_Z`'s sets; with `δ ≥ 2` planes of radix `B` it is
+    /// `cap_Z2`. With one plane the bound is the sum of the square sums of
+    /// `I_Z`'s sets; with `δ ≥ 2` planes of radix `B` it is
     /// `(Σ_k B^k·⌈√S_k⌉)²`, where `S_k` sums the square sums of plane `k`'s
-    /// sets. On `C ≥ 2` chunks it is `(Σ_i ⌈√V_i⌉)²` over each chunk's bound
-    /// `V_i` of that form (`response_norm_bound`). Arithmetic is exact. The
-    /// per-set caps alone do not imply it: the direct route caps every
-    /// response piece at `Z_acc`, and every piece of the top plane caps at
-    /// the whole plane's cap.
+    /// sets. Arithmetic is exact. The per-set caps alone do not imply it: the
+    /// direct route caps every response piece at `Z_acc`, and every piece of
+    /// the top plane caps at the whole plane's cap.
     ///
     /// A shifted response passes its shift `T` and linear sums `L_k` in
     /// `shifted`. Its linear-sum check requires `L_k² ≤ N·S_k` for every
@@ -380,8 +374,7 @@ impl ProjectedL2Shape {
     /// Returns [`AkitaError::InvalidInput`] when `square_sums` does not hold
     /// one sum per square set, or `shifted` does not match the level's shift
     /// and planes, [`AkitaError::Internal`] when a response set does not match
-    /// the plane count or the level's chunks, or a shifted level has several
-    /// chunks, which the level's checks rule out, and
+    /// the plane count, which the level's checks rule out, and
     /// [`AkitaError::InvalidProof`] when a check fails or its arithmetic
     /// overflows.
     pub fn check_response_norm(
@@ -394,32 +387,24 @@ impl ProjectedL2Shape {
                 "projected L2 square sums do not match the square sets".into(),
             ));
         }
-        let chunk_sums = response_plane_sums(
+        let plane_sums = response_plane_sums(
             self.response_planes,
-            self.num_chunks,
             self.square_sets
                 .iter()
                 .zip(square_sums)
-                .map(|(set, &sum)| (set.cells, set.chunk, sum)),
+                .map(|(set, &sum)| (set.cells, sum)),
         )?
         .ok_or(AkitaError::InvalidProof)?;
         match (&self.response_shift, shifted) {
             (None, None) => {}
-            (Some(shift), Some(sums)) => {
-                let [plane_sums] = chunk_sums.as_slice() else {
-                    return Err(AkitaError::Internal(
-                        "a shifted projected L2 response on several chunks".into(),
-                    ));
-                };
-                return self.check_shifted_norm(shift, plane_sums, sums);
-            }
+            (Some(shift), Some(sums)) => return self.check_shifted_norm(shift, &plane_sums, sums),
             (None, Some(_)) | (Some(_), None) => {
                 return Err(AkitaError::InvalidInput(
                     "projected L2 shift sums do not match the level's shift".into(),
                 ))
             }
         }
-        let bound = response_norm_bound(self.response_planes, &chunk_sums)
+        let bound = response_norm_bound(self.response_planes, &plane_sums)
             .ok_or(AkitaError::InvalidProof)?;
         if bound > self.cap_z2 {
             return Err(AkitaError::InvalidProof);
@@ -547,7 +532,6 @@ impl ProjectedL2Shape {
             .get(part)
             .ok_or_else(|| AkitaError::InvalidInput("projected part index out of range".into()))?;
         checks::select_plan(
-            self.layout,
             self.modulus,
             self.domain_vars,
             part.square_norm_cap,
