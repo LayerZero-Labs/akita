@@ -832,7 +832,15 @@ impl<'a> CandidateDomain<'a> {
                                     }))
                                 .then_some(params)
                             }));
-                            for candidate in views.folds {
+                            // After a fold that hands its witness to the
+                            // terminal alone, no fold follows
+                            // (`SuffixState::terminal_only`).
+                            let views_folds = if state.terminal_only {
+                                Vec::new()
+                            } else {
+                                views.folds
+                            };
+                            for candidate in views_folds {
                                 if !relation_domain.admits(candidate.params.ring_relation_mode) {
                                     return Err(AkitaError::InvalidSetup(
                                         "combined recursive view emitted a fold outside its relation domain"
@@ -857,7 +865,7 @@ impl<'a> CandidateDomain<'a> {
                                     ),
                                 );
                             }
-                            if work.purpose.allows_fold() {
+                            if work.purpose.allows_fold() && !state.terminal_only {
                                 let fold_work = RecursiveFoldWork::of_level(
                                     incoming_setup_prefix,
                                     setup_prefixes,
@@ -873,7 +881,7 @@ impl<'a> CandidateDomain<'a> {
                             }
                         }
                     }
-                    if work.purpose.allows_fold() {
+                    if work.purpose.allows_fold() && !state.terminal_only {
                         let fold_work = RecursiveFoldWork::of_level(
                             incoming_setup_prefix,
                             setup_prefixes,
@@ -996,6 +1004,7 @@ impl<'a> CandidateDomain<'a> {
                                 params,
                                 next_witness_len,
                                 checked_level: Some(checked_level),
+                                terminal_successor: false,
                             });
                         }
                     }
@@ -1079,6 +1088,7 @@ mod tests {
                 super::super::RingRelationPhase::ReducedEvaluationSuffix,
             ] {
                 let state = SuffixState {
+                    terminal_only: false,
                     input_chunks: None,
                     level,
                     current_witness_len: 16_384,
@@ -1173,6 +1183,7 @@ mod tests {
             opening: 256,
         };
         let state = SuffixState {
+            terminal_only: false,
             input_chunks: None,
             level: 1,
             current_witness_len: 1 << 20,
@@ -1203,5 +1214,76 @@ mod tests {
         assert!(domain
             .iter()
             .any(|(dims, projected_only)| *projected_only && dims.d_b() > ceiling.d_b()));
+    }
+
+    /// A state after a fold that hands its witness to the terminal alone
+    /// offers the terminal forms an ordinary state offers, and no fold.
+    #[test]
+    fn a_state_after_a_lengthening_fold_offers_only_the_terminal() {
+        use akita_config::{policy_of, proof_optimized::fp128::OneHot, CommitmentConfig};
+
+        let policy = policy_of::<OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
+        let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(14));
+        let ctx = SuffixCtx {
+            policy: &policy,
+            challenge_order: policy.transcript_grinding_order().unwrap(),
+            diagnostics: None,
+            ring_challenge_config: &OneHot::ring_challenge_config,
+            key: key.final_group,
+            setup_field_budget: None,
+            root_lookup_key: None,
+            root_main_constraint: None,
+            adaptation_guide: None,
+            root_setup_mode: None,
+            root_source_contract: None,
+            precommitted_source_contracts: &[],
+            level_zero_is_root: true,
+            relation_traversal_order: super::super::RelationTraversalOrder::Canonical,
+            relation_mode_filter: super::super::RelationModeFilter::All,
+            projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
+            projected_l2_offer: None,
+            projected_l2_replay: None,
+        };
+        let generate = |terminal_only: bool| {
+            let state = SuffixState {
+                terminal_only,
+                input_chunks: None,
+                level: 2,
+                current_witness_len: 1 << 18,
+                current_lb: 3,
+                projected: None,
+                source_moment: None,
+                dimension_ceiling: CommitmentRingDims::uniform(64),
+                topology: super::super::SuffixTopology::Direct {
+                    payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
+                    relation_phase: super::super::RingRelationPhase::QuotientPrefix,
+                },
+            };
+            let domain = CandidateDomain::prepare(&ctx, state).unwrap();
+            let mut setup_prefixes = SetupPrefixSearchCache::default();
+            let mut projected_forms = ProjectedFormsCache::default();
+            (3..=6)
+                .map(|open_lb| {
+                    domain
+                        .generate_recursive_for_opening_basis(
+                            &ctx,
+                            state,
+                            open_lb,
+                            true,
+                            &mut setup_prefixes,
+                            &mut projected_forms,
+                        )
+                        .unwrap()
+                })
+                .fold((0, 0), |(terminals, folds), generated| {
+                    (
+                        terminals + generated.terminal.len(),
+                        folds + generated.folds.len(),
+                    )
+                })
+        };
+        let (open_terminals, open_folds) = generate(false);
+        assert!(open_terminals > 0 && open_folds > 0);
+        assert_eq!(generate(true), (open_terminals, 0));
     }
 }

@@ -143,6 +143,7 @@ pub(super) struct ScheduleMemoKey {
     pub(super) d_b: usize,
     pub(super) d_d: usize,
     pub(super) topology: SuffixTopology,
+    pub(super) terminal_only: bool,
 }
 
 impl ScheduleMemoKey {
@@ -209,6 +210,7 @@ fn memo_cache_pressure() {
             });
             memo.insert(
                 ScheduleMemoKey {
+                    terminal_only: false,
                     level: 1,
                     current_witness_len: 1024 + index,
                     input_chunks,
@@ -427,6 +429,11 @@ pub(crate) struct SuffixState<'a> {
     pub(crate) source_moment: Option<crate::response_model::SourceMomentEstimate>,
     pub(crate) dimension_ceiling: CommitmentRingDims,
     pub(crate) topology: SuffixTopology,
+    /// Extension seam: projected L2 norm check (#538). Whether the fold
+    /// before this state handed its witness to the terminal alone
+    /// (`FoldCandidate::terminal_successor`), so that the state offers
+    /// terminal forms and no fold.
+    pub(crate) terminal_only: bool,
 }
 
 /// Extension seam: projected L2 norm check (#538). What the projected-L2
@@ -666,6 +673,7 @@ impl SuffixState<'_> {
             d_b: memo_dimensions.d_b(),
             d_d: memo_dimensions.d_d(),
             topology: self.topology,
+            terminal_only: self.terminal_only,
         }
     }
 }

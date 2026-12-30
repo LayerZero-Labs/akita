@@ -19,6 +19,7 @@ struct ChildPlan<'a> {
     next_witness_len: usize,
     next_source_moment: Option<crate::response_model::SourceMomentEstimate>,
     next_projected: Option<ProjectedAncestor>,
+    terminal_successor: bool,
 
     natural_setup_field_len: usize,
     direct_edge_is_admissible: bool,
@@ -96,6 +97,7 @@ fn plan_candidate_children(
                 level: state.level + 1,
                 current_witness_len: plan.next_witness_len,
                 current_lb: search.open_log_basis,
+                terminal_only: plan.terminal_successor,
                 projected,
                 source_moment: plan.next_source_moment,
                 dimension_ceiling: plan.params.role_dims(),
@@ -138,6 +140,7 @@ fn plan_candidate_children(
                 level: state.level + 1,
                 current_witness_len: plan.next_witness_len,
                 current_lb: search.open_log_basis,
+                terminal_only: plan.terminal_successor,
                 projected,
                 source_moment: plan.next_source_moment,
                 dimension_ceiling: plan.params.role_dims(),
@@ -172,6 +175,7 @@ fn price_planned_fold_candidate(
         opening_reduction_bytes: _,
         next_source_moment,
         next_projected,
+        terminal_successor,
     } = candidate;
     if let Some(natural_prefix_len) = state.topology.incoming_setup_prefix() {
         let padded_prefix_len = akita_params::padded_setup_prefix_len(natural_prefix_len);
@@ -255,6 +259,7 @@ fn price_planned_fold_candidate(
             next_witness_len,
             next_source_moment,
             next_projected,
+            terminal_successor,
 
             natural_setup_field_len: offloaded_setup_field_len,
             direct_edge_is_admissible,

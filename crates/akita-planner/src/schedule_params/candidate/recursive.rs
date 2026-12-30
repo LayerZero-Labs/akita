@@ -40,6 +40,11 @@ pub(crate) struct FoldCandidate {
     pub(crate) params: CommittedGroupParams,
     pub(crate) next_witness_len: usize,
     pub(crate) checked_level: Option<akita_params::CheckedFoldLevel>,
+    /// Extension seam: projected L2 norm check (#538). Whether only the
+    /// terminal may read this fold's witness: a projected-L2 form of a level
+    /// reading a projected-L2 witness that leaves it no shorter
+    /// ([`projected::projected_level_candidates`]).
+    pub(crate) terminal_successor: bool,
 }
 
 impl FoldCandidate {
@@ -49,6 +54,7 @@ impl FoldCandidate {
             params,
             next_witness_len,
             checked_level: None,
+            terminal_successor: false,
         }
     }
 }

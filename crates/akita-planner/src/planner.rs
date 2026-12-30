@@ -760,6 +760,7 @@ fn search_schedule(
     })?;
     let dimension_ceiling = super::schedule_params::initial_dimension_ceiling(policy)?;
     let initial_state = SuffixState {
+        terminal_only: false,
         input_chunks: None,
         level: 0,
         current_witness_len: root_input_witness_len,
