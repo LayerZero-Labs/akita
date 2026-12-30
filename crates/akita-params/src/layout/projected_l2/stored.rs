@@ -629,11 +629,15 @@ impl ProjectedL2Params {
         digits: GadgetDigits,
         modulus: u128,
     ) -> Result<bool, AkitaError> {
-        if !matches!(cells, ProjectedCells::Opening | ProjectedCells::InnerImage) {
-            return Err(AkitaError::InvalidSetup(
-                "only the opening and inner-image digits take a field-segment shift".into(),
-            ));
-        }
+        let shifted = match cells {
+            ProjectedCells::Opening => &mut self.shifts.opening,
+            ProjectedCells::InnerImage => &mut self.shifts.inner_image,
+            ProjectedCells::Response | ProjectedCells::ResponsePlane { .. } => {
+                return Err(AkitaError::InvalidSetup(
+                    "only the opening and inner-image digits take a field-segment shift".into(),
+                ));
+            }
+        };
         let mut pieces = self.pieces.iter_mut().filter(|piece| piece.cells == cells);
         let (Some(piece), None) = (pieces.next(), pieces.next()) else {
             return Err(AkitaError::InvalidSetup(
@@ -651,10 +655,7 @@ impl ProjectedL2Params {
             return Ok(false);
         };
         piece.cap = cap;
-        match cells {
-            ProjectedCells::Opening => self.shifts.opening = true,
-            _ => self.shifts.inner_image = true,
-        }
+        *shifted = true;
         Ok(true)
     }
 

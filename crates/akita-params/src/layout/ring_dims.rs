@@ -50,7 +50,7 @@ pub enum RingRole {
 /// Z, E, and T are produced over the A-native source ring. B- and D-native
 /// projections therefore require `inner >= outer` and `inner >= opening`.
 /// B and D are independent: neither is ordered relative to the other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CommitmentRingDims {
     /// Fold / ring-switch / inner-commitment ring (`d_a`).
     pub inner: usize,

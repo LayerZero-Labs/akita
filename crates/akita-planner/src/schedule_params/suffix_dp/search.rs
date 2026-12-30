@@ -528,6 +528,7 @@ pub(crate) fn derive_selected_suffix_schedule(
                 open_log_basis,
                 linf_opening,
                 &mut memo.setup_prefixes,
+                &mut memo.projected_forms,
             )?;
             process_candidate_batch(
                 ctx,
