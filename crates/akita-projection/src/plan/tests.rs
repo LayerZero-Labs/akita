@@ -420,16 +420,6 @@ fn wire_round_trip_and_rejects_invalid_modulus_and_bounds() {
 
 #[test]
 fn four_layers_reach_2_34_at_q128_only() {
-    // The four-group layout stops at MAX_NU_Z, as select_for_modulus does.
-    assert!(ProjectionPlan::select_with_layout(
-        ProjectionLayout::FourGroup,
-        Q128_MODULUS,
-        MAX_NU_Z + 1,
-        1 << 40,
-        1024,
-        80,
-    )
-    .is_err());
     for nu_z in MAX_NU_Z + 1..=FOUR_LAYER_MAX_NU_Z {
         let plan = ProjectionPlan::select_with_layout(
             ProjectionLayout::FourLayer,

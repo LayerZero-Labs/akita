@@ -460,15 +460,31 @@ after the pool decode.
   (B/2)(M−1)/(B−1)`.
 - Parts: disjoint `P_1, …, P_{n_P}` with `∪ P_j = I_Z ∪ I_E ∪ I_T` (normally
   `n_P = 1`, at most 2^8); `w_j := χ_{P_j} ⊙ W̄ ∈ Z^{2^ν}`.
-- Plan `j`: `ProjectionPlan::select_for_modulus(q, ν, H_j, X_j, a_j)`, with
-  `H_j` the honest cap on `‖w_j‖²`, `X_j ≤ 2^31 − 1` the deterministic bound on
-  an honest cell of `P_j` (the prover admission bounds it further for storage),
-  `a_j` the honest abort bits. It fixes the topology, the output groups,
-  `C_j` (`c_z_cap`), `m_j = ⌊√C_j⌋` (`m_cap`), `Q_j` (`q_z_upper`) and the
-  `o_j = g·c_L` outputs (`num_outputs`: `g` groups of `c_L`, the last layer's
-  width): 160 under the primary topologies, `TOPOLOGY_3L_4X_43_43_40` from
-  `ν = 14` and `TOPOLOGY_2L_4X_43_40` below, and 224–512 under a fallback.
-  `select_for_modulus` certifies the primary for `ν` first and, over
+- Plan `j`: `ProjectionPlan::select_with_layout(ℓ, q, ν, H_j, X_j, a_j)`,
+  with `ℓ` the level's projection layout, `H_j` the honest cap on `‖w_j‖²`,
+  `X_j ≤ 2^31 − 1` the deterministic bound on an honest cell of `P_j` (the
+  prover admission bounds it further for storage), `a_j` the honest abort
+  bits. It fixes the topology, the output groups, `C_j` (`c_z_cap`),
+  `m_j = ⌊√C_j⌋` (`m_cap`), `Q_j` (`q_z_upper`) and the `o_j = g·c_L` outputs
+  (`num_outputs`: `g` groups of `c_L`, the last layer's width).
+- Layout `ℓ`: `ProjectedL2Params::layout`, a `ProjectedLayout` appended to the
+  level's stored form, omitted when `FourGroup` and read as `FourGroup` when
+  absent, one for all of the level's parts:
+  - `FourGroup` selects as `ProjectionPlan::select_for_modulus`: the primary
+    topologies, `TOPOLOGY_3L_4X_43_43_40` from `ν = 14` and
+    `TOPOLOGY_2L_4X_43_40` below, with 160 outputs, and the fallbacks below,
+    with 224–512;
+  - `FourLayer` selects `TOPOLOGY_4L_4X_43_43_43_40`, 160 outputs, over
+    `q = 2^128 − 0x6A23801F` only, for `ν ≤ 34`;
+  - `TwelveGroup` selects among the six twelve-group topologies
+    `12×(15,14)`, `12×(15,16,14)`, `12×(15,18,18,14)`, `12×(15,22,22,14)`,
+    `12×(15,18,18,18,14)` and `12×(15,22,22,22,22,14)`, 168 outputs, for
+    `ν ≤ 30`: by `ν`, two layers from 10, three from 14, four from 18, five
+    from 22 and six from 26, then the four-layer ones with more lift headroom,
+    so that every band from 14 on admits what `12×(15,22,22,14)` admits, on
+    the radices that minimize the selector bytes the verifier streams.
+
+  For `FourGroup`, `select_for_modulus` certifies the primary for `ν` first and, over
   `q = 2^64 − 59` and `ν ≤ 26` only, then the fallbacks in their fixed order
   (4×(56,56,56) only from `ν = 14`, `THREE_LAYER_MIN_NU_Z`), and returns the
   first that certifies. Past `ν = 26` the two-layer fallbacks' radices, and at
@@ -1020,15 +1036,15 @@ place `X` in an interval of length less than `q` that also contains `X*`:
   check, with `cap_σ ≤ H_j < Q_j`);
 - linear sums, `X* = ⟨ẑ_k, 1⟩`: once `S_k` is exact, Cauchy–Schwarz and the
   linear-sum check place both in `[−√(N·S_k), √(N·S_k)]`, of length
-  `2√(N·Q_j) < q` (implied by `N ≤ 2^ν ≤ 2^30`, `Q_j < q` and `q > 2^32`:
-  `4·N·Q_j < 2^32·q < q²`).
+  `2√(N·Q_j) < q` (implied by `N ≤ 2^ν ≤ 2^34`, `Q_j < q` and `q > 2^36`:
+  `4·N·Q_j < 2^36·q < q²`).
 
 The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
 `1/|E|`).
 
 | Claim | Status | Basis |
 |---|---|---|
-| Lemma L | proved at the pinned constants (`specs/projected-l2-norm-check-proofs.md`, §1) | Whiteout Thm 2.10, adapted from Aerie Thm 5.1 and Lemma A.6; its predicate is the per-group image check alone. Its Lemma B.1 reads the scalar only through the comparison law, so it holds at any certified scalar (§1.1, Lemma 2). Every pinned topology has `ε_Π ≤ 2^-136` (`CERTIFIED_SOUNDNESS_BITS`) at its pinned constants, collapse term included; `specs/projected-l2-norm-check-proofs.md` (§1.3, Theorem 4) gives each topology's exact bound. The primary shapes 4×(43,43,40) and 4×(43,40) reach it under Aerie's published scalar (constants 21/40 and 3); the fallbacks 4×(64,64), 4×(56,56,56), 2×(128,128), 1×(384,384) and 1×(512,512) reach it, at `2^-136.14` or better, only under FastBool's scalar (681/1250 and 2.5123), whose admissibility the proofs doc certifies exactly (§1.2, Theorem 3). Schedule validation admits the fallbacks at `ν ≤ 26` (the lift-budget check), so their soundness rests on that certificate; FastBool's clipped-energy argument is not used (§1.4). The bounds rest on the exact checkers in `scripts/projection_certificates/`; no formal proof covers these shapes. The ChaCha12 expansion of the seed is outside every theorem. |
+| Lemma L | proved at the pinned constants (`specs/projected-l2-norm-check-proofs.md`, §1) | Whiteout Thm 2.10, adapted from Aerie Thm 5.1 and Lemma A.6; its predicate is the per-group image check alone. Its Lemma B.1 reads the scalar only through the comparison law, so it holds at any certified scalar (§1.1, Lemma 2). Every pinned topology has `ε_Π ≤ 2^-136` (`CERTIFIED_SOUNDNESS_BITS`) at its pinned constants, collapse term included; `specs/projected-l2-norm-check-proofs.md` (§1.3, Theorem 4) gives each topology's exact bound. The primary shapes 4×(43,43,43,40), 4×(43,43,40) and 4×(43,40), and the six twelve-group shapes 12×(15,14), 12×(15,16,14), 12×(15,18,18,14), 12×(15,22,22,14), 12×(15,18,18,18,14) and 12×(15,22,22,22,22,14) (`2^-136.73` to `2^-138.57`), reach it under Aerie's published scalar (constants 21/40 and 3); the fallbacks 4×(64,64), 4×(56,56,56), 2×(128,128), 1×(384,384) and 1×(512,512) reach it, at `2^-136.14` or better, only under FastBool's scalar (681/1250 and 2.5123), whose admissibility the proofs doc certifies exactly (§1.2, Theorem 3). Schedule validation admits the fallbacks at `ν ≤ 26` (the lift-budget check), so their soundness rests on that certificate; FastBool's clipped-energy argument is not used (§1.4). The bounds rest on the exact checkers in `scripts/projection_certificates/`; no formal proof covers these shapes. The ChaCha12 expansion of the seed is outside every theorem. |
 | Fiat–Shamir accounting | proved (`specs/projected-l2-norm-check-proofs.md`, §2) | The seed is its level's checkpoint stage: by Def. 10.16 the first challenge after the successor payload opens one, and the seed holds that place (§2.1). The seed stage costs `ε_seed = max_j ε_{Π,j} ≤ 2^-136` per queried seed input, whatever `n_P`, because each bad seed set accounts for the first false lift claim (§2.3, Lemma 5). `ε_int(sch)` is eq. 194 with each projected-L2 level's term keeping its fold-challenge error `ε_cw,h` and its Stage 3 term, and with the rest replaced by the checkpoint segment's errors (§2.4). Those errors charge `1/|E|` for each of the level's `1 + c_h` relation batching sites and `N_SB/|E|`, with `N_SB = MAX_SETUP_BATCH_CLAIMS`, for `SetupBatch` on the level `setup_batch_level` names (Protocol: messages and transcript order); a digit-range level that `setup_batch_level` names adds the same `N_SB/|E|` to its Akita term, which has no `SetupBatch` stage (§2.4). The schedule must satisfy eq. 195 (Akita's admissibility condition), `(Q_max + 1)·ε_int(sch) ≤ 2^-λ_FS`, with this `ε_int(sch)`. The seed carries no proof of work. Fold nonces count toward `Q_max` and cost no bits (Thm 10.9, Cor. 10.10). Retrying an image abort (Completeness: fold attempt) changes no verifier step: the verifier sees one nonce below 4096 and never an aborted attempt. A cheating prover can already redraw the seeds through `T`, the binding bytes or the nonce, at one counted query per draw, each against a `w_j` fixed before the draw, so each query costs `ε_seed` once; FastBool's "retries multiply ε_proj by R" is this query count, not an extra factor (§2.4). Only checkpoint-route extraction (Prop. 10.44, Thms 10.45–10.46) carries over: the projection step is not special-sound, so complete-tree extraction (Thm 10.40) does not (Known Limitations). |
 | A collision | cited; packing and multi-chunk folds proved (`specs/projected-l2-norm-check-proofs.md`, §4) | For one occurrence, `‖z_A‖² ≤ 64·min{κ₁², Γ²}·cap_Z2` (Cor. 10.26, eq. 179; Cor. 10.35(ii)). Across a source-comparison class, the class maximum of the mixed occurrence-pair envelope (eqs. 165–166), whose diagonal is that formula; the Euclidean choice is admissible only if every occurrence pair of the class has an L2 route. No no-wrap premise; centered reduction does not increase the norm, so any integer bound on `‖z‖` serves. Route (a): `S_{Z,0} = ‖z‖²` by Lemma L. Route (b): `U ≥ Σ_k B^k‖ẑ_k‖ ≥ ‖z‖` (upward rounding, triangle inequality); shifted, `z = Σ_k B^k ẑ_k^⊥ + (Δ/N)·1` with `ẑ_k^⊥ ⊥ 1` and `‖ẑ_k^⊥‖² = S_k − L_k²/N`. `cap_Z2` is enforced, so completeness margin costs security one for one. Packing folds: `R = Z[X]/(X^{d_A} + 1)` is free over `ι(S)`, `S = Z[Y]/(Y^s + 1)`, with basis `X^r`, `r < d_A/s`, and the coefficient permutation `r + (d_A/s)·j` is an isometry, so `M_{ι(c)}` is `d_A/s` copies of `M_c`: `‖ι(c)·v‖ ≤ ‖c‖_{mul,2,S}·‖v‖` and `‖ι(c)‖_p = ‖c‖_p` for `p ∈ {1, 2, ∞}` (Lemma 4.2; Cor. 10.35, "no lane or extension-degree factor is added"; tested by the packing spec's block-reduction criterion). The formula above therefore holds with the subring family's `κ₁` and `Γ`. The paper keeps folds 0 and 1 on L∞ as a stated simplification (§5.1 and the scope restriction on p. 64), not a requirement; the proofs doc checks the premises at packing folds, `Γ` from the stored filter choice included (§4, Lemma 7). Multi-chunk folds: `z = Σ_i z^{(i)}` over `C` chunks, so `‖z‖ ≤ Σ_i ‖z^{(i)}‖` and the response-norm check bounds the sum (≤ `C·Σ_i ‖z^{(i)}‖²` by Cauchy–Schwarz); the paper's L2 route covers no chunked response, and the proofs doc proves this case from Thm 11.2's chunked subtraction, with no chunk-count factor beyond the one in `cap_Z2` (§4, Lemma 8). |
 | B, D collision | proved (`specs/projected-l2-norm-check-proofs.md`, §3) | Two inputs with squared norms at most `C` and `C'` differ by at most `√C + √C'` (the form of Greyhound Lemma 2.11; Akita's Lemma 4.3 with this premise is the proofs doc's Lemma 6), so a class's shared B key is `max_{ν,ν'} (√C_ν + √C_ν')² = 4·max_ν C_ν` over its occurrences, attained by the diagonal pair, the canonical reference occurrence included (the L2 analogue of eq. 167); `C_ν` is the certified squared radius at occurrence `ν` (`n_T·(b⋆/2)²` for `n_T` cells at a digit-range occurrence, `b⋆` the scanning level's base, whose balanced alphabet its range check certifies; Remark 10.24). D is occurrence-local: `4·cap_E`. The Akita paper's inventory has only L∞ B and D keys, so these extend it (§3). Euclidean pricing never lowers a B or D rank on its own (at digit-range occurrences the key `n_T·b⋆²` exceeds `n_T·(b⋆ − 1)²`, the squared L2 norm of a vector at the L∞ diameter); it frees the radix. |
@@ -1225,7 +1241,9 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   whose attempt passes all of the fold attempt's events. The lift slack
   `Q_j/H_j` is more than `2^12.64` at tier 40 and `2^14.81` at tier 129 for the
   three-layer topology, and more than `2^10.43` and `2^12.08` for the two-layer
-  one; at tier 40 the fallbacks have more than `2^3.59` (1×(512,512)) to
+  one; at tier 40 the four-layer topology has more than `2^14.79`, the
+  twelve-group topologies `2^12.06` (12×(15,14)) to `2^20.43`
+  (12×(15,18,18,18,14)), and the fallbacks more than `2^3.59` (1×(512,512)) to
   `2^8.29` (4×(56,56,56)) (each exponent rounded down;
   `specs/projected-l2-norm-check-proofs.md`, §1.3).
 
@@ -1369,7 +1387,8 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 
 - **Radices.** Each segment has its own power-of-two radix: `ẑ` (`B`, `δ`,
   including `δ = 1`), `ê`, `t̂`. They replace the shared "log basis". Each
-  candidate satisfies: the lift budget; `10 ≤ ν ≤ 30`; `B/2 ≤ 2^31 − 1` (the
+  candidate satisfies: the lift budget; `10 ≤ ν ≤ 30` (`34` under the
+  `FourLayer` layout); `B/2 ≤ 2^31 − 1` (the
   audit's fold-pair range); the prover admission;
   `q ∈ {2^64 − 59, 2^128 − 0x6A23801F}` with a topology that
   `select_for_modulus` returns (Notation); collision norms inside the Euclidean
@@ -1560,6 +1579,7 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 | `NormCheck::{DigitRange { alphabet, route }, ProjectedL2(ProjectedL2Shape)}` | `akita-params` | one variant per legal combination |
 | `ProjectedL2Shape` | `akita-params` | parts (segments, `H_j`, `X_j`, `a_j`), the response planes (`ResponsePlanes`: `δ`, `ẑ`'s radix from `ProjectedL2Params::response_log_basis`, and the ring width), square sets with their caps (an `I_E` or `I_T` set's as stored, a response set's held to its envelope from the stored `Z_acc`, `ProjectedL2Params::response_acceptance_cap`), `cap_Z2` derived from `Z_acc`, the route that `δ` fixes, optional shifts (`ẑ` with `T_max`; a top-carry or carry-plane shift per field segment, a carry-plane segment with its carry plane as its last digit plane), optional flip bit, compression point |
 | `ChallengeFilter::{Unfiltered, Certified}` | `akita-params` | the stored filter choice of a projected-L2 level (`ProjectedL2Params::challenge_filter`) and of a terminal that reads a projected-L2 witness, omitted when `Unfiltered`; read by both `fold_challenge_family` methods and by catalog admission (`validate_schedule_challenge_hooks`, `audit_resolved_schedule`) (Parameters: filter choice); checked by the filter-certificate check |
+| `ProjectedLayout::{FourGroup, FourLayer, TwelveGroup}` | `akita-params` | the stored projection layout of a projected-L2 level (`ProjectedL2Params::layout`, Notation), omitted from text when `FourGroup`; in binary the form tail's fourth state carries the filter, the shift flags and the layout, and the level descriptor raises the filter byte by four and follows it with the shift flags and the layout's byte, so a `FourGroup` form keeps its bytes; read by `select_plan` and `check_topology`, through `ProjectedL2Shape::projection_plan` by the prover and the verifier, and by `check_domain` |
 | `SegmentBound::{DigitRange(..), L2Squared { cap }, NegativeBinary, Unbounded}` | `akita-params` | total map over `ResponseDigits`, `OpeningDigits`, `InnerImageDigits`, `QuotientDigits`, `CompressionDigits` |
 | `CommittedGroupParams::witness_coeff_abs`, the deterministic-bound function, the prover-admission comparison, `validate_fold_response_capacity` | `akita-params` | the deterministic coefficient bound of a producer's witness (sizes the import check), every deterministic cell and response bound of a level, and the prover admission against a declared capacity; no storage-width decision (Prover storage) |
 | `SisKey::{Linf, L2(SisL2TableKey)}`, `CommitMatrix<R: MatrixRole>`, `collision_bound` | `akita-params` | one bound-to-price map over a comparison class, used by planner, estimator, audit and the SIS occurrence inventory (`schedule/sis_occurrences.rs`) |
@@ -1582,11 +1602,15 @@ rejects with a typed error in release builds.
 
 - **Norm kinds:** every key's norm kind matches its segment's bound, A included;
 - **Lift budget per part:** the lift budget holds for every part, with the
-  topology `select_for_modulus` returns (Notation): a primary or, over
+  topology `select_with_layout` returns for the level's layout (Notation): a
+  primary of the layout, any twelve-group topology, or, under `FourGroup` over
   `q = 2^64 − 59` at `ν ≤ 26`, a fallback, each pinned in
-  `crates/akita-projection/src/plan.rs` with `ε_Π ≤ 2^-136` (Security: Lemma L);
+  `crates/akita-projection/src/plan/topologies.rs` with `ε_Π ≤ 2^-136`
+  (Security: Lemma L); a `FourGroup` level whose plan falls back is refused
+  (`check_topology`);
 - **One part per square set:** every square set lies in one part;
-- **Size limits:** `10 ≤ ν ≤ 30`, `X_j ≤ 2^31 − 1`, `n_P ≤ 2^8`;
+- **Size limits:** `10 ≤ ν ≤ 30`, or `10 ≤ ν ≤ 34` under `FourLayer`,
+  `X_j ≤ 2^31 − 1`, `n_P ≤ 2^8`;
 - **Plane alignment:** `δ` is a power of two, and every square set on a plane
   starts and ends at a multiple of `δ·a` from its unit's response start (Plane
   indicators);
@@ -2266,7 +2290,18 @@ cases within ±2%.
   Cauchy–Schwarz step over the `C` chunks costs up to a factor `C` in squared
   norm, which chunks of equal energy reach, and each chunk adds the route's
   slack `ε`.
-- **Excluded levels.** Levels outside `10 ≤ ν ≤ 30`, other moduli, small-modulus
+- **Projection layouts.** The planner places every level in the `FourGroup`
+  layout; a schedule names `FourLayer` or `TwelveGroup` in the stored form by
+  hand. The twelve-group topologies admit less energy over `q = 2^64 − 59`:
+  their lift slack `Q_j/H_j` at tier 40 runs from `2^12.06` (two layers) to
+  `2^20.43` (five), against the primaries' `2^10.43` and `2^12.64`, and they
+  have no fallback outside the layout. The `FourLayer` layout plans past
+  `ν = 30` only within the deterministic `i64` bound
+  `X_j·2^ν·43³ ≤ 2^63 − 1`, so `X_j < 2^(46.7 − ν)` (`2^12.7` at `ν = 34`).
+  The CPU prover's Stage-2 relation keeps dense tables of `2^ν` extension
+  elements, 256 GiB each at `ν = 34`, which no prover admission bounds yet.
+- **Excluded levels.** Levels outside `10 ≤ ν ≤ 30` (`34` under the
+  `FourLayer` layout), other moduli, small-modulus
   groups, integer quotient rows, and levels that open precommitted or
   setup-prefix groups stay on the digit-range proof.
 - **SIS table.** Euclidean collision² above 2^84 is not priced.
