@@ -206,7 +206,7 @@ fn run_standalone<
         + akita_serialization::AkitaSerialize
         + akita_serialization::Valid
         + spongefish::Encoding
-        + akita_zk::MatrixWeight<F>
+        + akita_zk_common::MatrixWeight<F>
         + 'static,
     Poly: akita_cpu_backend::CpuSource<F, E>,
 {
@@ -473,7 +473,8 @@ fn run_standalone<
     reject(|p| p.masked_evals[0] += E::from_base_fn(|_| F::one()));
 
     if A::recursive_setup_planning() {
-        use akita_zk::{CompletionPcsVerifier, TailMatrixMode};
+        use akita_zk::CompletionPcsVerifier;
+        use akita_zk_common::TailMatrixMode;
         assert!(
             matches!(zk_setup_v.completion_pcs().tail_matrix_mode(), TailMatrixMode::Offload { prefix_len, .. } if prefix_len >= 1 << 21)
         );

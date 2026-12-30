@@ -9,18 +9,17 @@ repository = "https://github.com/LayerZero-Labs/akita"
 readme = "../../README.md"
 
 [dependencies]
-spongefish = { version = "=0.8.0", default-features = false }
-akita-params = { version = "0.1.0", path = "../akita-params", default-features = false }
+spongefish = { version = "=0.8.0", default-features = false, optional = true }
+akita-params = { version = "0.1.0", path = "../akita-params", default-features = false, optional = true }
 akita-config = { version = "0.1.0", path = "../akita-config", default-features = false, optional = true }
-akita-types = { version = "0.1.0", path = "../akita-types", default-features = false }
+akita-types = { version = "0.1.0", path = "../akita-types", default-features = false, optional = true }
 akita-prover = { version = "0.1.0", path = "../akita-prover", default-features = false, optional = true }
 akita-verifier = { version = "0.1.0", path = "../akita-verifier", default-features = false, optional = true }
 jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false, features = [
   "asm",
   "solinas",
-] }
-jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false }
-jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false }
+], optional = true }
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false, optional = true }
 rand_core = { version = "0.6", optional = true }
 akita-serialization = { version = "0.1.0", path = "../akita-serialization", default-features = false, optional = true }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false, optional = true }
@@ -39,6 +38,7 @@ akita-error = { version = "0.1.0", path = "../akita-error", default-features = f
 akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false }
 akita-serialization = { version = "0.1.0", path = "../akita-serialization", default-features = false }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false }
+jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false }
 rand_core = "0.6"
 rayon = "1.10"
 serde = { version = "1", features = ["derive"] }
@@ -51,9 +51,9 @@ transcript-blake2b = [
   "akita-zk-common/transcript-blake2b",
   "akita-zk-verifier/transcript-blake2b",
   "akita-zk-prover?/transcript-blake2b",
-  "akita-params/transcript-blake2b",
+  "akita-params?/transcript-blake2b",
   "akita-config?/transcript-blake2b",
-  "akita-types/transcript-blake2b",
+  "akita-types?/transcript-blake2b",
   "akita-prover?/transcript-blake2b",
   "akita-verifier?/transcript-blake2b",
   "akita-transcript?/transcript-blake2b",
@@ -66,9 +66,9 @@ transcript-keccak = [
   "akita-zk-common/transcript-keccak",
   "akita-zk-verifier/transcript-keccak",
   "akita-zk-prover?/transcript-keccak",
-  "akita-params/transcript-keccak",
+  "akita-params?/transcript-keccak",
   "akita-config?/transcript-keccak",
-  "akita-types/transcript-keccak",
+  "akita-types?/transcript-keccak",
   "akita-prover?/transcript-keccak",
   "akita-verifier?/transcript-keccak",
   "akita-transcript?/transcript-keccak",
@@ -80,14 +80,17 @@ transcript-keccak = [
 prover = [
   "dep:akita-zk-prover",
   "akita-zk-verifier/prover",
-  "dep:akita-prover",
-  "dep:akita-verifier",
   "dep:akita-config",
-  "dep:rand_core",
+  "dep:akita-params",
+  "dep:akita-prover",
   "dep:akita-serialization",
   "dep:akita-transcript",
-  "jolt-zk/masking-prover",
-  "jolt-transcript/prover-grinding",
+  "dep:akita-types",
+  "dep:akita-verifier",
+  "dep:jolt-field",
+  "dep:jolt-zk",
+  "dep:rand_core",
+  "dep:spongefish",
 ]
 parallel = [
   "akita-zk-common/parallel",

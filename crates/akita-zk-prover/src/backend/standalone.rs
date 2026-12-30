@@ -91,7 +91,12 @@ pub fn prove_standalone_zk_opening<
         ZkError,
     >,
 ) -> Result<
-    StandaloneZkOpeningProof<Cfg::Field, Pcs::Commitment, Pcs::OpeningProof, Cfg::ExtField>,
+    StandaloneZkOpeningProof<
+        Cfg::Field,
+        <Pcs::Verifier as CompletionPcsVerifier<Cfg::Field, Cfg::ExtField>>::Commitment,
+        <Pcs::Verifier as CompletionPcsVerifier<Cfg::Field, Cfg::ExtField>>::OpeningProof,
+        Cfg::ExtField,
+    >,
     ZkError,
 >
 where

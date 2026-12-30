@@ -1,5 +1,4 @@
 use super::*;
-use akita_zk::Q128Profile;
 
 #[test]
 fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
@@ -22,39 +21,31 @@ fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
             let domain = b"akita-zk-backend-e2e-test";
             let mut p_tr = new_prover_channel(domain);
 
-            // 1. AkitaZkBackend::commit_pads
-            let (mut pads, pad_cm) = AkitaZkBackend::<Q128Profile, _>::commit_pads(
-                &prover_setup,
-                &layout,
-                &mut p_tr,
-                &mut rng,
-            )
-            .expect("commit_pads");
+            // 1. Commit the pads.
+            let (mut pads, pad_cm) =
+                commit_pads(prover_setup.pad_setup(), &layout, &mut p_tr, &mut rng)
+                    .expect("commit_pads");
             let relation = build_pad_only_relation(&layout, pads.pads(), 42);
             // Consume all scheduled pads (mimicking masked transcript).
             let (_slots, _masked_dummy) = pads.mask(&vec![F::zero(); layout.num_pads]).unwrap();
 
-            // 2. AkitaZkBackend::prove
-            let proof = AkitaZkBackend::<Q128Profile, _>::prove(
+            // 2. Prove the residual relation.
+            let proof = prove(
                 &prover_setup,
                 &relation,
                 pads,
-                &None,
-                &None,
+                None,
+                None,
                 &mut p_tr,
                 &mut rng,
             )
             .expect("prove pad-only residual");
 
-            // 3. AkitaZkBackend::receive_pad_commitment + AkitaZkBackend::verify
+            // 3. Receive the pad commitment and verify the residual proof.
             let mut v_tr = new_verifier_channel(domain, p_tr.narg_string());
-            let mut v_pads = AkitaZkBackend::<Q128Profile, _>::receive_pad_commitment(
-                &verifier_setup,
-                &layout,
-                pad_cm,
-                &mut v_tr,
-            )
-            .expect("receive_pad_commitment");
+            let mut v_pads =
+                receive_pad_commitment(verifier_setup.pad_setup(), &layout, pad_cm, &mut v_tr)
+                    .expect("receive_pad_commitment");
             let _ = v_pads.take(layout.num_pads).unwrap();
             let empty_tape = jolt_zk::masking::MaskedMessages::<F>::default();
             let reader = MaskedReader::new(&empty_tape);
@@ -62,7 +53,7 @@ fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
                 pads: v_pads,
                 tape: reader,
             };
-            AkitaZkBackend::<Q128Profile, _>::verify(
+            AkitaZkVerifierBackend::<Q128Profile, _>::verify(
                 &verifier_setup,
                 &relation,
                 session,

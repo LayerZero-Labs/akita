@@ -3,7 +3,6 @@ use super::*;
 #[test]
 fn q64_ext2_real_pcs_pad_only_rejects_tampering() {
     use akita_config::proof_optimized::fp64::{ExtensionField as E, Field as B};
-    type Backend<Pcs> = AkitaZkBackend<Q64Ext2Profile, Pcs>;
     run_on_large_stack(|| {
         let layout = PadLayout::new(1, 0).unwrap();
         let params =
@@ -29,14 +28,13 @@ fn q64_ext2_real_pcs_pad_only_rejects_tampering() {
         let domain = b"q64-ext2-real-pad-only";
         let mut tr = new_prover_channel(domain);
         let mut rng = ChaCha20Rng::from_seed([13; 32]);
-        let (mut pads, cm) = Backend::commit_pads(&prover, &layout, &mut tr, &mut rng).unwrap();
+        let (mut pads, cm) = commit_pads(prover.pad_setup(), &layout, &mut tr, &mut rng).unwrap();
         let mut relation = ResidualRelation::new(layout.clone(), 0);
         relation
             .affine
             .push(AffineRow::masked(pads.pads()[0], PadIndex(0)));
         pads.mask(&[E::zero()]).unwrap();
-        let proof =
-            Backend::prove(&prover, &relation, pads, &None, &None, &mut tr, &mut rng).unwrap();
+        let proof = prove(&prover, &relation, pads, None, None, &mut tr, &mut rng).unwrap();
         assert_eq!(
             proof.sigma.cm_t_fm.len() * <B as jolt_field::CanonicalBytes>::NUM_BYTES,
             256
@@ -56,10 +54,10 @@ fn q64_ext2_real_pcs_pad_only_rejects_tampering() {
             .unwrap();
             let mut vt = new_verifier_channel(domain, tr.narg_string());
             let mut view =
-                Backend::receive_pad_commitment(&setup, &layout, cm.clone(), &mut vt).unwrap();
+                receive_pad_commitment(setup.pad_setup(), &layout, cm.clone(), &mut vt).unwrap();
             view.take(1).unwrap();
             let tape = jolt_zk::masking::MaskedMessages::<E>::default();
-            Backend::verify(
+            AkitaZkVerifierBackend::<Q64Ext2Profile, _>::verify(
                 &setup,
                 &relation,
                 MaskedSession {

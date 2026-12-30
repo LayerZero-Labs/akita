@@ -1,22 +1,22 @@
 //! Verifier backend for the Whiteout residual proof and standalone Akita ZK.
 
-use crate::{receive_pad_commitment, verify_completion, verify_sigma_transcript};
+use crate::{verify_completion, verify_sigma_transcript};
 use akita_algebra::Field;
 use akita_verifier::ResidualClaim;
 use akita_zk_common::{AkitaZkPadCommitment, CompletionPcsVerifier, ResidualCommitment};
 use core::marker::PhantomData;
 use jolt_transcript::{ChallengeBytes, CheckedTranscript};
-use jolt_zk::masking::{CommittedPadsView, FinishedMaskedSession, MaskedSession};
+use jolt_zk::masking::{FinishedMaskedSession, MaskedSession};
 
 use akita_zk_common::backend::*;
 use alloc::boxed::Box;
-use jolt_transcript::{FieldTranscript, Transcript};
+use jolt_transcript::FieldTranscript;
 use jolt_zk::masking::{PadLayout, ResidualRelation, ZkError};
 
 mod standalone;
 #[cfg(feature = "prover")]
 pub use standalone::lower_proved_standalone_prefix;
-pub use standalone::{replay_standalone_prefix, verify_standalone_zk_opening};
+pub use standalone::verify_standalone_zk_opening;
 
 /// Convert the checked claim at the masked cut into the tail statement.
 pub fn residual_commitment_from_claim<F: Field, E: Field>(
@@ -141,16 +141,6 @@ where
             transcript,
         )
         .map_err(|e| ZkError::Whiteout(Box::new(e)))
-    }
-
-    /// Absorb the standalone pad commitment after checking its shape.
-    pub fn receive_pad_commitment<T: Transcript>(
-        setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
-        layout: &PadLayout,
-        commitment: AkitaZkPadCommitment<F>,
-        transcript: &mut T,
-    ) -> Result<CommittedPadsView<AkitaZkPadCommitment<F>>, ZkError> {
-        receive_pad_commitment(setup.pad_setup(), layout, commitment, transcript)
     }
 
     /// Verify the tail after checking that all pads and masked messages were used.

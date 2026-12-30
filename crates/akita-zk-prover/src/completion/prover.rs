@@ -464,7 +464,14 @@ pub fn prove_completion<
     params: &SigmaParams,
     pcs: &Pcs,
     transcript: &mut T,
-) -> Result<CompletionProof<F, Pcs::Commitment, Pcs::OpeningProof>, AkitaError>
+) -> Result<
+    CompletionProof<
+        F,
+        <Pcs::Verifier as CompletionPcsVerifier<B, F>>::Commitment,
+        <Pcs::Verifier as CompletionPcsVerifier<B, F>>::OpeningProof,
+    >,
+    AkitaError,
+>
 where
     B: Field + CanonicalEncoding,
     F: jolt_field::Unreduced + jolt_field::Fold + FpExtEncoding<B> + Encoding + 'static,
@@ -479,7 +486,8 @@ where
     // 1. Fix both commitments before drawing seed_Pi.
     let (root_commitment, hint) =
         pcs.commit_completion_groups(sigma_out.z.clone(), sigma_out.aux.clone(), nu_z, nu_aux)?;
-    pcs.absorb_commitment(&root_commitment, transcript)?;
+    pcs.as_verifier()
+        .absorb_commitment(&root_commitment, transcript)?;
 
     // 2. Draw seed_Pi (0 PoW bits!), compute (y_Pi, B_z), pack & absorb.
     let seed_pi = derive_32_byte_seed::<F, _>(transcript)?;
@@ -640,6 +648,7 @@ where
     // 7. Open the evaluations already absorbed by the fused sumcheck.
     let session_tag = derive_32_byte_seed::<F, _>(transcript)?;
     let tail = pcs
+        .as_verifier()
         .tail_polynomial(pad_setup.expanded())?
         .map(|polynomial| {
             TailSetupQueries::new(

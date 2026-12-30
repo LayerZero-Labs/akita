@@ -10,9 +10,9 @@ use akita_params::{
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::find_schedule;
-use akita_zk::completion::{
-    AkitaCompletionCommitment, AkitaCompletionHint, AkitaCompletionProof, AkitaCompletionProver,
-    AkitaCompletionVerifier, CompletionAux2, CompletionPcsProver,
+use akita_zk::{
+    AkitaCompletionHint, AkitaCompletionProver, AkitaCompletionVerifier, CompletionAux2,
+    CompletionPcsProver, SharedCompletionCoordinates,
 };
 
 // Keep the selected Z catalog's concrete type inside the commitment call.
@@ -143,12 +143,7 @@ where
 
     pub(super) fn prover_pcs(
         &self,
-    ) -> impl CompletionPcsProver<
-        F,
-        E,
-        Commitment = AkitaCompletionCommitment,
-        OpeningProof = AkitaCompletionProof,
-    > + '_ {
+    ) -> impl CompletionPcsProver<F, E, Verifier = AkitaCompletionVerifier<A>> + '_ {
         let commit_z = &self.commit_z;
         let cat_aux = &self.cat_aux;
         let backend = &self.backend;
@@ -158,8 +153,8 @@ where
             self.cat_aux.clone(),
             &self.backend,
             &self.prefixes,
-            move |z: akita_zk::completion::SharedCompletionCoordinates<i32>,
-                  aux: akita_zk::completion::SharedCompletionCoordinates<i8>,
+            move |z: SharedCompletionCoordinates<i32>,
+                  aux: SharedCompletionCoordinates<i8>,
                   nu_z,
                   nu_aux| {
                 let src_z = backend

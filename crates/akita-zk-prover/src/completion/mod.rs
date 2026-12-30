@@ -18,10 +18,8 @@ use akita_zk_common::pad_commit::{
 use akita_zk_common::sigma::*;
 use akita_zk_common::sumcheck::*;
 use alloc::{format, vec, vec::Vec};
-use core::fmt::Debug;
 use jolt_field::{ExtField, PseudoMersenne, Ring};
-use jolt_transcript::ProverTranscript;
-use jolt_transcript::{FieldTranscript, Transcript};
+use jolt_transcript::{FieldTranscript, ProverTranscript};
 use spongefish::Encoding;
 mod linear;
 mod prover;

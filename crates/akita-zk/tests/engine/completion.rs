@@ -4,12 +4,12 @@ use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
 use akita_projection::Projection;
 use akita_transcript::{new_prover_channel, new_verifier_channel};
-use akita_zk::completion::*;
-use akita_zk::pad_commit::{commit_pads, receive_pad_commitment};
-use akita_zk::sigma::{prove_sigma, verify_sigma_transcript};
-use akita_zk::*;
+// These tests drive the engine crates directly, below the `akita-zk` surface.
 use akita_zk_common::completion::adjoint::eval_residual_mle_adjoint_inner;
 use akita_zk_common::completion::weights::*;
+use akita_zk_common::*;
+use akita_zk_prover::*;
+use akita_zk_verifier::*;
 use jolt_field::{One, Prime128Offset6A23801F as F, Ring, Zero};
 use jolt_transcript::Transcript;
 use jolt_zk::masking::{
@@ -101,7 +101,12 @@ impl<B: jolt_field::Field, F: jolt_field::ExtField<B>> CompletionPcsVerifier<B, 
 }
 
 impl<B: jolt_field::Field, F: jolt_field::ExtField<B>> CompletionPcsProver<B, F> for DirectUnitPcs {
+    type Verifier = Self;
     type OpeningHint = DirectProof;
+
+    fn as_verifier(&self) -> &Self {
+        self
+    }
 
     fn commit_completion_groups(
         &self,
@@ -109,7 +114,7 @@ impl<B: jolt_field::Field, F: jolt_field::ExtField<B>> CompletionPcsProver<B, F>
         aux: SharedCompletionCoordinates<i8>,
         nu_z: usize,
         nu_aux: usize,
-    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
+    ) -> Result<(DirectCommit, Self::OpeningHint), AkitaError> {
         let (mut z, mut aux) = (z.to_vec(), aux.to_vec());
         assert!(z.len() <= 1 << nu_z && aux.len() <= 1 << nu_aux);
         z.resize(1 << nu_z, 0);
@@ -120,7 +125,7 @@ impl<B: jolt_field::Field, F: jolt_field::ExtField<B>> CompletionPcsProver<B, F>
 
     fn prove_opening(
         &self,
-        _commitment: &Self::Commitment,
+        _commitment: &DirectCommit,
         hint: Self::OpeningHint,
         _r_z: &[F],
         _v_z: F,
@@ -128,7 +133,7 @@ impl<B: jolt_field::Field, F: jolt_field::ExtField<B>> CompletionPcsProver<B, F>
         _v_aux: F,
         _tail: Option<TailSetupQueries<F>>,
         _session_tag: &[u8; 32],
-    ) -> Result<Self::OpeningProof, AkitaError> {
+    ) -> Result<DirectProof, AkitaError> {
         Ok(hint)
     }
 }
@@ -652,7 +657,6 @@ fn multiblock_residual_geometry(
 #[test]
 fn fused_shared_matrix_scan_matches_individual_adjoints() {
     use akita_types::AkitaExpandedSetup;
-    use akita_zk::{required_zk_shared_matrix_elements, PadCommitmentParams};
 
     for (d, cols) in [(128, 5), (256, 4), (512, 3)] {
         let geometry = multiblock_residual_geometry(d, cols, 2, Q128Profile::MODULUS_PROFILE);
@@ -788,7 +792,6 @@ fn fused_shared_matrix_scan_matches_individual_adjoints() {
 #[test]
 fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
     use akita_types::AkitaExpandedSetup;
-    use akita_zk::{required_zk_shared_matrix_elements, PadCommitmentParams, ResidualWitness};
     use zeroize::Zeroizing;
 
     // The setup checks each binding rank against the SIS table, so this test

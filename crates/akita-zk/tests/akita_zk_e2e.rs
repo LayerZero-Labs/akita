@@ -1,12 +1,13 @@
 //! End-to-end tests for Akita ZK proofs with an $\ell_2$ response check.
 //!
-//! 1. Direct `AkitaZkBackend` completeness
-//!    at both `d = 256 (3 × R_256)` and `d = 512 (2 × R_512)` with real clear
-//!    Akita multi-group completion (`CompletionAux2` + `CpuBackend` + `AkitaVerifier`).
-//! 2. Full standalone Akita ZK polynomial opening (`count_masked_prefix` ->
-//!    `commit_pads` -> `prove_masked_prefix` -> `AkitaZkBackend::prove` ->
-//!    `verify_masked_prefix` -> `AkitaZkBackend::verify`) with real 2-level
-//!    binary `cm(u_res)` compression and real clear Akita completion.
+//! 1. Masking-session completeness through `commit_pads`, `prove` and
+//!    `AkitaZkVerifierBackend::verify` at both `d = 256 (3 × R_256)` and
+//!    `d = 512 (2 × R_512)` with real clear Akita multi-group completion
+//!    (`CompletionAux2` + `CpuBackend` + `AkitaVerifier`).
+//! 2. Full standalone Akita ZK polynomial opening
+//!    (`prove_standalone_zk_opening` -> `verify_standalone_zk_opening`) with
+//!    real 2-level binary `cm(u_res)` compression and real clear Akita
+//!    completion.
 //! 3. Exhaustive tampering & soundness tests verifying every single check rejects.
 //! 4. Statistical-independence zero-knowledge test comparing two completely
 //!    different witnesses (`w_0 != w_1`) on the same statement shape.
@@ -32,15 +33,16 @@ use akita_types::{
     AkitaExpandedSetup, GroupBatchStatement, MaskedOpeningClaims, OpeningClaims,
     PolynomialGroupClaims,
 };
-use akita_zk::backend::{
-    prove_standalone_zk_opening, verify_standalone_zk_opening, AkitaZkBackend, AkitaZkSetup,
-};
-use akita_zk::sigma::{prove_sigma, ResidualCommitmentSetup, SigmaWitnessLayout};
-use akita_zk::sumcheck::{prove_fused_sumcheck, FusedSumcheckInstance, FUSED_SUMCHECK_POW_BITS};
 use akita_zk::{
-    required_zk_shared_matrix_elements, PadCommitmentParams, PadCommitmentSetup,
-    TwoLevelBinaryCompression,
+    commit_pads, prove, prove_standalone_zk_opening, receive_pad_commitment,
+    required_zk_shared_matrix_elements, verify_standalone_zk_opening, AkitaZkSetup,
+    AkitaZkVerifierBackend, PadCommitmentParams, PadCommitmentSetup, Q128Profile,
+    ResidualCommitmentSetup,
 };
+use akita_zk_common::{
+    FusedSumcheckInstance, SigmaWitnessLayout, TwoLevelBinaryCompression, FUSED_SUMCHECK_POW_BITS,
+};
+use akita_zk_prover::{prove_fused_sumcheck, prove_sigma};
 use jolt_field::{CanonicalEncoding, One, Prime128Offset6A23801F as F, Ring, Zero};
 use jolt_zk::masking::{
     AffineRow, CommittedPadsView, MaskedOperand, MaskedReader, MaskedSession, OperandShapeDomain,
@@ -269,14 +271,14 @@ impl PadOnlySetup {
     }
 
     /// Build the setup for `pcs`. With `()` it only sizes the completion groups.
-    fn with_pcs<Pcs>(&self, pcs: Pcs) -> AkitaZkSetup<akita_zk::Q128Profile, Pcs> {
+    fn with_pcs<Pcs>(&self, pcs: Pcs) -> AkitaZkSetup<Q128Profile, Pcs> {
         let pad = PadCommitmentSetup::from_expanded(
             Arc::clone(&self.expanded),
             self.params,
             self.operand_pads.clone(),
         )
         .unwrap();
-        AkitaZkSetup::<akita_zk::Q128Profile, Pcs>::new(pad, None, pcs).unwrap()
+        AkitaZkSetup::<Q128Profile, Pcs>::new(pad, None, pcs).unwrap()
     }
 }
 

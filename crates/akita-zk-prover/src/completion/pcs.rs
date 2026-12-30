@@ -1,9 +1,6 @@
 use super::*;
 use akita_prover::backend::SetupBatchBackend;
-use akita_types::{
-    setup_claims::{SetupBatchMemory, SetupBatchStatement, SetupPolynomialId},
-    AkitaExpandedSetup,
-};
+use akita_types::setup_claims::SetupBatchMemory;
 use alloc::sync::Arc;
 use core::ops::{Deref, DerefMut};
 use zeroize::{Zeroize, Zeroizing};
@@ -47,26 +44,41 @@ impl<T: Zeroize + Clone> DerefMut for SharedCompletionCoordinates<T> {
 
 /// Prover-side polynomial commitment scheme interface for Whiteout's clear
 /// two-group completion.
-pub trait CompletionPcsProver<F: Field, E: Field = F>: CompletionPcsVerifier<F, E> {
+///
+/// The prover absorbs commitments and names the tail polynomial through its
+/// verifier, so both sides bind the same transcript bytes.
+pub trait CompletionPcsProver<F: Field, E: Field = F> {
+    /// The verifier that checks this prover's openings.
+    type Verifier: CompletionPcsVerifier<F, E>;
     /// Prover-side private opening hint for `(cm_z, cm_aux)`.
     type OpeningHint;
 
+    /// Borrow the verifier that checks this prover's openings.
+    fn as_verifier(&self) -> &Self::Verifier;
+
     /// Commit Group 0 `Z` (`2^{nu_z}`) and Group 1 `Aux` (`2^{nu_aux}`). A
     /// backend may keep the shared coordinates as its source.
+    #[allow(clippy::type_complexity)]
     fn commit_completion_groups(
         &self,
         z: SharedCompletionCoordinates<i32>,
         aux: SharedCompletionCoordinates<i8>,
         nu_z: usize,
         nu_aux: usize,
-    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError>;
+    ) -> Result<
+        (
+            <Self::Verifier as CompletionPcsVerifier<F, E>>::Commitment,
+            Self::OpeningHint,
+        ),
+        AkitaError,
+    >;
 
     /// Prove ONE unified clear opening for `(Z(r_z) = v_z, Aux(r_aux) = v_aux)`
     /// under `session_tag`.
     #[allow(clippy::too_many_arguments)]
     fn prove_opening(
         &self,
-        commitment: &Self::Commitment,
+        commitment: &<Self::Verifier as CompletionPcsVerifier<F, E>>::Commitment,
         hint: Self::OpeningHint,
         r_z: &[E],
         v_z: E,
@@ -74,12 +86,12 @@ pub trait CompletionPcsProver<F: Field, E: Field = F>: CompletionPcsVerifier<F, 
         v_aux: E,
         tail: Option<TailSetupQueries<E>>,
         session_tag: &[u8; 32],
-    ) -> Result<Self::OpeningProof, AkitaError>;
+    ) -> Result<<Self::Verifier as CompletionPcsVerifier<F, E>>::OpeningProof, AkitaError>;
 }
 
-/// Real clear Akita multi-group prover + verifier implementing both
-/// [`CompletionPcsVerifier`] and [`CompletionPcsProver`] directly on top of
-/// [`akita_prover::batched_prove`] and the supplied completion verifier.
+/// Real clear Akita multi-group prover implementing [`CompletionPcsProver`]
+/// on top of [`akita_prover::batched_prove`] and the supplied completion
+/// verifier.
 ///
 /// Generic over any [`akita_prover::ProverBackend`] `B` and a group-commitment
 /// callback `CommitFn` so the prover remains decoupled from concrete CPU
@@ -128,105 +140,6 @@ where
             prefixes,
             commit_fn,
         }
-    }
-
-    /// Borrow the verifier half.
-    #[inline]
-    #[must_use]
-    pub fn as_verifier(&self) -> &V {
-        &self.verifier
-    }
-}
-
-impl<F, E, Cfg, B, CommitFn, V> CompletionPcsVerifier<F, E>
-    for AkitaCompletionProver<'_, Cfg, B, CommitFn, V>
-where
-    Cfg: CommitmentConfig<Field = F, ExtField = E>,
-    F: Field
-        + CanonicalEncoding
-        + AkitaSerialize
-        + AkitaDeserialize<Context = ()>
-        + PseudoMersenne
-        + Ring
-        + Valid,
-    E: FpExtEncoding<F> + ExtField<F> + AkitaSerialize + Valid,
-    V: CompletionPcsVerifier<
-        F,
-        E,
-        Commitment = AkitaCompletionCommitment,
-        OpeningProof = AkitaCompletionProof,
-    >,
-    B: akita_prover::ProverBackend<F, E>,
-{
-    type Commitment = AkitaCompletionCommitment;
-    type OpeningProof = AkitaCompletionProof;
-
-    fn tail_matrix_mode(&self) -> TailMatrixMode {
-        self.verifier.tail_matrix_mode()
-    }
-
-    fn tail_polynomial(
-        &self,
-        setup: &AkitaExpandedSetup<F>,
-    ) -> Result<Option<SetupPolynomialId>, AkitaError> {
-        self.verifier.tail_polynomial(setup)
-    }
-
-    fn tail_values(&self, proof: &Self::OpeningProof) -> Result<[E; 2], AkitaError> {
-        self.verifier.tail_values(proof)
-    }
-
-    fn absorb_commitment<T: Transcript>(
-        &self,
-        commitment: &Self::Commitment,
-        transcript: &mut T,
-    ) -> Result<(), AkitaError> {
-        self.verifier.absorb_commitment(commitment, transcript)
-    }
-
-    fn prepare_opening<'b, T: Transcript>(
-        &'b self,
-        commitment: &'b Self::Commitment,
-        nu_z: usize,
-        nu_aux: usize,
-        transcript: &mut T,
-    ) -> Result<
-        impl FnOnce(
-                &FusedSumcheckVerification<E>,
-                &Self::OpeningProof,
-                Option<SetupBatchStatement<E>>,
-                &[u8; 32],
-            ) -> Result<(), AkitaError>
-            + 'b,
-        AkitaError,
-    > {
-        self.verifier
-            .prepare_opening(commitment, nu_z, nu_aux, transcript)
-    }
-
-    fn verify_opening(
-        &self,
-        commitment: &Self::Commitment,
-        nu_z: usize,
-        nu_aux: usize,
-        r_z: &[E],
-        v_z: E,
-        r_aux: &[E],
-        v_aux: E,
-        proof: &Self::OpeningProof,
-        session_tag: &[u8; 32],
-    ) -> Result<(), AkitaError> {
-        self.verifier.verify_opening(
-            commitment,
-            nu_z,
-            nu_aux,
-            r_z,
-            v_z,
-            r_aux,
-            v_aux,
-            proof,
-            session_tag,
-        )
     }
 }
 
@@ -278,7 +191,12 @@ where
         usize,
     ) -> Result<AkitaCompletionHint<F, B::CommitmentHandle>, AkitaError>,
 {
+    type Verifier = V;
     type OpeningHint = AkitaCompletionHint<F, B::CommitmentHandle>;
+
+    fn as_verifier(&self) -> &V {
+        &self.verifier
+    }
 
     fn commit_completion_groups(
         &self,
@@ -286,7 +204,7 @@ where
         aux: SharedCompletionCoordinates<i8>,
         nu_z: usize,
         nu_aux: usize,
-    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
+    ) -> Result<(AkitaCompletionCommitment, Self::OpeningHint), AkitaError> {
         let hint = (self.commit_fn)(z, aux, nu_z, nu_aux)?;
         let commitment = AkitaCompletionCommitment::from_groups(&hint.cm_z, &hint.cm_aux)?;
         Ok((commitment, hint))
@@ -294,7 +212,7 @@ where
 
     fn prove_opening(
         &self,
-        _commitment: &Self::Commitment,
+        _commitment: &AkitaCompletionCommitment,
         hint: Self::OpeningHint,
         r_z: &[E],
         v_z: E,
@@ -302,7 +220,7 @@ where
         v_aux: E,
         tail: Option<TailSetupQueries<E>>,
         session_tag: &[u8; 32],
-    ) -> Result<Self::OpeningProof, AkitaError> {
+    ) -> Result<AkitaCompletionProof, AkitaError> {
         let claims = OpeningClaims::from_groups(vec![
             PolynomialGroupClaims::new(r_z.to_vec(), vec![v_z], hint.cm_z)?,
             PolynomialGroupClaims::new(r_aux.to_vec(), vec![v_aux], hint.cm_aux)?,

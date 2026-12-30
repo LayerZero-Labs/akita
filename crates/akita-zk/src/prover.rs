@@ -1,5 +1,4 @@
-use super::*;
-use crate::{CompletionPcsProver, PadOpening};
+use crate::{CompletionPcsProver, CompletionPcsVerifier, ProfileSetup, StandaloneZkOpeningProof};
 use akita_config::CommitmentConfig;
 use akita_params::BasisMode;
 use akita_prover::{
@@ -13,70 +12,8 @@ use jolt_field::{
     AdditiveGroup, CanonicalEncoding, ExtField, Fold, MulBaseUnreduced, PseudoMersenne, Ring,
     Unreduced,
 };
-use jolt_transcript::ProverTranscript;
-use jolt_zk::masking::CommittedPads;
+use jolt_zk::masking::{PadLayout, ZkError};
 use rand_core::{CryptoRng, RngCore};
-
-#[cfg(feature = "prover")]
-impl<
-        F,
-        E,
-        Pcs,
-        const D: usize,
-        const D1: usize,
-        const D2: usize,
-        const N: usize,
-        const S: usize,
-    > AkitaZkBackendImpl<ProfileSetup<F, E, Pcs, D, D1, D2, N, S>>
-where
-    F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
-    E: akita_zk_common::pad_commit::MatrixWeight<F>
-        + jolt_field::ExtField<F>
-        + jolt_field::Unreduced
-        + jolt_field::Fold
-        + spongefish::Encoding
-        + jolt_transcript::ChallengeCodec
-        + 'static,
-    Pcs: CompletionPcsProver<F, E>,
-{
-    pub fn commit_pads<T: Transcript, R: RngCore + CryptoRng>(
-        setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
-        layout: &PadLayout,
-        transcript: &mut T,
-        rng: &mut R,
-    ) -> Result<akita_zk_prover::CommittedPadOutput<F, E>, ZkError>
-    where
-        Self: Sized,
-    {
-        akita_zk_prover::commit_pads(setup.pad_setup(), layout, transcript, rng)
-    }
-
-    pub fn prove<
-        T: FieldTranscript<E> + FieldTranscript<ChallengeBytes<24>> + ProverTranscript + Send + Sync,
-        R: RngCore + CryptoRng,
-    >(
-        setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
-        relation: &ResidualRelation<E>,
-        pads: CommittedPads<E, PadOpening<F, E>>,
-        residual: &Option<ResidualCommitment<F, E>>,
-        witness: &Option<ResidualWitness<F>>,
-        transcript: &mut T,
-        rng: &mut R,
-    ) -> Result<AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>, ZkError>
-    where
-        E: akita_types::FpExtEncoding<F>,
-    {
-        akita_zk_prover::prove(
-            setup,
-            relation,
-            pads,
-            residual.as_ref(),
-            witness.as_ref(),
-            transcript,
-            rng,
-        )
-    }
-}
 
 /// Prove a standalone Akita ZK opening against the supplied clear verifier.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -105,7 +42,12 @@ pub fn prove_standalone_zk_opening<
     basis: BasisMode,
     rng: &mut R,
 ) -> Result<
-    StandaloneZkOpeningProof<Cfg::Field, Pcs::Commitment, Pcs::OpeningProof, Cfg::ExtField>,
+    StandaloneZkOpeningProof<
+        Cfg::Field,
+        <Pcs::Verifier as CompletionPcsVerifier<Cfg::Field, Cfg::ExtField>>::Commitment,
+        <Pcs::Verifier as CompletionPcsVerifier<Cfg::Field, Cfg::ExtField>>::OpeningProof,
+        Cfg::ExtField,
+    >,
     ZkError,
 >
 where

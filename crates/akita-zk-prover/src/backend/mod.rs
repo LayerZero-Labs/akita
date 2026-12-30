@@ -10,7 +10,7 @@ use jolt_transcript::ProverTranscript;
 use jolt_zk::masking::CommittedPads;
 use rand_core::{CryptoRng, RngCore};
 
-use akita_zk_common::{backend::*, ResidualCommitment};
+use akita_zk_common::{backend::*, CompletionPcsVerifier, ResidualCommitment};
 use alloc::boxed::Box;
 use jolt_transcript::FieldTranscript;
 use jolt_zk::masking::{PadLayout, ResidualRelation, ZkError};
@@ -35,6 +35,7 @@ pub fn residual_commitment_from_opening<F: Field, E: Field>(
 ///
 /// The relation must use every committed pad, and the residual commitment
 /// and witness must be present exactly when the setup has a residual.
+#[allow(clippy::type_complexity)]
 pub fn prove<
     T,
     R,
@@ -54,7 +55,15 @@ pub fn prove<
     residual_witness: Option<&ResidualWitness<F>>,
     transcript: &mut T,
     rng: &mut R,
-) -> Result<AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>, ZkError>
+) -> Result<
+    AkitaZkProof<
+        F,
+        <Pcs::Verifier as CompletionPcsVerifier<F, E>>::Commitment,
+        <Pcs::Verifier as CompletionPcsVerifier<F, E>>::OpeningProof,
+        E,
+    >,
+    ZkError,
+>
 where
     F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
     E: akita_types::FpExtEncoding<F>
