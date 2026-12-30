@@ -360,6 +360,15 @@ impl ProjectedFrontier {
             .sum()
     }
 
+    /// The least exact proof-and-work score of the frontier's schedules.
+    pub(super) fn least_exact_score(&self) -> Option<u128> {
+        self.by_parent_cost
+            .values()
+            .flat_map(|choices| choices.setup.iter().chain(&choices.payload))
+            .map(|candidate| candidate.schedule.cost.exact_score())
+            .min()
+    }
+
     pub(super) fn recursive_direct_bound_is_strictly_worse(
         &self,
         parent_cost: &ParentObservableKey,

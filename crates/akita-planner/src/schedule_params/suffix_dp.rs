@@ -399,6 +399,7 @@ struct CandidateChildren<'a> {
     offloaded: Option<&'a SuffixResult>,
 }
 
+#[derive(Clone)]
 struct PlannedFoldCandidate {
     chunk_shape: Option<akita_params::WitnessChunkShape>,
     params: CommittedGroupParams,

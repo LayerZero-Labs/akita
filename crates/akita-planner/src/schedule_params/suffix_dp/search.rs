@@ -502,10 +502,31 @@ pub(super) fn process_candidate_batch(
     Ok(())
 }
 
+/// The forms of a [`Rollout`], first in exact score per contracted bit,
+/// whose terminal completions it prices before taking the least. Each one
+/// more prices a fold and the terminal after it at every rolled-out level,
+/// so it trades completion time for a completion that misjudges a path's
+/// prefix less often. On `an_every_level_placement_never_worsens_the_objective`
+/// at `2^12`, 32 plans 65,946 bytes, 16 plans 65,951 and 8 plans 67,961. For
+/// `2^26` fp128 dense coefficients under an every-level placement of ring-32
+/// B and D and opening radices `2^3` to `2^8`, pricing every form's terminal
+/// completion plans 62,243 model bytes in 2,092 s single-threaded and 32
+/// plans 62,259 in 831 s.
+const TERMINAL_COMPLETION_FORMS: usize = 32;
+
 /// A level past a beam path that reads a projected-L2 witness: it takes the
 /// terminal or the first of its forms, over every opening radix, whose suffix
-/// completes, in order of exact score per contracted bit
-/// (`score_per_contracted_bit`), ties in the order the level derives them.
+/// completes. The forms that contract go first, in order of exact score per
+/// contracted bit (`score_per_contracted_bit`), ties in the order the level
+/// derives them, except that the first [`TERMINAL_COMPLETION_FORMS`] of them
+/// go in order of their terminal completions: the least exact score of the
+/// form followed by the terminal alone (`SuffixState::terminal_only`), those
+/// the terminal cannot follow after the others. A form the terminal can
+/// follow completes, so the level prices the suffix of the form whose
+/// terminal completion is least. Ordering by the form's edge alone, a form
+/// cheap per contracted bit whose witness no cheap suffix reads can complete
+/// first.
+///
 /// The forms keyed `u128::MAX` come last, so they are derived only when none
 /// of the others completes, and the others without the projected-L2 forms
 /// that do not contract ([`ProjectedFormScope::Contracting`]), every one of
@@ -774,34 +795,62 @@ pub(crate) fn derive_selected_suffix_schedule(
         }
     }
     if let Some(mut rollout) = rollout {
-        let price_until_complete = |memo: &mut ScheduleMemo,
-                                    frontiers: &mut StateFrontiers,
-                                    forms: Vec<RolloutForm>| {
-            for RolloutForm {
+        let price_form = |memo: &mut ScheduleMemo,
+                          frontiers: &mut StateFrontiers,
+                          open_log_basis: u32,
+                          candidate: PlannedFoldCandidate| {
+            let opening_layout = candidate
+                .params
+                .opening_layout_for_final_group(candidate.params.group())?;
+            let search = OpeningSearch {
+                state,
+                depth,
                 open_log_basis,
-                candidate,
-                ..
-            } in forms
-            {
-                let opening_layout = candidate
-                    .params
-                    .opening_layout_for_final_group(candidate.params.group())?;
-                let search = OpeningSearch {
-                    state,
-                    depth,
-                    open_log_basis,
-                    opening_layout: &opening_layout,
-                    require_child_fold: candidate_domain.require_child_fold,
-                    guide_scope: None,
-                    query_search: query_search.clone(),
-                };
-                if price_planned_fold_candidate(ctx, memo, &search, None, candidate, frontiers)? {
-                    return Ok::<_, AkitaError>(true);
-                }
-            }
-            Ok(false)
+                opening_layout: &opening_layout,
+                require_child_fold: candidate_domain.require_child_fold,
+                guide_scope: None,
+                query_search: query_search.clone(),
+            };
+            price_planned_fold_candidate(ctx, memo, &search, None, candidate, frontiers)
         };
-        if !price_until_complete(memo, &mut frontiers, rollout.take_ordered())? {
+        let price_until_complete =
+            |memo: &mut ScheduleMemo, frontiers: &mut StateFrontiers, forms: Vec<RolloutForm>| {
+                for RolloutForm {
+                    open_log_basis,
+                    candidate,
+                    ..
+                } in forms
+                {
+                    if price_form(memo, frontiers, open_log_basis, candidate)? {
+                        return Ok::<_, AkitaError>(true);
+                    }
+                }
+                Ok(false)
+            };
+        let mut forms = rollout.take_ordered();
+        let unpriced = forms.split_off(forms.len().min(TERMINAL_COMPLETION_FORMS));
+        let mut by_terminal_completion = Vec::with_capacity(forms.len());
+        for form in forms {
+            let mut terminal_completions = StateFrontiers::new();
+            price_form(
+                memo,
+                &mut terminal_completions,
+                form.open_log_basis,
+                PlannedFoldCandidate {
+                    terminal_successor: true,
+                    ..form.candidate.clone()
+                },
+            )?;
+            let completion = terminal_completions.projected.least_exact_score();
+            by_terminal_completion.push(((completion.is_none(), completion), form));
+        }
+        by_terminal_completion.sort_by_key(|(completion, _)| *completion);
+        let forms = by_terminal_completion
+            .into_iter()
+            .map(|(_, form)| form)
+            .chain(unpriced)
+            .collect();
+        if !price_until_complete(memo, &mut frontiers, forms)? {
             rollout.pass = RolloutPass::Remaining;
             for (open_log_basis, linf_opening) in candidate_domain.opening_bases() {
                 let generated = candidate_domain.generate_recursive_for_opening_basis(

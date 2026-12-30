@@ -20,21 +20,23 @@ use crate::schedule_params::{
 
 /// The partial schedules the beam keeps at each depth. On
 /// `an_every_level_placement_never_worsens_the_objective` at `2^12` with the
-/// test's placement, a width of 1 plans 67,966 bytes and widths of 4 to 32
-/// plan 67,961; the fp128 dense figures at [`CHILDREN_PER_NODE`] are at
-/// this width.
+/// test's placement, widths of 8 and 16 plan 65,946 bytes and widths of 1
+/// and 4 plan 67,930 and 67,898.
 const BEAM_WIDTH: usize = 8;
 
 /// The most children of one partial schedule the beam completes, those
-/// first in rollout key ([`ListedFold::rollout_key`]). The roots are not
-/// capped: each root's edge bound bounds every schedule it starts, so the
-/// beam completes only the roots the best schedule found does not rule out
-/// (`complete_root_is_skipped`). For `2^26` fp128 dense coefficients under
-/// an every-level placement of ring-32 B and D and opening radices `2^3` to
-/// `2^8`, `find_schedule` plans 64,264 model bytes in 867 s single-threaded
-/// with a cap of 64 and 65,788 in 582 s with 32, and does not finish in 30
-/// minutes without a cap.
-const CHILDREN_PER_NODE: usize = 64;
+/// first in exact score per contracted bit
+/// ([`ListedFold::score_per_contracted_bit`]). The roots are not capped:
+/// each root's edge bound bounds every schedule it starts, so the beam
+/// completes only the roots the best schedule found does not rule out
+/// (`complete_root_is_skipped`). On the every-level test at `2^12` (see
+/// [`BEAM_WIDTH`]), 128 plans 65,946 bytes and 64 plans 67,898: the first
+/// recursive fold of the 65,946-byte schedule is the 101st child of its
+/// root. For `2^26` fp128 dense coefficients under an every-level placement
+/// of ring-32 B and D and opening radices `2^3` to `2^8`, `find_schedule`
+/// plans 62,259 model bytes single-threaded with either, in 831 s with 128
+/// and 663 s with 64.
+const CHILDREN_PER_NODE: usize = 128;
 
 /// What a search pinned to a [`LevelPath`] does at the level after its folds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,9 +66,8 @@ pub(super) struct ListedFold {
 
 impl ListedFold {
     /// The exact score of the fold's edge bound per bit it contracts its
-    /// witness by, the order a rollout prices forms in
-    /// (`score_per_contracted_bit`).
-    fn rollout_key(&self) -> u128 {
+    /// witness by.
+    fn score_per_contracted_bit(&self) -> u128 {
         score_per_contracted_bit(
             self.edge_lower_bound.exact_score(),
             self.state.current_witness_len,
@@ -186,7 +187,8 @@ impl PathNode {
 /// The every-level beam search: at each depth it keeps the [`BEAM_WIDTH`]
 /// partial schedules whose completions ([`PathSearch::Complete`]) score
 /// best, one of each path shape ([`FoldShape`]), and extends each by the
-/// [`CHILDREN_PER_NODE`] folds its next level offers first in rollout key.
+/// [`CHILDREN_PER_NODE`] folds its next level offers first in exact score
+/// per contracted bit.
 /// A root whose lower bound rules it out against the best schedule found is
 /// not completed (`complete_root_is_skipped`). Every completion competes for
 /// the result, so the search returns the best schedule any path reached,
@@ -317,16 +319,16 @@ impl<'c, 'a> EveryLevelBeam<'c, 'a> {
     }
 
     /// The roots, in order of their edges' lower bounds, or the
-    /// [`CHILDREN_PER_NODE`] children of `node` first in rollout key
-    /// ([`ListedFold::rollout_key`]); ties in the order the level offers
-    /// them.
+    /// [`CHILDREN_PER_NODE`] children of `node` first in exact score per
+    /// contracted bit ([`ListedFold::score_per_contracted_bit`]); ties in the
+    /// order the level offers them.
     fn listed(&mut self, node: Option<usize>) -> Result<Vec<usize>, AkitaError> {
         let folds = self.path(node);
         let path = LevelPath::new(&folds, PathSearch::ListNext);
         self.run(&path)?;
         let mut listed = path.into_listed();
         if node.is_some() {
-            listed.sort_by_key(ListedFold::rollout_key);
+            listed.sort_by_key(ListedFold::score_per_contracted_bit);
             listed.truncate(CHILDREN_PER_NODE);
         } else {
             listed.sort_by_key(|fold| fold.edge_lower_bound);
