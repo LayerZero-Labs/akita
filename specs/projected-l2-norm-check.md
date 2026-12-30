@@ -253,9 +253,7 @@ their digits.
   `crates/akita-pcs/tests/projected_l2_e2e.rs` the first two prove and verify
   a fold-2 level under the digit-norm route, the terminal-reading one under
   `I32CellsSearchedRiceV1`, each pinned by a golden line and driven through a
-  failed image check. A further terminal-reading row opens that level at
-  radix `2^10`, its `ê` in `i16` planes and cells: it matches its byte model,
-  rejects a wrong claim and is pinned by a golden line. A dense row with a
+  failed image check. A dense row with a
   fold-2 `Direct` level proves and verifies through the fold reading its
   witness, whose three radix-`2^5` fold digits reach the witness's response
   floor; it matches its byte model, rejects a wrong claim and is pinned by a
@@ -266,14 +264,8 @@ their digits.
   their byte models, reject a wrong claim and are pinned by golden lines; a
   commitment to the dense root whose B key names another collision bucket at
   the same rank is refused against its row.
-- **Opening digits past `2^8`:** D's exact 16-bit product against schoolbook
-  composition with digits at `i16::MIN` and `i16::MAX`, and its refusal of a
-  digit outside the radix's balanced range; opening rows decomposed at radices
-  `2^8`, `2^9` and `2^16` into planes of the width the radix selects,
-  recomposing the row, and refused past `2^16`; the prover admission of radices
-  `2^9` to `2^15` on a reduced-evaluation projected-L2 level, and its refusal
-  at `2^16` (cell bound), under a quotient-lift relation, of a shifted `ê`, on
-  a digit-range level and past D's exact-product capacity.
+- **Opening radix:** the prover admission's refusal of a projected-L2
+  producer whose `ê` radix passes `2^8`.
 - **Packing:** end to end at a packed fold 1, where A's price equals
   `collision_bound` with the drawn subring family's `Γ`. `I16`
   coefficient-packing partials against the same cells lifted to `F`, with
@@ -1173,22 +1165,23 @@ projected-L2 witness is proved.
 
 ### Prover storage
 
-The prover stores every witness cell and fold accumulator in the narrowest width
-that holds the values it actually has. An exact check, once per witness or per
+The prover stores every witness cell in the narrowest width that holds the
+values it actually has, and accumulates every fold response in `i32`. An exact check, once per witness or per
 kernel call and never per coefficient inside a hot loop, selects narrow storage
 when the values fit and a wide path otherwise; both compute the same integers.
 Storage is invisible to the verifier, so soundness does not change. The wide
 path holds every value the deterministic bounds allow, so no completeness term
 comes from storage, and the planner never chooses planes, radices or block
-counts to fit a narrow width; it only respects the widest store, through the
-prover admission.
+counts to fit a narrow width; it only respects the widest store and the `i32`
+accumulator, through the prover admission.
 
-- **Fold accumulators.** `FoldAccumulatorRanges::certify` evaluates
-  `sis::fold_witness_beta_inf` per block range at the call's actual challenge
-  norms and source bound. A range within `i32::MAX` runs whole; any other is cut
-  into the fewest parts that each fit, and `FoldResponse::sum` adds in `i32` and
-  continues in `i64` from the first overflow. A single block is never cut; with
-  `I16` cells its worst case `X·κ₁` is far inside `i32`.
+- **Fold accumulators.** The fold kernels accumulate a response in `i32`
+  cells, and the vector kernels add with wrapping lane instructions. The
+  prover admission therefore refuses a schedule whose worst-case honest fold
+  response, `sis::fold_witness_beta_inf` over every live block of each group
+  and of the terminal fold, exceeds `i32::MAX` (`ProverCapacity::admit_fold`,
+  `ProverCapacity::admit_terminal_response`). The shipped default families fit:
+  their widest root reaches `32768·2048·31 = 2,080,374,784`.
 - **Witness cells.** The recursive witness is held as `WitnessCoeffs`, read
   through `RecursiveWitnessFlat::coeffs()`: `Packed` (signed digits up to 8
   bits) or `I16`. One writer, `CpuRecursiveWitnessBuilder`, owns the choice. A
@@ -1217,7 +1210,7 @@ prover admission.
   response into `ẑ` writes `i16` digits of any radix up to `2^16`. The first
   bind folds each pair directly with the
   compact-fold lookup table's own entry formula, and the fold's digit bound
-  comes from the exact extrema and feeds `FoldAccumulatorRanges::certify`.
+  comes from the exact extrema.
   Coefficient packing has an `I16` path:
   `suffix_witness_coefficient_packing_partials` dispatches once over the source
   store and feeds `seam_packing_partials`, which is generic over
@@ -1258,39 +1251,21 @@ prover admission.
   checks them. It is one comparison function in `akita-params` between those
   bounds and a capacity declared there: the widest cell store (`i16`, which
   holds `−2^15 ≤ c < 2^15` and so a closed bound up to `2^15 − 1`, or
-  `2^31 − 1` with the `I32` store and one block's worst case inside `i64`), the
-  consumers without a kernel for each store, and the `i32` response carrier. A
-  schedule is admitted only if every bound fits the widest store, a witness
-  whose bound leaves the packed range reaches only consumers with a kernel for
-  its store, and every accepted response bound fits the carrier. It also
-  refuses what the CPU backend refuses mid-proof: a fold whose `t̂` radix
-  passes `2^8`, past the `i8` digit planes `t̂` decomposes into
-  (`is_i8_log_basis`, the backend's own check); a fold whose `ê` radix passes
-  `2^16`, past the `i16` planes (`SignedDigitKernel::for_log_basis`); a fold
-  whose `ê` radix passes `2^8` unless it is a projected-L2 level under a
-  reduced-evaluation relation, with `ê` unshifted and D's exact 16-bit
-  product at the radix's balanced digit bound `2^(b−1)` within
-  `exact_product_fits` (`ProverCapacity::admit_fold`); and an inner
-  commitment of more than one digit whose balanced digits miss a witness
-  cell, which the backend refuses rather than wrap. Such a level's `ê`
-  decomposes into `i16` planes, which D multiplies through the exact 16-bit
-  product (`DigitRowsComputeBackend::digit_rows_i16`) and the promoting writer
-  stores in `i16` cells; a projected-L2 producer's cell bound, closed at
-  `2^(b−1)`, keeps its `ê` radix at most `2^15`. The quotient-lift relation,
-  coefficient packing, a shifted `ê` and D's hiding randomness read `i8`
-  planes only, and the backend refuses `i16` digits there with a typed error.
-  A digit-range level keeps `ê` within `2^8`: its Stage-1 prover has no `i16`
-  kernel, `ẑ` shares the radix, and its B and D are priced at digit-range
-  radii. The radix of `ê` enters no security argument past those prices:
-  D's Euclidean cap, the lift budget and the successor's cell bound each read
-  it generically, and the verifier and audit admit any radix up to `2^16`.
-  Two callers run
-  it: `validate_fold_response_capacity`, which the prover backend calls at
+  `2^31 − 1` with the `I32` store and `i64` fold accumulators), the consumers
+  without a kernel for each store, and the `i32` fold accumulator. A schedule
+  is admitted only if every bound fits the widest store, a witness whose bound
+  leaves the packed range reaches only consumers with a kernel for its store,
+  and every worst-case fold response fits the accumulator. It also
+  refuses what the CPU backend refuses mid-proof: a fold whose `ê` or `t̂`
+  radix passes `2^8`, past the `i8` digit planes those segments decompose
+  into (`is_i8_log_basis`, the backend's own check), and an inner commitment
+  of more than one digit whose balanced digits miss a witness cell, which the
+  backend refuses rather than wrap. Two callers run it: `validate_fold_response_capacity`, which the prover backend calls at
   admission and the verifier does not ("one backend's capacity must not decide
   which schedules verify"), and the planner. The capacity lives in
   `akita-params` because `akita-planner` cannot depend on `akita-cpu-backend`
-  (`scripts/check-crate-deps.sh`). The CPU backend reads the declared carrier in
-  place of its own `FOLD_RESPONSE_ABS_CAPACITY`, and a test pins the declared
+  (`scripts/check-crate-deps.sh`). The CPU backend reads the declared
+  accumulator width (`PROVER_CAPACITY`), and a test pins the declared
   consumer list to the backend: each listed consumer returns the typed
   unsupported error on an `I16` store.
 
@@ -1502,7 +1477,6 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 | plan, sampler, image codec, `eval_transpose_at_point`, `PreparedTranspose` | `akita-projection` | image acceptance and transpose |
 | `project_recursive_witness` | `akita-prover` backend | images and exact square sums of the prepared witness; defaults to a typed unsupported error |
 | `WitnessCoeffs::{Packed, I16}`, `CoeffView`, `CoeffKernel`, `RecursiveWitnessFlat::coeffs()` | `akita-cpu-backend` | one store per witness from exact values (one writer); one dispatch per kernel call; `I32`, with an `i64` fold path, for schedules whose cell bounds exceed `2^15 − 1` |
-| `FoldAccumulatorRanges`, `FoldResponse::{Narrow, Wide}` | `akita-cpu-backend` | per-range certified `i32` accumulation, exact `i64` sums |
 
 The admissibility checks of a schedule with a projected-L2 level are the level
 checks of `FoldProofShape::derive`, the class checks, the terminal checks and
@@ -1868,8 +1842,7 @@ and `akita-types` site that recomposes `z` from `ẑ` reads its digits through
 `CommittedGroupParams::fold_digits`: on a projected-L2 level the response digits
 (`CommittedGroupParams::projected_response_digits`, `δ` digits of that radix),
 otherwise the group's `log_basis_open` with `num_digits_fold`. `ê` keeps
-`log_basis_open` on every level, past `2^8` only where the prover admission
-admits `i16` opening digits. Plans
+`log_basis_open` on every level. Plans
 crossing the backend trait are plain data. A projected-L2 level opens no Stage-1
 session and runs no physical-L2 engine; the binary root's shared Stage-1 and
 Stage-2 transports are not modified. Stage-2 compact kernels are exact up to
@@ -2239,7 +2212,7 @@ prepare. They stay on `dev` and are not proposed to `main`, an exception to
 | Coefficient store | `WitnessCoeffs` with its one `Packed` variant, returned by `RecursiveWitnessFlat::coeffs()`; `CoeffView`, read access to one store's coefficients, and `CoeffKernel`, a computation with a path for every store, which `WitnessCoeffs::dispatch` runs with one match per call; the Stage-2 round-0 kernels and both first binds generic over `CoeffView`; coefficient packing fed from `CoeffView::rings`; engines with only a packed path read `WitnessCoeffs::packed()`; commitment, the fold, opening and evaluation view and `build_w_evals_compact` generic over `CoeffView`, which reads a store in blocks (`block_digits`, `decomposed_digits`, `read_range`) and builds one of its own kind (`store`); transfer encodes a store with one match on `WitnessCoeffs` |
 
 Extension code on `dev`, behind `projected-l2` where it changes behaviour:
-exact accumulation of fold responses past `i32`;
+the typed refusal of fold responses past `i32`;
 filtered packing draws; symmetrized filtered draws (`FoldChallengeSymmetry`
 with its trailer read and map in `akita-challenges`, selected by the packed
 L2 branch of `GroupOpenPhaseParams::fold_challenge_family` whenever it draws
@@ -2253,8 +2226,7 @@ Extension steps, base `dev`, feature `projected-l2`:
 | Verifier | The verifier checks and term evaluators | rejection tests | shape and wire, term list |
 | CPU kernels | On `Packed` stores: `project_parts`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | shape and wire, term list |
 | Prover and planner opt-in | Prover orchestration (fold attempts with image acceptance), the CPU backend's decomposition of `z` into `ẑ`, its relation-weight fold gadget and transfer's `ẑ` section reading `ẑ`'s digits through `CommittedGroupParams::fold_digits`, planner opt-in with the class checks (class price, Euclidean A class, table ceiling), the pool-exhaustion limit with its tables and generator, also run by the audit, the prover admission in the planner and the failure-target bound, the planner's filter choice for the target level and terminal (the byte comparison at evaluation-trace 64), the target level's end-to-end rows, golden rows | end-to-end, the `δ = 1` row ending in an `I32` terminal; proof size equals the shape; one rejection per schedule-level check; the Audit rule's pool-exhaustion load and its response-floor refusal; the end-to-end `Direct` row (Testing Strategy) | verifier, CPU kernels, 16-bit cells, terminal encoding |
-| 16-bit cells | `WitnessCoeffs::I16`, the promoting writer, `I16` kernels (the direct first bind, `project_parts` and the square sums), the `I16` view's `CoeffView` implementation, block access included, through which the consumers generic over `CoeffView` (commitment, the fold, opening and evaluation view, and the Stage-2 input) read an `I16` store, `SuccessorEncoding::SignedI16`, `witness_coeff_abs()` for projected-L2 producers, the prover admission with its declared capacity, which leaves the Fp64 tensor packing (`TensorPack`) free to read `I16` cells; built with the prover and planner opt-in, because the target level is its first producer | Storage tests; code-size numbers; the Fp64 tensor-packing end-to-end row (Testing Strategy) | coefficient store, exact fold-response accumulation, shape and wire |
-| 16-bit opening digits | Projected-L2 levels under a reduced-evaluation relation open at radices up to `2^15`: the prover admission's `ê` rule (Prover storage), `ê` in `i16` planes (`OpeningDigits`), D's exact 16-bit product, the promoting writer's `i16` sink, typed refusals on the readers of `i8` planes. To build: `i16` opening digits under the quotient-lift relation and coefficient packing, which a projected-L2 root needs, and planner search over opening radices past `2^8` | Opening digits past `2^8` and the end-to-end row at radix `2^10` (Testing Strategy) | 16-bit cells |
+| 16-bit cells | `WitnessCoeffs::I16`, the promoting writer, `I16` kernels (the direct first bind, `project_parts` and the square sums), the `I16` view's `CoeffView` implementation, block access included, through which the consumers generic over `CoeffView` (commitment, the fold, opening and evaluation view, and the Stage-2 input) read an `I16` store, `SuccessorEncoding::SignedI16`, `witness_coeff_abs()` for projected-L2 producers, the prover admission with its declared capacity, which leaves the Fp64 tensor packing (`TensorPack`) free to read `I16` cells; built with the prover and planner opt-in, because the target level is its first producer | Storage tests; code-size numbers; the Fp64 tensor-packing end-to-end row (Testing Strategy) | coefficient store, shape and wire |
 | Planner search | Radices, route choice, splitting; the search over B and D ring dimensions, 32 included, pricing Euclidean keys through the `L2Squared` arm of `rounded_up_collision_bound` that shape and wire fills (Parameters: B and D at ring dimension 32); the filter choice at every other projected-L2 level and terminal (the rank test for unpacked same-shell filters at 128, and the byte comparison at evaluation-trace 64 beyond the target level); the shifted envelopes in the search; the projected-L2 schedule set, its configs and set argument, its CI drift job and the sync-procedure step (Architecture: schedule artifacts) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | prover and planner opt-in, 16-bit cells, packing levels, terminal encoding, shifts and flip bits, certificate table, ring-32 B and D dispatch |
 | Packing levels | `validate_level_opening_execution` and the audit's root check accept an L2 A route on a packed group only on a projected-L2 level, in a `projected-l2` build; without the feature, the opening validator and `fold_challenge_family` refuse a projected-L2 level's packed group on an L2 A route as unsupported; the audit rebuilds A at the drawn family's `Γ` on every packed projected-L2 level (Audit rule); the refusal of a projected-L2 level on several witness chunks (Known Limitations: one witness chunk); the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffView`), so the prover admission keeps only the digit-range prover to packed cells; packed folds in the planner: a placed packed level on one chunk offers projected-L2 forms that draw the production family at the packing subring `s`, unfiltered and, where it has a certificate row, certified, with A on the Euclidean key of the level's `cap_Z2` at the drawn family's `Γ`, B and D re-keyed on their square-sum caps, and a form refused where its re-keyed B or D image exceeds the compression ladder's input (`compression_sources_supported`); a placed level plans on a raw or a compressed payload. To build: the planner's rank test for packed same-shell filters; optionally, per-level pools (Known Limitations) | rejection of an L2 A route at a packing fold or root that is not projected-L2, and of a packed projected-L2 level in a build without `projected-l2`; trusted loads of single-chunk packed levels at fold 2, at `s = d_A = 64` and at `s = 64` below `d_A = 128`, where A is priced at the drawn family's `Γ = 51`, and the second is refused with A at the `d_A` family's `κ₁ = 31`; a trusted load of a packed projected-L2 root, refused without its stored form; the refusal of a level on two witness chunks, and of a plane whose span is off its plane period; a trusted load of a certified packed level at fold 1 (`s = d_A = 128`), whose symmetrized draw prices A at the D128 certificate's `Γ = 13`, with A's table bucket and rank pinned, refused with A at the unfiltered `κ₁ = 31`, one rank above, or left at 13 on an unfiltered draw; end to end, a checked-in one-hot schedule's packed fold 1 made projected-L2 at its honest acceptance cap (`s = 128` on `d_A = 256`, four polynomials), matching its byte model, rejecting a wrong claim and pinned by a golden line; `I16` coefficient-packing partials equal to the packed store's at `i16::MIN` and `i16::MAX`, with whole and partial final rings; the `coefficient_packing` benchmark's `I16` row; planner forms at a compressed fold 1 that packs at `s = 128` on `d_A = 256`, drawn at 128 under both filters with A at the drawn family's `Γ`, and at `s = 64` unfiltered only; the refusal of the forms whose re-keyed B, eight slices at rank two, outgrows the compression ladder where the L∞ forms slice B eight ways at rank one; the dense schedule's required fold-2 level planned on a compressed payload, cheaper there than a raw one, and passing the audit (`a_required_projected_level_is_admitted_and_fits_the_prover`), and the dense planned end-to-end row's golden line pinned at that compressed fold 2 | prover and planner opt-in, filtered packing draws |
 | Terminal encoding | `TerminalCoeffWidth` on `TailSegmentGroupLayout`, appended to the self-describing stored form and omitted when `I16`, carried in the binary form's `z_linf_cap` position as `I32Cells(x_term)`, with `TERMINAL_I32_CELL_LIMIT`; `TerminalResponsePolicyId::I32CellsSearchedRiceV1`, under which `l2_route_rice_encoding` fixes the searched Rice width and budget, which `TerminalResponseShape::derive` stores and the planner prices, and `l2_route_coeff_width` fixes the width at `X_term = min(⌊√cap_term⌋, β_∞)`, with `β_∞` from `FoldSchedule::terminal_response_beta_inf`, which `FoldSchedule::fix_terminal_coeff_width` stores at every planner site that assembles a schedule; `audit_terminal` checks all three against `FoldSchedule::terminal_coeff_width` and `l2_route_rice_encoding`, and `validate_terminal_coeff_width` bounds `x_term` by `⌊√cap_term⌋` per proof; the width-generic decoder (`decode_terminal_z_golomb_payload`) and the two-limb `i32` product (`akita-verifier/src/terminal/cells.rs`), dispatched on the schedule's width; prover terminal acceptance at the scheduled width; the terminal route-and-width check, in which `FoldSchedule::validate_structure` requires a terminal that reads a projected-L2 witness to take an L2 route with no `z_linf_cap`, and `audit_terminal` requires its stored cap to be `cap_term`, the fold attempt's `Z_acc`; and that terminal's A rebuild in `audit_terminal` at any fold level, through `l2_inner_matrix` at its draw's collision operator bound, from `cap_term`, over its one `Direct` shape (Audit rule). The terminal's challenge-filter choice on its one response group, in both stored forms and the descriptor, read through `TerminalFoldParams::fold_challenge_rule` by `TerminalFoldParams::fold_challenge_family`, which symmetrizes a `Certified` draw, by `validate_schedule_challenge_hooks`, by the audit's L2-terminal requirement at the drawn family's `Γ`, and by the planner, which offers the draws a projected-L2 level would at the terminal's ring dimension and keeps the cheaper | Terminal encoding unit tests; existing terminal bytes identical | shape and wire |
@@ -2266,7 +2238,7 @@ Owners of the optional features (Performance):
 
 | Feature | Owner |
 |---|---|
-| Storage (Prover storage) | exact fold-response accumulation and coefficient store; shape and wire (deterministic bounds); 16-bit cells (`I16` cells, projection and square sums, prover admission, `I16` tensor packing for Fp64); packing levels (`I16` coefficient packing); 32-bit cells |
+| Storage (Prover storage) | coefficient store; shape and wire (deterministic bounds); 16-bit cells (`I16` cells, projection and square sums, prover admission, `I16` tensor packing for Fp64); packing levels (`I16` coefficient packing); 32-bit cells |
 | Terminal width | terminal encoding |
 | Shifts and flip bits | shifts and flip bits |
 | Selective filtering | filtered packing draws, symmetrized filtered draws; shape and wire (stored choice, `fold_challenge_family`, catalog admission of levels, filter-certificate check); terminal encoding (terminal's choice and its catalog admission); prover and planner opt-in (pool-exhaustion limit; the planner choice at the target level and terminal); packing levels (per-level gate; the packed rank test); planner search (the planner choice everywhere else, with the unpacked rank test at 128) |
@@ -2336,7 +2308,7 @@ other level the planner chooses routes (Parameters: route choice per level).
   (certificate table), #554 (term list), and #561 and #565 (coefficient store);
   shape and wire #564 and verifier #566; extension
   code #546 (typed refusal of fold responses
-  past `i32`), #551 (exact accumulation of fold responses past `i32`), #548
+  past `i32`), #548
   (filtered packing draws), #555 (symmetrized filtered draws), #552 (B and D
   dispatch at ring dimension 32), #557 (terminal cell width and searched Rice
   width) and #562 (the `β_∞` term of the terminal width and its binary stored

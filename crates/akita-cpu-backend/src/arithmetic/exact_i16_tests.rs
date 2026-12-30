@@ -1,14 +1,12 @@
 use super::prepared_tests::{prepared, D, F};
 use super::CpuBackend;
 use crate::kernels::linear::I8CommitPolicy;
-use crate::opaque::DigitRowsComputeBackend;
 use crate::sources::block_digits::{DigitShape, LiveRings};
 use crate::sources::packed_digits::PackedSignedDigits;
 use crate::sources::poly_helpers::SignedDigitBasis;
 use crate::validation::signed_digit_kernel_for_setup;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_algebra::CyclotomicRing;
-use akita_error::AkitaError;
 use akita_params::sis::compute_num_digits_field_width;
 use akita_types::{NttCacheKey, NttTransformDomain};
 use jolt_field::{CanonicalEncoding, One, Ring};
@@ -184,47 +182,4 @@ fn dense_i16_commit_matches_schoolbook_composition_inner() {
             .collect();
         assert_eq!(actual, vec![expected], "basis {log_basis_inner}");
     }
-}
-
-#[test]
-fn i16_digit_rows_match_schoolbook_composition_at_the_i16_extremes() {
-    run_exact_i16_test(i16_digit_rows_match_schoolbook_composition_at_the_i16_extremes_inner);
-}
-
-fn i16_digit_rows_match_schoolbook_composition_at_the_i16_extremes_inner() {
-    let prepared = prepared();
-    let backend = CpuBackend::<F, F>::for_arithmetic_tests();
-    let digits = vec![
-        [i16::MIN; D],
-        [i16::MAX; D],
-        std::array::from_fn(|k| if k % 2 == 0 { i16::MIN } else { i16::MAX }),
-    ];
-    let row_len = 2;
-    let actual = backend
-        .digit_rows_i16::<D>(&prepared, row_len, &digits, 16)
-        .expect("i16 digit rows");
-    let matrix = prepared
-        .expanded
-        .shared_matrix()
-        .ring_view::<D>(row_len, digits.len())
-        .expect("setup matrix view");
-    let expected: Vec<_> = matrix
-        .rows()
-        .map(|row| {
-            row.iter()
-                .zip(&digits)
-                .fold(CyclotomicRing::zero(), |acc, (matrix_entry, plane)| {
-                    let digit_ring = CyclotomicRing::from_coefficients(
-                        plane.map(|digit| F::from_i64(i64::from(digit))),
-                    );
-                    acc + *matrix_entry * digit_ring
-                })
-        })
-        .collect();
-    assert_eq!(actual, expected);
-    // `i16::MIN` leaves the balanced range of radix 2^15.
-    assert!(matches!(
-        backend.digit_rows_i16::<D>(&prepared, row_len, &digits, 15),
-        Err(AkitaError::InvalidInput(_))
-    ));
 }

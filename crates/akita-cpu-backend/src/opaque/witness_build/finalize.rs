@@ -4,7 +4,6 @@ use super::compression_emission::{
     emit_packed_negative_binary, negative_digit_count, quotient_digits,
 };
 use super::compression_witness::{CompressionSourceId, CompressionWitnessMaterialization};
-use super::prepared_openings::OpeningDigits;
 use super::relation_quotient::{compute_multi_group_relation_quotient, RelationQuotientOutput};
 use crate::kernels::linear::decompose_commit_blocks_into;
 use crate::opaque::RecursiveWitnessFlat;
@@ -12,6 +11,7 @@ use crate::opaque::{OperationCtx, RuntimeRingSwitchProveBackend};
 use crate::protocol::validate_chunked_witness_cfg;
 #[cfg(feature = "response-model-diagnostics")]
 use crate::sources::witness_coeffs::{CoeffView, WitnessCoeffs};
+use crate::validation::validate_i8_setup_log_basis;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::AkitaError;
 use akita_params::{
@@ -29,7 +29,7 @@ use std::sync::Arc;
 /// Consumer-owned per-group inputs retained for recursive witness construction.
 pub(crate) struct RingRelationGroupWitness<F: Field + CanonicalEncoding> {
     fold: crate::opaque::CpuAcceptedFold<F>,
-    e_hat: Arc<OpeningDigits>,
+    e_hat: Arc<DigitBlocks>,
     folded_opening: GroupFoldedOpening<F>,
     inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
     role_dims: CommitmentRingDims,
@@ -38,7 +38,7 @@ pub(crate) struct RingRelationGroupWitness<F: Field + CanonicalEncoding> {
 impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
     pub(crate) fn from_parts(
         fold: crate::opaque::CpuAcceptedFold<F>,
-        e_hat: Arc<OpeningDigits>,
+        e_hat: Arc<DigitBlocks>,
         e_folded: Arc<RingVec<F>>,
         inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
         role_dims: CommitmentRingDims,
@@ -54,7 +54,7 @@ impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
 
     pub(crate) fn from_coefficient_packing_parts(
         fold: crate::opaque::CpuAcceptedFold<F>,
-        e_hat: Arc<OpeningDigits>,
+        e_hat: Arc<DigitBlocks>,
         product: crate::arithmetic::coefficient_packing_fold::CoefficientPackingFoldProduct<F>,
         inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
         role_dims: CommitmentRingDims,
@@ -220,7 +220,7 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
 pub(crate) struct PreparedRingSwitchGroup<F: Field + CanonicalEncoding> {
     pub(crate) params: akita_params::GroupOpenPhaseParams,
     pub(crate) role_dims: CommitmentRingDims,
-    pub(crate) e_hat: Arc<OpeningDigits>,
+    pub(crate) e_hat: Arc<DigitBlocks>,
     pub(crate) t_hat: DigitBlocks,
     /// Slice-major B hiding randomness of the consumed commitment.
     pub(crate) outer_randomness: Vec<i8>,
@@ -432,25 +432,16 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
             ProtocolDispatchSlot::Role(RingRole::Opening),
             F,
             group.role_dims.d_d(),
-            |D_D| match group.e_hat.as_ref() {
-                OpeningDigits::I8(digits) => emit_witness_e_planes::<D_D, i8>(
+            |D_D| {
+                emit_witness_e_planes::<D_D>(
                     out,
                     unit,
                     opening_width,
                     num_claims,
                     group.params.num_digits_open(),
-                    digits,
+                    &group.e_hat,
                     group.params.num_live_blocks(),
-                ),
-                OpeningDigits::I16(digits) => emit_witness_e_planes::<D_D, i16>(
-                    out,
-                    unit,
-                    opening_width,
-                    num_claims,
-                    group.params.num_digits_open(),
-                    digits,
-                    group.params.num_live_blocks(),
-                ),
+                )
             }
         )?;
     }
@@ -517,6 +508,10 @@ where
     B: RuntimeRingSwitchProveBackend<F>,
 {
     let opening_batch = instance.opening_batch();
+    validate_i8_setup_log_basis(
+        lp.open().digits.log_basis,
+        "for i8 prover opening decomposition",
+    )?;
     let RingRelationWitness {
         groups,
         d_quotients,

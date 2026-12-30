@@ -1,6 +1,8 @@
 use super::handles_and_relation::{OpaqueRecursiveWitness, OpaqueWitnessOpeningState};
 use super::stage_sessions::{cpu_witness_eor_session_from_witnesses, CpuExtensionOpeningSession};
-use crate::opaque::{CpuBackend, CpuFoldResponses, DecomposeFoldWitness, FoldResponse};
+use crate::opaque::{
+    aggregate_decompose_fold_witnesses, CpuBackend, CpuFoldResponses, DecomposeFoldWitness,
+};
 use crate::sources::block_digits::evaluate::{evaluate_and_fold_base, evaluate_and_fold_ring};
 use crate::sources::block_digits::DigitShape;
 use crate::sources::packed_digits::PackedSignedDigits;
@@ -514,7 +516,7 @@ where
         num_positions_per_block: usize,
         num_digits: usize,
         _log_basis: u32,
-    ) -> Result<FoldResponse, AkitaError> {
+    ) -> Result<DecomposeFoldWitness, AkitaError> {
         let num_live_blocks = self.num_live_blocks(num_positions_per_block)?;
         if challenges.len() != num_live_blocks {
             return Err(AkitaError::InvalidSize {
@@ -546,7 +548,7 @@ where
         chunk_ranges: &[std::ops::Range<usize>],
         num_positions_per_block: usize,
         num_digits: usize,
-    ) -> Result<Vec<FoldResponse>, AkitaError> {
+    ) -> Result<Vec<DecomposeFoldWitness>, AkitaError> {
         let num_live_blocks = self.num_live_blocks(num_positions_per_block)?;
         if challenges.len() != num_live_blocks || num_digits != 1 {
             return Err(AkitaError::InvalidSetup(
@@ -630,7 +632,7 @@ struct DecomposeFold<'c, const D: usize> {
 }
 
 impl<const D: usize> CoeffKernel for DecomposeFold<'_, D> {
-    type Output = Result<Vec<FoldResponse>, AkitaError>;
+    type Output = Result<Vec<DecomposeFoldWitness>, AkitaError>;
 
     fn run<S: CoeffView>(self, view: S) -> Self::Output {
         element_partitioned_decompose_fold::<_, D>(
@@ -826,14 +828,12 @@ where
         source: SuffixWitnessView<'_, F, D>,
         plan: DecomposeFoldPlan<'_>,
     ) -> Result<DecomposeFoldWitness, AkitaError> {
-        source
-            .decompose_fold(
-                plan.challenges,
-                plan.num_positions_per_block,
-                plan.num_digits,
-                plan.log_basis,
-            )?
-            .into_narrow()
+        source.decompose_fold(
+            plan.challenges,
+            plan.num_positions_per_block,
+            plan.num_digits,
+            plan.log_basis,
+        )
     }
 }
 
@@ -872,8 +872,8 @@ where
             RootPolyShape::<F, D>::num_live_ring_elems(*poly).div_ceil(num_positions_per_block)
         }))?;
         match plan {
-            DecomposeFoldBatchPlan::Sparse { challenges, .. } => {
-                Ok(CpuFoldResponses::from_global(FoldResponse::sum::<D>(
+            DecomposeFoldBatchPlan::Sparse { challenges, .. } => Ok(CpuFoldResponses::sparse(
+                aggregate_decompose_fold_witnesses::<D>(
                     source
                         .polys
                         .iter()
@@ -887,8 +887,8 @@ where
                                     log_basis,
                                 )
                         }),
-                )?))
-            }
+                )?,
+            )),
             DecomposeFoldBatchPlan::SparseChunked {
                 challenges,
                 chunk_ranges,
@@ -914,10 +914,10 @@ where
                         chunk.push(Ok(witness));
                     }
                 }
-                CpuFoldResponses::from_chunks::<D>(
+                CpuFoldResponses::chunked::<D>(
                     by_chunk
                         .into_iter()
-                        .map(FoldResponse::sum::<D>)
+                        .map(aggregate_decompose_fold_witnesses::<D>)
                         .collect::<Result<Vec<_>, _>>()?,
                 )
             }

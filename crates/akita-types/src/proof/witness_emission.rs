@@ -5,12 +5,11 @@ use akita_error::AkitaError;
 use crate::proof::DigitBlocks;
 use akita_params::WitnessUnitLayout;
 
-/// Destination for canonical witness coefficient emission of coefficients
-/// of type `C`.
-pub trait WitnessCoefficientSink<C = i8> {
+/// Destination for canonical witness coefficient emission.
+pub trait WitnessCoefficientSink {
     /// Write a contiguous coefficient span at its physical witness offset.
     /// The span may contain multiple consecutive coefficient planes.
-    fn write_coefficients(&mut self, start: usize, coefficients: &[C]) -> Result<(), AkitaError>;
+    fn write_coefficients(&mut self, start: usize, coefficients: &[i8]) -> Result<(), AkitaError>;
 }
 
 impl WitnessCoefficientSink for [i8] {
@@ -35,13 +34,13 @@ impl WitnessCoefficientSink for Vec<i8> {
 
 /// Emit one group's role-native E planes at canonical witness addresses.
 #[allow(clippy::too_many_arguments)]
-pub fn emit_witness_e_planes<const D_ROLE: usize, C: Copy + Default>(
-    out: &mut impl WitnessCoefficientSink<C>,
+pub fn emit_witness_e_planes<const D_ROLE: usize>(
+    out: &mut impl WitnessCoefficientSink,
     unit: &WitnessUnitLayout,
     source_physical_width: usize,
     num_claims: usize,
     depth_open: usize,
-    digits: &DigitBlocks<C>,
+    digits: &DigitBlocks,
     source_num_live_blocks: usize,
 ) -> Result<(), AkitaError> {
     if !source_physical_width.is_multiple_of(D_ROLE) {
@@ -156,13 +155,13 @@ pub fn emit_witness_t_planes<const D_A: usize, const D_ROLE: usize>(
 /// Inside a claim, source and unit planes share the order (block, row,
 /// subcolumn, digit), and a unit owns consecutive blocks, so these planes fill
 /// one contiguous run of the unit's range from the claim's first owned plane.
-fn unit_claim_planes<'a, C, const D: usize>(
+fn unit_claim_planes<'a, const D: usize>(
     unit: &WitnessUnitLayout,
     claim: usize,
     source_num_live_blocks: usize,
     planes_per_block: usize,
-    flat: &'a [[C; D]],
-) -> Result<&'a [[C; D]], AkitaError> {
+    flat: &'a [[i8; D]],
+) -> Result<&'a [[i8; D]], AkitaError> {
     let blocks = unit.global_block_range();
     if blocks.end > source_num_live_blocks {
         return Err(AkitaError::InvalidSize {

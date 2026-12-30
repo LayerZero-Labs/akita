@@ -8,9 +8,9 @@ use crate::opaque::{
 use akita_algebra::CyclotomicRing;
 use akita_error::AkitaError;
 use akita_params::RingRelationMode;
+use akita_types::DigitBlocks;
 use jolt_field::{CanonicalEncoding, Field};
 
-use super::prepared_openings::OpeningDigits;
 use super::relation_quotient::quotient_from_cyclic_and_reduced;
 
 pub(crate) enum RelationDRows<F: Field, const D: usize> {
@@ -32,7 +32,7 @@ pub(crate) fn compute_relation_d_rows<F, RB, const D: usize>(
     ring_switch_ctx: &OperationCtx<'_, F, RB>,
     d_row_len: usize,
     log_basis: u32,
-    e_hat: &OpeningDigits,
+    e_hat: &DigitBlocks,
     relation_mode: RingRelationMode,
 ) -> Result<RelationDRows<F, D>, AkitaError>
 where
@@ -41,33 +41,25 @@ where
 {
     let backend = ring_switch_ctx.backend();
     let prepared = ring_switch_ctx.prepared();
-    let _span =
-        tracing::info_span!("compute_relation_v", e_hat_planes = e_hat.total_planes()).entered();
+    let _span = tracing::info_span!(
+        "compute_relation_v",
+        e_hat_planes = e_hat.typed_planes::<D>()?.len()
+    )
+    .entered();
     match relation_mode {
         RingRelationMode::ReducedEvaluation => {
-            let reduced = match e_hat {
-                OpeningDigits::I8(digits) => {
-                    let rows = backend.digit_rows(
-                        prepared,
-                        d_row_len,
-                        &[digits.typed_planes::<D>()?],
-                        log_basis,
-                    )?;
-                    let [reduced] = rows.try_into().map_err(|rows: Vec<_>| {
-                        AkitaError::Internal(format!(
-                            "D digit-row kernel returned {} batches, expected one",
-                            rows.len()
-                        ))
-                    })?;
-                    reduced
-                }
-                OpeningDigits::I16(digits) => backend.digit_rows_i16(
-                    prepared,
-                    d_row_len,
-                    digits.typed_planes::<D>()?,
-                    log_basis,
-                )?,
-            };
+            let rows = backend.digit_rows(
+                prepared,
+                d_row_len,
+                &[e_hat.typed_planes::<D>()?],
+                log_basis,
+            )?;
+            let [reduced] = rows.try_into().map_err(|rows: Vec<_>| {
+                AkitaError::Internal(format!(
+                    "D digit-row kernel returned {} batches, expected one",
+                    rows.len()
+                ))
+            })?;
             if reduced.len() != d_row_len {
                 return Err(AkitaError::Internal(
                     "D digit-row kernel output rank differs from the relation plan".into(),
@@ -81,9 +73,7 @@ where
         backend,
         prepared,
         RingSwitchRelationView {
-            e_hat: e_hat
-                .i8_digits("the quotient-lift D relation")?
-                .typed_planes::<D>()?,
+            e_hat: e_hat.typed_planes::<D>()?,
             t_hat: &[],
         },
         RingSwitchRelationPlan {
@@ -120,7 +110,6 @@ mod tests {
     use super::*;
     use crate::opaque::{ComputeBackendSetup, CpuBackend};
     use crate::AkitaProverSetup;
-    use akita_types::DigitBlocks;
     use jolt_field::Prime64Offset59;
 
     #[test]
@@ -141,7 +130,7 @@ mod tests {
         let arithmetic_backend = CpuBackend::<F, F>::for_arithmetic_tests();
         let ctx =
             OperationCtx::new(&arithmetic_backend, &prepared, setup.expanded.as_ref()).unwrap();
-        let e_hat = OpeningDigits::I8(DigitBlocks::new(vec![-1; 2 * D], vec![2], D).unwrap());
+        let e_hat = DigitBlocks::new(vec![-1; 2 * D], vec![2], D).unwrap();
 
         let rows = compute_relation_d_rows::<F, CpuBackend<F, F>, D>(
             &ctx,
