@@ -80,10 +80,7 @@ fn chunked_fold_matches_windowed_reference_and_global() {
         let ranges = akita_params::dyadic_block_ranges(challenges.len(), chunk_count).unwrap();
         let chunks = poly
             .decompose_fold_chunked::<D>(&challenges, &ranges, POSITIONS, 2, 4)
-            .unwrap()
-            .into_iter()
-            .map(|chunk| chunk)
-            .collect::<Vec<_>>();
+            .unwrap();
         assert_eq!(chunks.len(), chunk_count);
         for (range, chunk) in ranges.iter().zip(&chunks) {
             let window = challenges
