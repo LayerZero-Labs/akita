@@ -1216,19 +1216,42 @@ mod tests {
             .any(|(dims, projected_only)| *projected_only && dims.d_b() > ceiling.d_b()));
     }
 
-    /// A state after a fold that hands its witness to the terminal alone
-    /// offers the terminal forms an ordinary state offers, and no fold.
+    /// Under an every-level placement, at fold 5 of the dense fp128 plan at
+    /// `2^26`, which reads 63,488 cells of a projected-L2 witness, some
+    /// projected-L2 forms leave the witness no shorter. A state after such a
+    /// form offers exactly the terminal forms of the ordinary state and no
+    /// fold; the suffix search marks the child state of each such form so,
+    /// and plans only terminals there.
     #[test]
     fn a_state_after_a_lengthening_fold_offers_only_the_terminal() {
-        use akita_config::{policy_of, proof_optimized::fp128::OneHot, CommitmentConfig};
+        use super::super::{
+            derive_selected_suffix_schedule, ProjectedAncestor, ProjectedSource, QuerySearch,
+            ScheduleMemo,
+        };
+        use crate::schedule_params::{ProjectedL2Offer, ProjectedL2Route};
+        use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
+        use akita_params::{ProjectedL2Levels, ProjectedL2Placement};
 
-        let policy = policy_of::<OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
-        let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(14));
+        if !crate::projected_l2_build() {
+            return;
+        }
+        const LEN: usize = 63_488;
+        let placement = ProjectedL2Placement {
+            levels: ProjectedL2Levels::Every,
+            outer_opening_ring_dims: &[64],
+            opening_basis_range: (4, 4),
+        };
+        let mut policy = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
+        placement
+            .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+            .unwrap();
+        policy.projected_l2 = Some(placement);
+        let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(26));
         let ctx = SuffixCtx {
             policy: &policy,
             challenge_order: policy.transcript_grinding_order().unwrap(),
             diagnostics: None,
-            ring_challenge_config: &OneHot::ring_challenge_config,
+            ring_challenge_config: &Dense::ring_challenge_config,
             key: key.final_group,
             setup_field_budget: None,
             root_lookup_key: None,
@@ -1240,50 +1263,77 @@ mod tests {
             level_zero_is_root: true,
             relation_traversal_order: super::super::RelationTraversalOrder::Canonical,
             relation_mode_filter: super::super::RelationModeFilter::All,
-            projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
-            projected_l2_offer: None,
+            projected_l2_route: ProjectedL2Route::Offered,
+            projected_l2_offer: Some(ProjectedL2Offer::placed(placement.levels)),
             projected_l2_replay: None,
         };
-        let generate = |terminal_only: bool| {
-            let state = SuffixState {
-                terminal_only,
-                input_chunks: None,
-                level: 2,
-                current_witness_len: 1 << 18,
-                current_lb: 3,
-                projected: None,
-                source_moment: None,
-                dimension_ceiling: CommitmentRingDims::uniform(64),
-                topology: super::super::SuffixTopology::Direct {
-                    payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
-                    relation_phase: super::super::RingRelationPhase::QuotientPrefix,
-                },
-            };
+        let state = |terminal_only| SuffixState {
+            terminal_only,
+            input_chunks: None,
+            level: 5,
+            current_witness_len: LEN,
+            current_lb: 8,
+            projected: Some(ProjectedAncestor {
+                source: Some(ProjectedSource {
+                    abs: 32_303,
+                    energy: 1_211_313_970,
+                    honest_energy: 1_211_313_970,
+                }),
+                horizon: akita_params::AttemptMargin::horizon(0),
+            }),
+            source_moment: None,
+            dimension_ceiling: CommitmentRingDims::uniform(64),
+            topology: super::super::SuffixTopology::Direct {
+                payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
+                relation_phase: super::super::RingRelationPhase::QuotientPrefix,
+            },
+        };
+        let generate = |terminal_only| {
+            let state = state(terminal_only);
             let domain = CandidateDomain::prepare(&ctx, state).unwrap();
             let mut setup_prefixes = SetupPrefixSearchCache::default();
             let mut projected_forms = ProjectedFormsCache::default();
-            (3..=6)
-                .map(|open_lb| {
-                    domain
-                        .generate_recursive_for_opening_basis(
-                            &ctx,
-                            state,
-                            open_lb,
-                            true,
-                            &mut setup_prefixes,
-                            &mut projected_forms,
-                        )
-                        .unwrap()
-                })
-                .fold((0, 0), |(terminals, folds), generated| {
-                    (
-                        terminals + generated.terminal.len(),
-                        folds + generated.folds.len(),
-                    )
-                })
+            let generated = domain
+                .generate_recursive_for_opening_basis(
+                    &ctx,
+                    state,
+                    4,
+                    true,
+                    &mut setup_prefixes,
+                    &mut projected_forms,
+                )
+                .unwrap();
+            (generated.terminal, generated.folds)
         };
-        let (open_terminals, open_folds) = generate(false);
-        assert!(open_terminals > 0 && open_folds > 0);
-        assert_eq!(generate(true), (open_terminals, 0));
+        let (open_terminal, open_folds) = generate(false);
+        assert!(!open_terminal.is_empty());
+        assert!(open_folds
+            .iter()
+            .any(|fold| fold.params.projected_l2.is_some() && fold.terminal_successor));
+        let (terminal, folds) = generate(true);
+        assert!(terminal == open_terminal);
+        assert!(folds.is_empty());
+
+        // One level below the depth limit, the search derives the child
+        // state of each form and nothing below it.
+        let mut memo = ScheduleMemo::new();
+        derive_selected_suffix_schedule(
+            &ctx,
+            &mut memo,
+            state(false),
+            super::super::MAX_RECURSION_DEPTH - 1,
+            QuerySearch::Unconstrained,
+        )
+        .unwrap();
+        let terminal_only: Vec<_> = memo
+            .entries()
+            .filter(|(key, _)| key.terminal_only)
+            .map(|(_, result)| result)
+            .collect();
+        assert!(!terminal_only.is_empty());
+        assert!(terminal_only
+            .iter()
+            .flat_map(|result| result.payload_candidates())
+            .all(|candidate| candidate.folds.is_empty()));
     }
 }

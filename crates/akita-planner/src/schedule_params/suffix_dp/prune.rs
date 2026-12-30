@@ -88,6 +88,7 @@ pub(super) fn level_candidates(
                     && best_candidate.next_witness_len == candidate_entry.next_witness_len
                     && best_candidate.next_source_moment == candidate_entry.next_source_moment
                     && best_candidate.next_projected == candidate_entry.next_projected
+                    && best_candidate.terminal_successor == candidate_entry.terminal_successor
                     && best_loss == candidate_loss
                     && {
                         // Descriptors only break exact coordinate ties. Cache

@@ -755,11 +755,13 @@ fn a_compressed_level_refuses_a_form_whose_b_image_outgrows_the_ladder() {
 }
 
 /// A level reading a projected-L2 witness keeps the forms that lengthen it:
-/// before the terminal, a longer witness of a smaller bound can cost less,
-/// so each such form hands its witness to the terminal alone. At fold 5 of the dense fp128 plan at `2^26`, which reads the 63,488 cells
-/// of a direct level opened at radix `2^8`, the forms at `d_B = d_D = 64`
-/// emit a witness at least as long; reading balanced digits of the same
-/// radix, every form shortens it.
+/// before the terminal, a longer witness of a smaller bound can cost less.
+/// The search follows each such form with the terminal alone, so each one
+/// marks its successor, and no form that shortens the witness does. At
+/// fold 5 of the dense fp128 plan at `2^26`, which reads the 63,488 cells of
+/// a direct level opened at radix `2^8`, the forms at `d_B = d_D = 64` emit a
+/// witness at least as long; reading balanced digits of the same radix,
+/// every form shortens it.
 #[test]
 fn a_level_reading_a_projected_witness_keeps_the_forms_that_lengthen_it() {
     if !crate::projected_l2_build() {

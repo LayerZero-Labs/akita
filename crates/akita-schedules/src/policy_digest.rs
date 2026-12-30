@@ -73,11 +73,13 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
                 write_response_digits(&mut bytes, response_digits);
             }
             // The tag names the planner's every-level search space beyond its
-            // response digits (chained projected-L2 levels at every split);
-            // a change to that space takes a new tag. The response digits
-            // table follows, so an edit to it changes the identity.
+            // response digits (chained projected-L2 levels at every split, a
+            // level reading a projected-L2 witness keeping forms that
+            // lengthen it, each followed only by the terminal); a change to
+            // that space takes a new tag. The response digits table follows,
+            // so an edit to it changes the identity.
             ProjectedL2Levels::Every => {
-                bytes.extend_from_slice(b"projected-l2-every-level-v1");
+                bytes.extend_from_slice(b"projected-l2-every-level-v2");
                 let table = ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS;
                 write_u64(&mut bytes, table.len() as u64);
                 for response_digits in table {
@@ -318,7 +320,7 @@ mod tests {
         );
         assert_eq!(
             hex(ProjectedL2Levels::Every),
-            "55e17701b045166942af5a69808dc0492dee29269c2da84967be59d76884307b"
+            "f7251542638ddf80492046b499098c4b4c15ff98616646a13bbf2f1c7ffaac31"
         );
     }
 
