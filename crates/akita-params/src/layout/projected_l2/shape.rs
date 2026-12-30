@@ -4,8 +4,7 @@
 #[cfg(feature = "projected-l2")]
 use super::{checks, SquareSetCells};
 use super::{
-    response_norm_bound, response_plane_sums, signed_value_bytes, ProjectedCells, ProjectedLayout,
-    ResponsePlanes,
+    response_norm_bound, response_plane_sums, signed_value_bytes, ProjectedCells, ResponsePlanes,
 };
 use crate::layout::digit_math::isqrt_ceil;
 use akita_error::AkitaError;
@@ -120,7 +119,6 @@ impl ProjectedSquareSet {
 /// form by [`crate::FoldProofShape::derive`] after the level's checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedL2Shape {
-    pub(super) layout: ProjectedLayout,
     pub(super) modulus: u128,
     pub(super) domain_vars: usize,
     pub(super) parts: Vec<ProjectedPartShape>,
@@ -547,7 +545,6 @@ impl ProjectedL2Shape {
             .get(part)
             .ok_or_else(|| AkitaError::InvalidInput("projected part index out of range".into()))?;
         checks::select_plan(
-            self.layout,
             self.modulus,
             self.domain_vars,
             part.square_norm_cap,

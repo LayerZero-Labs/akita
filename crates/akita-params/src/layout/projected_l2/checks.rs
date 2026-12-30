@@ -15,8 +15,8 @@
 use super::shift::field_segment_weight_residue;
 use super::{
     response_norm_bound, response_plane_sums, FieldSegmentShift, ProjectedCells, ProjectedL2Params,
-    ProjectedL2Shape, ProjectedLayout, ProjectedPartShape, ProjectedPiece, ProjectedSquareSet,
-    ResponsePlanes, ResponseShift,
+    ProjectedL2Shape, ProjectedPartShape, ProjectedPiece, ProjectedSquareSet, ResponsePlanes,
+    ResponseShift,
 };
 use crate::layout::digit_math::isqrt_ceil;
 use crate::signed_digit::balanced_digit_abs;
@@ -29,8 +29,8 @@ use crate::{
 };
 use akita_error::{checked, AkitaError};
 use akita_projection::{
-    ProjectionLayout, ProjectionPlan, FOUR_LAYER_MAX_NU_Z, MAX_NU_Z, MIN_NU_Z, Q128_MODULUS,
-    Q64_MODULUS, TOPOLOGY_2L_4X_43_40, TOPOLOGY_3L_4X_43_43_40, TOPOLOGY_4L_4X_43_43_43_40,
+    ProjectionPlan, MAX_NU_Z, MIN_NU_Z, Q128_MODULUS, Q64_MODULUS, TOPOLOGY_2L_4X_43_40,
+    TOPOLOGY_3L_4X_43_43_40,
 };
 use std::fmt::Display;
 use std::ops::Range;
@@ -129,21 +129,9 @@ impl Segments {
     }
 }
 
-/// The projection's layout of the stored `layout`.
-const fn projection_layout(layout: ProjectedLayout) -> ProjectionLayout {
-    match layout {
-        ProjectedLayout::FourGroup => ProjectionLayout::FourGroup,
-        ProjectedLayout::FourLayer => ProjectionLayout::FourLayer,
-        ProjectedLayout::TwelveGroup => ProjectionLayout::TwelveGroup,
-    }
-}
-
-/// Select the plan of one part in the level's `layout`. The one selection
-/// both the lift-budget check and [`ProjectedL2Shape::projection_plan`] use;
-/// [`ProjectedLayout::FourGroup`] selects as
-/// [`ProjectionPlan::select_for_modulus`].
+/// Select the plan of one part. The one selection both the lift-budget check
+/// and [`ProjectedL2Shape::projection_plan`] use.
 pub(super) fn select_plan(
-    layout: ProjectedLayout,
     modulus: u128,
     domain_vars: usize,
     square_norm_cap: u128,
@@ -152,8 +140,7 @@ pub(super) fn select_plan(
 ) -> Result<ProjectionPlan, AkitaError> {
     let domain_vars = u32::try_from(domain_vars)
         .map_err(|_| AkitaError::InvalidSetup("projection domain exceeds u32".into()))?;
-    ProjectionPlan::select_with_layout(
-        projection_layout(layout),
+    ProjectionPlan::select_for_modulus(
         modulus,
         domain_vars,
         square_norm_cap,
@@ -166,7 +153,6 @@ pub(super) fn select_plan(
 /// [`Self::resolve`] reads and its witness energy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CheckedLevel {
-    layout: ProjectedLayout,
     modulus: u128,
     live_coeff_len: usize,
     witness_energy: u128,
@@ -496,7 +482,6 @@ pub(crate) fn check_level(
         .and_then(|other| other.checked_add(square_set_caps))
         .ok_or_else(overflow)?;
     Ok(CheckedLevel {
-        layout: stored.layout,
         modulus,
         live_coeff_len: layout.live_coeff_len(),
         witness_energy,
@@ -676,14 +661,14 @@ impl CheckedLevel {
 
     /// The level's shape at the Stage-2 round count `domain_vars`: the
     /// projection domain holds the witness, and each part has a plan on a
-    /// topology of the level's layout ([`check_topology`]).
-    /// `successor_inner_image_shift` says whether the successor shifts its
-    /// `t̂`, whose `T_T` this level's shift message carries.
+    /// primary topology. `successor_inner_image_shift` says whether the
+    /// successor shifts its `t̂`, whose `T_T` this level's shift message
+    /// carries.
     ///
     /// # Errors
     ///
     /// [`AkitaError::UnsupportedSchedule`] when the projection has no plan for
-    /// the level at `domain_vars`: the domain is outside the layout's range
+    /// the level at `domain_vars`: the domain is outside `MIN_NU_Z..=MAX_NU_Z`
     /// or exceeds this target's `usize` ([`check_domain`]), or a part has no
     /// lift budget or only a fallback topology there.
     /// [`AkitaError::InvalidSetup`] when the witness exceeds the domain.
@@ -692,11 +677,10 @@ impl CheckedLevel {
         domain_vars: usize,
         successor_inner_image_shift: bool,
     ) -> Result<ProjectedL2Shape, AkitaError> {
-        check_domain(self.layout, domain_vars, self.live_coeff_len)?;
+        check_domain(domain_vars, self.live_coeff_len)?;
         let mut parts = Vec::with_capacity(self.parts.len());
         for (index, inputs) in self.parts.iter().enumerate() {
             let plan = select_plan(
-                self.layout,
                 self.modulus,
                 domain_vars,
                 inputs.square_norm_cap,
@@ -704,7 +688,7 @@ impl CheckedLevel {
                 inputs.honest_abort_bits,
             )
             .map_err(|error| no_plan(format!("part {index} has no lift budget: {error}")))?;
-            check_topology(self.layout, &plan)?;
+            check_topology(&plan)?;
             parts.push(ProjectedPartShape {
                 square_norm_cap: inputs.square_norm_cap,
                 cell_abs_bound: inputs.cell_abs_bound,
@@ -714,7 +698,6 @@ impl CheckedLevel {
             });
         }
         Ok(ProjectedL2Shape {
-            layout: self.layout,
             modulus: self.modulus,
             domain_vars,
             parts,
@@ -831,25 +814,16 @@ fn check_part_count(stored: &ProjectedL2Params) -> Result<(), AkitaError> {
     Ok(())
 }
 
-/// The projection domain `2^ν` is one the level's `layout` plans (up to
-/// [`MAX_NU_Z`], or [`FOUR_LAYER_MAX_NU_Z`] for
-/// [`ProjectedLayout::FourLayer`]), its length fits this target's `usize`,
-/// and it holds the witness's `live_coeff_len` coefficients. A domain
-/// outside the range or past the target's `usize` has no plan.
-pub(super) fn check_domain(
-    layout: ProjectedLayout,
-    domain_vars: usize,
-    live_coeff_len: usize,
-) -> Result<(), AkitaError> {
-    let max_nu_z = match layout {
-        ProjectedLayout::FourLayer => FOUR_LAYER_MAX_NU_Z,
-        ProjectedLayout::FourGroup | ProjectedLayout::TwelveGroup => MAX_NU_Z,
-    };
+/// The projection domain `2^ν` is one the projection plans (`ν` in
+/// `MIN_NU_Z..=MAX_NU_Z`), its length fits this target's `usize`, and it
+/// holds the witness's `live_coeff_len` coefficients. A domain outside the
+/// range or past the target's `usize` has no plan.
+pub(super) fn check_domain(domain_vars: usize, live_coeff_len: usize) -> Result<(), AkitaError> {
     let in_range =
-        u32::try_from(domain_vars).is_ok_and(|vars| (MIN_NU_Z..=max_nu_z).contains(&vars));
+        u32::try_from(domain_vars).is_ok_and(|vars| (MIN_NU_Z..=MAX_NU_Z).contains(&vars));
     if !in_range {
         return Err(no_plan(format!(
-            "ν = {domain_vars} is outside {MIN_NU_Z}..={max_nu_z}"
+            "ν = {domain_vars} is outside {MIN_NU_Z}..={MAX_NU_Z}"
         )));
     }
     let Some(domain_len) = checked::pow2(domain_vars) else {
@@ -1053,23 +1027,11 @@ fn check_intermediates(
     Ok(())
 }
 
-/// Only the primary topologies of the level's `layout` are admitted: the two
-/// four-group primaries, the four-layer primary, or any twelve-group
-/// topology. A four-group level whose plan falls back to another topology is
-/// refused, though the protocol would admit it.
-pub(super) fn check_topology(
-    layout: ProjectedLayout,
-    plan: &ProjectionPlan,
-) -> Result<(), AkitaError> {
+/// Only the two primary topologies are admitted: a level whose plan falls back
+/// to another topology is refused, though the protocol would admit it.
+pub(super) fn check_topology(plan: &ProjectionPlan) -> Result<(), AkitaError> {
     let topology = plan.topology();
-    let admitted = match layout {
-        ProjectedLayout::FourGroup => {
-            *topology == TOPOLOGY_3L_4X_43_43_40 || *topology == TOPOLOGY_2L_4X_43_40
-        }
-        ProjectedLayout::FourLayer => *topology == TOPOLOGY_4L_4X_43_43_43_40,
-        ProjectedLayout::TwelveGroup => plan.layout() == ProjectionLayout::TwelveGroup,
-    };
-    if !admitted {
+    if *topology != TOPOLOGY_3L_4X_43_43_40 && *topology != TOPOLOGY_2L_4X_43_40 {
         return Err(no_plan("the plan selected a fallback topology"));
     }
     Ok(())

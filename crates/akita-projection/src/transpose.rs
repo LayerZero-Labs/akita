@@ -11,13 +11,13 @@
 //! - `r[0]` binds bit `0` (least-significant bit) of the domain index `idx`,
 //! - `r[nu_z - 1]` binds bit `nu_z - 1` (most-significant bit) of `idx`.
 //!
-//! Because [`Projection`] decomposes `idx = a_0 + r_0 * (a_1 + r_1 * (a_2 + …))`
-//! over its `L` layers with power-of-two radices `r_l = 2^{b_l}`, the point
-//! splits contiguously in little-endian order:
+//! Because [`Projection`] decomposes `idx = a_0 + r_0 * (a_1 + r_1 * a_2)`
+//! (for 3 layers; `idx = a_0 + r_0 * a_1` for 2 layers) with power-of-two
+//! radices `r_l = 2^{b_l}`, the point splits contiguously in little-endian order:
 //!
 //! - Layer `0` (`a_0`): `&r[0 .. b_0]`
 //! - Layer `1` (`a_1`): `&r[b_0 .. b_0 + b_1]`
-//! - Layer `l` (`a_l`): `&r[b_0 + … + b_{l-1} .. b_0 + … + b_l]`
+//! - Layer `2` (`a_2`, 3-layer): `&r[b_0 + b_1 .. nu_z]`
 //!
 //! Since `eq_LE(r, idx) = prod_{l=0}^{L-1} eq_LE(r_l, a_l)`, the verifier
 //! contracts `lambda` backwards through the `L` ternary cores and avoids
@@ -31,25 +31,14 @@
 //! the named scratch arrays. For other fields of size `S`, replace each
 //! 32-byte accumulator and 16-byte table entry with one `S`-byte element.
 //!
-//! Every plan caps the first radix at 32,768. Up to 26 address bits, any
-//! topology plans: Q128 keeps upper radices of 64 there, and the balanced
-//! splits have upper radix at most 2,048 for two layers, or 128 and 256
-//! respectively for three layers. Past 26 address bits, up to 30, only the
-//! primary topology `4g × (43, 43, 40)` plans, on radices at most
-//! `[32768, 128, 256]` for both moduli, within the same bounds except the
-//! top contraction of the block folds and the lane pass below. These
-//! conservative bounds can be reproduced by enumerating the planner's
+//! At most 26 address bits are split among two or three layers. Q128 uses
+//! upper radices of 64 and a first radix of at most 16,384. Q64 caps the
+//! first radix at 32,768. Its balanced splits have upper radix at most
+//! 2,048 for two layers, or 128 and 256 respectively for three layers.
+//! These conservative bounds can be reproduced by enumerating the planner's
 //! power-of-two splits at each change in the radix limits. For each candidate
 //! fan-in, keep the largest coordinate cap satisfying its layer inequality.
 //! As the cap increases, a split can only drop out of the feasible set.
-//!
-//! The other layouts keep the structures of this module within the same
-//! bounds; [`crate::forward`] states the forward pass's. The twelve-group
-//! topologies (at most 22 channels, up to six layers, up to 30 address bits)
-//! plan on upper radices at most `[64, 32, 32, 16, 8]`, and the four-layer
-//! topology `4g × (43, 43, 43, 40)`, up to 34 address bits at Q128, on upper
-//! radices at most `[128, 64, 64]`. Topologies of four or more layers take
-//! the field paths: the carry-free lanes serve two and three layers only.
 //!
 //! **Point evaluation from a seed.** A layer splits into units of one
 //! 256-column tile and a run of four-output rows: the rows of one group at
@@ -67,9 +56,9 @@
 //! below 1 MiB, plus each worker's unit buffers and accumulators. An upper
 //! layer whose rows fit one tile and whose selectors take at most 64 KiB
 //! streams instead in one pass on the calling thread, into a 64 KiB buffer,
-//! an 8 KiB limb tile and 256 decoded elements. A sampled
-//! point evaluation borrows the cores and contracts one group at a time
-//! through an 8 KiB limb tile.
+//! an 8 KiB limb tile and 256 decoded elements. A sampled point evaluation
+//! borrows the cores and contracts one group at a time through an 8 KiB limb
+//! tile.
 //!
 //! **Slab evaluation.** [`PreparedTranspose`] shares the sampled cores,
 //! one top contraction (at most `512 * 2048` elements, 16 MiB), its encoding
@@ -94,11 +83,8 @@
 //! while layer zero is bound, an equality table and one block's cell values
 //! (at most 16,384 elements each, and 32,768 for the table during the bind
 //! that completes layer zero); while a middle layer is bound, its folded
-//! table (at most `4 * 56 * 128` elements, 448 KiB) and `lambda` contracted
-//! down to its outputs at every upper address (at most `4 * 43 * 256`
-//! elements, 688 KiB, on the primary over `2^30`, and at most 884,736
-//! elements, under 14 MiB, for the twelve-group and four-layer topologies);
-//! and on the top layer one value per top address. Reading
+//! table and the transposed top contraction (at most `4 * 56 * 128` elements
+//! each, 448 KiB); and on the top layer one value per top address. Reading
 //! many blocks at once adds one worker's scratch per thread on layer zero.
 //!
 //! The streaming SIMD selector contraction adapts Quang Dao's [FastBool]
@@ -167,7 +153,8 @@ fn contract_core_selectors<F: Field + 'static>(core: &TernaryCore, boundary: &[F
 /// Upper-layer contraction and layer-zero indices of one projection and
 /// boundary, shared by slab workers.
 struct Tables<F> {
-    /// `w_{L-1}` of shape `[g][c_{L-2}][r_{L-1}]`.
+    /// For 2-layer: `w_1` of shape `[g][c_0][r_1]`.
+    /// For 3-layer: `w_2` of shape `[g][c_1][r_2]`.
     top_contracted: Vec<F>,
     l0_indices: Base3Indices,
     wide: Option<Arc<WideTables>>,
@@ -195,14 +182,11 @@ enum Scratch<F: Field + 'static> {
 
 struct FieldScratch<F: Field + 'static> {
     fiber_weights: Vec<F>,
-    /// From three layers on, entry `k < L - 2` holds the upper address
-    /// `fiber / (r_1 · … · r_{k+1})` whose contraction `cached_slices[k]`
-    /// holds.
-    cached_suffix: Vec<Option<usize>>,
-    /// Entry `k`: `w_{k+1}` at the cached upper address, of shape
-    /// `[g][c_k][r_{k+1}]`.
-    cached_slices: Vec<Vec<F>>,
-    /// Cached `fiber = a_1 + r_1 * (a_2 + …)` whose layer-0 LUTs are stored in `cached_l0_luts`.
+    /// For 3-layer: cached `a_2` index currently expanded into `cached_w1_slice`.
+    cached_a2: Option<usize>,
+    /// For 3-layer: `w_1[:, :, a_2]` of shape `[g][c_0][r_1]`.
+    cached_w1_slice: Vec<F>,
+    /// Cached `fiber = a_1 + r_1 * a_2` whose layer-0 LUTs are stored in `cached_l0_luts`.
     cached_fiber: Option<usize>,
     /// Cached 4-output selector LUTs for layer 0 at `cached_fiber`.
     cached_l0_luts: SelectorLuts<F>,
@@ -332,41 +316,20 @@ impl<F: Field + 'static> FieldScratch<F> {
         }
         let r1 = cores[1].radix;
         let a1 = fiber % r1;
-        let levels = cores.len() - 2;
-        if self.cached_suffix.len() != levels {
-            self.cached_suffix = vec![None; levels];
-            self.cached_slices = vec![Vec::new(); levels];
-        }
-        // Contract from the top down, refreshing each level whose upper
-        // address changed and every level below it.
-        let mut stale = false;
-        for k in (0..levels).rev() {
-            let suffix = fiber
-                / cores[1..=k + 1]
-                    .iter()
-                    .map(|core| core.radix)
-                    .product::<usize>();
-            if stale || self.cached_suffix[k] != Some(suffix) {
-                let parent = &cores[k + 2];
-                let digit = suffix % parent.radix;
-                let parent_slice = if k + 1 == levels {
-                    top_contracted
-                } else {
-                    &self.cached_slices[k + 1]
-                };
-                let boundary: Vec<_> = parent_slice
-                    .chunks_exact(parent.radix)
-                    .map(|channel| channel[digit])
+        let w1 = if cores.len() == 2 {
+            top_contracted
+        } else {
+            let a2 = fiber / r1;
+            if self.cached_a2 != Some(a2) {
+                let b2: Vec<_> = top_contracted
+                    .chunks_exact(cores[2].radix)
+                    .map(|channel| channel[a2])
                     .collect();
-                self.cached_slices[k] = contract_core_selectors(&cores[k + 1], &boundary);
-                self.cached_suffix[k] = Some(suffix);
-                stale = true;
+                self.cached_w1_slice = contract_core_selectors(&cores[1], &b2);
+                self.cached_a2 = Some(a2);
             }
-        }
-        let w1 = self
-            .cached_slices
-            .first()
-            .map_or(top_contracted, Vec::as_slice);
+            &self.cached_w1_slice
+        };
 
         self.fiber_weights.clear();
         self.fiber_weights
@@ -409,8 +372,8 @@ impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
         } else {
             Scratch::Field(FieldScratch {
                 fiber_weights: Vec::new(),
-                cached_suffix: Vec::new(),
-                cached_slices: Vec::new(),
+                cached_a2: None,
+                cached_w1_slice: Vec::new(),
                 cached_fiber: None,
                 cached_l0_luts: SelectorLuts::new(),
                 tile: Vec::new(),

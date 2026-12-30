@@ -49,8 +49,7 @@ use shift::{
     response_shift_bound, shifted_lower_plane_cap, shifted_response_norm_cap, shifted_top_plane_cap,
 };
 pub use stored::{
-    ProjectedCells, ProjectedL2Params, ProjectedLayout, ProjectedPart, ProjectedPiece,
-    ProjectedShifts,
+    ProjectedCells, ProjectedL2Params, ProjectedPart, ProjectedPiece, ProjectedShifts,
 };
 
 /// Without the `projected-l2` feature a build cannot run the check, so no
