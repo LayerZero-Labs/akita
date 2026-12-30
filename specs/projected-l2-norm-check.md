@@ -436,8 +436,8 @@ modelled proof bytes and setup the snapshot records:
 
 | Family | Plan time, peak RSS | Proof bytes (current catalog) | Setup field elements (first direct) | `catalog_security --check` |
 |---|---|---|---|---|
-| `fp128_dense_projected_l2`, `2^26` | 18 s, 13 MB | 61,619 (77,707) | 12,779,520 (16,777,216) | passes, 169.07 bits |
-| `fp128_onehot_projected_l2`, `2^30` | 61 s, 14 MB | 59,574 (76,321) | 8,388,608 (8,388,608) | passes, 169.07 bits |
+| `fp128_dense_projected_l2`, `2^26` | 14 s, 13 MB | 61,617 (77,707) | 12,779,520 (16,777,216) | passes, 169.07 bits |
+| `fp128_onehot_projected_l2`, `2^30` | 58 s, 13 MB | 59,573 (76,321) | 8,388,608 (8,388,608) | passes, 169.07 bits |
 | `fp64_dense_projected_l2`, `2^26` | no row: no replay table | — (75,062) | — | — |
 
 The shipped rows' setup is 2,097,152 field elements at both 128-bit sizes and
@@ -2053,7 +2053,7 @@ never reads `dev-protocol` (Invariant 2).
   family's spec, and the end-to-end rows read the same tables. A family
   enters the table with its replay table: the 64-bit dense family has none
   yet, so the set holds no 64-bit row. One command regenerates the set and its
-  snapshot, in about 90 s on four cores:
+  snapshot, in about 60 s on four cores:
   `scripts/generate-schedule-artifacts.sh --projected-l2 --catalog-snapshot artifacts/schedule-catalog-projected-l2.tsv`.
 - The CI job `test-projected-l2-drift`, beside `test-dev-protocol-drift`, runs
   the generator's tests, among them the dense row planned from its family's
