@@ -36,8 +36,8 @@ use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq};
 use akita_params::{
     lagrange_weights, padded_boolean_opening_vars, projected_acceptance_cap,
     shifted_field_segment_digits, BasisMode, BlockGeometry, ChallengeFilter, CheckedFoldLevel,
-    ChunkedWitnessCfg, CommittedGroupBatchProfile, CommittedGroupParams,
-    FoldSchedule, GroupCommitPhaseParams, HonestSource, OpenCommitMatrixParams, OpeningMethod,
+    ChunkedWitnessCfg, CommittedGroupBatchProfile, CommittedGroupParams, FoldSchedule,
+    GroupCommitPhaseParams, HonestSource, OpenCommitMatrixParams, OpeningMethod,
     OpeningScheduleSelection, OuterCommitMatrixParams, PhysicalL2NormProofShape,
     PolynomialGroupLayout, ProjectedCells, ProjectedL2Levels, ProjectedL2Params,
     ProjectedL2Placement, ProjectedResponseDigits, ProjectedShifts, RingRelationMode,
