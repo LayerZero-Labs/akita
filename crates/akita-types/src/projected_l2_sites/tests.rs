@@ -334,6 +334,14 @@ fn a_shift_above_t_max_is_rejected() {
     });
     assert!(matches!(shift, Err(AkitaError::InvalidProof)), "{shift:?}");
     assert!(message.is_none());
+
+    // `−T_max` passes the shift check, but with every plane at its cap it
+    // leaves `Δ = T_max·512`, which fails the shifted response-norm check.
+    let (shift, message) = exchange_shifted(&shape, 0, &shifted_message(&shape), |proof| {
+        proof[..2].copy_from_slice(&(-bound).to_le_bytes()[..2]);
+    });
+    assert_eq!(shift.unwrap(), response_shift(-bound));
+    assert!(matches!(message, Some(Err(AkitaError::InvalidProof))));
 }
 
 #[test]

@@ -20,36 +20,6 @@ use jolt_field::{One, Prime128Offset6A23801F as F, Ring, Zero};
 const LEVEL: u32 = 2;
 const RESPONSE_CAP: u128 = ProjectedL2Fixture::RESPONSE_CAP;
 
-/// A direct-route level whose response is split between two parts.
-fn split_response_shape() -> ProjectedL2Shape {
-    let fixture = ProjectedL2Fixture::new(1);
-    let half = fixture.response_len / 2;
-    let mut stored = fixture.stored();
-    stored.pieces[0].end = half;
-    stored.pieces.push(ProjectedPiece {
-        start: half,
-        part: 1,
-        ..stored.pieces[0]
-    });
-    stored.pieces[3].end = fixture.response_len;
-    stored.parts.push(ProjectedL2Fixture::PART);
-    let mut lp = fixture.lp.clone();
-    lp.projected_l2 = Some(stored);
-    let geometry = projected_l2_relation_geometry(&lp, &fixture.opening);
-    let shape = FoldProofShape::derive(
-        &lp,
-        &fixture.opening,
-        1,
-        geometry,
-        FoldPredecessor::Root,
-        None,
-    )
-    .unwrap();
-    let shape = shape.projected_l2().unwrap().clone();
-    assert_eq!(shape.cap_z2(), RESPONSE_CAP);
-    shape
-}
-
 /// The shift a shifted level's prover sends: with every plane at its cap
 /// and zero linear sums, `|T|·N` stays within the shifted response-norm
 /// check's slack at 512 cells per plane.
@@ -112,74 +82,6 @@ fn level_shifts_of(shape: &ProjectedL2Shape) -> ProjectedL2LevelShifts<F> {
         compression_flip: shifts.compression_flip,
         ..ProjectedL2LevelShifts::default()
     }
-}
-
-fn plan(shape: &ProjectedL2Shape) -> GrindingPlan {
-    let order = ChallengeFieldOrder::from_full_capacity(128).unwrap();
-    let batch = |site, coefficients: usize| {
-        GrindingRun::proof_of_work(site, coefficients as u64, order).unwrap()
-    };
-    GrindingPlan::new(
-        vec![
-            GrindingRun::projection_seeds(LEVEL, shape.parts().len()).unwrap(),
-            batch(
-                GrindingSite::ProjectionLambda { level: LEVEL },
-                shape.image_challenges(),
-            ),
-            batch(
-                GrindingSite::Stage2Batch { level: LEVEL },
-                shape.stage2_batching_coefficients(),
-            ),
-        ],
-        order,
-    )
-    .unwrap()
-}
-
-/// The prover's draws around its message.
-struct Draws {
-    seeds: Vec<[u8; 32]>,
-    lambda: Vec<F>,
-    batching: Vec<F>,
-}
-
-/// The prover's draws around `sent`.
-fn prove(shape: &ProjectedL2Shape, sent: &ProjectedL2Message) -> Draws {
-    let plan = plan(shape);
-    let mut state = new_prover_channel(b"projected-l2-front");
-    let mut prover = ProverGrinding::new(&mut state, &plan);
-    let seeds = prover.projection_seeds(LEVEL, shape.parts().len()).unwrap();
-    projected_l2_message::<F, _>(&mut prover, LEVEL, shape, None, Some(sent)).unwrap();
-    let lambda = prover
-        .grinded_ext_challenges::<F>(
-            GrindingSite::ProjectionLambda { level: LEVEL },
-            shape.image_challenges(),
-        )
-        .unwrap();
-    let batching = prover
-        .grinded_ext_challenges::<F>(
-            GrindingSite::Stage2Batch { level: LEVEL },
-            shape.stage2_batching_coefficients(),
-        )
-        .unwrap();
-    prover.finish().unwrap();
-    Draws {
-        seeds,
-        lambda,
-        batching,
-    }
-}
-
-/// Only the draws after the message depend on it: the seeds precede the
-/// message, and `λ` and the Stage 2 coefficients follow it.
-#[test]
-fn seeds_precede_the_message_and_lambda_and_the_coefficients_follow_it() {
-    let shape = split_response_shape();
-    let draws = prove(&shape, &message(&shape, 1));
-    let other = prove(&shape, &message(&shape, -1));
-    assert_eq!(other.seeds, draws.seeds);
-    assert_ne!(other.lambda, draws.lambda);
-    assert_ne!(other.batching, draws.batching);
 }
 
 /// A projected-L2 level with the relation instance and setup its ring switch
@@ -358,9 +260,10 @@ impl RingSwitchLevel {
         .collect()
     }
 
-    /// The prover's seeds, a message within every cap, and its draws in the
-    /// order of [`Self::draws_after_the_message`].
-    fn prove(&self) -> LevelProof {
+    /// The prover's seeds, a message within every cap whose image
+    /// coordinates are all `coordinate`, and its draws in the order of
+    /// [`Self::draws_after_the_message`].
+    fn prove(&self, coordinate: i64) -> LevelProof {
         let shape = self.shape();
         let draws = self.draws_after_the_message();
         let order = ChallengeFieldOrder::from_full_capacity(128).unwrap();
@@ -373,7 +276,7 @@ impl RingSwitchLevel {
             order,
         )
         .unwrap();
-        let sent = message(shape, 1);
+        let sent = message(shape, coordinate);
         let shifts = shifts_of(shape);
         let mut state = new_prover_channel(Self::LABEL);
         let mut prover = ProverGrinding::new(&mut state, &plan);
@@ -445,6 +348,21 @@ impl RingSwitchLevel {
     }
 }
 
+/// Only the draws after the message depend on it: the seeds precede the
+/// message, and `λ` and the Stage 2 coefficients follow it.
+#[test]
+fn seeds_precede_the_message_and_lambda_and_the_coefficients_follow_it() {
+    let level = RingSwitchLevel::direct(CommitmentPayloadMode::Raw);
+    let (proven, other) = (level.prove(1), level.prove(-1));
+    assert_eq!(other.seeds, proven.seeds);
+    for site in [
+        GrindingSite::ProjectionLambda { level: LEVEL },
+        GrindingSite::Stage2Batch { level: LEVEL },
+    ] {
+        assert_ne!(other.drawn_at(site), proven.drawn_at(site));
+    }
+}
+
 /// A compressed level draws `τ_C` in its ring switch and `ρ_C` at that point
 /// before its Stage 2 coefficients; an uncompressed level draws neither.
 #[test]
@@ -454,7 +372,7 @@ fn only_a_compressed_level_draws_tau_c_and_rho_c_before_its_stage2_coefficients(
         CommitmentPayloadMode::Raw,
     ] {
         let level = RingSwitchLevel::direct(payload_mode);
-        let proven = level.prove();
+        let proven = level.prove(1);
         level.verify(&proven, |rs, ProjectedL2Replay { terms, compression }| {
             let tau_c = proven.drawn_at(GrindingSite::Tau0Point { level: LEVEL });
             assert_eq!(rs.tau0, tau_c);
@@ -518,7 +436,7 @@ fn a_response_radix_off_the_opening_radix_recomposes_the_response() {
     let level = RingSwitchLevel::new(lp, &fixture.opening);
     assert_eq!(level.shape().cap_z2(), WIDE_CAP_Z2);
 
-    let proven = level.prove();
+    let proven = level.prove(1);
     level.verify(&proven, |rs, _| {
         assert_eq!(
             rs.relation_matrix_evaluator
@@ -550,7 +468,7 @@ fn shifted_level(mode: RingRelationMode) -> RingSwitchLevel {
 #[test]
 fn a_shifted_level_receives_its_shift_before_its_seeds() {
     let level = shifted_level(RingRelationMode::QuotientLift);
-    let proven = level.prove();
+    let proven = level.prove(1);
     level.verify(&proven, |_, ProjectedL2Replay { terms, .. }| {
         assert_eq!(terms.linear_sums().len(), 2);
         assert_eq!(
@@ -588,41 +506,6 @@ fn a_shifted_level_receives_its_shift_before_its_seeds() {
     assert_ne!(seeds_after(SHIFT + 1), proven.seeds);
 }
 
-/// One mutation of a shifted level's proof: its shift raised past `T_max`,
-/// a linear sum outside its plane's square sum, or the shift moved so that
-/// `U² + Δ²` passes `N·cap_Z2`. `ProjectedL2Received::receive` rejects each.
-#[test]
-fn a_shifted_level_rejects_each_mutation_of_its_shift_messages() {
-    let level = shifted_level(RingRelationMode::QuotientLift);
-    let shape = level.shape();
-    let proven = level.prove();
-    let bound = shape.response_shift().unwrap().bound() as i128;
-    let encoded = proven.sent.encode(shape, Some(SHIFT)).unwrap();
-    let message_end = encoded.len()
-        + proven
-            .proof
-            .windows(encoded.len())
-            .position(|window| window == encoded)
-            .unwrap();
-    let reject = |tamper: &dyn Fn(&mut Vec<u8>)| {
-        let mut proof = proven.proof.clone();
-        tamper(&mut proof);
-        let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
-        let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
-        ProjectedL2Received::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
-            .err()
-    };
-    assert!(reject(&|_| {}).is_none());
-    for tamper in [
-        &(|proof: &mut Vec<u8>| proof[..2].copy_from_slice(&(bound + 1).to_le_bytes()[..2]))
-            as &dyn Fn(&mut Vec<u8>),
-        &|proof| proof[message_end - 5..message_end - 3].copy_from_slice(&1_201i16.to_le_bytes()),
-        &|proof| proof[..2].copy_from_slice(&(-bound).to_le_bytes()[..2]),
-    ] {
-        assert!(matches!(reject(tamper), Some(AkitaError::InvalidProof)));
-    }
-}
-
 /// At each vertex `x` the relation weight's share on the response cells is
 /// the relation weight at `x` when `x` is a response cell and zero
 /// elsewhere.
@@ -630,7 +513,7 @@ fn a_shifted_level_rejects_each_mutation_of_its_shift_messages() {
 fn the_response_share_is_the_relation_weight_on_the_response_cells() {
     for mode in RELATION_MODES {
         let level = shifted_level(mode);
-        let proven = level.prove();
+        let proven = level.prove(1);
         level.verify(&proven, |rs, _| {
             let shape = level.shape();
             let response = shape
@@ -701,7 +584,7 @@ fn flipped_level(mode: RingRelationMode) -> RingSwitchLevel {
 fn a_flip_bit_negates_the_compression_weight_on_its_digits_alone() {
     for mode in RELATION_MODES {
         let level = flipped_level(mode);
-        let proven = level.prove();
+        let proven = level.prove(1);
         level.verify(&proven, |_, ProjectedL2Replay { terms, compression }| {
             assert_eq!(terms.compression_flip(), Some(true));
             let flipped = compression.unwrap();
@@ -744,35 +627,6 @@ fn a_flip_bit_negates_the_compression_weight_on_its_digits_alone() {
                 "{digits} {quotients}"
             );
         });
-    }
-}
-
-/// The flip byte follows the shift and precedes the seeds:
-/// `ProjectedL2Received::receive` reads the honest byte, and rejects a
-/// toggled one, under which the seeds' proof of work no longer verifies, and
-/// a byte other than `0` or `1`.
-#[test]
-fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
-    let level = flipped_level(RingRelationMode::QuotientLift);
-    let shape = level.shape();
-    let proven = level.prove();
-    let width = shape.response_shift().unwrap().shift_bytes();
-    assert_eq!(proven.proof[width], 1);
-    let receive = |tamper: &dyn Fn(&mut Vec<u8>)| {
-        let mut proof = proven.proof.clone();
-        tamper(&mut proof);
-        let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
-        let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
-        ProjectedL2Received::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
-    };
-    let honest = receive(&|_| {}).unwrap();
-    assert_eq!(honest.shifts, shifts_of(shape));
-    assert_eq!(honest.seeds, proven.seeds);
-    for byte in [0, 2] {
-        assert!(matches!(
-            receive(&|proof| proof[width] = byte),
-            Err(AkitaError::InvalidProof)
-        ));
     }
 }
 
@@ -824,7 +678,7 @@ fn the_opening_and_inner_image_shares_are_the_relation_weight_on_their_cells() {
         let shape = level.shape();
         let opening = shape.opening_shift().unwrap().span();
         let inner_image = shape.inner_image_shift().unwrap().span();
-        let proven = level.prove();
+        let proven = level.prove(1);
         level.verify(&proven, |rs, _| {
             let vars = shape.domain_vars();
             let share = |point: &[F], scales: SegmentShiftScales<F>| {
@@ -877,58 +731,5 @@ fn the_opening_and_inner_image_shares_are_the_relation_weight_on_their_cells() {
                 "{on_opening} {on_inner_image}"
             );
         });
-    }
-}
-
-/// The fixture's shifted level before a successor that shifts its
-/// inner-image digits.
-fn carrying_level() -> RingSwitchLevel {
-    let fixture = ProjectedL2Fixture::with_form(4, 2, ProjectedL2Fixture::stored_shifted_planes);
-    let mut successor = fixture.lp.clone();
-    let mut successor_form = fixture.lp.projected_l2.clone().unwrap();
-    assert!(successor_form
-        .shift_field_segment(
-            ProjectedCells::InnerImage,
-            fixture.lp.outer().digits,
-            ProjectedL2Fixture::SEGMENT_MODULUS,
-        )
-        .unwrap());
-    successor.projected_l2 = Some(successor_form);
-    RingSwitchLevel::between(
-        fixture.lp.clone(),
-        &fixture.opening,
-        FoldPredecessor::Root,
-        Some(&successor),
-    )
-}
-
-/// The successor's `T_T` follows the shift and precedes the seeds:
-/// `ProjectedL2Received::receive` hands on the honest value, and rejects a
-/// changed one, under which the seeds' proof of work no longer verifies, and
-/// a non-canonical one.
-#[test]
-fn a_carrying_level_reads_its_successors_inner_image_shift_before_its_seeds() {
-    let level = carrying_level();
-    let shape = level.shape();
-    let proven = level.prove();
-    let at = shape.response_shift().unwrap().shift_bytes();
-    let receive = |tamper: &dyn Fn(&mut Vec<u8>)| {
-        let mut proof = proven.proof.clone();
-        tamper(&mut proof);
-        let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
-        let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
-        ProjectedL2Received::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
-    };
-    let honest = receive(&|_| {}).unwrap();
-    assert_eq!(
-        honest.successor_inner_image_shift(),
-        Some(F::from_u64(INNER_IMAGE_SHIFT))
-    );
-    assert_eq!(honest.seeds, proven.seeds);
-    for tamper in [
-        &(|proof: &mut Vec<u8>| proof[at] ^= 1) as &dyn Fn(&mut Vec<u8>),
-        &|proof| proof[at..at + 16].copy_from_slice(&[0xff; 16]),
-    ] {
-        assert!(matches!(receive(tamper), Err(AkitaError::InvalidProof)));
     }
 }
