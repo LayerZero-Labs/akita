@@ -310,6 +310,20 @@ fn row_with_a_fold_two_level<Cfg: CommitmentConfig>(
     (row.profiles().clone(), row.schedule().clone())
 }
 
+/// A checked-in Fp128 dense row whose fold-2 level is an unfiltered
+/// projected-L2 level of [`D64`] at [`D64_UNFILTERED`].
+fn projected_d64_row(policy: &PlannerPolicy) -> (CommittedGroupBatchProfile, FoldSchedule) {
+    let (profiles, mut schedule) = row_with_a_fold_two_level::<fp128::Dense>(&D64);
+    make_projected(
+        &mut schedule,
+        policy,
+        &D64,
+        ChallengeFilter::Unfiltered,
+        &D64_UNFILTERED,
+    );
+    (profiles, schedule)
+}
+
 /// Turn the fold-2 level into a projected-L2 level ([`project_level`]), then
 /// carry its longer output into fold 3.
 fn make_projected(
@@ -515,15 +529,7 @@ fn admit<Cfg: CommitmentConfig>(
 #[test]
 fn a_projected_level_needs_the_feature_to_load() {
     let policy = policy::<fp128::Dense>();
-    let (profiles, mut schedule) = row_with_a_fold_two_level::<fp128::Dense>(&D64);
-    make_projected(
-        &mut schedule,
-        &policy,
-        &D64,
-        ChallengeFilter::Unfiltered,
-        &D64_UNFILTERED,
-    );
-    for row in [(profiles, schedule), packed_d64_row(&policy)] {
+    for row in [projected_d64_row(&policy), packed_d64_row(&policy)] {
         let error = admit::<fp128::Dense>(row).expect_err("a build without projected L2");
         assert!(
             matches!(&error, AkitaError::UnsupportedSchedule(message)
@@ -537,14 +543,7 @@ fn a_projected_level_needs_the_feature_to_load() {
 #[test]
 fn a_projected_level_at_fold_two_loads_as_trusted() {
     let policy = policy::<fp128::Dense>();
-    let (profiles, mut schedule) = row_with_a_fold_two_level::<fp128::Dense>(&D64);
-    make_projected(
-        &mut schedule,
-        &policy,
-        &D64,
-        ChallengeFilter::Unfiltered,
-        &D64_UNFILTERED,
-    );
+    let (profiles, mut schedule) = projected_d64_row(&policy);
     let catalog =
         admit::<fp128::Dense>((profiles.clone(), schedule.clone())).expect("trusted admission");
     let trusted = TrustedScheduleCatalog::<fp128::Dense>::new(
@@ -714,21 +713,14 @@ fn trusted_admission_rebuilds_a_projected_level_from_its_stored_form() {
 #[test]
 fn a_projected_level_needs_the_current_euclidean_table() {
     let mut policy = policy::<fp128::Dense>();
-    let (profiles, mut schedule) = row_with_a_fold_two_level::<fp128::Dense>(&D64);
-    make_projected(
-        &mut schedule,
-        &policy,
-        &D64,
-        ChallengeFilter::Unfiltered,
-        &D64_UNFILTERED,
-    );
+    let row = projected_d64_row(&policy);
     // Without the selective-L2 model the policy check leaves the table
     // digest to the projected-L2 audit.
     policy.selective_l2_response_model = SelectiveL2ResponseModelId::Disabled;
     policy.sis_l2_table_digest = SisL2TableDigest([7; 32]);
     let error = ValidatedScheduleCatalog::try_new(
         fp128::Dense::schedule_family_name(),
-        [(profiles, schedule)],
+        [row],
         &policy,
         fp128::Dense::ring_challenge_config,
     )
@@ -905,14 +897,7 @@ fn prices_a_at_its_certificate<Cfg: CommitmentConfig>(
 /// as the evaluation trace, so only the opening method changes, and the
 /// packed draw is the production family A is priced at.
 fn packed_d64_row(policy: &PlannerPolicy) -> (CommittedGroupBatchProfile, FoldSchedule) {
-    let (profiles, mut schedule) = row_with_a_fold_two_level::<fp128::Dense>(&D64);
-    make_projected(
-        &mut schedule,
-        policy,
-        &D64,
-        ChallengeFilter::Unfiltered,
-        &D64_UNFILTERED,
-    );
+    let (profiles, mut schedule) = projected_d64_row(policy);
     assert_eq!(
         schedule.recursive_folds[0].params.ring_relation_mode,
         RingRelationMode::QuotientLift
@@ -1063,14 +1048,7 @@ fn a_projected_level_past_the_pool_exhaustion_limit_is_refused() {
     // A part that aborts an honest attempt with probability `2^-4` leaves the
     // attempt below the margin `m(n_L) ≈ 2^-8.3`.
     let policy = policy::<fp128::Dense>();
-    let (profiles, mut schedule) = row_with_a_fold_two_level::<fp128::Dense>(&D64);
-    make_projected(
-        &mut schedule,
-        &policy,
-        &D64,
-        ChallengeFilter::Unfiltered,
-        &D64_UNFILTERED,
-    );
+    let (profiles, mut schedule) = projected_d64_row(&policy);
     let stored = schedule.recursive_folds[1]
         .params
         .projected_l2

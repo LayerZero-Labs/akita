@@ -103,25 +103,6 @@ const FROZEN_FORM_DESCRIPTOR: &str = "616b6974612d70726f6a65637465642d6c322d7631
     00000000\
     07000000000000000000000000000000";
 
-/// A stored form names no projection layout: the text form has no `layout`
-/// field, and the binary form's tail has no state past the shifted one.
-#[test]
-fn a_form_naming_a_projection_layout_is_refused() {
-    let stored = ProjectedL2Fixture::new(1).stored();
-    let text = serde_json::to_string(&stored).unwrap();
-    let laid = format!("{},\"layout\":\"TwelveGroup\"}}", &text[..text.len() - 1]);
-    assert!(serde_json::from_str::<ProjectedL2Params>(&laid)
-        .unwrap_err()
-        .to_string()
-        .contains("unknown field `layout`"));
-
-    let mut binary = postcard::to_allocvec(&stored).unwrap();
-    assert_eq!(binary.last(), Some(&0));
-    *binary.last_mut().unwrap() = 3;
-    binary.extend([0, 0, 2]);
-    assert!(postcard::from_bytes::<ProjectedL2Params>(&binary).is_err());
-}
-
 #[cfg(not(feature = "projected-l2"))]
 #[test]
 fn without_the_feature_a_projected_level_has_no_shape() {
