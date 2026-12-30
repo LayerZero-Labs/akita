@@ -666,14 +666,74 @@ impl CommittedGroupParams {
     ///
     /// `predecessor_coeff_abs` is the [`Self::witness_coeff_abs`] of the fold
     /// whose witness the own group commits, and `None` at the root, whose own
-    /// group commits balanced digits of its inner basis.
+    /// group commits balanced digits of its inner basis, within the stored
+    /// root source bound when the root's projected-L2 form carries one
+    /// ([`ProjectedL2Params::root_source_coeff_abs`]).
+    ///
+    /// [`ProjectedL2Params::root_source_coeff_abs`]: crate::ProjectedL2Params::root_source_coeff_abs
     fn own_source_abs(&self, predecessor_coeff_abs: Option<u64>) -> Result<u64, AkitaError> {
         match predecessor_coeff_abs {
             Some(witness_coeff_abs) => WitnessCoeffBound::Closed(witness_coeff_abs)
                 .committed_source(self.source_encoding)
                 .map(WitnessCoeffBound::abs),
-            None => inner_digit_abs(self.own_group()),
+            None => {
+                let digit = inner_digit_abs(self.own_group())?;
+                Ok(self
+                    .projected_l2
+                    .as_ref()
+                    .and_then(|stored| stored.root_source_coeff_abs)
+                    .map_or(digit, |bound| bound.min(digit)))
+            }
         }
+    }
+
+    /// Extension seam: projected L2 norm check (#538). The largest absolute
+    /// coefficient this root's own group commits for an honest source of
+    /// `contract`: the infinity norm of the source's digit planes at the
+    /// group's inner geometry ([`CommittedSourceContract::source_norms`]),
+    /// `1` for a unit one-hot source. A projected-L2 root stores it when it is
+    /// below the inner digit bound, and catalog admission refuses a stored
+    /// bound below it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`CommittedSourceContract::source_norms`], and
+    /// [`AkitaError::InvalidSetup`] when the bound overflows `u64`.
+    pub fn root_source_coeff_abs(
+        &self,
+        contract: CommittedSourceContract,
+    ) -> Result<u64, AkitaError> {
+        let own = self.own_group();
+        let digits = own.profile.inner.digits;
+        let logical_len = checked::pow2(own.profile.group.num_vars())
+            .and_then(|len| len.checked_mul(own.profile.group.num_polynomials()))
+            .ok_or_else(|| AkitaError::InvalidSetup("source length overflow".into()))?;
+        let norms = contract.source_norms(
+            digits.log_basis,
+            digits.num_digits,
+            own.profile.inner.matrix.ring_dimension(),
+            logical_len,
+        )?;
+        u64::try_from(norms.fold_witness.infinity_norm())
+            .map_err(|_| AkitaError::InvalidSetup("root source bound overflows u64".into()))
+    }
+
+    /// Extension seam: projected L2 norm check (#538). The root source bound
+    /// a projected-L2 root over `contract` stores: the honest bound
+    /// [`Self::root_source_coeff_abs`] where it is below the inner digit
+    /// bound, and `None` where the inner digit bound is the tighter.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::root_source_coeff_abs`], and
+    /// [`AkitaError::InvalidSetup`] when the inner radix has no balanced
+    /// digit bound.
+    pub fn stored_root_source_coeff_abs(
+        &self,
+        contract: CommittedSourceContract,
+    ) -> Result<Option<u64>, AkitaError> {
+        let bound = self.root_source_coeff_abs(contract)?;
+        Ok((bound < inner_digit_abs(self.own_group())?).then_some(bound))
     }
 
     /// Largest `group_bound(group, source_coeff_abs)` over the groups of this

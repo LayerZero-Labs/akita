@@ -22,6 +22,10 @@ const DESCRIPTOR_TAG: &[u8] = b"akita-projected-l2-v1";
 /// unshifted form's filter byte is 0 or 1, so the two never encode alike.
 const SHIFTS_PRESENT_OFFSET: u8 = 2;
 
+/// The offset a form storing a root source bound adds to its descriptor's
+/// filter byte, which its shift flags and the bound follow.
+const SOURCE_BOUND_PRESENT_OFFSET: u8 = 4;
+
 /// Committed cells a stored piece covers.
 ///
 /// The level's fold-digit count `δ` fixes how its response is covered: at
@@ -256,12 +260,23 @@ pub struct ProjectedL2Params {
     /// Omitted in text formats when the level shifts nothing, and read as no
     /// shift when absent.
     pub shifts: ProjectedShifts,
+    /// The bound on a root's committed source coefficients, below its inner
+    /// digit bound, that the root's response and cell bounds read
+    /// ([`CommittedGroupParams::root_source_coeff_abs`]); `None` on every
+    /// level that reads its inner digit bound. Catalog admission refuses a
+    /// bound below the configuration's source contract
+    /// (`ValidatedScheduleCatalog::validate_source_contract`). Omitted when
+    /// absent, so a form without it keeps its bytes.
+    ///
+    /// [`CommittedGroupParams::root_source_coeff_abs`]: crate::CommittedGroupParams::root_source_coeff_abs
+    pub root_source_coeff_abs: Option<u64>,
 }
 
 /// The binary form's tail, in its challenge-filter position.
 /// [`Self::Unfiltered`] and [`Self::Certified`] encode as the
 /// [`ChallengeFilter`] they name; the third state adds the level's shifts, so
-/// an unshifted form encodes as it would without them.
+/// an unshifted form encodes as it would without them; the fourth adds a
+/// root source bound, so a form without one encodes as it would without it.
 ///
 /// Variants are append-only.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -273,29 +288,60 @@ enum BinaryFormTail {
         challenge_filter: ChallengeFilter,
         shifts: ProjectedShifts,
     },
+    SourceBounded {
+        challenge_filter: ChallengeFilter,
+        shifts: ProjectedShifts,
+        root_source_coeff_abs: u64,
+    },
 }
 
+/// The fields a binary form's tail carries.
+type TailFields = (ChallengeFilter, ProjectedShifts, Option<u64>);
+
 impl BinaryFormTail {
-    fn new(challenge_filter: ChallengeFilter, shifts: ProjectedShifts) -> Self {
-        match (challenge_filter, shifts.is_none()) {
-            (ChallengeFilter::Unfiltered, true) => Self::Unfiltered,
-            (ChallengeFilter::Certified, true) => Self::Certified,
-            (challenge_filter, false) => Self::Shifted {
+    fn new(
+        challenge_filter: ChallengeFilter,
+        shifts: ProjectedShifts,
+        root_source_coeff_abs: Option<u64>,
+    ) -> Self {
+        match (challenge_filter, shifts.is_none(), root_source_coeff_abs) {
+            (challenge_filter, _, Some(root_source_coeff_abs)) => Self::SourceBounded {
+                challenge_filter,
+                shifts,
+                root_source_coeff_abs,
+            },
+            (ChallengeFilter::Unfiltered, true, None) => Self::Unfiltered,
+            (ChallengeFilter::Certified, true, None) => Self::Certified,
+            (challenge_filter, false, None) => Self::Shifted {
                 challenge_filter,
                 shifts,
             },
         }
     }
 
-    /// `None` for a shifted tail that shifts nothing, which no form encodes.
-    fn split(self) -> Option<(ChallengeFilter, ProjectedShifts)> {
+    /// `None` for a tail no form encodes: a shifted tail that shifts nothing,
+    /// or a root source bound of zero.
+    fn split(self) -> Option<TailFields> {
         match self {
-            Self::Unfiltered => Some((ChallengeFilter::Unfiltered, ProjectedShifts::default())),
-            Self::Certified => Some((ChallengeFilter::Certified, ProjectedShifts::default())),
+            Self::Unfiltered => Some((
+                ChallengeFilter::Unfiltered,
+                ProjectedShifts::default(),
+                None,
+            )),
+            Self::Certified => Some((ChallengeFilter::Certified, ProjectedShifts::default(), None)),
             Self::Shifted {
                 challenge_filter,
                 shifts,
-            } => (!shifts.is_none()).then_some((challenge_filter, shifts)),
+            } => (!shifts.is_none()).then_some((challenge_filter, shifts, None)),
+            Self::SourceBounded {
+                challenge_filter,
+                shifts,
+                root_source_coeff_abs,
+            } => (root_source_coeff_abs != 0).then_some((
+                challenge_filter,
+                shifts,
+                Some(root_source_coeff_abs),
+            )),
         }
     }
 }
@@ -308,7 +354,7 @@ impl serde::Serialize for ProjectedL2Params {
         use serde::ser::SerializeStruct;
 
         let text = serializer.is_human_readable();
-        let mut state = serializer.serialize_struct("ProjectedL2Params", 6)?;
+        let mut state = serializer.serialize_struct("ProjectedL2Params", 7)?;
         state.serialize_field("response_acceptance_cap", &self.response_acceptance_cap)?;
         state.serialize_field("response_log_basis", &self.response_log_basis)?;
         state.serialize_field("parts", &self.parts)?;
@@ -316,9 +362,14 @@ impl serde::Serialize for ProjectedL2Params {
         if !text {
             state.serialize_field(
                 "challenge_filter",
-                &BinaryFormTail::new(self.challenge_filter, self.shifts),
+                &BinaryFormTail::new(
+                    self.challenge_filter,
+                    self.shifts,
+                    self.root_source_coeff_abs,
+                ),
             )?;
             state.skip_field("shifts")?;
+            state.skip_field("root_source_coeff_abs")?;
             return state.end();
         }
         if self.challenge_filter.is_unfiltered() {
@@ -331,15 +382,19 @@ impl serde::Serialize for ProjectedL2Params {
         } else {
             state.serialize_field("shifts", &self.shifts)?;
         }
+        match self.root_source_coeff_abs {
+            Some(bound) => state.serialize_field("root_source_coeff_abs", &bound)?,
+            None => state.skip_field("root_source_coeff_abs")?,
+        }
         state.end()
     }
 }
 
 /// The stored fields, with `Filter` read in the `challenge_filter` position
-/// and `Shifts` in the `shifts` position.
+/// and `Tail` in the `shifts` and `root_source_coeff_abs` positions.
 #[derive(serde::Deserialize)]
 #[serde(rename = "ProjectedL2Params", deny_unknown_fields)]
-struct StoredForm<Filter, Shifts> {
+struct StoredForm<Filter, Shifts, Bound> {
     response_acceptance_cap: u128,
     response_log_basis: u32,
     parts: Vec<ProjectedPart>,
@@ -348,17 +403,19 @@ struct StoredForm<Filter, Shifts> {
     challenge_filter: Filter,
     #[serde(default)]
     shifts: Shifts,
+    #[serde(default)]
+    root_source_coeff_abs: Bound,
 }
 
-/// The binary form's empty `shifts` position, which reads no bytes.
+/// A binary form's empty position, which reads no bytes: the tail carries
+/// its field.
 #[derive(Default, serde::Deserialize)]
-struct NoBinaryShifts;
+struct InBinaryTail;
 
-impl<Filter, Shifts> StoredForm<Filter, Shifts> {
+impl<Filter, Shifts, Bound> StoredForm<Filter, Shifts, Bound> {
     fn into_params(
         self,
-        challenge_filter: ChallengeFilter,
-        shifts: ProjectedShifts,
+        (challenge_filter, shifts, root_source_coeff_abs): TailFields,
     ) -> ProjectedL2Params {
         ProjectedL2Params {
             response_acceptance_cap: self.response_acceptance_cap,
@@ -367,6 +424,7 @@ impl<Filter, Shifts> StoredForm<Filter, Shifts> {
             pieces: self.pieces,
             challenge_filter,
             shifts,
+            root_source_coeff_abs,
         }
     }
 }
@@ -374,15 +432,29 @@ impl<Filter, Shifts> StoredForm<Filter, Shifts> {
 impl<'de> serde::Deserialize<'de> for ProjectedL2Params {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if deserializer.is_human_readable() {
-            let stored = StoredForm::<ChallengeFilter, ProjectedShifts>::deserialize(deserializer)?;
-            let (filter, shifts) = (stored.challenge_filter, stored.shifts);
-            return Ok(stored.into_params(filter, shifts));
+            let stored = StoredForm::<ChallengeFilter, ProjectedShifts, Option<u64>>::deserialize(
+                deserializer,
+            )?;
+            if stored.root_source_coeff_abs == Some(0) {
+                return Err(serde::de::Error::custom("a root source bound of zero"));
+            }
+            let tail = (
+                stored.challenge_filter,
+                stored.shifts,
+                stored.root_source_coeff_abs,
+            );
+            return Ok(stored.into_params(tail));
         }
-        let mut stored = StoredForm::<BinaryFormTail, NoBinaryShifts>::deserialize(deserializer)?;
-        let (filter, shifts) = std::mem::take(&mut stored.challenge_filter)
+        let mut stored =
+            StoredForm::<BinaryFormTail, InBinaryTail, InBinaryTail>::deserialize(deserializer)?;
+        let tail = std::mem::take(&mut stored.challenge_filter)
             .split()
-            .ok_or_else(|| serde::de::Error::custom("a shifted form tail that shifts nothing"))?;
-        Ok(stored.into_params(filter, shifts))
+            .ok_or_else(|| {
+                serde::de::Error::custom(
+                "a form tail no form encodes: no shift in a shifted tail, or a zero source bound",
+            )
+            })?;
+        Ok(stored.into_params(tail))
     }
 }
 
@@ -502,6 +574,7 @@ impl ProjectedL2Params {
             pieces,
             challenge_filter,
             shifts: ProjectedShifts::default(),
+            root_source_coeff_abs: None,
         }))
     }
 
@@ -624,11 +697,17 @@ impl ProjectedL2Params {
             push_u128(bytes, piece.cap);
         }
         let filter = self.challenge_filter.descriptor_byte();
-        if self.shifts.is_none() {
-            bytes.push(filter);
-        } else {
-            bytes.push(SHIFTS_PRESENT_OFFSET + filter);
-            bytes.push(self.shifts.flags());
+        match (self.shifts.is_none(), self.root_source_coeff_abs) {
+            (true, None) => bytes.push(filter),
+            (false, None) => {
+                bytes.push(SHIFTS_PRESENT_OFFSET + filter);
+                bytes.push(self.shifts.flags());
+            }
+            (_, Some(bound)) => {
+                bytes.push(SOURCE_BOUND_PRESENT_OFFSET + filter);
+                bytes.push(self.shifts.flags());
+                push_u128(bytes, u128::from(bound));
+            }
         }
     }
 }
