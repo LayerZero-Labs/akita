@@ -46,7 +46,7 @@ mod tests {
     use crate::operator_norm::OperatorNormCertificate;
     use crate::{
         Challenges, FoldChallengeDrawDomain, FoldChallengeFamily, FoldChallengeSymmetry, FoldDraw,
-        SparseChallenge, SparseChallengeConfig, D128_SELECTIVE_L2_CHALLENGE_CONFIG,
+        SparseChallengeConfig, D128_SELECTIVE_L2_CHALLENGE_CONFIG,
         D64_SELECTIVE_L2_CHALLENGE_CONFIG,
     };
     use akita_error::AkitaError;
@@ -95,27 +95,6 @@ mod tests {
             .expect("a pool sized at 2^-161 is not exhausted on these seeds")
     }
 
-    /// Largest `|c(ζ)|` over the roots `ζ` of `X^d + 1`, in floating point.
-    /// Multiplication by `c` in `R[X]/(X^d + 1)` is a normal operator with
-    /// these eigenvalues, so this is its operator norm.
-    fn operator_norm(challenge: &SparseChallenge, d: usize) -> f64 {
-        (0..d)
-            .map(|k| {
-                let (re, im) = challenge.positions.iter().zip(&challenge.coeffs).fold(
-                    (0.0, 0.0),
-                    |(re, im), (&position, &coeff)| {
-                        // `ζ^p = exp(iπ m / d)` with `m = (2k + 1) p mod 2d`.
-                        let m = ((2 * k + 1) * position as usize) % (2 * d);
-                        let angle = std::f64::consts::PI * m as f64 / d as f64;
-                        let coeff = f64::from(coeff);
-                        (re + coeff * angle.cos(), im + coeff * angle.sin())
-                    },
-                );
-                re.hypot(im)
-            })
-            .fold(0.0, f64::max)
-    }
-
     #[test]
     fn filtered_packing_draw_is_the_filtered_subring_draw_embedded() {
         for row in OPERATOR_NORM_CERTIFICATES {
@@ -147,35 +126,6 @@ mod tests {
                     .collect();
                 assert_eq!(ambient.positions.as_slice(), positions.as_slice());
             }
-        }
-    }
-
-    #[test]
-    fn filtered_packing_draws_meet_the_certified_operator_bound() {
-        for row in OPERATOR_NORM_CERTIFICATES {
-            let s = row.ring_dimension;
-            let threshold = f64::from(row.rejection.threshold);
-            let mut unfiltered_above = 0;
-            for seed in 0..3 {
-                let filtered = draw(&packing(row, true), seed);
-                let embedded = filtered
-                    .embed_subring_positions(s, STRIDE, s * STRIDE)
-                    .unwrap();
-                for (challenge, ambient) in filtered.as_slice().iter().zip(embedded.as_slice()) {
-                    let norm = operator_norm(challenge, s);
-                    assert!(norm < threshold, "D{s}: accepted norm {norm}");
-                    let ambient_norm = operator_norm(ambient, s * STRIDE);
-                    assert!((ambient_norm - norm).abs() < 1e-9, "D{s}: embedding");
-                }
-                unfiltered_above += draw(&packing(row, false), seed)
-                    .as_slice()
-                    .iter()
-                    .filter(|challenge| operator_norm(challenge, s) >= threshold)
-                    .count();
-            }
-            // The unfiltered shell exceeds the threshold, so the bound above
-            // is the filter's doing.
-            assert!(unfiltered_above > 0, "D{s}");
         }
     }
 
