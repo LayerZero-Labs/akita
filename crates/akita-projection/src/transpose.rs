@@ -56,9 +56,7 @@
 //! below 1 MiB, plus each worker's unit buffers and accumulators. An upper
 //! layer whose rows fit one tile and whose selectors take at most 64 KiB
 //! streams instead in one pass on the calling thread, into a 64 KiB buffer,
-//! an 8 KiB limb tile and 256 decoded elements. A sampled point evaluation
-//! borrows the cores and contracts one group at a time through an 8 KiB limb
-//! tile.
+//! an 8 KiB limb tile and 256 decoded elements.
 //!
 //! **Slab evaluation.** [`PreparedTranspose`] shares the sampled cores,
 //! one top contraction (at most `512 * 2048` elements, 16 MiB), its encoding
@@ -76,8 +74,7 @@
 //! and one lane accumulator per cell of a run inside one fiber (at most
 //! 1 MiB), under 2 MiB in all. Other fields keep at most 512 fiber weights,
 //! 128 lookup tables, an 8 KiB limb tile and, when adding, one element per
-//! cell of a run. An owned [`TransposeEvaluator`] pays the shared storage
-//! cost for each instance.
+//! cell of a run.
 //!
 //! **Block folds.** [`TransposeFolds`] owns one worker's scratch and adds,
 //! while layer zero is bound, an equality table and one block's cell values
@@ -195,54 +192,14 @@ struct FieldScratch<F: Field + 'static> {
 }
 
 /// Stateful streaming evaluator for `(Pi^T lambda)[slab_start..slab_start + len]`
-/// using the sampled cores and per-layer scratch space.
+/// over a [`PreparedTranspose`]'s shared tables, with per-worker scratch.
 ///
-/// Prover fused-sumcheck loops should construct one [`TransposeEvaluator`] and
-/// stream consecutive slabs through [`Self::eval_slab`] to reuse the sampled
-/// cores, collapsed upper-layer weights, and per-fiber lookup tables.
+/// Streaming consecutive slabs through [`Self::eval_slab`] reuses the
+/// collapsed upper-layer weights and per-fiber lookup tables.
 pub struct TransposeEvaluator<F: Field + 'static, P = Projection> {
     projection: P,
     tables: Arc<Tables<F>>,
     scratch: Scratch<F>,
-}
-
-impl<F: Field + 'static> TransposeEvaluator<F> {
-    /// Create a streaming evaluator from a sampled [`Projection`] and weights `lambda`.
-    ///
-    /// # Errors
-    ///
-    /// - Returns [`AkitaError::InvalidSetup`] if the characteristic of `F` differs
-    ///   from the projection plan's modulus.
-    /// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != projection.plan().num_outputs()`.
-    pub fn new(projection: Projection, lambda: &[F]) -> Result<Self, AkitaError> {
-        check_eval_inputs(&projection.plan(), lambda)?;
-        let tables = Arc::new(Tables::new(&projection, lambda)?);
-        Ok(Self::with_tables(projection, tables))
-    }
-
-    /// Sample the projection from `seed` and create a [`TransposeEvaluator`].
-    ///
-    /// # Errors
-    ///
-    /// - Returns [`AkitaError::InvalidSetup`] if the characteristic of `F` differs
-    ///   from the plan's modulus.
-    /// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != plan.num_outputs()`.
-    pub fn from_seed(
-        plan: ProjectionPlan,
-        seed: [u8; 32],
-        lambda: &[F],
-    ) -> Result<Self, AkitaError> {
-        // Reject an incompatible field or boundary before sampling any cores.
-        check_eval_inputs(&plan, lambda)?;
-        Self::new(Projection::sample(plan, seed), lambda)
-    }
-
-    /// Underlying [`ProjectionPlan`].
-    #[inline]
-    #[must_use]
-    pub const fn plan(&self) -> ProjectionPlan {
-        self.projection.plan()
-    }
 }
 
 /// Public projection and upper-layer contraction shared by slab workers.
@@ -443,30 +400,6 @@ impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
         }
         Ok(())
     }
-}
-
-/// Evaluate a slab `(Pi^T lambda)[slab_start..slab_start + out.len()]` directly
-/// from `seed`. The evaluator avoids allocating a full-domain vector.
-///
-/// For streaming many consecutive slabs in a fused sumcheck, prefer reusing a
-/// single [`TransposeEvaluator`] so cores and upper-layer contractions are not
-/// recomputed per slab.
-///
-/// # Errors
-///
-/// - Returns [`AkitaError::InvalidSetup`] if the characteristic of `F` differs
-///   from the plan's modulus.
-/// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != plan.num_outputs()`
-///   or `slab_start + out.len() > plan.domain_len()`.
-pub fn eval_transpose_slab<F: Field + 'static>(
-    plan: &ProjectionPlan,
-    seed: [u8; 32],
-    lambda: &[F],
-    slab_start: usize,
-    out: &mut [F],
-) -> Result<(), AkitaError> {
-    let mut eval = TransposeEvaluator::from_seed(*plan, seed, lambda)?;
-    eval.eval_slab(slab_start, out)
 }
 
 #[cfg(test)]

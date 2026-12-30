@@ -7,7 +7,7 @@
 //!   integer-lift soundness and deterministic layer-by-layer `i64` bounds.
 //! - [`project_and_l2_sq_i32`]: forward pass directly on raw `&[i32]` inputs
 //!   fused with exact `B_z = sum z_a^2`.
-//! - [`TransposeEvaluator`], [`eval_transpose_slab`], and
+//! - [`transpose::PreparedTranspose`], [`TransposeEvaluator`], and
 //!   [`eval_transpose_at_point`]: streaming transpose evaluation for fused
 //!   sumchecks and verifier point evaluation in Akita's little-endian
 //!   multilinear bit order. The verifier avoids allocating a full-domain vector.
@@ -61,4 +61,4 @@ pub use plan::{
     HALF_Q128, MAX_HONEST_ABORT_BITS, MAX_LAYERS, MAX_NU_Z, MIN_NU_Z, Q128_MODULUS, Q64_MODULUS,
     RHO_LB_SHIFT, THREE_LAYER_MIN_NU_Z, TOPOLOGY_2L_4X_43_40, TOPOLOGY_3L_4X_43_43_40,
 };
-pub use transpose::{eval_transpose_at_point, eval_transpose_slab, TransposeEvaluator};
+pub use transpose::{eval_transpose_at_point, TransposeEvaluator};

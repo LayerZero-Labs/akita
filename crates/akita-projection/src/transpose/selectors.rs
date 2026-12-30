@@ -307,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn q64_ext2_sampled_and_streamed_point_evaluation_match_dense_column() {
+    fn q64_ext2_streamed_point_evaluation_matches_dense_column() {
         let seed = [73; 32];
         let plan = ProjectionPlan::select_for_modulus(Q64_MODULUS, 14, 300_000, 512, 40).unwrap();
         let projection = Projection::sample(plan, seed);
@@ -330,17 +330,13 @@ mod tests {
             .collect();
         let expected = Q64Ext2::dot_product(&lambda, &column);
         assert_eq!(
-            projection.eval_transpose_at_point(&lambda, &r).unwrap(),
-            expected
-        );
-        assert_eq!(
             eval_transpose_at_point(&plan, seed, &lambda, &r).unwrap(),
             expected
         );
     }
 
     #[test]
-    fn wide_generic_field_stream_matches_sampled_and_dense_column() {
+    fn wide_generic_field_stream_matches_dense_column() {
         type F = FpExt4<Prime64Offset59>;
         let plan = ProjectionPlan::select_for_modulus(Q64_MODULUS, 24, 300_000, 512, 40).unwrap();
         assert!(plan.radices()[0] >= 4096);
@@ -358,10 +354,6 @@ mod tests {
             .map(F::from_i128)
             .collect();
         let expected = F::dot_product(&lambda, &column);
-        assert_eq!(
-            projection.eval_transpose_at_point(&lambda, &point).unwrap(),
-            expected
-        );
         assert_eq!(
             eval_transpose_at_point(&plan, seed, &lambda, &point).unwrap(),
             expected
