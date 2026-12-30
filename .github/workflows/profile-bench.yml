@@ -106,13 +106,16 @@ jobs:
               onehot_fp128_multi_chunk_w2r2:29:1
               onehot_fp128_multi_chunk_w4r2:29:1
               onehot_fp128_multi_chunk_w8r2:29:1
-          # The projected-L2 schedule set's rows, each at its one shape.
+          # The projected-L2 schedule set's rows, each at its one shape. The
+          # set is priced for the current protocol, so the group builds
+          # without the dev protocol.
           - name: 8-projected-l2
             profile_feature: profile-ci-projected-l2
             cases: |
               dense_fp128_projected_l2:26:1
               onehot_fp128_projected_l2:30:1
               dense_fp64_projected_l2:26:1
+            current_protocol: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -154,8 +157,9 @@ jobs:
             core.exportVariable('AKITA_BENCH_SOURCE_SHA', pullRequest.head.sha);
             core.exportVariable('AKITA_BENCH_SOURCE_BRANCH', pullRequest.head.ref);
             // Pull requests into dev benchmark the dev protocol. The current
-            // protocol is benchmarked by pull requests into main.
-            if (pullRequest.base.ref === 'dev') {
+            // protocol is benchmarked by pull requests into main, and by a
+            // group whose schedules are priced for it.
+            if (pullRequest.base.ref === 'dev' && '${{ matrix.group.current_protocol }}' !== 'true') {
               core.exportVariable('AKITA_BENCH_PROTOCOL_FEATURE', 'dev-protocol');
             }
 
@@ -247,7 +251,8 @@ jobs:
           # artifacts at runtime from the checkout it was built in, which here is
           # this pull request's checkout at the same path. So reuse it only when
           # that checkout holds the merge base's schedule artifacts.
-          if ! git diff --quiet "$AKITA_BENCH_MERGE_BASE_SHA" -- artifacts/schedules; then
+          if ! git diff --quiet "$AKITA_BENCH_MERGE_BASE_SHA" -- artifacts/schedules \
+              artifacts/schedules-projected-l2; then
             echo "This checkout's schedule artifacts differ from the merge base; building it"
           elif (cd "$RUNNER_TEMP/bench-base" &&
               python3 scripts/cargo_feature_exists.py akita-pcs "$AKITA_BENCH_PROFILE_FEATURE"); then

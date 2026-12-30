@@ -51,11 +51,14 @@ def read_matrix_cases(path: Path) -> list[tuple[str, str, str]]:
     return cases
 
 
+def ref_has_path(ref: str, path: str) -> bool:
+    return bool(
+        subprocess.check_output(["git", "ls-tree", "--name-only", ref, "--", path], text=True).strip()
+    )
+
+
 def load_workloads(ref: str) -> list[dict]:
-    present = subprocess.check_output(
-        ["git", "ls-tree", "--name-only", ref, "--", WORKLOADS], text=True
-    ).strip()
-    if present:
+    if ref_has_path(ref, WORKLOADS):
         rows = json.loads(git_show(ref, WORKLOADS))
     else:
         # Frozen adapters for pre-contract drivers. An unknown old driver is
@@ -192,16 +195,17 @@ def resolve_baseline(merge_base_ref: str, case_specs: list[str]) -> dict[str, ob
         raise ValueError("duplicate benchmark cases")
     modes = merge_base_profile_modes(merge_base_ref)
     workloads = load_workloads(merge_base_ref)
+    head_families = {
+        (row["mode"], row["setup_mode"]): row["family"]
+        for row in json.loads(Path(WORKLOADS).read_text())
+    }
     keys = set()
     for path in (CATALOG, PROJECTED_L2_CATALOG):
-        try:
-            text = git_show(merge_base_ref, path)
-        except subprocess.CalledProcessError:
-            # A merge base older than the projected-L2 set has no such catalog.
-            if path == CATALOG:
-                raise
+        # A merge base without the projected-L2 set (any `main` commit, or
+        # `dev` before it) has no projected-L2 catalog.
+        if path == PROJECTED_L2_CATALOG and not ref_has_path(merge_base_ref, path):
             continue
-        table = csv.DictReader(io.StringIO(text), delimiter="\t")
+        table = csv.DictReader(io.StringIO(git_show(merge_base_ref, path)), delimiter="\t")
         if not {"family", "logical_key", "lookup_key_digest"}.issubset(table.fieldnames or []):
             raise ValueError("invalid merge-base catalog header")
         for row in table:
@@ -226,6 +230,11 @@ def resolve_baseline(merge_base_ref: str, case_specs: list[str]) -> dict[str, ob
             elif any(row[key] is not None and value not in row[key] for key, value in
                      (("num_vars", case.num_vars), ("num_polys", case.num_polys))):
                 reason = "merge-base driver does not accept this workload shape"
+            elif row["family"] != head_families.get((case.mode, case.setup_mode)):
+                reason = (
+                    f"merge-base mode {case.mode} reads family {row['family']}, head reads "
+                    f"{head_families.get((case.mode, case.setup_mode))}"
+                )
             else:
                 family = row["family"]
                 final_np = row["final_polys"] if row["precommitted"] else case.num_polys

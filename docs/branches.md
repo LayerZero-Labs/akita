@@ -179,6 +179,8 @@ scripts/generate-schedule-artifacts.sh --projected-l2 --catalog-snapshot artifac
 
 The CI job `test-projected-l2-drift` runs the trusted-artifact guard on the
 set, regenerates it against its snapshot, and checks its modeled SIS cost.
+The profile benchmark's `8-projected-l2` group proves the set's rows, and it
+builds without `dev-protocol` on pull requests into `dev` too.
 
 ## Keep `dev` close to `main`
 

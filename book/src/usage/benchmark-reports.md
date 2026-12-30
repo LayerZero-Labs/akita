@@ -60,7 +60,9 @@ dimensions at each level.
 The `_projected_l2` cases prove the rows of the projected-L2 schedule set,
 `artifacts/schedules-projected-l2/`, under the projected L2 norm check (#538).
 The set holds one row per family, so each case runs at that row's shape. The
-group builds with `profile-ci-projected-l2`, which enables `projected-l2`.
+group builds with `profile-ci-projected-l2`, which enables `projected-l2`. The
+set is priced for the current protocol, so the group builds without
+`dev-protocol` on pull requests into `dev` as well.
 
 ## Work performed by one sample
 

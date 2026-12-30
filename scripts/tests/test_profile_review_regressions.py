@@ -34,6 +34,10 @@ class RuntimeContractTests(unittest.TestCase):
             mock.patch.object(policy, "merge_base_profile_modes",
                               return_value={row["mode"] for row in rows}),
             mock.patch.object(policy, "git_show", return_value=catalog),
+            mock.patch.object(
+                policy, "ref_has_path",
+                side_effect=lambda ref, path: path != policy.PROJECTED_L2_CATALOG,
+            ),
         ):
             return policy.resolve_baseline("fixture", cases)
 

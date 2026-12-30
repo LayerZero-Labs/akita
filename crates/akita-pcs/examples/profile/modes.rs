@@ -3,7 +3,8 @@
     allow(dead_code)
 )]
 
-mod planned;
+#[cfg(feature = "projected-l2")]
+mod projected_l2;
 
 use crate::report::print_layout;
 use crate::workload::{
@@ -262,23 +263,18 @@ const PROFILE_SELECTED_MODES: &[ProfileMode] = &[
     },
     #[cfg(feature = "profile-ci-projected-l2")]
     ProfileMode {
-        name: "dense_fp128_planned",
-        run: planned::run_profile_dense_fp128_planned,
-    },
-    #[cfg(feature = "profile-ci-projected-l2")]
-    ProfileMode {
         name: "dense_fp128_projected_l2",
-        run: planned::run_profile_dense_fp128_projected_l2,
-    },
-    #[cfg(feature = "profile-ci-projected-l2")]
-    ProfileMode {
-        name: "onehot_fp128_planned",
-        run: planned::run_profile_onehot_fp128_planned,
+        run: projected_l2::run_profile_dense_fp128_projected_l2,
     },
     #[cfg(feature = "profile-ci-projected-l2")]
     ProfileMode {
         name: "onehot_fp128_projected_l2",
-        run: planned::run_profile_onehot_fp128_projected_l2,
+        run: projected_l2::run_profile_onehot_fp128_projected_l2,
+    },
+    #[cfg(feature = "profile-ci-projected-l2")]
+    ProfileMode {
+        name: "dense_fp64_projected_l2",
+        run: projected_l2::run_profile_dense_fp64_projected_l2,
     },
 ];
 
@@ -339,21 +335,20 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
         name: "onehot_fp64",
         run: run_profile_onehot_fp64,
     },
-    ProfileMode {
-        name: "dense_fp128_planned",
-        run: planned::run_profile_dense_fp128_planned,
-    },
+    #[cfg(feature = "projected-l2")]
     ProfileMode {
         name: "dense_fp128_projected_l2",
-        run: planned::run_profile_dense_fp128_projected_l2,
+        run: projected_l2::run_profile_dense_fp128_projected_l2,
     },
-    ProfileMode {
-        name: "onehot_fp128_planned",
-        run: planned::run_profile_onehot_fp128_planned,
-    },
+    #[cfg(feature = "projected-l2")]
     ProfileMode {
         name: "onehot_fp128_projected_l2",
-        run: planned::run_profile_onehot_fp128_projected_l2,
+        run: projected_l2::run_profile_onehot_fp128_projected_l2,
+    },
+    #[cfg(feature = "projected-l2")]
+    ProfileMode {
+        name: "dense_fp64_projected_l2",
+        run: projected_l2::run_profile_dense_fp64_projected_l2,
     },
 ];
 
@@ -386,12 +381,11 @@ const EXCLUDED_FROM_ALL_SWEEP: &[&str] = &[
     "onehot_fp32",
     "dense_fp64",
     "onehot_fp64",
-    // Each run plans its schedule in process, which takes seconds to tens of
-    // seconds. The projected-L2 modes also need the `projected-l2` feature.
-    "dense_fp128_planned",
+    // The projected-L2 set's rows, each at its one shape, under the
+    // `projected-l2` feature.
     "dense_fp128_projected_l2",
-    "onehot_fp128_planned",
     "onehot_fp128_projected_l2",
+    "dense_fp64_projected_l2",
 ];
 
 const SMALL_FIELD_SCHEDULE_SOURCE: &str = "generated schedule catalog";

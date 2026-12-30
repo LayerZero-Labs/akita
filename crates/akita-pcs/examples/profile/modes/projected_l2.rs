@@ -4,9 +4,9 @@
 //! shipped row. The set holds one row per family, so each mode runs at that
 //! row's shape alone.
 
-use super::{fp128_prime_label, resolve_layout, run_dense_mode, F};
+use super::{fp128_prime_label, resolve_layout, F};
 use crate::report::print_layout;
-use crate::workload::{onehot_k_for_num_vars, run_onehot};
+use crate::workload::{onehot_k_for_num_vars, run_dense_for, run_onehot};
 use akita_config::proof_optimized::fp64;
 use akita_config::proof_optimized::projected_l2::{
     Fp128DenseProjectedL2, Fp128OneHotProjectedL2, Fp64DenseProjectedL2,
@@ -16,9 +16,12 @@ use akita_params::{
     ChunkedWitnessCfg, PolynomialGroupLayout, ScheduleLookupKey, PROJECTED_L2_SCHEDULE_ARTIFACT_SET,
 };
 use akita_pcs::AkitaCommitmentScheme;
-use akita_serialization::{AkitaSerialize, Valid};
+use akita_serialization::{AkitaDeserialize, AkitaSerialize, Valid};
 use akita_types::FpExtEncoding;
-use jolt_field::{CanonicalEncoding, ExtField, Field, Fold, PseudoMersenne, Ring, Unreduced};
+use jolt_field::{
+    CanonicalBytes, CanonicalEncoding, ExtField, Field, Fold, PseudoMersenne, Ring, Unreduced,
+    WithCommitAccumulator,
+};
 
 /// `Cfg`'s scheme over its checked-in projected-L2 set row.
 fn set_scheme<Cfg>() -> AkitaCommitmentScheme<Cfg>
@@ -37,6 +40,40 @@ where
     )
 }
 
+/// Profiles one dense polynomial of `nv` variables on `scheme`'s singleton
+/// row.
+fn run_set_dense<FF, const D: usize, Cfg: CommitmentConfig<Field = FF>>(
+    scheme: &AkitaCommitmentScheme<Cfg>,
+    label: &str,
+    title: &str,
+    nv: usize,
+) where
+    FF: CanonicalEncoding
+        + CanonicalBytes
+        + Field
+        + Ring
+        + PseudoMersenne
+        + Unreduced
+        + WithCommitAccumulator
+        + Valid
+        + AkitaDeserialize<Context = ()>
+        + AkitaSerialize
+        + 'static,
+    Cfg::ExtField: ExtField<FF> + FpExtEncoding<FF> + Unreduced + Fold + AkitaSerialize + Valid,
+{
+    let group = PolynomialGroupLayout::singleton(nv);
+    let plan = scheme
+        .schedules()
+        .resolve_key(&ScheduleLookupKey::single(group))
+        .expect("projected-L2 dense row")
+        .schedule()
+        .clone();
+    let layout = plan.root.params.clone();
+    tracing::info!("{}", title);
+    print_layout(&layout, 1, Cfg::decomposition().field_bits()).expect("profile B geometry");
+    run_dense_for::<FF, D, Cfg>(scheme, label, nv, &layout, Some(&plan), true);
+}
+
 pub(super) fn run_profile_dense_fp128_projected_l2(nv: usize, num_polys: usize) {
     type Cfg = Fp128DenseProjectedL2;
     let label = "dense_fp128_projected_l2";
@@ -47,9 +84,9 @@ pub(super) fn run_profile_dense_fp128_projected_l2(nv: usize, num_polys: usize) 
         fp128_prime_label()
     );
     match resolve_layout(scheme.schedules(), PolynomialGroupLayout::singleton(nv)).d_a() {
-        256 => run_dense_mode::<F, 256, Cfg>(&scheme, label, &title, nv),
-        512 => run_dense_mode::<F, 512, Cfg>(&scheme, label, &title, nv),
-        1024 => run_dense_mode::<F, 1024, Cfg>(&scheme, label, &title, nv),
+        256 => run_set_dense::<F, 256, Cfg>(&scheme, label, &title, nv),
+        512 => run_set_dense::<F, 512, Cfg>(&scheme, label, &title, nv),
+        1024 => run_set_dense::<F, 1024, Cfg>(&scheme, label, &title, nv),
         dimension => panic!("{label} profile does not compile ring dimension D={dimension}"),
     }
 }
@@ -84,5 +121,5 @@ pub(super) fn run_profile_dense_fp64_projected_l2(nv: usize, num_polys: usize) {
     let scheme = set_scheme::<Cfg>();
     let title =
         format!("=== {label} (fp64, adaptive ring dimensions, projected-L2 schedule set) ===");
-    run_dense_mode::<fp64::Field, 256, Cfg>(&scheme, label, &title, nv);
+    run_set_dense::<fp64::Field, 256, Cfg>(&scheme, label, &title, nv);
 }
