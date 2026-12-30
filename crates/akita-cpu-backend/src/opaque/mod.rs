@@ -73,7 +73,6 @@ pub(crate) use contracts::{
     TerminalFoldResponseKernel,
 };
 pub use decompose_fold::DecomposeFoldWitness;
-pub(crate) use decompose_fold::{sparse_challenge_norms, FoldAccumulatorRanges, FoldResponse};
 pub(crate) use eor_plans::{
     PreparedWitnessOpening, ValidatedWitnessEorPlan, ValidatedWitnessOpeningPlan,
 };
@@ -992,8 +991,8 @@ pub(crate) use witness_build::{
     fold_coefficient_packing_group, materialize_coefficient_packing_d_input,
     materialize_compression_witness, multi_group_quotient_calls, quotient_decomposition_calls,
     reset_multi_group_quotient_calls, reset_quotient_decomposition_calls, CompressionSourceId,
-    CompressionSourceWitness, CompressionWitnessMaterialization, OpeningDigits,
-    RelationDQuotientWitness, RingRelationGroupWitness,
+    CompressionSourceWitness, CompressionWitnessMaterialization, RelationDQuotientWitness,
+    RingRelationGroupWitness,
 };
 
 pub(crate) mod fold;

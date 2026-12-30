@@ -15,9 +15,7 @@ use crate::opaque::{
 };
 
 use super::DecomposeFoldWitness;
-use crate::opaque::{
-    OpeningDigits, RelationDQuotientWitness, RingRelationGroupWitness, RingRelationWitness,
-};
+use crate::opaque::{RelationDQuotientWitness, RingRelationGroupWitness, RingRelationWitness};
 use crate::AkitaProverSetup;
 use akita_algebra::{poly::multilinear_eval, CyclotomicRing, EqPolynomial};
 use akita_challenges::{Challenges, FoldChallengeDistribution, SparseChallenge};
@@ -156,14 +154,12 @@ fn reduced_group_witness(
             1,
             params.witness_chunk.num_chunks,
         ),
-        OpeningDigits::I8(
-            DigitBlocks::new(
-                vec![-1; e_planes * REDUCED_D],
-                vec![group_params.num_digits_open(); blocks],
-                REDUCED_D,
-            )
-            .expect("E digits"),
+        DigitBlocks::new(
+            vec![-1; e_planes * REDUCED_D],
+            vec![group_params.num_digits_open(); blocks],
+            REDUCED_D,
         )
+        .expect("E digits")
         .into(),
         RingVec::from_coeffs_with_ring_dim(vec![ReducedF::zero(); blocks * REDUCED_D], REDUCED_D)
             .expect("folded opening")

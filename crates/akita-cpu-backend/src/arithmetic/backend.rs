@@ -174,16 +174,6 @@ where
         digit_vectors: &[&[[i8; D]]],
         log_basis: u32,
     ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>;
-
-    /// Negacyclic mat-vec rows of one vector of balanced 16-bit digits of
-    /// radix `2^log_basis`, by the exact signed-`i16` product.
-    fn digit_rows_i16<const D: usize>(
-        &self,
-        prepared: &Self::PreparedSetup,
-        row_len: usize,
-        digits: &[[i16; D]],
-        log_basis: u32,
-    ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError>;
 }
 
 /// Cyclic digit mat-vec operations needed by ring-switch relation code.

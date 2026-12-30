@@ -58,7 +58,7 @@ impl SquareSetCells {
                     || *plane >= planes.count()
                 {
                     return Err(AkitaError::UnsupportedSchedule(
-                        "a projected L2 plane whose span is not aligned to its plane period".into(),
+                        "a projected L2 plane off its fold digits or plane period".into(),
                     ));
                 }
                 let low = planes.width().trailing_zeros() as usize;
@@ -234,15 +234,18 @@ mod tests {
     }
 
     #[test]
-    fn a_plane_off_its_period_is_refused() {
-        let cells = SquareSetCells::Plane {
-            span: 4..36,
-            plane: 1,
-            planes: ResponsePlanes::new(GadgetDigits::new(3, 2), 4).unwrap(),
-        };
-        assert!(matches!(
-            cells.indicator_at(&[F::from_u64(3); 6]),
-            Err(AkitaError::UnsupportedSchedule(_))
-        ));
+    fn a_plane_off_its_period_or_its_fold_digits_is_refused() {
+        let planes = ResponsePlanes::new(GadgetDigits::new(3, 2), 4).unwrap();
+        for (span, plane) in [(4..36, 1), (0..32, 2)] {
+            let cells = SquareSetCells::Plane {
+                span,
+                plane,
+                planes,
+            };
+            assert!(matches!(
+                cells.indicator_at(&[F::from_u64(3); 6]),
+                Err(AkitaError::UnsupportedSchedule(_))
+            ));
+        }
     }
 }

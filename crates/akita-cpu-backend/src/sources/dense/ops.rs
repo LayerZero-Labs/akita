@@ -4,7 +4,7 @@
 //! a method const generic and views the flat coefficients at kernel entry.
 
 use super::poly::DensePoly;
-use crate::opaque::FoldResponse;
+use crate::opaque::DecomposeFoldWitness;
 use crate::sources::block_digits::{CachedDigits, DigitShape, LiveRings};
 use crate::sources::poly_helpers::{element_partitioned_decompose_fold, SignedDigitBasis};
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
@@ -38,7 +38,7 @@ where
         num_positions_per_block: usize,
         num_digits: usize,
         log_basis: u32,
-    ) -> Result<Vec<FoldResponse>, AkitaError> {
+    ) -> Result<Vec<DecomposeFoldWitness>, AkitaError> {
         validate_digit_shape(num_digits, log_basis)?;
         let coeffs = self.nonzero_ring_coeffs::<D>()?;
         let shape = DigitShape {
@@ -147,7 +147,7 @@ where
         num_positions_per_block: usize,
         num_digits: usize,
         log_basis: u32,
-    ) -> Result<FoldResponse, AkitaError> {
+    ) -> Result<DecomposeFoldWitness, AkitaError> {
         self.decompose_fold_chunked::<D>(
             challenges,
             std::slice::from_ref(&(0..challenges.len())),

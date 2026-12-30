@@ -388,19 +388,6 @@ impl NttExecutionRequirements {
     ) -> Result<(), AkitaError> {
         let open = &params.open().matrix;
         let extent = matrix_extent(open.output_rank(), open.input_width())?;
-        let log_basis = params.open().digits.log_basis;
-        let reduced_domain =
-            match crate::validation::signed_digit_kernel_for_setup(log_basis, "for the D product")?
-            {
-                akita_params::SignedDigitKernel::I8 => NttTransformDomain::Negacyclic,
-                akita_params::SignedDigitKernel::I16 => NttTransformDomain::ExactNegacyclicI16 {
-                    width: open.input_width(),
-                    rhs_abs_bound: akita_params::balanced_signed_digit_abs_bound(log_basis)
-                        .ok_or_else(|| {
-                            AkitaError::InvalidSetup("invalid signed digit basis".into())
-                        })?,
-                },
-            };
         self.add_matrix(
             level,
             NttOperationCluster::RingSwitch,
@@ -408,7 +395,7 @@ impl NttExecutionRequirements {
                 open.ring_dimension(),
                 open.output_rank(),
                 open.input_width(),
-                reduced_domain,
+                NttTransformDomain::Negacyclic,
             )?,
             extent,
         )?;

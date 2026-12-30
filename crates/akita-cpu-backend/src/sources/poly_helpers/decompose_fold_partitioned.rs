@@ -23,9 +23,7 @@ use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field};
 use std::ops::Range;
 
-use crate::opaque::{
-    sparse_challenge_norms, DecomposeFoldWitness, FoldAccumulatorRanges, FoldResponse,
-};
+use crate::opaque::DecomposeFoldWitness;
 use crate::sources::block_digits::{
     BlockDigits, DigitPlaneSet, DigitPlanes, DigitShape, LiveRings,
 };
@@ -529,47 +527,25 @@ impl<const D: usize> FoldAccumulator<'_, D> {
     }
 }
 
-/// One response per block range of `chunk_ranges`, exact in any width.
-///
-/// The `i32` accumulators run over each range whole when
-/// [`FoldAccumulatorRanges`] certifies it, and over its parts otherwise.
+/// One response per block range of `chunk_ranges`.
 pub(crate) fn element_partitioned_decompose_fold<S: BlockDigits<D>, const D: usize>(
     source: &S,
     challenges: &[SparseChallenge],
     chunk_ranges: &[Range<usize>],
     num_positions_per_block: usize,
     shape: DigitShape,
-) -> Result<Vec<FoldResponse>, AkitaError> {
-    let accumulator_ranges = FoldAccumulatorRanges::certify::<D>(
-        chunk_ranges,
-        1,
-        source.digit_abs_bound(shape),
-        |blocks| {
-            challenges
-                .get(blocks.clone())
-                .map(sparse_challenge_norms)
-                .ok_or_else(|| {
-                    AkitaError::InvalidInput("fold chunk range exceeds the challenges".into())
-                })
-        },
-    )?;
-    let rows = element_partitioned_decompose_fold_with_tiling(
+) -> Result<Vec<DecomposeFoldWitness>, AkitaError> {
+    Ok(element_partitioned_decompose_fold_with_tiling(
         source,
         challenges,
-        accumulator_ranges
-            .as_ref()
-            .map_or(chunk_ranges, FoldAccumulatorRanges::parts),
+        chunk_ranges,
         num_positions_per_block,
         shape,
         None,
-    )?;
-    match accumulator_ranges {
-        None => Ok(rows
-            .into_iter()
-            .map(FoldResponse::from_centered_rows)
-            .collect()),
-        Some(accumulator_ranges) => accumulator_ranges.combine(rows),
-    }
+    )?
+    .into_iter()
+    .map(DecomposeFoldWitness::from_centered_rows)
+    .collect())
 }
 
 fn element_partitioned_decompose_fold_with_tiling<S: BlockDigits<D>, const D: usize>(
@@ -702,8 +678,7 @@ pub fn balanced_ring_decompose_fold_partitioned<F: Field + CanonicalEncoding, co
         },
     )?
     .pop()
-    .ok_or_else(|| AkitaError::Internal("partitioned fold omitted its output".into()))?
-    .into_narrow()
+    .ok_or_else(|| AkitaError::Internal("partitioned fold omitted its output".into()))
 }
 
 #[cfg(test)]
@@ -951,12 +926,7 @@ mod tests {
                 });
                 let case = format!("degree {D}, {terms} terms, {threads} workers");
                 assert_eq!(
-                    got.unwrap()
-                        .pop()
-                        .unwrap()
-                        .into_narrow()
-                        .unwrap()
-                        .centered_coeffs_owned::<D>(),
+                    got.unwrap().pop().unwrap().centered_coeffs_owned::<D>(),
                     expected,
                     "{case}"
                 );
@@ -1311,8 +1281,6 @@ mod tests {
                 .unwrap()
                 .pop()
                 .unwrap()
-                .into_narrow()
-                .unwrap()
                 .centered_coeffs_owned::<D>();
                 assert_eq!(got, expected, "D={D} {label}");
 
@@ -1357,8 +1325,6 @@ mod tests {
                     )
                     .unwrap()
                     .pop()
-                    .unwrap()
-                    .into_narrow()
                     .unwrap()
                     .centered_coeffs_owned::<D>();
                     assert_eq!(got, packed_got, "D={D} i16 vs 8-bit path");
