@@ -287,6 +287,7 @@ fn incoming_width_guard_preserves_the_unpruned_complete_winner() {
             .projected_l2
             .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         projected_l2_replay: None,
+        level_path: None,
     };
     let state = SuffixState {
         level: 1,
@@ -673,6 +674,7 @@ fn contracting_chunk_pruning_preserves_consumer_widths_in_both_orders() {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
             projected_l2_replay: None,
+            level_path: None,
         };
         let state = SuffixState {
             level: 1,

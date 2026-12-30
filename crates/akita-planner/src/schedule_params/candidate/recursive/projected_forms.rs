@@ -26,8 +26,9 @@ const MAX_CACHED_WEIGHT: usize = 1 << 19;
 /// the relation modes searched. No form reads the request's source moment
 /// (`projected_forms_do_not_read_the_source_moment` pins it), and eligibility
 /// reads only whether a projected-L2 level precedes the level and whether a
-/// layout guide constrains it. The policy and the offer are the search's own,
-/// fixed for one cache. The chunk shape is the suffix memo's own.
+/// layout guide constrains it. The policy is the search's own, and so is the
+/// offer of every request entered: a request offered no forms is refused
+/// first. The chunk shape is the suffix memo's own.
 #[derive(PartialEq, Eq, Hash)]
 struct ProjectedFormsKey {
     payload_mode: CommitmentPayloadMode,

@@ -30,6 +30,7 @@ use akita_schedules::planner_support::{
 
 mod candidates;
 mod frontier;
+mod level_path;
 mod precommit_openings;
 mod prune;
 mod search;
@@ -40,6 +41,8 @@ mod terminal;
 #[cfg(test)]
 pub(super) use candidates::state_allows_terminal_seed;
 use frontier::{consider_child_suffixes, price_child_edge, ProjectedFrontier, Projection};
+use level_path::ListedFold;
+pub(crate) use level_path::{EveryLevelBeam, LevelPath};
 #[cfg(all(test, feature = "catalog-gen"))]
 pub(super) use precommit_openings::packing_precommit_opening_products;
 pub(crate) use precommit_openings::MAX_PRECOMMIT_OPENING_PRODUCTS;
@@ -747,15 +750,21 @@ fn complete_root_bound_is_strictly_worse(
         .any(|candidate| lower_bound.is_strictly_worse_than(candidate.metrics()))
 }
 
-fn complete_root_setup_bound_is_strictly_worse(
+/// Whether the search skips a complete root whose direct edge is bounded
+/// below by `lower_bound`, against a complete schedule of `incumbent`
+/// metrics: under an envelope-first policy its padded setup envelope is
+/// larger, or, without recursive setup planning, which could still offload
+/// its setup, its bound is strictly worse.
+fn complete_root_is_skipped(
+    policy: &PlannerPolicy,
     lower_bound: CompleteObjectiveBound,
-    frontier: &ProjectedFrontier,
+    incumbent: super::CandidateMetrics,
 ) -> bool {
-    frontier
-        .by_parent_cost
-        .values()
-        .flat_map(frontier::ProjectedObjectiveChoices::setup_candidates)
-        .any(|candidate| lower_bound.setup_envelope_is_strictly_worse_than(candidate.metrics()))
+    (matches!(
+        policy.selection_policy,
+        crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
+    ) && lower_bound.setup_envelope_is_strictly_worse_than(incumbent))
+        || (!policy.recursive_setup_planning && lower_bound.is_strictly_worse_than(incumbent))
 }
 
 fn direct_edge_bound_is_strictly_worse(

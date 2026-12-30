@@ -676,20 +676,21 @@ impl<'a> CandidateDomain<'a> {
         };
         let require_child_fold =
             root_level_key.is_some_and(|root_key| !root_key.precommitteds.is_empty());
-        let projected_opening_basis_range = match (policy.projected_l2, ctx.projected_l2_offer) {
-            (Some(placement), Some(offer))
-                if guided_bases.is_none() && offer.offers_at(state.level) =>
-            {
-                let (min, max) = placement.opening_basis_range;
-                let min = if offer.chains() {
-                    min
-                } else {
-                    min.max(state.current_lb)
-                };
-                Some(min..=max)
-            }
-            _ => None,
-        };
+        let projected_opening_basis_range =
+            match (policy.projected_l2, ctx.projected_l2_offer_at(state)) {
+                (Some(placement), Some(offer))
+                    if guided_bases.is_none() && offer.offers_at(state.level) =>
+                {
+                    let (min, max) = placement.opening_basis_range;
+                    let min = if offer.chains() {
+                        min
+                    } else {
+                        min.max(state.current_lb)
+                    };
+                    Some(min..=max)
+                }
+                _ => None,
+            };
 
         Ok(Self {
             root_level_key,
@@ -785,7 +786,7 @@ impl<'a> CandidateDomain<'a> {
                         source_moment: state.source_moment,
                         relation_traversal_order: ctx.relation_traversal_order,
                         projected_ancestor: state.projected,
-                        projected_l2_offer: ctx.projected_l2_offer,
+                        projected_l2_offer: ctx.projected_l2_offer_at(state),
                         guide,
                     };
                     let relation_domain = state
@@ -1057,6 +1058,7 @@ mod tests {
                 crate::schedule_params::ProjectedL2Offer::placed(placement.levels)
             }),
             projected_l2_replay: None,
+            level_path: None,
         };
         for level in [0, 1, 2, 3] {
             for relation_phase in [
@@ -1151,6 +1153,7 @@ mod tests {
             projected_l2_route: ProjectedL2Route::Offered,
             projected_l2_offer: Some(ProjectedL2Offer::placed(placement.levels)),
             projected_l2_replay: None,
+            level_path: None,
         };
         let ceiling = CommitmentRingDims {
             inner: 512,

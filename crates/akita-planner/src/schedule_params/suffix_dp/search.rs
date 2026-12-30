@@ -161,7 +161,7 @@ fn price_planned_fold_candidate(
     guide: Option<(CompleteObjectiveBound, usize)>,
     candidate: PlannedFoldCandidate,
     frontiers: &mut StateFrontiers,
-) -> Result<(), AkitaError> {
+) -> Result<bool, AkitaError> {
     let state = search.state;
     let PlannedFoldCandidate {
         chunk_shape,
@@ -184,7 +184,7 @@ fn price_planned_fold_candidate(
             search.open_log_basis,
             ctx.policy.min_offloaded_witness_contraction,
         )? {
-            return Ok(());
+            return Ok(false);
         }
     }
     let natural_len = guide.map(|(_, natural_len)| natural_len).map_or_else(
@@ -204,18 +204,22 @@ fn price_planned_fold_candidate(
                 akita_params::padded_setup_prefix_len(natural_len)
                     < akita_params::padded_setup_prefix_len(incoming_len)
             });
-    if matches!(
-        ctx.policy.selection_policy,
-        crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
-    ) && matches!(search.guide_scope, Some(GuideScope::CompleteRoot))
+    if matches!(search.guide_scope, Some(GuideScope::CompleteRoot))
         && guide.is_some_and(|(lower_bound, _)| {
-            complete_root_setup_bound_is_strictly_worse(lower_bound, &frontiers.projected)
+            frontiers
+                .projected
+                .by_parent_cost
+                .values()
+                .flat_map(frontier::ProjectedObjectiveChoices::setup_candidates)
+                .any(|candidate| {
+                    complete_root_is_skipped(ctx.policy, lower_bound, candidate.metrics())
+                })
         })
     {
         if let Some(diagnostics) = ctx.diagnostics {
             diagnostics.record_guided_direct_edge_prune();
         }
-        return Ok(());
+        return Ok(false);
     }
     let prune_direct_edge = if direct_edge_is_admissible {
         guide
@@ -240,7 +244,7 @@ fn price_planned_fold_candidate(
             diagnostics.record_guided_direct_edge_prune();
         }
         if !ctx.policy.recursive_setup_planning {
-            return Ok(());
+            return Ok(false);
         }
     }
     let children = plan_candidate_children(
@@ -261,6 +265,13 @@ fn price_planned_fold_candidate(
             prune_direct_edge,
         },
     )?;
+    let completes = [&children.direct, &children.offloaded]
+        .into_iter()
+        .flatten()
+        .any(|suffix| {
+            suffix.setup_candidates().next().is_some()
+                || suffix.payload_candidates().next().is_some()
+        });
     price_level_candidate_with_children(
         ctx,
         state,
@@ -278,7 +289,8 @@ fn price_planned_fold_candidate(
             offloaded: children.offloaded.as_deref(),
         },
         frontiers,
-    )
+    )?;
+    Ok(completes)
 }
 
 fn finish_state(retains_setup_projection: bool, frontiers: StateFrontiers) -> SuffixResult {
@@ -329,6 +341,12 @@ pub(super) fn process_candidate_batch(
     };
     if let Some(replay) = ctx.projected_l2_replay {
         terminal.retain(|candidate| replay.admits_terminal(state.level, candidate));
+    }
+    if ctx
+        .level_path
+        .is_some_and(|path| !path.completes_at(state.level))
+    {
+        terminal.clear();
     }
     let mut generated_folds = Vec::new();
     for candidate in generated.folds {
@@ -402,6 +420,62 @@ pub(super) fn process_candidate_batch(
             candidates_with_source,
         )?
     };
+    // Past a beam path, a level reading a projected-L2 witness takes the
+    // first of its forms whose suffix completes, in order of exact score per
+    // contracted bit.
+    let rolls_out = state.projected_source().is_some()
+        && ctx
+            .level_path
+            .is_some_and(|path| path.completes_at(state.level));
+    let candidates = if rolls_out {
+        let mut ordered = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            let lower_bound = direct_edge_lower_bound(
+                ctx.policy,
+                &candidate.params,
+                &candidate.checked_level,
+                opening_layout,
+                candidate.next_witness_len,
+                active_setup_field_len(&candidate.params, opening_layout)?,
+            )?;
+            let key = score_per_contracted_bit(
+                lower_bound.exact_score(),
+                state.current_witness_len,
+                candidate.next_witness_len,
+            );
+            ordered.push((key, candidate));
+        }
+        ordered.sort_by_key(|&(key, _)| key);
+        ordered
+            .into_iter()
+            .map(|(_, candidate)| candidate)
+            .collect()
+    } else {
+        candidates
+    };
+    if let Some(path) = ctx.level_path.filter(|path| path.lists_at(state.level)) {
+        let state_key = state.memo_key(ctx.policy);
+        for candidate in candidates {
+            path.record(ListedFold {
+                state: state_key.clone(),
+                open_log_basis,
+                edge_lower_bound: direct_edge_lower_bound(
+                    ctx.policy,
+                    &candidate.params,
+                    &candidate.checked_level,
+                    opening_layout,
+                    candidate.next_witness_len,
+                    active_setup_field_len(&candidate.params, opening_layout)?,
+                )?,
+                candidate: FoldCandidate {
+                    params: candidate.params,
+                    next_witness_len: candidate.next_witness_len,
+                    checked_level: Some(Arc::unwrap_or_clone(candidate.checked_level)),
+                },
+            });
+        }
+        return Ok(());
+    }
     if let Some(diagnostics) = ctx.diagnostics {
         diagnostics.record_candidates(
             generated_candidate_count,
@@ -427,9 +501,54 @@ pub(super) fn process_candidate_batch(
             guide_scope,
             query_search: query_search.clone(),
         };
-        price_planned_fold_candidate(ctx, memo, &search, guide, candidate, frontiers)?;
+        if price_planned_fold_candidate(ctx, memo, &search, guide, candidate, frontiers)?
+            && rolls_out
+        {
+            break;
+        }
     }
     Ok(())
+}
+
+/// `exact_score` per bit a fold contracting a witness of `current_witness_len`
+/// coefficients to `next_witness_len` contracts it by, in units of `2^-16`
+/// of a score per bit, rounded down; the largest key when it does not
+/// contract.
+fn score_per_contracted_bit(
+    exact_score: u128,
+    current_witness_len: usize,
+    next_witness_len: usize,
+) -> u128 {
+    let contracted = fixed_point_log2(current_witness_len)
+        .saturating_sub(fixed_point_log2(next_witness_len.max(1)));
+    if contracted == 0 {
+        return u128::MAX;
+    }
+    exact_score.saturating_mul(1 << LOG2_FRACTION_BITS) / u128::from(contracted)
+}
+
+/// The fractional bits of [`fixed_point_log2`].
+const LOG2_FRACTION_BITS: u32 = 16;
+
+/// `log2(x)` for `x > 0`, rounded down to `2^-16`: the integer part from the
+/// leading bit, then one fractional bit per squaring of the mantissa.
+fn fixed_point_log2(x: usize) -> u64 {
+    let integer = x.ilog2();
+    // The mantissa `x / 2^integer`, in `[1, 2)`, with 62 fractional bits.
+    let mut mantissa = if integer <= 62 {
+        (x as u128) << (62 - integer)
+    } else {
+        (x as u128) >> (integer - 62)
+    };
+    let mut log = u64::from(integer) << LOG2_FRACTION_BITS;
+    for bit in (0..LOG2_FRACTION_BITS).rev() {
+        mantissa = (mantissa * mantissa) >> 62;
+        if mantissa >= 1 << 63 {
+            mantissa >>= 1;
+            log |= 1 << bit;
+        }
+    }
+    log
 }
 
 /// Derive the suffix frontier for the selected recursive schedule at
@@ -450,13 +569,16 @@ pub(crate) fn derive_selected_suffix_schedule(
         diagnostics.record_suffix_call(relation_phase);
     }
     let memo_key = state.memo_key(policy);
+    let memoized = ctx
+        .level_path
+        .is_none_or(|path| path.completes_at(state.level));
     // Memo entries are objective optima under the context's setup budget,
     // independent of any root query-prefix restriction. The setup budget is
     // not part of the memo key, so a memo must not outlive its budget; the V6
     // planner builds a fresh memo for every budget pass. A restricted caller
     // reuses the cached result when it fits its exact root prefix; otherwise
     // it recomputes this state locally and never replaces the primary entry.
-    if let QuerySearch::Restricted(prefix) = &query_search {
+    if let (true, QuerySearch::Restricted(prefix)) = (memoized, &query_search) {
         let cached = memo.get(&memo_key).cloned().map_or_else(
             || derive_selected_suffix_schedule(ctx, memo, state, depth, QuerySearch::Unconstrained),
             Ok,
@@ -470,7 +592,10 @@ pub(crate) fn derive_selected_suffix_schedule(
         if let Some(diagnostics) = ctx.diagnostics {
             diagnostics.record_memo_result(relation_phase, false);
         }
-    } else if matches!(query_search, QuerySearch::Unconstrained) && depth <= MAX_RECURSION_DEPTH {
+    } else if memoized
+        && matches!(query_search, QuerySearch::Unconstrained)
+        && depth <= MAX_RECURSION_DEPTH
+    {
         let cached = memo.get(&memo_key);
         if let Some(diagnostics) = ctx.diagnostics {
             diagnostics.record_memo_result(relation_phase, cached.is_some());
@@ -499,7 +624,36 @@ pub(crate) fn derive_selected_suffix_schedule(
     let root_level_key = candidate_domain.root_level_key;
     let opening_layout = &candidate_domain.opening_layout;
     let mut frontiers = StateFrontiers::new();
-    for (open_log_basis, linf_opening) in candidate_domain.opening_bases() {
+    if let Some(pinned) = ctx
+        .level_path
+        .and_then(|path| path.pinned_fold(state.level))
+    {
+        // A pinned level prices its path's fold, at the state that listed it.
+        if pinned.state == memo_key {
+            process_candidate_batch(
+                ctx,
+                memo,
+                state,
+                depth,
+                pinned.open_log_basis,
+                opening_layout,
+                root_level_key.is_some(),
+                candidate_domain.require_child_fold,
+                candidates::GeneratedCandidates {
+                    terminal: Vec::new(),
+                    folds: vec![pinned.candidate.clone()],
+                },
+                &mut frontiers,
+                &query_search,
+            )?;
+        }
+    }
+    for (open_log_basis, linf_opening) in
+        candidate_domain.opening_bases().into_iter().filter(|_| {
+            ctx.level_path
+                .is_none_or(|path| path.pinned_fold(state.level).is_none())
+        })
+    {
         if root_level_key.is_some() {
             candidate_domain.visit_root_batches(
                 ctx,
@@ -549,7 +703,7 @@ pub(crate) fn derive_selected_suffix_schedule(
         diagnostics.record_completed_state(frontiers.candidate_count());
     }
     let result = Arc::new(finish_state(retains_setup_projection, frontiers));
-    if matches!(query_search, QuerySearch::Unconstrained) {
+    if memoized && matches!(query_search, QuerySearch::Unconstrained) {
         memo.insert(memo_key, Arc::clone(&result), ctx.diagnostics);
     }
     Ok(result)

@@ -33,6 +33,14 @@ pub(crate) enum CompleteObjectiveBound {
 }
 
 impl CompleteObjectiveBound {
+    /// The bound's exact score.
+    pub(crate) const fn exact_score(self) -> u128 {
+        match self {
+            Self::SetupFirst { exact_score, .. }
+            | Self::PaddedSetupEnvelopeFirst { exact_score, .. } => exact_score,
+        }
+    }
+
     pub(crate) fn for_direct_edge(
         policy: &PlannerPolicy,
         first_direct_setup_capacity: usize,
@@ -246,6 +254,18 @@ pub(crate) fn select_complete_candidate<'a>(
     candidates: impl IntoIterator<Item = &'a ScheduleCandidate>,
     diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
 ) -> Result<Option<&'a ScheduleCandidate>, AkitaError> {
+    Ok(
+        select_scored_complete_candidate(policy, candidates, diagnostics)?
+            .map(|(_, candidate)| candidate),
+    )
+}
+
+/// The best of `candidates` within the query limit, with its score.
+pub(crate) fn select_scored_complete_candidate<'a>(
+    policy: &PlannerPolicy,
+    candidates: impl IntoIterator<Item = &'a ScheduleCandidate>,
+    diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
+) -> Result<Option<(CompleteScheduleScore, &'a ScheduleCandidate)>, AkitaError> {
     let mut best = None;
     for candidate in candidates {
         if !candidate.cost.fits_query_limit() {
@@ -259,7 +279,7 @@ pub(crate) fn select_complete_candidate<'a>(
             best = Some((score, candidate));
         }
     }
-    Ok(best.map(|(_, candidate)| candidate))
+    Ok(best)
 }
 
 #[cfg(test)]

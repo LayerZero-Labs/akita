@@ -159,7 +159,7 @@ fn opting_in_to_a_projected_level_never_worsens_the_objective() {
 /// search space holds, so its schedule needs no more setup and is never worse
 /// under the policy's selection objective. At 8 variables, one radix and one
 /// ring keep the every-level search within a few seconds, and it plans a
-/// projected-L2 level.
+/// projected-L2 level, in a schedule the schedule audit admits.
 #[test]
 fn an_every_level_placement_never_worsens_the_objective() {
     if !plans_projected_levels() {
@@ -180,13 +180,24 @@ fn an_every_level_placement_never_worsens_the_objective() {
         let objective = diagnostics.unwrap().selected_objective(&policy).unwrap();
         (planned.unwrap(), objective)
     };
-    let (opted_out, opted_out_objective) = plan(None);
-    let (every, every_objective) = plan(Some(ProjectedL2Placement {
+    let every_placement = ProjectedL2Placement {
         levels: ProjectedL2Levels::Every,
         outer_opening_ring_dims: &[64],
         opening_basis_range: (4, 4),
-    }));
+    };
+    let (opted_out, opted_out_objective) = plan(None);
+    let (every, every_objective) = plan(Some(every_placement));
     assert!(every.schedule.has_projected_l2_level());
+    let profiles = CommittedGroupBatchProfile {
+        final_group: every.schedule.root.params.own_group().profile,
+        precommitteds: vec![],
+    };
+    ResolvedScheduleRow::try_new(
+        profiles,
+        every.schedule.clone(),
+        &dense_policy(Some(every_placement)),
+    )
+    .unwrap();
     assert!(
         every.estimate.estimated_num_setup_field_elements
             <= opted_out.estimate.estimated_num_setup_field_elements

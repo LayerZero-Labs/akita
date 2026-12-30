@@ -483,6 +483,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
             .projected_l2
             .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         projected_l2_replay: None,
+        level_path: None,
     };
     let state = super::SuffixState {
         input_chunks: None,
@@ -830,6 +831,7 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
             .projected_l2
             .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         projected_l2_replay: None,
+        level_path: None,
     };
     let acceptance = |source_abs: Option<u64>| {
         let state = super::SuffixState {
@@ -969,6 +971,7 @@ fn a_terminal_after_a_projected_level_fits_the_pool_exhaustion_margin() {
             .projected_l2
             .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         projected_l2_replay: None,
+        level_path: None,
     };
     let suffixes = |attempt_loss| {
         let state = super::SuffixState {
@@ -1048,6 +1051,7 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
             .projected_l2
             .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         projected_l2_replay: None,
+        level_path: None,
     };
     let current_lb = 4;
     let current_witness_len = 1 << 18;
@@ -1292,6 +1296,7 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
             .projected_l2
             .map(|placement| crate::schedule_params::ProjectedL2Offer::placed(placement.levels)),
         projected_l2_replay: None,
+        level_path: None,
     };
     let state = super::SuffixState {
         input_chunks: None,

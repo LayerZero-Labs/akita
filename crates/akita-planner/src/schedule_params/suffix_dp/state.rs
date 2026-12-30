@@ -413,6 +413,23 @@ pub(crate) struct SuffixCtx<'a> {
     /// Extension seam: projected L2 norm check (#538). The schedule the
     /// search replays, whose forms alone each level takes.
     pub(crate) projected_l2_replay: Option<&'a super::super::ProjectedL2Replay<'a>>,
+    /// Extension seam: projected L2 norm check (#538). The prefix an
+    /// every-level beam search extends ([`LevelPath`]).
+    pub(crate) level_path: Option<&'a LevelPath<'a>>,
+}
+
+impl SuffixCtx<'_> {
+    /// Extension seam: projected L2 norm check (#538). The offer `state`
+    /// takes its projected-L2 forms from, within a [`LevelPath`]'s.
+    pub(super) fn projected_l2_offer_at(
+        &self,
+        state: SuffixState<'_>,
+    ) -> Option<super::super::ProjectedL2Offer> {
+        self.projected_l2_offer.filter(|_| {
+            self.level_path
+                .is_none_or(|path| path.offers_projected_at(state))
+        })
+    }
 }
 
 #[derive(Clone, Copy)]

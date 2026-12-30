@@ -77,7 +77,10 @@ pub(crate) use candidate::{
 pub(crate) use candidate::{
     derive_unpruned_fold_candidates_for_oracle, derive_unpruned_terminal_candidates_for_oracle,
 };
-pub(crate) use objective::{select_complete_candidate, CompleteObjectiveBound};
+pub(crate) use objective::{
+    select_complete_candidate, select_scored_complete_candidate, CompleteObjectiveBound,
+    CompleteScheduleScore,
+};
 pub(crate) use projected_offer::ProjectedL2Offer;
 #[cfg(not(feature = "catalog-gen"))]
 pub(crate) use projected_offer::ProjectedL2Replay;
@@ -157,7 +160,7 @@ impl ProjectedL2Route {
 #[cfg(test)]
 pub(crate) use suffix_dp::ProjectedSource;
 pub(crate) use suffix_dp::{
-    derive_selected_suffix_schedule, ProjectedAncestor, QuerySearch, ScheduleMemo,
+    derive_selected_suffix_schedule, EveryLevelBeam, ProjectedAncestor, QuerySearch, ScheduleMemo,
     SetupFieldBudget, SuffixCtx, SuffixState, SuffixTopology, MAX_PRECOMMIT_OPENING_PRODUCTS,
 };
 

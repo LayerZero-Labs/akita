@@ -371,6 +371,7 @@ fn native_root_suffix_candidates(
         projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
         projected_l2_offer,
         projected_l2_replay: None,
+        level_path: None,
     };
     let state = SuffixState {
         level: 1,

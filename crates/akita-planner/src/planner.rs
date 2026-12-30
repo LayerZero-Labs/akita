@@ -32,9 +32,9 @@ use akita_schedules::ResolvedScheduleRow;
 use crate::schedule_params::{
     derive_ab_commitment_candidate, derive_selected_suffix_schedule,
     materialize_candidate_schedule, recursive_split_search_domain, select_complete_candidate,
-    AbCommitmentCandidateRequest, CandidateMaterializationCost, PlannerOpeningCandidate,
-    ProjectedL2Offer, RingChallengeConfigFn, ScheduleMemo, SetupFieldBudget, SuffixCtx,
-    SuffixState,
+    AbCommitmentCandidateRequest, CandidateMaterializationCost, EveryLevelBeam,
+    PlannerOpeningCandidate, ProjectedL2Offer, RingChallengeConfigFn, ScheduleMemo,
+    SetupFieldBudget, SuffixCtx, SuffixState,
 };
 use crate::PlannerPolicy;
 
@@ -724,9 +724,13 @@ pub(crate) fn find_schedule_in_relation_order(
         return search(policy, Some(ProjectedL2Offer::Every));
     }
     // An every-level placement plans the schedule without a placement, then
-    // searches its forms within that schedule's setup field elements. The
-    // second search's space holds the first schedule, so its schedule is
-    // never worse under the policy's objective.
+    // searches its forms within that schedule's setup field elements by a
+    // beam search (`EveryLevelBeam`). The beam completes every root fold its
+    // lower bound does not rule out, and a completion offers a level reading
+    // an L∞ witness no forms and searches its suffix exactly, so the first
+    // schedule's root fold completes to a schedule at least as good, and the
+    // second schedule is never worse under the policy's objective. A replay
+    // names each level's form, and the suffix search replays it.
     let opted_out = search(
         &PlannerPolicy {
             projected_l2: None,
@@ -816,29 +820,35 @@ fn search_schedule(
             projected_l2_route: options.projected_l2_route,
             projected_l2_offer,
             projected_l2_replay: options.projected_l2_replay,
+            level_path: None,
         };
-        let mut memo = ScheduleMemo::new();
-        let suffix_started = diagnostics.map(|_| Instant::now());
         let pass_start = diagnostics.map(|diagnostics| diagnostics.search_work());
-        let suffix = derive_selected_suffix_schedule(
-            &suffix_ctx,
-            &mut memo,
-            initial_state,
-            0,
-            super::schedule_params::QuerySearch::Root(query_prefix_count),
-        );
-        if let (Some(diagnostics), Some(started)) = (diagnostics, suffix_started) {
-            diagnostics.add_suffix_dp_time(started.elapsed());
-            let (hits, misses) = memo.setup_prefix_cache_diagnostics();
-            diagnostics.record_setup_prefix_cache(hits, misses);
-        }
-        let suffix = suffix?;
-        let best = select_complete_candidate(policy, suffix.setup_candidates(), diagnostics)?;
+        let best = if projected_l2_offer == Some(ProjectedL2Offer::Every)
+            && options.projected_l2_replay.is_none()
+        {
+            EveryLevelBeam::new(&suffix_ctx, initial_state, query_prefix_count).search()?
+        } else {
+            let mut memo = ScheduleMemo::new();
+            let suffix_started = diagnostics.map(|_| Instant::now());
+            let suffix = derive_selected_suffix_schedule(
+                &suffix_ctx,
+                &mut memo,
+                initial_state,
+                0,
+                super::schedule_params::QuerySearch::Root(query_prefix_count),
+            );
+            if let (Some(diagnostics), Some(started)) = (diagnostics, suffix_started) {
+                diagnostics.add_suffix_dp_time(started.elapsed());
+                let (hits, misses) = memo.setup_prefix_cache_diagnostics();
+                diagnostics.record_setup_prefix_cache(hits, misses);
+            }
+            select_complete_candidate(policy, suffix?.setup_candidates(), diagnostics)?.cloned()
+        };
         if let (Some(diagnostics), Some(start)) = (diagnostics, pass_start) {
             diagnostics.record_setup_budget_pass(pass_budget, start);
         }
         // `Some(None)` asks for a final pass without a budget.
-        let widened = match (best, padded_setup_limit, setup_field_budget.as_ref()) {
+        let widened = match (&best, padded_setup_limit, setup_field_budget.as_ref()) {
             (None, Some(limit), Some(budget)) => budget.min_rejected().map(|rejected| {
                 // This pass's budget is `limit`, so every recorded rejection exceeds it.
                 debug_assert!(rejected > limit);
@@ -848,7 +858,7 @@ fn search_schedule(
         };
         match widened {
             Some(next) => padded_setup_limit = next,
-            None => break best.cloned(),
+            None => break best,
         }
     };
     let Some(best) = best else {
