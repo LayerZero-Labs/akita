@@ -78,7 +78,11 @@ where
     Pcs: CompletionPcsVerifier<F, E>,
 {
     /// Verify a lowered residual relation after the transcript bound the run salt and pads.
-    pub fn verify_residual_inner<T>(
+    ///
+    /// [`Self::verify`], [`Self::verify_residual`] and
+    /// [`verify_standalone_zk_opening`] are the public acceptance paths. Each
+    /// checks the masked session or replays the prefix before calling this.
+    pub(crate) fn verify_residual_inner<T>(
         setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
         relation: &ResidualRelation<E>,
         pad_layout: &PadLayout,
