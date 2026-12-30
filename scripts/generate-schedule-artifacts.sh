@@ -4,10 +4,11 @@
 #
 # With `--dev` as the first argument, regenerate the dev-only set in
 # `artifacts/schedules-dev`, priced for the `dev-protocol` wire
-# format. With `--projected-l2` (extension seam: projected L2 norm check,
-# #538), regenerate the projected-L2 set in
+# format. With `--projected-l2`, regenerate the projected-L2 set in
 # `artifacts/schedules-projected-l2`, priced for the current wire format.
 # Otherwise regenerate `artifacts/schedules`.
+#
+# Extension seam: projected L2 norm check (#538), the `--projected-l2` set.
 
 set -euo pipefail
 

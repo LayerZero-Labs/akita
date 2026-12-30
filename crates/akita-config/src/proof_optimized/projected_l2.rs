@@ -57,9 +57,9 @@ pub struct Fp128DenseProjectedL2;
 
 /// [`fp128::OneHot`] with a projected-L2 placement at every fold level, B and
 /// D placed at ring dimensions 32 and 128 and offered at 32, 64 and 128, and
-/// the `I32` terminal policy. The placement leaves out 64, which no
-/// projected-L2 level of the family's replayed shape takes; the levels the
-/// policy searches without a placement still offer it.
+/// the `I32` terminal policy. A placed level is offered its placement's
+/// rings beside the policy's B and D domains, which already hold 64, so
+/// leaving 64 out of the placement changes only the policy digest.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fp128OneHotProjectedL2;
 

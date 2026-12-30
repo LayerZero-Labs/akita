@@ -477,9 +477,13 @@ pub fn find_schedule_replaying(
             )));
         }
     }
-    let policy_root = match replay.root {
-        super::schedule_params::ReplayRoot::PolicyRoot => Some(
-            find_schedule(
+    use super::schedule_params::{ReplayRoot, ResolvedRoot};
+    let policy_schedule;
+    let root = match replay.root {
+        ReplayRoot::Replayed => ResolvedRoot::Replayed,
+        ReplayRoot::Linf => ResolvedRoot::Linf,
+        ReplayRoot::PolicyRoot => {
+            policy_schedule = find_schedule(
                 key,
                 final_source_contract,
                 &[],
@@ -489,13 +493,14 @@ pub fn find_schedule_replaying(
                 },
                 &ring_challenge_config,
             )?
-            .schedule,
-        ),
-        _ => None,
+            .schedule;
+            ResolvedRoot::Policy(&policy_schedule.root.params)
+        }
     };
     let resolved = super::schedule_params::ResolvedReplay {
-        replay,
-        policy_root: policy_root.as_ref().map(|schedule| &schedule.root.params),
+        root,
+        levels: replay.levels,
+        terminal_ring_dimension: replay.terminal_ring_dimension,
     };
     let (planned, diagnostics) = crate::diagnostics::capture(true, || {
         find_schedule_in_relation_order(

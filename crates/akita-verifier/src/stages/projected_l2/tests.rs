@@ -576,8 +576,8 @@ fn flipped_level(mode: RingRelationMode) -> RingSwitchLevel {
 
 /// The flip byte follows the shift and precedes the seeds:
 /// `ProjectedL2Received::receive` hands on the honest shifts, and rejects a
-/// changed byte, under which the seeds' proof of work no longer verifies, and
-/// a byte other than 0 or 1.
+/// changed byte, under which the `ProjectionLambda` proof of work no longer
+/// verifies, and a byte other than 0 or 1.
 #[test]
 fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
     let level = flipped_level(RingRelationMode::QuotientLift);
@@ -786,8 +786,8 @@ fn carrying_level() -> RingSwitchLevel {
 
 /// The successor's `T_T` follows the shift and precedes the seeds:
 /// `ProjectedL2Received::receive` hands on the honest value, and rejects a
-/// changed one, under which the seeds' proof of work no longer verifies, and
-/// a non-canonical one.
+/// changed one, under which the `ProjectionLambda` proof of work no longer
+/// verifies, and a non-canonical one.
 #[test]
 fn a_carrying_level_reads_its_successors_inner_image_shift_before_its_seeds() {
     let level = carrying_level();

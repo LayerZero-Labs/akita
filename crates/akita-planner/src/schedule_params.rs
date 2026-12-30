@@ -81,6 +81,8 @@ pub(crate) use objective::{select_complete_candidate, CompleteObjectiveBound};
 pub(crate) use projected_offer::ProjectedL2Offer;
 pub(crate) use projected_offer::ResolvedReplay;
 #[cfg(feature = "catalog-gen")]
+pub(crate) use projected_offer::ResolvedRoot;
+#[cfg(feature = "catalog-gen")]
 pub use projected_offer::{ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
 #[cfg(feature = "test-support")]
 pub use relation_transition::TestRelationModeFilter;
