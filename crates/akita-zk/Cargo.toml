@@ -46,7 +46,7 @@ shake = { version = "0.1.0", default-features = false }
 zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 
 [features]
-default = ["std", "prover", "parallel", "simd", "transcript-keccak"]
+default = ["prover", "parallel", "simd", "transcript-keccak"]
 transcript-blake2b = [
   "akita-zk-common/transcript-blake2b",
   "akita-zk-verifier/transcript-blake2b",
@@ -77,10 +77,9 @@ transcript-keccak = [
   "akita-pcs/transcript-keccak",
   "akita-planner/transcript-keccak",
 ]
-std = ["akita-zk-common/std"]
 prover = [
-  "std",
   "dep:akita-zk-prover",
+  "akita-zk-verifier/prover",
   "dep:akita-prover",
   "dep:akita-verifier",
   "dep:akita-config",
@@ -91,7 +90,6 @@ prover = [
   "jolt-transcript/prover-grinding",
 ]
 parallel = [
-  "std",
   "akita-zk-common/parallel",
   "akita-zk-prover?/parallel",
   "akita-zk-verifier/parallel",

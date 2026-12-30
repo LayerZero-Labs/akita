@@ -135,7 +135,7 @@ pub fn eval_verifier_linear_weights<
     let pad = pad_setup.params();
     for pad_adjoint in PadAdjoint::components(pad_setup, layout.pad_offset, r_z)? {
         a_z_eval +=
-            pad_adjoint.eval_terms(pad_setup, &quadratic.total_pad_weights, batch.w_lam_r64);
+            pad_adjoint.eval_terms(pad_setup, &quadratic.total_pad_weights, batch.w_lam_r64)?;
         a_z_eval += pad_adjoint.scalar_radix(pad.mask_g_scalar_offset(0, 0))
             * pad_adjoint.lane_dot(batch.w_lam_r64.coefficients());
 
@@ -150,7 +150,7 @@ pub fn eval_verifier_linear_weights<
                     scalar * (scale * common_scal_dot + batch.u_const_op_scales[op_idx] * u_dot);
             }
         }
-        a_z_eval += pad_adjoint.eval_terms(pad_setup, &batch.y_pad_weights, batch.w_y_r64);
+        a_z_eval += pad_adjoint.eval_terms(pad_setup, &batch.y_pad_weights, batch.w_y_r64)?;
     }
     drop(pad_timer);
 
@@ -162,14 +162,14 @@ pub fn eval_verifier_linear_weights<
             quadratic.total_witness_weight,
             batch.w_lam_r64,
             r_z,
-        );
+        )?;
         a_z_eval += eval_residual_mle_adjoint_at_r_z(
             a_setup,
             &a_cm.eval_point_htl,
             batch.y_witness_weight,
             batch.w_y_r64,
             r_z,
-        );
+        )?;
     }
 
     // --- Group 1 ([aux]) MLE at r_aux ---
@@ -178,7 +178,7 @@ pub fn eval_verifier_linear_weights<
         layout.bin_first_msg_offset,
         &batch.first_msg_weights,
         r_aux,
-    );
+    )?;
     if shared.is_none() {
         let w_a_fm = &batch.eta_w
             [rows.a_fm_rows_start..rows.a_fm_rows_start + layout.first_msg_commitment_len];
@@ -191,7 +191,7 @@ pub fn eval_verifier_linear_weights<
 
     // 2. Bin(theta): G_1^T theta_weights.
     a_aux_eval +=
-        eval_g1_transpose_mle_le::<B, _>(layout.bin_theta_offset, &batch.theta_weights, r_aux);
+        eval_g1_transpose_mle_le::<B, _>(layout.bin_theta_offset, &batch.theta_weights, r_aux)?;
 
     // 3. Compression chains (xi_res, xi_p, xi_fm).
     let mut eval_chain = |comp: &TwoLevelBinaryCompression<B, D1, D2, N>,
@@ -201,9 +201,9 @@ pub fn eval_verifier_linear_weights<
                           l2_start: usize|
      -> Result<(), AkitaError> {
         let xi1_len = comp.xi1_len();
-        a_aux_eval += eval_g1_transpose_mle_le::<B, _>(base_offset, xi1_g1_w, r_aux);
+        a_aux_eval += eval_g1_transpose_mle_le::<B, _>(base_offset, xi1_g1_w, r_aux)?;
         let w_l1: [F; D1] = core::array::from_fn(|i| batch.eta_w[l1_start + i]);
-        a_aux_eval -= eval_g1_transpose_mle_le::<B, _>(base_offset + xi1_len, &w_l1, r_aux);
+        a_aux_eval -= eval_g1_transpose_mle_le::<B, _>(base_offset + xi1_len, &w_l1, r_aux)?;
         if shared.is_none() {
             let w_l2 = core::array::from_fn(|i| batch.eta_w[l2_start + i]);
             a_aux_eval += comp.eval_k1_transpose_mle_le(&w_l1, base_offset, r_aux)?;
@@ -285,12 +285,12 @@ where
         return Err(AkitaError::InvalidProof);
     }
 
-    let nu_z = params.projection_plan.nu_z() as usize;
+    let nu_z = params.projection_plan().nu_z() as usize;
     // Check the caller's offsets and dimensions before touching the transcript.
     if *layout != SigmaWitnessLayout::compute(residual_setup, pad_setup, first_msg_setup)?
         || nu_z > MAX_FUSED_SUMCHECK_VARS
         || layout.n_z > params.n_z()
-        || layout.n_z > params.projection_plan.domain_len()
+        || layout.n_z > params.projection_plan().domain_len()
     {
         return Err(AkitaError::InvalidSetup(
             "completion layout disagrees with commitment setups or projection".into(),
@@ -306,7 +306,7 @@ where
     let projection_timer = VerifyTimer::start(|t| &mut t.projection);
     let seed_pi = derive_32_byte_seed::<F, _>(transcript)?;
     let proj_resp =
-        ProjectionResponse::decode_packed(&params.projection_plan, &proof.packed_projection)?;
+        ProjectionResponse::decode_packed(&params.projection_plan(), &proof.packed_projection)?;
     transcript.append_bytes(&proof.packed_projection);
     drop(projection_timer);
 
@@ -345,7 +345,7 @@ where
     drop(product_timer);
 
     // 4. Replay fused-sumcheck batching challenges with exact PoW verification.
-    let m_pi = params.projection_plan.num_outputs();
+    let m_pi = params.projection_plan().num_outputs();
     transcript
         .check_public_grind(LAMBDA_POW_BITS, proof.lambda_nonce)
         .map_err(|_| AkitaError::InvalidProof)?;
@@ -406,7 +406,7 @@ where
     )?;
 
     let fused_instance = FusedSumcheckInstance {
-        projection_plan: params.projection_plan,
+        projection_plan: params.projection_plan(),
         seed_pi,
         active_z_len: layout.n_z,
         nu_aux,

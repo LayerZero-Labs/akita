@@ -2,7 +2,7 @@ use akita_algebra::poly::multilinear_eval;
 use akita_algebra::CyclotomicRing;
 use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
-use akita_projection::project_and_l2_sq_i32;
+use akita_projection::Projection;
 use akita_transcript::{new_prover_channel, new_verifier_channel};
 use akita_zk::completion::*;
 use akita_zk::pad_commit::{commit_pads, receive_pad_commitment};
@@ -105,11 +105,12 @@ impl<B: jolt_field::Field, F: jolt_field::ExtField<B>> CompletionPcsProver<B, F>
 
     fn commit_completion_groups(
         &self,
-        mut z: Vec<i32>,
-        mut aux: Vec<i8>,
+        z: SharedCompletionCoordinates<i32>,
+        aux: SharedCompletionCoordinates<i8>,
         nu_z: usize,
         nu_aux: usize,
     ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
+        let (mut z, mut aux) = (z.to_vec(), aux.to_vec());
         assert!(z.len() <= 1 << nu_z && aux.len() <= 1 << nu_aux);
         z.resize(1 << nu_z, 0);
         aux.resize(1 << nu_aux, 0);
@@ -167,12 +168,13 @@ fn completion_sources_cover_signed_response_and_auxiliary_bounds() {
     ];
     for &value in &values {
         assert_eq!(
-            akita_zk_prover::field_from_i64_ct::<F>(i64::from(value)),
+            akita_algebra::lift_ct::<F>(i64::from(value)),
             F::from_i32(value)
         );
     }
-    let projection = akita_projection::ProjectionPlan::select(10, 1 << 62, CAP as u64, 40).unwrap();
-    let (_, squared_norm) = project_and_l2_sq_i32(&projection, [0; 32], &values).unwrap();
+    let plan = akita_projection::ProjectionPlan::select(10, 1 << 62, CAP as u64, 40).unwrap();
+    let projection = Projection::sample(plan, [0; 32]);
+    let (_, squared_norm) = projection.project_and_l2_sq_i32(&values).unwrap();
     assert_eq!(
         squared_norm,
         values
@@ -181,15 +183,15 @@ fn completion_sources_cover_signed_response_and_auxiliary_bounds() {
             .sum::<u128>()
     );
     for outside in [CAP + 1, -CAP - 1] {
-        assert!(project_and_l2_sq_i32(&projection, [0; 32], &[outside]).is_err());
+        assert!(projection.project_and_l2_sq_i32(&[outside]).is_err());
     }
 }
 
 #[test]
 fn full_sigma_plus_completion_roundtrip_and_succinct_weights_match_dense() {
-    for (ring_dim, rank_p) in [(256, 3), (512, 2)] {
-        check_completion::<F, F, Q128Profile, 128, 32, 16, 6, FIRST_MSG_SLICES>(
-            ring_dim, rank_p, 8,
+    for ring_dim in [256, 512] {
+        check_completion::<F, F, Q128Profile, 128, 32, 16, 6, { Q128Profile::FIRST_MSG_SLICES }>(
+            ring_dim,
         );
     }
 }
@@ -197,13 +199,16 @@ fn full_sigma_plus_completion_roundtrip_and_succinct_weights_match_dense() {
 #[test]
 fn q64_ext2_pad_only_completion_with_product_claims() {
     use jolt_field::{Ext2, Prime64Offset59};
-    for digit_bound in [8, 9] {
-        check_completion::<Prime64Offset59, Ext2<Prime64Offset59>, Q64Ext2Profile, 64, 64, 32, 4, 1>(
-            256,
-            3,
-            digit_bound,
-        );
-    }
+    check_completion::<
+        Prime64Offset59,
+        Ext2<Prime64Offset59>,
+        Q64Ext2Profile,
+        64,
+        64,
+        32,
+        4,
+        { Q64Ext2Profile::FIRST_MSG_SLICES },
+    >(256);
 }
 
 fn check_completion<
@@ -217,8 +222,6 @@ fn check_completion<
     const S: usize,
 >(
     ring_dim: usize,
-    rank_p: usize,
-    digit_bound: u128,
 ) where
     B: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
     F: akita_types::FpExtEncoding<B>
@@ -234,17 +237,21 @@ fn check_completion<
 {
     let mut layout = PadLayout::new(6, 2).unwrap();
     layout.operand_pads = vec![PadIndex(0), PadIndex(2)];
-    let pad_setup =
-        PadCommitmentSetup::<B, F, D1, D2, N>::for_layout([0x41u8; 32], ring_dim, rank_p, &layout)
-            .unwrap();
-    let first_msg_len = SigmaWitnessLayout::compute_first_msg_len(None, &pad_setup);
-    let first_msg_setup =
-        FirstMessageCommitSetup::<B, D, D1, D2, N, S>::new([0x42u8; 32], first_msg_len).unwrap();
-    let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
+    let pad_params = PadCommitmentParams::new(P::MODULUS_PROFILE, ring_dim, 6, &layout).unwrap();
+    let setup = ProfileSetup::<B, F, (), D, D1, D2, N, S>::new_verifier_only(
+        [0x41u8; 32].into(),
+        pad_params,
+        &layout,
+        None,
+        (),
+    )
+    .unwrap();
+    let (pad_setup, first_msg_setup) = (setup.pad_setup(), setup.first_msg_setup());
+    let (wit_layout, sigma_params) = (setup.layout(), setup.sigma_params());
 
     let mut rng = ChaCha20Rng::from_seed([0x43u8; 32]);
     let mut p_tr = new_prover_channel(b"akita-zk-completion-unit");
-    let (committed, pad_cm) = commit_pads(&pad_setup, &layout, &mut p_tr, &mut rng).unwrap();
+    let (committed, pad_cm) = commit_pads(pad_setup, &layout, &mut p_tr, &mut rng).unwrap();
     let pads = committed.pads();
 
     let x0 = F::from_base_fn(|k| B::from_u64(5 + k as u64));
@@ -284,19 +291,16 @@ fn check_completion<
         z: AffineRow::masked(m7, PadIndex(7)),
     });
 
-    let b_sq = wit_layout.n_z as u128 * digit_bound.pow(2);
-    let sigma_params = SigmaParams::from_bounds::<P>(wit_layout.n_z, b_sq).unwrap();
-
     let mut sigma_out = prove_sigma(
         &relation,
-        &pad_setup,
+        pad_setup,
         committed.opening(),
         None,
         None,
         None,
-        &first_msg_setup,
-        &wit_layout,
-        &sigma_params,
+        first_msg_setup,
+        wit_layout,
+        sigma_params,
         &mut p_tr,
         &mut rng,
     )
@@ -304,7 +308,7 @@ fn check_completion<
 
     #[cfg(feature = "parallel")]
     {
-        let rows = AffineRowLayout::compute(&wit_layout, true).unwrap();
+        let rows = AffineRowLayout::compute(wit_layout, true).unwrap();
         let eta: Vec<F> = (0..rows.b_row).map(|i| F::from_u64(i as u64 + 2)).collect();
         let prod_claims = ProdTerminalClaims {
             v_prod: F::from_u64(3),
@@ -313,9 +317,9 @@ fn check_completion<
             v_w: F::from_u64(7),
         };
         let batch = compute_affine_batch_weights(
-            &wit_layout,
-            &first_msg_setup,
-            &pad_setup,
+            wit_layout,
+            first_msg_setup,
+            pad_setup,
             None,
             None,
             &pad_cm.payload,
@@ -336,11 +340,11 @@ fn check_completion<
                 .install(|| {
                     build_prover_linear_weights(
                         &batch,
-                        &wit_layout,
-                        &pad_setup,
+                        wit_layout,
+                        pad_setup,
                         None,
                         None,
-                        &first_msg_setup,
+                        first_msg_setup,
                         &sigma_out.quadratic,
                         &sigma_out.lift,
                     )
@@ -352,13 +356,13 @@ fn check_completion<
 
     let (comp_proof, _timings) = prove_completion(
         &sigma_out,
-        &pad_setup,
+        pad_setup,
         &pad_cm.payload,
         None,
         None,
-        &first_msg_setup,
-        &wit_layout,
-        &sigma_params,
+        first_msg_setup,
+        wit_layout,
+        sigma_params,
         &DirectUnitPcs,
         &mut p_tr,
     )
@@ -366,23 +370,30 @@ fn check_completion<
 
     // Replay the pad and Sigma transcript once for all completion checks.
     let mut v_tr = new_verifier_channel(b"akita-zk-completion-unit", p_tr.narg_string());
-    let _view = receive_pad_commitment(&pad_setup, &layout, pad_cm.clone(), &mut v_tr).unwrap();
-    let v_sigma =
-        verify_sigma_transcript(&relation, &pad_setup, false, &sigma_out.message, &mut v_tr)
-            .expect("sigma verify");
+    let _view = receive_pad_commitment(pad_setup, &layout, pad_cm.clone(), &mut v_tr).unwrap();
+    let v_sigma = verify_sigma_transcript(
+        &relation,
+        pad_setup,
+        sigma_params,
+        &pad_cm.payload,
+        None,
+        &sigma_out.message,
+        &mut v_tr,
+    )
+    .expect("sigma verify");
     // A rejected layout must leave this same verifier channel ready for the honest replay.
     let mut verify = |candidate: &SigmaWitnessLayout| {
         verify_completion(
             &v_sigma.quadratic,
             &v_sigma.lift,
             &sigma_out.message.cm_t_fm,
-            &pad_setup,
+            pad_setup,
             &pad_cm.payload,
             None,
             None,
-            &first_msg_setup,
+            first_msg_setup,
             candidate,
-            &sigma_params,
+            sigma_params,
             &DirectUnitPcs,
             &comp_proof,
             &mut v_tr,
@@ -400,7 +411,7 @@ fn check_completion<
         verify(&oversized_aux),
         Err(AkitaError::InvalidSetup(_))
     ));
-    verify(&wit_layout).expect("completion verify must pass");
+    verify(wit_layout).expect("completion verify must pass");
     if F::DEGREE == 2 {
         // Flip a bit of the u component in each of E_0, E_1 and h. Even when
         // the prover recommits to the modified Aux, the fused identity fails.
@@ -411,13 +422,13 @@ fn check_completion<
             let mut tr = new_prover_channel(b"changed first-message extension coordinate");
             let result = prove_completion(
                 &sigma_out,
-                &pad_setup,
+                pad_setup,
                 &pad_cm.payload,
                 None,
                 None,
-                &first_msg_setup,
-                &wit_layout,
-                &sigma_params,
+                first_msg_setup,
+                wit_layout,
+                sigma_params,
                 &DirectUnitPcs,
                 &mut tr,
             );
@@ -443,7 +454,7 @@ fn succinct_residual_mle_adjoint_matches_dense_including_non_pow2_tail_rings() {
             let mut dense = vec![F::zero(); 1usize << r_z.len()];
             let mut rev_point = eval_htl.clone();
             rev_point.reverse();
-            let eq_weights = eq_table_le(&rev_point);
+            let eq_weights = akita_algebra::eq_evals(&rev_point).unwrap();
             let scaled_w =
                 CyclotomicRing::from_coefficients(w_r64.coefficients().map(|v| v * scale));
             for ring_idx in 0..padded / d_a {
@@ -468,7 +479,8 @@ fn succinct_residual_mle_adjoint_matches_dense_including_non_pow2_tail_rings() {
             }
             let expected = multilinear_eval(&dense, &r_z).unwrap();
             let succinct =
-                eval_residual_mle_adjoint_inner(d_a, w_k_len, &eval_htl, scale, w_r64, &r_z);
+                eval_residual_mle_adjoint_inner(d_a, w_k_len, &eval_htl, scale, w_r64, &r_z)
+                    .unwrap();
             assert_eq!(
                 succinct, expected,
                 "succinct residual MLE mismatch for d_a={d_a}, w_k_len={w_k_len}"
@@ -481,20 +493,22 @@ fn succinct_residual_mle_adjoint_matches_dense_including_non_pow2_tail_rings() {
 fn ct_g_violation_is_rejected_by_completion_verifier() {
     let mut layout = PadLayout::new(4, 1).unwrap();
     layout.operand_pads = vec![PadIndex(0)];
-    let pad_setup = PadCommitmentSetup::<F>::for_layout([0x44u8; 32], 128, 2, &layout).unwrap();
-    let first_msg_len = SigmaWitnessLayout::compute_first_msg_len(None, &pad_setup);
-    let first_msg_setup = FirstMessageCommitSetup::<F, 128, 32, 16, 6, FIRST_MSG_SLICES>::new(
-        [0x45u8; 32],
-        first_msg_len,
+    let pad_params =
+        PadCommitmentParams::new(Q128Profile::MODULUS_PROFILE, 128, 6, &layout).unwrap();
+    let setup = AkitaZkSetup::<Q128Profile, ()>::new_verifier_only(
+        [0x44u8; 32].into(),
+        pad_params,
+        &layout,
+        None,
+        (),
     )
     .unwrap();
-    let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
-    let b_sq = (wit_layout.n_z as u128) * 64;
-    let sigma_params = SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_z, b_sq).unwrap();
+    let (pad_setup, first_msg_setup) = (setup.pad_setup(), setup.first_msg_setup());
+    let (wit_layout, sigma_params) = (setup.layout(), setup.sigma_params());
 
     let mut rng = ChaCha20Rng::from_seed([0x46u8; 32]);
     let mut p_tr = new_prover_channel(b"akita-zk-ct-g-tamper");
-    let (pads, pad_cm) = commit_pads(&pad_setup, &layout, &mut p_tr, &mut rng).unwrap();
+    let (pads, pad_cm) = commit_pads(pad_setup, &layout, &mut p_tr, &mut rng).unwrap();
     let p = pads.pads();
     let mut relation = ResidualRelation::new(layout.clone(), 0);
     relation.affine.push(
@@ -503,48 +517,55 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
     );
     let mut sigma_out = prove_sigma(
         &relation,
-        &pad_setup,
+        pad_setup,
         pads.opening(),
         None,
         None,
         None,
-        &first_msg_setup,
-        &wit_layout,
-        &sigma_params,
+        first_msg_setup,
+        wit_layout,
+        sigma_params,
         &mut p_tr,
         &mut rng,
     )
     .unwrap();
     let (mut proof, _) = prove_completion(
         &sigma_out,
-        &pad_setup,
+        pad_setup,
         &pad_cm.payload,
         None,
         None,
-        &first_msg_setup,
-        &wit_layout,
-        &sigma_params,
+        first_msg_setup,
+        wit_layout,
+        sigma_params,
         &DirectUnitPcs,
         &mut p_tr,
     )
     .unwrap();
     let verify = |proof: &CompletionProof<_, _, _>| {
         let mut v_tr = new_verifier_channel(b"akita-zk-ct-g-tamper", p_tr.narg_string());
-        receive_pad_commitment(&pad_setup, &layout, pad_cm.clone(), &mut v_tr).unwrap();
-        let state =
-            verify_sigma_transcript(&relation, &pad_setup, false, &sigma_out.message, &mut v_tr)
-                .unwrap();
+        receive_pad_commitment(pad_setup, &layout, pad_cm.clone(), &mut v_tr).unwrap();
+        let state = verify_sigma_transcript(
+            &relation,
+            pad_setup,
+            sigma_params,
+            &pad_cm.payload,
+            None,
+            &sigma_out.message,
+            &mut v_tr,
+        )
+        .unwrap();
         verify_completion(
             &state.quadratic,
             &state.lift,
             &sigma_out.message.cm_t_fm,
-            &pad_setup,
+            pad_setup,
             &pad_cm.payload,
             None,
             None,
-            &first_msg_setup,
-            &wit_layout,
-            &sigma_params,
+            first_msg_setup,
+            wit_layout,
+            sigma_params,
             &DirectUnitPcs,
             proof,
             &mut v_tr,
@@ -561,13 +582,13 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
     let mut bad_tr = new_prover_channel(b"akita-zk-ct-g-tamper");
     let res = prove_completion(
         &sigma_out,
-        &pad_setup,
+        pad_setup,
         &pad_cm.payload,
         None,
         None,
-        &first_msg_setup,
-        &wit_layout,
-        &sigma_params,
+        first_msg_setup,
+        wit_layout,
+        sigma_params,
         &DirectUnitPcs,
         &mut bad_tr,
     );
@@ -577,6 +598,7 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
 fn multiblock_residual_geometry(
     d: usize,
     cols: usize,
+    rank: usize,
     profile: akita_params::SisModulusProfileId,
 ) -> akita_params::zk::ResidualGeometry {
     use akita_params::sis::{SisTableDigest, DEFAULT_SIS_SECURITY_POLICY};
@@ -591,19 +613,19 @@ fn multiblock_residual_geometry(
         policy,
         SisTableDigest::CURRENT,
         profile,
-        2,
+        rank,
         cols,
         8,
         d,
     );
     let digits = akita_params::sis::compute_num_digits_field_width(profile.field_bits(), 4);
-    // Three blocks of two inner rows, plus eight blinding columns.
+    // Three blocks of `rank` inner rows, plus eight blinding columns.
     let outer = OuterCommitMatrixParams::new_unchecked(
         policy,
         SisTableDigest::CURRENT,
         profile,
-        2,
-        3 * 2 * digits + 8,
+        rank,
+        3 * rank * digits + 8,
         8,
         d,
     );
@@ -631,7 +653,7 @@ fn fused_shared_matrix_scan_matches_individual_adjoints() {
     use akita_zk::{required_zk_shared_matrix_elements, PadCommitmentParams};
 
     for (d, cols) in [(128, 5), (256, 4), (512, 3)] {
-        let geometry = multiblock_residual_geometry(d, cols, Q128Profile::MODULUS_PROFILE);
+        let geometry = multiblock_residual_geometry(d, cols, 2, Q128Profile::MODULUS_PROFILE);
         let mut pads = PadLayout::new(5, 1).unwrap();
         pads.operand_pads = vec![PadIndex(0)];
         let params = PadCommitmentParams::new(
@@ -656,19 +678,20 @@ fn fused_shared_matrix_scan_matches_individual_adjoints() {
             pads.operand_pads.clone(),
         )
         .unwrap();
-        let first = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
+        let first = FirstMessageCommitSetup::<_, 128, 32, 16, 6, { Q128Profile::FIRST_MSG_SLICES }>::from_expanded(
             Arc::clone(&expanded),
             first_msg_len,
         )
         .unwrap();
-        let mixed_first = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::new(
-            seed,
-            first_msg_len,
-        )
-        .unwrap();
+        let mixed_first =
+            FirstMessageCommitSetup::<_, 128, 32, 16, 6, { Q128Profile::FIRST_MSG_SLICES }>::new(
+                seed,
+                first_msg_len,
+            )
+            .unwrap();
         let layout = SigmaWitnessLayout::compute(Some(&residual), &pad, &first).unwrap();
         let residual_commitment = ResidualCommitment {
-            cm_u_res: vec![F::from_u64(7); COMPRESSION_D2],
+            cm_u_res: vec![F::from_u64(7); Q128Profile::COMPRESSION_D2],
             eval_point_htl: vec![F::from_u64(13); 10],
         };
         let quadratic = CompiledResidualQuadratic {
@@ -692,8 +715,8 @@ fn fused_shared_matrix_scan_matches_individual_adjoints() {
             &pad,
             Some(&residual),
             Some(&residual_commitment),
-            &[F::from_u64(5); COMPRESSION_D2],
-            &[F::from_u64(9); COMPRESSION_D2],
+            &[F::from_u64(5); Q128Profile::COMPRESSION_D2],
+            &[F::from_u64(9); Q128Profile::COMPRESSION_D2],
             &quadratic,
             &lift,
             F::from_u64(11),
@@ -766,14 +789,16 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
     use akita_zk::{required_zk_shared_matrix_elements, PadCommitmentParams, ResidualWitness};
     use zeroize::Zeroizing;
 
-    let mut geometry = multiblock_residual_geometry(256, 16, Q128Profile::MODULUS_PROFILE);
+    // The setup checks each binding rank against the SIS table, so this test
+    // uses more rows than the tests that build no setup.
+    let mut geometry = multiblock_residual_geometry(256, 16, 4, Q128Profile::MODULUS_PROFILE);
     // Neither public span aligns to a ring. All coordinates still receive Gaussian masks.
     geometry.public_spans = vec![7..81, 193..519];
     let pads = PadLayout::new(1, 0).unwrap();
     let params = PadCommitmentParams::new(
         akita_params::SisModulusProfileId::Q128Offset6A23801F,
         128,
-        2,
+        6,
         &pads,
     )
     .unwrap();
@@ -786,16 +811,15 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
     assert!(residual.live_blocks() > 1);
     assert!(residual.inner_rank() * residual.block_width() >= 32);
     let pad = PadCommitmentSetup::from_expanded(Arc::clone(&expanded), params, Vec::new()).unwrap();
-    let first = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
-        expanded,
-        first_msg_len,
-    )
-    .unwrap();
-    let layout = SigmaWitnessLayout::compute(Some(&residual), &pad, &first).unwrap();
+    let setup = AkitaZkSetup::<Q128Profile, ()>::new(pad, Some(residual), ()).unwrap();
+    let (pad, first) = (setup.pad_setup(), setup.first_msg_setup());
+    let (layout, sigma_params) = (setup.layout(), setup.sigma_params());
+    let residual = setup.residual_setup().unwrap();
+    assert_eq!(layout.first_msg_len, first_msg_len);
 
     let compression = residual.u_res_compression();
     let residual_cm = ResidualCommitment {
-        cm_u_res: vec![F::zero(); COMPRESSION_D2],
+        cm_u_res: vec![F::zero(); Q128Profile::COMPRESSION_D2],
         eval_point_htl: vec![F::from_u64(7); 10],
     };
     let residual_witness = ResidualWitness {
@@ -813,23 +837,21 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
     let domain = b"akita-zk-completion-mixed-ring";
     let mut rng = ChaCha20Rng::from_seed([0x67; 32]);
     let mut p_tr = new_prover_channel(domain);
-    let (committed, pad_cm) = commit_pads(&pad, &pads, &mut p_tr, &mut rng).unwrap();
+    let (committed, pad_cm) = commit_pads(pad, &pads, &mut p_tr, &mut rng).unwrap();
     let mut relation = ResidualRelation::new(pads.clone(), 1);
     relation
         .affine
         .push(AffineRow::masked(committed.pads()[0], PadIndex(0)));
-    let sigma_params =
-        SigmaParams::from_bounds::<Q128Profile>(layout.n_z, layout.n_z as u128 * 64).unwrap();
     let sigma_out = prove_sigma(
         &relation,
-        &pad,
+        pad,
         committed.opening(),
-        Some(&residual),
+        Some(residual),
         Some(&residual_cm),
         Some(&residual_witness),
-        &first,
-        &layout,
-        &sigma_params,
+        first,
+        layout,
+        sigma_params,
         &mut p_tr,
         &mut rng,
     )
@@ -839,13 +861,13 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
     }
     let (proof, _) = prove_completion(
         &sigma_out,
-        &pad,
+        pad,
         &pad_cm.payload,
-        Some(&residual),
+        Some(residual),
         Some(&residual_cm),
-        &first,
-        &layout,
-        &sigma_params,
+        first,
+        layout,
+        sigma_params,
         &DirectUnitPcs,
         &mut p_tr,
     )
@@ -853,20 +875,30 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
 
     let verify = |pad_payload: &[F], first_payload: &[F], cm: Option<&ResidualCommitment<F>>| {
         let mut v_tr = new_verifier_channel(domain, p_tr.narg_string());
-        receive_pad_commitment(&pad, &pads, pad_cm.clone(), &mut v_tr).unwrap();
-        let sigma =
-            verify_sigma_transcript(&relation, &pad, true, &sigma_out.message, &mut v_tr).unwrap();
+        receive_pad_commitment(pad, &pads, pad_cm.clone(), &mut v_tr).unwrap();
+        // The Sigma replay sees the honest statement. Only the completion
+        // check receives the changed targets.
+        let sigma = verify_sigma_transcript(
+            &relation,
+            pad,
+            sigma_params,
+            &pad_cm.payload,
+            Some(&residual_cm),
+            &sigma_out.message,
+            &mut v_tr,
+        )
+        .unwrap();
         verify_completion(
             &sigma.quadratic,
             &sigma.lift,
             first_payload,
-            &pad,
+            pad,
             pad_payload,
-            Some(&residual),
+            Some(residual),
             cm,
-            &first,
-            &layout,
-            &sigma_params,
+            first,
+            layout,
+            sigma_params,
             &DirectUnitPcs,
             &proof,
             &mut v_tr,
@@ -927,7 +959,7 @@ fn check_tail_queries<
         AkitaExpandedSetup,
     };
     use rand_core::RngCore;
-    let geometry = multiblock_residual_geometry(256, 4, profile);
+    let geometry = multiblock_residual_geometry(256, 4, 2, profile);
     let mut pads = PadLayout::new(5, 1).unwrap();
     pads.operand_pads = vec![PadIndex(0)];
     let params = PadCommitmentParams::new(profile, 256, 3, &pads).unwrap();

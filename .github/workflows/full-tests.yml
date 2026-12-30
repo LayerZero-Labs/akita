@@ -111,7 +111,7 @@ jobs:
       - name: Run the HVZK transport distribution test
         run: >-
           cargo nextest run --lib --profile ci --cargo-profile ci-test --no-capture
-          --no-default-features --features parallel,disk-persistence,catalog-gen,transcript-keccak
+          --no-default-features --features parallel,disk-persistence,catalog-gen,transcript-keccak,akita-zk/prover
           --run-ignored only
           -E 'package(akita-zk-prover) & test(=gaussian::transport::tests::transport_distribution)'
       - name: Upload test pass artifact

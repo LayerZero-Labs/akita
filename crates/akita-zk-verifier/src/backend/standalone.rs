@@ -1,10 +1,12 @@
 use super::*;
 use akita_config::CommitmentConfig;
+use akita_error::AkitaError;
 use akita_params::BasisMode;
 use akita_transcript::{new_verifier_channel, ProtocolSiteId, VerifierChannel};
-use akita_types::{GroupBatchStatement, MaskedOpeningClaims, Stage2OracleWeights};
-use akita_verifier::AkitaVerifier;
-use jolt_zk::masking::{AffineRow, PadIndex, ResidualRows};
+use akita_types::zk::ImageCompression;
+use akita_types::{bind_masked_claims, BoundMaskedClaims, GroupBatchStatement};
+use akita_verifier::{AkitaVerifier, MaskedPrefix};
+use jolt_zk::masking::ResidualRows;
 
 /// Verify a standalone Akita ZK polynomial opening.
 ///
@@ -99,20 +101,26 @@ where
         + akita_zk_common::pad_commit::MatrixWeight<Cfg::Field>
         + 'static,
 {
-    lower_proved_standalone_prefix(
+    lower_prefix(
         verifier,
-        statement,
         num_polys,
         pad_layout,
         akita_zk_setup,
         prefix,
-        basis,
         transcript,
-        &[],
+        |state, pads, masked, compression| {
+            verifier.verify_masked_prefix(state, pads, statement, masked, compression, basis)
+        },
     )
 }
 
-/// Lower the local prover's prefix using its folded Stage 2 oracle weights.
+/// Lower the local prover's prefix using its folded Stage 2 oracle weights,
+/// or recompute the weights when the prover exported none.
+///
+/// Only the prover that folded the tables may pass weights. A verifier of a
+/// received proof calls [`verify_standalone_zk_opening`], which recomputes
+/// them.
+#[cfg(feature = "prover")]
 #[allow(clippy::too_many_arguments)]
 pub fn lower_proved_standalone_prefix<
     Cfg,
@@ -131,7 +139,70 @@ pub fn lower_proved_standalone_prefix<
     prefix: &StandaloneZkPrefix<'_, Cfg::Field, Cfg::ExtField>,
     basis: BasisMode,
     transcript: &mut VerifierChannel<'_>,
-    proved_stage2: &[Stage2OracleWeights<Cfg::ExtField>],
+    proved_stage2: Option<&akita_types::FoldedStage2Weights<Cfg::ExtField>>,
+) -> Result<ResidualStatement<Cfg::Field, Cfg::ExtField>, ZkError>
+where
+    Cfg: CommitmentConfig,
+    Cfg::Field: jolt_field::PseudoMersenne + spongefish::Encoding,
+    Cfg::ExtField: akita_types::FpExtEncoding<Cfg::Field>
+        + akita_serialization::AkitaSerialize
+        + spongefish::Encoding
+        + akita_zk_common::pad_commit::MatrixWeight<Cfg::Field>
+        + 'static,
+{
+    lower_prefix(
+        verifier,
+        num_polys,
+        pad_layout,
+        akita_zk_setup,
+        prefix,
+        transcript,
+        |state, pads, masked, compression| match proved_stage2 {
+            Some(weights) => verifier.lower_proved_masked_prefix(
+                state,
+                pads,
+                statement,
+                masked,
+                compression,
+                basis,
+                weights,
+            ),
+            None => {
+                verifier.verify_masked_prefix(state, pads, statement, masked, compression, basis)
+            }
+        },
+    )
+}
+
+type ReplayResult<Cfg> = Result<
+    MaskedPrefix<<Cfg as CommitmentConfig>::ExtField, <Cfg as CommitmentConfig>::Field>,
+    AkitaError,
+>;
+
+// Receive the pad commitment, bind the masked claims, run `replay` on the
+// masked prefix, then bind the masked auxiliary values and lower the prefix
+// rows into the tail statement.
+fn lower_prefix<
+    Cfg,
+    Pcs,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const S: usize,
+>(
+    verifier: &AkitaVerifier<Cfg>,
+    num_polys: usize,
+    pad_layout: &PadLayout,
+    akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N, S>,
+    prefix: &StandaloneZkPrefix<'_, Cfg::Field, Cfg::ExtField>,
+    transcript: &mut VerifierChannel<'_>,
+    replay: impl FnOnce(
+        &mut VerifierChannel<'_>,
+        &mut CommittedPadsView<AkitaZkPadCommitment<Cfg::Field>>,
+        BoundMaskedClaims<Cfg::ExtField>,
+        &dyn ImageCompression<Cfg::Field>,
+    ) -> ReplayResult<Cfg>,
 ) -> Result<ResidualStatement<Cfg::Field, Cfg::ExtField>, ZkError>
 where
     Cfg: CommitmentConfig,
@@ -175,31 +246,15 @@ where
         transcript,
     )?;
     drop(pad_timer);
-    let claim_slots = pads_view.take(num_polys)?;
-    let masked_openings: MaskedOpeningClaims<Cfg::ExtField> = prefix
-        .masked_evals
-        .iter()
-        .enumerate()
-        .map(|(i, &m)| AffineRow::masked(m, PadIndex(claim_slots.start + i)))
-        .collect();
-    akita_transcript::public_extensions::<Cfg::Field, Cfg::ExtField, _>(
+    let masked = bind_masked_claims::<Cfg::Field, Cfg::ExtField, _, _>(
         transcript,
-        ProtocolSiteId::default(),
+        &mut pads_view,
         prefix.masked_evals,
     )
     .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
 
     let prefix_timer = telemetry::VerifyTimer::start(|t| &mut t.masked_prefix);
-    let verified_prefix = verifier
-        .lower_proved_masked_prefix(
-            transcript,
-            &mut pads_view,
-            statement,
-            masked_openings,
-            compressor,
-            basis,
-            proved_stage2,
-        )
+    let verified_prefix = replay(transcript, &mut pads_view, masked, compressor)
         .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
     drop(prefix_timer);
     if verified_prefix.residual_claim().cut_level() != residual_setup.geometry().cut_level {

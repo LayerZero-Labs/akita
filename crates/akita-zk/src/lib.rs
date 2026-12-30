@@ -35,10 +35,6 @@ pub mod sumcheck {
     pub use akita_zk_verifier::sumcheck::*;
 }
 
-#[cfg(feature = "std")]
-pub use akita_zk_common::zk_schedule_manifest;
-#[cfg(feature = "std")]
-pub use akita_zk_common::{compute_zk_tail_digest, AkitaZkScheduleManifest, ZkTailManifestEntry};
 #[cfg(feature = "prover")]
 pub use akita_zk_prover::{error, gaussian, AkitaZkProverError};
 #[cfg(feature = "prover")]

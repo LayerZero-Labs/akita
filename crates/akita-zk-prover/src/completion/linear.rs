@@ -143,7 +143,7 @@ mod tests {
         for low in [0, 1, 13] {
             let mut eta = core::array::from_fn::<_, 10, _>(|j| F::from_u64(j as u64 + 2));
             eta[1] = F::from_u64(low);
-            let weights = eq_table_le_scaled(&eta, F::from_u64(19));
+            let weights = akita_algebra::eq_evals_mapped(&eta, |w| w * F::from_u64(19)).unwrap();
             for (rows, slices, start) in [(2, 8, D + 1), (1, 1, D / 2 + 1), (1, 1, 1)] {
                 let cols = matrix.len() / rows;
                 let mut out = vec![F::from_u64(7); cols * slices * D];
@@ -151,7 +151,7 @@ mod tests {
                     .unwrap();
                 for s in 0..slices {
                     let row = &weights[start + s * rows * D..][..rows * D];
-                    let expected = eval_ring_mat_transpose(&matrix, cols, row);
+                    let expected = eval_ring_mat_transpose(&matrix, cols, row).unwrap();
                     for (col, chunk) in expected.chunks_exact(D).enumerate() {
                         let offset = (col * slices + s) * D;
                         for i in 0..D {

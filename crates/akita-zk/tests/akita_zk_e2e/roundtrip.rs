@@ -8,60 +8,15 @@ fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
             let mut layout = PadLayout::new(6, 2).unwrap();
             layout.operand_pads = vec![PadIndex(0), PadIndex(2)];
 
-            let params = PadCommitmentParams::new(
-                akita_params::SisModulusProfileId::Q128Offset6A23801F,
-                ring_dim,
-                rank_p,
-                &layout,
-            )
-            .unwrap();
-            let first_msg_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
-            let required =
-                required_zk_shared_matrix_elements(None, &params, first_msg_len).unwrap();
-            let expanded = Arc::new(
-                AkitaExpandedSetup::<F>::derive_stream([0x51; 32].into(), required).unwrap(),
-            );
-            let pad_setup_p = PadCommitmentSetup::from_expanded(
-                Arc::clone(&expanded),
-                params,
-                layout.operand_pads.clone(),
-            )
-            .unwrap();
-            let first_msg =
-                FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
-                    Arc::clone(&expanded),
-                    first_msg_len,
-                )
-                .unwrap();
-            let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
-            let b_sq = (wit_layout.n_z as u128) * 64;
-            let sigma_params =
-                SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_z, b_sq).unwrap();
-            let nu_z = sigma_params.projection_plan.nu_z() as usize;
+            let pad_only = PadOnlySetup::new(0x51, ring_dim, rank_p, &layout);
+            let sizing = pad_only.with_pcs(());
+            let (sigma_params, wit_layout) = (sizing.sigma_params(), sizing.layout());
+            let nu_z = sigma_params.projection_plan().nu_z() as usize;
             let nu_aux = wit_layout.nu_aux;
 
             let harness = RealAkitaCompletionHarness::cached(nu_z, nu_aux);
-            let prover_setup = AkitaZkSetup::<Q128Profile, _>::new(
-                pad_setup_p,
-                None,
-                sigma_params.clone(),
-                harness.prover_pcs(),
-            )
-            .unwrap();
-
-            let pad_setup_v = PadCommitmentSetup::from_expanded(
-                Arc::clone(&expanded),
-                params,
-                layout.operand_pads.clone(),
-            )
-            .unwrap();
-            let verifier_setup = AkitaZkSetup::<Q128Profile, _>::new(
-                pad_setup_v,
-                None,
-                sigma_params.clone(),
-                harness.verifier_pcs(),
-            )
-            .unwrap();
+            let prover_setup = pad_only.with_pcs(harness.prover_pcs());
+            let verifier_setup = pad_only.with_pcs(harness.verifier_pcs());
 
             let mut rng = ChaCha20Rng::from_seed([0x53u8; 32]);
             let domain = b"akita-zk-backend-e2e-test";

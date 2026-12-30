@@ -461,7 +461,7 @@ mod tests {
                 first.eval_a_fm_transpose(&coords).unwrap()
             })
             .collect();
-        let eq = eq_table_le(point);
+        let eq = eq_evals(point).unwrap();
 
         for offset in [0, 3 * S * D] {
             let expected = (0..first.bin_first_msg_len()).fold(F::zero(), |sum, i| {

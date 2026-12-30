@@ -290,7 +290,7 @@ fn run_standalone<
     // Build real ResidualCommitmentSetup using TwoLevelBinaryCompression for cm(u_res)!
     let admitted =
         AdmittedZkSchedule::new(resolved.schedule(), source_contract, Cfg::EXT_DEGREE).unwrap();
-    let geometry = ResidualGeometry::new(admitted, <F as CanonicalEncoding>::MODULUS_BITS).unwrap();
+    let geometry = ResidualGeometry::new(admitted).unwrap();
     let cut_level_idx = zk_cfg.cut_level() as usize;
     let w_k_len = resolved.schedule().recursive_folds[cut_level_idx - 1].output_witness_len;
     let count_compression = TwoLevelBinaryCompression::<F, D1, D2, N>::from_expanded(
@@ -351,7 +351,7 @@ fn run_standalone<
     let residual_setup_p =
         ResidualCommitmentSetup::new(geometry.clone(), Arc::clone(&expanded), w_k_len).unwrap();
     let residual_setup_v =
-        ResidualCommitmentSetup::new(geometry, Arc::clone(&expanded), w_k_len).unwrap();
+        ResidualCommitmentSetup::new(geometry.clone(), Arc::clone(&expanded), w_k_len).unwrap();
     let pad_setup_p = PadCommitmentSetup::from_expanded(
         Arc::clone(&expanded),
         pad_params,
@@ -364,11 +364,21 @@ fn run_standalone<
         pad_layout.operand_pads.clone(),
     )
     .unwrap();
-    let first_msg =
-        FirstMessageCommitSetup::<F, D, D1, D2, N, NS>::from_expanded(expanded, first_msg_len)
-            .unwrap();
-    let wit_layout =
-        SigmaWitnessLayout::compute(Some(&residual_setup_p), &pad_setup_p, &first_msg).unwrap();
+    // The layout fixes the response bound. A setup without a completion
+    // PCS sizes the completion groups.
+    let sizing = ProfileSetup::<F, E, (), D, D1, D2, N, NS>::new(
+        PadCommitmentSetup::from_expanded(
+            Arc::clone(&expanded),
+            pad_params,
+            pad_layout.operand_pads.clone(),
+        )
+        .unwrap(),
+        Some(ResidualCommitmentSetup::new(geometry, Arc::clone(&expanded), w_k_len).unwrap()),
+        (),
+    )
+    .unwrap();
+    let wit_layout = sizing.layout();
+    assert_eq!(wit_layout.first_msg_len, first_msg_len);
     let residual_dim = zk_cfg.residual_ring_dimension();
     assert_eq!(
         wit_layout.ring_layout().0,
@@ -382,19 +392,8 @@ fn run_standalone<
         // fixture sensitive to a carry into the next pad column.
         assert_eq!(wit_layout.pad_offset % pad_dim, residual_dim);
     }
-    // Include all witness and outer digits. Each operand pad has one
-    // live coefficient per R₆₄ digit, while its other 63 coefficients vanish.
-    let w_half = 1u128 << (residual_setup_p.geometry().witness_log_basis - 1);
-    let t_half = 1u128 << (residual_setup_p.outer_log_basis() - 1);
-    let constant_operand_zeros =
-        pad_params.num_operand_pads * P::PAD_DIGITS_PER_BASE * P::EXT_DEGREE * 63;
-    let live_pad_digits = wit_layout.pad_len - constant_operand_zeros;
-    let b_sq = (residual_setup_p.w_k_len() as u128) * (w_half * w_half)
-        + (residual_setup_p.t_hat_res_len() as u128) * (t_half * t_half)
-        + ((residual_setup_p.r_res_len() + live_pad_digits) as u128) * 64;
-    let sigma_params = SigmaParams::from_bounds::<P>(wit_layout.n_z, b_sq).unwrap();
 
-    let nu_z = sigma_params.projection_plan.nu_z() as usize;
+    let nu_z = sizing.sigma_params().projection_plan().nu_z() as usize;
     let nu_aux = wit_layout.nu_aux;
     let comp_harness = completion(nu_z, nu_aux, required);
     println!("Tail setup={required}, nu_z={nu_z}, nu_aux={nu_aux}");
@@ -402,14 +401,12 @@ fn run_standalone<
     let zk_setup_p = ProfileSetup::<F, E, _, D, D1, D2, N, NS>::new(
         pad_setup_p,
         Some(residual_setup_p),
-        sigma_params.clone(),
         comp_harness.prover_pcs(),
     )
     .unwrap();
     let zk_setup_v = ProfileSetup::<F, E, _, D, D1, D2, N, NS>::new(
         pad_setup_v,
         Some(residual_setup_v),
-        sigma_params,
         comp_harness.verifier_pcs(),
     )
     .unwrap();
@@ -417,7 +414,7 @@ fn run_standalone<
     // Exercise the prover's own preparation with a cold multi-block residual.
     assert!(zk_setup_p.residual_setup().unwrap().live_blocks() > 1);
     let mut rng = ChaCha20Rng::from_seed([0x64u8; 32]);
-    let (zk_proof, timings) = prove_standalone_zk_opening::<Cfg, _, _, _, _, _, _, _, _>(
+    let (zk_proof, _timings) = prove_standalone_zk_opening::<Cfg, _, _, _, _, _, _, _, _>(
         domain,
         setup.expanded.descriptor(),
         &catalog,
@@ -433,7 +430,6 @@ fn run_standalone<
         &mut rng,
     )
     .expect("prove_standalone_zk_opening must succeed!");
-    assert!(timings.akita_zk.sigma_attempts >= 1);
 
     let verify = |proof: &_| {
         verify_standalone_zk_opening::<Cfg, _, _, _, _, _, _>(
@@ -490,7 +486,6 @@ fn run_standalone<
                 zk_setup_v.residual_setup().unwrap().geometry().clone(),
                 w_k_len,
             )),
-            zk_setup_v.sigma_params().clone(),
             direct_pcs,
         )
         .unwrap();

@@ -7,56 +7,15 @@ fn tampering_soundness_every_check_rejects() {
         let mut layout = PadLayout::new(6, 2).unwrap();
         layout.operand_pads = vec![PadIndex(0), PadIndex(2)];
 
-        let params = PadCommitmentParams::new(
-            akita_params::SisModulusProfileId::Q128Offset6A23801F,
-            256,
-            3,
-            &layout,
-        )
-        .unwrap();
-        let first_msg_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
-        let required = required_zk_shared_matrix_elements(None, &params, first_msg_len).unwrap();
-        let expanded =
-            Arc::new(AkitaExpandedSetup::<F>::derive_stream([0x71; 32].into(), required).unwrap());
-        let pad_setup_p = PadCommitmentSetup::from_expanded(
-            Arc::clone(&expanded),
-            params,
-            layout.operand_pads.clone(),
-        )
-        .unwrap();
-        let first_msg =
-            FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
-                Arc::clone(&expanded),
-                first_msg_len,
-            )
-            .unwrap();
-        let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
-        let b_sq = (wit_layout.n_z as u128) * 64;
-        let sigma_params = SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_z, b_sq).unwrap();
-        let nu_z = sigma_params.projection_plan.nu_z() as usize;
+        let pad_only = PadOnlySetup::new(0x71, 256, 3, &layout);
+        let sizing = pad_only.with_pcs(());
+        let (sigma_params, wit_layout) = (sizing.sigma_params(), sizing.layout());
+        let nu_z = sigma_params.projection_plan().nu_z() as usize;
         let nu_aux = wit_layout.nu_aux;
 
         let harness = RealAkitaCompletionHarness::cached(nu_z, nu_aux);
-        let prover_setup = AkitaZkSetup::<Q128Profile, _>::new(
-            pad_setup_p,
-            None,
-            sigma_params.clone(),
-            harness.prover_pcs(),
-        )
-        .unwrap();
-        let pad_setup_v = PadCommitmentSetup::from_expanded(
-            Arc::clone(&expanded),
-            params,
-            layout.operand_pads.clone(),
-        )
-        .unwrap();
-        let verifier_setup = AkitaZkSetup::<Q128Profile, _>::new(
-            pad_setup_v,
-            None,
-            sigma_params.clone(),
-            harness.verifier_pcs(),
-        )
-        .unwrap();
+        let prover_setup = pad_only.with_pcs(harness.prover_pcs());
+        let verifier_setup = pad_only.with_pcs(harness.verifier_pcs());
 
         let mut rng = ChaCha20Rng::from_seed([0x73u8; 32]);
         let domain = b"akita-zk-tampering-suite";
@@ -147,14 +106,14 @@ fn tampering_soundness_every_check_rejects() {
 
         // 5. Tamper B_z (+1) inside packed_projection
         let decoded = ProjectionResponse::decode_packed(
-            &sigma_params.projection_plan,
+            &sigma_params.projection_plan(),
             &honest_proof.completion.packed_projection,
         )
         .unwrap();
         let mut p = honest_proof.clone();
         let bad_bz_resp = ProjectionResponse::new(decoded.y.clone(), decoded.sum_sq_z + 1);
         p.completion.packed_projection = bad_bz_resp
-            .encode_packed(&sigma_params.projection_plan)
+            .encode_packed(&sigma_params.projection_plan())
             .unwrap();
         assert!(try_verify(&pad_cm, &relation, &p).is_err());
 
@@ -163,7 +122,7 @@ fn tampering_soundness_every_check_rejects() {
         let mut bad_y = decoded.y.clone();
         bad_y[0] += 1;
         p.completion.packed_projection = ProjectionResponse::new(bad_y, decoded.sum_sq_z)
-            .encode_packed(&sigma_params.projection_plan)
+            .encode_packed(&sigma_params.projection_plan())
             .unwrap();
         assert!(try_verify(&pad_cm, &relation, &p).is_err());
 
@@ -250,7 +209,7 @@ fn tampering_soundness_every_check_rejects() {
 
         // 13. Nonzero entry in zero-padding of [z] or [aux] -> fused sumcheck rejects!
         {
-            let plan = sigma_params.projection_plan;
+            let plan = sigma_params.projection_plan();
             let dom_z = 1usize << plan.nu_z();
             let dom_aux = 1usize << nu_aux;
             let mut z = vec![0i32; dom_z];
@@ -259,8 +218,9 @@ fn tampering_soundness_every_check_rejects() {
             z[wit_layout.n_z] = 1; // illegal nonzero entry in zero-padding!
             aux[0] = -1;
             let seed_pi = [0x88u8; 32];
-            let (y_pi, sum_sq_z) =
-                akita_projection::project_and_l2_sq_i32(&plan, seed_pi, &z).unwrap();
+            let (y_pi, sum_sq_z) = akita_projection::Projection::sample(plan, seed_pi)
+                .project_and_l2_sq_i32(&z)
+                .unwrap();
             let nu = (plan.nu_z() as usize).max(nu_aux);
             let inst = FusedSumcheckInstance {
                 projection_plan: plan,
@@ -280,7 +240,7 @@ fn tampering_soundness_every_check_rejects() {
                 pow_bits_per_round: FUSED_SUMCHECK_POW_BITS,
             };
             let mut sc_tr = new_prover_channel(b"pad-violation");
-            let res = prove_fused_sumcheck(&inst, &z, &aux, &[], &[], &mut sc_tr);
+            let res = prove_fused_sumcheck::<F, F, _>(&inst, &z, &aux, &[], &[], &mut sc_tr);
             assert!(
                 res.is_err(),
                 "nonzero padding entry in [z] must fail fused sumcheck"
@@ -289,13 +249,14 @@ fn tampering_soundness_every_check_rejects() {
             // Also test illegal nonzero padding entry in [aux]:
             z[wit_layout.n_z] = 0;
             aux[wit_layout.n_aux] = -1;
-            let (y_pi2, b_z2) =
-                akita_projection::project_and_l2_sq_i32(&plan, seed_pi, &z).unwrap();
+            let (y_pi2, b_z2) = akita_projection::Projection::sample(plan, seed_pi)
+                .project_and_l2_sq_i32(&z)
+                .unwrap();
             let mut inst2 = inst;
             inst2.y_pi = y_pi2;
             inst2.sum_sq_z = b_z2;
             let mut sc_tr2 = new_prover_channel(b"pad-violation-aux");
-            let res2 = prove_fused_sumcheck(&inst2, &z, &aux, &[], &[], &mut sc_tr2);
+            let res2 = prove_fused_sumcheck::<F, F, _>(&inst2, &z, &aux, &[], &[], &mut sc_tr2);
             assert!(
                 res2.is_err(),
                 "nonzero padding entry in [aux] must fail fused sumcheck"
@@ -310,56 +271,15 @@ fn statistical_independence_zk_two_distinct_witnesses() {
         let mut layout = PadLayout::new(6, 2).unwrap();
         layout.operand_pads = vec![PadIndex(0), PadIndex(2)];
 
-        let params = PadCommitmentParams::new(
-            akita_params::SisModulusProfileId::Q128Offset6A23801F,
-            256,
-            3,
-            &layout,
-        )
-        .unwrap();
-        let first_msg_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
-        let required = required_zk_shared_matrix_elements(None, &params, first_msg_len).unwrap();
-        let expanded =
-            Arc::new(AkitaExpandedSetup::<F>::derive_stream([0x91; 32].into(), required).unwrap());
-        let pad_setup_p = PadCommitmentSetup::from_expanded(
-            Arc::clone(&expanded),
-            params,
-            layout.operand_pads.clone(),
-        )
-        .unwrap();
-        let first_msg =
-            FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
-                Arc::clone(&expanded),
-                first_msg_len,
-            )
-            .unwrap();
-        let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
-        let b_sq = (wit_layout.n_z as u128) * 64;
-        let sigma_params = SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_z, b_sq).unwrap();
-        let nu_z = sigma_params.projection_plan.nu_z() as usize;
+        let pad_only = PadOnlySetup::new(0x91, 256, 3, &layout);
+        let sizing = pad_only.with_pcs(());
+        let (sigma_params, wit_layout) = (sizing.sigma_params(), sizing.layout());
+        let nu_z = sigma_params.projection_plan().nu_z() as usize;
         let nu_aux = wit_layout.nu_aux;
 
         let harness = RealAkitaCompletionHarness::cached(nu_z, nu_aux);
-        let prover_setup = AkitaZkSetup::<Q128Profile, _>::new(
-            pad_setup_p,
-            None,
-            sigma_params.clone(),
-            harness.prover_pcs(),
-        )
-        .unwrap();
-        let pad_setup_v = PadCommitmentSetup::from_expanded(
-            Arc::clone(&expanded),
-            params,
-            layout.operand_pads.clone(),
-        )
-        .unwrap();
-        let verifier_setup = AkitaZkSetup::<Q128Profile, _>::new(
-            pad_setup_v,
-            None,
-            sigma_params.clone(),
-            harness.verifier_pcs(),
-        )
-        .unwrap();
+        let prover_setup = pad_only.with_pcs(harness.prover_pcs());
+        let verifier_setup = pad_only.with_pcs(harness.verifier_pcs());
 
         // Witness 0: all-zero secret values (x_i = 0)
         // Witness 1: large high-entropy secret values
@@ -461,7 +381,7 @@ fn statistical_independence_zk_two_distinct_witnesses() {
                 })
                 .sum::<f64>()
                 / n;
-            let sigma = f64::from(sigma_params.sigma);
+            let sigma = f64::from(sigma_params.sigma());
             let var_ratio = m2 / (sigma * sigma);
             let kurtosis = m4 / (m2 * m2);
             let mean_zscore = mean.abs() / (sigma / n.sqrt());

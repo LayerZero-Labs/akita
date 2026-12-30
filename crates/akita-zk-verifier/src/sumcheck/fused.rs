@@ -93,18 +93,18 @@ where
     let pi_tilde = z_hi_factor * projection?;
     let (a_z_lin_at_rz, a_aux_lin_at_raux) = linear?;
     let a_z_pad = (F::one() - instance.tau_grp)
-        * eval_suffix_eq_mle(nu_z, instance.active_z_len, &instance.tau_pad[..nu_z], r_z);
+        * eval_suffix_eq_mle(nu_z, instance.active_z_len, &instance.tau_pad[..nu_z], r_z)?;
     let a_aux_pad = instance.tau_grp
         * eval_suffix_eq_mle(
             nu_aux,
             instance.active_aux_len,
             &instance.tau_pad[..nu_aux],
             r_aux,
-        );
+        )?;
 
     let a_z_tilde = z_hi_factor * (a_z_lin_at_rz + a_z_pad);
     let a_aux_tilde = aux_hi_factor * (a_aux_lin_at_raux + a_aux_pad);
-    let eq_aux_at_raux = eq_eval_le(&instance.tau_aux, r_aux);
+    let eq_aux_at_raux = akita_algebra::eq_mle(&instance.tau_aux, r_aux)?;
 
     let expected = z_tilde * (z_tilde + pi_tilde)
         + instance.gamma_lin * (a_z_tilde * z_tilde + a_aux_tilde * aux_tilde)

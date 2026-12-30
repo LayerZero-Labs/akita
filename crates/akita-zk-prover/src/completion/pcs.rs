@@ -5,7 +5,6 @@ use akita_types::{
     AkitaExpandedSetup,
 };
 use alloc::sync::Arc;
-use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -52,25 +51,15 @@ pub trait CompletionPcsProver<F: Field, E: Field = F>: CompletionPcsVerifier<F, 
     /// Prover-side private opening hint for `(cm_z, cm_aux)`.
     type OpeningHint;
 
-    /// Commit Group 0 `Z` (`2^{nu_z}`) and Group 1 `Aux` (`2^{nu_aux}`).
+    /// Commit Group 0 `Z` (`2^{nu_z}`) and Group 1 `Aux` (`2^{nu_aux}`). A
+    /// backend may keep the shared coordinates as its source.
     fn commit_completion_groups(
-        &self,
-        z: Vec<i32>,
-        aux: Vec<i8>,
-        nu_z: usize,
-        nu_aux: usize,
-    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError>;
-
-    /// Commit the groups, sharing storage when supported by the backend.
-    fn commit_shared_completion_groups(
         &self,
         z: SharedCompletionCoordinates<i32>,
         aux: SharedCompletionCoordinates<i8>,
         nu_z: usize,
         nu_aux: usize,
-    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
-        self.commit_completion_groups(z.into(), aux.into(), nu_z, nu_aux)
-    }
+    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError>;
 
     /// Prove ONE unified clear opening for `(Z(r_z) = v_z, Aux(r_aux) = v_aux)`
     /// under `session_tag`.
@@ -95,7 +84,7 @@ pub trait CompletionPcsProver<F: Field, E: Field = F>: CompletionPcsVerifier<F, 
 /// Generic over any [`akita_prover::ProverBackend`] `B` and a group-commitment
 /// callback `CommitFn` so the prover remains decoupled from concrete CPU
 /// or GPU backend crates.
-pub struct AkitaCompletionProver<'a, Cfg, B, CommitFn, V, Z = Vec<i32>, A = Vec<i8>>
+pub struct AkitaCompletionProver<'a, Cfg, B, CommitFn, V>
 where
     Cfg: CommitmentConfig,
     B: akita_prover::ProverBackend<Cfg::Field, Cfg::ExtField>,
@@ -106,10 +95,9 @@ where
     backend: &'a B,
     prefixes: &'a akita_prover::SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
     commit_fn: CommitFn,
-    coordinates: PhantomData<fn(Z, A)>,
 }
 
-impl<'a, Cfg, B, CommitFn, V, Z, A> AkitaCompletionProver<'a, Cfg, B, CommitFn, V, Z, A>
+impl<'a, Cfg, B, CommitFn, V> AkitaCompletionProver<'a, Cfg, B, CommitFn, V>
 where
     Cfg: CommitmentConfig,
     B: akita_prover::ProverBackend<Cfg::Field, Cfg::ExtField>,
@@ -125,8 +113,8 @@ where
     ) -> Self
     where
         CommitFn: Fn(
-            Z,
-            A,
+            SharedCompletionCoordinates<i32>,
+            SharedCompletionCoordinates<i8>,
             usize,
             usize,
         )
@@ -139,7 +127,6 @@ where
             backend,
             prefixes,
             commit_fn,
-            coordinates: PhantomData,
         }
     }
 
@@ -151,8 +138,8 @@ where
     }
 }
 
-impl<F, E, Cfg, B, CommitFn, V, Z, A> CompletionPcsVerifier<F, E>
-    for AkitaCompletionProver<'_, Cfg, B, CommitFn, V, Z, A>
+impl<F, E, Cfg, B, CommitFn, V> CompletionPcsVerifier<F, E>
+    for AkitaCompletionProver<'_, Cfg, B, CommitFn, V>
 where
     Cfg: CommitmentConfig<Field = F, ExtField = E>,
     F: Field
@@ -255,8 +242,8 @@ pub struct AkitaCompletionHint<F: Field, H> {
     pub handle_aux: H,
 }
 
-impl<F, E, Cfg, B, CommitFn, V, Z, A> CompletionPcsProver<F, E>
-    for AkitaCompletionProver<'_, Cfg, B, CommitFn, V, Z, A>
+impl<F, E, Cfg, B, CommitFn, V> CompletionPcsProver<F, E>
+    for AkitaCompletionProver<'_, Cfg, B, CommitFn, V>
 where
     Cfg: CommitmentConfig<Field = F, ExtField = E>,
     F: Field
@@ -284,31 +271,23 @@ where
     >,
     B: akita_prover::ProverBackend<F, E> + SetupBatchBackend<F, E> + 'static,
     B::CommitmentHandle: akita_prover::CommitmentHandleMetadata + 'static,
-    Z: From<SharedCompletionCoordinates<i32>>,
-    A: From<SharedCompletionCoordinates<i8>>,
-    CommitFn:
-        Fn(Z, A, usize, usize) -> Result<AkitaCompletionHint<F, B::CommitmentHandle>, AkitaError>,
+    CommitFn: Fn(
+        SharedCompletionCoordinates<i32>,
+        SharedCompletionCoordinates<i8>,
+        usize,
+        usize,
+    ) -> Result<AkitaCompletionHint<F, B::CommitmentHandle>, AkitaError>,
 {
     type OpeningHint = AkitaCompletionHint<F, B::CommitmentHandle>;
 
     fn commit_completion_groups(
-        &self,
-        z: Vec<i32>,
-        aux: Vec<i8>,
-        nu_z: usize,
-        nu_aux: usize,
-    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
-        self.commit_shared_completion_groups(z.into(), aux.into(), nu_z, nu_aux)
-    }
-
-    fn commit_shared_completion_groups(
         &self,
         z: SharedCompletionCoordinates<i32>,
         aux: SharedCompletionCoordinates<i8>,
         nu_z: usize,
         nu_aux: usize,
     ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
-        let hint = (self.commit_fn)(z.into(), aux.into(), nu_z, nu_aux)?;
+        let hint = (self.commit_fn)(z, aux, nu_z, nu_aux)?;
         let commitment = AkitaCompletionCommitment::from_groups(&hint.cm_z, &hint.cm_aux)?;
         Ok((commitment, hint))
     }

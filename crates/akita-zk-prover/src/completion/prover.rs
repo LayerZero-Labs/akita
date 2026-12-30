@@ -44,7 +44,8 @@ fn add_pad_matrix_adjoints<
     let start = batch.rows.pad_rows_start;
     if start.is_multiple_of(D) {
         let (low, high) = batch.eta_point.split_at(D.ilog2() as usize);
-        let scales = eq_table_le_scaled(high, batch.eta_scale);
+        let eta_scale = batch.eta_scale;
+        let scales = akita_algebra::eq_evals_mapped(high, |w| w * eta_scale)?;
         aligned_transpose::<B, E, D>(
             setup,
             matrix.total_cols,
@@ -57,7 +58,7 @@ fn add_pad_matrix_adjoints<
             .ok_or_else(|| AkitaError::InvalidSetup("pad matrix size overflow".into()))?;
         let weights = &batch.eta_w[start..][..matrix.rank_p * D];
         matrix
-            .a_p_ntt()
+            .a_p_ntt()?
             .add_transpose::<B, E>(0..width, matrix.total_cols, 1, weights, out)?;
     }
 
@@ -72,7 +73,7 @@ fn add_pad_matrix_adjoints<
             embedded[t * stride] = basis * weight;
         }
         let row = component * matrix.blinding_cols..(component + 1) * matrix.blinding_cols;
-        matrix.a_extra_ntt().add_transpose::<B, E>(
+        matrix.a_extra_ntt()?.add_transpose::<B, E>(
             row,
             matrix.blinding_cols,
             1,
@@ -124,7 +125,8 @@ pub fn build_prover_linear_weights<
                 let block_fa_len = rank * d;
                 let log_d = d.trailing_zeros() as usize;
                 let (lo, hi) = batch.eta_point.split_at(log_d);
-                let eq_hi = eq_table_le_scaled(hi, batch.eta_scale);
+                let eta_scale = batch.eta_scale;
+                let eq_hi = akita_algebra::eq_evals_mapped(hi, |w| w * eta_scale)?;
                 // The row index starts at zero; the low log2(d) bits
                 // are shared by every row of every inner residual block.
                 let mut row_bases = vec![F::zero(); rank * block_w_len];
@@ -213,7 +215,7 @@ pub fn build_prover_linear_weights<
                     &mut residual_dst[layout.w_k_offset..layout.w_k_offset + layout.w_k_padded_len];
                 let weights = batch.w_lam_r64.scale(&quadratic.total_witness_weight)
                     + batch.w_y_r64.scale(&batch.y_witness_weight);
-                add_residual_mle_adjoint_into(a_setup, &a_cm.eval_point_htl, weights, w_k_dst);
+                add_residual_mle_adjoint_into(a_setup, &a_cm.eval_point_htl, weights, w_k_dst)?;
             }
 
             Ok(())
@@ -257,7 +259,7 @@ pub fn build_prover_linear_weights<
                 &quadratic.total_pad_weights,
                 batch.w_lam_r64,
                 z_p_slice,
-            );
+            )?;
             // Mask g(z_p):
             let powers = pad_setup.radix_weights();
             {
@@ -305,7 +307,7 @@ pub fn build_prover_linear_weights<
                     &batch.y_pad_weights,
                     batch.w_y_r64,
                     z_p_slice,
-                );
+                )?;
             }
 
             Ok(())
@@ -495,28 +497,25 @@ where
     use std::time::Instant;
     let mut timings = CompletionTimingsNs::default();
 
-    let nu_z = params.projection_plan.nu_z() as usize;
+    let projection_plan = params.projection_plan();
+    let nu_z = projection_plan.nu_z() as usize;
     let nu_aux = layout.nu_aux;
     let nu = nu_z.max(nu_aux);
 
     // 1. Fix both commitments before drawing seed_Pi.
     let t0 = Instant::now();
-    let (root_commitment, hint) = pcs.commit_shared_completion_groups(
-        sigma_out.z.clone(),
-        sigma_out.aux.clone(),
-        nu_z,
-        nu_aux,
-    )?;
+    let (root_commitment, hint) =
+        pcs.commit_completion_groups(sigma_out.z.clone(), sigma_out.aux.clone(), nu_z, nu_aux)?;
     pcs.absorb_commitment(&root_commitment, transcript)?;
     timings.commit_ns = t0.elapsed().as_nanos() as u64;
 
     // 2. Draw seed_Pi (0 PoW bits!), compute (y_Pi, B_z), pack & absorb.
     let t1 = Instant::now();
     let seed_pi = derive_32_byte_seed::<F, _>(transcript)?;
-    let projection = akita_projection::Projection::sample(params.projection_plan, seed_pi);
+    let projection = akita_projection::Projection::sample(projection_plan, seed_pi);
     let (y_pi, sum_sq_z) = projection.project_and_l2_sq_i32(&sigma_out.z)?;
     let proj_resp = ProjectionResponse::new(y_pi, sum_sq_z);
-    let packed_projection = proj_resp.encode_packed(&params.projection_plan)?;
+    let packed_projection = proj_resp.encode_packed(&projection_plan)?;
     transcript.append_bytes(&packed_projection);
     timings.projection_ns = t1.elapsed().as_nanos() as u64;
 
@@ -546,14 +545,8 @@ where
             for (idx, pair) in sigma_out.quadratic.product_pairs.iter().enumerate() {
                 let x_z = &xs.0[idx];
                 let y_z = &ys.0[idx];
-                let xv = akita_projection::transpose::dot_product(
-                    x_z.coefficients(),
-                    alpha.coefficients(),
-                );
-                let yv = akita_projection::transpose::dot_product(
-                    y_z.coefficients(),
-                    alpha.coefficients(),
-                );
+                let xv = F::dot_product(x_z.coefficients(), alpha.coefficients());
+                let yv = F::dot_product(y_z.coefficients(), alpha.coefficients());
                 v_prod += pair.mu * xv * yv;
                 mu_vec.push(pair.mu);
                 x_vec.push(xv);
@@ -578,7 +571,7 @@ where
     timings.product_sumcheck_ns = t2.elapsed().as_nanos() as u64;
 
     // 4. Draw fused-sumcheck batching challenges with exact Table 1 PoW bits.
-    let m_pi = params.projection_plan.num_outputs();
+    let m_pi = projection_plan.num_outputs();
     let lambda_nonce = transcript
         .public_grind(LAMBDA_POW_BITS)
         .map_err(|_| AkitaError::InvalidProof)?;
@@ -651,7 +644,7 @@ where
     // 6. Run single fused nu-round degree-3 sumcheck.
     let t4 = Instant::now();
     let fused_instance = FusedSumcheckInstance {
-        projection_plan: params.projection_plan,
+        projection_plan,
         seed_pi,
         active_z_len: layout.n_z,
         nu_aux,
@@ -668,7 +661,7 @@ where
         pow_bits_per_round: FUSED_SUMCHECK_POW_BITS,
     };
     let (fused_sumcheck, fused_verif) =
-        crate::sumcheck::prove_fused_sumcheck_with_weights::<F, T, true>(
+        crate::sumcheck::prove_fused_sumcheck_with_weights::<B, F, T, true>(
             &fused_instance,
             &projection,
             gamma_lin,

@@ -1,14 +1,18 @@
 use super::{
     combine_aux_sums_with_tau, quadratic_at_0123, quadratic_from_leading, FusedSumcheckInstance,
 };
-use crate::secret::{field_from_i64_ct, mask_field, SmallSignedDot};
+use crate::secret::{mask_field, SmallSignedDot};
 use crate::sumcheck::SLAB_PAIRS;
-use akita_algebra::tensor_eq_table;
+use akita_algebra::{lift_ct, tensor_eq_table, CanonicalEncoding, Field};
 use akita_error::AkitaError;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: bool>(
+pub(super) fn eval_round_zero<
+    B: Field + CanonicalEncoding,
+    F: jolt_field::ExtField<B> + jolt_field::Unreduced + 'static,
+    const BINARY: bool,
+>(
     instance: &FusedSumcheckInstance<F>,
     z: &[i32],
     aux: &[i8],
@@ -88,7 +92,7 @@ pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: 
             } else {
                 let delta = a1 - a0;
                 for (slot, (a, l)) in linear.iter_mut().zip([(a0, l0), (a1, l1), (delta, dl)]) {
-                    *slot = field_from_i64_ct::<F>(a).mul_add(l, *slot);
+                    *slot = F::lift_base(lift_ct::<B>(a)).mul_add(l, *slot);
                 }
                 for (slot, q) in
                     binary

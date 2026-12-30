@@ -169,7 +169,7 @@ fn count_pads(
 ) -> Result<PadLayout, AkitaError> {
     let claims = ARITIES.iter().sum();
     let mut count = CommittedPadsView::counting();
-    count.take(claims)?;
+    count.take(claims).unwrap();
     let openings = (0..claims)
         .map(|i| AffineRow::masked(E::zero(), PadIndex(i)))
         .collect();
@@ -181,8 +181,8 @@ fn count_pads(
         BasisMode::Lagrange,
     )?;
     let mut shape = OperandShapeDomain::new(count.used());
-    layout.shape(&mut shape)?;
-    Ok(shape.layout()?)
+    layout.shape(&mut shape).unwrap();
+    Ok(shape.layout().unwrap())
 }
 
 fn response_plan(
@@ -217,12 +217,12 @@ fn response_plan(
     // response planner's minimum. Charge those extra blinding digits as pads.
     input.pad_cells += p
         .blinding_cols
-        .saturating_sub(unpadded_plan.residual_blinding_cols)
+        .saturating_sub(unpadded_plan.residual_blinding_cols())
         * d;
     let plan = AkitaZkL2Plan::select(&input)?;
-    assert!(plan.inner_rank <= inner_rank && plan.outer_rank <= outer_rank);
+    assert!(plan.inner_rank() <= inner_rank && plan.outer_rank() <= outer_rank);
     assert!(
-        plan.residual_blinding_cols * d + input.pad_cells
+        plan.residual_blinding_cols() * d + input.pad_cells
             >= (p.blinding_cols + pad_shape.pad_ring_cols + pad_shape.g_mask_cols) * d
     );
     let pads = PadCommitmentParams::from_l2_plan(&plan, pad_layout)?;
@@ -250,10 +250,11 @@ fn admission(
     producers: &[FoldSchedule; 3],
 ) -> Result<(), AkitaError> {
     let cfg = schedule.zk.unwrap().config();
-    let geometry = ResidualGeometry::new(
-        AdmittedZkSchedule::new(schedule, Budget::committed_source_contract()?, 2)?,
-        B::MODULUS_BITS,
-    )?;
+    let geometry = ResidualGeometry::new(AdmittedZkSchedule::new(
+        schedule,
+        Budget::committed_source_contract()?,
+        2,
+    )?)?;
     let catalog = catalog(schedule.clone(), producers);
     let selection = catalog.catalog().rows().next().unwrap().selection();
     let scheme = AkitaCommitmentScheme::new(catalog);
@@ -307,59 +308,57 @@ fn admission(
     );
     let (inner_rank, outer_rank) = (p.inner.matrix.output_rank(), p.outer.matrix.output_rank());
     let (plan, pad_params) = response_plan(&geometry, &pads)?;
-    let sigma = SigmaParams::from_l2_plan(&plan)?;
     let (fixed, fixed_pads) = PadCommitmentParams::plan_for_residual(&geometry, w_k_len, &pads)?;
     // Less slack can lower the pad rank. Compare the non-blinding lengths
     // and require both planners to agree exactly with their own setups.
     assert_eq!(
-        fixed.n_z - fixed_pads.blinding_cols * d,
-        plan.n_z - pad_params.blinding_cols * d
+        fixed.n_z() - fixed_pads.blinding_cols * d,
+        plan.n_z() - pad_params.blinding_cols * d
     );
     let fixed_setup = AkitaZkSetup::<Q64Ext2Profile, ()>::new_verifier_only(
         seed.clone(),
         fixed_pads,
         &pads,
         Some((geometry.clone(), w_k_len)),
-        SigmaParams::from_l2_plan(&fixed)?,
         (),
     )?;
-    assert_eq!(fixed.n_z, fixed_setup.layout().n_z);
+    assert_eq!(fixed.n_z(), fixed_setup.layout().n_z);
     eprintln!(
         "fixed N={} H_z={} box={} ranks={:?}",
-        fixed.n_z,
-        fixed.z_l2_sq_bound,
-        fixed.z_linf_bound,
+        fixed.n_z(),
+        fixed.z_l2_sq_bound(),
+        fixed.z_linf_bound(),
         (inner_rank, outer_rank, fixed_pads.rank_p)
     );
-    assert!(fixed.z_linf_bound <= plan.z_linf_bound);
+    assert!(fixed.z_linf_bound() <= plan.z_linf_bound());
     assert!(akita_zk::CompletionFp64Z19::covers_response_box(
-        plan.z_linf_bound
+        plan.z_linf_bound()
     ));
-    let (lo, hi) = CompletionFp64Z26::committed_source_contract()?.declared_bounds();
-    assert!(
-        lo.unwrap() >= u128::from(sigma.z_linf_bound)
-            && hi.unwrap() >= u128::from(sigma.z_linf_bound)
-    );
     let zk_setup = AkitaZkSetup::<Q64Ext2Profile, ()>::new_verifier_only(
         seed,
         pad_params,
         &pads,
         Some((geometry, w_k_len)),
-        sigma,
         (),
     )?;
-    let layout = zk_setup.layout();
-    assert_eq!(plan.n_z, layout.n_z);
+    let (layout, sigma) = (zk_setup.layout(), zk_setup.sigma_params());
+    assert_eq!(plan.n_z(), layout.n_z);
+    let (lo, hi) = CompletionFp64Z26::committed_source_contract()?.declared_bounds();
+    assert!(
+        lo.unwrap() >= u128::from(sigma.z_linf_bound())
+            && hi.unwrap() >= u128::from(sigma.z_linf_bound())
+    );
+    let projection = sigma.projection_plan();
     eprintln!(
         "pass N={} H_z={} Q_z={} box={} z={} aux={} topology={} radices={:?} ranks={:?}",
         layout.n_z,
-        plan.z_l2_sq_bound,
-        plan.projection.q_z_upper(),
-        plan.z_linf_bound,
-        plan.projection.nu_z(),
+        sigma.z_l2_sq_bound(),
+        projection.q_z_upper(),
+        sigma.z_linf_bound(),
+        projection.nu_z(),
         layout.nu_aux,
-        plan.projection.topology().name,
-        plan.projection.radices(),
+        projection.topology().name,
+        projection.radices(),
         (inner_rank, outer_rank, pad_params.rank_p)
     );
     Ok(())
@@ -455,7 +454,6 @@ fn falcon_q64_four_group_roundtrip() {
         let geometry = ResidualGeometry::new(
             AdmittedZkSchedule::new(&schedule, Budget::committed_source_contract().unwrap(), 2)
                 .unwrap(),
-            B::MODULUS_BITS,
         )
         .unwrap();
         let w_k_len = schedule.recursive_folds[cfg.cut_level() as usize - 1].output_witness_len;
@@ -564,15 +562,13 @@ fn falcon_q64_four_group_roundtrip() {
         let pad_layout = count_pads(&verifier, public_statement(), &compressor).unwrap();
         let (plan, pad_params) =
             PadCommitmentParams::plan_for_residual(&geometry, w_k_len, &pad_layout).unwrap();
-        assert!(CompletionFp64Z19::covers_response_box(plan.z_linf_bound));
-        let sigma = SigmaParams::from_l2_plan(&plan).unwrap();
-        let make_setup = |setup_seed, sigma, pcs| {
+        assert!(CompletionFp64Z19::covers_response_box(plan.z_linf_bound()));
+        let make_setup = |setup_seed, pcs| {
             AkitaZkSetup::<Q64Ext2Profile, _>::new_verifier_only(
                 setup_seed,
                 pad_params,
                 &pad_layout,
                 Some((geometry.clone(), w_k_len)),
-                sigma,
                 pcs,
             )
             .unwrap()
@@ -582,11 +578,13 @@ fn falcon_q64_four_group_roundtrip() {
             pad_params,
             &pad_layout,
             Some((geometry.clone(), w_k_len)),
-            sigma.clone(),
             (),
         )
         .unwrap();
-        let nu_z = plan.projection.nu_z() as usize;
+        assert!(CompletionFp64Z19::covers_response_box(
+            shape_setup.sigma_params().z_linf_bound()
+        ));
+        let nu_z = shape_setup.sigma_params().projection_plan().nu_z() as usize;
         let nu_aux = shape_setup.layout().nu_aux;
         let z = plan_z_catalog::<CompletionFp64Z19>(nu_z, CHUNKING);
         let aux =
@@ -598,15 +596,14 @@ fn falcon_q64_four_group_roundtrip() {
             pad_params,
             &pad_layout,
             Some((geometry.clone(), w_k_len)),
-            sigma.clone(),
             completion.prover_pcs(),
         )
         .unwrap();
-        let verifier_setup = make_setup(seed.clone(), sigma.clone(), completion.verifier_pcs());
+        let verifier_setup = make_setup(seed.clone(), completion.verifier_pcs());
         let domain = b"akita-zk-falcon-512-16";
         let prove = |opening| {
             let mut rng = ChaCha20Rng::from_seed([23; 32]);
-            let (proof, timings) = prove_standalone_zk_opening(
+            let (proof, _timings) = prove_standalone_zk_opening(
                 domain,
                 setup.expanded.descriptor(),
                 &catalog,
@@ -622,7 +619,6 @@ fn falcon_q64_four_group_roundtrip() {
                 &mut rng,
             )
             .unwrap();
-            assert!(timings.akita_zk.sigma_attempts >= 1);
             proof
         };
         let proof = prove(opening);
@@ -649,17 +645,12 @@ fn falcon_q64_four_group_roundtrip() {
 
         let mut other_seed = seed.clone();
         other_seed.seed[0] ^= 1;
-        let wrong_seed_setup = make_setup(other_seed, sigma.clone(), completion.verifier_pcs());
+        let wrong_seed_setup = make_setup(other_seed, completion.verifier_pcs());
         assert!(matches!(
             verify(&verifier, public_statement(), &wrong_seed_setup, &proof),
             Err(jolt_zk::masking::ZkError::InvalidRelation { .. })
         ));
 
-        let larger_bound = u128::from(sigma.sigma).div_ceil(4) + 1;
-        let different_width =
-            SigmaParams::from_bounds::<Q64Ext2Profile>(plan.n_z, larger_bound.pow(2)).unwrap();
-        let different_width = make_setup(seed.clone(), different_width, completion.verifier_pcs());
-        assert!(verify(&verifier, public_statement(), &different_width, &proof).is_err());
         let wrong_cut = cfg.cut_level() + 1;
         let mut wrong_geometry = geometry;
         wrong_geometry.cut_level = wrong_cut;
@@ -670,7 +661,6 @@ fn falcon_q64_four_group_roundtrip() {
             pad_params,
             &pad_layout,
             Some((wrong_geometry, w_k_len)),
-            sigma,
             completion.verifier_pcs(),
         )
         .unwrap();

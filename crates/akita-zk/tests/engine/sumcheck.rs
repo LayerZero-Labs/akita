@@ -18,12 +18,12 @@ fn suffix_eq_mle_matches_brute_force_every_active_len() {
     let r: Vec<F> = (0..num_vars)
         .map(|i| F::from_u64(31 + i as u64 * 29))
         .collect();
-    let eq_tau = eq_table_le(&tau);
-    let eq_r = eq_table_le(&r);
+    let eq_tau = akita_algebra::eq_evals(&tau).unwrap();
+    let eq_r = akita_algebra::eq_evals(&r).unwrap();
 
     for active_len in 0..=domain {
         let brute: F = (active_len..domain).fold(F::zero(), |acc, j| acc + eq_tau[j] * eq_r[j]);
-        let fast = eval_suffix_eq_mle(num_vars, active_len, &tau, &r);
+        let fast = eval_suffix_eq_mle(num_vars, active_len, &tau, &r).unwrap();
         assert_eq!(fast, brute, "mismatch at active_len={active_len}");
     }
 }
@@ -82,7 +82,7 @@ fn product_sumcheck_completeness_and_tampering() {
         }
 
         // Check that terminal claims match exact little-endian MLEs.
-        let eq_r = eq_table_le(&v_out.r_prod);
+        let eq_r = akita_algebra::eq_evals(&v_out.r_prod).unwrap();
         let exp_u: F = (0..n_prod).fold(F::zero(), |a, i| a + eq_r[i] * mu[i] * x[i]);
         let exp_w: F = (0..n_prod).fold(F::zero(), |a, i| a + eq_r[i] * y[i]);
         assert_eq!(v_out.v_u, exp_u);
@@ -247,7 +247,7 @@ fn fused_sumcheck_completeness_across_nu_z_and_aux_orderings() {
             .iter()
             .map(|w| *w * instance.gamma_lin)
             .collect();
-        let compact = prove_fused_sumcheck_with_weights::<F, _, true>(
+        let compact = prove_fused_sumcheck_with_weights::<F, F, _, true>(
             &scaled,
             &Projection::sample(instance.projection_plan, instance.seed_pi),
             instance.gamma_lin,
@@ -446,7 +446,7 @@ fn q64_fused_sumcheck_authenticates_extension_claims() {
     let verify = |proof: &_| {
         let mut verifier = new_verifier_channel(b"q64-fused", prover.narg_string());
         verify_fused_sumcheck(&instance, proof, &mut verifier, |rz, _| {
-            Ok((w * eq_table_le(rz)[0], E::zero()))
+            Ok((w * akita_algebra::eq_evals(rz)?[0], E::zero()))
         })
     };
     assert_eq!(verify(&proof).unwrap(), claims);

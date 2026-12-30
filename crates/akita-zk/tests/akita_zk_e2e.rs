@@ -35,10 +35,7 @@ use akita_types::{
 use akita_zk::backend::{
     prove_standalone_zk_opening, verify_standalone_zk_opening, AkitaZkBackend, AkitaZkSetup,
 };
-use akita_zk::sigma::{
-    prove_sigma, FirstMessageCommitSetup, ResidualCommitmentSetup, SigmaParams, SigmaWitnessLayout,
-    FIRST_MSG_SLICES,
-};
+use akita_zk::sigma::{prove_sigma, ResidualCommitmentSetup, SigmaWitnessLayout};
 use akita_zk::sumcheck::{prove_fused_sumcheck, FusedSumcheckInstance, FUSED_SUMCHECK_POW_BITS};
 use akita_zk::{
     required_zk_shared_matrix_elements, PadCommitmentParams, PadCommitmentSetup,
@@ -241,6 +238,46 @@ fn build_pad_only_relation(
     });
     assert_eq!(relation.first_violation(pads, &[]).unwrap(), None);
     relation
+}
+
+/// Public inputs of a pad-only Q128 setup. Each call to [`Self::with_pcs`]
+/// builds a fresh setup over the same expanded matrices.
+struct PadOnlySetup {
+    expanded: Arc<AkitaExpandedSetup<F>>,
+    params: PadCommitmentParams,
+    operand_pads: Vec<PadIndex>,
+}
+
+impl PadOnlySetup {
+    fn new(seed: u8, ring_dim: usize, rank_p: usize, layout: &PadLayout) -> Self {
+        let params = PadCommitmentParams::new(
+            akita_params::SisModulusProfileId::Q128Offset6A23801F,
+            ring_dim,
+            rank_p,
+            layout,
+        )
+        .unwrap();
+        let first_msg_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
+        let required = required_zk_shared_matrix_elements(None, &params, first_msg_len).unwrap();
+        let expanded =
+            Arc::new(AkitaExpandedSetup::derive_stream([seed; 32].into(), required).unwrap());
+        Self {
+            expanded,
+            params,
+            operand_pads: layout.operand_pads.clone(),
+        }
+    }
+
+    /// Build the setup for `pcs`. With `()` it only sizes the completion groups.
+    fn with_pcs<Pcs>(&self, pcs: Pcs) -> AkitaZkSetup<akita_zk::Q128Profile, Pcs> {
+        let pad = PadCommitmentSetup::from_expanded(
+            Arc::clone(&self.expanded),
+            self.params,
+            self.operand_pads.clone(),
+        )
+        .unwrap();
+        AkitaZkSetup::<akita_zk::Q128Profile, Pcs>::new(pad, None, pcs).unwrap()
+    }
 }
 
 #[path = "akita_zk_e2e/roundtrip.rs"]

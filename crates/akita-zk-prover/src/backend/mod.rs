@@ -36,9 +36,8 @@ pub fn residual_commitment_from_opening<F: Field, E: Field>(
 pub struct AkitaZkProveTimingsNs {
     /// Total Σ-protocol time (aggregation + Gaussian transport attempt loop + quotient + `[aux]` pack).
     pub sigma_ns: u64,
-    /// Number of Σ-protocol attempts executed before acceptance.
-    pub sigma_attempts: usize,
-    /// Sigma subphase timings across all attempts.
+    /// Sigma attempt count and subphase timings across all attempts.
+    #[cfg(feature = "profiling")]
     pub sigma: crate::sigma::SigmaTimings,
     /// Per-stage breakdown of the two-group clear completion.
     pub completion: CompletionTimingsNs,
@@ -104,15 +103,8 @@ where
         });
     }
 
-    prepare_prover(setup);
+    prepare_prover(setup).map_err(|e| ZkError::Whiteout(Box::new(e)))?;
     let pad_cm_payload = &pads.opening().compressed().payload;
-    absorb_sigma_statement(
-        transcript,
-        &setup.pad_setup().seed(),
-        setup.sigma_params().sigma,
-        pad_cm_payload,
-        residual_commitment,
-    );
     let t_sigma = Instant::now();
     let sigma_out = prove_sigma(
         relation,
@@ -146,7 +138,7 @@ where
 
     let timings = AkitaZkProveTimingsNs {
         sigma_ns,
-        sigma_attempts: sigma_out.attempts_used,
+        #[cfg(feature = "profiling")]
         sigma: sigma_out.timings,
         completion: comp_timings,
     };

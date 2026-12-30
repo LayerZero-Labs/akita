@@ -54,6 +54,9 @@ transcript-keccak = [
   "akita-verifier/transcript-keccak",
 ]
 parallel = ["dep:rayon", "akita-zk-common/parallel", "akita-verifier/parallel"]
+# Prover side only: lower the local prover's own masked prefix with the
+# Stage 2 weights from its folded tables. It adds no dependencies.
+prover = ["akita-verifier/prover"]
 
 [lints]
 workspace = true

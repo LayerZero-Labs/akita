@@ -1,10 +1,11 @@
 use super::round_zero::eval_round_zero;
 use super::*;
-use crate::secret::{field_from_i64_ct, mask_field, wipe_fields, SecretFields};
-use akita_algebra::tensor_eq_table;
+use crate::secret::{mask_field, wipe_fields, SecretFields};
+use akita_algebra::offset_eq::eq_eval_at_index;
+use akita_algebra::{lift_ct, tensor_eq_table, CanonicalEncoding};
 use akita_projection::transpose::PreparedTranspose;
-use akita_zk_common::completion::{eq_eval_le_index, eval_segment_mle_le};
-use jolt_field::{Fold, Zero};
+use akita_zk_common::completion::eval_segment_mle_le;
+use jolt_field::{ExtField, Fold, Zero};
 
 /// Prove the single fused degree-3 sumcheck using cache-sized projection slabs.
 ///
@@ -18,7 +19,7 @@ use jolt_field::{Fold, Zero};
 /// Returns [`AkitaError::InvalidSetup`] on shape violation, [`AkitaError::InvalidInput`]
 /// if the witness violates the initial or intermediate claim, or
 /// [`AkitaError::InvalidProof`] on transcript failure.
-pub fn prove_fused_sumcheck<F, T>(
+pub fn prove_fused_sumcheck<B, F, T>(
     instance: &FusedSumcheckInstance<F>,
     z: &[i32],
     aux: &[i8],
@@ -27,11 +28,12 @@ pub fn prove_fused_sumcheck<F, T>(
     transcript: &mut T,
 ) -> Result<(FusedSumcheckProof<F>, FusedSumcheckVerification<F>), AkitaError>
 where
-    F: jolt_field::Unreduced + Fold + Encoding + 'static,
+    B: Field + CanonicalEncoding,
+    F: ExtField<B> + jolt_field::Unreduced + Fold + Encoding + 'static,
     T: FieldTranscript<F> + ProverTranscript,
 {
     let projection = Projection::sample(instance.projection_plan, instance.seed_pi);
-    prove_fused_sumcheck_with_weights::<F, T, false>(
+    prove_fused_sumcheck_with_weights::<B, F, T, false>(
         instance,
         &projection,
         instance.gamma_lin,
@@ -44,7 +46,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn prove_fused_sumcheck_with_weights<F, T, const PREWEIGHTED_BINARY: bool>(
+pub fn prove_fused_sumcheck_with_weights<B, F, T, const PREWEIGHTED_BINARY: bool>(
     instance: &FusedSumcheckInstance<F>,
     projection: &Projection,
     pad_gamma: F,
@@ -55,7 +57,8 @@ pub fn prove_fused_sumcheck_with_weights<F, T, const PREWEIGHTED_BINARY: bool>(
     transcript: &mut T,
 ) -> Result<(FusedSumcheckProof<F>, FusedSumcheckVerification<F>), AkitaError>
 where
-    F: jolt_field::Unreduced + Fold + Encoding + 'static,
+    B: Field + CanonicalEncoding,
+    F: ExtField<B> + jolt_field::Unreduced + Fold + Encoding + 'static,
     T: FieldTranscript<F> + ProverTranscript,
 {
     instance.validate()?;
@@ -92,7 +95,7 @@ where
         Ok((nonce, r))
     };
     let prove = |bind: &mut dyn FnMut([F; 3]) -> Result<(Option<u64>, F), AkitaError>| {
-        prove_rounds::<F, PREWEIGHTED_BINARY>(
+        prove_rounds::<B, F, PREWEIGHTED_BINARY>(
             instance,
             projection,
             pad_gamma,
@@ -147,7 +150,11 @@ where
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BINARY: bool>(
+fn prove_rounds<
+    B: Field + CanonicalEncoding,
+    F: ExtField<B> + jolt_field::Unreduced + Fold + 'static,
+    const PREWEIGHTED_BINARY: bool,
+>(
     instance: &FusedSumcheckInstance<F>,
     projection: &Projection,
     pad_gamma: F,
@@ -225,7 +232,7 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
     fill_serial(&mut lz_f)?;
 
     let [y0, y1, y2, y3] =
-        eval_round_zero::<F, PREWEIGHTED_BINARY>(instance, z, aux, &lz_f, eval_aaux)?;
+        eval_round_zero::<B, F, PREWEIGHTED_BINARY>(instance, z, aux, &lz_f, eval_aaux)?;
     if y0 + y1 != initial_claim {
         return Err(AkitaError::InvalidInput(
             "fused sumcheck round-0 polynomial does not match initial claim".into(),
@@ -255,7 +262,10 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
     let fold_z = |p: usize, value: &mut F| {
         let a = i64::from(z.get(2 * p).copied().unwrap_or(0));
         let b = i64::from(z.get(2 * p + 1).copied().unwrap_or(0));
-        *value = r0.mul_add(field_from_i64_ct::<F>(b - a), field_from_i64_ct::<F>(a));
+        *value = r0.mul_add(
+            F::lift_base(lift_ct::<B>(b - a)),
+            F::lift_base(lift_ct::<B>(a)),
+        );
     };
     #[cfg(feature = "parallel")]
     if half_z >= PARALLEL_PAIR_THRESHOLD {
@@ -281,7 +291,10 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
         *value = if PREWEIGHTED_BINARY {
             mask_field(binary_fold[0], (a & 1) as u64) + mask_field(binary_fold[1], (b & 1) as u64)
         } else {
-            r0.mul_add(field_from_i64_ct::<F>(b - a), field_from_i64_ct::<F>(a))
+            r0.mul_add(
+                F::lift_base(lift_ct::<B>(b - a)),
+                F::lift_base(lift_ct::<B>(a)),
+            )
         };
         *weight = F::fold_one(&fold_context, eval_aaux(2 * p), eval_aaux(2 * p + 1));
     });
@@ -306,21 +319,23 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
                 let start = index << round;
                 let remaining = weights.get(start..).unwrap_or_default();
                 let block = &remaining[..remaining.len().min(1 << round)];
-                let linear = eval_segment_mle_le(0, block, &r_full);
+                let linear = eval_segment_mle_le(0, block, &r_full)?;
                 let linear = if PREWEIGHTED_BINARY {
                     linear
                 } else {
                     gamma_lin * linear
                 };
-                linear
-                    + scale
-                        * eq_eval_le_index(&pad[round..], index)
-                        * eval_suffix_eq_mle(
-                            round,
-                            active_len.saturating_sub(start),
-                            &pad[..round],
-                            &r_full,
-                        )
+                Ok::<_, AkitaError>(
+                    linear
+                        + scale
+                            * eq_eval_at_index(&pad[round..], index)
+                            * eval_suffix_eq_mle(
+                                round,
+                                active_len.saturating_sub(start),
+                                &pad[..round],
+                                &r_full,
+                            )?,
+                )
             };
         let missing_z_weight = if round < nu_z && !z_f.len().is_multiple_of(2) {
             let index = z_f.len();
@@ -328,7 +343,7 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
             let projected = if width <= 2 * SLAB_PAIRS {
                 boundary_scratch.resize(width, F::zero());
                 boundary_eval.eval_slab(index << round, &mut boundary_scratch)?;
-                eval_segment_mle_le(0, &boundary_scratch, &r_full)
+                eval_segment_mle_le(0, &boundary_scratch, &r_full)?
             } else {
                 let mut point = r_full.clone();
                 point.extend((0..nu_z - round).map(|bit| F::from_u64(((index >> bit) & 1) as u64)));
@@ -341,7 +356,7 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
                     pad_z_scale,
                     active_z_len,
                     &instance.tau_pad[..nu_z],
-                )
+                )?
         } else {
             F::zero()
         };
@@ -352,7 +367,7 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
                 pad_aux_scale,
                 active_aux_len,
                 &instance.tau_pad[..nu_aux],
-            )
+            )?
         } else {
             F::zero()
         };
@@ -663,7 +678,7 @@ mod tests {
     fn compact_rounds_match_explicit_padding_in_both_fields() {
         fn check<B, F>(modulus: u128, nu_z: u32)
         where
-            B: Field,
+            B: Field + CanonicalEncoding,
             F: jolt_field::Unreduced
                 + Fold
                 + ExtField<B>
@@ -715,9 +730,15 @@ mod tests {
             padded_aux[..aux.len()].copy_from_slice(&aux);
             let prove = |z: &[i32], aux: &[i8]| {
                 let mut transcript = new_prover_channel(b"fused-boundary");
-                let proof =
-                    prove_fused_sumcheck(&instance, z, aux, &a_z_lin, &a_aux_lin, &mut transcript)
-                        .unwrap();
+                let proof = prove_fused_sumcheck::<B, F, _>(
+                    &instance,
+                    z,
+                    aux,
+                    &a_z_lin,
+                    &a_aux_lin,
+                    &mut transcript,
+                )
+                .unwrap();
                 (proof, transcript.narg_string().to_vec())
             };
             assert_eq!(prove(&z[..active_z_len], &aux), prove(&z, &padded_aux));
