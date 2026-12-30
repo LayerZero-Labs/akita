@@ -12,9 +12,9 @@ use akita_config::proof_optimized::{fp128, fp64};
 use akita_config::test_support::workspace_set_artifact_path;
 use akita_config::{policy_of, CommitmentConfig, TrustedScheduleCatalog, ValidatedScheduleCatalog};
 use akita_params::{
-    ChunkedWitnessCfg, CommittedGroupBatchProfile, FoldSchedule, GadgetDigits,
-    InnerCommitMatrixParams, InnerCommitSecurityRoute, ProjectedL2Levels, ProjectedL2Params,
-    PROJECTED_L2_SCHEDULE_ARTIFACT_SET,
+    ChunkedWitnessCfg, CommittedGroupBatchProfile, CommittedSourceEncoding, FoldSchedule,
+    GadgetDigits, InnerCommitMatrixParams, InnerCommitSecurityRoute, OpeningMethod,
+    ProjectedL2Levels, ProjectedL2Params, PROJECTED_L2_SCHEDULE_ARTIFACT_SET, PROVER_CAPACITY,
 };
 use std::path::PathBuf;
 
@@ -201,7 +201,10 @@ fn the_audit_admits_a_carry_plane_only_where_a_shift_needs_it() {
     stored.shifts.opening = false;
     let unshifted = refusal::<Fp128DenseProjectedL2>((profiles, schedule));
     assert!(
-        unshifted.contains("outside the field decomposition"),
+        unshifted.ends_with(
+            "recursive fold 3 final group: opening log_basis 4 with digit depth 33 is outside \
+             the field decomposition"
+        ),
         "{unshifted}"
     );
 
@@ -210,5 +213,41 @@ fn the_audit_admits_a_carry_plane_only_where_a_shift_needs_it() {
     assert_eq!(fold_two.open().digits, GadgetDigits::new(4, 16));
     fold_two.projected_l2.as_mut().unwrap().shifts.opening = true;
     let shallow = refusal::<Fp64DenseProjectedL2>((profiles, schedule));
-    assert!(shallow.contains("noncanonical"), "{shallow}");
+    assert!(
+        shallow.ends_with("recursive fold 1 final group: digit depths are missing or noncanonical"),
+        "{shallow}"
+    );
+}
+
+/// The fp64 set row's levels from fold 3 on open by evaluation trace and
+/// commit their source by the tensor subfield projection of the extension's
+/// coordinates, each reading a projected-L2 witness past the packed cells
+/// but within the prover's `I16` cells.
+#[test]
+fn the_fp64_set_rows_tensor_levels_read_wide_i16_witnesses() {
+    let (_, schedule) = set_row::<Fp64DenseProjectedL2>();
+    let tensor = CommittedSourceEncoding::TensorSubfieldProjection {
+        extension_degree: <Fp64DenseProjectedL2 as CommitmentConfig>::EXT_DEGREE,
+    };
+    let readers: Vec<usize> = (0..schedule.recursive_folds.len())
+        .filter(|&fold| schedule.recursive_folds[fold].params.source_encoding == tensor)
+        .collect();
+    assert_eq!(readers, [2, 3, 4, 5]);
+    for fold in readers {
+        let lp = &schedule.recursive_folds[fold].params;
+        assert_eq!(lp.opening_method(), OpeningMethod::EvaluationTrace);
+        assert!(
+            fold == 0
+                || schedule.recursive_folds[fold - 1]
+                    .params
+                    .projected_l2
+                    .is_some()
+        );
+        let witness = schedule.witness_coeff_abs(fold).unwrap();
+        assert!(!witness.fits_packed(), "fold {fold}: {witness:?}");
+        assert!(
+            witness.fits_cells(PROVER_CAPACITY.cell_abs),
+            "fold {fold}: {witness:?}"
+        );
+    }
 }

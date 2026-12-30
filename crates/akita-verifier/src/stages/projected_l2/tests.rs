@@ -506,6 +506,31 @@ fn a_shifted_level_receives_its_shift_before_its_seeds() {
     assert_ne!(seeds_after(SHIFT + 1), proven.seeds);
 }
 
+/// A level that shifts its opening digits receives `T_E` before its seeds,
+/// right after its opening payload: the seeds depend on `T_E`.
+#[test]
+fn an_opening_shift_precedes_the_seeds() {
+    let level = segment_shifted_level(RingRelationMode::QuotientLift);
+    let shape = level.shape();
+    assert!(shape.opening_shift().is_some());
+    let plan = level.prove(1).plan;
+    let seeds_after = |opening_shift: u64| {
+        let mut state = new_prover_channel(RingSwitchLevel::LABEL);
+        let mut prover = ProverGrinding::new(&mut state, &plan);
+        akita_types::projected_l2_opening_shift::<F, _>(
+            &mut prover,
+            LEVEL,
+            true,
+            Some(F::from_u64(opening_shift)),
+        )
+        .unwrap();
+        projected_l2_shifts::<F, _>(&mut prover, LEVEL, shape, Some(&shifts_of(shape))).unwrap();
+        prover.projection_seeds(LEVEL, shape.parts().len()).unwrap()
+    };
+    assert_eq!(seeds_after(OPENING_SHIFT), seeds_after(OPENING_SHIFT));
+    assert_ne!(seeds_after(OPENING_SHIFT), seeds_after(OPENING_SHIFT + 1));
+}
+
 /// At each vertex `x` the relation weight's share on the response cells is
 /// the relation weight at `x` when `x` is a response cell and zero
 /// elsewhere.

@@ -16,18 +16,14 @@ pub(crate) trait FamilySpec: Clone + Copy + Debug + Default + Send + Sync + 'sta
     const RING_DIMENSION_SCHEDULE: RingDimensionSchedule =
         <Self::Base as CommitmentConfig>::RING_DIMENSION_SCHEDULE;
 
-    fn terminal_response_policy() -> TerminalResponsePolicyId {
-        <Self::Base as CommitmentConfig>::terminal_response_policy()
-    }
-
     fn projected_l2_placement() -> Option<ProjectedL2Placement> {
         <Self::Base as CommitmentConfig>::projected_l2_placement()
     }
 }
 
-/// `S::Base` under the ring-dimension schedule, terminal response policy,
-/// projected-L2 placement and family name of `S`. Every other
-/// `CommitmentConfig` item forwards to `S::Base`.
+/// `S::Base` under the ring-dimension schedule, projected-L2 placement and
+/// family name of `S`. Every other `CommitmentConfig` item forwards to
+/// `S::Base`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TestFamily<S>(PhantomData<S>);
 
@@ -78,7 +74,7 @@ impl<S: FamilySpec> CommitmentConfig for TestFamily<S> {
         S::Base::selective_l2_response_model()
     }
     fn terminal_response_policy() -> TerminalResponsePolicyId {
-        S::terminal_response_policy()
+        S::Base::terminal_response_policy()
     }
     fn projected_l2_placement() -> Option<ProjectedL2Placement> {
         S::projected_l2_placement()

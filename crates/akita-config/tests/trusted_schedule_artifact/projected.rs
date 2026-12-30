@@ -834,10 +834,9 @@ fn a_filtered_packed_level_prices_a_at_its_certificate() {
 /// The certified projected-L2 level of `level` in `row` draws a family of
 /// operator bound `gamma` and loads with A on the Euclidean table bucket
 /// `bucket` at rank `rank`. A is refused when priced at `unfiltered_bucket`,
-/// where the unfiltered draw's `κ₁` prices it, when one rank above `rank` on
-/// `bucket`, each
-/// with B as wide as A's rank makes it, and when left at `gamma` after the
-/// level turns unfiltered on the production family.
+/// where the unfiltered draw's `κ₁` prices it, or one rank above `rank` on
+/// `bucket`, each with B as wide as A's rank makes it, and when left at
+/// `gamma` after the level turns unfiltered on the production family.
 #[cfg(feature = "projected-l2")]
 fn prices_a_at_its_certificate<Cfg: CommitmentConfig>(
     (profiles, schedule): (CommittedGroupBatchProfile, FoldSchedule),
