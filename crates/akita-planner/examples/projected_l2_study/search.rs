@@ -27,6 +27,8 @@ const EUCLIDEAN_MAX_RING: usize = 512;
 const CHALLENGE_SUBRINGS: [usize; 4] = [64, 128, 256, 512];
 const TERMINAL_RING_DIMENSIONS: [usize; 4] = [64, 128, 256, 512];
 const DIGIT_LOG_BASES: [u32; 12] = [2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24];
+/// The production planner's largest projected-L2 opening digit base (`MAX_I8_LOG_BASIS`).
+const PLANNER_MAX_LOG_BASIS: u32 = 8;
 const MAX_BLOCKS: usize = 2048;
 /// The root level splits the committed source, which can be `2^40` coefficients: it may
 /// use more and larger blocks than a recursive level.
@@ -454,6 +456,7 @@ impl Search<'_> {
         let allowed: Vec<u32> = DIGIT_LOG_BASES
             .into_iter()
             .filter(|&log_basis| log_basis <= self.axes().cells.digit_log_basis)
+            .filter(|&log_basis| !self.axes().planner_offers || log_basis <= PLANNER_MAX_LOG_BASIS)
             .collect();
         let inner_image = match self.model.frozen_root.filter(|_| index == 0) {
             Some(frozen) => vec![frozen.log_basis_t],

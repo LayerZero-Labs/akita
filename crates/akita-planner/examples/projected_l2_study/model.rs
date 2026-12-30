@@ -227,12 +227,17 @@ pub(crate) struct Axes {
     /// Every level keeps the catalog's shape: ring dimensions, positions, packing, B
     /// slices, digit bases and payload mode, and the terminal's ring and positions.
     pub(crate) catalog_shapes: bool,
+    /// Every level takes only the forms the production planner's every-level placement
+    /// offers: digit bases at most `2^8` (`MAX_I8_LOG_BASIS`) and the response digits of
+    /// `ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS` (one digit, two planes of radix
+    /// `2^4`, `2^5` or `2^6`, four planes of radix `2^2`, `2^5` or `2^6`).
+    pub(crate) planner_offers: bool,
 }
 
 impl Axes {
     pub(crate) fn label(&self) -> String {
         format!(
-            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{}{}{}{}{}{}{}{}",
+            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{}{}{}{}{}{}{}{}{}",
             self.caps.label(),
             self.opnorm.label(),
             self.z_route.map_or("free", ZRoute::label),
@@ -304,6 +309,11 @@ impl Axes {
             },
             if self.i16_cells_only {
                 " witness-cells<=i16"
+            } else {
+                ""
+            },
+            if self.planner_offers {
+                " planner-offers(bases<=2^8, every-level response digits)"
             } else {
                 ""
             },
@@ -1454,6 +1464,11 @@ impl Model {
         };
         let mut options = Vec::new();
         let allowed = |route: ZRoute| self.axes.z_route.is_none_or(|forced| forced == route);
+        // The production planner's every-level response digits, as `(planes, log_basis)`.
+        let offered = |planes: usize, log_basis: u32| {
+            !self.axes.planner_offers
+                || matches!((planes, log_basis), (2, 4 | 5 | 6) | (4, 2 | 5 | 6))
+        };
         if allowed(ZRoute::Direct) && fits(cell_bound, honest_cell) {
             options.push(ResponseDigits {
                 log_basis: 0,
@@ -1473,6 +1488,9 @@ impl Model {
         for planes in [2usize, 4] {
             let mut group: Vec<ResponseDigits> = Vec::new();
             for log_basis in 2..=max_log_basis {
+                if !offered(planes, log_basis) {
+                    continue;
+                }
                 let basis = f64::from(log_basis).exp2();
                 let top_scale = basis.powi(planes as i32 - 1);
                 let top_bound = cell_bound / top_scale + 1.0;

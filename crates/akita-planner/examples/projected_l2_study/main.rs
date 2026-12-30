@@ -286,7 +286,8 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
         .ok()
         .and_then(|threads| threads.parse::<usize>().ok())
         .unwrap_or(1);
-    let candidates: Vec<Axes> = if run.axes.setup_capped {
+    // A capped row with a named prefix keeps that prefix; otherwise it takes the cheapest.
+    let candidates: Vec<Axes> = if run.axes.setup_capped && run.axes.prefix == CatalogPrefix::None {
         std::iter::once(CatalogPrefix::None)
             .chain((1..=digit_range_levels(baseline)).map(CatalogPrefix::DigitRange))
             .map(|prefix| Axes { prefix, ..run.axes })
@@ -561,6 +562,7 @@ fn spec_as_written() -> Axes {
         root_ring_1024: false,
         root_basis_searched: false,
         catalog_shapes: false,
+        planner_offers: false,
     }
 }
 
@@ -708,6 +710,10 @@ fn definition(group: &str) -> Option<&'static str> {
         "+7-capped-code-filters" => Some(
             "+7-capped without +5: no evaluation-trace filter at 256 or 512",
         ),
+        "+7-capped-kept1" => Some("+7-capped with the catalog's root kept as shipped"),
+        "+7-capped-planner" => Some(
+            "+7-capped with every level limited to the production planner's offers: digit bases at most 2^8 and its every-level response digits",
+        ),
         "+7-capped-scan" => Some(
             "+7-capped with the verifier's setup scan total at most the baseline's",
         ),
@@ -736,7 +742,9 @@ fn status(group: &str) -> &'static str {
         "typical" | "typical-i8" => "heuristic",
         "+4" => "not-adopted",
         "+6+root" | "+7-capped-proved" | "+7-capped-code-filters" => "ablation",
-        "+7-capped-scan" | "+7-capped-resident" => "sensitivity",
+        "+7-capped-scan" | "+7-capped-resident" | "+7-capped-kept1" | "+7-capped-planner" => {
+            "sensitivity"
+        }
         "+7+e0" | "+6-untied" | "+5-packed-kept" | "A+6" | "recommended+6" => "proposed",
         _ => "sensitivity",
     }
@@ -804,6 +812,24 @@ fn study_runs(case: usize, kept_max: usize) -> Vec<Run> {
             "+7-capped-code-filters",
             Axes {
                 opnorm: OpNorm::Code,
+                ..capped(stack)
+            },
+            identity,
+        );
+        // The capped stack with the catalog's root kept as shipped, and with a searched
+        // projected-L2 root and levels limited to the production planner's offers.
+        push(
+            "+7-capped-kept1",
+            Axes {
+                prefix: CatalogPrefix::DigitRange(1),
+                ..capped(stack)
+            },
+            identity,
+        );
+        push(
+            "+7-capped-planner",
+            Axes {
+                planner_offers: true,
                 ..capped(stack)
             },
             identity,
