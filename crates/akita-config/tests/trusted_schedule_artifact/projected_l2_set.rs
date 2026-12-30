@@ -2,7 +2,8 @@
 //! holds an artifact of each of its families and no other, and each binds as
 //! trusted to its family's config in canonical bytes and is rejected by
 //! policy under the shipped config its family mirrors, which places no
-//! projected-L2 level.
+//! projected-L2 level. The audit refuses a set row edited below a level's
+//! honest acceptance cap or off the stored depth of a shifted segment.
 
 use akita_config::proof_optimized::projected_l2::{
     Fp128DenseProjectedL2, Fp128OneHotProjectedL2, Fp64DenseProjectedL2,
@@ -10,7 +11,11 @@ use akita_config::proof_optimized::projected_l2::{
 use akita_config::proof_optimized::{fp128, fp64};
 use akita_config::test_support::workspace_set_artifact_path;
 use akita_config::{policy_of, CommitmentConfig, TrustedScheduleCatalog, ValidatedScheduleCatalog};
-use akita_params::{ChunkedWitnessCfg, ProjectedL2Levels, PROJECTED_L2_SCHEDULE_ARTIFACT_SET};
+use akita_params::{
+    ChunkedWitnessCfg, CommittedGroupBatchProfile, FoldSchedule, GadgetDigits,
+    InnerCommitMatrixParams, InnerCommitSecurityRoute, ProjectedL2Levels, ProjectedL2Params,
+    PROJECTED_L2_SCHEDULE_ARTIFACT_SET,
+};
 use std::path::PathBuf;
 
 const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();
@@ -103,4 +108,107 @@ fn every_projected_l2_set_artifact_binds_to_its_family_alone() {
             path.display()
         );
     }
+}
+
+/// The one row of `Cfg`'s artifact in the set.
+fn set_row<Cfg: CommitmentConfig>() -> (CommittedGroupBatchProfile, FoldSchedule) {
+    let catalog = akita_config::test_support::workspace_set_schedule_catalog::<Cfg>(
+        PROJECTED_L2_SCHEDULE_ARTIFACT_SET,
+        CHUNKING,
+    )
+    .expect("a set artifact binds as trusted");
+    let row = catalog.rows().next().expect("a set row");
+    (row.profiles().clone(), row.schedule().clone())
+}
+
+/// The audit's refusal of `row` under `Cfg`'s policy.
+fn refusal<Cfg: CommitmentConfig>(row: (CommittedGroupBatchProfile, FoldSchedule)) -> String {
+    ValidatedScheduleCatalog::try_new(
+        Cfg::schedule_family_name(),
+        [row],
+        &policy_of::<Cfg>(CHUNKING),
+        Cfg::ring_challenge_config,
+    )
+    .expect_err("an edited set row")
+    .to_string()
+}
+
+/// The fp64 set row's fold 2, unshifted, stores its form at an acceptance cap
+/// raised by a thousandth, with A's response cap at the `cap_Z2` it derives.
+/// Its square-set caps grow, and with them the honest energy of the witness
+/// fold 3 reads: fold 3, consistent at its own cap, is refused as below the
+/// honest prover's.
+#[test]
+fn the_audit_refuses_a_projected_fold_below_its_honest_acceptance_cap() {
+    type Cfg = Fp64DenseProjectedL2;
+    let (profiles, mut schedule) = set_row::<Cfg>();
+    let lp = &mut schedule.recursive_folds[1].params;
+    let stored = lp.projected_l2.clone().expect("a projected fold 2");
+    assert!(stored.shifts.is_none());
+    let opening = lp.opening_layout_for_final_group(lp.group()).unwrap();
+    lp.projected_l2 = ProjectedL2Params::whole_segments(
+        lp,
+        &opening,
+        policy_of::<Cfg>(CHUNKING).claim_ext_degree,
+        stored.response_acceptance_cap + stored.response_acceptance_cap / 1000,
+        stored.response_log_basis,
+        stored.challenge_filter,
+        stored.parts[0].honest_abort_bits,
+    )
+    .unwrap();
+    let a = lp.inner().matrix;
+    let InnerCommitSecurityRoute::L2 {
+        table_key,
+        norm_proof_shape,
+        ..
+    } = a.security_route()
+    else {
+        panic!("a projected-L2 level on an L2 A route");
+    };
+    let cap_z2 = lp.projected_response_cap().unwrap().unwrap();
+    lp.own_group_mut().profile.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
+        table_key,
+        a.input_width(),
+        cap_z2,
+        norm_proof_shape,
+    )
+    .unwrap();
+    let error = refusal::<Cfg>((profiles, schedule));
+    assert!(
+        error.contains("recursive fold 2 final group")
+            && error.contains("falls below the honest prover's"),
+        "{error}"
+    );
+}
+
+/// The audit admits a carry plane only on a shifted segment whose canonical
+/// depth needs one. The fp128 dense set row's fold 4 stores `ê` and `t̂` at 33
+/// digits of radix `2^4`, one past the field decomposition, and shifts both;
+/// with its `ê` shift dropped, `ê` lies outside the field decomposition. The
+/// fp64 set row's fold 2 stores `ê` at its canonical 16 digits of radix `2^4`;
+/// shifted there, `ê` holds one digit too few.
+#[test]
+fn the_audit_admits_a_carry_plane_only_where_a_shift_needs_it() {
+    let (profiles, mut schedule) = set_row::<Fp128DenseProjectedL2>();
+    let fold_four = &mut schedule.recursive_folds[3].params;
+    let carry = GadgetDigits::new(4, 33);
+    assert_eq!(
+        (fold_four.open().digits, fold_four.outer().digits),
+        (carry, carry)
+    );
+    let stored = fold_four.projected_l2.as_mut().unwrap();
+    assert!(stored.shifts.opening && stored.shifts.inner_image);
+    stored.shifts.opening = false;
+    let unshifted = refusal::<Fp128DenseProjectedL2>((profiles, schedule));
+    assert!(
+        unshifted.contains("outside the field decomposition"),
+        "{unshifted}"
+    );
+
+    let (profiles, mut schedule) = set_row::<Fp64DenseProjectedL2>();
+    let fold_two = &mut schedule.recursive_folds[1].params;
+    assert_eq!(fold_two.open().digits, GadgetDigits::new(4, 16));
+    fold_two.projected_l2.as_mut().unwrap().shifts.opening = true;
+    let shallow = refusal::<Fp64DenseProjectedL2>((profiles, schedule));
+    assert!(shallow.contains("noncanonical"), "{shallow}");
 }

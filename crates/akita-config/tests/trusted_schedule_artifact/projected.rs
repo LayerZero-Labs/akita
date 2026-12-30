@@ -9,9 +9,7 @@ use akita_config::proof_optimized::fp64;
 use akita_config::TrustedScheduleCatalog;
 use akita_config::{policy_of, CommitmentConfig, ValidatedScheduleCatalog};
 use akita_error::AkitaError;
-use akita_params::sis::{
-    role_a_collision_l2_sq_for_response_bound, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
-};
+use akita_params::sis::{sis_l2_table_key_for_collision_sq, SisL2TableDigest};
 #[cfg(feature = "projected-l2")]
 use akita_params::InnerCommitSecurityRoute;
 use akita_params::{
@@ -21,11 +19,20 @@ use akita_params::{
     ProjectedL2Params, ProjectedPart, ProjectedPiece, ProjectedShifts, RingRelationMode,
     SisL2TableKey,
 };
-use akita_schedules::planner_support::planned_next_witness_len;
 use akita_schedules::{PlannerPolicy, SelectiveL2ResponseModelId};
 
+/// A field segment of a projected-L2 level: its cells, the square-sum cap at
+/// its digit-range envelope `n·(b/2)²`, and the collision bucket that cap
+/// prices its matrix at.
+struct Segment {
+    cells: usize,
+    cap: u128,
+    collision_l2_sq: u128,
+}
+
 /// The level a load edits: its geometry on a checked-in row, the radix it
-/// gives the response digits, and what the edit does to B's and D's ranks.
+/// gives the response digits, its `t̂` and `ê` segments, what the edit does
+/// to B's and D's ranks, and the output witness the edit gives it.
 struct Level {
     ring: usize,
     /// A's input width.
@@ -37,10 +44,13 @@ struct Level {
     /// The family a certified choice draws, when it is not the production
     /// one.
     certified_shell: Option<FoldChallengeDistribution>,
+    inner_image: Segment,
+    opening: Segment,
     /// B's and D's Euclidean ranks at their envelopes, above their
     /// coefficient-L∞ ranks on the row.
     outer_rank_growth: usize,
     open_rank_growth: usize,
+    output_witness_len: usize,
 }
 
 impl Level {
@@ -86,8 +96,19 @@ const D64: Level = Level {
     certified_shell: Some(FoldChallengeDistribution::SignedSparse(
         D64_SELECTIVE_L2_CHALLENGE_CONFIG,
     )),
+    inner_image: Segment {
+        cells: 660_480,
+        cap: 10_567_680,
+        collision_l2_sq: 1 << 26,
+    },
+    opening: Segment {
+        cells: 110_080,
+        cap: 1_761_280,
+        collision_l2_sq: 1 << 23,
+    },
     outer_rank_growth: 1,
     open_rank_growth: 0,
+    output_witness_len: 1_851_904,
 };
 
 /// An Fp64 dense row's fold-2 level: width 512 at ring dimension 128 with
@@ -102,8 +123,19 @@ const D128: Level = Level {
     fold_digits: 2,
     response_log_basis: 3,
     certified_shell: None,
+    inner_image: Segment {
+        cells: 73_216,
+        cap: 18_743_296,
+        collision_l2_sq: 1 << 27,
+    },
+    opening: Segment {
+        cells: 18_304,
+        cap: 4_685_824,
+        collision_l2_sq: 1 << 25,
+    },
     outer_rank_growth: 1,
     open_rank_growth: 1,
+    output_witness_len: 222_592,
 };
 
 /// An Fp64 dense row's fold-2 level packed at `s = 64`: width 1024 at ring
@@ -120,8 +152,19 @@ const P128: Level = Level {
     fold_digits: 4,
     response_log_basis: 2,
     certified_shell: None,
+    inner_image: Segment {
+        cells: 692_736,
+        cap: 11_083_776,
+        collision_l2_sq: 1 << 26,
+    },
+    opening: Segment {
+        cells: 115_456,
+        cap: 1_847_296,
+        collision_l2_sq: 1 << 23,
+    },
     outer_rank_growth: 1,
     open_rank_growth: 0,
+    output_witness_len: 1_397_632,
 };
 
 /// An Fp128 one-hot row's fold-1 level, packed at `s = d_A = 128`: width
@@ -139,8 +182,19 @@ const FOLD1_D128: Level = Level {
     fold_digits: 4,
     response_log_basis: 2,
     certified_shell: None,
+    inner_image: Segment {
+        cells: 2_840_064,
+        cap: 45_441_024,
+        collision_l2_sq: 1 << 28,
+    },
+    opening: Segment {
+        cells: 946_688,
+        cap: 15_147_008,
+        collision_l2_sq: 1 << 26,
+    },
     outer_rank_growth: 0,
     open_rank_growth: 0,
+    output_witness_len: 5_984_000,
 };
 
 /// An Fp128 one-hot row's root, packed at `s = 128`: width 64 at ring
@@ -158,17 +212,30 @@ const ROOT_D256: Level = Level {
     fold_digits: 2,
     response_log_basis: 4,
     certified_shell: None,
+    inner_image: Segment {
+        cells: 88_064,
+        cap: 1_409_024,
+        collision_l2_sq: 1 << 23,
+    },
+    opening: Segment {
+        cells: 44_032,
+        cap: 704_512,
+        collision_l2_sq: 1 << 22,
+    },
     outer_rank_growth: 0,
     open_rank_growth: 0,
+    output_witness_len: 226_560,
 };
 
-/// An acceptance cap `Z_acc` and the response caps it derives.
+/// An acceptance cap `Z_acc`, the response caps it derives, and the
+/// collision bucket A is priced at.
 struct ResponseCaps {
     acceptance: u128,
     /// The cap of each lower plane, `n·(B/2)²`.
     low_plane: u128,
     top_plane: u128,
     cap_z2: u128,
+    a_collision_l2_sq: u128,
 }
 
 /// At [`D64`], with `B = 4`, four fold digits, `M = 64` and
@@ -184,6 +251,7 @@ const D64_UNFILTERED: ResponseCaps = ResponseCaps {
     low_plane: 1024 * 1024,
     top_plane: 2384 * 2384,
     cap_z2: 174_080 * 174_080,
+    a_collision_l2_sq: 1 << 53,
 };
 
 /// At [`D64`], `Z_acc = (2^19)²`: the top plane caps at
@@ -198,6 +266,7 @@ const D64_CERTIFIED: ResponseCaps = ResponseCaps {
     low_plane: 1024 * 1024,
     top_plane: 8528 * 8528,
     cap_z2: 567_296 * 567_296,
+    a_collision_l2_sq: 1 << 53,
 };
 
 /// At [`D128`], with `B = 8`, two fold digits, `M = 8` and `H_low = 4`, a
@@ -214,6 +283,7 @@ const D128_CERTIFIED: ResponseCaps = ResponseCaps {
     low_plane: 1024 * 1024,
     top_plane: 9856 * 9856,
     cap_z2: 79_872 * 79_872,
+    a_collision_l2_sq: 1 << 46,
 };
 
 /// At [`P128`], with `B = 4`, four fold digits, `M = 64` and `H_low = 42`,
@@ -231,6 +301,7 @@ const P128_UNFILTERED: ResponseCaps = ResponseCaps {
     low_plane: 1 << 19,
     top_plane: 18_779_984,
     cap_z2: 292_601 * 292_601,
+    a_collision_l2_sq: 1 << 54,
 };
 
 /// At [`FOLD1_D128`], with `B = 4`, four fold digits, `M = 64` and `H_low = 42`,
@@ -249,6 +320,7 @@ const FOLD1_D128_CERTIFIED: ResponseCaps = ResponseCaps {
     low_plane: 1 << 21,
     top_plane: 16_179_829,
     cap_z2: 287_901 * 287_901,
+    a_collision_l2_sq: 1 << 50,
 };
 
 /// At [`ROOT_D256`], with `B = 16`, two fold digits, `M = 16` and
@@ -263,6 +335,7 @@ const ROOT_D256_UNFILTERED: ResponseCaps = ResponseCaps {
     low_plane: 1024 * 1024,
     top_plane: 1984 * 1984,
     cap_z2: 1 << 30,
+    a_collision_l2_sq: 1 << 46,
 };
 
 /// At [`ROOT_D256`], `Z_acc = 496²`, below the honest cap
@@ -276,6 +349,7 @@ const ROOT_D256_BELOW_HONEST: ResponseCaps = ResponseCaps {
     low_plane: 1024 * 1024,
     top_plane: 95 * 95,
     cap_z2: 2544 * 2544,
+    a_collision_l2_sq: 1 << 39,
 };
 
 fn policy<Cfg: CommitmentConfig>() -> PlannerPolicy {
@@ -340,13 +414,13 @@ fn make_projected(
         filter,
         caps,
     );
-    carry_output(schedule, policy, 2, 1);
+    carry_output(schedule, 2, level.output_witness_len);
 }
 
 /// Turn `lp` into a projected-L2 level of `level` under `filter` at the
-/// acceptance cap of `caps`, with A, B and D on the Euclidean keys its stored
-/// form prices. A certified choice draws `level`'s certified shell. A keeps
-/// the rank the row gives it.
+/// acceptance cap of `caps`, with A, B and D on the frozen Euclidean buckets
+/// of `level` and `caps`. A certified choice draws `level`'s certified shell.
+/// A keeps the rank the row gives it.
 fn project_level(
     lp: &mut CommittedGroupParams,
     policy: &PlannerPolicy,
@@ -357,18 +431,6 @@ fn project_level(
     if let (ChallengeFilter::Certified, Some(shell)) = (filter, level.certified_shell) {
         lp.own_group_mut().opening.fold_challenge_config = shell;
     }
-    let ring = level.ring;
-    let digit_sq = |log_basis: u32| (1u128 << (log_basis - 1)).pow(2);
-    let outer_ring = lp.outer().matrix.ring_dimension();
-    let open_ring = lp.open_matrix.ring_dimension();
-    let outer_cells = lp
-        .own_group()
-        .profile
-        .derive_slice_geometry()
-        .unwrap()
-        .logical_input_width()
-        * outer_ring;
-    let opening_cells = lp.open_matrix.input_width() * open_ring;
     let mut pieces = (0..level.fold_digits as u32)
         .map(|plane| ProjectedPiece {
             cells: ProjectedCells::ResponsePlane { plane },
@@ -382,23 +444,18 @@ fn project_level(
             },
         })
         .collect::<Vec<_>>();
-    // `t̂` and `ê` at their digit-range envelopes `n·(b/2)²`.
-    let outer_cap = outer_cells as u128 * digit_sq(lp.outer().digits.log_basis);
-    let opening_cap = opening_cells as u128 * digit_sq(lp.open().digits.log_basis);
-    pieces.push(ProjectedPiece {
-        cells: ProjectedCells::InnerImage,
-        start: 0,
-        end: outer_cells,
-        part: 0,
-        cap: outer_cap,
-    });
-    pieces.push(ProjectedPiece {
-        cells: ProjectedCells::Opening,
-        start: 0,
-        end: opening_cells,
-        part: 0,
-        cap: opening_cap,
-    });
+    for (cells, segment) in [
+        (ProjectedCells::InnerImage, &level.inner_image),
+        (ProjectedCells::Opening, &level.opening),
+    ] {
+        pieces.push(ProjectedPiece {
+            cells,
+            start: 0,
+            end: segment.cells,
+            part: 0,
+            cap: segment.cap,
+        });
+    }
     lp.projected_l2 = Some(ProjectedL2Params {
         response_acceptance_cap: caps.acceptance,
         response_log_basis: level.response_log_basis,
@@ -416,51 +473,30 @@ fn project_level(
         lp.outer().matrix.output_rank(),
         lp.open_matrix.output_rank(),
     );
-    let a_width = lp.inner().matrix.input_width();
-    let response_shape = PhysicalL2NormProofShape::Direct {
-        physical_response_len: level.response_cells(),
-    };
-    if filter == ChallengeFilter::Certified
-        && matches!(
-            level.opening_method,
-            OpeningMethod::SubringCoefficientPacking { .. }
-        )
-    {
-        // A certified filter on a packed group draws only on an L2 A route.
-        // Any Euclidean key serves here; A is priced below.
-        lp.own_group_mut().profile.inner.matrix =
-            InnerCommitMatrixParams::try_new_l2_with_min_rank(
-                l2_key(policy, ring, caps.cap_z2),
-                a_width,
-                caps.cap_z2,
-                response_shape,
-            )
-            .unwrap();
-    }
-    let gamma = lp
-        .own_group()
-        .fold_challenge_family(lp.fold_challenge_rule())
-        .unwrap()
-        .collision_operator_bound();
     lp.own_group_mut().profile.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
-        l2_key(
-            policy,
-            ring,
-            role_a_collision_l2_sq_for_response_bound(gamma, caps.cap_z2).unwrap(),
-        ),
-        a_width,
+        l2_key(policy, level.ring, caps.a_collision_l2_sq),
+        lp.inner().matrix.input_width(),
         caps.cap_z2,
-        response_shape,
+        PhysicalL2NormProofShape::Direct {
+            physical_response_len: level.response_cells(),
+        },
     )
     .unwrap();
-    let outer_width = lp.outer().matrix.input_width();
     lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::try_new_l2_with_min_rank(
-        l2_key(policy, outer_ring, 4 * outer_cap),
-        outer_width,
+        l2_key(
+            policy,
+            lp.outer().matrix.ring_dimension(),
+            level.inner_image.collision_l2_sq,
+        ),
+        lp.outer().matrix.input_width(),
     )
     .unwrap();
     lp.open_matrix = OpenCommitMatrixParams::try_new_l2_with_min_rank(
-        l2_key(policy, open_ring, 4 * opening_cap),
+        l2_key(
+            policy,
+            lp.open_matrix.ring_dimension(),
+            level.opening.collision_l2_sq,
+        ),
         lp.open_matrix.input_width(),
     )
     .unwrap();
@@ -475,38 +511,20 @@ fn project_level(
     );
 }
 
-/// Carry the output witness of nonterminal fold `level`, the root at 0, over
-/// `num_polys` final polynomials into its successor, which keeps its block
-/// count.
-fn carry_output(
-    schedule: &mut FoldSchedule,
-    policy: &PlannerPolicy,
-    level: usize,
-    num_polys: usize,
-) {
-    let (params, output_witness_len) = match level.checked_sub(1) {
-        None => (&schedule.root.params, &mut schedule.root.output_witness_len),
-        Some(index) => {
-            let fold = &mut schedule.recursive_folds[index];
-            (&fold.params, &mut fold.output_witness_len)
-        }
-    };
-    let output = planned_next_witness_len(
-        policy.decomposition.field_bits(),
-        policy.claim_ext_degree,
-        params,
-        num_polys,
-        params.witness_chunk.num_chunks,
-    )
-    .unwrap()
-    .unwrap();
-    *output_witness_len = output;
+/// Give nonterminal fold `level`, the root at 0, the output witness
+/// `output_witness_len` and its successor that input, in the block count the
+/// successor keeps.
+fn carry_output(schedule: &mut FoldSchedule, level: usize, output_witness_len: usize) {
+    match level.checked_sub(1) {
+        None => schedule.root.output_witness_len = output_witness_len,
+        Some(index) => schedule.recursive_folds[index].output_witness_len = output_witness_len,
+    }
     let successor = &mut schedule.recursive_folds[level];
-    successor.input_witness_len = output;
+    successor.input_witness_len = output_witness_len;
     let ring_dimension = successor.params.d_a();
     let blocks = &mut successor.params.own_group_mut().profile.blocks;
     let live_blocks = blocks.live_blocks;
-    blocks.live_ring_elements_per_claim = output / ring_dimension;
+    blocks.live_ring_elements_per_claim = output_witness_len / ring_dimension;
     assert_eq!(
         blocks
             .live_ring_elements_per_claim
@@ -741,9 +759,17 @@ fn a_certified_projected_level_prices_a_at_its_certificate() {
     // whose `κ₁` is 31, and only the operator bound changes, to the D128
     // certificate's `Γ = 13`.
     let d64 = certified_fold_two_row::<fp128::Dense>(&D64, &D64_CERTIFIED);
-    prices_a_at_its_certificate::<fp128::Dense>(d64, &D64, &D64_CERTIFIED, 18, 53, 1 << 53, 6);
+    prices_a_at_its_certificate::<fp128::Dense>(d64, &D64, &D64_CERTIFIED, 18, 1 << 56, 1 << 53, 6);
     let d128 = certified_fold_two_row::<fp64::Dense>(&D128, &D128_CERTIFIED);
-    prices_a_at_its_certificate::<fp64::Dense>(d128, &D128, &D128_CERTIFIED, 13, 31, 1 << 46, 4);
+    prices_a_at_its_certificate::<fp64::Dense>(
+        d128,
+        &D128,
+        &D128_CERTIFIED,
+        13,
+        1 << 49,
+        1 << 46,
+        4,
+    );
 }
 
 /// A checked-in row whose fold-2 level is made a certified projected-L2
@@ -787,7 +813,7 @@ fn a_filtered_packed_level_prices_a_at_its_certificate() {
         ChallengeFilter::Certified,
         &FOLD1_D128_CERTIFIED,
     );
-    carry_output(&mut schedule, &policy, 1, 1);
+    carry_output(&mut schedule, 1, FOLD1_D128.output_witness_len);
     let lp = &schedule.recursive_folds[0].params;
     let family = lp
         .own_group()
@@ -799,7 +825,7 @@ fn a_filtered_packed_level_prices_a_at_its_certificate() {
         &FOLD1_D128,
         &FOLD1_D128_CERTIFIED,
         13,
-        31,
+        1 << 53,
         1 << 50,
         3,
     );
@@ -807,8 +833,9 @@ fn a_filtered_packed_level_prices_a_at_its_certificate() {
 
 /// The certified projected-L2 level of `level` in `row` draws a family of
 /// operator bound `gamma` and loads with A on the Euclidean table bucket
-/// `bucket` at rank `rank`. A is refused when priced at the unfiltered
-/// draw's `kappa_1` instead, when one rank above `rank` on `bucket`, each
+/// `bucket` at rank `rank`. A is refused when priced at `unfiltered_bucket`,
+/// where the unfiltered draw's `κ₁` prices it, when one rank above `rank` on
+/// `bucket`, each
 /// with B as wide as A's rank makes it, and when left at `gamma` after the
 /// level turns unfiltered on the production family.
 #[cfg(feature = "projected-l2")]
@@ -817,7 +844,7 @@ fn prices_a_at_its_certificate<Cfg: CommitmentConfig>(
     level: &Level,
     caps: &ResponseCaps,
     gamma: u128,
-    kappa_1: u128,
+    unfiltered_bucket: u128,
     bucket: u128,
     rank: usize,
 ) {
@@ -859,11 +886,7 @@ fn prices_a_at_its_certificate<Cfg: CommitmentConfig>(
         let width = lp.inner().matrix.input_width();
         lp.own_group_mut().profile.inner.matrix =
             InnerCommitMatrixParams::try_new_l2_with_min_rank(
-                l2_key(
-                    &policy,
-                    level.ring,
-                    role_a_collision_l2_sq_for_response_bound(kappa_1, caps.cap_z2).unwrap(),
-                ),
+                l2_key(&policy, level.ring, unfiltered_bucket),
                 width,
                 caps.cap_z2,
                 PhysicalL2NormProofShape::Direct {
@@ -892,11 +915,15 @@ fn prices_a_at_its_certificate<Cfg: CommitmentConfig>(
     assert!(error.contains("L2 A matrix disagrees"), "{error}");
 }
 
+/// The output witness of [`D64`] packed at `s = 64`.
+const PACKED_D64_OUTPUT_WITNESS_LEN: usize = 1_883_584;
+
 /// A checked-in Fp128 dense row whose fold-2 level is a projected-L2 level
 /// of [`D64`] that packs at `s = d_A = 64` in the quotient-lift prefix, the
 /// one relation mode packing admits. At `k = 1` the packed opening is as wide
 /// as the evaluation trace, so only the opening method changes, and the
-/// packed draw is the production family A is priced at.
+/// packed draw is the production family A is priced at. The packed opening
+/// gives fold 2 an output witness of [`PACKED_D64_OUTPUT_WITNESS_LEN`].
 fn packed_d64_row(policy: &PlannerPolicy) -> (CommittedGroupBatchProfile, FoldSchedule) {
     let (profiles, mut schedule) = projected_d64_row(policy);
     assert_eq!(
@@ -909,7 +936,7 @@ fn packed_d64_row(policy: &PlannerPolicy) -> (CommittedGroupBatchProfile, FoldSc
     };
     lp.source_encoding = CommittedSourceEncoding::CanonicalCoefficientTable;
     lp.ring_relation_mode = RingRelationMode::QuotientLift;
-    carry_output(&mut schedule, policy, 2, 1);
+    carry_output(&mut schedule, 2, PACKED_D64_OUTPUT_WITNESS_LEN);
     (profiles, schedule)
 }
 
@@ -977,11 +1004,7 @@ fn a_packed_level_prices_a_at_its_subring_family() {
     let lp = &mut schedule.recursive_folds[1].params;
     let rank = lp.inner().matrix.output_rank();
     lp.own_group_mut().profile.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
-        l2_key(
-            &policy,
-            P128.ring,
-            role_a_collision_l2_sq_for_response_bound(31, P128_UNFILTERED.cap_z2).unwrap(),
-        ),
+        l2_key(&policy, P128.ring, 1 << 53),
         P128.a_width,
         P128_UNFILTERED.cap_z2,
         PhysicalL2NormProofShape::Direct {
@@ -1022,8 +1045,7 @@ fn a_packed_projected_root_loads_on_an_l2_a_route() {
             caps,
         );
         profiles.final_group = schedule.root.params.own_group().profile;
-        let num_polys = profiles.final_group.group.num_polynomials();
-        carry_output(&mut schedule, &policy, 0, num_polys);
+        carry_output(&mut schedule, 0, ROOT_D256.output_witness_len);
         (profiles, schedule)
     };
     let (profiles, mut schedule) = projected_row(&ROOT_D256_UNFILTERED);
@@ -1074,8 +1096,7 @@ fn the_binding_refuses_a_root_source_bound_below_the_contract() {
     assert_eq!(bound, Some(1));
     root.projected_l2.as_mut().unwrap().root_source_coeff_abs = bound;
     profiles.final_group = root.own_group().profile;
-    let num_polys = profiles.final_group.group.num_polynomials();
-    carry_output(&mut schedule, &policy, 0, num_polys);
+    carry_output(&mut schedule, 0, ROOT_D256.output_witness_len);
     let admitted = admit::<fp128::OneHot>((profiles, schedule)).expect("a bounded projected root");
     admitted
         .validate_source_contract(one_hot)
