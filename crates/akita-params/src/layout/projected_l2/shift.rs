@@ -135,54 +135,76 @@ pub fn shifted_field_segment_digits(
 /// way; the form bounds the top plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FieldSegmentShiftForm {
-    /// The top digit, within `[−b/2, b/2]` unshifted
-    /// ([`super::projected_digit_abs`]), moves by at most one.
-    TopCarry,
+    /// The top digit is at most `top` in magnitude
+    /// ([`shifted_top_digit_abs`]).
+    TopCarry {
+        /// The top digit's bound, at least 2.
+        top: u128,
+    },
     /// Every centered value lies within the top digit's weight `M`, so the top
     /// digit is a carry in `{−1, 0, 1}`: `x + T` lies within
     /// `[−M − H, M + H']` for `[−H, H']` the lower planes' reach.
     CarryPlane,
 }
 
+/// Bound on the top digit of a shifted field segment over `digits` of a field
+/// of modulus `modulus`: `max(⌈negative/M⌉, ⌈positive/M⌉)` for `M = b^{δ' −
+/// 1}` and the centered values `x ∈ [−negative, positive]`
+/// ([`centered_reach`]). The shifted digits recompose `x + T` with balanced
+/// lower digits for a shift `T ∈ [−H, M − 1 − H]` within the lower planes'
+/// reach, so the top digit is `⌊(x + T + H)/M⌋ ∈ [⌊x/M⌋, ⌈x/M⌉]`
+/// ([`ResponsePlaneWeights::shifted_top_digit_reach`]). Where `M` passes
+/// `u128` it exceeds every centered value, and the top digit is a carry.
+/// `None` outside radix `2..2^128` or with no digit.
+fn shifted_top_digit_abs(digits: GadgetDigits, modulus: u128) -> Option<u128> {
+    let (negative, positive) = centered_reach(digits, modulus)?;
+    let Some(weights) = ResponsePlaneWeights::of(digits) else {
+        return (within_top_reach(digits, negative.max(positive), 1)? && digits.num_digits > 0)
+            .then_some(1);
+    };
+    let (below, above) = weights.shifted_top_digit_reach(negative, positive);
+    Some(below.max(above))
+}
+
 impl FieldSegmentShiftForm {
     /// The form of a shifted segment over `digits` of a field of modulus
-    /// `modulus`: [`Self::CarryPlane`] where every centered value
-    /// ([`centered_reach`]) lies within `M = b^{δ' − 1}`, [`Self::TopCarry`],
-    /// which bounds every depth, otherwise.
+    /// `modulus` by its top digit's bound ([`shifted_top_digit_abs`]):
+    /// [`Self::CarryPlane`] where it is at most one, which is where every
+    /// centered value lies within `M = b^{δ' − 1}`, and [`Self::TopCarry`]
+    /// otherwise, refused as an overflowing envelope where the bound is not
+    /// representable.
     pub(crate) fn of(digits: GadgetDigits, modulus: u128) -> Self {
-        let carries = centered_reach(digits, modulus).is_some_and(|(negative, positive)| {
-            within_top_reach(digits, negative, 1) == Some(true)
-                && within_top_reach(digits, positive, 1) == Some(true)
-        });
-        if carries {
-            Self::CarryPlane
-        } else {
-            Self::TopCarry
+        match shifted_top_digit_abs(digits, modulus) {
+            Some(top) if top <= 1 => Self::CarryPlane,
+            top => Self::TopCarry {
+                top: top.unwrap_or(u128::MAX),
+            },
         }
     }
 
     /// Bound on a cell of a segment of radix `2^log_basis` in this form: a
-    /// balanced digit, one more under [`Self::TopCarry`]; a carry is at most
-    /// one, within a balanced digit.
+    /// balanced digit, one more under [`Self::TopCarry`], the bound of a
+    /// balanced top digit moved by one; a carry is at most one, within a
+    /// balanced digit.
     pub(crate) fn digit_abs(self, log_basis: u32) -> Result<u128, AkitaError> {
         let half = super::projected_digit_abs(log_basis)?;
         Ok(match self {
-            Self::TopCarry => half + 1,
+            Self::TopCarry { .. } => half + 1,
             Self::CarryPlane => half,
         })
     }
 
     /// The envelope of a segment of `scalars` field scalars over `digits`
     /// (`δ' ≥ 1` planes of radix `b`) in this form:
-    /// `⌈n·((δ' − 1)·(b² + 2)/12 + h²)⌉`, with `h = b/2 + 1` under
-    /// [`Self::TopCarry`] and `h = 1`, the carry, under [`Self::CarryPlane`].
-    /// `None` on overflow or below radix 2.
+    /// `⌈n·((δ' − 1)·(b² + 2)/12 + h²)⌉`, with `h` the top digit's bound
+    /// `top` under [`Self::TopCarry`] and `h = 1`, the carry, under
+    /// [`Self::CarryPlane`]. `None` on overflow or below radix 2.
     pub(crate) fn segment_cap(self, digits: GadgetDigits, scalars: u128) -> Option<u128> {
         let lower_planes = u128::try_from(digits.num_digits.checked_sub(1)?).ok()?;
         let half = super::projected_digit_abs(digits.log_basis).ok()?;
         let radix = half.checked_mul(2)?;
         let top = match self {
-            Self::TopCarry => half.checked_add(1)?,
+            Self::TopCarry { top } => top,
             Self::CarryPlane => 1,
         };
         let twelfths = lower_planes
