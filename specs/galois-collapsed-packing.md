@@ -279,8 +279,12 @@ Soundness and transcript:
       recursive fold whose successor consumes a setup prefix, a fold whose
       successor is the terminal, and a fold whose grinding plan has the
       optional `SetupBatch` entry after the Stage 2 rounds) and for one
-      packing fold with `k = 1`. Each test asserts the diagnostic site id
-      of `CollapseMessage` and that no other event of the fold has it.
+      packing fold with `k = 1`. Each `k > 1` test asserts exactly one
+      `CollapseMessage` event with the specified diagnostic site id and
+      that no other event of the fold has that id. The `k = 1` test
+      asserts that neither the collapse message nor the collapse challenge
+      occurs, that the grinding plan has no collapse entry, and that the
+      fold keeps the packing event order of `main`.
 - [ ] A test with a zero-padded recursive input point asserts that the
       prover and the verifier absorb, at `GroupPoint` (and at
       `TerminalPoint` from step 5), the public point of the claim with its
@@ -561,7 +565,7 @@ Reduced evaluation, L2 route, and terminal:
       |---|---|---|
       | `feasible_packing_dimension_ignores_infeasible_smaller_dimensions`, `adaptive_nv36_minimizes_setup_envelope_before_first_direct_setup`, and `adaptive_search_supports_direct_multi_chunk_policy` (`crates/akita-planner/src/test/adaptive_search.rs`) | every reduced-evaluation fold of the selected schedule uses `EvaluationTrace` | Step 4 replaces the assertion by the reduced-mode eligibility conditions of Invariant 10 (level 2 or later, one chunk, no incoming setup prefix, only setup-direct child edges) and allows either admitted method |
       | `assert_w8r2_profile_shape` (`crates/akita-pcs/tests/distributed_setup_offload_e2e.rs`) | `packing_factor()` exists, and the W8R2 level-2 fold consumes the witness through `EvaluationTrace` | Step 2 replaces `packing_factor()` by the stride `rho` with the values the collapsed layout gives. The assertion on the level-2 method stays while the selected schedule keeps that method. If a regenerated catalog of step 4 or step 5 selects packing there, the test pins the method with the test-only constraint of the forced-schedule item below, and step 6 turns the assertion into the packing one |
-      | `catalog_binding_revalidates_recursive_setup_prefix_challenge_hook` (`crates/akita-planner/src/test/setup_prefix_challenge_hook.rs`) | the dynamic W8R2 search at 38 variables finds a setup prefix opened through `EvaluationTrace` | While `EvaluationTrace` exists, the test forces that case with the test-only constraint when the search stops selecting it. Step 6 keeps the same challenge-hook check on a setup prefix opened through packing |
+      | `catalog_binding_revalidates_recursive_setup_prefix_challenge_hook` (`crates/akita-planner/src/test/setup_prefix_challenge_hook.rs`) | the dynamic W8R2 search at 38 variables finds a setup prefix opened through `EvaluationTrace` | While `EvaluationTrace` exists, the test forces that case with the test-only constraint when the search stops selecting it. Step 6 replaces the `EvaluationTrace` fixture by a setup prefix opened through packing. The test alters only the prefix's stored challenge configuration and requires catalog validation to reject it against the route resolver, even when an alternate runtime hook returns the altered configuration. A positive fixture with the resolver's configuration checks that the runtime hook does not override the packing family. The two-stage sequence of today's test (the alternate hook admits the altered configuration, then the trusted configuration rejects it) does not carry over, because a packing configuration is derived independently of the hook and a mismatch fails at catalog validation |
 
       The `packing_factor()` references must change at step 2, when the
       accessor disappears. Whether a selection assertion changes at
@@ -1134,8 +1138,13 @@ not determine them:
 
 - **Shorter partial openings.** The wider admission of step 3 lets the
   planner pick `s < d_A` where `k s | d_A` excludes it today. At a
-  nonterminal fold that shortens the witness of the next level. At the
-  terminal it shortens the clear payload of `(B - 1) s` base-field
+  nonterminal fold a smaller `s` reduces the logical width of the partial
+  openings and can shorten the witness of the next level. The physical
+  saving depends on the chunk-local D source units, the unused slots, the
+  relation mode, and alignment
+  ([Layout of the partial openings](#layout-of-the-partial-openings)); the
+  regenerated schedule comparison measures the resulting witness length.
+  At the terminal the clear payload is exactly `(B - 1) s` base-field
   elements. Today that payload is `(B - 1) d_A` elements: 2,048 to 3,072
   bytes on the 15 L2 terminals of fp32 and 2,048 to 2,560 bytes on the 18
   L2 terminals of fp64, with `d_A` of 128 and 64
@@ -1198,15 +1207,15 @@ the benchmark under the same benchmark rule and the same decision rule.
 - **Planner regressions.** The collapse adds bytes at every packing fold
   with `k > 1`. The comparison evidence is the check, and no step proceeds
   on a regression without a maintainer decision.
-- **The restored parts have no approval and no security review.** The
-  automated approval recorded under
-  [Verification status](#verification-status) covered the collapse only.
-  The reduced consistency row, the L2 route, the packing terminal, and
-  the removal were added afterwards. Four automated reviews have since
-  read all five parts. Each returned `revise`, each rederived the
-  honest-execution algebra, and none searched for attacks. None of them
-  is an approval, and the security review of the statements below, by a
-  maintainer on a named commit, is outstanding. Of the algebra of the
+- **No part has a security review.** Five automated reviews have read
+  all five parts. The first four returned `revise` and the fifth returned
+  `approve` under `specs/SPEC_REVIEW.md`
+  ([Verification status](#verification-status)). Each rederived the
+  honest-execution algebra, and none searched for attacks. The automated
+  approval says the design is specified completely enough to implement.
+  It does not certify any security claim. The security review of the
+  statements below, by a maintainer on a named commit, is outstanding,
+  and the status of this spec stays `proposed` until it is done. Of the algebra of the
   restored parts, the Python model covers the reduced consistency row
   only.
 - **`k = 1` equivalence is an expectation.** This spec expects a packing
@@ -1446,8 +1455,19 @@ premises the review has to confirm.
   geometry that no admitted fold has, the description of the benchmark
   evidence script, the scope of the comparison of the source moments
   with `main`, the wording of Alternative 2, and three more existing
-  tests that the steps change. This revision answers them and has not
-  been reviewed.
+  tests that the steps change. The revision at `c6e4926fd` answered
+  them.
+- A fifth full-scope automated review (`gpt-6.3-astra`, high effort, on
+  `c6e4926fd`) returned `approve` with ambiguity 1.25 percent, every hard
+  gate of `specs/SPEC_REVIEW.md` passing, and no blocker or major
+  finding. It judged all six findings of the fourth review closed,
+  rederived the honest-execution algebra of all five parts without
+  finding an error, and reproduced the checked-in outputs. It did not
+  search for attacks and does not replace the maintainer security
+  review. Its four minor findings concern the tests of the old admission
+  predicate that step 3 changes, the challenge-hook test after step 6,
+  the `k = 1` transcript test, and the physical effect of a shorter
+  partial opening. This revision applies them.
 - Checked for this revision, with `opening_method_census.py` on `main`
   at `72d0519a4`: every policy record of the 126 catalog rows equals its
   artifact group in method, subring dimension, A-ring dimension, and
@@ -4200,6 +4220,20 @@ step, and reports the benchmark under the rule of
    their coverage rule do not change
    ([Planner, geometry, and pricing](#planner-geometry-and-pricing)).
    Regenerate the catalogs and check in the `step3-` comparison files.
+   Migrate the tests that encode the old predicate: the geometry rejection
+   of `(k, d_A, s) = (4, 128, 64)` in
+   `crates/akita-params/src/layout/subring_packing_geometry.rs`, the
+   exact-domain tests in
+   `crates/akita-planner/src/schedule_params/candidate/opening.rs`, and
+   the fp32 W2R1 fixture in
+   `crates/akita-planner/src/test/adaptive_search.rs` that treats an
+   all-128 dimension domain as an infeasible packing domain. The
+   registered dimensions that divide `d_A` no longer depend on `k`.
+   Replace the W2R1 fixture by a constrained packing domain that is empty
+   under the new predicate, and compare the production search with the
+   unpruned search on the newly admitted 128-dimensional domain. Keep the
+   negative tests for unregistered dimensions and for dimensions that do
+   not divide `d_A`.
 4. **Reduced evaluation and the L2 route for packing folds.** The reduced
    consistency row at the nine code sites of
    [Packing under reduced evaluation](#packing-under-reduced-evaluation),
