@@ -274,7 +274,7 @@ const FP64_DENSE_LEVELS: [ReplayLevel; 7] = [
 ];
 
 /// The golden line of the replayed dense schedule.
-const GOLDEN_DENSE: &str = "fp128_dense_every_level final=26:1 commitments=93217c234b2ce8f1ecbf2b20600401a8ca378014833838e89b48f62db21fbdb7 proof_len=58521 proof=f5ccdd3e26288b694507a62a0de81f42e37414a638f7a681e2e4749eab6302f1";
+const GOLDEN_DENSE: &str = "fp128_dense_every_level final=26:1 commitments=93217c234b2ce8f1ecbf2b20600401a8ca378014833838e89b48f62db21fbdb7 proof_len=58632 proof=ea3a22d4ced4fad58e9fbd7e380d8532591581bc3c1423dd4c061f85519dc2ee";
 
 /// The golden line of the replayed one-hot schedule.
 const GOLDEN_ONE_HOT: &str = "fp128_onehot_every_level final=30:1 commitments=ac9cdf80a38e8ea3247db86ebe58fe0791f8281ffcc9dd7fc2f6b16dbbd2cfc2 proof_len=57571 proof=a49128b0f7893dc40b98000a4725c7f369b88917177b3d94b2e041f11ac62f26";
@@ -318,14 +318,14 @@ fn replayed_catalog<Cfg: CommitmentConfig>(
     planned_trusted_catalog(&key, schedule, &policy, CHUNKING)
 }
 
-/// The replayed dense schedule at `2^26`, modelled at 60,514 bytes, proves at
+/// The replayed dense schedule at `2^26`, modelled at 60,512 bytes, proves at
 /// its byte model, verifies and keeps its bytes.
 #[test]
 #[ignore = "proves a 2^26 witness"]
 fn the_dense_every_level_schedule_proves_and_verifies() {
     common::run_on_large_stack(|| {
         const NUM_VARS: usize = 26;
-        let catalog = replayed_catalog::<Fp128DenseEveryLevel>(NUM_VARS, &DENSE_LEVELS, 64, 60_514);
+        let catalog = replayed_catalog::<Fp128DenseEveryLevel>(NUM_VARS, &DENSE_LEVELS, 64, 60_512);
         let fixture = Fixture::with_num_vars(catalog, NUM_VARS);
         let (commitment, proof) = fixture.prove_and_verify(
             |data| {
@@ -355,7 +355,7 @@ fn the_one_hot_every_level_schedule_proves_and_verifies() {
     common::run_on_large_stack(|| {
         const NUM_VARS: usize = 30;
         let catalog =
-            replayed_catalog::<Fp128OneHotEveryLevel>(NUM_VARS, &ONE_HOT_LEVELS, 64, 59_574);
+            replayed_catalog::<Fp128OneHotEveryLevel>(NUM_VARS, &ONE_HOT_LEVELS, 64, 59_573);
         let line = prove_and_verify_one_hot(
             catalog,
             "fp128_onehot_every_level",
@@ -366,9 +366,9 @@ fn the_one_hot_every_level_schedule_proves_and_verifies() {
 }
 
 /// The golden line of the replayed fp64 dense schedule.
-const GOLDEN_FP64_DENSE: &str = "fp64_dense_every_level final=26:1 commitments=5d60096e3b384f1bd6d4221d6a6aaa1fd917d037e2bc80eee734edaf74f35318 proof_len=57603 proof=7327f1ff9727428735eaedfa8ac0aeab7277b75a79d3c68ce6bb21dea536cf91";
+const GOLDEN_FP64_DENSE: &str = "fp64_dense_every_level final=26:1 commitments=5d60096e3b384f1bd6d4221d6a6aaa1fd917d037e2bc80eee734edaf74f35318 proof_len=57606 proof=4e62149a74ccba83c8e313752accbdf5dcfe0b6437d2c0ab3a2de41059728d59";
 
-/// The replayed fp64 dense schedule at `2^26`, modelled at 60,286 bytes,
+/// The replayed fp64 dense schedule at `2^26`, modelled at 60,284 bytes,
 /// proves at its byte model, verifies, rejects a wrong claim and keeps its
 /// bytes.
 #[test]
@@ -376,7 +376,7 @@ const GOLDEN_FP64_DENSE: &str = "fp64_dense_every_level final=26:1 commitments=5
 fn the_fp64_dense_every_level_schedule_proves_and_verifies() {
     const NUM_VARS: usize = 26;
     let catalog =
-        replayed_catalog::<Fp64DenseEveryLevel>(NUM_VARS, &FP64_DENSE_LEVELS, 128, 60_286);
+        replayed_catalog::<Fp64DenseEveryLevel>(NUM_VARS, &FP64_DENSE_LEVELS, 128, 60_284);
     super::fp64_tensor::prove_verify_and_keep_bytes(
         catalog,
         NUM_VARS,
