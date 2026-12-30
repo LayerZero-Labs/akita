@@ -13,8 +13,6 @@ use alloc::boxed::Box;
 use jolt_transcript::{FieldTranscript, Transcript};
 use jolt_zk::masking::{PadLayout, ResidualRelation, ZkError};
 
-pub(crate) mod telemetry;
-pub use telemetry::{measure_verification, AkitaZkVerifyTimingsNs};
 mod standalone;
 #[cfg(feature = "prover")]
 pub use standalone::lower_proved_standalone_prefix;
@@ -117,7 +115,6 @@ where
             }
         }
 
-        let sigma_timer = telemetry::VerifyTimer::start(|t| &mut t.sigma_verify);
         let v_sigma = verify_sigma_transcript(
             relation,
             setup.pad_setup(),
@@ -127,7 +124,6 @@ where
             &proof.sigma,
             transcript,
         )?;
-        drop(sigma_timer);
 
         verify_completion(
             &v_sigma.quadratic,

@@ -87,7 +87,9 @@ jobs:
           cargo clippy -p akita-zk-prover --all-targets --release -- -D warnings
           cargo clippy -p akita-zk-prover --all-targets --release --features profiling -- -D warnings
       - name: Clippy (Akita ZK facade)
-        run: cargo clippy -p akita-zk --all-targets --release -- -D warnings
+        run: |
+          cargo clippy -p akita-zk --all-targets --release -- -D warnings
+          cargo clippy -p akita-zk --all-targets --release --features profiling -- -D warnings
       - name: Rust version declarations
         run: |
           scripts/test-check-rust-version.sh

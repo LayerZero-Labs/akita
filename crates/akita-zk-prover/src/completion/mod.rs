@@ -25,7 +25,7 @@ use jolt_transcript::{FieldTranscript, Transcript};
 use spongefish::Encoding;
 mod linear;
 mod prover;
-pub use prover::{build_prover_linear_weights, prove_completion, CompletionTimingsNs};
+pub use prover::{build_prover_linear_weights, prove_completion};
 mod pcs;
 pub use pcs::{
     AkitaCompletionHint, AkitaCompletionProver, CompletionPcsProver, SharedCompletionCoordinates,

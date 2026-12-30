@@ -83,7 +83,6 @@ where
     let linear = || eval_linear_weights(r_z, r_aux);
     #[cfg(feature = "parallel")]
     let (linear, projection) = if rayon::current_num_threads() > 1 {
-        // The first closure runs on this thread, where the verifier records timings.
         rayon::join(linear, projection)
     } else {
         (linear(), projection())

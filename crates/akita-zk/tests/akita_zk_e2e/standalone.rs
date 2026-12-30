@@ -414,7 +414,7 @@ fn run_standalone<
     // Exercise the prover's own preparation with a cold multi-block residual.
     assert!(zk_setup_p.residual_setup().unwrap().live_blocks() > 1);
     let mut rng = ChaCha20Rng::from_seed([0x64u8; 32]);
-    let (zk_proof, _timings) = prove_standalone_zk_opening::<Cfg, _, _, _, _, _, _, _, _>(
+    let zk_proof = prove_standalone_zk_opening::<Cfg, _, _, _, _, _, _, _, _>(
         domain,
         setup.expanded.descriptor(),
         &catalog,

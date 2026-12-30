@@ -603,7 +603,7 @@ fn falcon_q64_four_group_roundtrip() {
         let domain = b"akita-zk-falcon-512-16";
         let prove = |opening| {
             let mut rng = ChaCha20Rng::from_seed([23; 32]);
-            let (proof, _timings) = prove_standalone_zk_opening(
+            prove_standalone_zk_opening(
                 domain,
                 setup.expanded.descriptor(),
                 &catalog,
@@ -618,8 +618,7 @@ fn falcon_q64_four_group_roundtrip() {
                 BasisMode::Lagrange,
                 &mut rng,
             )
-            .unwrap();
-            proof
+            .unwrap()
         };
         let proof = prove(opening);
 

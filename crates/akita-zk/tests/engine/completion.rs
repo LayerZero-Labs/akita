@@ -305,6 +305,8 @@ fn check_completion<
         &mut rng,
     )
     .expect("sigma prove");
+    #[cfg(feature = "profiling")]
+    assert!(sigma_out.timings.attempts >= 1);
 
     #[cfg(feature = "parallel")]
     {
@@ -354,7 +356,7 @@ fn check_completion<
         assert_eq!(weights(1), weights(4));
     }
 
-    let (comp_proof, _timings) = prove_completion(
+    let comp_proof = prove_completion(
         &sigma_out,
         pad_setup,
         &pad_cm.payload,
@@ -529,7 +531,7 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
         &mut rng,
     )
     .unwrap();
-    let (mut proof, _) = prove_completion(
+    let mut proof = prove_completion(
         &sigma_out,
         pad_setup,
         &pad_cm.payload,
@@ -859,7 +861,7 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
     for span in &residual.geometry().public_spans {
         assert!(sigma_out.z[span.clone()].iter().any(|&z| z != 0));
     }
-    let (proof, _) = prove_completion(
+    let proof = prove_completion(
         &sigma_out,
         pad,
         &pad_cm.payload,

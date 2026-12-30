@@ -440,23 +440,6 @@ pub fn build_prover_linear_weights<
     Ok((a_z?, a_aux?))
 }
 
-/// Optional per-stage wall-clock timing breakdown (nanoseconds) for benchmarking.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CompletionTimingsNs {
-    /// Akita completion root commitment for `(Z, Aux)`.
-    pub commit_ns: u64,
-    /// Forward structured ternary projection + exact `B_z = ||z||_2^2`.
-    pub projection_ns: u64,
-    /// Small degree-2 product sumcheck.
-    pub product_sumcheck_ns: u64,
-    /// Affine batch weight construction.
-    pub linear_weights_ns: u64,
-    /// Single fused `nu`-round degree-3 sumcheck.
-    pub fused_sumcheck_ns: u64,
-    /// Unified clear Akita multi-group opening proof.
-    pub akita_opening_ns: u64,
-}
-
 /// Execute the prover side of Whiteout's unexpanded two-group clear completion
 /// (Section 4.3) in the exact Fiat-Shamir transcript order.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -481,46 +464,32 @@ pub fn prove_completion<
     params: &SigmaParams,
     pcs: &Pcs,
     transcript: &mut T,
-) -> Result<
-    (
-        CompletionProof<F, Pcs::Commitment, Pcs::OpeningProof>,
-        CompletionTimingsNs,
-    ),
-    AkitaError,
->
+) -> Result<CompletionProof<F, Pcs::Commitment, Pcs::OpeningProof>, AkitaError>
 where
     B: Field + CanonicalEncoding,
     F: jolt_field::Unreduced + jolt_field::Fold + FpExtEncoding<B> + Encoding + 'static,
     T: FieldTranscript<F> + ProverTranscript,
     Pcs: CompletionPcsProver<B, F>,
 {
-    use std::time::Instant;
-    let mut timings = CompletionTimingsNs::default();
-
     let projection_plan = params.projection_plan();
     let nu_z = projection_plan.nu_z() as usize;
     let nu_aux = layout.nu_aux;
     let nu = nu_z.max(nu_aux);
 
     // 1. Fix both commitments before drawing seed_Pi.
-    let t0 = Instant::now();
     let (root_commitment, hint) =
         pcs.commit_completion_groups(sigma_out.z.clone(), sigma_out.aux.clone(), nu_z, nu_aux)?;
     pcs.absorb_commitment(&root_commitment, transcript)?;
-    timings.commit_ns = t0.elapsed().as_nanos() as u64;
 
     // 2. Draw seed_Pi (0 PoW bits!), compute (y_Pi, B_z), pack & absorb.
-    let t1 = Instant::now();
     let seed_pi = derive_32_byte_seed::<F, _>(transcript)?;
     let projection = akita_projection::Projection::sample(projection_plan, seed_pi);
     let (y_pi, sum_sq_z) = projection.project_and_l2_sq_i32(&sigma_out.z)?;
     let proj_resp = ProjectionResponse::new(y_pi, sum_sq_z);
     let packed_projection = proj_resp.encode_packed(&projection_plan)?;
     transcript.append_bytes(&packed_projection);
-    timings.projection_ns = t1.elapsed().as_nanos() as u64;
 
     // 3. Draw alpha_eval (7-bit PoW) and run product sumcheck if n_prod > 0.
-    let t2 = Instant::now();
     let alpha_eval_nonce = transcript
         .public_grind(ALPHA_EVAL_POW_BITS)
         .map_err(|_| AkitaError::InvalidProof)?;
@@ -568,7 +537,6 @@ where
     } else {
         (None, None)
     };
-    timings.product_sumcheck_ns = t2.elapsed().as_nanos() as u64;
 
     // 4. Draw fused-sumcheck batching challenges with exact Table 1 PoW bits.
     let m_pi = projection_plan.num_outputs();
@@ -607,7 +575,6 @@ where
     let zeta = gz[1];
 
     // 5. Build exact batched affine weights (a_z_lin, a_aux_lin, b_eta).
-    let t3 = Instant::now();
     let prod_claims = prod_verif.as_ref().map(|(v_prod, pv)| ProdTerminalClaims {
         v_prod: *v_prod,
         r_prod: &pv.r_prod,
@@ -639,10 +606,8 @@ where
         &sigma_out.quadratic,
         &sigma_out.lift,
     )?;
-    timings.linear_weights_ns = t3.elapsed().as_nanos() as u64;
 
     // 6. Run single fused nu-round degree-3 sumcheck.
-    let t4 = Instant::now();
     let fused_instance = FusedSumcheckInstance {
         projection_plan,
         seed_pi,
@@ -671,10 +636,8 @@ where
             &a_aux_lin,
             transcript,
         )?;
-    timings.fused_sumcheck_ns = t4.elapsed().as_nanos() as u64;
 
     // 7. Open the evaluations already absorbed by the fused sumcheck.
-    let t5 = Instant::now();
     let session_tag = derive_32_byte_seed::<F, _>(transcript)?;
     let tail = pcs
         .tail_polynomial(pad_setup.expanded())?
@@ -701,22 +664,17 @@ where
         tail,
         &session_tag,
     )?;
-    timings.akita_opening_ns = t5.elapsed().as_nanos() as u64;
 
-    Ok((
-        CompletionProof {
-            root_commitment,
-            packed_projection,
-            alpha_eval_nonce,
-            product_sumcheck,
-            lambda_nonce,
-            eta_tau_pad_nonce,
-            tau_aux_nonce,
-            gamma_zeta_nonce,
-            fused_sumcheck,
-
-            opening_proof,
-        },
-        timings,
-    ))
+    Ok(CompletionProof {
+        root_commitment,
+        packed_projection,
+        alpha_eval_nonce,
+        product_sumcheck,
+        lambda_nonce,
+        eta_tau_pad_nonce,
+        tau_aux_nonce,
+        gamma_zeta_nonce,
+        fused_sumcheck,
+        opening_proof,
+    })
 }

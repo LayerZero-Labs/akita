@@ -48,17 +48,6 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
     }
 }
 
-/// Per-stage prover timings for [`prove_standalone_zk_opening`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StandaloneZkOpeningTimingsNs {
-    /// Statistically hiding pad sampling, commitment, and 2-level compression.
-    pub pad_commit_ns: u64,
-    /// Masked Akita prefix (`0..=cut_level`).
-    pub masked_prefix_ns: u64,
-    /// Whiteout Σ-protocol + completion breakdown.
-    pub akita_zk: AkitaZkProveTimingsNs,
-}
-
 /// Prove a standalone Akita ZK polynomial opening end-to-end:
 ///
 /// 1. Commit one-time pads via [`commit_pads`].
@@ -66,7 +55,7 @@ pub struct StandaloneZkOpeningTimingsNs {
 /// 3. Run [`prove_masked_prefix`] through cut level `k` using the residual setup's
 ///    certified 2-level binary compressor for `cm(u_res)`.
 /// 4. Mask the auxiliary values, absorb them, finish the pad cursor, build the
-///    lowered [`ResidualRelation`], and run [`prove_with_timings`].
+///    lowered [`ResidualRelation`], and run [`prove`].
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn prove_standalone_zk_opening<
     Cfg,
@@ -102,10 +91,7 @@ pub fn prove_standalone_zk_opening<
         ZkError,
     >,
 ) -> Result<
-    (
-        StandaloneZkOpeningProof<Cfg::Field, Pcs::Commitment, Pcs::OpeningProof, Cfg::ExtField>,
-        StandaloneZkOpeningTimingsNs,
-    ),
+    StandaloneZkOpeningProof<Cfg::Field, Pcs::Commitment, Pcs::OpeningProof, Cfg::ExtField>,
     ZkError,
 >
 where
@@ -134,8 +120,6 @@ where
     Pcs: CompletionPcsProver<Cfg::Field, Cfg::ExtField>,
     R: RngCore + CryptoRng,
 {
-    use std::time::Instant;
-
     let residual_setup = akita_zk_setup
         .residual_setup()
         .ok_or(ZkError::InvalidRelation {
@@ -150,14 +134,11 @@ where
     }
     prepare_prover(akita_zk_setup).map_err(|e| ZkError::Whiteout(Box::new(e)))?;
     let compressor = Compressor(residual_setup.u_res_compression());
-    let mut timings = StandaloneZkOpeningTimingsNs::default();
 
     // 1. Commit pads on the shared transcript.
     let mut p_tr = new_prover_channel(domain);
-    let t0 = Instant::now();
     let (mut pads, pad_commitment) =
         commit_pads(akita_zk_setup.pad_setup(), pad_layout, &mut p_tr, rng)?;
-    timings.pad_commit_ns = t0.elapsed().as_nanos() as u64;
 
     // 2. Mask polynomial evaluations and bind them on the same transcript.
     let (masked_openings, masked_evals) =
@@ -165,7 +146,6 @@ where
             .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
 
     // 3. Run masked Akita prefix through cut level k.
-    let t1 = Instant::now();
     let (residual_opening, auxiliary) = prove_masked_prefix::<Cfg, _, _>(
         expanded_descriptor,
         schedules,
@@ -182,7 +162,6 @@ where
         FoldResponseError::FoldOverflow { level } => ZkError::FoldOverflow { level },
         FoldResponseError::Akita(e) => ZkError::Whiteout(Box::new(e)),
     })?;
-    timings.masked_prefix_ns = t1.elapsed().as_nanos() as u64;
 
     // 4. Mask auxiliary values, absorb them, and snapshot prefix NARG bytes.
     let (_, masked_auxiliary) = pads.mask(&auxiliary)?;
@@ -211,7 +190,7 @@ where
     let residual_wit = ResidualWitness::from_residual_opening(residual_opening);
 
     // 5. Run Whiteout Σ-protocol + two-group completion on the SAME live transcript `p_tr`!
-    let (akita_zk_proof, zk_timings) = prove_with_timings(
+    let akita_zk_proof = prove(
         akita_zk_setup,
         &relation,
         pads,
@@ -220,16 +199,12 @@ where
         &mut p_tr,
         rng,
     )?;
-    timings.akita_zk = zk_timings;
 
-    Ok((
-        StandaloneZkOpeningProof {
-            pad_commitment,
-            masked_evals,
-            masked_prefix_narg,
-            masked_auxiliary,
-            akita_zk_proof,
-        },
-        timings,
-    ))
+    Ok(StandaloneZkOpeningProof {
+        pad_commitment,
+        masked_evals,
+        masked_prefix_narg,
+        masked_auxiliary,
+        akita_zk_proof,
+    })
 }

@@ -238,14 +238,12 @@ where
             reason: "compressed pad commitment payload length mismatch",
         });
     }
-    let pad_timer = telemetry::VerifyTimer::start(|t| &mut t.pad_check);
     let mut pads_view = receive_pad_commitment(
         akita_zk_setup.pad_setup(),
         pad_layout,
         prefix.pad_commitment.clone(),
         transcript,
     )?;
-    drop(pad_timer);
     let masked = bind_masked_claims::<Cfg::Field, Cfg::ExtField, _, _>(
         transcript,
         &mut pads_view,
@@ -253,10 +251,8 @@ where
     )
     .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
 
-    let prefix_timer = telemetry::VerifyTimer::start(|t| &mut t.masked_prefix);
     let verified_prefix = replay(transcript, &mut pads_view, masked, compressor)
         .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
-    drop(prefix_timer);
     if verified_prefix.residual_claim().cut_level() != residual_setup.geometry().cut_level {
         return Err(ZkError::InvalidRelation {
             reason: "Akita ZK tail cut differs from the masked prefix cut",

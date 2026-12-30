@@ -66,7 +66,7 @@ where
     where
         E: akita_types::FpExtEncoding<F>,
     {
-        akita_zk_prover::prove_with_timings(
+        akita_zk_prover::prove(
             setup,
             relation,
             pads,
@@ -75,7 +75,6 @@ where
             transcript,
             rng,
         )
-        .map(|(proof, _)| proof)
     }
 }
 
@@ -106,10 +105,7 @@ pub fn prove_standalone_zk_opening<
     basis: BasisMode,
     rng: &mut R,
 ) -> Result<
-    (
-        StandaloneZkOpeningProof<Cfg::Field, Pcs::Commitment, Pcs::OpeningProof, Cfg::ExtField>,
-        StandaloneZkOpeningTimingsNs,
-    ),
+    StandaloneZkOpeningProof<Cfg::Field, Pcs::Commitment, Pcs::OpeningProof, Cfg::ExtField>,
     ZkError,
 >
 where

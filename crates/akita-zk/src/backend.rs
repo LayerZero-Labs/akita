@@ -6,14 +6,8 @@ pub use akita_zk_common::backend::{
 };
 pub use akita_zk_common::ResidualCommitment;
 #[cfg(feature = "prover")]
-pub use akita_zk_prover::{
-    prepare_prover, residual_commitment_from_opening, AkitaZkProveTimingsNs, ResidualWitness,
-    StandaloneZkOpeningTimingsNs,
-};
-pub use akita_zk_verifier::{
-    measure_verification, verify_standalone_zk_opening, AkitaZkVerifierBackend,
-    AkitaZkVerifyTimingsNs,
-};
+pub use akita_zk_prover::{prepare_prover, residual_commitment_from_opening, ResidualWitness};
+pub use akita_zk_verifier::{verify_standalone_zk_opening, AkitaZkVerifierBackend};
 
 use crate::{AkitaZkPadCommitment, CompletionPcsVerifier};
 use core::marker::PhantomData;
