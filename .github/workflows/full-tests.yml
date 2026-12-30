@@ -114,6 +114,14 @@ jobs:
           --no-default-features --features parallel,disk-persistence,catalog-gen,transcript-keccak,akita-zk/prover
           --run-ignored only
           -E 'package(akita-zk-prover) & test(=gaussian::transport::tests::transport_distribution)'
+      # Plan every checked-in akita-zk test catalog and compare it with the
+      # file. It is ignored in ordinary runs and reuses the build above.
+      - name: Check the akita-zk test catalogs against the planner
+        run: >-
+          cargo nextest run --tests --profile ci --cargo-profile ci-test --no-capture
+          --no-default-features --features parallel,disk-persistence,catalog-gen,transcript-keccak,akita-zk/prover
+          --run-ignored only
+          -E 'package(akita-zk) & test(=roundtrip::standalone::checked_in_test_catalogs_match_the_planner)'
       - name: Upload test pass artifact
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

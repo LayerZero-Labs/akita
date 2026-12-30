@@ -178,6 +178,107 @@ fn is_invalid_proof(err: &ZkError) -> bool {
     matches!(akita_error(err), Some(AkitaError::InvalidProof))
 }
 
+fn standalone_zk_config() -> AkitaZkConfig {
+    AkitaZkConfig::new(2, 7, 256).unwrap()
+}
+
+fn plan_standalone_catalog<Cfg: CommitmentConfig>(
+    num_vars: usize,
+    num_polys: usize,
+    chunking: ChunkedWitnessCfg,
+) -> TrustedScheduleCatalog<Cfg> {
+    let planned = find_zk_schedule(
+        &ScheduleLookupKey::single(PolynomialGroupLayout::new(num_vars, num_polys)),
+        Cfg::committed_source_contract().unwrap(),
+        &[],
+        &policy_of::<Cfg>(chunking),
+        Cfg::ring_challenge_config,
+        ZkOpeningSchedule::from_config(standalone_zk_config()),
+    )
+    .expect("plan ZK schedule");
+    let schedule = planned.schedule;
+    let profiles =
+        CommittedGroupBatchProfile::from_profiles(vec![schedule.root.params.own_group().profile])
+            .unwrap();
+    TrustedScheduleCatalog::<Cfg>::try_from_rows([(profiles, schedule)], chunking)
+        .expect("admit ZK catalog")
+}
+
+// Plan the catalog that `test_catalog` stores under `name`.
+fn plan_test_catalog(name: &str, chunking: ChunkedWitnessCfg) -> Vec<u8> {
+    fn encode<Cfg: CommitmentConfig>(catalog: TrustedScheduleCatalog<Cfg>) -> Vec<u8> {
+        catalog
+            .catalog()
+            .to_artifact_bytes()
+            .expect("encode test catalog")
+    }
+    let sizes = |name: &str, prefix: &str| -> Option<Vec<usize>> {
+        let sizes = name.strip_prefix(prefix)?.split('-');
+        Some(sizes.map(|size| size.parse().unwrap()).collect())
+    };
+    if let Some([nz]) = sizes(name, "completion-z-").as_deref() {
+        return encode(plan_z_catalog::<akita_zk::CompletionZ31>(*nz, chunking));
+    }
+    if let Some([nz, na]) = sizes(name, "completion-aux-").as_deref() {
+        let z = plan_z_catalog::<akita_zk::CompletionZ31>(*nz, chunking);
+        return encode(plan_aux_catalog::<_, akita_zk::CompletionAux2>(
+            *nz, *na, chunking, &z,
+        ));
+    }
+    if let Some([nz]) = sizes(name, "q64-completion-z-").as_deref() {
+        return encode(plan_z_catalog::<CompletionFp64Z26>(*nz, chunking));
+    }
+    if let Some([nz, na]) = sizes(name, "q64-completion-aux-").as_deref() {
+        let z = plan_z_catalog::<CompletionFp64Z26>(*nz, chunking);
+        return encode(plan_aux_catalog::<_, CompletionFp64Aux2>(
+            *nz, *na, chunking, &z,
+        ));
+    }
+    match name {
+        "standalone-zk" => encode(plan_standalone_catalog::<TestZkOneHot>(16, 2, chunking)),
+        "standalone-q64" => encode(plan_standalone_catalog::<TestZkDense64>(12, 1, chunking)),
+        _ => panic!("no planner for test catalog {name}"),
+    }
+}
+
+// Every checked-in catalog must match the current planner. Planning them
+// takes minutes, so only Full tests runs this check. Regenerating into an
+// empty folder shows which catalogs the tests load.
+#[test]
+#[ignore = "plans every test catalog; Full tests runs it"]
+fn checked_in_test_catalogs_match_the_planner() {
+    let chunking = ChunkedWitnessCfg::default_non_chunked();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/akita_zk_e2e/catalogs");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    let stale: Vec<&String> = std::thread::scope(|scope| {
+        let checks: Vec<_> = files
+            .iter()
+            .map(|file| {
+                let dir = &dir;
+                scope.spawn(move || {
+                    let name = file.strip_suffix(".json").expect("catalog file name");
+                    let start = std::time::Instant::now();
+                    let planned = plan_test_catalog(name, chunking);
+                    eprintln!("planned {name} in {:?}", start.elapsed());
+                    (planned != std::fs::read(dir.join(file)).unwrap()).then_some(file)
+                })
+            })
+            .collect();
+        checks
+            .into_iter()
+            .filter_map(|check| check.join().unwrap())
+            .collect()
+    });
+    assert!(
+        stale.is_empty(),
+        "{stale:?} differ from the planner; regenerate the test catalogs"
+    );
+}
+
 fn run_standalone<
     F,
     E,
@@ -227,28 +328,10 @@ fn run_standalone<
     let num_polys = polys.len();
     let domain = b"akita-zk-standalone-e2e";
     let chunking = ChunkedWitnessCfg::default_non_chunked();
-    let key = ScheduleLookupKey::single(PolynomialGroupLayout::new(num_vars, num_polys));
     let source_contract = Cfg::committed_source_contract().unwrap();
-    let zk_cfg = AkitaZkConfig::new(2, 7, 256).unwrap();
+    let zk_cfg = standalone_zk_config();
     let catalog = test_catalog(catalog_name, chunking, || {
-        let policy = policy_of::<Cfg>(chunking);
-        let zk_schedule = ZkOpeningSchedule::from_config(zk_cfg);
-        let planned = find_zk_schedule(
-            &key,
-            source_contract,
-            &[],
-            &policy,
-            Cfg::ring_challenge_config,
-            zk_schedule,
-        )
-        .expect("plan ZK schedule");
-        let schedule = planned.schedule;
-        let profiles = CommittedGroupBatchProfile::from_profiles(vec![
-            schedule.root.params.own_group().profile,
-        ])
-        .unwrap();
-        TrustedScheduleCatalog::<Cfg>::try_from_rows([(profiles, schedule)], chunking)
-            .expect("admit ZK catalog")
+        plan_standalone_catalog::<Cfg>(num_vars, num_polys, chunking)
     });
     let scheme = AkitaCommitmentScheme::<Cfg>::new(catalog.clone());
     let setup = scheme.setup_prover(num_vars, num_polys).unwrap();
