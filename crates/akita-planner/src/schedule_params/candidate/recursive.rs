@@ -195,8 +195,15 @@ enum SuccessorPolicy {
 }
 
 impl SuccessorPolicy {
+    /// Whether a fold of a witness of `current_witness_len` cells into one of
+    /// `next_witness_len` cells shortens it.
+    const fn contracts(current_witness_len: usize, next_witness_len: usize) -> bool {
+        next_witness_len < current_witness_len
+    }
+
     fn admits(self, current_witness_len: usize, next_witness_len: usize) -> bool {
-        self == Self::AllowNonContracting || next_witness_len < current_witness_len
+        matches!(self, Self::AllowNonContracting)
+            || Self::contracts(current_witness_len, next_witness_len)
     }
 }
 

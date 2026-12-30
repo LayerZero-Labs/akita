@@ -1443,15 +1443,17 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
     successor that gives it no plan.
   - A projected-L2 fold that reads a projected-L2 witness may leave its
     witness no shorter than the one it read, in exchange for a smaller bound
-    on its cells (`SuccessorPolicy::AllowNonContracting`). Such a fold must be
-    followed directly by the terminal: it marks its successor
-    (`FoldCandidate::terminal_successor`), and the suffix state after it
-    (`SuffixState::terminal_only`, which the memo key carries, so such a
-    state never shares an entry with an ordinary one) offers terminal forms
-    and no fold. A lengthened witness pays off only when the terminal reads
-    it, which prices the smaller bound with no further fold; letting folds
-    follow would let chains of non-shortening folds grow the search with no
-    bound but the level count.
+    on its cells (`SuccessorPolicy::AllowNonContracting`). By design, the
+    search follows such a fold directly by the terminal: the fold marks its
+    successor (`FoldCandidate::terminal_successor`), and the suffix state
+    after it (`SuffixState::terminal_only`, which the memo key carries, so
+    such a state never shares an entry with an ordinary one) offers terminal
+    forms and no fold. The rule restricts the search: a schedule with a
+    lengthening fold followed by any further fold, contracting or not, is
+    not considered. Chains of such folds blow up the search, while the
+    terminal prices a lengthened witness's smaller bound directly. The rule
+    can in principle exclude a cheaper schedule; no pinned schedule or golden
+    changes under it.
 - **Route choice per level.** The planner chooses `δ`, and with it the route:
   (a) when `δ = 1` keeps the lift budget and the prover admission; otherwise
   (b), with no extra rounds and an enforced cap larger by `(1 + 1/s_top)²` at

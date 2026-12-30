@@ -125,11 +125,14 @@ pub enum ProjectedL2Levels {
     /// Every fold level, the root included, with any number of projected-L2
     /// levels in a schedule: each level takes its cheapest form among its
     /// projected-L2 and L∞ forms, and a projected-L2 level may read a
-    /// projected-L2 witness at its closed bound. The planner offers the
-    /// response digits of [`ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS`],
-    /// which the policy digest writes, at every split of each level, and
-    /// searches within the setup field elements of the schedule it plans
-    /// without a placement.
+    /// projected-L2 witness at its closed bound. A level reading a
+    /// projected-L2 witness also keeps the projected-L2 forms that leave it
+    /// no shorter, and the planner follows each such form directly by the
+    /// terminal, never by another fold. The planner offers the response
+    /// digits of [`ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS`], which
+    /// the policy digest writes, at every split of each level, and searches
+    /// within the setup field elements of the schedule it plans without a
+    /// placement.
     Every,
 }
 
