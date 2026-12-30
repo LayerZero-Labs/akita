@@ -12,13 +12,16 @@
 3  terminal response (z, t and e payloads) as a share of proof_bytes, min / median / max
    Euclidean-route rows, z at the budget: fp32 58.7% / 62.2% / 70.7% | fp64 55.0% / 57.4% / 71.6% | fp128 55.9% / 64.0% / 73.7%
    Euclidean-route rows, z at the counted bytes: fp32 56.1% / 60.5% / 67.5% | fp64 55.0% / 57.4% / 71.6% | fp128 54.7% / 62.7% / 72.2%
-4  measured payloads (replan/rice-measured.txt) against the budget and the estimate
-   dense_fp32-nv20: measured 20691 B | budget 24576 B (measured is 3885 B below) | catalog estimate of the profile's 16,384-coordinate terminals 21238 to 22644 B (measured is 547 to 1953 B below)
-   dense_fp32-nv30: measured 20673 B | budget 24576 B (measured is 3903 B below) | catalog estimate of the profile's 16,384-coordinate terminals 21238 to 22644 B (measured is 565 to 1971 B below)
-   onehot_fp32-nv31: measured 20678 B | budget 24576 B (measured is 3898 B below) | catalog estimate of the profile's 16,384-coordinate terminals 21238 to 22644 B (measured is 560 to 1966 B below)
-   dense_fp64-nv20: measured 22190 B | budget 24576 B (measured is 2386 B below) | catalog estimate of the profile's 16,384-coordinate terminals 24576 to 24576 B (measured is 2386 to 2386 B below)
-   dense_fp64-nv29: measured 22088 B | budget 24576 B (measured is 2488 B below) | catalog estimate of the profile's 16,384-coordinate terminals 24576 to 24576 B (measured is 2488 to 2488 B below)
-   onehot_fp64-nv32: measured 22187 B | budget 24576 B (measured is 2389 B below) | catalog estimate of the profile's 16,384-coordinate terminals 24576 to 24576 B (measured is 2389 to 2389 B below)
-   dense_fp128-nv24: measured 21256 B | budget 24576 B (measured is 3320 B below) | catalog estimate of the profile's 16,384-coordinate terminals 23490 to 23833 B (measured is 2234 to 2577 B below)
-   dense_fp128-nv28: measured 21282 B | budget 24576 B (measured is 3294 B below) | catalog estimate of the profile's 16,384-coordinate terminals 23490 to 23833 B (measured is 2208 to 2551 B below)
+4  measured payloads (replan/rice-measured.txt), each against the budget and the estimate of its own schedule
+   dense_fp32-nv20: measured 20691 B | budget 24576 B (measured is 3885 B below) | estimate of its own catalog row at the scheduled parameter 8: 22644 B (measured is 1953 B below)
+   dense_fp32-nv30: measured 20673 B | budget 24576 B (measured is 3903 B below) | estimate of its own catalog row at the scheduled parameter 8: 22644 B (measured is 1971 B below)
+   onehot_fp32-nv31: measured 20678 B | budget 24576 B (measured is 3898 B below) | estimate of its own catalog row at the scheduled parameter 8: 22644 B (measured is 1966 B below)
+   dense_fp64-nv20: measured 22190 B | budget 24576 B (measured is 2386 B below) | estimate of its own catalog row at the scheduled parameter 8: 24576 B (measured is 2386 B below)
+   dense_fp64-nv29: measured 22088 B | budget 24576 B (measured is 2488 B below) | estimate of its own catalog row at the scheduled parameter 8: 24576 B (measured is 2488 B below)
+   onehot_fp64-nv32: measured 22187 B | budget 24576 B (measured is 2389 B below) | estimate of its own catalog row at the scheduled parameter 8: 24576 B (measured is 2389 B below)
+   dense_fp128-nv24: measured 21256 B | budget 24576 B (measured is 3320 B below) | estimate of its own catalog row at the scheduled parameter 8: 23538 B (measured is 2282 B below)
+   dense_fp128-nv28: measured 21282 B | budget 24576 B (measured is 3294 B below) | estimate of its own catalog row at the scheduled parameter 8: 23538 B (measured is 2256 B below)
+   fp32: measured payload below its own row's estimate by 1953 to 1971 B
+   fp64: measured payload below its own row's estimate by 2386 to 2488 B
+   fp128: measured payload below its own row's estimate by 2256 to 2282 B
 all checks hold

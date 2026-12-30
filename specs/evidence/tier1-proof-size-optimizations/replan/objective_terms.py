@@ -36,7 +36,9 @@ import os
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.join(HERE, "..", "..", "..", "..")
+# the tree whose catalog is read: this checkout, or the pinned base that
+# check_outputs.py --root names
+ROOT = os.environ.get("AKITA_EVIDENCE_ROOT") or os.path.join(HERE, "..", "..", "..", "..")
 WORK_PER_BYTE = 1 << 18
 LINE = re.compile(r"SCORE cap=(\d+) out=(\d+) bytes=(\d+) work=(\d+) setup=(\d+) levels=(\d+)")
 

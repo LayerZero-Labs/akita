@@ -32,7 +32,14 @@ scheduled parameter. The script
      window parameter;
   7. reads the census and checks that the window contains the model's
      minimizer on every Euclidean-route terminal, and prints the bytes that
-     the model saves on each profile.
+     the model saves on each profile. The census finds its minimizer by a
+     direct search over [k_s - 3, k_s + 3] at the model variance rounded to
+     thousandths. The script checks that the integer rule
+     rice(ceil(3900 S / (4120 N))), which Alternative 1 of the spec would
+     schedule, gives the same parameter on every one of those terminals;
+  8. reads the measured payloads and checks that the canonical parameter of
+     each proof is the integer rule at the measured mean square,
+     rice(ceil(||z||^2 / N)).
 
 It needs only the Python standard library.
 
@@ -206,6 +213,9 @@ def check_census():
             low, high = window(scheduled)
             assert low <= best <= high, row["logical_key"]
             coords = int(row["z_coords"])
+            # the integer rule at the model variance is the census minimizer
+            model_variance = -(-(int(row["response_l2_sq_cap"]) * 3900) // (4120 * coords))
+            assert rice(model_variance) == best, row["logical_key"]
             gain = math.floor(coords * (float(row["rice_bits"]) - float(row["rice_best_bits"])) / 8) - 1
             saved.setdefault(row["profile"], []).append(gain)
     for profile, gains in sorted(saved.items()):

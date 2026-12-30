@@ -13,7 +13,12 @@ For every basis b in {4, 8, 16}, digit count d in {2, 3} and stride g in
   3. the decomposition procedure of the spec returns digits in range that
      recompose to the input, for every value of the interval;
   4. the stride chosen for a cap t is the smallest one whose positive reach
-     is at least t.
+     is at least t;
+  5. at g = b^(d-1) the decomposition is the balanced base-b decomposition
+     by successive division, which is what `main` computes;
+  6. the example of the spec (b = 4, two digits, stride 1): the digits of
+     every value of the reach, and that the low digit takes every value of
+     its range, where a window of g values would hold one.
 
 It needs only the Python standard library.
 
@@ -73,12 +78,27 @@ def main():
                 assert sum(x * w for x, w in zip(digits, weights)) == z
             cases += 1
         assert (b ** (d - 1) - 1) + (b - 1) * b ** (d - 1) == b**d - 1
+        # at the ordinary stride the digits are those of successive division
+        top = b ** (d - 1)
+        for z in range(-half * (series + top), (half - 1) * (series + top) + 1):
+            rest, balanced = z, []
+            for _ in range(d):
+                digit = (rest + half) % b - half
+                balanced.append(digit)
+                rest = (rest - digit) // b
+            assert rest == 0 and decompose(z, b, d, top) == balanced, (z, b, d)
         # the chosen stride is the smallest whose positive reach covers the cap
         top_reach = (half - 1) * (series + b ** (d - 1))
         for cap in range(1, top_reach + 1):
             g = stride_for_cap(cap, b, d)
             assert (half - 1) * (series + g) >= cap
             assert g == 1 or (half - 1) * (series + g - 1) < cap
+    # the example of the spec: digits low to high
+    example = {z: decompose(z, 4, 2, 1) for z in range(-4, 3)}
+    assert example == {
+        -4: [-2, -2], -3: [-1, -2], -2: [0, -2], -1: [0, -1], 0: [0, 0], 1: [0, 1], 2: [1, 1],
+    }
+    assert {digits[0] for digits in example.values()} == {-2, -1, 0, 1}
     print(f"{cases} (b, d, g) triples checked; all checks hold")
 
 

@@ -29,16 +29,42 @@ Sections printed:
      from the terminal's rank to 20
   4  infinity-route matrices priced on the Euclidean table (Part 3), with the
      operator-norm threshold of the ring that the fold draws its challenges
-     in, with the digits fixed and then with a sampled set of strides of
-     Part 4
-  5  infinity-route matrices: exact bound against table key, and the stride
-     gadget with an unrestricted stride (Parts 1 and 4)
-  6  the drop counts at which each carry variant of Part 5 is admissible
+     in. The coordinate bound Z_inf is the digit reach on a nonterminal fold
+     and the scheduled cap `z_linf_cap` on a direct terminal. First with the
+     geometry of main, then, on the nonterminal folds where Part 4 allows a
+     stride (b >= 4 and at least two digits), with a sampled set of strides.
+     A direct terminal has no stride.
+  5  infinity-route matrices: exact bound against table key; the stride
+     gadget with an unrestricted stride on the nonterminal folds where Part
+     4 allows one; and the direct terminals priced from their scheduled cap
+     on the keys of main (Parts 1 and 4)
+  6  the drop counts at which each carry variant of Part 5 meets
+     preconditions 1 to 4, computed with unbounded integers, and the largest
+     drop count at which every checked u128 quantity of precondition 6 is
+     representable
   7  figures that the spec derives from the above: the rounding loss of the
      Euclidean keys, the range of the Euclidean bounds, the rank frontier of
      the terminal shapes on the eighth-octave ladder, and the savings of
      section 2 as shares of the `t` section and of the terminal response,
-     and the estimate of `z` at the cap S and at the joint cap S + R
+     and the estimate of `z` at the cap S and at the joint cap S + R, both
+     as the formula E gives it and as the catalog counts it (clipped at the
+     byte budget)
+
+Data source of each section. Sections 1, 2 and 7 read ranks from the
+eighth-octave table (ladder-derived) and, for the "exact bound" columns of
+section 1, from the estimator rows (exact). Section 3 reads the generated
+infinity-norm table of main through its effective rows at the terminal's
+current key: it is a static calculation at the key of main, not an estimator
+result. Section 4 reads the eighth-octave table for the Euclidean price
+(ladder-derived) and the estimator rows for the infinity-route rank at a
+stride (exact). Section 5 reads the estimator rows (exact) for the folds and
+the generated table of main for the terminals. Section 6 is arithmetic on
+the census shapes.
+
+Two counts stand for "a fold that tag 2 of Part 2 can reach". `F` is the
+number of fold challenges of the fold (census column `fold_challenges`), and
+tag 2 needs F <= 8. The block count of one matrix is at most F, so "at most 8
+blocks" is an upper bound. The script prints both.
 
 The bytes of sections 2 and 3 are the `t` section, the digest of the last
 block and the carry payload with its length, as Part 5 counts them:
@@ -150,17 +176,40 @@ def kind(row):
     return "terminal" if row["level"] == "T" else "fold"
 
 
+def coordinate_bound(row):
+    """Z_inf of Part 3 at the geometry of main.
+
+    A direct terminal has no transmitted digits: its verifier checks every
+    coordinate against the scheduled cap. A nonterminal fold has the digit
+    reach, times the chunk count.
+    """
+    if row["level"] == "T":
+        return int(row["z_linf_cap"])
+    basis, digits, chunks = int(row["b"]), int(row["digits"]), int(row["chunks"])
+    return chunks * (basis // 2) * ((basis**digits - 1) // (basis - 1))
+
+
+def stride_eligible(row):
+    """Part 4 allows a stride on a nonterminal fold with b >= 4 and at least two digits."""
+    return row["level"] != "T" and int(row["b"]) >= 4 and int(row["digits"]) >= 2
+
+
+def narrow(row):
+    """(at most 8 blocks, F at most 8): the proxy and the count that tag 2 of Part 2 reads."""
+    return int(row["blocks"]) <= 8, int(row["fold_challenges"]) <= 8
+
+
 def section_1():
     print("1  Euclidean-route matrices with a lower rank than on main (static)")
     print("   profile kind matrices | constant | exact bound | ladder 1, 2, 4, 8 keys per octave"
-          " | at the exact bound, among matrices with at most 8 blocks")
+          " | at the exact bound, among matrices with at most 8 blocks | among folds with F at most 8")
     for profile in ("q128", "q32", "q64"):
         for which in ("fold", "terminal"):
             rows = [r for r in CENSUS if r["route"] == "L2" and PROFILE[r["profile"]] == profile and kind(r) == which]
             if not rows:
                 continue
             for name, num, den in CONSTANTS:
-                exact = narrow = 0
+                exact = few_blocks = few_challenges = 0
                 by_ladder = dict.fromkeys((1, 2, 4, 8), 0)
                 for r in rows:
                     d, rank, width = int(r["d"]), int(r["rank"]), int(r["width"])
@@ -168,11 +217,12 @@ def section_1():
                     at_exact = exact_min_rank("l2", profile, d, bound, width)
                     assert at_exact is not None, (profile, d, bound)
                     exact += at_exact < rank
-                    narrow += at_exact < rank and int(r["blocks"]) <= 8
+                    few_blocks += at_exact < rank and narrow(r)[0]
+                    few_challenges += at_exact < rank and narrow(r)[1]
                     for steps in by_ladder:
                         by_ladder[steps] += ladder_min_rank(profile, d, bound, width, steps) < rank
                 print(f"   {profile} {which} {len(rows)} | {name} | {exact} | "
-                      + ", ".join(str(by_ladder[s]) for s in (1, 2, 4, 8)) + f" | {narrow}")
+                      + ", ".join(str(by_ladder[s]) for s in (1, 2, 4, 8)) + f" | {few_blocks} | {few_challenges}")
 
 
 def rice_parameter(variance):
@@ -309,6 +359,20 @@ def section_2():
                 cells.append(f"ladder {steps}: {shown} saves {low}" + ("" if low == high else f"..{high}"))
             print(f"      C = {name}: " + " | ".join(cells))
     print(f"   choices (row, constant, ladder) at a rank above the smallest secure rank: {higher_rank}")
+    # Fixture for the terminal search of the spec: a response cap that no
+    # catalog row has, at which the lowest secure rank is not the rank with
+    # the fewest bytes.
+    profile, d, width, blocks, omega, kappa, cap_s = "q32", 128, 128, 5, 31, 31, 100_000_000
+    by_rank = {rank: best_truncation(profile, d, width, blocks, omega, kappa, cap_s, 64, 1, 8, ranks=(rank,))
+               for rank in range(5, 9)}
+    assert by_rank[5] is None
+    assert by_rank[6] == (11364, 6, 4, "Recomputed") and by_rank[7] == (11236, 7, 8, "Recomputed")
+    assert by_rank[8] == (12324, 8, 9, "Recomputed")
+    assert best_truncation(profile, d, width, blocks, omega, kappa, cap_s, 64, 1, 8) == by_rank[7]
+    print(f"   fixture, {profile} d={d} width={width} blocks={blocks} family=31+0, C = 64, S = {cap_s}, eighth-octave ladder:")
+    print("      rank 5 is not secure | "
+          + " | ".join(f"rank {rank}: d_t {by_rank[rank][2]} {by_rank[rank][3]} {by_rank[rank][0]} B" for rank in (6, 7, 8))
+          + " | the lowest secure rank is 6, the fewest bytes are at rank 7")
 
 
 def section_3():
@@ -363,7 +427,8 @@ def section_4():
     import table_structure_check
 
     print("4  infinity-route matrices priced on the Euclidean table (Part 3) (static)")
-    print("   bound = C * Gamma^2 * N * Z_inf^2, N = width * d, Z_inf = chunks * (b/2) * (b^digits - 1)/(b - 1)")
+    print("   bound = C * Gamma^2 * N * Z_inf^2, N = width * d;")
+    print("   Z_inf = chunks * (b/2) * (b^digits - 1)/(b - 1) on a nonterminal fold, the scheduled cap on a direct terminal")
     print("   s is the dimension of the ring the fold draws its challenges in; Gamma(64) = 18, Gamma(128) = 13")
     counts = collections.Counter()
     wins = collections.defaultdict(collections.Counter)
@@ -374,9 +439,10 @@ def section_4():
         profile, d, rank, width = PROFILE[r["profile"]], int(r["d"]), int(r["rank"]), int(r["width"])
         omega, _ = challenge(r)
         s = DRAW_DIMENSION[r["challenge"]]
-        basis, digits, chunks = int(r["b"]), int(r["digits"]), int(r["chunks"])
-        z_inf = (basis // 2) * ((basis**digits - 1) // (basis - 1)) * chunks
+        basis, digits = int(r["b"]), int(r["digits"])
+        z_inf = coordinate_bound(r)
         counts[(profile, "0 matrices")] += 1
+        counts[(profile, "0 of those, direct terminals")] += r["level"] == "T"
         if s not in OPERATOR_BOUND:
             continue
         counts[(profile, "1 with s in {64, 128}")] += 1
@@ -394,6 +460,7 @@ def section_4():
         if d not in OPERATOR_BOUND:
             continue
         counts[(profile, "2 with s in {64, 128} and d in {64, 128}")] += 1
+        counts[(profile, "2 of those, direct terminals")] += r["level"] == "T"
         counts[(profile, "2 of those, s < d")] += s < d
         thresholds = [("Gamma = omega, unfiltered", omega), ("Gamma(s), the fold's draw ring", OPERATOR_BOUND[s])]
         if s < d:
@@ -404,8 +471,11 @@ def section_4():
                 priced = ladder_min_rank(profile, d, bound, width, 8)
                 assert priced is not None
                 if priced < rank:
+                    few_blocks, few_challenges = narrow(r)
                     counts[(profile, "3 lower rank", gamma_name, name)] += 1
-                    counts[(profile, "3 lower rank", gamma_name, name, "of those, at most 8 blocks")] += int(r["blocks"]) <= 8
+                    counts[(profile, "3 lower rank", gamma_name, name, "of those, at most 8 blocks")] += few_blocks
+                    counts[(profile, "3 lower rank", gamma_name, name, "of those, F at most 8")] += few_challenges
+                    counts[(profile, "3 lower rank", gamma_name, name, "of those, direct terminals")] += r["level"] == "T"
                     wins[(gamma_name, name)][(profile, r["level"], d, s, width, basis, digits, rank, priced)] += 1
     for key in sorted(counts):
         print("   ", *key, counts[key])
@@ -413,22 +483,23 @@ def section_4():
         print("   ", *key, "(profile, level, d, s, width, b, digits, rank, new rank): count")
         for shape, count in sorted(shapes.items()):
             print("      ", shape, count)
-    # Parts 3 and 4 together: the same sampled strides as section 5. The
-    # infinity route is priced at the exact bound of the stride, the
-    # L2FromLinf route on the eighth-octave ladder with Gamma(s) and
+    # Parts 3 and 4 together, on the nonterminal folds where Part 4 allows a
+    # stride. The infinity route is priced at the exact bound of the stride,
+    # the L2FromLinf route on the eighth-octave ladder with Gamma(s) and
     # Z_inf = chunks * (b/2) * (S_low + g). A matrix counts when, at some
     # sampled stride, L2FromLinf gives a lower rank than the infinity route
-    # gives at that stride.
-    print("   with a stride (Part 4), Gamma(s): L2FromLinf rank below the infinity-route rank at the same sampled stride")
+    # gives at that stride. A direct terminal has no stride and is not here.
+    print("   with a stride (Part 4), Gamma(s), nonterminal folds with b >= 4 and at least two digits:")
+    print("   L2FromLinf rank below the infinity-route rank at the same sampled stride")
     stride_counts = collections.Counter()
     for r in CENSUS:
-        if r["route"] != "Linf":
+        if r["route"] != "Linf" or not stride_eligible(r):
             continue
         profile, d, rank, width = PROFILE[r["profile"]], int(r["d"]), int(r["rank"]), int(r["width"])
         omega, _ = challenge(r)
         s = DRAW_DIMENSION[r["challenge"]]
         basis, digits, chunks = int(r["b"]), int(r["digits"]), int(r["chunks"])
-        if s not in OPERATOR_BOUND or d not in OPERATOR_BOUND or digits < 2:
+        if s not in OPERATOR_BOUND or d not in OPERATOR_BOUND:
             continue
         top = basis ** (digits - 1)
         low = (top - 1) // (basis - 1)
@@ -441,8 +512,10 @@ def section_4():
                 bound = ceil_div(num * OPERATOR_BOUND[s] ** 2 * width * d * z_inf * z_inf, den)
                 priced = ladder_min_rank(profile, d, bound, width, 8)
                 lower |= linf is not None and priced is not None and priced < linf
+            few_blocks, few_challenges = narrow(r)
             stride_counts[(profile, name)] += lower
-            stride_counts[(profile, name, "of those, at most 8 blocks")] += lower and int(r["blocks"]) <= 8
+            stride_counts[(profile, name, "of those, at most 8 blocks")] += lower and few_blocks
+            stride_counts[(profile, name, "of those, F at most 8")] += lower and few_challenges
     for key in sorted(stride_counts):
         print("   ", *key, stride_counts[key])
 
@@ -452,8 +525,15 @@ def sampled_strides(top):
 
 
 def section_5():
+    import bisect as _bisect
+
+    import table_structure_check
+
     print("5  infinity-route matrices: exact bound against key, and an unrestricted stride (static)")
+    print("   a stride is sampled on the nonterminal folds with b >= 4 and at least two digits; a direct terminal has none")
     counts = collections.Counter()
+    generated = table_structure_check.load("generated_sis_table")
+    terminals = []
     for r in CENSUS:
         if r["route"] != "Linf":
             continue
@@ -466,8 +546,21 @@ def section_5():
         at_exact = exact_min_rank("inf", profile, d, exact, width)
         assert at_exact is not None and at_exact <= rank, r
         counts[which + ("lower rank at the exact bound",)] += at_exact < rank
-        if digits < 2:
+        if r["level"] == "T":
+            # Part 4 sizes a direct terminal from its scheduled cap tau_T, at the
+            # smallest key K >= 8 omega tau_T. The estimator rows do not cover
+            # these bounds; this reads the effective rows of the keys of main.
+            bound = 8 * omega * int(r["z_linf_cap"])
+            keys = sorted(generated[profile][d])
+            key = keys[_bisect.bisect_left(keys, bound)]
+            priced = table_structure_check.first_match(table_structure_check.effective_rows(generated[profile][d])[key], width)
+            counts[which + ("priced from the scheduled cap, key of main below the current key",)] += key < int(r["key"])
+            counts[which + ("priced from the scheduled cap, lower rank on the keys of main",)] += priced < rank
+            terminals.append((profile, d, rank, width, int(r["blocks"]), int(r["z_linf_cap"]), bound, int(r["key"]), key, priced))
             continue
+        if not stride_eligible(r):
+            continue
+        counts[which + ("with b >= 4 and at least two digits",)] += 1
         top = basis ** (digits - 1)
         lower = False
         for stride in sampled_strides(top):
@@ -477,6 +570,10 @@ def section_5():
         counts[which + ("lower rank at some tested stride",)] += lower
     for key in sorted(counts):
         print("   ", *key, counts[key])
+    print("   direct terminals (profile, d, rank, width, blocks, cap tau_T, 8 omega tau_T, key today, "
+          "smallest key of main at or above 8 omega tau_T, rank there):")
+    for line in sorted(terminals):
+        print("      ", line)
 
 
 def intervals(values):
@@ -489,16 +586,56 @@ def intervals(values):
     return ", ".join(str(a) if a == b else f"{a}..{b}" for a, b in out) or "none"
 
 
+U128 = 1 << 128
+
+
+def checked_u128_limit(profile, route, d, rank, blocks, omega, kappa, cap_s):
+    """Largest d_t at which every checked u128 quantity of Part 5 is representable.
+
+    The quantities are those of the Arithmetic subsection: Delta^2 + 2, the
+    product behind `mean`, R (with its intermediate product), R_inf (the
+    argument of the square root), J = S + R, the collision bound
+    num * Gamma^2 * J for the largest numerator of Part 2, and the carry
+    caps. A value at or above 2^128 at any step ends the supported domain.
+    """
+    width_bits, theta = MODULUS[profile]
+    coefficients = rank * d
+    limit = 0
+    for drop in range(1, width_bits - 15):
+        delta = 1 << drop
+        values = [delta * delta + 2]
+        if route == "L2":
+            product = blocks * kappa * coefficients * (delta * delta + 2)
+            mean = ceil_div(product, 12)
+            spread = 4 * mean * isqrt_ceil(2 * coefficients)
+            residual = mean + ceil_div(spread, coefficients)
+            joint = cap_s + residual
+            values += [product, spread, residual, joint, 1543 * OPERATOR_BOUND[d] ** 2 * joint]
+            f_max = math.isqrt(residual)
+        else:
+            argument = 3 * blocks * kappa * (delta * delta + 2)
+            f_max = isqrt_ceil(argument)
+            values += [argument, 8 * omega * f_max]
+        q_cap = omega // 2 + 1
+        values += [theta * q_cap + f_max + delta, theta * theta * kappa]
+        if max(values) >= U128:
+            break
+        limit = drop
+    return limit
+
+
 def section_6():
-    print("6  Part 5: drop counts d_t at which each carry variant is admissible (preconditions 1 to 4)")
+    print("6  Part 5: drop counts d_t at which each carry variant meets preconditions 1 to 4,")
+    print("   computed with unbounded integers; then precondition 6, the checked u128 arithmetic")
     print("   one line per terminal shape of the census; f_max is isqrt(R) or R_inf of that d_t")
     shapes = collections.OrderedDict()
     for r in CENSUS:
         if r["level"] != "T":
             continue
         key = (PROFILE[r["profile"]], r["route"], int(r["d"]), int(r["rank"]), int(r["blocks"]), r["challenge"])
-        shapes.setdefault(key, r)
-    for (profile, route, d, rank, blocks, family), r in shapes.items():
+        shapes.setdefault(key, []).append(r)
+    for (profile, route, d, rank, blocks, family), rows in shapes.items():
+        r = rows[0]
         omega, kappa = challenge(r)
         width_bits, theta = MODULUS[profile]
         coefficients = rank * d
@@ -510,8 +647,14 @@ def section_6():
                 else residual_cap_inf(blocks, kappa, drop)
             for _, name in carry_variants(profile, drop, blocks, omega, kappa, f_max):
                 admissible[name].append(drop)
+        cap_s = max(int(x["response_l2_sq_cap"]) for x in rows) if route == "L2" else 0
+        limit = checked_u128_limit(profile, route, d, rank, blocks, omega, kappa, cap_s)
+        supported = {name: [x for x in drops if x <= limit] for name, drops in admissible.items()}
         print(f"   {profile} {route} d={d} rank={rank} blocks={blocks} family={family}: "
-              f"carry {intervals(admissible['carry'])} | carry and wrap {intervals(admissible['carry and wrap'])}")
+              f"preconditions 1 to 4: carry {intervals(admissible['carry'])} | "
+              f"carry and wrap {intervals(admissible['carry and wrap'])} || "
+              f"checked u128 holds up to d_t = {limit}: carry {intervals(supported.get('carry', []))} | "
+              f"carry and wrap {intervals(supported.get('carry and wrap', []))}")
 
 
 def section_7():
@@ -533,17 +676,28 @@ def section_7():
     for name, num, den in CONSTANTS:
         bounds = [ceil_div(int(r["exact_bound"]) * num, 64 * den) for r in l2]
         print(f"   Euclidean bounds at C = {name}: 2^{math.log2(min(bounds)):.2f} to 2^{math.log2(max(bounds)):.2f}")
-    part3 = []
+    part3 = collections.defaultdict(list)
     for r in CENSUS:
         s = DRAW_DIMENSION[r["challenge"]]
-        if r["route"] != "Linf" or s not in OPERATOR_BOUND or int(r["d"]) not in OPERATOR_BOUND:
+        if r["route"] != "Linf" or s not in OPERATOR_BOUND:
             continue
-        basis, digits, chunks = int(r["b"]), int(r["digits"]), int(r["chunks"])
-        z_inf = (basis // 2) * ((basis**digits - 1) // (basis - 1)) * chunks
+        d, z_inf = int(r["d"]), coordinate_bound(r)
         for name, num, den in CONSTANTS:
-            part3.append(ceil_div(num * OPERATOR_BOUND[s] ** 2 * int(r["width"]) * int(r["d"]) * z_inf * z_inf, den))
-    print(f"   Part 3 bounds with Gamma(s), d in {{64, 128}}, all three constants: "
-          f"2^{math.log2(min(part3)):.2f} to 2^{math.log2(max(part3)):.2f}")
+            bound = ceil_div(num * OPERATOR_BOUND[s] ** 2 * int(r["width"]) * d * z_inf * z_inf, den)
+            group = "d in {64, 128}" if d in OPERATOR_BOUND else "d in {256, 512}" if d in (256, 512) \
+                else "d above 512, where the Euclidean table has no cell"
+            part3[group].append((bound, name, r))
+    for name, bounds in sorted(part3.items()):
+        low, high = min(bounds, key=lambda x: x[0]), max(bounds, key=lambda x: x[0])
+        r = high[2]
+        print(f"   Part 3 bounds with Gamma(s), {name}, {len(bounds) // 3} matrices, all three constants, "
+              f"geometry of main: 2^{math.log2(low[0]):.2f} to 2^{math.log2(high[0]):.2f} "
+              f"(largest: C = {high[1]}, d = {r['d']}, s = {DRAW_DIMENSION[r['challenge']]}, "
+              f"chunks = {r['chunks']}, level {r['level']})")
+    wide = part3["d in {256, 512}"]
+    above = sorted({x[2]["family"] + " " + x[2]["logical_key"] + " level " + x[2]["level"]
+                    for x in wide if x[0] >= 1 << 68})
+    print(f"   of the d in {{256, 512}} matrices, with a bound of 2^68 or more at some constant: {len(above)}")
     print("   rank frontier of the Euclidean-route terminal shapes, eighth-octave ladder (ladder-derived):")
     print("   profile d rank width blocks rows | largest key at the rank | at the rank below | "
           "terminal bound at C = 64 | bits above the key of the rank below")
@@ -574,22 +728,30 @@ def section_7():
             cells.append(f"C = {name}: rank {new_rank} d_t {drop} saves {saving} B, "
                          f"{100 * saving / t_bytes:.1f}% of t, {100 * saving / payloads.copy().pop():.2f}% of the payloads")
         print(f"   {profile} d={d} rank={rank} blocks={blocks}: " + " | ".join(cells))
-    print("   Part 5, the joint gate as an alternative: smallest estimate E(N, cap, k) of z over the window of Part 6,")
-    print("   at cap S (separate caps) and at cap J = S + R (one joint check), C = 64, eighth-octave ladder")
+    print("   Part 5, the joint gate as an alternative: smallest value of E(N, cap, k) over the window of Part 6,")
+    print("   at cap S (separate caps) and at cap J = S + R (one joint check), C = 64, eighth-octave ladder;")
+    print("   'raw' is the formula, 'counted' is what the catalog counts: the smaller of the formula plus the")
+    print("   header byte and the byte budget of Part 6 (the budget of main plus one)")
     for (profile, d, rank, width, blocks), rows in sorted(shapes.items()):
         omega, kappa = challenge(rows[0])
-        extra = set()
+        raw, counted = set(), set()
         for r in rows:
             cap_s, coords, scheduled = int(r["response_l2_sq_cap"]), int(r["z_coords"]), int(r["z_rice_low_bits"])
+            budget = int(r["z_bytes"]) + 1
             best = best_truncation(profile, d, width, blocks, omega, kappa, cap_s, 64, 1, 8)
             joint = cap_s + residual_cap(blocks, kappa, best[1] * d, best[2])
             high = scheduled + 2
             at = [min((coords * (k + 1) + ((2 * math.isqrt(coords * cap)) >> k) + 7) // 8
                       for k in range(max(0, high - 6), high + 1)) for cap in (cap_s, joint)]
-            extra.add((at[0], at[1], at[1] - at[0]))
-        low, top = min(extra, key=lambda e: e[2]), max(extra, key=lambda e: e[2])
-        print(f"   {profile} d={d} rank={rank} blocks={blocks}: the joint check adds {low[2]} B ({low[0]} at S, {low[1]} at J) "
-              f"to {top[2]} B ({top[0]} at S, {top[1]} at J)")
+            raw.add((at[0], at[1], at[1] - at[0]))
+            clipped = [min(budget, value + 1) for value in at]
+            counted.add((clipped[0], clipped[1], clipped[1] - clipped[0]))
+        cells = []
+        for name, values in (("raw", raw), ("counted", counted)):
+            low, top = min(values, key=lambda e: e[2]), max(values, key=lambda e: e[2])
+            cells.append(f"{name}: the joint check adds {low[2]} B ({low[0]} at S, {low[1]} at J) "
+                         f"to {top[2]} B ({top[0]} at S, {top[1]} at J)")
+        print(f"   {profile} d={d} rank={rank} blocks={blocks}: " + " | ".join(cells))
 
 
 def main():

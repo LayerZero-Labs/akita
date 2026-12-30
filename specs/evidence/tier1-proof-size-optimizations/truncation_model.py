@@ -50,6 +50,25 @@ per family and takes the challenges of the residual and response trials from
 the pool with replacement. The fixed-point predicate and the candidate stream
 of the real sampler are not modeled.
 
+What the three populations are, and what they are not. None of them is a
+population of proofs.
+
+  - A residual trial samples the residuals directly, uniform and independent,
+    with no inner image and no dither behind them. The RESIDUAL trials of a
+    case are independent of each other.
+  - The RESPONSE trials of a case share one witness and one set of
+    residuals. They differ only in the challenges, as the attempts of one
+    proof do. They are 300 attempts on one input, not 300 inputs.
+  - The ARITHMETIC trials of a case share one set of inner images and one
+    dither, and differ only in the challenges.
+  - Every filtered challenge of every trial comes from one pool of POOL
+    draws per family, accepted by a floating-point predicate.
+
+The failure count over all cases is the sum of the residual trials: the
+Euclidean cases and the infinity cases are printed apart. The experiment of
+the spec's acceptance rule is a different one: one observation per
+independently seeded real proof. This script does not run it.
+
 The script also checks, without sampling:
 
   - the budget of each carry variant equals the encoded length of a vector
@@ -597,14 +616,17 @@ def main():
         assert inverse_mod_power_of_two(challenge(rng, d, 5, 2), d, 40) is not None
         assert inverse_mod_power_of_two(challenge(rng, d, 6, 2), d, 40) is None
     total_failures = total_trials = 0
+    by_route = {"L2": [0, 0], "Linf": [0, 0]}
     for case in CASES:
         failures, trials, bound, payload, estimate = run_case(case, rng)
         total_failures += failures
         total_trials += trials
+        by_route[case[7]][0] += failures
+        by_route[case[7]][1] += trials
         # the acceptance rule of the spec, applied to the residual trials of the model
         assert bound <= TARGET, (case, failures, bound)
-        # the planner estimate is within 15% of the mean carry payload of the arithmetic trials
-        assert abs(payload - estimate) <= 0.15 * estimate, (case, payload, estimate)
+        # the planner estimate is within 10% of the mean carry payload of the arithmetic trials
+        assert abs(payload - estimate) <= 0.10 * estimate, (case, payload, estimate)
     for (d, pm1, pm2, filtered), family in sorted(Family.cache.items()):
         if filtered:
             print(f"filtered family ({pm1},{pm2}) at dimension {d}: {POOL} accepted of {family.candidates} candidates "
@@ -612,7 +634,9 @@ def main():
     fixed_residuals()
     boundary_inputs()
     zero_images(rng)
-    print(f"residual-gate failures over all cases: {total_failures} of {total_trials} residual trials")
+    print(f"residual-gate failures over all cases: {total_failures} of {total_trials} residual trials "
+          f"(Euclidean cases: {by_route['L2'][0]} of {by_route['L2'][1]}; "
+          f"infinity cases: {by_route['Linf'][0]} of {by_route['Linf'][1]})")
     print("all checks hold")
 
 

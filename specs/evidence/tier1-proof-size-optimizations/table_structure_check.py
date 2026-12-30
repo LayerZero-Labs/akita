@@ -11,13 +11,21 @@ This script measures what those rules rest on:
      rises when the key rises.
   2  Effective rows. The effective width of (key, rank) is the largest raw
      width of that rank over all keys of the same profile and ring dimension
-     that are at least the key. The script checks that the effective lookup
-     is monotone, counts the cells where it differs from the raw row, and
-     counts the catalog matrices whose rank it changes.
+     that are at least the key. The script checks that the effective row
+     is monotone in the key at every fixed rank, counts the cells where it
+     differs from the raw row, and counts the catalog matrices whose rank it
+     changes. The effective rows are not monotone in the rank: the script
+     counts the cells where the effective width falls at the next rank, and
+     prints the fixture that the explicit-rank rule of the spec is tested
+     on. `explicit_rank_admits` is that rule.
   3  Total dimension. For ring dimensions d and 2d and ranks 2r and r the
      script compares width(2d, r) with floor(width(d, 2r) / 2), and counts
      the pairs that touch the search cap of the generator.
-  4  Keys and stored size.
+  4  Keys and stored size: the key count of the Euclidean ladder at 4, 8
+     and 16 keys per octave over [2^32, 2^68), over every profile and on
+     fp32, and how far the integer ladder is from an exact eighth of an
+     octave, as a gap between adjacent keys and as the rounding loss of an
+     integer bound.
   5  The role-A keys of the infinity-norm table. The script derives today's
      keys with a port of `derive_inner_coeff_linf_bounds`
      (crates/akita-params/src/sis/coverage.rs) and checks them against the
@@ -32,11 +40,14 @@ It needs only the Python standard library.
 import collections
 import csv
 import hashlib
+import math
 import os
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.join(HERE, "..", "..", "..")
+# the tree whose SIS tables are read: this checkout, or the pinned base that
+# check_outputs.py --root names
+ROOT = os.environ.get("AKITA_EVIDENCE_ROOT") or os.path.join(HERE, "..", "..", "..")
 SIS = os.path.join(ROOT, "crates", "akita-params", "src", "sis")
 PROFILES = ("q32", "q64", "q128")
 CENSUS_PROFILE = {"Q32Offset99": "q32", "Q64Offset59": "q64", "Q128Offset6A23801F": "q128"}
@@ -61,6 +72,16 @@ def first_match(widths, width):
         if supported >= width:
             return rank
     return None
+
+
+def explicit_rank_admits(effective_row, rank, pricing_width):
+    """Explicit-rank admission of the spec: 1 <= rank <= 20 and effective(key, rank) >= pricing_width.
+
+    The minimum-rank search is `first_match` on the same row. A rank above the
+    first match is not admitted for that reason alone, because the effective
+    rows are not monotone in the rank.
+    """
+    return 1 <= rank <= len(effective_row) and effective_row[rank - 1] >= pricing_width
 
 
 def effective_rows(by_key):
@@ -92,14 +113,16 @@ def section_raw(name, tables):
 
 def section_effective(name, tables, census_route):
     print(f"2  effective rows of the {name} table")
+    falls = {}
     for profile in PROFILES:
-        changed = cells = 0
+        changed = cells = rank_falls = 0
         for d, by_key in sorted(tables[profile].items()):
             effective = effective_rows(by_key)
             keys = sorted(by_key)
             for index, key in enumerate(keys):
                 cells += len(by_key[key])
                 changed += sum(1 for a, b in zip(by_key[key], effective[key]) if a != b)
+                rank_falls += sum(1 for a, b in zip(effective[key], effective[key][1:]) if b < a)
                 assert all(a <= b for a, b in zip(by_key[key], effective[key]))
                 if index + 1 < len(keys):
                     # monotone in the key: a larger key never has a larger effective width
@@ -110,7 +133,9 @@ def section_effective(name, tables, census_route):
                     ranks = [first_match(by_key[k], width) for k in keys[index:]]
                     ranks = [r for r in ranks if r is not None]
                     assert first_match(effective[key], width) == (min(ranks) if ranks else None)
-        print(f"   {profile}: cells {cells} | effective width differs from the raw width: {changed}")
+        falls[profile] = rank_falls
+        print(f"   {profile}: cells {cells} | effective width differs from the raw width: {changed} "
+              f"| effective width falls at the next rank: {rank_falls}")
     with open(os.path.join(HERE, "sizing-census-72d0519a4.tsv"), newline="") as handle:
         census = [r for r in csv.DictReader(handle, delimiter="\t") if r["route"] == census_route]
     lower = collections.Counter()
@@ -124,6 +149,7 @@ def section_effective(name, tables, census_route):
         lower[profile] += effective < rank
     print(f"   catalog matrices on this table: {len(census)} | with a lower rank on the effective row: "
           + ", ".join(f"{p} {lower[p]}" for p in PROFILES))
+    return falls
 
 
 def fixtures(tables):
@@ -134,6 +160,22 @@ def fixtures(tables):
         print(f"      key {key} rank {rank}: {by_key[key][rank - 1]} -> {effective[key][rank - 1]}")
     assert by_key[1428][3] == 8 and by_key[1484][3] == 11 and effective[1428][3] == 11
     assert by_key[52020][2] == 5 and by_key[52020][3] == 0 and effective[52020][3] == 7
+    # The effective row is not monotone in the rank. This is the largest key of
+    # the cell, so its effective row is its raw row.
+    key = 260046724
+    by_key = tables["q32"][128]
+    row = effective_rows(by_key)[key]
+    assert key == max(by_key) and row == by_key[key]
+    print(f"   explicit-rank fixture, q32, d = 128, key {key} (effective width by rank):")
+    print("      " + ", ".join(f"rank {rank}: {row[rank - 1]}" for rank in (7, 8, 9, 10, 11, 12, 13)))
+    assert [row[rank - 1] for rank in (7, 8, 11, 12)] == [8, 0, 14, 0]
+    for width, smallest, rejected, admitted in ((8, 7, 8, 9), (14, 11, 12, 13)):
+        assert first_match(row, width) == smallest
+        assert explicit_rank_admits(row, smallest, width) and explicit_rank_admits(row, admitted, width)
+        assert not explicit_rank_admits(row, rejected, width)
+        print(f"      width {width}: the minimum-rank search returns {smallest}; an explicit rank {rejected} is "
+              f"rejected (effective width {row[rejected - 1]}); an explicit rank {admitted} is admitted "
+              f"(effective width {row[admitted - 1]})")
 
 
 def section_total_dimension(name, tables):
@@ -163,8 +205,54 @@ def section_total_dimension(name, tables):
               f"| unequal below the cap {unequal_uncapped}")
 
 
+# ceil(2^(40 + i/8)) for i = 0..7
+EIGHTH_MULTIPLIERS = (1099511627776, 1199025932246, 1307547050780, 1425890169699,
+                      1554944255988, 1695678735019, 1849150772654, 2016513216443)
+DENSE = range(32, 68)  # exponents p with eight keys per octave
+
+
+def euclidean_ladder(largest_exponent):
+    """The Euclidean keys of Part 1 up to 2^largest_exponent: dense on [2^32, 2^68), powers of two elsewhere."""
+    keys = []
+    for p in range(1, largest_exponent + 1):
+        multipliers = EIGHTH_MULTIPLIERS if p in DENSE else EIGHTH_MULTIPLIERS[:1]
+        keys += [-(-(mult << p) >> 40) for mult in multipliers]
+    return keys
+
+
+def section_ladder_precision():
+    for i, mult in enumerate(EIGHTH_MULTIPLIERS):
+        assert (mult - 1) ** 8 < 2 ** (320 + i) <= mult**8
+    keys = euclidean_ladder(84)
+    assert keys == sorted(set(keys)) and len(keys) == 336
+    dense = [k for k in keys if (1 << 32) <= k <= (1 << 68)]
+    # gap between adjacent keys, in bits of squared norm, minus one eighth
+    gaps = [(math.log2(b) - math.log2(a) - 0.125, a, b) for a, b in zip(dense, dense[1:])]
+    worst = max(gaps)
+    print(f"   Euclidean ladder, dense interval: largest gap between adjacent keys is 1/8 bit plus "
+          f"{worst[0]:.3e} bits, between {worst[1]} and {worst[2]}")
+    # rounding loss of an integer bound: the worst bound is one above the previous key
+    losses = [(math.log2(b) - math.log2(a + 1) - 0.125, a, b) for a, b in zip(dense, dense[1:])]
+    worst_loss = max(losses)
+    print(f"   Euclidean ladder, dense interval: largest rounding loss of an integer bound is 1/8 bit plus "
+          f"{worst_loss[0]:.3e} bits (a bound of {worst_loss[1] + 1}, key {worst_loss[2]})")
+    assert 2.0e-10 < worst[0] < 2.1e-10 and worst[1:] == (4683695048, 5107605668)
+    assert worst_loss[0] < 1.2e-12
+    # above the dense interval the keys are the powers of two of main
+    assert [k for k in keys if k > 1 << 68] == [1 << p for p in range(69, 85)]
+    print("   Euclidean ladder: above 2^68 the keys are the powers of two 2^69 to 2^84, as on main; "
+          "below 2^32 the powers of two 2^1 to 2^31")
+    for name, largest in (("fp64 and fp128", 84), ("fp32", 63)):
+        octaves = len([p for p in DENSE if p <= largest])
+        counts = {steps: largest + octaves * (steps - 1) for steps in (4, 8, 16)}
+        assert counts[8] == len(euclidean_ladder(largest))
+        print(f"   Euclidean key count on {name} at 4, 8 and 16 keys per octave: "
+              + ", ".join(str(counts[steps]) for steps in (4, 8, 16)))
+
+
 def section_keys(l2, linf):
     print("4  keys and stored size")
+    section_ladder_precision()
     for profile in PROFILES:
         keys = sorted({k for rows in l2[profile].values() for k in rows})
         assert all(k & (k - 1) == 0 for k in keys)
@@ -252,11 +340,11 @@ def section_infinity_ladder(linf):
 def main():
     linf, l2 = load("generated_sis_table"), load("generated_l2_sis_table")
     section_raw("infinity-norm", linf)
-    section_effective("infinity-norm", linf, "Linf")
+    assert section_effective("infinity-norm", linf, "Linf") == {"q32": 13, "q64": 27, "q128": 0}
     fixtures(linf)
     print()
     section_raw("Euclidean", l2)
-    section_effective("Euclidean", l2, "L2")
+    assert section_effective("Euclidean", l2, "L2") == {"q32": 0, "q64": 0, "q128": 0}
     print()
     section_total_dimension("Euclidean", l2)
     section_total_dimension("infinity-norm", linf)

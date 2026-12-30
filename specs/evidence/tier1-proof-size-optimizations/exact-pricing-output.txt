@@ -1,23 +1,23 @@
 1  Euclidean-route matrices with a lower rank than on main (static)
-   profile kind matrices | constant | exact bound | ladder 1, 2, 4, 8 keys per octave | at the exact bound, among matrices with at most 8 blocks
-   q128 fold 196 | 64 | 0 | 0, 0, 0, 0 | 0
-   q128 fold 196 | 256/9 | 0 | 0, 0, 0, 0 | 0
-   q128 fold 196 | 1543/100 | 1 | 1, 1, 1, 1 | 0
-   q128 terminal 81 | 64 | 0 | 0, 0, 0, 0 | 0
-   q128 terminal 81 | 256/9 | 0 | 0, 0, 0, 0 | 0
-   q128 terminal 81 | 1543/100 | 0 | 0, 0, 0, 0 | 0
-   q32 fold 24 | 64 | 0 | 0, 0, 0, 0 | 0
-   q32 fold 24 | 256/9 | 5 | 5, 5, 5, 5 | 5
-   q32 fold 24 | 1543/100 | 18 | 12, 12, 12, 18 | 11
-   q32 terminal 15 | 64 | 0 | 0, 0, 0, 0 | 0
-   q32 terminal 15 | 256/9 | 11 | 11, 11, 11, 11 | 11
-   q32 terminal 15 | 1543/100 | 15 | 15, 15, 15, 15 | 15
-   q64 fold 44 | 64 | 0 | 0, 0, 0, 0 | 0
-   q64 fold 44 | 256/9 | 2 | 0, 0, 0, 1 | 2
-   q64 fold 44 | 1543/100 | 18 | 18, 18, 18, 18 | 18
-   q64 terminal 18 | 64 | 0 | 0, 0, 0, 0 | 0
-   q64 terminal 18 | 256/9 | 0 | 0, 0, 0, 0 | 0
-   q64 terminal 18 | 1543/100 | 0 | 0, 0, 0, 0 | 0
+   profile kind matrices | constant | exact bound | ladder 1, 2, 4, 8 keys per octave | at the exact bound, among matrices with at most 8 blocks | among folds with F at most 8
+   q128 fold 196 | 64 | 0 | 0, 0, 0, 0 | 0 | 0
+   q128 fold 196 | 256/9 | 0 | 0, 0, 0, 0 | 0 | 0
+   q128 fold 196 | 1543/100 | 1 | 1, 1, 1, 1 | 0 | 0
+   q128 terminal 81 | 64 | 0 | 0, 0, 0, 0 | 0 | 0
+   q128 terminal 81 | 256/9 | 0 | 0, 0, 0, 0 | 0 | 0
+   q128 terminal 81 | 1543/100 | 0 | 0, 0, 0, 0 | 0 | 0
+   q32 fold 24 | 64 | 0 | 0, 0, 0, 0 | 0 | 0
+   q32 fold 24 | 256/9 | 5 | 5, 5, 5, 5 | 5 | 5
+   q32 fold 24 | 1543/100 | 18 | 12, 12, 12, 18 | 11 | 11
+   q32 terminal 15 | 64 | 0 | 0, 0, 0, 0 | 0 | 0
+   q32 terminal 15 | 256/9 | 11 | 11, 11, 11, 11 | 11 | 11
+   q32 terminal 15 | 1543/100 | 15 | 15, 15, 15, 15 | 15 | 15
+   q64 fold 44 | 64 | 0 | 0, 0, 0, 0 | 0 | 0
+   q64 fold 44 | 256/9 | 2 | 0, 0, 0, 1 | 2 | 2
+   q64 fold 44 | 1543/100 | 18 | 18, 18, 18, 18 | 18 | 18
+   q64 terminal 18 | 64 | 0 | 0, 0, 0, 0 | 0 | 0
+   q64 terminal 18 | 256/9 | 0 | 0, 0, 0, 0 | 0 | 0
+   q64 terminal 18 | 1543/100 | 0 | 0, 0, 0, 0 | 0 | 0
 
 2  Euclidean-route terminals: Part 5, best (rank, d_t, mode) and bytes saved (static)
    every terminal row is priced at its own cap S, over every rank from 1 to 20;
@@ -47,6 +47,8 @@
       C = 256/9: ladder 1: rank 8 d_t 8 Recomputed x3 saves 2236 | ladder 4: rank 8 d_t 9 Recomputed x3 saves 2556 | ladder 8: rank 8 d_t 9 Recomputed x3 saves 2556
       C = 1543/100: ladder 1: rank 8 d_t 9 Recomputed x3 saves 2556 | ladder 4: rank 8 d_t 9 Recomputed x3 saves 2556 | ladder 8: rank 8 d_t 9 Recomputed x3 saves 2556
    choices (row, constant, ladder) at a rank above the smallest secure rank: 0
+   fixture, q32 d=128 width=128 blocks=5 family=31+0, C = 64, S = 100000000, eighth-octave ladder:
+      rank 5 is not secure | rank 6: d_t 4 Recomputed 11364 B | rank 7: d_t 8 Recomputed 11236 B | rank 8: d_t 9 Recomputed 12324 B | the lowest secure rank is 6, the fewest bytes are at rank 7
 
 3  infinity-route terminals: Part 5, both modes, ranks from the terminal's rank to 20 (static)
    gate |f| <= R_inf; 'six sigma' is the rule of the spec, 'certain' the deterministic bound
@@ -63,32 +65,49 @@
    q32 d=128 rank=7 width=128 blocks=6 family=31+0 b=8 digits=3 rows=1 t_bytes=17920 proof_bytes=41849..41849 ranks secure at width m+n: 7..20 | six sigma: rank 7 d_t 3 Recomputed saves 1004 | certain: rank 7 d_t 0 off saves 0
 
 4  infinity-route matrices priced on the Euclidean table (Part 3) (static)
-   bound = C * Gamma^2 * N * Z_inf^2, N = width * d, Z_inf = chunks * (b/2) * (b^digits - 1)/(b - 1)
+   bound = C * Gamma^2 * N * Z_inf^2, N = width * d;
+   Z_inf = chunks * (b/2) * (b^digits - 1)/(b - 1) on a nonterminal fold, the scheduled cap on a direct terminal
    s is the dimension of the ring the fold draws its challenges in; Gamma(64) = 18, Gamma(128) = 13
     q128 0 matrices 398
+    q128 0 of those, direct terminals 7
     q128 1 with s in {64, 128} 383
+    q128 2 of those, direct terminals 7
     q128 2 of those, s < d 10
     q128 2 with s in {64, 128} and d in {64, 128} 190
     q128 3 lower rank Gamma(s), the fold's draw ring 1543/100 25
+    q128 3 lower rank Gamma(s), the fold's draw ring 1543/100 of those, F at most 8 0
     q128 3 lower rank Gamma(s), the fold's draw ring 1543/100 of those, at most 8 blocks 0
+    q128 3 lower rank Gamma(s), the fold's draw ring 1543/100 of those, direct terminals 0
     q128 4 with s in {64, 128} and d in {256, 512} 180
     q32 0 matrices 77
+    q32 0 of those, direct terminals 5
     q32 1 with s in {64, 128} 77
+    q32 2 of those, direct terminals 5
     q32 2 of those, s < d 0
     q32 2 with s in {64, 128} and d in {64, 128} 35
-    q32 3 lower rank Gamma(s), the fold's draw ring 1543/100 4
+    q32 3 lower rank Gamma(s), the fold's draw ring 1543/100 5
+    q32 3 lower rank Gamma(s), the fold's draw ring 1543/100 of those, F at most 8 0
     q32 3 lower rank Gamma(s), the fold's draw ring 1543/100 of those, at most 8 blocks 0
+    q32 3 lower rank Gamma(s), the fold's draw ring 1543/100 of those, direct terminals 1
     q32 4 with s in {64, 128} and d in {256, 512} 11
     q64 0 matrices 71
+    q64 0 of those, direct terminals 0
     q64 1 with s in {64, 128} 69
+    q64 2 of those, direct terminals 0
     q64 2 of those, s < d 20
     q64 2 with s in {64, 128} and d in {64, 128} 33
     q64 3 lower rank Gamma(d), a candidate that draws in the matrix ring 1543/100 10
+    q64 3 lower rank Gamma(d), a candidate that draws in the matrix ring 1543/100 of those, F at most 8 0
     q64 3 lower rank Gamma(d), a candidate that draws in the matrix ring 1543/100 of those, at most 8 blocks 0
+    q64 3 lower rank Gamma(d), a candidate that draws in the matrix ring 1543/100 of those, direct terminals 0
     q64 3 lower rank Gamma(d), a candidate that draws in the matrix ring 256/9 8
+    q64 3 lower rank Gamma(d), a candidate that draws in the matrix ring 256/9 of those, F at most 8 0
     q64 3 lower rank Gamma(d), a candidate that draws in the matrix ring 256/9 of those, at most 8 blocks 0
+    q64 3 lower rank Gamma(d), a candidate that draws in the matrix ring 256/9 of those, direct terminals 0
     q64 3 lower rank Gamma(s), the fold's draw ring 1543/100 8
+    q64 3 lower rank Gamma(s), the fold's draw ring 1543/100 of those, F at most 8 0
     q64 3 lower rank Gamma(s), the fold's draw ring 1543/100 of those, at most 8 blocks 0
+    q64 3 lower rank Gamma(s), the fold's draw ring 1543/100 of those, direct terminals 0
     q64 4 with s in {64, 128} and d in {256, 512} 14
     Gamma(d), a candidate that draws in the matrix ring 1543/100 (profile, level, d, s, width, b, digits, rank, new rank): count
        ('q64', '1', 128, 64, 1024, 16, 3, 6, 5) 1
@@ -112,74 +131,108 @@
        ('q128', '4', 64, 64, 1024, 32, 3, 7, 6) 1
        ('q32', '2', 128, 128, 256, 16, 3, 10, 9) 1
        ('q32', '3', 128, 128, 256, 16, 3, 10, 9) 3
+       ('q32', 'T', 128, 128, 64, 64, 2, 9, 8) 1
        ('q64', '1', 128, 64, 1024, 16, 3, 6, 5) 1
        ('q64', '2', 128, 64, 1024, 8, 4, 6, 5) 5
        ('q64', '2', 128, 64, 1024, 16, 3, 6, 5) 2
-   with a stride (Part 4), Gamma(s): L2FromLinf rank below the infinity-route rank at the same sampled stride
-    q128 1543/100 139
-    q128 1543/100 of those, at most 8 blocks 19
-    q128 256/9 35
-    q128 256/9 of those, at most 8 blocks 12
+   with a stride (Part 4), Gamma(s), nonterminal folds with b >= 4 and at least two digits:
+   L2FromLinf rank below the infinity-route rank at the same sampled stride
+    q128 1543/100 133
+    q128 1543/100 of those, F at most 8 13
+    q128 1543/100 of those, at most 8 blocks 14
+    q128 256/9 32
+    q128 256/9 of those, F at most 8 9
+    q128 256/9 of those, at most 8 blocks 10
     q128 64 0
+    q128 64 of those, F at most 8 0
     q128 64 of those, at most 8 blocks 0
-    q128 matrices 190
-    q32 1543/100 23
-    q32 1543/100 of those, at most 8 blocks 8
-    q32 256/9 1
+    q128 matrices 183
+    q32 1543/100 18
+    q32 1543/100 of those, F at most 8 6
+    q32 1543/100 of those, at most 8 blocks 6
+    q32 256/9 0
+    q32 256/9 of those, F at most 8 0
     q32 256/9 of those, at most 8 blocks 0
     q32 64 0
+    q32 64 of those, F at most 8 0
     q32 64 of those, at most 8 blocks 0
-    q32 matrices 35
+    q32 matrices 30
     q64 1543/100 23
+    q64 1543/100 of those, F at most 8 2
     q64 1543/100 of those, at most 8 blocks 2
     q64 256/9 0
+    q64 256/9 of those, F at most 8 0
     q64 256/9 of those, at most 8 blocks 0
     q64 64 0
+    q64 64 of those, F at most 8 0
     q64 64 of those, at most 8 blocks 0
     q64 matrices 33
 
 5  infinity-route matrices: exact bound against key, and an unrestricted stride (static)
+   a stride is sampled on the nonterminal folds with b >= 4 and at least two digits; a direct terminal has none
     q128 fold lower rank at some tested stride 174
     q128 fold lower rank at the exact bound 0
     q128 fold matrices 391
-    q128 terminal lower rank at some tested stride 6
+    q128 fold with b >= 4 and at least two digits 391
     q128 terminal lower rank at the exact bound 0
     q128 terminal matrices 7
+    q128 terminal priced from the scheduled cap, key of main below the current key 2
+    q128 terminal priced from the scheduled cap, lower rank on the keys of main 0
     q32 fold lower rank at some tested stride 38
     q32 fold lower rank at the exact bound 0
     q32 fold matrices 72
-    q32 terminal lower rank at some tested stride 5
+    q32 fold with b >= 4 and at least two digits 72
     q32 terminal lower rank at the exact bound 0
     q32 terminal matrices 5
+    q32 terminal priced from the scheduled cap, key of main below the current key 0
+    q32 terminal priced from the scheduled cap, lower rank on the keys of main 0
     q64 fold lower rank at some tested stride 38
     q64 fold lower rank at the exact bound 0
     q64 fold matrices 71
+    q64 fold with b >= 4 and at least two digits 71
+   direct terminals (profile, d, rank, width, blocks, cap tau_T, 8 omega tau_T, key today, smallest key of main at or above 8 omega tau_T, rank there):
+       ('q128', 64, 4, 256, 6, 182, 74256, 208692, 104244, 4)
+       ('q128', 64, 4, 256, 7, 196, 79968, 208692, 104244, 4)
+       ('q128', 64, 4, 512, 4, 155, 63240, 104244, 104244, 4)
+       ('q128', 64, 4, 512, 6, 190, 77520, 104244, 104244, 4)
+       ('q128', 64, 4, 512, 6, 190, 77520, 104244, 104244, 4)
+       ('q128', 64, 5, 512, 22, 1437, 586296, 835380, 835380, 5)
+       ('q128', 128, 2, 256, 4, 103, 25544, 31620, 31620, 2)
+       ('q32', 128, 7, 128, 6, 170, 42160, 63364, 63364, 7)
+       ('q32', 128, 7, 256, 5, 162, 40176, 63364, 63364, 7)
+       ('q32', 128, 8, 256, 39, 453, 112344, 126852, 126852, 8)
+       ('q32', 128, 8, 512, 25, 378, 93744, 126852, 126852, 8)
+       ('q32', 128, 9, 64, 58, 1981, 491288, 507780, 507780, 9)
 
-6  Part 5: drop counts d_t at which each carry variant is admissible (preconditions 1 to 4)
+6  Part 5: drop counts d_t at which each carry variant meets preconditions 1 to 4,
+   computed with unbounded integers; then precondition 6, the checked u128 arithmetic
    one line per terminal shape of the census; f_max is isqrt(R) or R_inf of that d_t
-   q128 L2 d=64 rank=4 blocks=6 family=31+11: carry 21..112 | carry and wrap 1..14
-   q128 Linf d=64 rank=5 blocks=22 family=31+10: carry 21..112 | carry and wrap 1..14
-   q128 Linf d=64 rank=4 blocks=6 family=31+10: carry 21..112 | carry and wrap 1..14
-   q128 Linf d=64 rank=4 blocks=7 family=31+10: carry 21..112 | carry and wrap 1..14
-   q128 Linf d=128 rank=2 blocks=4 family=31+0: carry 20..112 | carry and wrap 1..14
-   q128 Linf d=64 rank=4 blocks=4 family=31+10: carry 21..112 | carry and wrap 1..14
-   q128 L2 d=64 rank=4 blocks=7 family=31+11: carry 21..112 | carry and wrap 1..14
-   q32 L2 d=128 rank=7 blocks=7 family=31+0: carry 1..16 | carry and wrap none
-   q32 L2 d=128 rank=8 blocks=5 family=31+0: carry 1..16 | carry and wrap none
-   q32 Linf d=128 rank=8 blocks=39 family=31+0: carry 1..16 | carry and wrap none
-   q32 Linf d=128 rank=9 blocks=58 family=31+0: carry 1..16 | carry and wrap none
-   q32 Linf d=128 rank=8 blocks=25 family=31+0: carry 1..16 | carry and wrap none
-   q32 Linf d=128 rank=7 blocks=5 family=31+0: carry 1..16 | carry and wrap none
-   q32 Linf d=128 rank=7 blocks=6 family=31+0: carry 1..16 | carry and wrap none
-   q64 L2 d=64 rank=8 blocks=5 family=31+11: carry 1..48 | carry and wrap none
-   q64 L2 d=64 rank=8 blocks=6 family=31+11: carry 1..48 | carry and wrap none
+   q128 L2 d=64 rank=4 blocks=6 family=31+11: preconditions 1 to 4: carry 21..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 47: carry 21..47 | carry and wrap 1..14
+   q128 Linf d=64 rank=5 blocks=22 family=31+10: preconditions 1 to 4: carry 21..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 57: carry 21..57 | carry and wrap 1..14
+   q128 Linf d=64 rank=4 blocks=6 family=31+10: preconditions 1 to 4: carry 21..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 58: carry 21..58 | carry and wrap 1..14
+   q128 Linf d=64 rank=4 blocks=7 family=31+10: preconditions 1 to 4: carry 21..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 58: carry 21..58 | carry and wrap 1..14
+   q128 Linf d=128 rank=2 blocks=4 family=31+0: preconditions 1 to 4: carry 20..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 59: carry 20..59 | carry and wrap 1..14
+   q128 Linf d=64 rank=4 blocks=4 family=31+10: preconditions 1 to 4: carry 21..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 59: carry 21..59 | carry and wrap 1..14
+   q128 L2 d=64 rank=4 blocks=7 family=31+11: preconditions 1 to 4: carry 21..112 | carry and wrap 1..14 || checked u128 holds up to d_t = 47: carry 21..47 | carry and wrap 1..14
+   q32 L2 d=128 rank=7 blocks=7 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
+   q32 L2 d=128 rank=8 blocks=5 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
+   q32 Linf d=128 rank=8 blocks=39 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
+   q32 Linf d=128 rank=9 blocks=58 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
+   q32 Linf d=128 rank=8 blocks=25 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
+   q32 Linf d=128 rank=7 blocks=5 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
+   q32 Linf d=128 rank=7 blocks=6 family=31+0: preconditions 1 to 4: carry 1..16 | carry and wrap none || checked u128 holds up to d_t = 16: carry 1..16 | carry and wrap none
+   q64 L2 d=64 rank=8 blocks=5 family=31+11: preconditions 1 to 4: carry 1..48 | carry and wrap none || checked u128 holds up to d_t = 47: carry 1..47 | carry and wrap none
+   q64 L2 d=64 rank=8 blocks=6 family=31+11: preconditions 1 to 4: carry 1..48 | carry and wrap none || checked u128 holds up to d_t = 47: carry 1..47 | carry and wrap none
 
 7  figures the spec derives (static)
    rounding loss of the key, bits of squared norm, 378 Euclidean-route matrices at C = 64: power-of-two keys mean 0.315 max 0.996 | eight keys per octave mean 0.051 max 0.125 | mean recovered 0.264
    Euclidean bounds at C = 64: 2^39.46 to 2^49.34
    Euclidean bounds at C = 256/9: 2^38.29 to 2^48.17
    Euclidean bounds at C = 1543/100: 2^37.40 to 2^47.29
-   Part 3 bounds with Gamma(s), d in {64, 128}, all three constants: 2^33.63 to 2^66.97
+   Part 3 bounds with Gamma(s), d above 512, where the Euclidean table has no cell, 66 matrices, all three constants, geometry of main: 2^34.69 to 2^89.79 (largest: C = 64, d = 1024, s = 128, chunks = 1, level 0)
+   Part 3 bounds with Gamma(s), d in {256, 512}, 205 matrices, all three constants, geometry of main: 2^34.69 to 2^79.05 (largest: C = 64, d = 256, s = 64, chunks = 8, level 1)
+   Part 3 bounds with Gamma(s), d in {64, 128}, 258 matrices, all three constants, geometry of main: 2^33.63 to 2^66.97 (largest: C = 64, d = 128, s = 64, chunks = 8, level 1)
+   of the d in {256, 512} matrices, with a bound of 2^68 or more at some constant: 5
    rank frontier of the Euclidean-route terminal shapes, eighth-octave ladder (ladder-derived):
    profile d rank width blocks rows | largest key at the rank | at the rank below | terminal bound at C = 64 | bits above the key of the rank below
    q128 64 4 256 6 80 | 2^46.375 | 2^40.125 | 2^44.95 to 2^44.98 | 4.82 to 4.85
@@ -195,12 +248,14 @@
    q32 d=128 rank=8 blocks=5: C = 64: rank 8 d_t 9 saves 4092 B, 25.0% of t, 9.51% of the payloads | C = 256/9: rank 7 d_t 8 saves 5180 B, 31.6% of t, 12.04% of the payloads | C = 1543/100: rank 7 d_t 8 saves 5180 B, 31.6% of t, 12.04% of the payloads
    q64 d=64 rank=8 blocks=5: C = 64: rank 8 d_t 8 saves 1724 B, 10.5% of t, 4.01% of the payloads | C = 256/9: rank 8 d_t 9 saves 1980 B, 12.1% of t, 4.60% of the payloads | C = 1543/100: rank 8 d_t 9 saves 1980 B, 12.1% of t, 4.60% of the payloads
    q64 d=64 rank=8 blocks=6: C = 64: rank 8 d_t 8 saves 2236 B, 10.9% of t, 4.70% of the payloads | C = 256/9: rank 8 d_t 9 saves 2556 B, 12.5% of t, 5.37% of the payloads | C = 1543/100: rank 8 d_t 9 saves 2556 B, 12.5% of t, 5.37% of the payloads
-   Part 5, the joint gate as an alternative: smallest estimate E(N, cap, k) of z over the window of Part 6,
-   at cap S (separate caps) and at cap J = S + R (one joint check), C = 64, eighth-octave ladder
-   q128 d=64 rank=4 blocks=6: the joint check adds 587 B (23033 at S, 23620 at J) to 591 B (23009 at S, 23600 at J)
-   q128 d=64 rank=4 blocks=7: the joint check adds 644 B (23181 at S, 23825 at J) to 644 B (23181 at S, 23825 at J)
-   q32 d=128 rank=7 blocks=7: the joint check adds 865 B (20859 at S, 21724 at J) to 865 B (20859 at S, 21724 at J)
-   q32 d=128 rank=8 blocks=5: the joint check adds 2201 B (22586 at S, 24787 at J) to 2201 B (22586 at S, 24787 at J)
-   q64 d=64 rank=8 blocks=5: the joint check adds 743 B (23553 at S, 24296 at J) to 743 B (23553 at S, 24296 at J)
-   q64 d=64 rank=8 blocks=6: the joint check adds 849 B (23675 at S, 24524 at J) to 857 B (23637 at S, 24494 at J)
+   Part 5, the joint gate as an alternative: smallest value of E(N, cap, k) over the window of Part 6,
+   at cap S (separate caps) and at cap J = S + R (one joint check), C = 64, eighth-octave ladder;
+   'raw' is the formula, 'counted' is what the catalog counts: the smaller of the formula plus the
+   header byte and the byte budget of Part 6 (the budget of main plus one)
+   q128 d=64 rank=4 blocks=6: raw: the joint check adds 587 B (23033 at S, 23620 at J) to 591 B (23009 at S, 23600 at J) | counted: the joint check adds 587 B (23034 at S, 23621 at J) to 591 B (23010 at S, 23601 at J)
+   q128 d=64 rank=4 blocks=7: raw: the joint check adds 644 B (23181 at S, 23825 at J) to 644 B (23181 at S, 23825 at J) | counted: the joint check adds 644 B (23182 at S, 23826 at J) to 644 B (23182 at S, 23826 at J)
+   q32 d=128 rank=7 blocks=7: raw: the joint check adds 865 B (20859 at S, 21724 at J) to 865 B (20859 at S, 21724 at J) | counted: the joint check adds 865 B (20860 at S, 21725 at J) to 865 B (20860 at S, 21725 at J)
+   q32 d=128 rank=8 blocks=5: raw: the joint check adds 2201 B (22586 at S, 24787 at J) to 2201 B (22586 at S, 24787 at J) | counted: the joint check adds 1990 B (22587 at S, 24577 at J) to 1990 B (22587 at S, 24577 at J)
+   q64 d=64 rank=8 blocks=5: raw: the joint check adds 743 B (23553 at S, 24296 at J) to 743 B (23553 at S, 24296 at J) | counted: the joint check adds 743 B (23554 at S, 24297 at J) to 743 B (23554 at S, 24297 at J)
+   q64 d=64 rank=8 blocks=6: raw: the joint check adds 849 B (23675 at S, 24524 at J) to 857 B (23637 at S, 24494 at J) | counted: the joint check adds 849 B (23676 at S, 24525 at J) to 857 B (23638 at S, 24495 at J)
 

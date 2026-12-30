@@ -26,7 +26,8 @@ Sections printed:
      the catalog's `proof_bytes` when the planner takes the smallest
   3  the terminal response as a share of `proof_bytes`, with `z` at the
      budget and with `z` at the estimate
-  4  the measured payloads of replan/rice-measured.txt against both
+  4  the measured payloads of replan/rice-measured.txt, each against the
+     budget and the estimate of the catalog row whose schedule produced it
 
 It needs only the Python standard library.
 
@@ -134,22 +135,32 @@ def section_3():
 
 
 def section_4(groups):
-    print("4  measured payloads (replan/rice-measured.txt) against the budget and the estimate")
-    by_profile = {}
+    print("4  measured payloads (replan/rice-measured.txt), each against the budget and the estimate of its own schedule")
+    by_row = {}
     for profile in ORDER:
-        rows = [(b, e) for b, e, row in groups[profile] if int(row["z_coords"]) == 16384]
-        by_profile[profile] = (span(b for b, _ in rows), sorted(min(b, e) for b, e in rows))
+        for budget, at_scheduled, row in groups[profile]:
+            by_row[(row["family"], row["logical_key"])] = (budget, at_scheduled, row)
+    below = collections.defaultdict(list)
     with open(os.path.join(HERE, "replan", "rice-measured.txt")) as handle:
         for line in handle:
             head = re.match(r"(\S+)_(fp\d+)-nv(\d+) coords=(\d+) sched_k=(\d+) payload=(\d+) budget=(\d+)", line)
             if not head:
                 continue
-            profile, payload, budget = head.group(2), int(head.group(6)), int(head.group(7))
-            counted = by_profile[profile][1]
-            print(f"   {head.group(1)}_{profile}-nv{head.group(3)}: measured {payload} B | budget {budget} B "
-                  f"(measured is {budget - payload} B below) | catalog estimate of the profile's "
-                  f"16,384-coordinate terminals {counted[0]} to {counted[-1]} B "
-                  f"(measured is {counted[0] - payload} to {counted[-1] - payload} B below)")
+            mode, profile, num_vars = head.group(1), head.group(2), head.group(3)
+            payload, budget = int(head.group(6)), int(head.group(7))
+            # the profile example proves one polynomial with no precommitted group
+            row_budget, at_scheduled, row = by_row[(f"{profile}_{mode}", f"final={num_vars}:1;precommitted=")]
+            assert row_budget == budget and int(row["z_coords"]) == int(head.group(4)), line
+            assert int(row["z_rice_low_bits"]) == int(head.group(5)), line
+            counted = min(budget, at_scheduled)
+            below[profile].append(counted - payload)
+            print(f"   {mode}_{profile}-nv{num_vars}: measured {payload} B | budget {budget} B "
+                  f"(measured is {budget - payload} B below) | estimate of its own catalog row at the scheduled "
+                  f"parameter {row['z_rice_low_bits']}: {counted} B (measured is {counted - payload} B below)")
+    for profile in ORDER:
+        print(f"   {profile}: measured payload below its own row's estimate by {span(below[profile])} B")
+    assert span(below["fp32"]) == "1953 to 1971" and span(below["fp64"]) == "2386 to 2488"
+    assert span(below["fp128"]) == "2256 to 2282"
 
 
 def main():

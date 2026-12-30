@@ -72,5 +72,5 @@ fixed residuals, fp128 rank=5 blocks=22 d_t=4: the variance of a coefficient of 
 fixed residuals, fp32 rank=9 blocks=58 d_t=4: the variance of a coefficient of f has relative standard deviation 0.0105 over the residuals
 boundary inputs: at t = q - 1 and Delta = 2 the residual is -1 for both dither values; for every t above q - Delta the residual stays in [-Delta/2, Delta/2) and is not uniform; at t = q - Delta it is uniform
 zero inner images, fp64: ||f||^2 over the model mean with the dither 1.003, with residuals at the edge of the range 2.980; cap over mean 1.250
-residual-gate failures over all cases: 13 of 106000 residual trials
+residual-gate failures over all cases: 13 of 106000 residual trials (Euclidean cases: 13 of 100000; infinity cases: 0 of 6000)
 all checks hold

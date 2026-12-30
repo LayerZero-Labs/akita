@@ -3,9 +3,9 @@
    q64: rows 464 cells 9280 | width falls at the next rank: 50 | width rises at the next key: 673
    q128: rows 352 cells 7040 | width falls at the next rank: 1 | width rises at the next key: 616
 2  effective rows of the infinity-norm table
-   q32: cells 4780 | effective width differs from the raw width: 843
-   q64: cells 9280 | effective width differs from the raw width: 2155
-   q128: cells 7040 | effective width differs from the raw width: 1645
+   q32: cells 4780 | effective width differs from the raw width: 843 | effective width falls at the next rank: 13
+   q64: cells 9280 | effective width differs from the raw width: 2155 | effective width falls at the next rank: 27
+   q128: cells 7040 | effective width differs from the raw width: 1645 | effective width falls at the next rank: 0
    catalog matrices on this table: 546 | with a lower rank on the effective row: q32 0, q64 0, q128 0
    regression fixtures, q32, d = 64 (raw width -> effective width):
       key 1428 rank 4: 8 -> 11
@@ -14,15 +14,19 @@
       key 54060 rank 4: 7 -> 7
       key 104244 rank 4: 0 -> 7
       key 104244 rank 8: 0 -> 15
+   explicit-rank fixture, q32, d = 128, key 260046724 (effective width by rank):
+      rank 7: 8, rank 8: 0, rank 9: 10, rank 10: 12, rank 11: 14, rank 12: 0, rank 13: 18
+      width 8: the minimum-rank search returns 7; an explicit rank 8 is rejected (effective width 0); an explicit rank 9 is admitted (effective width 10)
+      width 14: the minimum-rank search returns 11; an explicit rank 12 is rejected (effective width 0); an explicit rank 13 is admitted (effective width 18)
 
 1  raw rows of the Euclidean table
    q32: rows 315 cells 6300 | width falls at the next rank: 0 | width rises at the next key: 0
    q64: rows 420 cells 8400 | width falls at the next rank: 0 | width rises at the next key: 0
    q128: rows 420 cells 8400 | width falls at the next rank: 0 | width rises at the next key: 0
 2  effective rows of the Euclidean table
-   q32: cells 6300 | effective width differs from the raw width: 0
-   q64: cells 8400 | effective width differs from the raw width: 0
-   q128: cells 8400 | effective width differs from the raw width: 0
+   q32: cells 6300 | effective width differs from the raw width: 0 | effective width falls at the next rank: 0
+   q64: cells 8400 | effective width differs from the raw width: 0 | effective width falls at the next rank: 0
+   q128: cells 8400 | effective width differs from the raw width: 0 | effective width falls at the next rank: 0
    catalog matrices on this table: 378 | with a lower rank on the effective row: q32 0, q64 0, q128 0
 
 3  total dimension, Euclidean table: width(2d, r) against floor(width(d, 2r) / 2)
@@ -35,6 +39,11 @@
    q128: pairs 2170 | equal 2170 | unequal with a width at the search cap 0 | unequal below the cap 0
 
 4  keys and stored size
+   Euclidean ladder, dense interval: largest gap between adjacent keys is 1/8 bit plus 2.006e-10 bits, between 4683695048 and 5107605668
+   Euclidean ladder, dense interval: largest rounding loss of an integer bound is 1/8 bit plus 1.094e-12 bits (a bound of 147573952589676412929, key 160930536439140057088)
+   Euclidean ladder: above 2^68 the keys are the powers of two 2^69 to 2^84, as on main; below 2^32 the powers of two 2^1 to 2^31
+   Euclidean key count on fp64 and fp128 at 4, 8 and 16 keys per octave: 192, 336, 624
+   Euclidean key count on fp32 at 4, 8 and 16 keys per octave: 159, 287, 543
    Euclidean q32: ring dimensions [32, 64, 128, 256, 512] | keys 63 (2^1 to 2^63) | keys on the eighth-octave ladder 287 | cells per key 100 | distinct total dimensions 60
    infinity q32: keys per ring dimension {64: 32, 128: 21, 256: 33, 512: 38, 1024: 51, 2048: 64}
    Euclidean q64: ring dimensions [32, 64, 128, 256, 512] | keys 84 (2^1 to 2^84) | keys on the eighth-octave ladder 336 | cells per key 100 | distinct total dimensions 60

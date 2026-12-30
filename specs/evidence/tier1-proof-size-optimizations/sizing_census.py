@@ -27,6 +27,9 @@ Every row:
   key              the table key of the artifact
   response_l2_sq_cap  L2 only: S, the verifier's bound on ||z||_2^2
   blocks           live blocks of the fold group or of the terminal
+  fold_challenges  F of the fold that folds the matrix's blocks: the sum over
+                   the fold's groups of num_polynomials * live_blocks, as
+                   `fold_challenge_runs` counts it; the blocks on a terminal
 
 A terminal also has:
   z_coords, z_rice_low_bits, z_linf_cap, z_bytes, t_bytes, e_bytes
@@ -50,7 +53,9 @@ import re
 import sys
 
 NA = "-"
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
+# the tree whose artifacts and SIS tables are read: this checkout, or the
+# pinned base that check_outputs.py --root names
+ROOT = os.environ.get("AKITA_EVIDENCE_ROOT") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
 FIELD_BYTES = {"Q32Offset99": 4, "Q64Offset59": 8, "Q128Offset6A23801F": 16}
 TABLE_FILE = {"Q32Offset99": "q32", "Q64Offset59": "q64", "Q128Offset6A23801F": "q128"}
 # certified operator-norm thresholds of the two selective-L2 challenge families
@@ -157,7 +162,8 @@ def catalog_rows():
 
 COLUMNS = [
     "family", "logical_key", "proof_bytes", "level", "route", "profile", "d", "rank", "rank_check", "width",
-    "challenge", "b", "digits", "chunks", "exact_bound", "key", "response_l2_sq_cap", "blocks", "z_coords",
+    "challenge", "b", "digits", "chunks", "exact_bound", "key", "response_l2_sq_cap", "blocks",
+    "fold_challenges", "z_coords",
     "z_rice_low_bits", "z_linf_cap", "z_bytes", "t_bytes", "e_bytes", "rice_bits", "rice_best",
     "rice_best_bits", "rice_entropy",
 ]
@@ -180,10 +186,15 @@ def census():
             for level, fold in enumerate(levels):
                 params = fold["params"]
                 chunks = params["witness_chunk"]["num_chunks"]
+                challenges = sum(
+                    entry["profile"]["group"]["num_polynomials"] * entry["profile"]["blocks"]["live_blocks"]
+                    for entry in params["groups"]["entries"]
+                )
                 for entry in params["groups"]["entries"]:
                     opening = entry["opening"]
                     out.append(matrix_row(
-                        dict(base, level=level, blocks=entry["profile"]["blocks"]["live_blocks"]),
+                        dict(base, level=level, blocks=entry["profile"]["blocks"]["live_blocks"],
+                             fold_challenges=challenges),
                         entry["profile"]["inner"]["matrix"],
                         opening["fold_challenge_config"], opening["log_basis_open"],
                         opening["num_digits_fold"], chunks,
@@ -204,7 +215,7 @@ def census():
                 z_coords=group["z_coords"], z_rice_low_bits=group["z_rice_low_bits"],
                 z_linf_cap=show(group["z_linf_cap"]), z_bytes=group["z_payload_bytes"],
                 t_bytes=group["t_field_elems"] * field, e_bytes=group["e_field_elems"] * field,
-                blocks=blocks,
+                blocks=blocks, fold_challenges=blocks,
             )
             if rec["route"] == "L2":
                 # the cap is 40/39 * 1.03 times the honest mean of ||z||^2
@@ -244,6 +255,9 @@ def main():
         note(f"  nonterminal Linf matrices: {len(linf)}; key above the exact bound: {len(rounded)} "
              f"(multi-chunk: {sum(r['chunks'] > 1 for r in rounded)})")
         note(f"  nonterminal L2 matrices: {len(l2)}")
+        folds = [r for r in rows if r["level"] != "T"]
+        note(f"  nonterminal matrices with at most 8 blocks: {sum(r['blocks'] <= 8 for r in folds)}; "
+             f"with F at most 8: {sum(r['fold_challenges'] <= 8 for r in folds)}")
         note(f"  terminals: {len(terminals)}, of which L2: {len(t_l2)}")
         if t_l2:
             off = [r for r in t_l2 if r["rice_best"] != r["z_rice_low_bits"]]
