@@ -171,9 +171,8 @@ impl<F: Field, I: OneHotIndex> OneHotPoly<F, I> {
     /// `indices[c]` is the hot position in chunk `c` (`None` for all-zero chunks).
     ///
     /// The commit-layout split (how blocks are tiled within the polynomial)
-    /// is no longer baked in at construction. Each op receives `num_positions_per_block`
-    /// from the caller and the per-block representation is materialized on
-    /// demand.
+    /// is not fixed here: each op receives `num_positions_per_block` from the
+    /// caller and materializes the per-block representation on demand.
     ///
     /// # Errors
     ///

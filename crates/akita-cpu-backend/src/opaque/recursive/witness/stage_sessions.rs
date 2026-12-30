@@ -2,7 +2,6 @@ use super::handles_and_relation::ConsumerRelationWitness;
 #[cfg(feature = "projected-l2")]
 use crate::opaque::sumcheck::projected_relation::ProjectedRelationProver;
 use crate::opaque::sumcheck::{digit_range, relation_range_image};
-use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_error::AkitaError;
 use akita_prover::backend::RelationCompiler;
 use akita_sumcheck::SumcheckInstanceProver;
@@ -469,7 +468,7 @@ where
         let live_lanes = witness.len() >> coefficient_bits;
         let prover = relation_range_image::RelationRangeImageProver::new(
             batching,
-            WitnessCoeffs::Packed(witness),
+            witness,
             stage1_point,
             range_image_evaluation,
             8,
@@ -688,7 +687,7 @@ where
         }
         let prover = relation_range_image::RelationRangeImageProver::new(
             batching_coefficient,
-            witness.coeffs,
+            witness.coeffs.into_packed()?,
             stage1_point,
             range_image_evaluation,
             basis,
