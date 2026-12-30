@@ -121,8 +121,7 @@ impl ChallengeFilter {
     /// Check that `group`'s stored challenge config is the shell this choice
     /// draws at the group's draw dimension (`d_A`, or the packing subring's
     /// `s`): the production family when unfiltered, a family with a
-    /// certificate row there when certified. The level's checks and trusted
-    /// catalog admission both run it.
+    /// certificate row there when certified.
     ///
     /// # Errors
     ///

@@ -24,8 +24,7 @@ use super::{
     SetupPrefixCapacity, SetupPrefixLayoutGuide, SetupPrefixSearchCache, SplitBoundPolicy,
 };
 use akita_schedules::planner_support::{
-    nonterminal_level_payload_bytes, nonterminal_level_relation_geometry,
-    NonterminalLevelPayloadBytes, MAX_RECURSION_DEPTH,
+    nonterminal_level_payload_bytes, NonterminalLevelPayloadBytes, MAX_RECURSION_DEPTH,
 };
 
 mod candidates;
@@ -532,11 +531,10 @@ fn edge_payload_bytes(
     ) {
         Ok(payload) => Ok(Some(payload)),
         Err(error @ AkitaError::UnsupportedSchedule(_)) if params.projected_l2.is_some() => {
-            let relation_geometry = nonterminal_level_relation_geometry(
-                policy,
-                params,
+            let relation_geometry = params.relation_address_geometry(
                 opening_layout,
-                successor,
+                policy.claim_ext_degree,
+                successor.ring_dimension(),
                 output_witness_len,
             )?;
             if checked_level.projected_l2_plans_at(relation_geometry)? {

@@ -96,8 +96,7 @@ pub struct ProjectedPart {
 /// those of an unshifted level.
 ///
 /// Text formats store the fields that are set; binary formats and the level
-/// descriptor store one byte of flags ([`Self::flags`]). A form that shifts
-/// only its response is `{"response":true}` in text and the byte `1`.
+/// descriptor store one byte of flags ([`Self::flags`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ProjectedShifts {
     /// Whether the response digits `ẑ` decompose `z + T·1` for a public shift
@@ -117,13 +116,9 @@ pub struct ProjectedShifts {
     pub inner_image: bool,
 }
 
-/// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::response`].
 const RESPONSE_SHIFT_FLAG: u8 = 1;
-/// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::compression_flip`].
 const COMPRESSION_FLIP_FLAG: u8 = 1 << 1;
-/// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::opening`].
 const OPENING_SHIFT_FLAG: u8 = 1 << 2;
-/// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::inner_image`].
 const INNER_IMAGE_SHIFT_FLAG: u8 = 1 << 3;
 
 impl ProjectedShifts {
@@ -669,8 +664,7 @@ impl ProjectedL2Params {
 
     /// The bound the verifier enforces on the square sets of `cells`: the sum
     /// of their caps. B is priced at the bound on `InnerImage`, D at the
-    /// bound on `Opening`; the level's checks and trusted catalog admission
-    /// both read it. `None` when the sum overflows.
+    /// bound on `Opening`. `None` when the sum overflows.
     #[must_use]
     pub fn segment_bound(&self, cells: ProjectedCells) -> Option<SegmentBound> {
         self.pieces

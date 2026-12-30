@@ -470,28 +470,19 @@ fn a_projected_producers_digits_stay_within_the_8_bit_digit_planes() {
 }
 
 #[test]
-fn several_inner_digits_represent_every_witness_cell() {
+fn inner_digits_reach_every_witness_cell_after_tensor_expansion() {
     let (_, projected) = projected(1);
     let mut wide = schedule(sample_level_params(), vec![projected]);
     assert_eq!(wide.terminal.inner.digits.log_basis, 3);
-    // Two balanced digits of radix 8 reach -36..=27; the witness reaches 204.
+    // Two balanced radix-8 digits reach -36..=27 and three -292..=219; the
+    // witness reaches 204, and Closed(204) expands to 408.
     wide.terminal.inner.digits.num_digits = 2;
     assert!(matches!(
         admit(&wide, 1),
-        Err(AkitaError::UnsupportedSchedule(message))
-            if message == "terminal fold: its 2 inner digits of radix 2^3 leave witness \
-                cells up to 204 unrepresented"
+        Err(AkitaError::UnsupportedSchedule(m))
+            if m == "terminal fold: its 2 inner digits of radix 2^3 leave witness cells up to \
+                204 unrepresented"
     ));
-    wide.terminal.inner.digits.num_digits = 3;
-    admit(&wide, 1).unwrap();
-}
-
-#[test]
-fn tensor_projection_checks_expanded_balanced_digit_reach() {
-    let (_, projected) = projected(1);
-    let mut wide = schedule(sample_level_params(), vec![projected]);
-    assert_eq!(wide.terminal.inner.digits.log_basis, 3);
-    // Three balanced radix-8 digits reach -292..=219; Closed(204) expands to 408.
     wide.terminal.inner.digits.num_digits = 3;
     admit(&wide, 1).unwrap();
     assert!(matches!(

@@ -12,10 +12,13 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
             return None;
         };
         match witness {
-            WitnessState::CompactPrefix(witness) => witness.dispatch(DebugDenseRoundAtZero {
-                prover: self,
-                relation,
-            }),
+            WitnessState::CompactPrefix(witness) => {
+                let view = witness.view();
+                self.debug_dense_round_at_zero_with(relation, view.len(), |index| {
+                    view.get(index)
+                        .map_or_else(E::zero, |w| E::from_i64(i64::from(w)))
+                })
+            }
             WitnessState::FoldedSuffix(witness) => {
                 self.debug_dense_round_at_zero_with(relation, witness.len(), |index| {
                     witness.get(index).copied().unwrap_or_else(E::zero)
@@ -48,27 +51,6 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
             at_zero += additional.debug_round_at_zero(witness_at);
         }
         Some(at_zero)
-    }
-}
-
-#[cfg(debug_assertions)]
-struct DebugDenseRoundAtZero<'a, E: Field> {
-    prover: &'a RelationRangeImageProver<E>,
-    relation: &'a CoefficientRelation<E>,
-}
-
-#[cfg(debug_assertions)]
-impl<E: Field + Ring + Unreduced> CoeffKernel for DebugDenseRoundAtZero<'_, E> {
-    type Output = Option<E>;
-
-    fn run<S: CoeffView>(self, view: S) -> Option<E> {
-        self.prover
-            .debug_dense_round_at_zero_with(self.relation, view.len(), |index| {
-                view.get(index).map_or_else(E::zero, |w| {
-                    let w: i32 = w.into();
-                    E::from_i64(i64::from(w))
-                })
-            })
     }
 }
 
@@ -308,10 +290,12 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
     ) -> (NormRoundTerms<'_, E>, RoundMessage<E>) {
         match witness {
             WitnessState::CompactPrefix(compact_witness) => {
-                compact_witness.dispatch(CompactUnfactoredRoundTerms {
-                    state: self,
+                let view = compact_witness.view();
+                self.compute_round_compact_dense_terms_with(
+                    view,
+                    view.len().div_ceil(2),
                     relation_pair,
-                })
+                )
             }
             WitnessState::FoldedSuffix(folded_witness) => self
                 .compute_folded_dense_round_terms_with(
@@ -320,27 +304,6 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
                     relation_pair,
                 ),
         }
-    }
-}
-
-struct CompactUnfactoredRoundTerms<'a, E: Field, P> {
-    state: &'a RelationRoundState<E>,
-    relation_pair: P,
-}
-
-impl<'a, E, P> CoeffKernel for CompactUnfactoredRoundTerms<'a, E, P>
-where
-    E: Field + Ring + Unreduced,
-    P: Fn(usize) -> (E, E) + Sync,
-{
-    type Output = (NormRoundTerms<'a, E>, RoundMessage<E>);
-
-    fn run<S: CoeffView>(self, view: S) -> Self::Output {
-        self.state.compute_round_compact_dense_terms_with(
-            view,
-            view.len().div_ceil(2),
-            self.relation_pair,
-        )
     }
 }
 

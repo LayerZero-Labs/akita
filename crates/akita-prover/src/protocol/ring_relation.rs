@@ -412,21 +412,12 @@ where
             self.expected_witness_len,
             self.commitment_ring_dimension,
         );
-        let (expected_witness_len, commitment_ring_dimension) =
-            (self.expected_witness_len, self.commitment_ring_dimension);
-        let witness_handle =
-            crate::backend::OpaqueRecursiveWitnessBuildKernel::finish_recursive_witness(
-                opening_ctx.backend(),
-                self.build_handle,
-                folds,
-                &instance,
-                &witness_plan,
-            )?;
-        Self::checked(
-            expected_witness_len,
-            commitment_ring_dimension,
+        Self::finish(
+            opening_ctx.backend(),
+            self.build_handle,
+            folds,
             instance,
-            witness_handle,
+            &witness_plan,
         )
     }
 
@@ -465,35 +456,30 @@ where
             self.commitment_ring_dimension,
         )
         .with_inner_image_shift(inner_image_shift);
+        let folded = Self::finish(backend, build_handle, folds, instance, &witness_plan)?;
+        Ok((nonce, folded))
+    }
+
+    /// Build the successor witness and check that its manifest is the
+    /// scheduled one.
+    fn finish(
+        backend: &B,
+        build_handle: B::WitnessBuildHandle,
+        folds: Vec<crate::backend::RecursiveWitnessFoldInput<B::AcceptedFoldHandle>>,
+        instance: RingRelationInstance<F>,
+        witness_plan: &crate::backend::ValidatedRecursiveWitnessPlan<'_, F>,
+    ) -> Result<FoldedRingRelation<F, B::WitnessHandle>, crate::FoldResponseError> {
         let witness_handle =
             crate::backend::OpaqueRecursiveWitnessBuildKernel::finish_recursive_witness(
                 backend,
                 build_handle,
                 folds,
                 &instance,
-                &witness_plan,
+                witness_plan,
             )?;
-        Ok((
-            nonce,
-            Self::checked(
-                self.expected_witness_len,
-                self.commitment_ring_dimension,
-                instance,
-                witness_handle,
-            )?,
-        ))
-    }
-
-    /// The folded relation, once its witness manifest is the scheduled one.
-    fn checked(
-        expected_witness_len: usize,
-        commitment_ring_dimension: usize,
-        instance: RingRelationInstance<F>,
-        witness_handle: B::WitnessHandle,
-    ) -> Result<FoldedRingRelation<F, B::WitnessHandle>, crate::FoldResponseError> {
         let manifest = crate::backend::RecursiveWitnessHandle::manifest(&witness_handle);
-        if manifest.logical_len() != expected_witness_len
-            || manifest.commitment_ring_dimension() != commitment_ring_dimension
+        if manifest.logical_len() != witness_plan.logical_len()
+            || manifest.commitment_ring_dimension() != witness_plan.commitment_ring_dimension()
         {
             return Err(AkitaError::Internal(
                 "recursive witness manifest differs from scheduled witness plan".into(),

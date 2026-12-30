@@ -59,12 +59,11 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
             } => {
                 if let Some(moments) = relation_moments {
                     let virt_terms = match witness {
-                        WitnessState::CompactPrefix(compact_witness) => {
-                            compact_witness.dispatch(CompactPartialLaneNormTerms {
-                                state: &*self,
+                        WitnessState::CompactPrefix(compact_witness) => self
+                            .compute_compact_partial_lane_coefficient_round_norm_terms(
+                                compact_witness.view(),
                                 weights,
-                            })
-                        }
+                            ),
                         WitnessState::FoldedSuffix(folded_witness) => self
                             .compute_folded_partial_lane_coefficient_round_norm_terms(
                                 folded_witness,
@@ -108,10 +107,12 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
     ) -> (RoundMessage<E>, UnivariatePoly<E>) {
         let (virt_terms, rel_coeffs) = match witness {
             WitnessState::CompactPrefix(compact_witness) => {
-                compact_witness.dispatch(CompactQuotientRoundTerms {
-                    state: self,
-                    weights,
-                })
+                let view = compact_witness.view();
+                if self.use_partial_lane_coefficient_round() {
+                    self.compute_compact_partial_lane_coefficient_round_terms(view, weights)
+                } else {
+                    self.compute_round_compact_dense_terms(view, weights)
+                }
             }
             WitnessState::FoldedSuffix(folded_witness) => {
                 if self.use_partial_lane_coefficient_round() {
@@ -128,39 +129,6 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
     }
 }
 
-struct CompactQuotientRoundTerms<'a, E: Field> {
-    state: &'a RelationRoundState<E>,
-    weights: &'a RelationWeightFactorization<E>,
-}
-
-impl<'a, E: Field + Ring + Unreduced> CoeffKernel for CompactQuotientRoundTerms<'a, E> {
-    type Output = (NormRoundTerms<'a, E>, RoundMessage<E>);
-
-    fn run<S: CoeffView>(self, view: S) -> Self::Output {
-        if self.state.use_partial_lane_coefficient_round() {
-            self.state
-                .compute_compact_partial_lane_coefficient_round_terms(view, self.weights)
-        } else {
-            self.state
-                .compute_round_compact_dense_terms(view, self.weights)
-        }
-    }
-}
-
-struct CompactPartialLaneNormTerms<'a, E: Field> {
-    state: &'a RelationRoundState<E>,
-    weights: &'a RelationWeightFactorization<E>,
-}
-
-impl<'a, E: Field + Ring + Unreduced> CoeffKernel for CompactPartialLaneNormTerms<'a, E> {
-    type Output = NormRoundTerms<'a, E>;
-
-    fn run<S: CoeffView>(self, view: S) -> Self::Output {
-        self.state
-            .compute_compact_partial_lane_coefficient_round_norm_terms(view, self.weights)
-    }
-}
-
 impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
     /// Bind `r` in a coefficient round of an unfactored relation; the caller
     /// binds its weights.
@@ -169,7 +137,7 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
         self.linear_terms.fold_coefficients(r);
         match witness {
             WitnessState::CompactPrefix(compact_witness) => {
-                let folded = compact_witness.first_bind(r);
+                let folded = compact_witness.view().first_bind(r);
                 *witness = WitnessState::FoldedSuffix(folded);
             }
             WitnessState::FoldedSuffix(folded_witness) => {
@@ -199,7 +167,7 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
         let mut next_alpha_factor = weights.common_alpha_factor().to_vec();
         fold_evals_in_place(&mut next_alpha_factor, r);
         let folded_witness = match &mut *witness {
-            WitnessState::CompactPrefix(compact_witness) => compact_witness.first_bind(r),
+            WitnessState::CompactPrefix(compact_witness) => compact_witness.view().first_bind(r),
             WitnessState::FoldedSuffix(folded_witness) if fuse_next_round => {
                 if let Some(moments) = relation_moments.as_ref() {
                     let (next_folded_witness, virt_terms) = self

@@ -87,7 +87,6 @@ mod tests {
     use super::*;
     use crate::arithmetic::coefficient_packing::try_i16_coefficient_packing_partials;
     use crate::arithmetic::coefficient_packing_fold::coefficient_packing_partials;
-    use crate::sources::packed_digits::PackedSignedDigits;
     use crate::sources::witness_coeffs::I16CoeffView;
     use akita_params::{BasisMode, SubringCoefficientPackingGeometry};
     use akita_types::{
@@ -98,20 +97,26 @@ mod tests {
         Ring, Zero,
     };
 
-    fn assert_views_match<F, E, const D: usize>(subring: usize, live_len: usize)
+    /// The partials of a 16-bit witness reaching both `i16` extremes against
+    /// the field reference.
+    fn assert_wide_cells_match_reference<F, E, const D: usize>(subring: usize, live_len: usize)
     where
         F: Field + CanonicalEncoding + Ring,
         E: ExtField<F> + FpExtEncoding<F> + MulBaseUnreduced<F> + Ring,
     {
-        let digits: Vec<i8> = (0..live_len)
-            .map(|i| ((i * 53 + 17) % 256) as i16 as i8)
-            .collect();
-        let cells: Vec<i16> = digits.iter().copied().map(i16::from).collect();
-        let packed = PackedSignedDigits::from_i8_digits_auto(digits.clone());
-        let witness = RecursiveWitnessFlat::from_i8_digits(digits)
+        let mut wide = vec![0i16; live_len];
+        for (i, slot) in wide.iter_mut().enumerate() {
+            *slot = match i {
+                0 => i16::MIN,
+                1 => i16::MAX,
+                2 => -32_767,
+                _ => ((i.wrapping_mul(0x9e37) % 65_536) as u16) as i16,
+            };
+        }
+        let wide_witness = RecursiveWitnessFlat::from_i16_coeffs(wide.clone())
             .align_for_commitment_ring_dim(D)
             .unwrap();
-        let geometry = witness.ring_geometry::<D>().unwrap();
+        let geometry = wide_witness.ring_geometry::<D>().unwrap();
         let packing_geometry =
             SubringCoefficientPackingGeometry::try_new(E::DEGREE, D, subring).unwrap();
         let point = (0..geometry.num_vars())
@@ -128,47 +133,6 @@ mod tests {
         .and_then(SubringCoefficientPackingTables::new)
         .unwrap();
         let fused_weights = FusedPackingWeights::new(&tables).unwrap();
-
-        let from_packed = PackingPartials::<F, E, D> {
-            geometry,
-            fused_weights: &fused_weights,
-            _marker: PhantomData,
-        }
-        .run(packed.view())
-        .unwrap();
-        let from_i16 = PackingPartials::<F, E, D> {
-            geometry,
-            fused_weights: &fused_weights,
-            _marker: PhantomData,
-        }
-        .run(I16CoeffView::from_slice(&cells))
-        .unwrap();
-        let mut narrow = cells.iter().copied().map(F::from_i16).collect::<Vec<_>>();
-        narrow.resize(geometry.live_ring_elems * D, F::zero());
-        let narrow_expected = coefficient_packing_partials::<F, E>(
-            packing_geometry,
-            geometry.live_ring_elems,
-            4,
-            &narrow,
-            tables.position_weights(),
-            tables.packing_weights(),
-        )
-        .unwrap();
-        assert_eq!(from_packed, narrow_expected);
-        assert_eq!(from_i16, narrow_expected);
-
-        let mut wide = vec![0i16; live_len];
-        for (i, slot) in wide.iter_mut().enumerate() {
-            *slot = match i {
-                0 => i16::MIN,
-                1 => i16::MAX,
-                2 => -32_767,
-                _ => ((i.wrapping_mul(0x9e37) % 65_536) as u16) as i16,
-            };
-        }
-        let wide_witness = RecursiveWitnessFlat::from_i16_coeffs(wide.clone())
-            .align_for_commitment_ring_dim(D)
-            .unwrap();
         let got =
             suffix_witness_coefficient_packing_partials::<F, E, D>(&wide_witness, &fused_weights)
                 .unwrap();
@@ -187,16 +151,24 @@ mod tests {
     }
 
     #[test]
-    fn coefficient_packing_i16_view_matches_packed_view() {
+    fn coefficient_packing_of_16_bit_cells_matches_the_field_reference() {
         for live_len in [6 * 256, 6 * 256 - 73] {
-            assert_views_match::<Prime32Offset99, FpExt4<Prime32Offset99>, 256>(64, live_len);
+            assert_wide_cells_match_reference::<Prime32Offset99, FpExt4<Prime32Offset99>, 256>(
+                64, live_len,
+            );
         }
         for live_len in [6 * 128, 6 * 128 - 19] {
-            assert_views_match::<Prime64Offset59, Ext2<Prime64Offset59>, 128>(64, live_len);
+            assert_wide_cells_match_reference::<Prime64Offset59, Ext2<Prime64Offset59>, 128>(
+                64, live_len,
+            );
         }
         for live_len in [6 * 64, 6 * 64 - 11] {
-            assert_views_match::<Prime128Offset6A23801F, Prime128Offset6A23801F, 64>(64, live_len);
-            assert_views_match::<Prime128Offset275, Prime128Offset275, 64>(64, live_len);
+            assert_wide_cells_match_reference::<Prime128Offset6A23801F, Prime128Offset6A23801F, 64>(
+                64, live_len,
+            );
+            assert_wide_cells_match_reference::<Prime128Offset275, Prime128Offset275, 64>(
+                64, live_len,
+            );
         }
     }
 

@@ -83,12 +83,12 @@ fn pack_view<S: CoeffView, const D: usize, const K: usize>(
     }
     let extrema = view.extrema();
     if extrema.fits_balanced_log_basis(7) {
-        return pack_view_i8::<S, D, K>(view, len, output_len);
+        return pack_view_as::<I8Cells, S, D, K>(view, len, output_len);
     }
     if extrema.fits_balanced_log_basis(15) {
-        return pack_view_i16_unchecked::<S, D, K>(view, len, output_len);
+        return pack_view_as::<I16Cells, S, D, K>(view, len, output_len);
     }
-    pack_view_i16_checked::<S, D, K>(view, len, output_len)
+    pack_view_as::<CheckedI16Cells, S, D, K>(view, len, output_len)
 }
 
 #[inline(always)]
@@ -104,134 +104,167 @@ fn read_ring<S: CoeffView, const D: usize>(
     Ok(src)
 }
 
-fn pack_view_i8<S: CoeffView, const D: usize, const K: usize>(
-    view: S,
-    len: usize,
-    output_len: usize,
-) -> Result<WitnessCoeffs, AkitaError> {
-    let mut packed = vec![0i8; output_len];
-    let pack_run = |(start_ring, out): (usize, &mut [[i8; D]])| -> Result<(), AkitaError> {
-        for (offset, dst) in out.iter_mut().enumerate() {
-            let src = read_ring::<S, D>(view, len, start_ring + offset)?;
-            pack_ring_i8::<S::Coeff, D, K>(&src, dst);
-        }
-        Ok(())
-    };
-    let (rings, _) = packed.as_chunks_mut::<D>();
-    #[cfg(feature = "parallel")]
-    {
-        let task_digits = D.saturating_mul(TENSOR_PACK_RINGS_PER_TASK);
-        if len >= PARALLEL_TENSOR_PACK_THRESHOLD && len > task_digits {
-            rings
-                .par_chunks_mut(TENSOR_PACK_RINGS_PER_TASK)
-                .enumerate()
-                .try_for_each(|(task, chunk)| {
-                    pack_run((task * TENSOR_PACK_RINGS_PER_TASK, chunk))
-                })?;
-            return Ok(WitnessCoeffs::Packed(
-                PackedSignedDigits::from_i8_digits_auto(packed),
-            ));
-        }
+/// How tensor packing stores the outputs `a`, `b + d`, `c` and `d - b` of
+/// one ring, and what it gathers from them for the store. Each width is its
+/// own monomorphization of [`pack_ring`].
+trait TensorCells {
+    type Cell: Copy + Default + Send + Sync;
+    type Summary: Copy + Send;
+    const EMPTY: Self::Summary;
+    fn one<C: Into<i16>>(value: C, summary: &mut Self::Summary) -> Self::Cell;
+    fn pair<C: Into<i16>>(b: C, d: C, summary: &mut Self::Summary) -> (Self::Cell, Self::Cell);
+    fn merge(a: Self::Summary, b: Self::Summary) -> Self::Summary;
+    fn store(cells: Vec<Self::Cell>, summary: Self::Summary) -> Result<WitnessCoeffs, AkitaError>;
+}
+
+/// Inputs in `[-64, 63]`: every sum and difference is a signed byte.
+struct I8Cells;
+
+/// Inputs in `[-16384, 16383]` keep every `b + d` and `d - b` inside `i16`.
+struct I16Cells;
+
+/// Other 16-bit inputs, refused when a sum or difference leaves `i16`.
+struct CheckedI16Cells;
+
+impl TensorCells for I8Cells {
+    type Cell = i8;
+    type Summary = ();
+    const EMPTY: () = ();
+
+    #[inline(always)]
+    fn one<C: Into<i16>>(value: C, (): &mut ()) -> i8 {
+        value.into() as i8
     }
-    pack_run((0, rings))?;
-    Ok(WitnessCoeffs::Packed(
-        PackedSignedDigits::from_i8_digits_auto(packed),
-    ))
+
+    #[inline(always)]
+    fn pair<C: Into<i16>>(b: C, d: C, (): &mut ()) -> (i8, i8) {
+        let (b, d) = (b.into() as i8, d.into() as i8);
+        (b.wrapping_add(d), d.wrapping_sub(b))
+    }
+
+    fn merge((): (), (): ()) {}
+
+    fn store(cells: Vec<i8>, (): ()) -> Result<WitnessCoeffs, AkitaError> {
+        Ok(WitnessCoeffs::Packed(
+            PackedSignedDigits::from_i8_digits_auto(cells),
+        ))
+    }
 }
 
-fn pack_view_i16_unchecked<S: CoeffView, const D: usize, const K: usize>(
-    view: S,
-    len: usize,
-    output_len: usize,
-) -> Result<WitnessCoeffs, AkitaError> {
-    let mut packed = vec![0i16; output_len];
-    let pack_run = |(start_ring, out): (usize, &mut [[i16; D]])| -> Result<(i16, i16), AkitaError> {
-        let (mut min, mut max) = (0i16, 0i16);
-        for (offset, dst) in out.iter_mut().enumerate() {
-            let src = read_ring::<S, D>(view, len, start_ring + offset)?;
-            let (rmin, rmax) = pack_ring_i16_unchecked::<S::Coeff, D, K>(&src, dst);
-            min = min.min(rmin);
-            max = max.max(rmax);
-        }
-        Ok((min, max))
-    };
-    let (rings, _) = packed.as_chunks_mut::<D>();
-    #[cfg(feature = "parallel")]
-    let (min, max) = {
-        let task_digits = D.saturating_mul(TENSOR_PACK_RINGS_PER_TASK);
-        if len >= PARALLEL_TENSOR_PACK_THRESHOLD && len > task_digits {
-            rings
-                .par_chunks_mut(TENSOR_PACK_RINGS_PER_TASK)
-                .enumerate()
-                .map(|(task, chunk)| pack_run((task * TENSOR_PACK_RINGS_PER_TASK, chunk)))
-                .try_reduce(
-                    || (0i16, 0i16),
-                    |(a_min, a_max), (b_min, b_max)| Ok((a_min.min(b_min), a_max.max(b_max))),
-                )?
-        } else {
-            pack_run((0, rings))?
-        }
-    };
-    #[cfg(not(feature = "parallel"))]
-    let (min, max) = pack_run((0, rings))?;
-    Ok(WitnessCoeffs::from_i16_coeffs_with_extrema(
-        packed,
-        CoeffExtrema::from_min_max(min, max),
-    ))
+impl TensorCells for I16Cells {
+    type Cell = i16;
+    type Summary = (i16, i16);
+    const EMPTY: (i16, i16) = (0, 0);
+
+    #[inline(always)]
+    fn one<C: Into<i16>>(value: C, (min, max): &mut (i16, i16)) -> i16 {
+        let value = value.into();
+        (*min, *max) = ((*min).min(value), (*max).max(value));
+        value
+    }
+
+    #[inline(always)]
+    fn pair<C: Into<i16>>(b: C, d: C, (min, max): &mut (i16, i16)) -> (i16, i16) {
+        let (b, d) = (b.into(), d.into());
+        let (sum, diff) = (b.wrapping_add(d), d.wrapping_sub(b));
+        (*min, *max) = ((*min).min(sum).min(diff), (*max).max(sum).max(diff));
+        (sum, diff)
+    }
+
+    fn merge(a: (i16, i16), b: (i16, i16)) -> (i16, i16) {
+        (a.0.min(b.0), a.1.max(b.1))
+    }
+
+    fn store(cells: Vec<i16>, (min, max): (i16, i16)) -> Result<WitnessCoeffs, AkitaError> {
+        Ok(WitnessCoeffs::from_i16_coeffs_with_extrema(
+            cells,
+            CoeffExtrema::from_min_max(min, max),
+        ))
+    }
 }
 
-fn pack_view_i16_checked<S: CoeffView, const D: usize, const K: usize>(
-    view: S,
-    len: usize,
-    output_len: usize,
-) -> Result<WitnessCoeffs, AkitaError> {
-    let mut packed = vec![0i16; output_len];
-    let pack_run = |(start_ring, out): (usize, &mut [[i16; D]])| -> Result<(i16, i16), AkitaError> {
-        let (mut min, mut max) = (0i16, 0i16);
-        let mut overflow = 0i32;
-        for (offset, dst) in out.iter_mut().enumerate() {
-            let src = read_ring::<S, D>(view, len, start_ring + offset)?;
-            let (rmin, rmax, ring_overflow) = pack_ring_i16_checked::<S::Coeff, D, K>(&src, dst);
-            min = min.min(rmin);
-            max = max.max(rmax);
-            overflow |= ring_overflow;
-        }
+impl TensorCells for CheckedI16Cells {
+    type Cell = i16;
+    /// The extrema and the OR of every output's bits lost to `i16`.
+    type Summary = ((i16, i16), i32);
+    const EMPTY: ((i16, i16), i32) = ((0, 0), 0);
+
+    #[inline(always)]
+    fn one<C: Into<i16>>(value: C, (extrema, _): &mut ((i16, i16), i32)) -> i16 {
+        I16Cells::one(value, extrema)
+    }
+
+    #[inline(always)]
+    fn pair<C: Into<i16>>(b: C, d: C, (extrema, overflow): &mut ((i16, i16), i32)) -> (i16, i16) {
+        let (b, d) = (i32::from(b.into()), i32::from(d.into()));
+        let (sum, diff) = (b + d, d - b);
+        let (sum_i16, diff_i16) = (sum as i16, diff as i16);
+        *overflow |= (sum ^ i32::from(sum_i16)) | (diff ^ i32::from(diff_i16));
+        let (min, max) = extrema;
+        (*min, *max) = (
+            (*min).min(sum_i16).min(diff_i16),
+            (*max).max(sum_i16).max(diff_i16),
+        );
+        (sum_i16, diff_i16)
+    }
+
+    fn merge(a: ((i16, i16), i32), b: ((i16, i16), i32)) -> ((i16, i16), i32) {
+        (I16Cells::merge(a.0, b.0), a.1 | b.1)
+    }
+
+    fn store(
+        cells: Vec<i16>,
+        (extrema, overflow): ((i16, i16), i32),
+    ) -> Result<WitnessCoeffs, AkitaError> {
         if overflow != 0 {
             return Err(AkitaError::InvalidInput(
                 "packed tensor digit overflow".to_string(),
             ));
         }
-        Ok((min, max))
-    };
+        I16Cells::store(cells, extrema)
+    }
+}
+
+fn pack_view_as<T: TensorCells, S: CoeffView, const D: usize, const K: usize>(
+    view: S,
+    len: usize,
+    output_len: usize,
+) -> Result<WitnessCoeffs, AkitaError> {
+    let mut packed = vec![T::Cell::default(); output_len];
+    let pack_run =
+        |(start_ring, out): (usize, &mut [[T::Cell; D]])| -> Result<T::Summary, AkitaError> {
+            let mut summary = T::EMPTY;
+            for (offset, dst) in out.iter_mut().enumerate() {
+                let src = read_ring::<S, D>(view, len, start_ring + offset)?;
+                let mut ring = T::EMPTY;
+                pack_ring::<T, S::Coeff, D, K>(&src, dst, &mut ring);
+                summary = T::merge(summary, ring);
+            }
+            Ok(summary)
+        };
     let (rings, _) = packed.as_chunks_mut::<D>();
     #[cfg(feature = "parallel")]
-    let (min, max) = {
-        let task_digits = D.saturating_mul(TENSOR_PACK_RINGS_PER_TASK);
-        if len >= PARALLEL_TENSOR_PACK_THRESHOLD && len > task_digits {
-            rings
-                .par_chunks_mut(TENSOR_PACK_RINGS_PER_TASK)
-                .enumerate()
-                .map(|(task, chunk)| pack_run((task * TENSOR_PACK_RINGS_PER_TASK, chunk)))
-                .try_reduce(
-                    || (0i16, 0i16),
-                    |(a_min, a_max), (b_min, b_max)| Ok((a_min.min(b_min), a_max.max(b_max))),
-                )?
-        } else {
-            pack_run((0, rings))?
-        }
+    let summary = if len >= PARALLEL_TENSOR_PACK_THRESHOLD
+        && len > D.saturating_mul(TENSOR_PACK_RINGS_PER_TASK)
+    {
+        rings
+            .par_chunks_mut(TENSOR_PACK_RINGS_PER_TASK)
+            .enumerate()
+            .map(|(task, chunk)| pack_run((task * TENSOR_PACK_RINGS_PER_TASK, chunk)))
+            .try_reduce(|| T::EMPTY, |a, b| Ok(T::merge(a, b)))?
+    } else {
+        pack_run((0, rings))?
     };
     #[cfg(not(feature = "parallel"))]
-    let (min, max) = pack_run((0, rings))?;
-    Ok(WitnessCoeffs::from_i16_coeffs_with_extrema(
-        packed,
-        CoeffExtrema::from_min_max(min, max),
-    ))
+    let summary = pack_run((0, rings))?;
+    T::store(packed, summary)
 }
 
 #[inline(always)]
-fn pack_ring_i8<C: Copy + Into<i16>, const D: usize, const K: usize>(
+fn pack_ring<T: TensorCells, C: Copy + Into<i16>, const D: usize, const K: usize>(
     src: &[C; D],
-    dst: &mut [i8; D],
+    dst: &mut [T::Cell; D],
+    summary: &mut T::Summary,
 ) {
     let step = D / (2 * K);
     let (low, high) = src.split_at(D / 2);
@@ -247,147 +280,21 @@ fn pack_ring_i8<C: Copy + Into<i16>, const D: usize, const K: usize>(
             .zip(low.chunks_exact(2))
             .zip(high.chunks_exact(2))
         {
-            let a = x[0].into() as i8;
-            let b = x[1].into() as i8;
-            let c = y[0].into() as i8;
-            let d = y[1].into() as i8;
-            *o0 = a;
-            *o1 = b.wrapping_add(d);
-            *o2 = c;
-            *o3 = d.wrapping_sub(b);
+            *o0 = T::one(x[0], summary);
+            (*o1, *o3) = T::pair(x[1], y[1], summary);
+            *o2 = T::one(y[0], summary);
         }
         return;
     }
     for (r, (lo, hi)) in low.chunks_exact(K).zip(high.chunks_exact(K)).enumerate() {
-        dst[r] = lo[0].into() as i8;
-        dst[K * step + r] = hi[0].into() as i8;
+        dst[r] = T::one(lo[0], summary);
+        dst[K * step + r] = T::one(hi[0], summary);
         for j in 1..K {
-            let b = lo[j].into() as i8;
-            let d = hi[K - j].into() as i8;
-            dst[j * step + r] = b.wrapping_add(d);
-            dst[(2 * K - j) * step + r] = d.wrapping_sub(b);
-        }
-    }
-}
-
-/// Inputs in `[-16384, 16383]` keep every `b + d` and `d - b` inside `i16`.
-#[inline(always)]
-fn pack_ring_i16_unchecked<C: Copy + Into<i16>, const D: usize, const K: usize>(
-    src: &[C; D],
-    dst: &mut [i16; D],
-) -> (i16, i16) {
-    let step = D / (2 * K);
-    let (low, high) = src.split_at(D / 2);
-    let (mut min, mut max) = (0i16, 0i16);
-    if K == 2 {
-        let (q0, rest) = dst.split_at_mut(step);
-        let (q1, rest) = rest.split_at_mut(step);
-        let (q2, q3) = rest.split_at_mut(step);
-        for (((((o0, o1), o2), o3), x), y) in q0
-            .iter_mut()
-            .zip(q1)
-            .zip(q2)
-            .zip(q3)
-            .zip(low.chunks_exact(2))
-            .zip(high.chunks_exact(2))
-        {
-            let a = x[0].into();
-            let b = x[1].into();
-            let c = y[0].into();
-            let d = y[1].into();
-            let sum = b.wrapping_add(d);
-            let diff = d.wrapping_sub(b);
-            *o0 = a;
-            *o1 = sum;
-            *o2 = c;
-            *o3 = diff;
-            min = min.min(a).min(sum).min(c).min(diff);
-            max = max.max(a).max(sum).max(c).max(diff);
-        }
-        return (min, max);
-    }
-    for (r, (lo, hi)) in low.chunks_exact(K).zip(high.chunks_exact(K)).enumerate() {
-        let a = lo[0].into();
-        let c = hi[0].into();
-        dst[r] = a;
-        dst[K * step + r] = c;
-        min = min.min(a).min(c);
-        max = max.max(a).max(c);
-        for j in 1..K {
-            let b = lo[j].into();
-            let d = hi[K - j].into();
-            let sum = b.wrapping_add(d);
-            let diff = d.wrapping_sub(b);
+            let (sum, diff) = T::pair(lo[j], hi[K - j], summary);
             dst[j * step + r] = sum;
             dst[(2 * K - j) * step + r] = diff;
-            min = min.min(sum).min(diff);
-            max = max.max(sum).max(diff);
         }
     }
-    (min, max)
-}
-
-#[inline(always)]
-fn pack_ring_i16_checked<C: Copy + Into<i16>, const D: usize, const K: usize>(
-    src: &[C; D],
-    dst: &mut [i16; D],
-) -> (i16, i16, i32) {
-    let step = D / (2 * K);
-    let (low, high) = src.split_at(D / 2);
-    let (mut min, mut max) = (0i16, 0i16);
-    let mut overflow = 0i32;
-    if K == 2 {
-        let (q0, rest) = dst.split_at_mut(step);
-        let (q1, rest) = rest.split_at_mut(step);
-        let (q2, q3) = rest.split_at_mut(step);
-        for (((((o0, o1), o2), o3), x), y) in q0
-            .iter_mut()
-            .zip(q1)
-            .zip(q2)
-            .zip(q3)
-            .zip(low.chunks_exact(2))
-            .zip(high.chunks_exact(2))
-        {
-            let a = x[0].into();
-            let b = i32::from(x[1].into());
-            let c = y[0].into();
-            let d = i32::from(y[1].into());
-            let sum = b + d;
-            let diff = d - b;
-            let sum_i16 = sum as i16;
-            let diff_i16 = diff as i16;
-            overflow |= (sum ^ i32::from(sum_i16)) | (diff ^ i32::from(diff_i16));
-            *o0 = a;
-            *o1 = sum_i16;
-            *o2 = c;
-            *o3 = diff_i16;
-            min = min.min(a).min(sum_i16).min(c).min(diff_i16);
-            max = max.max(a).max(sum_i16).max(c).max(diff_i16);
-        }
-        return (min, max, overflow);
-    }
-    for (r, (lo, hi)) in low.chunks_exact(K).zip(high.chunks_exact(K)).enumerate() {
-        let a = lo[0].into();
-        let c = hi[0].into();
-        dst[r] = a;
-        dst[K * step + r] = c;
-        min = min.min(a).min(c);
-        max = max.max(a).max(c);
-        for j in 1..K {
-            let b = i32::from(lo[j].into());
-            let d = i32::from(hi[K - j].into());
-            let sum = b + d;
-            let diff = d - b;
-            let sum_i16 = sum as i16;
-            let diff_i16 = diff as i16;
-            overflow |= (sum ^ i32::from(sum_i16)) | (diff ^ i32::from(diff_i16));
-            dst[j * step + r] = sum_i16;
-            dst[(2 * K - j) * step + r] = diff_i16;
-            min = min.min(sum_i16).min(diff_i16);
-            max = max.max(sum_i16).max(diff_i16);
-        }
-    }
-    (min, max, overflow)
 }
 
 // For a fixed quarter-lane j, let (a,b) and (c,d) be the two head
@@ -652,53 +559,6 @@ mod tests {
     }
 
     #[test]
-    fn tensor_packing_i16_view_matches_packed_view() {
-        for degree in [2usize, 4, 8] {
-            for len in [
-                degree,
-                PACK_D,
-                PACK_D + degree,
-                PACK_GUARD + PACK_TASK + degree,
-            ] {
-                for full_i8_range in [false, true] {
-                    let digits: Vec<i8> = (0..len)
-                        .map(|index| {
-                            if full_i8_range {
-                                ((index * 53 + 17) % 256) as i16 as i8
-                            } else {
-                                ((index * 29 + 7) % 128) as i8 - 64
-                            }
-                        })
-                        .collect();
-                    let cells: Vec<i16> = digits.iter().copied().map(i16::from).collect();
-                    let packed = PackedSignedDigits::from_i8_digits_auto(digits);
-
-                    let from_packed = TensorPack::<PACK_D> {
-                        extension_degree: degree,
-                    }
-                    .run(packed.view())
-                    .unwrap();
-                    let from_i16 = TensorPack::<PACK_D> {
-                        extension_degree: degree,
-                    }
-                    .run(I16CoeffView::from_slice(&cells))
-                    .unwrap();
-                    assert_eq!(
-                        from_i16, from_packed,
-                        "degree {degree}, len {len}, full_i8={full_i8_range}"
-                    );
-                    let expected = tensor_pack_reference_i16::<PACK_D>(&cells, degree);
-                    assert_eq!(
-                        unpack_i16(&from_i16),
-                        expected,
-                        "degree {degree}, len {len}, full_i8={full_i8_range}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn tensor_packing_wide_inputs_match_reference_and_canonical_store() {
         let assert_canonical_and_exact = |out: &WitnessCoeffs, cells: &[i16], degree: usize| {
             let expected = tensor_pack_reference_i16::<PACK_D>(cells, degree);
@@ -734,7 +594,7 @@ mod tests {
                         })
                         .collect();
                     if checked_path {
-                        // Force `pack_view_i16_checked` via c0 extrema and an
+                        // Force the checked 16-bit path via c0 extrema and an
                         // asymmetric pair whose sum and difference still fit `i16`.
                         cells[0] = i16::MIN;
                         if len >= PACK_D {
