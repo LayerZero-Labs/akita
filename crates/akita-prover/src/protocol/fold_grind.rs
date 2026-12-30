@@ -149,7 +149,7 @@ where
     #[cfg(not(feature = "response-model-diagnostics"))]
     let _ = (nonce, diagnostics);
     #[cfg(feature = "response-model-diagnostics")]
-    if !akita_types::ProverGrindingChannel::masks(grinding.state_mut())
+    if !akita_transcript::PrivateProofChannel::<F>::is_masked(grinding.state_mut())
         && response_model_diagnostics_enabled()
     {
         let sparse = &params.fold_challenge_config;
