@@ -1,5 +1,5 @@
-use super::decompose_response_planes;
 use super::witness_build as recursive_witness_builder;
+use super::{decompose_response_planes, response_planes_fit_i8};
 use crate::opaque::DecomposeFoldWitness;
 use crate::opaque::*;
 use crate::opaque::{
@@ -262,6 +262,8 @@ impl<F: Field> CpuAcceptedFold<F> {
                     "a shifted response spans several witness chunks".into(),
                 ));
             }
+            let _span =
+                tracing::info_span!("choose_response_shift", cells = centered.len()).entered();
             Some(akita_params::choose_response_shift(centered, fold_digits)?)
         } else {
             None
@@ -279,9 +281,22 @@ impl<F: Field> CpuAcceptedFold<F> {
                 overflow.store(true, Ordering::Relaxed);
             }
         };
-        if builder.promotes() {
-            // A witness bound past the packed range: a digit of an accepted
-            // projected-L2 response can leave `i8`.
+        // A witness bound past the packed range: a digit of an accepted
+        // projected-L2 response can leave `i8`. A response whose range keeps
+        // every digit in `i8` is generated straight into the packed store,
+        // the cells the `i16` path would narrow it to.
+        let wide = builder.promotes() && {
+            let (min, max) = cfg_fold_reduce!(
+                0..rows.len(),
+                || (i32::MAX, i32::MIN),
+                |(min, max): (i32, i32), row: usize| rows[row]
+                    .iter()
+                    .fold((min, max), |(min, max), &c| (min.min(c), max.max(c))),
+                |(a, b): (i32, i32), (c, d): (i32, i32)| (a.min(c), b.max(d))
+            );
+            !response_planes_fit_i8(min, max, log_basis, num_digits_fold, shift)
+        };
+        if wide {
             let mut planes = vec![[0i16; D]; plane_count];
             cfg_iter!(rows)
                 .zip(cfg_chunks_mut!(&mut planes, num_digits_fold))

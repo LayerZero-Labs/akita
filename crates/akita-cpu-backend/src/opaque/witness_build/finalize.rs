@@ -814,58 +814,6 @@ where
     Ok(handle)
 }
 
-/// Decompose a centered response row, shifted by `shift`, into its fold
-/// digits `ẑ`: every plane but the last holds a balanced digit of radix
-/// `2^log_basis`, and the last holds the remaining carry, so
-/// `z + shift = Σ_k 2^(k·log_basis)·ẑ_k` exactly. For a value in the balanced
-/// range of `out.len()` digits the carry is the balanced top digit. Returns
-/// whether every digit fits the digit type `T`; a digit that does not is
-/// truncated, and the caller rejects the row.
-///
-/// `log_basis` lies in `1..=31` whenever there are two or more planes, and
-/// `|shift| < 2^62`.
-#[must_use]
-pub(crate) fn decompose_response_planes<T, const D: usize>(
-    centered: &[i32; D],
-    out: &mut [[T; D]],
-    log_basis: u32,
-    shift: i64,
-) -> bool
-where
-    T: Copy + From<i8> + TryFrom<i64>,
-{
-    let Some((top, low)) = out.split_last_mut() else {
-        return true;
-    };
-    let mut carry = centered.map(|c| i64::from(c) + shift);
-    let mut fits = true;
-    let mut store = |digit: &mut T, value: i64| {
-        let cell = T::try_from(value);
-        fits &= cell.is_ok();
-        *digit = cell.unwrap_or_else(|_| T::from(value as i8));
-    };
-    if !low.is_empty() {
-        debug_assert!((1..=31).contains(&log_basis));
-        // A shifted `i32` input stays within `i64` at every step: each carry
-        // is at most the previous one in magnitude.
-        let half_b = 1i64 << (log_basis - 1);
-        let b = half_b << 1;
-        let mask = b - 1;
-        for plane in low {
-            for (digit, c) in plane.iter_mut().zip(&mut carry) {
-                let d = *c & mask;
-                let balanced = if d >= half_b { d - b } else { d };
-                *c = (*c - balanced) >> log_basis;
-                store(digit, balanced);
-            }
-        }
-    }
-    for (digit, c) in top.iter_mut().zip(carry) {
-        store(digit, c);
-    }
-    fits
-}
-
 /// Decompose centered Z fold responses into `(position, commit_digit, fold_digit)` planes.
 fn emit_witness_tail<F: Field + CanonicalEncoding>(
     out: &mut CpuRecursiveWitnessBuilder,
