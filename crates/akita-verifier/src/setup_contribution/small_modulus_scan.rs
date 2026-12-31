@@ -11,8 +11,8 @@
 //! ring and the matrix is walked once.
 
 use super::super::*;
-use super::evaluate_role_dims_direct;
 use super::SETUP_SCAN_JOB_RINGS;
+use super::{evaluate_role_dims_direct, ScanSplit};
 use akita_algebra::cfg_try_fold_reduce;
 use akita_algebra::ring::scalar_powers;
 use akita_algebra::row_batch::WeightedRowBatch;
@@ -67,7 +67,9 @@ impl<E: Field> DirectScan<E> {
             &alpha_pows_d,
             groups,
             &self.partitions,
-        )?;
+            ScanSplit::Total,
+        )?
+        .total();
         Ok(shared + self.evaluate_small_modulus::<F>(setup)?)
     }
 

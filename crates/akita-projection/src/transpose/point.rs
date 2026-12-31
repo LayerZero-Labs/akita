@@ -8,7 +8,7 @@ use super::selectors::{
     accum_selector_field_rows, reduce_limbs, SelectorIndex, SelectorLuts, TILE,
 };
 use crate::core::{Projection, TernaryCore, PROJECTION_CHACHA_ROUNDS};
-use crate::kernels::chacha::{fill_at, ChaChaScratch};
+use crate::kernels::chacha::{fill_at, fill_pieces_at, ChaChaScratch};
 use crate::kernels::{accum_selector_limb_rows, Backend};
 use crate::plan::ProjectionPlan;
 use akita_algebra::EqPolynomial;
@@ -397,15 +397,14 @@ fn stream_tile<F: Field + 'static>(
             );
             width
         } else {
-            for (row, dst) in batch.clone().zip(bytes.chunks_mut(TILE)) {
-                fill_at::<PROJECTION_CHACHA_ROUNDS>(
-                    Backend::Portable,
-                    key,
-                    (row * width + start) as u64,
-                    &mut dst[..columns],
-                    &mut scratch,
-                );
-            }
+            fill_pieces_at::<PROJECTION_CHACHA_ROUNDS>(
+                key,
+                batch
+                    .clone()
+                    .zip(bytes.chunks_mut(TILE))
+                    .map(|(row, dst)| ((row * width + start) as u64, &mut dst[..columns])),
+                &mut scratch,
+            );
             TILE
         };
         decode_rows(

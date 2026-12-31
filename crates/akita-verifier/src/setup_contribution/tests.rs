@@ -1224,7 +1224,8 @@ fn single_group_plan_supports_multi_chunk_weights() {
     let alpha_pows = scalar_powers(test_scalar(3), TEST_D);
     let expected = scan
         .evaluate_direct_by_rows::<F>(&setup, &alpha_pows, &alpha_pows, &alpha_pows, TEST_D)
-        .unwrap();
+        .unwrap()
+        .total;
     let got = scan.evaluate_direct::<F>(&setup).unwrap();
     assert_eq!(got, expected);
 }
