@@ -1,9 +1,31 @@
+use super::super::scan::ScanSplit;
 use super::super::test_oracle_weights::{
     setup_e_col_weights, setup_t_col_weights, setup_z_col_weights, RoleLaneSpec, RoleLaneWeighting,
 };
 use super::*;
 use akita_algebra::offset_eq::OffsetEqWindow;
 use jolt_field::{ExtField, MulBaseUnreduced, Ring};
+
+/// The `A`-split scan's total is [`DirectScan::evaluate_direct`], and its `A`
+/// share is the scan of every partition with only its segments' `A` terms.
+fn assert_a_role_split<E>(scan: &DirectScan<E>, setup: &AkitaExpandedSetup<F>)
+where
+    E: ExtField<F> + MulBaseUnreduced<F>,
+{
+    let (total, a_role) = scan.evaluate_direct_with_a_role::<F>(setup).unwrap();
+    assert_eq!(total, scan.evaluate_direct::<F>(setup).unwrap());
+    let a_partitions = scan
+        .partitions
+        .iter()
+        .map(GroupScanPartition::a_role)
+        .collect::<Vec<_>>();
+    let reference = scan
+        .evaluate_partitions::<F>(setup, &a_partitions, ScanSplit::Total)
+        .unwrap()
+        .total();
+    assert_eq!(a_role, reference);
+    assert!(!a_role.is_zero() && a_role != total);
+}
 
 fn literal_terminal_functional<E: Field>(point: &[E], dimension: usize, alpha: E) -> Vec<E> {
     assert_eq!(point.len(), dimension.trailing_zeros() as usize);
@@ -318,6 +340,7 @@ fn multi_group_packed_direct_matches_row_fallback_with_nested_role_dims() {
         .unwrap();
     let got = scan.evaluate_direct::<F>(&setup).unwrap();
     assert_eq!(got, expected);
+    assert_a_role_split(&scan, &setup);
 
     let a_functional: std::sync::Arc<[F]> = akita_algebra::ring::terminal_residue_kernel(
         &(0..D_A)
@@ -462,6 +485,7 @@ fn reduced_fused_scan_matches_dense_rows_for_mixed_dimensions_and_chunks() {
         test_scalar(7),
     );
     assert_eq!(scan.evaluate_direct::<F>(&setup).unwrap(), expected);
+    assert_a_role_split(&scan, &setup);
 }
 
 #[test]
@@ -529,6 +553,7 @@ fn reduced_fused_scan_matches_independent_heterogeneous_two_group_oracle() {
             alpha,
         )
     );
+    assert_a_role_split(&scan, &setup);
 }
 
 #[test]
@@ -606,6 +631,7 @@ fn reduced_fused_scan_matches_independent_oracle_over_extension_field() {
             alpha,
         )
     );
+    assert_a_role_split(&scan, &setup);
 }
 
 #[test]
@@ -1189,6 +1215,8 @@ fn single_group_streaming_matches_stored_reference_and_refuses_oob_segment() {
             .expect("single-group streaming scan"),
         ref_eval
     );
+    assert_a_role_split(&scan, &stream_setup);
+    assert_a_role_split(&scan, &full_setup);
 
     // Out-of-range segment must be refused on single-group materialized and streaming paths.
     let saved_hi = scan.partitions[0].segments.last().expect("segment").hi;

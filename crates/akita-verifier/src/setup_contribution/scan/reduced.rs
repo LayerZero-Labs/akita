@@ -45,7 +45,8 @@ pub(super) fn evaluate_groups_reduced<F, E, const BASE_D: usize>(
     required: usize,
     weights: &[ReducedDirectScanWeights<E>],
     partitions: &[GroupScanPartition<E>],
-) -> Result<E, AkitaError>
+    split: ScanSplit,
+) -> Result<ScanSums<E>, AkitaError>
 where
     F: Field,
     E: ExtField<F> + MulBaseUnreduced<F>,
@@ -77,7 +78,7 @@ where
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            return evaluate_weighted_scan(plan, setup_view, class.functional, &groups);
+            return evaluate_weighted_scan(plan, setup_view, class.functional, &groups, split);
         }
     }
     if E::SUM_IS_EXACT {
@@ -88,6 +89,7 @@ where
             &functional_classes,
             &scan_groups,
             partitions,
+            split,
         )
     } else {
         evaluate_groups_reduced_with::<F, _, BASE_D, CanonicalProductSum<E>>(
@@ -97,6 +99,7 @@ where
             &functional_classes,
             &scan_groups,
             partitions,
+            split,
         )
     }
 }
@@ -167,7 +170,8 @@ fn evaluate_groups_reduced_with<F, E, const BASE_D: usize, A>(
     functional_classes: &[ReducedFunctionalClass<'_, E>],
     scan_groups: &[ReducedScanGroup<'_, E>],
     partitions: &[GroupScanPartition<E>],
-) -> Result<E, AkitaError>
+    split: ScanSplit,
+) -> Result<ScanSums<E>, AkitaError>
 where
     F: Field,
     E: ExtField<F> + MulBaseUnreduced<F>,
@@ -187,7 +191,7 @@ where
     let num_jobs = required.div_ceil(job_rings);
     cfg_try_fold_reduce!(
         0..num_jobs,
-        E::zero,
+        ScanSums::zero,
         |acc, job| {
             let lo = job.checked_mul(job_rings).ok_or(AkitaError::InvalidProof)?;
             let hi = lo
@@ -203,10 +207,19 @@ where
                         .partition_point(|segment| segment.hi <= lo)
                 })
                 .collect::<Vec<_>>();
-            let mut class_scalars = (0..functional_classes.len())
-                .map(|_| A::zero())
-                .collect::<Vec<_>>();
+            let new_scalars = || {
+                (0..functional_classes.len())
+                    .map(|_| A::zero())
+                    .collect::<Vec<_>>()
+            };
+            let mut class_scalars = new_scalars();
+            // The `A` scalars of a split scan, by class.
+            let mut a_class_scalars = match split {
+                ScanSplit::Total => None,
+                ScanSplit::ARole => Some(new_scalars()),
+            };
             let mut term = A::zero();
+            let mut a_term = A::zero();
             for (offset, ring) in setup.iter().enumerate() {
                 let base_idx = lo.checked_add(offset).ok_or(AkitaError::InvalidProof)?;
                 for ((partition, direct), cursor) in
@@ -225,20 +238,46 @@ where
                     if base_idx < segment.lo || base_idx >= segment.hi {
                         continue;
                     }
-                    add_reduced_functional_products(base_idx, segment, direct, &mut class_scalars)?;
+                    add_reduced_functional_products(
+                        base_idx,
+                        segment,
+                        direct,
+                        &mut class_scalars,
+                        a_class_scalars.as_deref_mut(),
+                    )?;
                 }
-                for (class, scalar) in functional_classes.iter().zip(&mut class_scalars) {
+                for (index, (class, scalar)) in functional_classes
+                    .iter()
+                    .zip(&mut class_scalars)
+                    .enumerate()
+                {
                     let scalar = std::mem::replace(scalar, A::zero()).finish();
+                    let a_scalar = match a_class_scalars.as_deref_mut() {
+                        Some(a_scalars) => std::mem::replace(
+                            a_scalars.get_mut(index).ok_or(AkitaError::InvalidProof)?,
+                            A::zero(),
+                        )
+                        .finish(),
+                        None => E::zero(),
+                    };
+                    if scalar.is_zero() && a_scalar.is_zero() {
+                        continue;
+                    }
+                    let functional = class.chunk::<BASE_D>(base_idx)?;
+                    let dot = MulBaseUnreduced::dot_base(functional, ring.coefficients());
                     if !scalar.is_zero() {
-                        let functional = class.chunk::<BASE_D>(base_idx)?;
-                        term.add_product(
-                            MulBaseUnreduced::dot_base(functional, ring.coefficients()),
-                            scalar,
-                        );
+                        term.add_product(dot, scalar);
+                    }
+                    if !a_scalar.is_zero() {
+                        a_term.add_product(dot, a_scalar);
                     }
                 }
             }
-            Ok(acc + term.finish())
+            Ok(acc
+                + ScanSums {
+                    rest: term.finish(),
+                    a_role: a_term.finish(),
+                })
         },
         |lhs, rhs| Ok(lhs + rhs)
     )
@@ -250,6 +289,7 @@ fn add_reduced_functional_products<E, A>(
     segment: &GroupSetupSegment<E>,
     group: &ReducedScanGroup<'_, E>,
     output: &mut [A],
+    a_output: Option<&mut [A]>,
 ) -> Result<(), AkitaError>
 where
     E: Field + Unreduced,
@@ -290,7 +330,8 @@ where
             .checked_sub(segment.a_start_abs)
             .ok_or(AkitaError::InvalidProof)?;
         let equality = *group.z.get(eq_idx).ok_or(AkitaError::InvalidProof)?;
-        output
+        a_output
+            .unwrap_or(output)
             .get_mut(a_class)
             .ok_or(AkitaError::InvalidProof)?
             .add_product(segment.a_row_weight, equality);

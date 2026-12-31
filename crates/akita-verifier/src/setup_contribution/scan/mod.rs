@@ -22,6 +22,49 @@ enum DirectScanKernel<'a, E: Field> {
     },
 }
 
+/// Whether a setup scan keeps the `A` role's terms apart from the rest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScanSplit {
+    /// One accumulator for every role.
+    Total,
+    /// The `A` terms in [`ScanSums::a_role`], the `D` and `B` terms in
+    /// [`ScanSums::rest`].
+    ARole,
+}
+
+/// The value of a setup scan, by [`ScanSplit`].
+#[derive(Clone, Copy)]
+pub(super) struct ScanSums<E> {
+    /// Every term the scan does not put in `a_role`.
+    pub(super) rest: E,
+    /// The `A` terms of a [`ScanSplit::ARole`] scan; zero otherwise.
+    pub(super) a_role: E,
+}
+
+impl<E: Field> ScanSums<E> {
+    pub(super) fn zero() -> Self {
+        Self {
+            rest: E::zero(),
+            a_role: E::zero(),
+        }
+    }
+
+    pub(super) fn total(self) -> E {
+        self.rest + self.a_role
+    }
+}
+
+impl<E: Field> std::ops::Add for ScanSums<E> {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self {
+        Self {
+            rest: self.rest + rhs.rest,
+            a_role: self.a_role + rhs.a_role,
+        }
+    }
+}
+
 impl<E: Field> DirectScan<E> {
     /// Evaluate the setup contribution by scanning the packed setup with the
     /// weights and partition prepared in this scan.
@@ -38,22 +81,29 @@ impl<E: Field> DirectScan<E> {
         if self.has_small_modulus_group() {
             return self.evaluate_direct_with_small_modulus::<F>(setup);
         }
-        self.evaluate_partitions::<F>(setup, &self.partitions)
+        self.evaluate_partitions::<F>(setup, &self.partitions, ScanSplit::Total)
+            .map(ScanSums::total)
     }
 
-    /// The `A` role's share of [`Self::evaluate_direct`]: the scan with every
-    /// segment's `D` and `B` terms dropped. Of the witness, the `A` rows'
-    /// setup terms read only the response cells.
+    /// [`Self::evaluate_direct`] and the `A` role's share of it, from one
+    /// pass over the setup: `(total, a_role)`.
+    ///
+    /// The `A` share is the scan with every segment's `D` and `B` terms
+    /// dropped. Of the witness, the `A` rows' setup terms read only the
+    /// response cells. The pass keeps each ring's `A` weight in its own
+    /// accumulator beside the `D` and `B` weight and contracts both with the
+    /// ring's one evaluation, so `total` is the sum of the same products as
+    /// [`Self::evaluate_direct`], grouped by role.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::UnsupportedSchedule`] for a plan with a
     /// small-modulus group, whose `A` matrix this scan does not read, and the
     /// errors of [`Self::evaluate_direct`].
-    pub(crate) fn evaluate_direct_a_role<F>(
+    pub(crate) fn evaluate_direct_with_a_role<F>(
         &self,
         setup: &AkitaExpandedSetup<F>,
-    ) -> Result<E, AkitaError>
+    ) -> Result<(E, E), AkitaError>
     where
         F: Field + CanonicalEncoding,
         E: ExtField<F> + MulBaseUnreduced<F>,
@@ -63,19 +113,16 @@ impl<E: Field> DirectScan<E> {
                 "the A role's setup share of a small-modulus group".into(),
             ));
         }
-        let partitions = self
-            .partitions
-            .iter()
-            .map(GroupScanPartition::a_role)
-            .collect::<Vec<_>>();
-        self.evaluate_partitions::<F>(setup, &partitions)
+        let sums = self.evaluate_partitions::<F>(setup, &self.partitions, ScanSplit::ARole)?;
+        Ok((sums.total(), sums.a_role))
     }
 
-    fn evaluate_partitions<F>(
+    pub(super) fn evaluate_partitions<F>(
         &self,
         setup: &AkitaExpandedSetup<F>,
         partitions: &[GroupScanPartition<E>],
-    ) -> Result<E, AkitaError>
+        split: ScanSplit,
+    ) -> Result<ScanSums<E>, AkitaError>
     where
         F: Field + CanonicalEncoding,
         E: ExtField<F> + MulBaseUnreduced<F>,
@@ -95,10 +142,11 @@ impl<E: Field> DirectScan<E> {
                     &alpha_pows_d,
                     groups,
                     partitions,
+                    split,
                 )
             }
             DirectScanMode::Reduced { groups, .. } => {
-                evaluate_reduced_direct(plan, setup, groups, partitions)
+                evaluate_reduced_direct(plan, setup, groups, partitions, split)
             }
         }
     }
@@ -165,7 +213,8 @@ fn evaluate_reduced_direct<F, E>(
     setup: &AkitaExpandedSetup<F>,
     weights: &[ReducedDirectScanWeights<E>],
     partitions: &[GroupScanPartition<E>],
-) -> Result<E, AkitaError>
+    split: ScanSplit,
+) -> Result<ScanSums<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + MulBaseUnreduced<F>,
@@ -181,11 +230,13 @@ where
                 setup,
                 DirectScanKernel::ReducedEvaluation { weights },
                 partitions,
+                split,
             )
         }
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_role_dims_direct<F, E>(
     plan: &SetupContributionPlan<E>,
     setup: &AkitaExpandedSetup<F>,
@@ -194,7 +245,8 @@ fn evaluate_role_dims_direct<F, E>(
     alpha_pows_d: &[E],
     weights: &[DirectScanWeights<E>],
     partitions: &[GroupScanPartition<E>],
-) -> Result<E, AkitaError>
+    split: ScanSplit,
+) -> Result<ScanSums<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + MulBaseUnreduced<F>,
@@ -268,6 +320,7 @@ where
                     weights,
                 },
                 partitions,
+                split,
             )
         }
     )
@@ -278,7 +331,8 @@ fn evaluate_direct_typed<F, E, const BASE_D: usize>(
     setup: &AkitaExpandedSetup<F>,
     kernel: DirectScanKernel<'_, E>,
     partitions: &[GroupScanPartition<E>],
-) -> Result<E, AkitaError>
+    split: ScanSplit,
+) -> Result<ScanSums<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + MulBaseUnreduced<F>,
@@ -304,7 +358,8 @@ where
         base_d = BASE_D,
         final_a_ratio = plan.projection_geometry().a_ratio(),
         final_b_ratio = plan.projection_geometry().b_ratio(),
-        final_d_ratio = plan.projection_geometry().d_ratio()
+        final_d_ratio = plan.projection_geometry().d_ratio(),
+        a_role_split = split == ScanSplit::ARole
     )
     .entered();
     let materialized_rings = setup.shared_matrix().num_field_elements() / BASE_D;
@@ -335,7 +390,14 @@ where
                 setup.shared_matrix()
             };
             let setup_view = matrix.ring_view::<BASE_D>(1, required)?;
-            return evaluate_groups_reduced(plan, &setup_view, required, weights, partitions);
+            return evaluate_groups_reduced(
+                plan,
+                &setup_view,
+                required,
+                weights,
+                partitions,
+                split,
+            );
         }
     };
     if base_powers.len() != BASE_D {
@@ -375,10 +437,11 @@ where
             required,
             base_powers,
             &groups,
+            split,
         );
     }
     let setup_view = setup.shared_matrix().ring_view::<BASE_D>(1, required)?;
-    evaluate_weighted_scan(plan, &setup_view, base_powers, &groups)
+    evaluate_weighted_scan(plan, &setup_view, base_powers, &groups, split)
 }
 
 /// One group's view of a weighted setup scan.
@@ -423,12 +486,18 @@ impl<'a, E: Field> ScanGroup<'a, E> {
 /// segment covers the ring), and a job sums at most [`SETUP_SCAN_JOB_RINGS`]
 /// products. The general reduced path's bounds are in
 /// `specs/verifier-setup-scan.md`.
+///
+/// A [`ScanSplit::ARole`] scan assembles the `A` weights in a second slot per
+/// ring and sums their products in a second job accumulator. Each slot and
+/// accumulator then holds a subset of the terms of the unsplit one, inside the
+/// same headroom.
 pub(super) fn evaluate_weighted_scan<F, E, const BASE_D: usize>(
     plan: &SetupContributionPlan<E>,
     setup_view: &RingMatrixView<'_, F, BASE_D>,
     pows: &[E],
     groups: &[ScanGroup<'_, E>],
-) -> Result<E, AkitaError>
+    split: ScanSplit,
+) -> Result<ScanSums<E>, AkitaError>
 where
     F: Field,
     E: ExtField<F> + MulBaseUnreduced<F>,
@@ -439,10 +508,12 @@ where
         ));
     }
     if E::SUM_IS_EXACT {
-        evaluate_weighted_scan_with::<F, E, BASE_D, DelayedProductSum<E>>(setup_view, pows, groups)
+        evaluate_weighted_scan_with::<F, E, BASE_D, DelayedProductSum<E>>(
+            setup_view, pows, groups, split,
+        )
     } else {
         evaluate_weighted_scan_with::<F, E, BASE_D, CanonicalProductSum<E>>(
-            setup_view, pows, groups,
+            setup_view, pows, groups, split,
         )
     }
 }
@@ -463,7 +534,8 @@ fn evaluate_weighted_scan_with<F, E, const BASE_D: usize, A>(
     setup_view: &RingMatrixView<'_, F, BASE_D>,
     pows: &[E],
     groups: &[ScanGroup<'_, E>],
-) -> Result<E, AkitaError>
+    split: ScanSplit,
+) -> Result<ScanSums<E>, AkitaError>
 where
     F: Field,
     E: ExtField<F> + MulBaseUnreduced<F>,
@@ -479,13 +551,15 @@ where
     let num_jobs = required.div_ceil(job_rings);
     cfg_try_fold_reduce!(
         0..num_jobs,
-        E::zero,
+        ScanSums::zero,
         |acc, job| {
             let lo = job.checked_mul(job_rings).ok_or(AkitaError::InvalidProof)?;
             let hi = lo.saturating_add(job_rings).min(required);
             let setup = setup_flat.get(lo..hi).ok_or(AkitaError::InvalidProof)?;
             let mut sum = A::zero();
+            let mut a_sum = A::zero();
             let mut job_slots: [A; WEIGHT_BLOCK_RINGS] = std::array::from_fn(|_| A::zero());
+            let mut a_job_slots: [A; WEIGHT_BLOCK_RINGS] = std::array::from_fn(|_| A::zero());
             for (block, block_setup) in setup.chunks(WEIGHT_BLOCK_RINGS).enumerate() {
                 let block_lo = block
                     .checked_mul(WEIGHT_BLOCK_RINGS)
@@ -497,23 +571,62 @@ where
                 let block_slots = job_slots
                     .get_mut(..block_setup.len())
                     .ok_or(AkitaError::InvalidProof)?;
-                add_window_weights(block_slots, block_lo, block_hi, groups)?;
                 // Rings with a zero weight contribute nothing.
-                for (ring, slot) in block_setup.iter().zip(block_slots) {
-                    let weight = std::mem::replace(slot, A::zero()).finish();
-                    if !weight.is_zero() {
-                        sum.add_product(weight, E::dot_base(pows, ring.coefficients()));
+                match split {
+                    ScanSplit::Total => {
+                        add_window_weights(block_slots, None, block_lo, block_hi, groups)?;
+                        for (ring, slot) in block_setup.iter().zip(block_slots) {
+                            let weight = std::mem::replace(slot, A::zero()).finish();
+                            if !weight.is_zero() {
+                                sum.add_product(weight, E::dot_base(pows, ring.coefficients()));
+                            }
+                        }
+                    }
+                    ScanSplit::ARole => {
+                        let a_block_slots = a_job_slots
+                            .get_mut(..block_setup.len())
+                            .ok_or(AkitaError::InvalidProof)?;
+                        add_window_weights(
+                            block_slots,
+                            Some(&mut *a_block_slots),
+                            block_lo,
+                            block_hi,
+                            groups,
+                        )?;
+                        for ((ring, slot), a_slot) in
+                            block_setup.iter().zip(block_slots).zip(a_block_slots)
+                        {
+                            let weight = std::mem::replace(slot, A::zero()).finish();
+                            let a_weight = std::mem::replace(a_slot, A::zero()).finish();
+                            if weight.is_zero() && a_weight.is_zero() {
+                                continue;
+                            }
+                            let dot = E::dot_base(pows, ring.coefficients());
+                            if !weight.is_zero() {
+                                sum.add_product(weight, dot);
+                            }
+                            if !a_weight.is_zero() {
+                                a_sum.add_product(a_weight, dot);
+                            }
+                        }
                     }
                 }
             }
-            Ok(acc + sum.finish())
+            Ok(acc
+                + ScanSums {
+                    rest: sum.finish(),
+                    a_role: a_sum.finish(),
+                })
         },
         |lhs, rhs| Ok(lhs + rhs)
     )
 }
 
+/// Add every group's weights at base rings `block_lo..block_hi` to
+/// `block_slots`, or their `A` weights to `a_slots` when it is given.
 fn add_window_weights<E: Field + jolt_field::Unreduced, A: ProductSum<E>>(
     block_slots: &mut [A],
+    mut a_slots: Option<&mut [A]>,
     block_lo: usize,
     block_hi: usize,
     groups: &[ScanGroup<'_, E>],
@@ -537,8 +650,17 @@ fn add_window_weights<E: Field + jolt_field::Unreduced, A: ProductSum<E>>(
             let segment_slots = block_slots
                 .get_mut(slot_start..slot_end)
                 .ok_or(AkitaError::InvalidProof)?;
+            let segment_a_slots = match a_slots.as_deref_mut() {
+                Some(a_slots) => Some(
+                    a_slots
+                        .get_mut(slot_start..slot_end)
+                        .ok_or(AkitaError::InvalidProof)?,
+                ),
+                None => None,
+            };
             add_segment_weights(
                 segment_slots,
+                segment_a_slots,
                 overlap,
                 segment,
                 group.weights,
@@ -549,6 +671,77 @@ fn add_window_weights<E: Field + jolt_field::Unreduced, A: ProductSum<E>>(
     Ok(())
 }
 
+/// The weights of base rings `lo..hi`: every role's, or with
+/// [`ScanSplit::ARole`] the `D` and `B` weights and then the `A` weights.
+type WindowWeights<E> = (Vec<E>, Option<Vec<E>>);
+
+fn window_weights<E: Field + jolt_field::Unreduced>(
+    lo: usize,
+    hi: usize,
+    groups: &[ScanGroup<'_, E>],
+    split: ScanSplit,
+) -> Result<WindowWeights<E>, AkitaError> {
+    let count = hi.checked_sub(lo).ok_or(AkitaError::InvalidProof)?;
+    let zeros = || -> Vec<CanonicalProductSum<E>> {
+        std::iter::repeat_with(CanonicalProductSum::zero)
+            .take(count)
+            .collect()
+    };
+    let finish = |slots: Vec<CanonicalProductSum<E>>| -> Vec<E> {
+        slots.into_iter().map(ProductSum::finish).collect()
+    };
+    let mut weights = zeros();
+    let a_weights = match split {
+        ScanSplit::Total => {
+            add_window_weights(&mut weights, None, lo, hi, groups)?;
+            None
+        }
+        ScanSplit::ARole => {
+            let mut a_weights = zeros();
+            add_window_weights(&mut weights, Some(&mut a_weights), lo, hi, groups)?;
+            Some(finish(a_weights))
+        }
+    };
+    Ok((finish(weights), a_weights))
+}
+
+/// `Σ_r weights[r]·⟨ring_r, pows⟩` over the rings of `buf`.
+fn contract_rings<F, E, const BASE_D: usize>(buf: &[F], pows: &[E], weights: &[E]) -> E
+where
+    F: Field,
+    E: MulBaseUnreduced<F>,
+{
+    let mut batch = WeightedRowBatch::new(pows);
+    for (ring, &weight) in buf.chunks_exact(BASE_D).zip(weights) {
+        if !weight.is_zero() {
+            batch.push(ring, weight);
+        }
+    }
+    batch.finish()
+}
+
+/// Contract a derived window with its [`window_weights`].
+fn contract_window<F, E, const BASE_D: usize>(
+    buf: &[F],
+    pows: &[E],
+    (weights, a_weights): &WindowWeights<E>,
+) -> ScanSums<E>
+where
+    F: Field,
+    E: Field + MulBaseUnreduced<F>,
+{
+    ScanSums {
+        rest: contract_rings::<F, E, BASE_D>(buf, pows, weights),
+        a_role: a_weights
+            .as_deref()
+            .map_or_else(E::zero, |a| contract_rings::<F, E, BASE_D>(buf, pows, a)),
+    }
+}
+
+fn window_is_zero<E: Field>((weights, a_weights): &WindowWeights<E>) -> bool {
+    weights.iter().all(E::is_zero) && a_weights.iter().flatten().all(E::is_zero)
+}
+
 fn evaluate_groups_fused_streaming<F, E, const BASE_D: usize>(
     plan: &SetupContributionPlan<E>,
     setup: &AkitaExpandedSetup<F>,
@@ -556,57 +749,44 @@ fn evaluate_groups_fused_streaming<F, E, const BASE_D: usize>(
     required: usize,
     base_pows: &[E],
     groups: &[ScanGroup<'_, E>],
-) -> Result<E, AkitaError>
+    split: ScanSplit,
+) -> Result<ScanSums<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
-    let mut total = E::zero();
+    let mut total = ScanSums::zero();
     if materialized_rings > 0 {
         let prefix_view = setup
             .shared_matrix()
             .ring_view::<BASE_D>(1, materialized_rings)?;
-        total += evaluate_weighted_scan(plan, &prefix_view, base_pows, groups)?;
+        total = total + evaluate_weighted_scan(plan, &prefix_view, base_pows, groups, split)?;
     }
 
-    let window_weights = |lo: usize, hi: usize| -> Result<Vec<E>, AkitaError> {
-        let count = hi.checked_sub(lo).ok_or(AkitaError::InvalidProof)?;
-        let mut weights: Vec<CanonicalProductSum<E>> =
-            std::iter::repeat_with(CanonicalProductSum::zero)
-                .take(count)
-                .collect();
-        add_window_weights(&mut weights, lo, hi, groups)?;
-        Ok(weights.into_iter().map(ProductSum::finish).collect())
-    };
     let seed = &setup.descriptor().setup_seed;
     let page_size = seed.derivation.page_field_elements();
     if !page_size.is_multiple_of(BASE_D) {
         let job_rings = SETUP_SCAN_JOB_RINGS;
         let num_jobs = (required - materialized_rings).div_ceil(job_rings);
-        total += cfg_try_fold_reduce!(
-            0..num_jobs,
-            E::zero,
-            |acc, job| {
-                let lo = materialized_rings
-                    .checked_add(job.checked_mul(job_rings).ok_or(AkitaError::InvalidProof)?)
-                    .ok_or(AkitaError::InvalidProof)?;
-                let hi = lo.saturating_add(job_rings).min(required);
-                let weights = window_weights(lo, hi)?;
-                if weights.iter().all(E::is_zero) {
-                    return Ok(acc);
-                }
-                let mut buf = vec![F::zero(); (hi - lo) * BASE_D];
-                akita_types::derive_public_matrix_range(lo * BASE_D, &mut buf, seed)?;
-                let mut batch = WeightedRowBatch::new(base_pows);
-                for (ring, weight) in buf.chunks_exact(BASE_D).zip(weights) {
-                    if !weight.is_zero() {
-                        batch.push(ring, weight);
+        total = total
+            + cfg_try_fold_reduce!(
+                0..num_jobs,
+                ScanSums::zero,
+                |acc, job| {
+                    let lo = materialized_rings
+                        .checked_add(job.checked_mul(job_rings).ok_or(AkitaError::InvalidProof)?)
+                        .ok_or(AkitaError::InvalidProof)?;
+                    let hi = lo.saturating_add(job_rings).min(required);
+                    let weights = window_weights(lo, hi, groups, split)?;
+                    if window_is_zero(&weights) {
+                        return Ok(acc);
                     }
-                }
-                Ok(acc + batch.finish())
-            },
-            |lhs, rhs| Ok(lhs + rhs)
-        )?;
+                    let mut buf = vec![F::zero(); (hi - lo) * BASE_D];
+                    akita_types::derive_public_matrix_range(lo * BASE_D, &mut buf, seed)?;
+                    Ok(acc + contract_window::<F, E, BASE_D>(&buf, base_pows, &weights))
+                },
+                |lhs, rhs| Ok(lhs + rhs)
+            )?;
         return Ok(total);
     }
 
@@ -615,17 +795,11 @@ where
     if !cursor.is_multiple_of(rings_per_page) {
         let next_aligned = (cursor / rings_per_page + 1) * rings_per_page;
         let hi = next_aligned.min(required);
-        let weights = window_weights(cursor, hi)?;
-        if !weights.iter().all(E::is_zero) {
+        let weights = window_weights(cursor, hi, groups, split)?;
+        if !window_is_zero(&weights) {
             let mut buf = vec![F::zero(); (hi - cursor) * BASE_D];
             akita_types::derive_public_matrix_range(cursor * BASE_D, &mut buf, seed)?;
-            let mut batch = WeightedRowBatch::new(base_pows);
-            for (ring, weight) in buf.chunks_exact(BASE_D).zip(weights) {
-                if !weight.is_zero() {
-                    batch.push(ring, weight);
-                }
-            }
-            total += batch.finish();
+            total = total + contract_window::<F, E, BASE_D>(&buf, base_pows, &weights);
         }
         cursor = hi;
     }
@@ -644,44 +818,46 @@ where
         let batch_width = akita_types::setup_simd_batch_width().max(1);
         let batch_rings = batch_width * rings_per_page;
         let num_batches = (required - cursor).div_ceil(batch_rings);
-        total += cfg_try_fold_reduce!(
-            0..num_batches,
-            E::zero,
-            |acc, batch_idx| {
-                let lo = cursor + batch_idx * batch_rings;
-                let hi = (lo + batch_rings).min(required);
-                let weights = window_weights(lo, hi)?;
-                if weights.iter().all(E::is_zero) {
-                    return Ok(acc);
-                }
-                #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-                if let Some(paired) = &paired {
-                    let page = start_page_base + batch_idx * batch_width;
-                    return Ok(acc
-                        + paired::contract::<F, E, BASE_D>(
-                            paired,
-                            page,
-                            rings_per_page,
-                            base_pows,
-                            &weights,
-                        ));
-                }
-                let mut buf = vec![F::zero(); (hi - lo) * BASE_D];
-                akita_types::derive_public_matrix_pages_into(
-                    start_page_base + batch_idx * batch_width,
-                    seed,
-                    &mut buf,
-                );
-                let mut batch = WeightedRowBatch::new(base_pows);
-                for (ring, weight) in buf.chunks_exact(BASE_D).zip(weights) {
-                    if !weight.is_zero() {
-                        batch.push(ring, weight);
+        total = total
+            + cfg_try_fold_reduce!(
+                0..num_batches,
+                ScanSums::zero,
+                |acc, batch_idx| {
+                    let lo = cursor + batch_idx * batch_rings;
+                    let hi = (lo + batch_rings).min(required);
+                    let weights = window_weights(lo, hi, groups, split)?;
+                    if window_is_zero(&weights) {
+                        return Ok(acc);
                     }
-                }
-                Ok(acc + batch.finish())
-            },
-            |lhs, rhs| Ok(lhs + rhs)
-        )?;
+                    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+                    if let Some(paired) = &paired {
+                        let page = start_page_base + batch_idx * batch_width;
+                        let contract = |weights: &[E]| {
+                            paired::contract::<F, E, BASE_D>(
+                                paired,
+                                page,
+                                rings_per_page,
+                                base_pows,
+                                weights,
+                            )
+                        };
+                        let (weights, a_weights) = &weights;
+                        return Ok(acc
+                            + ScanSums {
+                                rest: contract(weights),
+                                a_role: a_weights.as_deref().map_or_else(E::zero, contract),
+                            });
+                    }
+                    let mut buf = vec![F::zero(); (hi - lo) * BASE_D];
+                    akita_types::derive_public_matrix_pages_into(
+                        start_page_base + batch_idx * batch_width,
+                        seed,
+                        &mut buf,
+                    );
+                    Ok(acc + contract_window::<F, E, BASE_D>(&buf, base_pows, &weights))
+                },
+                |lhs, rhs| Ok(lhs + rhs)
+            )?;
     }
 
     Ok(total)

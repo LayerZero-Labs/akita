@@ -52,8 +52,10 @@ pub(crate) struct GroupScanPartition<E> {
     pub(crate) segments: Vec<GroupSetupSegment<E>>,
 }
 
+#[cfg(test)]
 impl<E: Clone> GroupScanPartition<E> {
-    /// This partition with only its segments' `A` terms.
+    /// This partition with only its segments' `A` terms: the reference for
+    /// the `A` share of a split scan.
     pub(crate) fn a_role(&self) -> Self {
         Self {
             required: self.required,
