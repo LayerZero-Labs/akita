@@ -167,12 +167,9 @@ fn search_fp64_dense_26() {
 #[test]
 #[ignore = "manual replay of the shipped rows"]
 fn replay_rows() {
-    use crate::generated_families::projected_l2::{
-        DENSE_REPLAY, FP64_DENSE_REPLAY, ONE_HOT_REPLAY,
-    };
+    use crate::generated_families::projected_l2::{DENSE_REPLAY, ONE_HOT_REPLAY};
     replay_row::<Fp128DenseProjectedL2>(26, &DENSE_REPLAY);
     replay_row::<Fp128OneHotProjectedL2>(30, &ONE_HOT_REPLAY);
-    replay_row::<Fp64DenseProjectedL2>(26, &FP64_DENSE_REPLAY);
 }
 
 fn linf_row<Cfg: CommitmentConfig>(num_vars: usize) {

@@ -283,24 +283,28 @@ Next-witness cells summed over levels (prover memory proxy):
   the Base column.
 
 **Projected-L2 schedule set.** The checked-in set (Architecture: schedule
-artifacts) holds one row per family, each replaying its shape through the
-planner and its audit under its family's policy: the preset's objective, B
-and D with ring dimension 32 added, an every-level placement and the
-`I32CellsSearchedRiceV1` terminal. The shapes come from the planner's replay
+artifacts) holds one row per family, under its family's policy: the preset's
+objective, B and D with ring dimension 32 added, an every-level placement and
+the `I32CellsSearchedRiceV1` terminal. The 128-bit rows replay their shapes
+through the planner and its audit; the shapes come from the planner's replay
 tables (`crates/akita-planner/src/generated_families/projected_l2.rs`), each
-within the catalog's setup on the planner's every-level offers, so each row's
-setup field elements and first direct capacity are the shipped row's. The
-64-bit row's root is the one its policy plans without a placement
-(`ReplayRoot::PolicyRoot`): the shipped row's geometry, priced on the ring-32
-L∞ table its policy names. The row replays every later fold. The one-hot
-root stores its unit source bound (Completeness: root source bound).
+within the catalog's setup. The 64-bit row is the every-level search's
+(Parameters: offered levels): projected L2 at every level, its root at
+`d_A = 512` on 8-bit inner digits. It ranks above the shape the set replayed
+before, whose root was the policy's digit-range root at `d_A = 2048` on
+16-bit inner digits (61,204 B, 1,441,792 setup field elements): the work
+term prices that root's digit-range proof over its 22,575,488 cells. A
+projected-L2 root at that ring is outside the Euclidean table (ring
+dimensions 32–512), and a projected-L2 root at a smaller ring needs the
+whole 2,097,152 setup field elements of the first direct capacity. The
+one-hot root stores its unit source bound (Completeness: root source bound).
 Modelled proof bytes and setup as the snapshot records them:
 
 | Family | Root | Proof bytes (current catalog) | Setup field elements (first direct) | Audit |
 |---|---|---|---|---|
 | `fp128_dense_projected_l2`, `2^26` | projected L2 | 60,592 (77,707) | 2,097,152 (2,097,152) | passes |
 | `fp128_onehot_projected_l2`, `2^30` | projected L2 | 59,603 (76,321) | 2,097,152 (2,097,152) | passes |
-| `fp64_dense_projected_l2`, `2^26` | the policy's, without a placement | 61,204 (75,062) | 1,441,792 (2,097,152) | passes |
+| `fp64_dense_projected_l2`, `2^26` | projected L2 | 62,300 (75,062) | 2,097,152 (2,097,152) | passes |
 
 The trusted-artifact guard accepts every row.
 
@@ -1835,17 +1839,18 @@ never reads `dev-protocol` (Invariant 2).
   `ScheduleArtifactSet` names each set's table and directory; the directory
   name is `akita_params::PROJECTED_L2_SCHEDULE_ARTIFACT_SET`, and the
   snapshot is `artifacts/schedule-catalog-projected-l2.tsv`.
-- Each row of the set replays a level-by-level shape (`DENSE_REPLAY`,
-  `ONE_HOT_REPLAY`, `FP64_DENSE_REPLAY`, a `ReplayedRow` of its family)
-  through `find_schedule_replaying` and the audit, at the family's policy,
-  its terminal on `d_A = 64`; the generator plans it as a preplanned row of
-  the family's spec, and refuses an explicit sweep of such a family.
-  `find_schedule_replaying` refuses a replayed level whose B or D ring is in
-  neither the placement nor the policy's domains, and resolves a
-  `ReplayRoot::PolicyRoot` (the 64-bit row) to the root `find_schedule`
-  plans for the key under the policy without its placement; that replay's
-  levels start at fold 1. One command regenerates the set and its snapshot,
-  in about 8 minutes on four cores, most of it the 64-bit row's policy root:
+- The 128-bit rows of the set replay a level-by-level shape (`DENSE_REPLAY`,
+  `ONE_HOT_REPLAY`, a `ReplayedRow` of its family) through
+  `find_schedule_replaying` and the audit, at the family's policy, the
+  terminal on `d_A = 64`; the generator plans each as a preplanned row of the
+  family's spec, and refuses an explicit sweep of such a family. The 64-bit
+  row is planned by `find_schedule`, the every-level search (Parameters:
+  offered levels). `find_schedule_replaying` refuses a replayed level whose B
+  or D ring is in neither the placement nor the policy's domains, and
+  resolves a `ReplayRoot::PolicyRoot` to the root `find_schedule` plans for
+  the key under the policy without its placement; that replay's levels start
+  at fold 1. One command regenerates the set and its snapshot, in about 14
+  minutes on four cores, most of it the 64-bit row's search:
   `scripts/generate-schedule-artifacts.sh --projected-l2 --catalog-snapshot artifacts/schedule-catalog-projected-l2.tsv`.
 - The CI job `test-projected-l2-drift`, beside `test-dev-protocol-drift`, runs
   the generator's tests and the planner's set-family and policy-root replay
@@ -2149,20 +2154,20 @@ cases within ±2%.
   the deterministic schedules, in which the Shifts and Filters schedules are
   byte-identical.
 - **Every-level search.** The every-level search (Parameters: offered
-  levels) is heuristic and does not yet match the set's replayed shapes. An
-  exact search, which keys each state by its predecessor's exact witness
-  bounds and keeps forms that lengthen a projected-L2 witness, chains
-  projected-L2 levels to the deepest fold level it plans and runs past 70
-  CPU-minutes per family. Under its heuristics, run on four cores with four
-  searches at once, it plans `fp128_dense_projected_l2` at 62,180 B in
-  2,008 s, `fp128_onehot_projected_l2` at 61,238 B in 831 s and
-  `fp64_dense_projected_l2` at 64,333 B in 1,063 s, against the replayed
-  60,592 B, 59,603 B and 61,204 B; the search without a placement takes 675,
-  181 and 732 s of those. With the front unbounded the one-hot row reaches
-  59,708 B, and the dense row's search runs past 10 minutes. The set's rows
-  therefore replay fixed shapes (`find_schedule_replaying`), which plan
-  without a setup budget, so the set's tables hold shapes chosen within the
-  shipped setup.
+  levels) is heuristic, and plans the 128-bit rows larger than their
+  replayed shapes. An exact search, which keys each state by its
+  predecessor's exact witness bounds and keeps forms that lengthen a
+  projected-L2 witness, chains projected-L2 levels to the deepest fold level
+  it plans and runs past 70 CPU-minutes per family. Under its heuristics, on
+  four cores with three searches at once, it plans
+  `fp128_dense_projected_l2` at 61,665 B in 1,337 s and
+  `fp128_onehot_projected_l2` at 61,036 B in 438 s, against the replayed
+  60,592 B and 59,603 B, and `fp64_dense_projected_l2` at 62,300 B in
+  906 s. A front of 8 forms per group runs the one-hot row past 19 minutes;
+  with the front unbounded it reaches 59,708 B, and the dense row's search
+  runs past 10 minutes. The 128-bit rows therefore replay fixed shapes
+  (`find_schedule_replaying`), which plan without a setup budget, so their
+  tables hold shapes chosen within the shipped setup.
 
 ## Documentation
 

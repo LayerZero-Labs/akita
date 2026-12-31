@@ -293,7 +293,8 @@ jobs:
   test-projected-l2-drift:
     name: Projected-L2 schedule artifact drift
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The 64-bit row runs the every-level search, about 15 minutes on one core.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0

@@ -133,7 +133,24 @@ fn refusal<Cfg: CommitmentConfig>(row: (CommittedGroupBatchProfile, FoldSchedule
     .to_string()
 }
 
-/// The fp64 set row's fold 2, unshifted, stores its form at an acceptance cap
+/// A `fp64_dense_projected_l2` row with a digit-range root, the one the set
+/// shipped before its every-level search planned the family: its fold 2 is
+/// unshifted, which an edit can store again at another acceptance cap.
+const FP64_DIGIT_RANGE_ROOT_ROW: &[u8] =
+    include_bytes!("fixtures/fp64_dense_projected_l2_digit_range_root.aks");
+
+/// The fixture's one row.
+fn fixture_row() -> (CommittedGroupBatchProfile, FoldSchedule) {
+    let catalog = TrustedScheduleCatalog::<Fp64DenseProjectedL2>::from_artifact_bytes(
+        FP64_DIGIT_RANGE_ROOT_ROW,
+        CHUNKING,
+    )
+    .expect("the fixture binds as trusted");
+    let row = catalog.rows().next().expect("a fixture row");
+    (row.profiles().clone(), row.schedule().clone())
+}
+
+/// The fixture row's fold 2, unshifted, stores its form at an acceptance cap
 /// raised by a thousandth, with A's response cap at the `cap_Z2` it derives.
 /// Its square-set caps grow, and with them the honest energy of the witness
 /// fold 3 reads: fold 3, consistent at its own cap, is refused as below the
@@ -141,7 +158,7 @@ fn refusal<Cfg: CommitmentConfig>(row: (CommittedGroupBatchProfile, FoldSchedule
 #[test]
 fn the_audit_refuses_a_projected_fold_below_its_honest_acceptance_cap() {
     type Cfg = Fp64DenseProjectedL2;
-    let (profiles, mut schedule) = set_row::<Cfg>();
+    let (profiles, mut schedule) = fixture_row();
     let lp = &mut schedule.recursive_folds[1].params;
     let stored = lp.projected_l2.clone().expect("a projected fold 2");
     assert!(stored.shifts.is_none());
@@ -185,7 +202,7 @@ fn the_audit_refuses_a_projected_fold_below_its_honest_acceptance_cap() {
 /// depth needs one. The fp128 dense set row's fold 4 stores `ê` and `t̂` at 33
 /// digits of radix `2^4`, one past the field decomposition, and shifts both;
 /// with its `ê` shift dropped, `ê` lies outside the field decomposition. The
-/// fp64 set row's fold 2 stores `ê` at its canonical 16 digits of radix `2^4`;
+/// fixture row's fold 2 stores `ê` at its canonical 16 digits of radix `2^4`;
 /// shifted there, `ê` holds one digit too few.
 #[test]
 fn the_audit_admits_a_carry_plane_only_where_a_shift_needs_it() {
@@ -208,7 +225,7 @@ fn the_audit_admits_a_carry_plane_only_where_a_shift_needs_it() {
         "{unshifted}"
     );
 
-    let (profiles, mut schedule) = set_row::<Fp64DenseProjectedL2>();
+    let (profiles, mut schedule) = fixture_row();
     let fold_two = &mut schedule.recursive_folds[1].params;
     assert_eq!(fold_two.open().digits, GadgetDigits::new(4, 16));
     fold_two.projected_l2.as_mut().unwrap().shifts.opening = true;
@@ -219,10 +236,10 @@ fn the_audit_admits_a_carry_plane_only_where_a_shift_needs_it() {
     );
 }
 
-/// The fp64 set row's levels from fold 3 on open by evaluation trace and
-/// commit their source by the tensor subfield projection of the extension's
-/// coordinates, each reading a projected-L2 witness past the packed cells
-/// but within the prover's `I16` cells.
+/// The fp64 set row's levels that open by evaluation trace commit their
+/// source by the tensor subfield projection of the extension's coordinates,
+/// each reading a projected-L2 witness past the packed cells but within the
+/// prover's `I16` cells.
 #[test]
 fn the_fp64_set_rows_tensor_levels_read_wide_i16_witnesses() {
     let (_, schedule) = set_row::<Fp64DenseProjectedL2>();
@@ -232,7 +249,13 @@ fn the_fp64_set_rows_tensor_levels_read_wide_i16_witnesses() {
     let readers: Vec<usize> = (0..schedule.recursive_folds.len())
         .filter(|&fold| schedule.recursive_folds[fold].params.source_encoding == tensor)
         .collect();
-    assert_eq!(readers, [2, 3, 4, 5]);
+    let traced: Vec<usize> = (0..schedule.recursive_folds.len())
+        .filter(|&fold| {
+            schedule.recursive_folds[fold].params.opening_method() == OpeningMethod::EvaluationTrace
+        })
+        .collect();
+    assert!(!readers.is_empty());
+    assert_eq!(readers, traced);
     for fold in readers {
         let lp = &schedule.recursive_folds[fold].params;
         assert_eq!(lp.opening_method(), OpeningMethod::EvaluationTrace);
