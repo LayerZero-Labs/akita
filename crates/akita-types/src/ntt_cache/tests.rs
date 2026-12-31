@@ -150,33 +150,65 @@ fn dense_i8_exact_ifma52_requires_q128_tail_capacity() {
         .with_prime_modulus(q128_primes()[0].p as u128)
         .max_safe_width_for_modulus(512, q128, 64)
         .expect("hybrid IFMA capacity");
-    assert!(dense_i8_exact_ifma52_is_profitable(
+    assert!(dense_i8_exact_is_profitable(
         q128,
         512,
+        1,
         base_max + 1,
         64,
         true,
     ));
-    assert!(!dense_i8_exact_ifma52_is_profitable(
+    assert!(!dense_i8_exact_is_profitable(
         q128,
         512,
+        1,
         hybrid_max + 1,
         64,
         true,
     ));
-    assert!(!dense_i8_exact_ifma52_is_profitable(
-        q128,
-        512,
-        base_max + 1,
-        64,
-        false,
-    ));
-    assert!(!dense_i8_exact_ifma52_is_profitable(
+    assert!(!dense_i8_exact_is_profitable(
         SisModulusProfileId::Q64Offset59.modulus(),
         512,
+        1,
         19_456,
         64,
         true,
+    ));
+}
+
+/// Without IFMA52 a q128 dense row takes the exact path exactly where two
+/// small primes hold a limb split whose per-column cost, two primes each
+/// transforming the column once (six dots) and multiplying it into
+/// `count·rows` limb rows, is below the six-prime q128 base's `6 + rows`
+/// dots per prime: at one row every split up to 14 limbs, and at four rows
+/// only splits below six limbs. The 64-bit field never does.
+#[test]
+fn portable_dense_i8_exact_follows_the_limb_split_cost() {
+    let q128 = SisModulusProfileId::Q128Offset6A23801F.modulus();
+    let limb_primes = CrtCapacity::portable_limb_primes(512).expect("Q32 limb primes at d = 512");
+    for (width, rhs_abs_bound) in [(4_096, 128), (512, 4), (2_048, 128), (16_384, 128)] {
+        let split = limb_primes.exact_limb_split(width, 512, q128, rhs_abs_bound);
+        for rows in [1, 2, 4, 8] {
+            // Half prime-row dots: 2 limb primes against 6 base primes.
+            let expected =
+                split.is_some_and(|split| 2 * 2 * (6 + rows * split.count) < 2 * 6 * (6 + rows));
+            assert_eq!(
+                dense_i8_exact_is_profitable(q128, 512, rows, width, rhs_abs_bound, false),
+                expected,
+                "width {width}, bound {rhs_abs_bound}, {rows} rows, split {split:?}"
+            );
+        }
+    }
+    assert!(dense_i8_exact_is_profitable(
+        q128, 512, 1, 4_096, 128, false
+    ));
+    assert!(!dense_i8_exact_is_profitable(
+        SisModulusProfileId::Q64Offset59.modulus(),
+        512,
+        1,
+        4_096,
+        128,
+        false,
     ));
 }
 

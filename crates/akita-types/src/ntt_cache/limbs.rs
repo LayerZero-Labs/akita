@@ -7,13 +7,13 @@
 //! one transform and `R` dots per field-sized CRT prime. The field result is
 //! `sum_l 2^(b*l) * y_l`, where `y_l` is the exact integer product of limb `l`.
 
-use super::exact::{ifma52_cache_enabled, I32_TRANSFORM_DOTS, IFMA52_TRANSFORM_DOTS};
+use super::exact::{ifma52_cache_enabled, IFMA52_TRANSFORM_DOTS};
 use super::*;
 use akita_algebra::ntt::ExactLimbSplit;
 use jolt_field::{cfg_chunks, cfg_into_iter};
 
 /// CRT primes per limb accumulation.
-const LIMB_PRIMES: usize = 2;
+pub(super) const LIMB_PRIMES: usize = 2;
 /// Matrix columns split and transformed per parallel preparation task.
 const PREPARE_TILE_COLUMNS: usize = 16;
 
@@ -116,12 +116,11 @@ impl LimbCandidate {
 
     /// Per-column cost over `rows` output rows, in half prime-row dots.
     pub(super) fn cost(self, rows: usize) -> usize {
-        let transform = if self.ifma {
-            IFMA52_TRANSFORM_DOTS
+        if self.ifma {
+            2 * LIMB_PRIMES * (IFMA52_TRANSFORM_DOTS + rows * self.split.count)
         } else {
-            I32_TRANSFORM_DOTS
-        };
-        2 * LIMB_PRIMES * (transform + rows * self.split.count)
+            super::exact::portable_limb_cost(self.split.count, rows)
+        }
     }
 
     /// Build the limb primes' transform tables.

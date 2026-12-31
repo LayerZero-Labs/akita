@@ -298,38 +298,55 @@ pub fn centered_quotient_requires_i16_tail(
         })
 }
 
-fn dense_i8_exact_ifma52_is_profitable(
+fn dense_i8_exact_is_profitable(
     field_modulus: u128,
     ring_dimension: usize,
+    rows: usize,
     width: usize,
     rhs_abs_bound: u64,
     ifma52_cache_enabled: bool,
 ) -> bool {
-    if field_modulus <= Q64_MODULUS as u128 || !ifma52_cache_enabled {
+    if field_modulus <= Q64_MODULUS as u128 {
         return false;
     }
-    let capacity = CrtCapacity::from_prime_moduli(IFMA52_PRIMES.map(u128::from));
-    !capacity.supports_modulus(width, ring_dimension, field_modulus, rhs_abs_bound)
-        && capacity
-            .with_prime_modulus(q128_primes()[0].p as u128)
-            .supports_modulus(width, ring_dimension, field_modulus, rhs_abs_bound)
+    if ifma52_cache_enabled {
+        let capacity = CrtCapacity::from_prime_moduli(IFMA52_PRIMES.map(u128::from));
+        return !capacity.supports_modulus(width, ring_dimension, field_modulus, rhs_abs_bound)
+            && capacity
+                .with_prime_modulus(q128_primes()[0].p as u128)
+                .supports_modulus(width, ring_dimension, field_modulus, rhs_abs_bound);
+    }
+    // Without IFMA52 the chunked kernel transforms every column under the
+    // q128 base, which the exact path replaces by a limb split over two small
+    // primes wherever one fits and costs less.
+    CrtCapacity::portable_limb_primes(ring_dimension)
+        .and_then(|capacity| {
+            capacity.exact_limb_split(width, ring_dimension, field_modulus, rhs_abs_bound)
+        })
+        .is_some_and(|split| {
+            exact::portable_limb_cost(split.count, rows) < exact::portable_q128_cost(false, rows)
+        })
 }
 
-/// Whether a dense signed-i8 commitment should use one exact AVX-512 IFMA52
-/// accumulation instead of bounded portable CRT chunks.
+/// Whether a dense signed-i8 commitment of `rows` output rows should take
+/// the exact signed-i16 accumulation instead of bounded CRT chunks.
 ///
-/// This selects only q128 rows that need an exactness tail for a complete
-/// IFMA52 accumulation. AVX2, NEON, scalar execution, and rows that fit the
-/// three base IFMA52 limbs retain the chunked i8 kernel.
-pub fn dense_i8_commit_prefers_exact_ifma52(
+/// With AVX-512 IFMA52 this selects the q128 rows that need an exactness
+/// tail for a complete IFMA52 accumulation. Elsewhere it selects the q128
+/// rows whose exact limb split costs less than the q128 base, by the exact
+/// cache planner's per-column cost. Every other row keeps the chunked i8
+/// kernel.
+pub fn dense_i8_commit_prefers_exact(
     field_modulus: u128,
     ring_dimension: usize,
+    rows: usize,
     width: usize,
     rhs_abs_bound: u64,
 ) -> bool {
-    dense_i8_exact_ifma52_is_profitable(
+    dense_i8_exact_is_profitable(
         field_modulus,
         ring_dimension,
+        rows,
         width,
         rhs_abs_bound,
         ifma52_cache_enabled_for_ring_dimension(ring_dimension),
