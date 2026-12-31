@@ -290,13 +290,13 @@ through the planner and its audit; the shapes come from the planner's replay
 tables (`crates/akita-planner/src/generated_families/projected_l2.rs`), each
 within the catalog's setup. The 64-bit row is the every-level search's
 (Parameters: offered levels): projected L2 at every level, its root at
-`d_A = 512` on 8-bit inner digits. It ranks above the shape the set replayed
-before, whose root was the policy's digit-range root at `d_A = 2048` on
-16-bit inner digits (61,204 B, 1,441,792 setup field elements): the work
-term prices that root's digit-range proof over its 22,575,488 cells. A
-projected-L2 root at that ring is outside the Euclidean table (ring
-dimensions 32–512), and a projected-L2 root at a smaller ring needs the
-whole 2,097,152 setup field elements of the first direct capacity. The
+`d_A = 512` on 8-bit inner digits. The row the set replayed before kept
+the policy's digit-range root at `d_A = 2048` on 16-bit inner digits
+(61,204 B, 1,441,792 setup field elements), which ranks above it; the set
+holds a schedule whose every level, the root included, takes its
+projected-L2 form. A projected-L2 root at `d_A = 2048` is outside the
+Euclidean table (ring dimensions 32–512), and one at a smaller ring needs
+the whole 2,097,152 setup field elements of the first direct capacity. The
 one-hot root stores its unit source bound (Completeness: root source bound).
 Modelled proof bytes and setup as the snapshot records them:
 
@@ -2159,11 +2159,12 @@ cases within ±2%.
   predecessor's exact witness bounds and keeps forms that lengthen a
   projected-L2 witness, chains projected-L2 levels to the deepest fold level
   it plans and runs past 70 CPU-minutes per family. Under its heuristics, on
-  four cores with three searches at once, it plans
-  `fp128_dense_projected_l2` at 61,665 B in 1,337 s and
-  `fp128_onehot_projected_l2` at 61,036 B in 438 s, against the replayed
+  four cores with three planner runs at once, it plans
+  `fp128_dense_projected_l2` at 61,665 B in 2,130 s and
+  `fp128_onehot_projected_l2` at 61,036 B in 651 s, against the replayed
   60,592 B and 59,603 B, and `fp64_dense_projected_l2` at 62,300 B in
-  906 s. A front of 8 forms per group runs the one-hot row past 19 minutes;
+  1,375 s, every level projected L2. A front of 8 forms per group runs the
+  one-hot row past 19 minutes;
   with the front unbounded it reaches 59,708 B, and the dense row's search
   runs past 10 minutes. The 128-bit rows therefore replay fixed shapes
   (`find_schedule_replaying`), which plan without a setup budget, so their

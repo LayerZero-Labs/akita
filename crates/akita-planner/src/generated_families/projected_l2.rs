@@ -2,10 +2,10 @@
 //! projected-L2 schedule set ([`super::ScheduleArtifactSet::ProjectedL2`]) and
 //! the level-by-level shapes their rows replay.
 //!
-//! The every-level search, a heuristic one, plans the 64-bit dense row,
-//! whose schedule is projected-L2 at every level, root included, and ranks
-//! above the replayed shape the family shipped before. It does not yet plan
-//! the 128-bit rows as well as their shapes, so each of those is planned by
+//! The every-level search, a heuristic one, plans the 64-bit dense row, the
+//! best schedule it finds that is projected-L2 at every level, root
+//! included. It does not yet plan the 128-bit rows as well as their shapes,
+//! so each of those is planned by
 //! replaying its shape through the planner and its audit
 //! ([`crate::find_schedule_replaying`]) under its family's policy: every
 //! replayed fold takes its projected-L2 form, and the terminal follows the

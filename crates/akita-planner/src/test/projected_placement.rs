@@ -110,11 +110,10 @@ fn a_required_projected_level_is_admitted_and_fits_the_prover() {
     ResolvedScheduleRow::try_new(profiles, schedule, &policy).unwrap();
 }
 
-/// A placement only adds candidates, so the planned schedule needs no more
-/// first direct setup and no more proof bytes than the one planned without
-/// it, and is never worse under the policy's selection objective than the
-/// best one with the placed level required, which shows the shape has a
-/// projected-L2 candidate.
+/// A placement only adds candidates, so the planned schedule is never worse
+/// under the policy's selection objective than the one planned without it,
+/// nor than the best one with the placed level required, which shows the
+/// shape has a projected-L2 candidate.
 #[test]
 fn opting_in_to_a_projected_level_never_worsens_the_objective() {
     if !plans_projected_levels() {
@@ -148,21 +147,7 @@ fn opting_in_to_a_projected_level_never_worsens_the_objective() {
         ProjectedL2Route::Required(crate::schedule_params::ProjectedL2Suffix::Searched),
     );
     assert!(projected);
-    // A placement prices norm-check work a policy without one does not
-    // (`norm_check_work_elements`), so the plan without it is compared on the
-    // coordinates both price alike.
-    let setup_and_bytes = |objective| match objective {
-        crate::schedule_params::CompleteObjectiveBound::SetupFirst {
-            first_direct_setup_capacity,
-            proof_bytes,
-            ..
-        } => (first_direct_setup_capacity, proof_bytes),
-        other => panic!("a setup-first objective, not {other:?}"),
-    };
-    assert!(
-        setup_and_bytes(opted_in) <= setup_and_bytes(opted_out),
-        "{opted_in:?} > {opted_out:?}"
-    );
+    assert!(opted_in <= opted_out, "{opted_in:?} > {opted_out:?}");
     assert!(opted_in <= required, "{opted_in:?} > {required:?}");
 }
 
