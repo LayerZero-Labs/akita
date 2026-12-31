@@ -1845,8 +1845,9 @@ never reads `dev-protocol` (Invariant 2).
   family's spec, and refuses an explicit sweep of such a family. The 64-bit
   row is planned by `find_schedule`, the every-level search (Parameters:
   offered levels). `find_schedule_replaying` refuses a replayed level whose B
-  or D ring is in neither the placement nor the policy's domains. One command regenerates the set and its snapshot, in about 14
-  minutes on four cores, most of it the 64-bit row's search:
+  or D ring is in neither the placement nor the policy's domains. One command regenerates the set and its snapshot, in about 15
+  minutes, most of it the 64-bit row's search (917 s on one core, measured by
+  `cargo run --release -p akita-planner --features catalog-gen,projected-l2 --example projected_l2_replay -- --search fp64-dense 26`):
   `scripts/generate-schedule-artifacts.sh --projected-l2 --catalog-snapshot artifacts/schedule-catalog-projected-l2.tsv`.
 - The CI job `test-projected-l2-drift`, beside `test-dev-protocol-drift`, runs
   the generator's tests and the planner's set-family tests; runs the trusted-artifact guard on the set (`trusted_schedule_artifact`
