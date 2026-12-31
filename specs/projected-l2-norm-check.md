@@ -2156,11 +2156,12 @@ cases within ±2%.
   bounds and keeps forms that lengthen a projected-L2 witness, chains
   projected-L2 levels to the deepest fold level it plans and runs past 70
   CPU-minutes per family. Under its heuristics, run on four cores with four
-  searches at once, it plans `fp128_onehot_projected_l2` at 61,238 B in
-  831 s and `fp64_dense_projected_l2` at 64,333 B in 1,063 s, against the
-  replayed 59,603 B and 61,204 B; most of the 64-bit row's time is its
-  search without a placement. With the front unbounded the one-hot row
-  reaches 59,708 B, and the dense row runs past 10 minutes. The set's rows
+  searches at once, it plans `fp128_dense_projected_l2` at 62,180 B in
+  2,008 s, `fp128_onehot_projected_l2` at 61,238 B in 831 s and
+  `fp64_dense_projected_l2` at 64,333 B in 1,063 s, against the replayed
+  60,592 B, 59,603 B and 61,204 B; the search without a placement takes 675,
+  181 and 732 s of those. With the front unbounded the one-hot row reaches
+  59,708 B, and the dense row's search runs past 10 minutes. The set's rows
   therefore replay fixed shapes (`find_schedule_replaying`), which plan
   without a setup budget, so the set's tables hold shapes chosen within the
   shipped setup.
