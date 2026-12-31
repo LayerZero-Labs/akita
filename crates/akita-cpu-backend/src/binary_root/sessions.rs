@@ -120,7 +120,7 @@ where
 /// rows, which may span lane boundaries.
 const ROOT_PROFILE_BLOCK_BITS: usize = 8;
 
-impl<E: Field + Fold> StructuredRelationWeights<E> for RootWeightProfiles<E> {
+impl<E: Field + Fold + 'static> StructuredRelationWeights<E> for RootWeightProfiles<E> {
     fn len(&self) -> usize {
         RootWeightProfiles::len(self)
     }
