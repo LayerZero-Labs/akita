@@ -781,26 +781,15 @@ pub fn embed_subfield<F: Field, const D: usize, const K: usize>(
     _params: SubfieldParams<D, K>,
     coords: &[F; K],
 ) -> CyclotomicRing<F, D> {
+    let step = D / (2 * K);
     let mut out = [F::zero(); D];
-    embed_subfield_into(coords, D / 2 / K, &mut out);
-    CyclotomicRing::from_coefficients(out)
-}
-
-/// Write iota in the theta basis. Both callers validate m = s / (2k) > 0
-/// and the coordinate count before entering this kernel.
-pub(crate) fn embed_subfield_into<F: Field>(coords: &[F], m: usize, out: &mut [F]) {
-    out.fill(F::zero());
-    let mut slots = out.iter_mut().step_by(m);
-    for (b, &coefficient) in coords.iter().enumerate() {
-        if let Some(low) = slots.next() {
-            *low = coefficient;
-        }
-        if b != 0 {
-            if let Some(high) = slots.next_back() {
-                *high = -coefficient;
-            }
-        }
+    out[0] = coords[0];
+    for j in 1..K {
+        let cj = coords[j];
+        out[j * step] = cj;
+        out[D - j * step] = -cj;
     }
+    CyclotomicRing::from_coefficients(out)
 }
 
 fn push_unique(values: &mut Vec<usize>, value: usize) {

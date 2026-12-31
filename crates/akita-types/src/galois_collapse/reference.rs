@@ -11,6 +11,7 @@ use crate::FpExtEncoding;
 /// One (claim, block) pair. The rows of f run over (x,a), with a fastest.
 pub struct Pair<F> {
     pub f: Vec<Vec<F>>,
+    /// Fold challenge c_i(Y) in S, in increasing degree.
     pub c: Vec<F>,
 }
 
@@ -30,11 +31,7 @@ pub struct GroupResult<F, E> {
     /// The form `<lambda*, U*>` evaluated without interpolation.
     pub direct: E,
     pub lambda_star: Vec<E>,
-    pub p: Vec<Vec<E>>,
     pub e: Vec<Vec<F>>,
-    /// sum_j iota(T_kappa(p_(i,j))) Y^j, independently of lambda*.
-    pub e_from_p: Vec<Vec<F>>,
-    pub u: Vec<E>,
     /// omega_r(j) = P(V_r Y^j), in branch-major order.
     pub omega: Vec<Vec<E>>,
     /// Omega(i,j), in pair-major order.
@@ -53,7 +50,6 @@ pub struct Fold<F, E> {
     pub v: E,
     /// `M[r][r']` from the dense branch forms.
     pub matrix: Vec<Vec<E>>,
-    pub diagonal: Vec<E>,
     pub message: Vec<E>,
     pub kappa: Vec<E>,
     /// The form `<lambda*, U*>` evaluated without interpolation.
@@ -107,9 +103,12 @@ pub(super) struct Ring<F, E> {
 impl<F: Field, E: FpExtEncoding<F>> Ring<F, E> {
     pub(super) fn new(s: usize) -> Result<Self, AkitaError> {
         let k = E::DEGREE;
-        let two_k = checked::product([2, k]).ok_or_else(invalid)?;
+        if !matches!(k, 2 | 4) {
+            return Err(invalid());
+        }
+        let two_k = 2 * k;
         let m = checked::exact_div(s, two_k)
-            .filter(|_| s.is_power_of_two() && k > 1 && k.is_power_of_two())
+            .filter(|_| s.is_power_of_two())
             .ok_or_else(invalid)?;
         let mut theta = Vec::new();
         let mut dual = Vec::new();
@@ -184,7 +183,7 @@ impl<F: Field, E: FpExtEncoding<F>> Ring<F, E> {
 }
 
 /// Evaluate the basis polynomials by multiplying individual ratios in E.
-pub(super) fn lagrange<E: Field>(count: usize, t: E) -> Result<Vec<E>, AkitaError> {
+fn lagrange<E: Field>(count: usize, t: E) -> Result<Vec<E>, AkitaError> {
     (0..count)
         .map(|i| {
             let mut result = E::one();
@@ -206,14 +205,6 @@ pub(super) fn h<E: Field>(matrix: &[Vec<E>], t: E) -> Result<E, AkitaError> {
         .zip(&weights)
         .map(|(row, &l)| l * row.iter().zip(&weights).map(|(&m, &r)| m * r).sum::<E>())
         .sum())
-}
-
-pub(super) fn t_kappa<F: Field, E: ExtField<F>>(x: E, kappa: &[E]) -> E {
-    kappa
-        .iter()
-        .enumerate()
-        .map(|(r, &w)| w * x.frobenius_inv_pow(r))
-        .sum()
 }
 
 /// Multiply c_i(X^rho) F_(i,x)(X) in the full A ring, then read out
@@ -285,16 +276,12 @@ impl<F: Field, E: FpExtEncoding<F>> Group<F, E> {
             .flat_map(|&g| wb.iter().map(move |&b| g * b))
             .collect();
         let mut v = E::zero();
-        let mut p = Vec::new();
         for (pair, &batch) in self.pairs.iter().zip(&u) {
-            let mut partial = vec![E::zero(); s];
             for (row, &w) in pair.f.iter().zip(&weights) {
-                for ((slot, &f), &tail_weight) in partial.iter_mut().zip(row).zip(&wt) {
-                    *slot += w.mul_base(f);
+                for (&f, &tail_weight) in row.iter().zip(&wt) {
                     v += (batch * w * tail_weight).mul_base(f);
                 }
             }
-            p.push(partial);
         }
 
         let mut inners = Vec::new();
@@ -344,15 +331,6 @@ impl<F: Field, E: FpExtEncoding<F>> Group<F, E> {
         }
         let e = ring.openings(&lambda_star, &self.pairs)?;
         let direct = ring.form(&e, &u_star)?;
-        let mut e_from_p = Vec::new();
-        for partial in &p {
-            let mut collapsed = vec![F::zero(); s];
-            for (j, &x) in partial.iter().enumerate() {
-                let term = ring.iota(t_kappa::<F, E>(x, kappa));
-                add(&mut collapsed, &mul(&term, &ring.monomial(j, false)?)?);
-            }
-            e_from_p.push(collapsed);
-        }
         let z = folded_source(&self.pairs, wm.len(), wp.len(), s)?;
         let mut difference = vec![F::zero(); checked::product([2, s]).ok_or_else(invalid)?];
         for (pair, opening) in self.pairs.iter().zip(&e) {
@@ -372,10 +350,7 @@ impl<F: Field, E: FpExtEncoding<F>> Group<F, E> {
             matrix,
             direct,
             lambda_star,
-            p,
             e,
-            e_from_p,
-            u,
             omega,
             scalar_weights,
             z,
@@ -387,31 +362,11 @@ impl<F: Field, E: FpExtEncoding<F>> Group<F, E> {
 }
 
 impl<F: Field, E: FpExtEncoding<F>> Fold<F, E> {
-    /// Derive the omitted diagonal entry and interpolate v* from a message.
-    pub fn verify_message(&self, message: &[E], tau: E) -> Result<(E, E), AkitaError> {
-        let k = E::DEGREE;
-        let sent = k.checked_sub(1).filter(|&n| n > 0).ok_or_else(invalid)?;
-        check_len(
-            message.len(),
-            checked::product([2, sent]).ok_or_else(invalid)?,
-        )?;
-        let (diagonal, extra) = message.split_at_checked(sent).ok_or_else(invalid)?;
-        let known: E = diagonal
-            .iter()
-            .enumerate()
-            .map(|(r, &a)| a.frobenius_pow(r))
-            .sum();
-        let last = (self.v - known).frobenius_inv_pow(sent);
-        let values = diagonal
-            .iter()
-            .copied()
-            .chain([last])
-            .chain(extra.iter().copied());
-        let weights = lagrange(checked::sum([message.len(), 1]).ok_or_else(invalid)?, tau)?;
-        Ok((last, values.zip(weights).map(|(y, w)| y * w).sum()))
-    }
-
     /// Sum the group forms before evaluating H or constructing the message.
+    ///
+    /// # Errors
+    /// Rejects an empty fold, inconsistent group dimensions, unsupported
+    /// degrees, invalid basis domains or noninvertible denominators.
     pub fn evaluate(
         inputs: &[Group<F, E>],
         mode: BasisMode,
@@ -419,10 +374,9 @@ impl<F: Field, E: FpExtEncoding<F>> Fold<F, E> {
         alpha: E,
     ) -> Result<Self, AkitaError> {
         let k = E::DEGREE;
-        if inputs.is_empty() || k <= 1 || !k.is_power_of_two() {
+        if inputs.is_empty() || !matches!(k, 2 | 4) {
             return Err(invalid());
         }
-        let count = checked::product([2, k]).ok_or_else(invalid)? - 1;
         let kappa = lagrange(k, tau)?;
         let mut matrix = vec![vec![E::zero(); k]; k];
         let mut groups = Vec::new();
@@ -437,20 +391,17 @@ impl<F: Field, E: FpExtEncoding<F>> Fold<F, E> {
             }
             groups.push(group);
         }
-        let diagonal = matrix
-            .iter()
-            .enumerate()
-            .map(|(r, row)| row.get(r).copied().ok_or_else(invalid))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut message: Vec<_> = diagonal.iter().take(k - 1).copied().collect();
-        for n in k..count {
+        let mut message = Vec::with_capacity(2 * k - 2);
+        for (r, row) in matrix.iter().take(k - 1).enumerate() {
+            message.push(*row.get(r).ok_or_else(invalid)?);
+        }
+        for n in k..2 * k - 1 {
             message.push(h(&matrix, E::from_u64(n as u64))?);
         }
         Ok(Self {
             groups,
             v,
             matrix,
-            diagonal,
             message,
             kappa,
             direct,
