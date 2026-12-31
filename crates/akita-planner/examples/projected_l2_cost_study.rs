@@ -387,27 +387,23 @@ fn variants(
     let dims = base.dimensions;
     for inner in [64, 128, 256, 512, 1024] {
         if inner != dims.inner {
-            for scale in [1.0f64] {
-                let positions = ((base.positions_per_block.unwrap_or(256) as f64)
-                    * (dims.inner as f64 / inner as f64)
-                    * scale) as usize;
-                if positions >= 16 {
-                    push(ReplayLevel {
-                        dimensions: CommitmentRingDims {
-                            inner,
-                            outer: dims.outer.min(inner),
-                            opening: dims.opening.min(inner),
-                        },
-                        positions_per_block: Some(positions),
-                        opening: match base.opening {
-                            ReplayOpening::CoefficientPacking(s) => {
-                                ReplayOpening::CoefficientPacking(s.min(inner))
-                            }
-                            other => other,
-                        },
-                        ..base
-                    });
-                }
+            let positions = base.positions_per_block.unwrap_or(256) * dims.inner / inner;
+            if positions >= 16 {
+                push(ReplayLevel {
+                    dimensions: CommitmentRingDims {
+                        inner,
+                        outer: dims.outer.min(inner),
+                        opening: dims.opening.min(inner),
+                    },
+                    positions_per_block: Some(positions),
+                    opening: match base.opening {
+                        ReplayOpening::CoefficientPacking(s) => {
+                            ReplayOpening::CoefficientPacking(s.min(inner))
+                        }
+                        other => other,
+                    },
+                    ..base
+                });
             }
         }
     }
@@ -652,6 +648,15 @@ fn run<R: Row>(constraint_name: &str, threads: usize) -> Result<Value, String> {
             break;
         }
     }
+    let closest = (score(&best).0 > 0).then(|| {
+        json!({
+            "violation": score(&best).0,
+            "proof_bytes": best.proof_bytes,
+            "setup": best.setup_fields,
+            "replay": format!("{:?}", best.levels),
+            "schedule": schedule_report(&best.schedule, R::NUM_VARS),
+        })
+    });
     let best = (score(&best).0 == 0).then_some(best);
     let shipped_bytes = shipped.proof_bytes;
     Ok(json!({
@@ -665,6 +670,7 @@ fn run<R: Row>(constraint_name: &str, threads: usize) -> Result<Value, String> {
             "schedule": schedule_report(&catalog, R::NUM_VARS)},
         "shipped": {"proof_bytes": shipped_bytes, "setup": shipped.setup_fields,
             "schedule": schedule_report(&shipped.schedule, R::NUM_VARS)},
+        "closest": closest,
         "best": best.map(|b| json!({
             "proof_bytes": b.proof_bytes,
             "vs_shipped": b.proof_bytes as f64 / shipped_bytes as f64 - 1.0,
