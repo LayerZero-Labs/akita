@@ -169,6 +169,7 @@ impl CommitmentExecutionPlan {
         let domain = signed_commit_domain(
             self.inner_modulus_profile(),
             plan.ring_dimension,
+            plan.n_a,
             width,
             plan.log_basis_inner,
             source,

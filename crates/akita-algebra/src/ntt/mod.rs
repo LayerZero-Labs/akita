@@ -23,7 +23,8 @@ pub mod tables;
 pub(crate) use batched_four_point_policy::batched_four_point_eligible;
 pub use butterfly::NttTwiddles;
 pub use crt::{
-    exact_product_fits_portably, CrtCapacity, ExactLimbSplit, GarnerData, LimbQ, RADIX_BITS,
+    exact_product_fits_portably, portable_exact_limb_split, CrtCapacity, ExactLimbSplit,
+    GarnerData, LimbQ, RADIX_BITS,
 };
 pub use digit_validation::i16_values_in_balanced_range;
 pub use plan::NttKernelPlan;
