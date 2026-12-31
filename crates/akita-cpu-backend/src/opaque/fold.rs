@@ -285,6 +285,16 @@ impl<F: Field> CpuAcceptedFold<F> {
         // projected-L2 response can leave `i8`. A response whose range keeps
         // every digit in `i8` is generated straight into the packed store,
         // the cells the `i16` path would narrow it to.
+        let span = tracing::info_span!(
+            "emit_z_planes",
+            ring_dimension = D,
+            rows = rows.len(),
+            num_digits_fold,
+            log_basis,
+            promotes = builder.promotes(),
+            wide = tracing::field::Empty,
+        )
+        .entered();
         let wide = builder.promotes() && {
             let (min, max) = cfg_fold_reduce!(
                 0..rows.len(),
@@ -296,15 +306,13 @@ impl<F: Field> CpuAcceptedFold<F> {
             );
             !response_planes_fit_i8(min, max, log_basis, num_digits_fold, shift)
         };
+        span.record("wide", wide);
         if wide {
-            let mut planes = vec![[0i16; D]; plane_count];
-            cfg_iter!(rows)
-                .zip(cfg_chunks_mut!(&mut planes, num_digits_fold))
-                .for_each(|(row, planes)| {
-                    record(decompose_response_planes(row, planes, log_basis, shift))
-                });
+            let generate = |row: &[i32; D], planes: &mut [[i16; D]]| {
+                record(decompose_response_planes(row, planes, log_basis, shift));
+            };
+            builder.write_generated_i16_planes(range.start, rows, num_digits_fold, generate)?;
             if !overflow.into_inner() {
-                builder.write_i16_at(range.start, planes.as_flattened())?;
                 return Ok(response_shift);
             }
         } else {

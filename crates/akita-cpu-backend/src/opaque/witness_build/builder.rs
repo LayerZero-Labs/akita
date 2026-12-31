@@ -4,8 +4,9 @@ use crate::sources::packed_digits::PackedSignedDigitWriter;
 use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_error::AkitaError;
 use akita_params::{WitnessCoeffBound, PROVER_CAPACITY};
+use jolt_field::solinas::parallel::*;
 
-/// Stack buffer through which an `i16` write narrows into the packed writer.
+/// Digits a promotion widens from the packed store per task.
 const NARROW_CHUNK: usize = 4096;
 
 /// Writes a recursive witness in physical order into the narrowest store
@@ -92,43 +93,6 @@ impl CpuRecursiveWitnessBuilder {
         self.promotes
     }
 
-    /// Writes `values`, promoting the store when one leaves the packed range:
-    /// the response digits `ẑ` of a projected-L2 level whose bound leaves it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AkitaError::InvalidInput`] when a value leaves the packed
-    /// range of a witness whose bound keeps it packed, and the errors of
-    /// [`Self::write_at`].
-    pub(crate) fn write_i16_at(&mut self, start: usize, values: &[i16]) -> Result<(), AkitaError> {
-        if let BuilderCells::Packed(writer) = &mut self.cells {
-            if values.iter().all(|&value| i8::try_from(value).is_ok()) {
-                let mut narrow = [0i8; NARROW_CHUNK];
-                for (index, chunk) in values.chunks(NARROW_CHUNK).enumerate() {
-                    for (digit, &value) in narrow.iter_mut().zip(chunk) {
-                        *digit = value as i8;
-                    }
-                    writer.write_at(start + index * NARROW_CHUNK, &narrow[..chunk.len()])?;
-                }
-                return Ok(());
-            }
-            if !self.promotes {
-                return Err(AkitaError::InvalidInput(
-                    "a witness value leaves the packed range its bound declares".into(),
-                ));
-            }
-            self.promote()?;
-        }
-        let BuilderCells::I16 { cells, position } = &mut self.cells else {
-            return Err(AkitaError::Internal(
-                "a promoted recursive witness writer holds packed digits".into(),
-            ));
-        };
-        i16_destination(cells, *position, start, values.len())?.copy_from_slice(values);
-        *position = start + values.len();
-        Ok(())
-    }
-
     /// Generates block-aligned rows straight into packed storage; returns
     /// `false`, writing nothing, where the caller writes them instead.
     pub(crate) fn try_write_generated_planes<const D: usize>(
@@ -146,6 +110,51 @@ impl CpuRecursiveWitnessBuilder {
         }
     }
 
+    /// Generates block rows straight into `i16` cells, promoting the store
+    /// first: the response digits of a projected-L2 level some of whose
+    /// digits leave `i8`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidInput`] on a witness whose bound keeps it
+    /// packed or on a write out of physical order, and the errors of the
+    /// promotion.
+    pub(crate) fn write_generated_i16_planes<const D: usize>(
+        &mut self,
+        start: usize,
+        rows: &[[i32; D]],
+        depth: usize,
+        generate: impl Fn(&[i32; D], &mut [[i16; D]]) + Sync,
+    ) -> Result<(), AkitaError> {
+        if matches!(self.cells, BuilderCells::Packed(_)) {
+            if !self.promotes {
+                return Err(AkitaError::InvalidInput(
+                    "a witness value leaves the packed range its bound declares".into(),
+                ));
+            }
+            self.promote()?;
+        }
+        let BuilderCells::I16 { cells, position } = &mut self.cells else {
+            return Err(AkitaError::Internal(
+                "a promoted recursive witness writer holds packed digits".into(),
+            ));
+        };
+        let len = rows
+            .len()
+            .checked_mul(depth)
+            .and_then(|planes| planes.checked_mul(D))
+            .ok_or_else(|| AkitaError::InvalidInput("generated plane extent overflow".into()))?;
+        let destination = i16_destination(cells, *position, start, len)?;
+        if depth > 0 {
+            let (planes, _) = destination.as_chunks_mut::<D>();
+            cfg_chunks_mut!(planes, depth)
+                .zip(cfg_iter!(rows))
+                .for_each(|(planes, row)| generate(row, planes));
+        }
+        *position = start + len;
+        Ok(())
+    }
+
     pub(crate) fn finish(self) -> Result<WitnessCoeffs, AkitaError> {
         match self.cells {
             BuilderCells::Packed(writer) => writer.finish().map(WitnessCoeffs::Packed),
@@ -153,8 +162,9 @@ impl CpuRecursiveWitnessBuilder {
         }
     }
 
-    /// Moves the packed digits written so far into `i16` cells. A failure
-    /// leaves the writer empty.
+    /// Moves the packed digits written so far into `i16` cells; the cells
+    /// past them, which no write has reached, stay zero. A failure leaves the
+    /// writer empty.
     fn promote(&mut self) -> Result<(), AkitaError> {
         let empty = BuilderCells::I16 {
             cells: Vec::new(),
@@ -169,7 +179,22 @@ impl CpuRecursiveWitnessBuilder {
         cells
             .try_reserve_exact(digits.len())
             .map_err(|_| AkitaError::Internal("16-bit witness allocation failed".into()))?;
-        cells.extend(digits.iter().map(i16::from));
+        cells.resize(digits.len(), 0);
+        let view = digits.view();
+        let written = cells.get_mut(..position).ok_or_else(|| {
+            AkitaError::Internal("packed witness position is past its length".into())
+        })?;
+        cfg_chunks_mut!(written, NARROW_CHUNK)
+            .enumerate()
+            .try_for_each(|(chunk, cells)| -> Result<(), AkitaError> {
+                let mut narrow = [0i8; NARROW_CHUNK];
+                let narrow = &mut narrow[..cells.len()];
+                view.decode_range(chunk * NARROW_CHUNK, narrow)?;
+                for (cell, &digit) in cells.iter_mut().zip(narrow.iter()) {
+                    *cell = i16::from(digit);
+                }
+                Ok(())
+            })?;
         self.cells = BuilderCells::I16 { cells, position };
         Ok(())
     }
@@ -219,16 +244,23 @@ mod tests {
         }
     }
 
+    /// Copies each row's one cell into its one plane.
+    fn copy_row(row: &[i32; 1], planes: &mut [[i16; 1]]) {
+        planes[0][0] = i16::try_from(row[0]).unwrap();
+    }
+
     #[test]
     fn a_wide_value_at_a_block_boundary_widens_the_written_prefix() {
         let narrow: Vec<i8> = (0..BLOCK).map(|index| (index as i8) - 32).collect();
         let mut builder =
             CpuRecursiveWitnessBuilder::new(3 * BLOCK, WitnessCoeffBound::Closed(32_767)).unwrap();
         builder.write_at(0, &narrow).unwrap();
-        builder.write_i16_at(BLOCK, &[127, -128, 128]).unwrap();
+        builder
+            .write_generated_i16_planes(BLOCK, &[[127], [-128], [128]], 1, copy_row)
+            .unwrap();
         builder.write_at(BLOCK + 3, &[-1, 1]).unwrap();
         builder
-            .write_i16_at(2 * BLOCK, &[i16::MIN, 32_767, -32_767])
+            .write_generated_i16_planes(2 * BLOCK, &[[-32_768], [32_767], [-32_767]], 1, copy_row)
             .unwrap();
         let coeffs = builder.finish().unwrap();
 
@@ -242,12 +274,44 @@ mod tests {
         assert_eq!(cells(&coeffs), expected);
     }
 
+    /// A promotion past several widening tasks keeps every written digit, a
+    /// gap before the generated rows stays zero, and the rows land plane by
+    /// plane in physical order.
+    #[test]
+    fn a_promotion_keeps_a_long_written_prefix_and_its_gaps() {
+        const D: usize = 2;
+        let prefix = 3 * NARROW_CHUNK + 5;
+        let narrow: Vec<i8> = (0..prefix)
+            .map(|index| ((index % 255) as i16 - 127) as i8)
+            .collect();
+        let rows = [[300, -1], [7, -300]];
+        let start = prefix + 10;
+        let len = start + rows.len() * 2 * D + 1;
+        let mut builder =
+            CpuRecursiveWitnessBuilder::new(len, WitnessCoeffBound::Closed(32_767)).unwrap();
+        builder.write_at(0, &narrow).unwrap();
+        builder
+            .write_generated_i16_planes(start, &rows, 2, |row: &[i32; D], planes| {
+                planes[0] = row.map(|cell| i16::try_from(cell).unwrap());
+                planes[1] = row.map(|cell| i16::try_from(-cell).unwrap());
+            })
+            .unwrap();
+        builder.write_at(len - 1, &[-5]).unwrap();
+        let coeffs = builder.finish().unwrap();
+
+        let mut expected: Vec<i16> = narrow.iter().map(|&digit| i16::from(digit)).collect();
+        expected.resize(start, 0);
+        expected.extend([300, -1, -300, 1, 7, -300, -7, 300, -5]);
+        assert!(matches!(coeffs, WitnessCoeffs::I16(_)));
+        assert_eq!(cells(&coeffs), expected);
+    }
+
     #[test]
     fn a_wide_bound_without_a_wide_value_finishes_packed() {
         let mut builder =
             CpuRecursiveWitnessBuilder::new(BLOCK + 2, WitnessCoeffBound::Closed(32_767)).unwrap();
         builder.write_at(0, &[-3, 3]).unwrap();
-        builder.write_i16_at(BLOCK, &[127, -128]).unwrap();
+        builder.write_at(BLOCK, &[127, -128]).unwrap();
         let coeffs = builder.finish().unwrap();
 
         let mut expected = vec![0i16; BLOCK + 2];
@@ -262,7 +326,7 @@ mod tests {
         let mut builder =
             CpuRecursiveWitnessBuilder::new(BLOCK, WitnessCoeffBound::HalfOpen(128)).unwrap();
         assert!(matches!(
-            builder.write_i16_at(0, &[128]),
+            builder.write_generated_i16_planes(0, &[[128]], 1, copy_row),
             Err(AkitaError::InvalidInput(_))
         ));
     }
