@@ -150,34 +150,162 @@ fn dense_i8_exact_ifma52_requires_q128_tail_capacity() {
         .with_prime_modulus(q128_primes()[0].p as u128)
         .max_safe_width_for_modulus(512, q128, 64)
         .expect("hybrid IFMA capacity");
-    assert!(dense_i8_exact_ifma52_is_profitable(
+    assert!(dense_i8_exact_is_profitable(
         q128,
         512,
+        1,
         base_max + 1,
         64,
         true,
     ));
-    assert!(!dense_i8_exact_ifma52_is_profitable(
+    assert!(!dense_i8_exact_is_profitable(
         q128,
         512,
+        1,
         hybrid_max + 1,
         64,
         true,
     ));
-    assert!(!dense_i8_exact_ifma52_is_profitable(
-        q128,
-        512,
-        base_max + 1,
-        64,
-        false,
-    ));
-    assert!(!dense_i8_exact_ifma52_is_profitable(
+    assert!(!dense_i8_exact_is_profitable(
         SisModulusProfileId::Q64Offset59.modulus(),
         512,
+        1,
         19_456,
         64,
         true,
     ));
+}
+
+/// Without IFMA52 a q128 dense row takes the exact path where a limb split
+/// fits the two Q32 primes, whose product is `P ≈ 2^60.0`, and costs less per
+/// column than the six-prime base. A split into `c` limbs of `b = ⌈129/c⌉`
+/// bits fits when `2·w·D·2^(b−1)·bound < P`; it costs `4·(6 + rows·c)` half
+/// dots against the base's `12·(6 + rows)`.
+#[test]
+fn portable_dense_i8_exact_follows_the_limb_split_cost() {
+    let q128 = SisModulusProfileId::Q128Offset6A23801F.modulus();
+    // (D, width, bound, rows, exact):
+    // - 2^54 < P at 5 limbs of 26 bits, not at 4 of 33: 44 < 84, but at eight
+    //   rows 184 > 168;
+    // - 512·512·4: 4 limbs of 33 bits, 152 < 168 at eight rows;
+    // - 32768² at D = 32: 6 limbs of 22 bits, 72 < 96 at two rows, and the
+    //   tie 120 = 120 at four rows keeps the base;
+    // - 2^20 columns of bound 2^15: no split up to 8 limbs fits.
+    for (ring_dimension, width, bound, rows, exact) in [
+        (512, 4_096, 128, 1, true),
+        (512, 4_096, 128, 8, false),
+        (512, 512, 4, 8, true),
+        (32, 32_768, 32_768, 2, true),
+        (32, 32_768, 32_768, 4, false),
+        (512, 1 << 20, 32_768, 1, false),
+    ] {
+        assert_eq!(
+            dense_i8_exact_is_profitable(q128, ring_dimension, rows, width, bound, false),
+            exact,
+            "D {ring_dimension}, width {width}, bound {bound}, {rows} rows"
+        );
+    }
+    assert!(!dense_i8_exact_is_profitable(
+        SisModulusProfileId::Q64Offset59.modulus(),
+        512,
+        1,
+        4_096,
+        128,
+        false,
+    ));
+}
+
+/// At D = 32, below every IFMA52 ring dimension on any host, the selector
+/// picks the exact path exactly where the prover's exact cache planner picks
+/// the limb split over the six-prime base, which needs no tail at these
+/// widths.
+#[test]
+fn the_portable_dense_i8_selector_agrees_with_the_exact_cache_planner() {
+    type F = Prime128Offset6A23801F;
+    const D: usize = 32;
+    let modulus = field_modulus::<F>().expect("modulus");
+    for (width, bound) in [(64, 2), (1_024, 8), (4_096, 128), (32_768, 32_768)] {
+        for rows in [1, 2, 4, 8] {
+            let plan = exact::prover_exact_cache_plan::<F, D>(
+                select_crt_ntt_params::<F, D>().expect("protocol parameters"),
+                width,
+                bound,
+                rows * width,
+            )
+            .expect("exact plan");
+            assert!(!plan.needs_tail(), "width {width}, bound {bound}");
+            assert_eq!(
+                dense_i8_commit_prefers_exact(modulus, D, rows, width, bound),
+                matches!(plan, exact::ExactCachePlan::Limbs(_)),
+                "width {width}, bound {bound}, {rows} rows"
+            );
+        }
+    }
+}
+
+/// A q128 dense row of 8-bit digits at D = 32 that the selector sends to the
+/// exact path gets the limb-split cache, whose products are the schoolbook
+/// negacyclic products over the field, on centered extreme entries and the
+/// extreme digits `−128` and `127`.
+#[test]
+fn a_portable_q128_limb_split_product_matches_the_schoolbook_ring_product() {
+    type F = Prime128Offset6A23801F;
+    const D: usize = 32;
+    const LOG_BASIS: u32 = 8;
+    let (rows, width, bound) = (2, 64, 128);
+    let modulus = field_modulus::<F>().expect("modulus");
+    assert!(dense_i8_commit_prefers_exact(
+        modulus, D, rows, width, bound
+    ));
+    let half = F::from_u128(modulus / 2);
+    let matrix: Vec<CyclotomicRing<F, D>> = (0..rows * width)
+        .map(|entry| {
+            CyclotomicRing::from_coefficients(std::array::from_fn(|coefficient| {
+                let offset = F::from_u64(((entry * 131 + coefficient * 29) % 89) as u64);
+                match (entry + 2 * coefficient) % 3 {
+                    0 => half - offset,
+                    1 => offset - half,
+                    _ => offset,
+                }
+            }))
+        })
+        .collect();
+    let rhs: Vec<[i16; D]> = (0..width)
+        .map(|column| {
+            std::array::from_fn(|coefficient| match (column * 5 + coefficient) % 4 {
+                0 => -128,
+                1 => 127,
+                _ => ((column * 37 + coefficient * 11) % 255) as i16 - 128,
+            })
+        })
+        .collect();
+    let flat = akita_params::FlatMatrix::from_ring_slice(&matrix);
+    let cache = prepare_ntt_cache(
+        flat.ring_view::<D>(rows, width).expect("matrix view"),
+        NttCacheMode::ExactNegacyclic {
+            width,
+            rhs_abs_bound: bound,
+        },
+    )
+    .expect("exact cache");
+    assert!(cache.uses_limb_split());
+    let product = cache
+        .mat_vec_i16::<F>(LOG_BASIS, rows, &rhs)
+        .expect("limb-split product");
+    let schoolbook: Vec<CyclotomicRing<F, D>> = matrix
+        .chunks_exact(width)
+        .map(|row| {
+            row.iter()
+                .zip(&rhs)
+                .fold(CyclotomicRing::zero(), |sum, (entry, digits)| {
+                    sum + *entry
+                        * CyclotomicRing::from_coefficients(
+                            digits.map(|digit| F::from_i64(i64::from(digit))),
+                        )
+                })
+        })
+        .collect();
+    assert_eq!(product, schoolbook);
 }
 
 /// The selector returns the base its field's `FieldCrtBases` flags expect.

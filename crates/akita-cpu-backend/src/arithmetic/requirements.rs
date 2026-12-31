@@ -154,6 +154,7 @@ impl NttExecutionRequirements {
             signed_commit_domain(
                 params.inner.matrix.sis_modulus_profile(),
                 params.inner.matrix.ring_dimension(),
+                params.inner.matrix.output_rank(),
                 params.inner.matrix.input_width(),
                 params.inner.digits.log_basis,
                 SignedCommitSource::Dense,
@@ -278,6 +279,7 @@ impl NttExecutionRequirements {
             signed_commit_domain(
                 params.inner().matrix.sis_modulus_profile(),
                 params.inner().matrix.ring_dimension(),
+                params.inner().matrix.output_rank(),
                 params.inner().matrix.input_width(),
                 params.inner().digits.log_basis,
                 source,
@@ -451,6 +453,7 @@ impl NttExecutionRequirements {
             signed_commit_domain(
                 layout.inner.matrix.sis_modulus_profile(),
                 layout.inner.matrix.ring_dimension(),
+                layout.inner.matrix.output_rank(),
                 layout.inner.matrix.input_width(),
                 layout.inner.digits.log_basis,
                 SignedCommitSource::Dense,
@@ -545,6 +548,7 @@ impl NttExecutionRequirements {
             signed_commit_domain(
                 params.inner.matrix.sis_modulus_profile(),
                 params.inner.matrix.ring_dimension(),
+                params.inner.matrix.output_rank(),
                 params.inner.matrix.input_width(),
                 params.inner.digits.log_basis,
                 SignedCommitSource::RecursiveWitness,
@@ -657,6 +661,7 @@ pub(crate) enum SignedCommitSource {
 pub(crate) fn signed_commit_domain(
     modulus_profile: SisModulusProfileId,
     ring_dimension: usize,
+    rows: usize,
     width: usize,
     log_basis: u32,
     source: SignedCommitSource,
@@ -666,9 +671,10 @@ pub(crate) fn signed_commit_domain(
     match crate::validation::signed_digit_kernel_for_setup(log_basis, "for NTT cache planning")? {
         akita_params::SignedDigitKernel::I8
             if source == SignedCommitSource::RecursiveWitness
-                || !akita_types::dense_i8_commit_prefers_exact_ifma52(
+                || !akita_types::dense_i8_commit_prefers_exact(
                     modulus_profile.modulus(),
                     ring_dimension,
+                    rows,
                     width,
                     rhs_abs_bound,
                 ) =>
@@ -689,6 +695,12 @@ const fn cluster_order(cluster: NttOperationCluster) -> u8 {
         NttOperationCluster::Commit => 0,
         NttOperationCluster::RingSwitch => 3,
     }
+}
+
+/// The order shared NTT cache entries are reported in: by ring dimension,
+/// transform domain and prefix length.
+pub(crate) const fn ntt_cache_reporting_order(key: &NttCacheKey) -> (usize, u8, usize) {
+    (key.ring_d, domain_order(key.domain), key.num_ring_elements)
 }
 
 const fn domain_order(domain: NttTransformDomain) -> u8 {
@@ -712,6 +724,7 @@ mod tests {
         let i8_domain = signed_commit_domain(
             SisModulusProfileId::Q128Offset6A23801F,
             512,
+            1,
             19_456,
             7,
             SignedCommitSource::RecursiveWitness,
@@ -722,6 +735,7 @@ mod tests {
         let i16_domain = signed_commit_domain(
             SisModulusProfileId::Q128Offset6A23801F,
             512,
+            1,
             19_456,
             9,
             SignedCommitSource::RecursiveWitness,
@@ -1104,6 +1118,7 @@ mod tests {
             let domain = signed_commit_domain(
                 root.inner().matrix.sis_modulus_profile(),
                 root.inner().matrix.ring_dimension(),
+                root.inner().matrix.output_rank(),
                 width,
                 root.inner().digits.log_basis,
                 SignedCommitSource::Dense,
@@ -1173,6 +1188,7 @@ mod tests {
             let expected_commit_domain = signed_commit_domain(
                 root.inner().matrix.sis_modulus_profile(),
                 root.inner().matrix.ring_dimension(),
+                root.inner().matrix.output_rank(),
                 root.inner().matrix.input_width(),
                 root.inner().digits.log_basis,
                 SignedCommitSource::Dense,
