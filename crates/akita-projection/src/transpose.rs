@@ -66,15 +66,19 @@
 //! cached base-3 index per layer-zero byte (at most `128 * 32768 = 4 MiB`).
 //! A three-layer plan also caches one index per middle-layer byte (at most
 //! `4 * 14 * 56 * 128` bytes, under 0.5 MiB), and a layer-zero radix of at
-//! most 128 caches each column's nonzero rows (under 64 KiB). The cores
+//! most 128 caches each column's nonzero rows (under 64 KiB), and a larger
+//! one on the lane path one two-byte table offset per five layer-zero
+//! coefficients of each address (at most `128 * 32768` offsets, 8 MiB). The
+//! cores
 //! themselves use `groups * ceil(c_out / 4) * c_in * radix` bytes per layer,
 //! at most 4 MiB for layer zero and 128 MiB for all upper layers combined.
-//! That gives a shared bound of 185 MiB after preparation. Allow another
+//! That gives a shared bound of 193 MiB after preparation. Allow another
 //! 4 MiB if collecting indices into an `Arc` first builds a temporary
 //! vector. On the lane path each worker holds one middle-layer slice of at
-//! most `128 * 4 * 56` lanes (896 KiB), at most 14 lookup tables (36 KiB)
-//! and one lane accumulator per cell of a run inside one fiber (at most
-//! 1 MiB), under 2 MiB in all. Other fields keep at most 512 fiber weights,
+//! most `128 * 4 * 56` lanes (896 KiB), at most 14 middle-layer lookup
+//! tables (36 KiB), at most 12 five-coefficient layer-zero tables of 243
+//! entries (93 KiB) and one lane accumulator per cell of a run inside one
+//! fiber (at most 1 MiB), about 2 MiB in all. Other fields keep at most 512 fiber weights,
 //! 128 lookup tables, an 8 KiB limb tile and, when adding, one element per
 //! cell of a run. An owned [`TransposeEvaluator`] pays the shared storage
 //! cost for each instance.
@@ -441,7 +445,7 @@ impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
             let run = &mut out[written..written + take];
             match &mut self.scratch {
                 Scratch::Wide(scratch) => {
-                    scratch.fiber::<F, ADD>(cores, &tables.l0_indices, fiber, first, run);
+                    scratch.fiber::<F, ADD>(cores, fiber, first, run);
                 }
                 Scratch::Field(scratch) => scratch.fiber::<ADD>(cores, tables, fiber, first, run),
             }
