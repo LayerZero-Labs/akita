@@ -99,10 +99,6 @@ struct ChildEdge<'a> {
     offloaded: bool,
     require_child_fold: bool,
     setup_field_budget: Option<&'a SetupFieldBudget>,
-    /// Extension seam: projected L2 norm check (#538). The prover's work to
-    /// commit the root's source, at the root under a projected-L2 placement
-    /// ([`super::root_commit_work_elements`]); zero elsewhere.
-    root_commit_work: usize,
 }
 
 impl ChildEdge<'_> {
@@ -684,7 +680,6 @@ fn child_choice(
             .ok()
             .and_then(|norm_check| work.checked_add(norm_check))
         })
-        .and_then(|work| work.checked_add(edge.root_commit_work))
         .ok_or_else(|| AkitaError::InvalidSetup("edge work overflow".into()))?;
     let cost = suffix.cost.checked_prepend(
         edge_payload_bytes,
@@ -1020,16 +1015,6 @@ fn price_level_candidate_with_children(
         offloaded: false,
         require_child_fold,
         setup_field_budget: ctx.setup_field_budget,
-        root_commit_work: if ctx.level_zero_is_root && state.level == 0 {
-            super::root_commit_work_elements(
-                policy,
-                candidate_params,
-                ctx.root_source_contract,
-                state.current_witness_len,
-            )?
-        } else {
-            0
-        },
     };
     let parent_cost = ParentObservableKey::new(policy, Some(candidate_params), None)?;
     if let Some(direct_child) = children.direct {

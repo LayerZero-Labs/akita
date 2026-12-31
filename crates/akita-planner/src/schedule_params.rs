@@ -38,13 +38,13 @@ pub(crate) fn direct_setup_scan_work_elements(
 /// `specs/projected-l2-norm-check.md` (Performance). A policy without a
 /// placement prices none of them, so its schedules do not change.
 mod norm_check_work {
-    /// The prover's projected-L2 norm check (Stage 2) per level, fixed: ten
-    /// 128-bit levels from 65,536 to 19 million witness cells fit
-    /// `25 ms + 23.6 ns` per cell.
-    pub(super) const PROJECTED_LEVEL_FIXED: u128 = 25_000_000;
-    /// The prover's projected-L2 norm check per witness cell, in thousandths
-    /// of a nanosecond.
-    pub(super) const PROJECTED_PER_CELL_MILLI: u128 = 23_600;
+    /// The prover's projected-L2 norm check per part, fixed: the weight
+    /// preparation, projection, boundary and square-set kernels at `2^17`
+    /// and `2^20` cells fit `6.5 ms + 16.5 ns` per domain cell.
+    pub(super) const PROJECTED_PART_FIXED: u128 = 6_500_000;
+    /// The prover's projected-L2 norm check per part and domain cell, in
+    /// thousandths of a nanosecond.
+    pub(super) const PROJECTED_PART_PER_CELL_MILLI: u128 = 16_500;
     /// The verifier's transpose evaluation per part: `0.26 ms` at `ν = 12`.
     pub(super) const TRANSPOSE_FIXED: u128 = 260_000;
     /// Its growth per domain variable past 12: `0.87 ms` at `ν = 22`.
@@ -53,24 +53,16 @@ mod norm_check_work {
     /// in thousandths of a nanosecond: 220 ns per base-64 digit and 62 ns per
     /// base-16 digit over `2^25` cells.
     pub(super) const DIGIT_RANGE_PER_DIGIT_BASIS_MILLI: u128 = 3_500;
-    /// The root commitment per source cell, A row and inner digit plane, in
-    /// thousandths of a nanosecond, and per source cell and A row, fixed:
-    /// the 128-bit dense `2^26` root commits in 1.25 s at `d_A = 512` on 16
-    /// planes of 8-bit digits and in 0.80 s at `d_A = 1024` on 8 planes of
-    /// 16-bit digits, both one A row.
-    pub(super) const ROOT_COMMIT_PER_PLANE_MILLI: u128 = 838;
-    /// See [`ROOT_COMMIT_PER_PLANE_MILLI`].
-    pub(super) const ROOT_COMMIT_PER_CELL_MILLI: u128 = 5_220;
 }
 
 /// Extension seam: projected L2 norm check (#538). The norm-check work of
 /// the fold level `params` at `relation_geometry`, emitting
 /// `output_witness_len` cells, under a policy with a projected-L2 placement
 /// ([`norm_check_work`]): for a projected-L2 level, the prover's norm check
-/// over its witness cells, the verifier's transpose evaluation per part, and
-/// a second scan of A's setup on a level that shifts its response; for a
-/// digit-range level, the prover's range proof over its live digits. Zero
-/// without a placement.
+/// over the `2^ν` cells of its projection domain and the verifier's
+/// transpose evaluation, per part, and a second scan of A's setup on a level
+/// that shifts its response; for a digit-range level, the prover's range
+/// proof over its live digits. Zero without a placement.
 pub(crate) fn norm_check_work_elements(
     policy: &PlannerPolicy,
     params: &akita_params::CommittedGroupParams,
@@ -85,9 +77,12 @@ pub(crate) fn norm_check_work_elements(
     let work = match &params.projected_l2 {
         Some(stored) => {
             let domain_vars = relation_geometry.relation_point_variable_count();
-            let prover = PROJECTED_LEVEL_FIXED
-                + (output_witness_len as u128)
-                    .checked_mul(PROJECTED_PER_CELL_MILLI)
+            let cells = 1u128
+                .checked_shl(u32::try_from(domain_vars).map_err(|_| overflow())?)
+                .ok_or_else(overflow)?;
+            let prover = PROJECTED_PART_FIXED
+                + cells
+                    .checked_mul(PROJECTED_PART_PER_CELL_MILLI)
                     .ok_or_else(overflow)?
                     / 1000;
             let verifier =
@@ -102,8 +97,7 @@ pub(crate) fn norm_check_work_elements(
                 0
             };
             parts
-                .checked_mul(verifier)
-                .and_then(|work| work.checked_add(prover))
+                .checked_mul(prover + verifier)
                 .and_then(|work| work.checked_add(shifted_scan))
                 .ok_or_else(overflow)?
         }
@@ -117,40 +111,6 @@ pub(crate) fn norm_check_work_elements(
         }
     };
     usize::try_from(work).map_err(|_| overflow())
-}
-
-/// Extension seam: projected L2 norm check (#538). The prover's commitment
-/// of the root `params` to its `source_cells` source cells, committed under
-/// `source`, under a policy with a projected-L2 placement
-/// ([`norm_check_work`]): each cell, decomposed into the root's inner digit
-/// planes, multiplied by each of A's rows. A root on wider digits commits
-/// fewer planes. A unit one-hot source commits only its nonzero cells, one
-/// per chunk, each on one plane; the constants are the dense source's, which
-/// no one-hot measurement yet replaces. Zero without a placement.
-pub(crate) fn root_commit_work_elements(
-    policy: &PlannerPolicy,
-    params: &akita_params::CommittedGroupParams,
-    source: Option<akita_params::sis::CommittedSourceContract>,
-    source_cells: usize,
-) -> Result<usize, AkitaError> {
-    use norm_check_work::{ROOT_COMMIT_PER_CELL_MILLI, ROOT_COMMIT_PER_PLANE_MILLI};
-    if policy.projected_l2.is_none() {
-        return Ok(0);
-    }
-    let inner = params.inner();
-    let (cells, planes) = match source.map(|contract| contract.class()) {
-        Some(akita_params::sis::CommittedSourceClass::UnitOneHot { source_chunk_size }) => {
-            (source_cells / source_chunk_size.max(1), 1)
-        }
-        _ => (source_cells, inner.digits.num_digits),
-    };
-    let per_cell = ROOT_COMMIT_PER_PLANE_MILLI * (planes as u128) + ROOT_COMMIT_PER_CELL_MILLI;
-    (cells as u128)
-        .checked_mul(inner.matrix.output_rank() as u128)
-        .and_then(|work| work.checked_mul(per_cell))
-        .map(|work| work / 1000)
-        .and_then(|work| usize::try_from(work).ok())
-        .ok_or_else(|| AkitaError::InvalidSetup("root commit work overflow".into()))
 }
 
 /// Extension seam: projected L2 norm check (#538). The verifier's direct
