@@ -347,11 +347,19 @@ where
     let logical_group_rings = partitions.iter().fold(0usize, |sum, partition| {
         sum.saturating_add(partition.required)
     });
+    let max_b_terms = partitions
+        .iter()
+        .flat_map(|partition| &partition.segments)
+        .filter(|segment| segment.has_b)
+        .map(|segment| segment.b_terms.len())
+        .max()
+        .unwrap_or(0);
     let _span = tracing::info_span!(
         "setup_contribution_scan",
         required,
         groups = plan.groups().len(),
         logical_group_rings,
+        max_b_terms,
         jobs = required.div_ceil(SETUP_SCAN_JOB_RINGS),
         fused_groups = plan.groups().len() > 1,
         reduced_evaluation = matches!(&kernel, DirectScanKernel::ReducedEvaluation { .. }),

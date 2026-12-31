@@ -8,12 +8,14 @@ use jolt_field::Unreduced;
 /// separate classes and need no alternate scan implementation.
 struct ReducedFunctionalClass<'a, E> {
     functional: &'a [E],
+    /// A power of two, validated by [`reduced_functional_classes`].
     ratio: usize,
 }
 
 impl<'a, E> ReducedFunctionalClass<'a, E> {
     fn chunk<const D: usize>(&self, base_idx: usize) -> Result<&'a [E], AkitaError> {
-        let chunk = base_idx % self.ratio;
+        // `ratio` is a power of two, so the mask is the remainder.
+        let chunk = base_idx & (self.ratio - 1);
         let start = chunk.checked_mul(D).ok_or_else(|| {
             AkitaError::InvalidSetup("coefficient functional offset overflow".into())
         })?;
@@ -30,7 +32,9 @@ struct ReducedScanGroup<'a, E> {
     e: &'a [E],
     t: &'a [E],
     z: &'a [E],
-    role_ratios: [usize; 3],
+    /// `log2` of each role's power-of-two projection ratio: a base ring's
+    /// role ring is its index shifted right by it.
+    role_shifts: [u32; 3],
     role_classes: [usize; 3],
 }
 
@@ -156,7 +160,7 @@ fn reduced_functional_classes<'a, E: Field, const BASE_D: usize>(
             e: &direct.weights.e,
             t: &direct.weights.t,
             z: &direct.weights.z,
-            role_ratios: ratios,
+            role_shifts: ratios.map(usize::trailing_zeros),
             role_classes: group_classes,
         });
     }
@@ -295,10 +299,10 @@ where
     E: Field + Unreduced,
     A: ProductSum<E>,
 {
-    let [a_ratio, b_ratio, d_ratio] = group.role_ratios;
+    let [a_shift, b_shift, d_shift] = group.role_shifts;
     let [a_class, b_class, d_class] = group.role_classes;
     if segment.has_d {
-        let role_idx = projected_role_index(base_idx, d_ratio)?;
+        let role_idx = base_idx >> d_shift;
         let eq_idx = role_idx
             .checked_sub(segment.d_start_abs)
             .ok_or(AkitaError::InvalidProof)?;
@@ -309,7 +313,7 @@ where
             .add_product(segment.d_weight, equality);
     }
     if segment.has_b {
-        let role_idx = projected_role_index(base_idx, b_ratio)?;
+        let role_idx = base_idx >> b_shift;
         let local = role_idx
             .checked_sub(segment.b_start_abs)
             .ok_or(AkitaError::InvalidProof)?;
@@ -325,7 +329,7 @@ where
         }
     }
     if segment.has_a {
-        let role_idx = projected_role_index(base_idx, a_ratio)?;
+        let role_idx = base_idx >> a_shift;
         let eq_idx = role_idx
             .checked_sub(segment.a_start_abs)
             .ok_or(AkitaError::InvalidProof)?;
@@ -337,15 +341,6 @@ where
             .add_product(segment.a_row_weight, equality);
     }
     Ok(())
-}
-
-fn projected_role_index(base_idx: usize, ratio: usize) -> Result<usize, AkitaError> {
-    if !ratio.is_power_of_two() {
-        return Err(AkitaError::InvalidSetup(
-            "setup role projection ratio must be a power of two".into(),
-        ));
-    }
-    Ok(base_idx / ratio)
 }
 
 #[cfg(test)]
