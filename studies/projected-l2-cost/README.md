@@ -134,6 +134,14 @@ The other candidates' full geometry is in `results/`.
 
 ## Recommendation
 
+These variants are candidate inputs to the planner's own search
+(`quang/pl2-planner-search`), not schedules to adopt directly. `variants.tsv`
+lists each priced variant on one line: model bytes, setup, first-direct
+capacity (from the snapshots; not recorded for the variants), setup reads per
+level and in total. No prover or verifier time was measured.
+
+On the numbers alone:
+
 - **Adopt the dense ×2-reads shape** (pending a native proof). It costs
   +0.61% modelled bytes. It cuts total setup reads by 18% and level 1's by
   60%, keeps the catalog setup, and stays 21.6% below the catalog. Its

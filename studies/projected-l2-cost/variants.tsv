@@ -1,0 +1,16 @@
+# Prover and verifier time: not measured for any variant (planner and byte model only).
+row	variant	model proof bytes	setup field elements	first-direct capacity	setup reads per level (M) | terminal	total reads (M)	note
+fp128_dense_projected_l2 2^26	catalog (L∞)	77707	2097152	2097152	4.21,0.92,1.24,0.29,0.25,0.16 | 0.066	7.13	snapshot
+fp128_dense_projected_l2 2^26	shipped set row	60592	2097152	2097152	6.29,3.39,0.99,0.41,0.26,0.19 | 0.082	11.61	snapshot
+fp128_dense_projected_l2 2^26	setup reads <= 2x catalog per level	60963	2097152	not recorded	6.29,1.37,0.74,0.55,0.32,0.19 | 0.082	9.53	
+fp128_dense_projected_l2 2^26	reduced levels with B = D = A ring	62583	2097152	not recorded	6.29,3.82,0.91,0.42,0.24,0.10 | 0.082	11.86	
+fp128_dense_projected_l2 2^26	setup reads <= 1x catalog per level	none found					projected root over its cap
+fp128_onehot_projected_l2 2^30	catalog (L∞)	76321	2097152	2097152	4.92,0.73,1.27,0.40,0.25,0.16 | 0.066	7.78	snapshot
+fp128_onehot_projected_l2 2^30	shipped set row	59603	2097152	2097152	5.51,1.49,0.58,0.34,0.26 | 0.082	8.25	snapshot
+fp128_onehot_projected_l2 2^30	setup reads <= 2x catalog per level	59603	2097152	not recorded	5.51,1.35,0.58,0.34,0.26 | 0.082	8.11	
+fp128_onehot_projected_l2 2^30	reduced levels with B = D = A ring	60115	2097152	not recorded	5.51,1.49,0.28,0.24,0.20 | 0.082	7.79	
+fp128_onehot_projected_l2 2^30	setup reads <= 1x catalog per level	none found					projected root over its cap
+fp128_dense_projected_l2 2^26	16-bit root inner digits (wide-capacity build)	61043	4194304	not recorded	9.44,3.79,1.02,0.63,0.32,0.19 | 0.082	15.46	setup 2x catalog; none found at catalog setup
+fp64_dense_projected_l2 2^26	catalog (L∞)	75062	1441792	2097152	3.93,1.51,0.72,0.35,0.39,0.26 | 0.131	7.28	snapshot
+fp64_dense_projected_l2 2^26	shipped set row	61204	1441792	2097152	3.93,2.34,0.85,0.45,0.52,0.39,0.31 | 0.131	8.93	snapshot; meets 2x and 4x read caps
+fp64_dense_projected_l2 2^26	reduced levels with B = D = A ring	66264	not recorded	not recorded			starting shape only (no search)
