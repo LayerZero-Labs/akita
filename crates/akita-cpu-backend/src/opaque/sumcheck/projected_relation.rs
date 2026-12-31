@@ -104,6 +104,21 @@ impl<E: Field> Table<E> {
         &mut self.values[..self.len.next_multiple_of(2)]
     }
 
+    /// The cells a bind computes of the next level in place, over this
+    /// table's first cells: its cells up to an even count.
+    fn halved_cells(&self) -> usize {
+        self.len.div_ceil(2).next_multiple_of(2)
+    }
+
+    /// Install the next level that a bind wrote over this table's first
+    /// [`Self::halved_cells`] cells.
+    fn halve(&mut self) {
+        let len = self.len.div_ceil(2);
+        self.values.truncate(len.next_multiple_of(4));
+        self.values[len.next_multiple_of(2)..].fill(E::zero());
+        self.len = len;
+    }
+
     /// Install the next level from [`Self::next`].
     fn advance(&mut self, next: Table<E>) {
         self.spare = std::mem::replace(&mut self.values, next.values);
@@ -362,7 +377,7 @@ where
             quadratic.pairs()
         };
         let next = (!last).then_some(&quadratic_pairs);
-        let mut linear_out = self.linear.next();
+        let (linear_cells, next_len) = (self.linear.halved_cells(), self.linear.len.div_ceil(2));
         let mut public_out = self.public.as_mut().map(Table::next);
         let public_in = self.public.as_ref().map(|public| public.values.as_slice());
         let (sums, table) = match &mut self.witness {
@@ -374,15 +389,15 @@ where
                     None => (challenge, None),
                 };
                 let mut witness_out = (second.is_some() || last)
-                    .then(|| Table::new(zeros(linear_out.len.next_multiple_of(4)), linear_out.len));
+                    .then(|| Table::new(zeros(next_len.next_multiple_of(4)), next_len));
                 let sums = coeffs.dispatch(CompactBind {
-                    linear: &self.linear.values,
+                    linear: &mut self.linear.values,
                     public: public_in,
                     first: first_challenge,
                     second,
                     outputs: BindOutputs {
                         witness: witness_out.as_mut().map(Table::computed),
-                        linear: linear_out.computed(),
+                        linear: linear_cells,
                         public: public_out.as_mut().map(Table::computed),
                     },
                     next,
@@ -397,12 +412,12 @@ where
                         values: &witness.values,
                         fold: PairFold::new(challenge),
                     },
-                    &self.linear.values,
+                    &mut self.linear.values,
                     public_in,
                     challenge,
                     BindOutputs {
                         witness: Some(witness_out.computed()),
-                        linear: linear_out.computed(),
+                        linear: linear_cells,
                         public: public_out.as_mut().map(Table::computed),
                     },
                     next,
@@ -414,7 +429,7 @@ where
         if let Some(table) = table {
             self.witness = Stage2Witness::Bound(table);
         }
-        self.linear.advance(linear_out);
+        self.linear.halve();
         if let (Some(public), Some(next)) = (&mut self.public, public_out) {
             public.advance(next);
         }
@@ -950,7 +965,7 @@ impl<E: Field + Unreduced + Fold + 'static> CoeffKernel for RoundZeroFill<'_, '_
 
 /// The first or second bind, from the witness store.
 struct CompactBind<'k, E> {
-    linear: &'k [E],
+    linear: &'k mut [E],
     public: Option<&'k [E]>,
     first: E,
     /// The challenge of the second bind, after the first at `first`.
