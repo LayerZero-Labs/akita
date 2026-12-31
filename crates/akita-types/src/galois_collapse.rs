@@ -14,7 +14,7 @@ mod tests;
 // on the stack, including on the prover's per-coefficient path.
 const MAX_DEGREE: usize = 8;
 
-/// Validated maps for E/K of degree k inside S = K[Y]/(Y^s + 1).
+/// Validated maps for `E/K` of degree `k` inside `S = K[Y]/(Y^s + 1)`.
 /// Construct once per geometry and reuse across branches and openings.
 pub struct GaloisCollapse<F, E> {
     s: usize,
