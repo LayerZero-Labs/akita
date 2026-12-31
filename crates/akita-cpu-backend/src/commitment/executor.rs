@@ -506,7 +506,9 @@ where
                 "commitment execution plan does not contain an outer stage".into(),
             )
         })?;
-        let materialize_span = tracing::info_span!("commit_materialize_sources").entered();
+        // Compiling the request, preparing its resources and materializing
+        // its sources.
+        let prepare_span = tracing::info_span!("commit_prepare_sources").entered();
         let compiled = compile_commitment_request(
             uncompressed.inner(),
             sources,
@@ -514,7 +516,7 @@ where
         )?;
         self.prepare_request_resources(plan, &compiled)?;
         let resolved = compiled.materialize(accepted)?;
-        drop(materialize_span);
+        drop(prepare_span);
         let binding = CommitmentStateBinding::new(
             self.setup.clone(),
             *uncompressed.inner(),
@@ -545,8 +547,8 @@ where
             &resolved,
         )?;
         drop(inner_span);
-        let _outer_span = tracing::info_span!("commit_outer_stage").entered();
         Self::validate_output_state(&binding, inner.image(), &inner_registration.owner, "inner")?;
+        let outer_span = tracing::info_span!("commit_outer_stage").entered();
         let outer = if inner_registration
             .owner
             .same_owner(&outer_registration.owner)
@@ -571,6 +573,7 @@ where
                 .operation
                 .commit_outer(uncompressed, super::InnerImageInput::HostRows(&rows))?
         };
+        drop(outer_span);
         UncompressedCommitmentOutput::new(inner.into_image(), outer, uncompressed)
     }
 

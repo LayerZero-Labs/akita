@@ -454,7 +454,7 @@ pub fn choose_response_shift<C: Copy + Into<i64> + Sync>(
             .checked_mul(radix)
             .ok_or_else(|| invalid("a plane weight leaves i128"))?;
     }
-    // `c_{δ−1} ∈ [0, M)` and `|z| < 2^63`, so `z + c_{δ−1}` fits `i128`.
+    // `c_{δ−1} ∈ [0, M)` and `|z| ≤ 2^63`, so `z + c_{δ−1}` fits `i128`.
     let top_bits = weight.trailing_zeros();
     let tasks = z.len().div_ceil(SHIFT_CHUNK);
     let sum = cfg_fold_reduce!(

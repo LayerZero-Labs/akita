@@ -126,7 +126,9 @@ fn brute_force_shift(z: &[i64], log_basis: u32, planes: usize) -> i128 {
 /// The histogram shift matches the brute-force minimizer at every radix a
 /// shipped response uses and past it, on adversarial residues (ties, every
 /// cell on one residue, the extremes of `i64`) and random responses, over
-/// more cells than one histogram task.
+/// more cells than one histogram task. Planes up to bit 64 read their
+/// residues in `u64`, and the 72-, 80- and 66-bit shapes reach the `u128`
+/// reads.
 #[test]
 fn choose_response_shift_matches_the_brute_force_minimizer() {
     let mut rng = StdRng::seed_from_u64(0x4f52_4143_4c45);
@@ -142,8 +144,11 @@ fn choose_response_shift_matches_the_brute_force_minimizer() {
         (6, 2),
         (8, 2),
         (8, 3),
+        (8, 9),
+        (8, 10),
+        (1, 66),
         (16, 2),
-        (16, 4),
+        (16, 3),
     ] {
         let radix = 1i64 << log_basis;
         let half = radix / 2;
@@ -171,7 +176,7 @@ fn choose_response_shift_matches_the_brute_force_minimizer() {
         let long: Vec<i64> = (0..(super::SHIFT_CHUNK as i64) * 2 + 77)
             .map(|_| rng.gen_range(-9_000..=9_000))
             .collect();
-        if log_basis <= 8 {
+        if log_basis <= 8 && planes <= 3 {
             cases.push(long);
         }
         for z in cases {

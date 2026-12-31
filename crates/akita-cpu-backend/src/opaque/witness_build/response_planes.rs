@@ -54,10 +54,10 @@ where
 
 /// Whether every digit [`decompose_response_planes`] writes for centered
 /// values in `[min, max]` fits `i8`. Its lower digits are balanced in
-/// `[−b/2, b/2)`, which `i8` holds up to radix `2^8`, and its top digit,
-/// `⌊(c + T + H)/b^{δ−1}⌋` with `H = (b/2)·Σ_{k<δ−1} b^k` the lower digits'
-/// reach, is monotone in the centered value `c`, so `min` and `max` bound it.
-/// False where a lower digit can leave `i8` or the weights leave `i128`.
+/// `[−b/2, b/2)`, which `i8` holds up to radix `2^8`, and its top digit, the
+/// final carry, only grows with the centered value, so decomposing `min` and
+/// `max` bounds it over the whole range. False where a lower digit can leave
+/// `i8`.
 pub(crate) fn response_planes_fit_i8(
     min: i32,
     max: i32,
@@ -65,64 +65,79 @@ pub(crate) fn response_planes_fit_i8(
     num_digits: usize,
     shift: i64,
 ) -> bool {
-    let lower_planes = num_digits.saturating_sub(1);
-    if lower_planes > 0 && !(1..=8).contains(&log_basis) {
+    if num_digits > 1 && !(1..=8).contains(&log_basis) {
         return false;
     }
-    let Some(top_bits) = u32::try_from(lower_planes)
-        .ok()
-        .and_then(|planes| planes.checked_mul(log_basis))
-        .filter(|&bits| bits < 126)
-    else {
-        return false;
-    };
-    let reach = if lower_planes == 0 {
-        0
-    } else {
-        // `(b/2)·(b^{δ−1} − 1)/(b − 1)`.
-        (((1i128 << top_bits) - 1) / ((1i128 << log_basis) - 1)) << (log_basis - 1)
-    };
-    let top = |value: i32| (i128::from(value) + i128::from(shift) + reach) >> top_bits;
-    i8::try_from(top(min)).is_ok() && i8::try_from(top(max)).is_ok()
+    let mut planes = vec![[0i8; 2]; num_digits];
+    decompose_response_planes(&[min, max], &mut planes, log_basis, shift)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{rngs::StdRng, Rng, SeedableRng};
 
-    /// The `i8` fit of a response range is exactly whether
-    /// [`decompose_response_planes`] writes every digit of its two ends into
-    /// `i8` cells, and every value between them then fits too.
+    /// `[lo, hi]`, the centered values whose top digit fits `i8` at `digits`
+    /// digits of radix `2^log_basis` under `shift`: the top digit is
+    /// `⌊(c + T + H)/M⌋` with `M = b^{δ−1}` and `H = Σ_{k<δ−1} (b/2)·b^k`,
+    /// so it lies in `[−128, 127]` exactly for
+    /// `c ∈ [−128·M − T − H, 128·M − 1 − T − H]`.
+    fn i8_top_range(log_basis: u32, digits: usize, shift: i64) -> (i64, i64) {
+        let radix = 1i64 << log_basis;
+        let (mut weight, mut reach) = (1i64, 0i64);
+        for _ in 1..digits {
+            reach += radix / 2 * weight;
+            weight *= radix;
+        }
+        (
+            -128 * weight - shift - reach,
+            128 * weight - 1 - shift - reach,
+        )
+    }
+
+    /// At radix up to `2^8`, a range fits exactly when it lies within the
+    /// top digit's `i8` range: the largest and smallest fitting values fit,
+    /// one past either does not, at shifts of both signs, and every value
+    /// between the edges decomposes into `i8` cells. Past radix `2^8` a lower
+    /// digit can reach `±b/2`, so only a single digit fits.
     #[test]
-    fn the_i8_fit_of_a_range_matches_the_decomposition_of_its_ends() {
-        const D: usize = 4;
-        let mut rng = StdRng::seed_from_u64(0x6669_7438);
-        for (log_basis, depth) in [(1, 1), (3, 1), (3, 2), (4, 3), (8, 2), (8, 4), (9, 2)] {
-            for _ in 0..200 {
-                let spread = 1i32 << rng.gen_range(0..31);
-                let (a, b) = (
-                    rng.gen_range(-spread..=spread),
-                    rng.gen_range(-spread..=spread),
-                );
-                let (min, max) = (a.min(b), a.max(b));
-                let shift = rng.gen_range(-(1i64 << 40)..=1 << 40) >> rng.gen_range(0..41);
-                let fits = |values: [i32; D]| {
-                    let mut planes = vec![[0i8; D]; depth];
-                    decompose_response_planes(&values, &mut planes, log_basis, shift)
-                };
-                let middle = min + (max - min) / 2;
-                let ends = fits([min, max, min, max]);
-                let expected = ends && (log_basis <= 8 || depth == 1);
-                assert_eq!(
-                    response_planes_fit_i8(min, max, log_basis, depth, shift),
-                    expected,
-                    "radix 2^{log_basis}, {depth} digits, [{min}, {max}], shift {shift}"
-                );
-                if expected {
-                    assert!(fits([middle, min, max, middle]));
+    fn the_i8_fit_of_a_range_is_exactly_the_top_digit_range() {
+        for (log_basis, digits) in [
+            (1, 1),
+            (3, 1),
+            (1, 5),
+            (3, 2),
+            (2, 4),
+            (4, 3),
+            (8, 2),
+            (8, 3),
+        ] {
+            for shift in [-1_000_003, -37, 0, 5, 77_777] {
+                let (lo, hi) = i8_top_range(log_basis, digits, shift);
+                let (lo, hi) = (i32::try_from(lo).unwrap(), i32::try_from(hi).unwrap());
+                let fits = |min, max| response_planes_fit_i8(min, max, log_basis, digits, shift);
+                let context = format!("radix 2^{log_basis}, {digits} digits, shift {shift}");
+                assert!(fits(lo, hi), "{context}: [{lo}, {hi}]");
+                assert!(fits(lo, lo) && fits(hi, hi), "{context}");
+                assert!(!fits(lo - 1, hi), "{context}: {} fits", lo - 1);
+                assert!(!fits(lo, hi + 1), "{context}: {} fits", hi + 1);
+                assert!(!fits(lo - 1, lo - 1) && !fits(hi + 1, hi + 1), "{context}");
+                let stride = usize::try_from((hi - lo) / 4096).unwrap().max(1);
+                let interior = (lo..lo + 300)
+                    .chain((lo..=hi).step_by(stride))
+                    .chain(hi - 300..=hi);
+                for value in interior.filter(|value| (lo..=hi).contains(value)) {
+                    let mut planes = vec![[0i8; 1]; digits];
+                    assert!(
+                        decompose_response_planes(&[value], &mut planes, log_basis, shift),
+                        "{context}: {value}"
+                    );
                 }
             }
         }
+        for (log_basis, digits) in [(9, 2), (16, 3)] {
+            assert!(!response_planes_fit_i8(0, 0, log_basis, digits, 0));
+        }
+        assert!(response_planes_fit_i8(-128, 127, 9, 1, 0));
+        assert!(!response_planes_fit_i8(-128, 128, 9, 1, 0));
     }
 }
