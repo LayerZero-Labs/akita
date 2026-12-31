@@ -525,17 +525,20 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
                 E::one(),
             ),
         };
-        let weight = segments.total()
-            + self.evaluate_quotient_tail::<F>()?
-            + self.evaluate_setup::<F>(setup)?;
-        let response = scales
-            .response
-            .map(|scale| {
-                let _span = tracing::info_span!("relation_response_weight").entered();
-                let a_role = setup_factor * scan.evaluate_direct_a_role::<F>(setup)?;
-                Ok::<_, AkitaError>(scale * (segments.response + a_role))
-            })
-            .transpose()?;
+        // A shifted response also needs the setup's `A` share, which the
+        // same pass over the setup yields.
+        let (setup_weight, response) = match scales.response {
+            Some(scale) => {
+                let _span = tracing::info_span!("relation_setup_scan").entered();
+                let (total, a_role) = scan.evaluate_direct_with_a_role::<F>(setup)?;
+                (
+                    setup_factor * total,
+                    Some(scale * (segments.response + setup_factor * a_role)),
+                )
+            }
+            None => (self.evaluate_setup::<F>(setup)?, None),
+        };
+        let weight = segments.total() + self.evaluate_quotient_tail::<F>()? + setup_weight;
         let shifts = [
             response,
             scales.opening.map(|scale| scale * segments.opening),

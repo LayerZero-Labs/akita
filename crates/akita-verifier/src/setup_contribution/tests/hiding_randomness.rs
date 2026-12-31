@@ -228,6 +228,7 @@ fn shifting_one_randomness_digit_changes_the_relation_residual() {
                 TEST_D
             )
             .unwrap()
+            .total
         );
         assert_ne!(
             weight,

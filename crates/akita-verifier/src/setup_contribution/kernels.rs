@@ -111,13 +111,15 @@ impl<E: Unreduced> ProductSum<E> for CanonicalProductSum<E> {
     }
 }
 
-/// Add the D/B/A weights `segment` assigns to the base rings of `overlap`.
+/// Add the D/B/A weights `segment` assigns to the base rings of `overlap`,
+/// the `A` weights to `a_slots` when it is given.
 ///
-/// `slots[0]` is base ring `overlap.start`. Each role adds
+/// `slots[0]` and `a_slots[0]` are base ring `overlap.start`. Each role adds
 /// `row_weight · eq[role(b) − start] · scale(b)` to every base ring `b`, one
 /// contiguous pass per role, so the hot loop carries no per-ring dispatch.
 pub(super) fn add_segment_weights<E, A>(
     slots: &mut [A],
+    a_slots: Option<&mut [A]>,
     overlap: std::ops::Range<usize>,
     segment: &GroupSetupSegment<E>,
     weights: &DirectScanWeights<E>,
@@ -155,7 +157,7 @@ where
     }
     if segment.has_a {
         add_role_weights(
-            slots,
+            a_slots.unwrap_or(slots),
             overlap,
             segment.a_start_abs,
             segment.a_row_weight,
