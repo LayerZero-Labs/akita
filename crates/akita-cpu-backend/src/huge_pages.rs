@@ -54,8 +54,6 @@ pub(crate) fn advise<T>(buffer: &mut [MaybeUninit<T>]) {
             return;
         }
         let start = buffer.as_mut_ptr() as usize;
-        // The whole base pages inside the buffer: round its start up and its
-        // end down to the base page size.
         let Some(first) = start.checked_next_multiple_of(page) else {
             return;
         };

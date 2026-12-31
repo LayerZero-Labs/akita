@@ -124,7 +124,10 @@ fn pair_sums_give_the_dense_message() {
 /// tasks, the last one partial, whose last wave is two tasks short.
 #[test]
 fn bind_and_sum_folds_and_gathers_the_next_round() {
-    for len in [1 << 16, 2 * (5 * 2048 + 6)] {
+    // A task writes `2 * BIND_TASK_PAIRS` cells of the next level, from twice
+    // as many.
+    let task = 2 * BIND_TASK_PAIRS;
+    for len in [2 * 16 * task, 2 * (5 * task + 6)] {
         check_bind_and_sum(len);
     }
 }
