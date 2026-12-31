@@ -10,6 +10,7 @@ mod d_rows;
 mod finalize;
 mod prepared_openings;
 mod relation_quotient;
+mod response_planes;
 
 pub(crate) use assembly::{
     begin_cpu_recursive_witness, finish_cpu_recursive_witness, CpuRecursiveWitnessAssemblyState,
@@ -28,12 +29,13 @@ pub(crate) use compression_witness::{
     materialize_compression_witness, CompressionSourceId, CompressionSourceWitness,
     CompressionWitnessMaterialization,
 };
+pub(crate) use finalize::CpuRecursiveWitnessUnitPlan;
 #[cfg(test)]
 pub(crate) use finalize::{
     cpu_recursive_witness_build, quotient_decomposition_calls, reset_quotient_decomposition_calls,
     RelationDQuotientWitness, RingRelationGroupWitness, RingRelationWitness,
 };
-pub(crate) use finalize::{decompose_response_planes, CpuRecursiveWitnessUnitPlan};
 pub(crate) use prepared_openings::PreparedOpeningWitness;
 #[cfg(test)]
 pub(crate) use relation_quotient::{multi_group_quotient_calls, reset_multi_group_quotient_calls};
+pub(crate) use response_planes::{decompose_response_planes, response_planes_fit_i8};

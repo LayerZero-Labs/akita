@@ -241,6 +241,7 @@ where
         witness = witness.align_for_commitment_ring_dim(plan.ring_dimension())?;
         let tensor = uses_tensor_source(plan, E::DEGREE)?;
         if tensor {
+            let _span = tracing::info_span!("witness_tensor_pack").entered();
             dispatch_for_field!(
                 ProtocolDispatchSlot::Role(RingRole::Inner),
                 F,

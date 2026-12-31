@@ -17,6 +17,9 @@ use crate::sis::decomposition_digits::checked_digit_series;
 use crate::GadgetDigits;
 use akita_algebra::ring::cyclotomic::decompose_centering_threshold;
 use akita_error::AkitaError;
+use jolt_field::cfg_fold_reduce;
+#[cfg(feature = "parallel")]
+use jolt_field::solinas::parallel::*;
 
 /// The plane weights of a shifted response; `None` at one plane, below radix
 /// 2, or on overflow.
@@ -303,6 +306,39 @@ pub(crate) fn response_shift_bound(
         .checked_add(weights.top_weight.checked_mul(recentering)?)
 }
 
+/// Coefficients per histogram task of [`choose_response_shift`].
+const SHIFT_CHUNK: usize = 1 << 14;
+
+/// The residue histogram of `residue(z_i)` over `bins` residues, one
+/// histogram per parallel task, merged.
+fn residue_histogram<C: Copy + Into<i64> + Sync>(
+    z: &[C],
+    bins: usize,
+    residue: impl Fn(i64) -> usize + Sync,
+) -> Vec<u64> {
+    let tasks = z.len().div_ceil(SHIFT_CHUNK);
+    cfg_fold_reduce!(
+        0..tasks,
+        || vec![0u64; bins],
+        |mut histogram: Vec<u64>, task: usize| {
+            let start = task * SHIFT_CHUNK;
+            let chunk = &z[start..z.len().min(start + SHIFT_CHUNK)];
+            for &value in chunk {
+                if let Some(cells) = histogram.get_mut(residue(value.into())) {
+                    *cells += 1;
+                }
+            }
+            histogram
+        },
+        |mut left: Vec<u64>, right: Vec<u64>| {
+            left.iter_mut()
+                .zip(&right)
+                .for_each(|(sum, cells)| *sum += cells);
+            left
+        }
+    )
+}
+
 /// The shift `T` the prover sends for the response coefficients `z` under
 /// the response digits `digits` (`δ ≥ 2`).
 ///
@@ -314,13 +350,21 @@ pub(crate) fn response_shift_bound(
 /// values, so its square sum is at most `‖u − ū·1‖² + N/4`. Balanced digits
 /// lie in `[−B/2, B/2)`, as in the prover's response decomposition.
 ///
+/// The carries are never materialized. With `T_k = Σ_{j<k} t_j·B^j` and
+/// `H_k = (B/2)·Σ_{j<k} B^j`, the balanced digits below plane `k` recompose
+/// the residue of `z + T_k` in `[−H_k, B^k − 1 − H_k]`, so plane `k` carries
+/// `⌊(z + T_k + H_k)/B^k⌋`. Its residue is bits `k·b..(k + 1)·b` of
+/// `z + c_k`, `c_k = T_k + H_k ∈ [0, B^k)`, which wrapping arithmetic of
+/// `(k + 1)·b` bits reads exactly, and the top plane's values are
+/// `(z + c_{δ−1}) ≫ (δ − 1)·b`.
+///
 /// # Errors
 ///
 /// Returns [`AkitaError::InvalidInput`] on an empty response, at one plane,
 /// at a radix whose balanced digits no witness cell stores
 /// ([`crate::SignedDigitKernel::for_log_basis`]), and when an intermediate
 /// leaves `i128`.
-pub fn choose_response_shift<C: Copy + Into<i128>>(
+pub fn choose_response_shift<C: Copy + Into<i64> + Sync>(
     z: &[C],
     digits: GadgetDigits,
 ) -> Result<i128, AkitaError> {
@@ -331,10 +375,14 @@ pub fn choose_response_shift<C: Copy + Into<i128>>(
     let weights =
         shifted_plane_weights(digits).ok_or_else(|| invalid("not a digit-norm response"))?;
     let radix = i128::try_from(weights.radix).map_err(|_| invalid("the radix leaves i128"))?;
+    i128::try_from(weights.top_weight).map_err(|_| invalid("a plane weight leaves i128"))?;
     let count = i128::try_from(z.len()).map_err(|_| invalid("too many coefficients"))?;
     if count == 0 {
         return Err(invalid("no coefficient"));
     }
+    let log_basis = digits.log_basis;
+    let bins = usize::try_from(weights.radix).map_err(|_| invalid("the radix leaves usize"))?;
+    let mask = weights.radix - 1;
     let balanced = |value: i128| {
         let residue = value.rem_euclid(radix);
         if residue >= half {
@@ -344,17 +392,27 @@ pub fn choose_response_shift<C: Copy + Into<i128>>(
         }
     };
     let slot = |value: i128| usize::try_from(value.rem_euclid(radix)).ok();
-    let mut values: Vec<i128> = z.iter().map(|&value| value.into()).collect();
-    let mut histogram = vec![0i128; slot(radix - 1).map_or(0, |last| last + 1)];
+    // `T_k`, `B^k` and `c_k = T_k + H_k` at plane `k`; `B^k ≤ M` fits `i128`.
     let mut shift = 0i128;
     let mut weight = 1i128;
-    for _ in 1..digits.num_digits {
-        histogram.iter_mut().for_each(|cells| *cells = 0);
-        for &value in &values {
-            if let Some(cells) = slot(value).and_then(|index| histogram.get_mut(index)) {
-                *cells += 1;
-            }
-        }
+    let mut offset = 0i128;
+    for plane in 0..digits.num_digits - 1 {
+        let low_bits = u32::try_from(plane)
+            .ok()
+            .and_then(|plane| plane.checked_mul(log_basis))
+            .ok_or_else(|| invalid("a plane weight leaves i128"))?;
+        let histogram = if low_bits + log_basis <= u64::BITS {
+            // `c_k < 2^{k·b}` and only the low `(k + 1)·b ≤ 64` bits count.
+            let (offset, mask) = (offset as u64, mask as u64);
+            residue_histogram(z, bins, |value| {
+                (((value as u64).wrapping_add(offset) >> low_bits) & mask) as usize
+            })
+        } else {
+            let offset = offset as u128;
+            residue_histogram(z, bins, |value| {
+                ((((value as i128) as u128).wrapping_add(offset) >> low_bits) & mask) as usize
+            })
+        };
         // `Σ h·bal(r + t)` and `Σ h·bal(r + t)²` at `t = −B/2`. Moving `t`
         // up by one raises every balanced residue by one except the one at
         // `B/2 − 1`, which wraps to `−B/2`, whose square is that of the
@@ -362,7 +420,7 @@ pub fn choose_response_shift<C: Copy + Into<i128>>(
         let (mut first, mut second) = histogram.iter().zip(0i128..).fold(
             (0i128, 0i128),
             |(first, second), (&cells, residue)| {
-                let digit = balanced(residue - half);
+                let (cells, digit) = (i128::from(cells), balanced(residue - half));
                 (first + cells * digit, second + cells * digit * digit)
             },
         );
@@ -371,6 +429,7 @@ pub fn choose_response_shift<C: Copy + Into<i128>>(
             let wrapped = slot(half - 1 - digit)
                 .and_then(|index| histogram.get(index))
                 .copied()
+                .map(i128::from)
                 .ok_or_else(|| invalid("a residue leaves the histogram"))?;
             second += 2 * first + count;
             first += count - radix * wrapped;
@@ -378,26 +437,40 @@ pub fn choose_response_shift<C: Copy + Into<i128>>(
                 best = (second, digit + 1);
             }
         }
-        let digit = best.1;
-        for value in &mut values {
-            let carried = value
-                .checked_add(digit)
-                .and_then(|shifted| shifted.checked_sub(balanced(shifted)))
-                .ok_or_else(|| invalid("a carry leaves i128"))?;
-            *value = carried / radix;
-        }
-        shift = weight
-            .checked_mul(digit)
-            .and_then(|step| shift.checked_add(step))
+        let step = weight
+            .checked_mul(best.1)
+            .ok_or_else(|| invalid("the shift leaves i128"))?;
+        let reach = weight
+            .checked_mul(half)
+            .ok_or_else(|| invalid("the shift leaves i128"))?;
+        shift = shift
+            .checked_add(step)
+            .ok_or_else(|| invalid("the shift leaves i128"))?;
+        offset = offset
+            .checked_add(step)
+            .and_then(|offset| offset.checked_add(reach))
             .ok_or_else(|| invalid("the shift leaves i128"))?;
         weight = weight
             .checked_mul(radix)
             .ok_or_else(|| invalid("a plane weight leaves i128"))?;
     }
-    let sum = values
-        .iter()
-        .try_fold(0i128, |sum, &value| sum.checked_add(value))
-        .ok_or_else(|| invalid("the top plane's sum leaves i128"))?;
+    // `c_{δ−1} ∈ [0, M)` and `|z| ≤ 2^63`, so `z + c_{δ−1}` fits `i128`.
+    let top_bits = weight.trailing_zeros();
+    let tasks = z.len().div_ceil(SHIFT_CHUNK);
+    let sum = cfg_fold_reduce!(
+        0..tasks,
+        || Some(0i128),
+        |sum: Option<i128>, task: usize| {
+            let start = task * SHIFT_CHUNK;
+            let chunk = &z[start..z.len().min(start + SHIFT_CHUNK)];
+            let part = chunk.iter().fold(0i128, |part, &value| {
+                part + ((i128::from(value.into()) + offset) >> top_bits)
+            });
+            sum?.checked_add(part)
+        },
+        |left: Option<i128>, right: Option<i128>| left?.checked_add(right?)
+    )
+    .ok_or_else(|| invalid("the top plane's sum leaves i128"))?;
     let rounded_mean = sum
         .checked_mul(2)
         .and_then(|doubled| doubled.checked_add(count))
