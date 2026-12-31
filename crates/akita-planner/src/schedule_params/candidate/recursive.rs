@@ -193,9 +193,8 @@ enum SuccessorPolicy {
 
 /// Extension seam: projected L2 norm check (#538). The largest ratio of next
 /// to current witness length a projected-L2 form of the every-level search
-/// keeps, `8/9`. The projected-L2 study's schedules and the search's picks
-/// contract every level by `1/1.197` or more; the chains of levels that
-/// contract less make the search run to its deepest fold level.
+/// keeps, `8/9`. Chains of projected-L2 levels that contract less make the
+/// search run to its deepest fold level.
 pub(super) const PROJECTED_CONTRACTION: (usize, usize) = (8, 9);
 
 impl SuccessorPolicy {
@@ -205,8 +204,8 @@ impl SuccessorPolicy {
             Self::RequireContraction => next_witness_len < current_witness_len,
             Self::RequireProjectedContraction => {
                 let (numerator, denominator) = PROJECTED_CONTRACTION;
-                next_witness_len.saturating_mul(denominator)
-                    <= current_witness_len.saturating_mul(numerator)
+                next_witness_len as u128 * denominator as u128
+                    <= current_witness_len as u128 * numerator as u128
             }
         }
     }

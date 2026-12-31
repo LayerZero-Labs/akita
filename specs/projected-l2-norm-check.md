@@ -290,11 +290,11 @@ through the planner and its audit; the shapes come from the planner's replay
 tables (`crates/akita-planner/src/generated_families/projected_l2.rs`), each
 within the catalog's setup. The 64-bit row is the every-level search's
 (Parameters: offered levels): projected L2 at every level, its root at
-`d_A = 512` on 8-bit inner digits. The row the set replayed before kept
-the policy's digit-range root at `d_A = 2048` on 16-bit inner digits
-(61,204 B, 1,441,792 setup field elements), which ranks above it; the set
-holds a schedule whose every level, the root included, takes its
-projected-L2 form. A projected-L2 root at `d_A = 2048` is outside the
+`d_A = 512` on 8-bit inner digits. The schedule with the policy's
+digit-range root at `d_A = 2048` on 16-bit inner digits (61,204 B, 1,441,792
+setup field elements) ranks above it under the objective; the set holds a
+schedule whose every level, the root included, takes its projected-L2 form.
+A projected-L2 root at `d_A = 2048` is outside the
 Euclidean table (ring dimensions 32–512), and one at a smaller ring needs
 the whole 2,097,152 setup field elements of the first direct capacity. The
 one-hot root stores its unit source bound (Completeness: root source bound).
@@ -1277,18 +1277,16 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   offers projected-L2 forms at. `At` offers one fold level in one response
   digits. `Every` offers every fold level, the root included, in the response
   digits of the planner's every-level table, and lets a projected-L2 level read
-  a projected-L2 witness. It plans the best schedule under the policy's
-  objective whose every level, the root included, takes its projected-L2
-  form; only where no such schedule exists does a schedule keep the fewest
-  digit-range levels before its first projected-L2 level that admit one. It
-  reads nothing of the schedule planned without a placement.
+  a projected-L2 witness. The planner's every-level search plans a schedule
+  whose every fold level, the root included, takes a projected-L2 form, and
+  returns `UnsupportedSchedule` when it finds none. It reads nothing of the
+  schedule planned without a placement.
   The every-level search (`find_schedule_in_relation_order`) is heuristic:
   - **Rounded witness bounds.** A state after a projected-L2 level reads that
     level's witness bound, energy and honest energy rounded up to keep 4
-    leading bits (`ProjectedSource::rounded_up`). Every level reading the
-    rounded witness is sized at bounds no smaller than its exact ones, so the
-    checks it passes hold at the exact bounds, and states and projected-L2
+    leading bits (`ProjectedSource::rounded_up`), so states and projected-L2
     forms (`ProjectedFormsCache`) whose witnesses round alike are shared.
+    The rounding selects a shape only; the exact sizing below checks it.
   - **Dominance.** Of two projected-L2 forms of a level with the same
     coordinates otherwise, one whose next witness is no longer, no larger in
     bound and energies and no shorter in horizon removes the other
@@ -1302,13 +1300,13 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   - **Contraction.** Every projected-L2 form the search keeps leaves a next
     witness at most `8/9` of the one it reads
     (`candidate::recursive::PROJECTED_CONTRACTION`), which bounds the number
-    of fold levels by the witness length; the projected-L2 study's schedules
-    contract every level by `1/1.197` or more.
+    of fold levels by the witness length.
   - **Exact sizing.** The selected shape is replayed level
     by level at the exact bounds (`ReplayLevel::of`: each level's rings,
     radices, split, opening, response digits and payload, under either
-    challenge filter, and the terminal's A ring), and that replay is the
-    every-level schedule.
+    challenge filter, and the terminal's A ring). The replay checks every
+    level again at its exact bounds and is the every-level schedule; a level
+    it refuses fails the plan with the replay's error.
   An offered level takes every split its search covers, over the geometry its
   L∞ forms share, so it has projected-L2 forms at an opening radix where no
   L∞ form survives. Each form is offered unshifted and with every shift and the
@@ -1847,15 +1845,11 @@ never reads `dev-protocol` (Invariant 2).
   family's spec, and refuses an explicit sweep of such a family. The 64-bit
   row is planned by `find_schedule`, the every-level search (Parameters:
   offered levels). `find_schedule_replaying` refuses a replayed level whose B
-  or D ring is in neither the placement nor the policy's domains, and
-  resolves a `ReplayRoot::PolicyRoot` to the root `find_schedule` plans for
-  the key under the policy without its placement; that replay's levels start
-  at fold 1. One command regenerates the set and its snapshot, in about 14
+  or D ring is in neither the placement nor the policy's domains. One command regenerates the set and its snapshot, in about 14
   minutes on four cores, most of it the 64-bit row's search:
   `scripts/generate-schedule-artifacts.sh --projected-l2 --catalog-snapshot artifacts/schedule-catalog-projected-l2.tsv`.
 - The CI job `test-projected-l2-drift`, beside `test-dev-protocol-drift`, runs
-  the generator's tests and the planner's set-family and policy-root replay
-  tests; runs the trusted-artifact guard on the set (`trusted_schedule_artifact`
+  the generator's tests and the planner's set-family tests; runs the trusted-artifact guard on the set (`trusted_schedule_artifact`
   `projected_l2_set`: the directory holds an artifact of each family of the
   set and no other, each binds as trusted in canonical bytes, and each is
   refused by policy under the preset it mirrors), regenerates the set into temporary storage with
@@ -2167,7 +2161,9 @@ cases within ±2%.
   1,375 s, every level projected L2. A front of 8 forms per group runs the
   one-hot row past 19 minutes;
   with the front unbounded it reaches 59,708 B, and the dense row's search
-  runs past 10 minutes. The 128-bit rows therefore replay fixed shapes
+  runs past 10 minutes. The search figures come from
+  `cargo run --release -p akita-planner --features catalog-gen,projected-l2 --example projected_l2_replay -- --search <fp128-dense|fp128-onehot|fp64-dense> <num_vars>`.
+  The 128-bit rows therefore replay fixed shapes
   (`find_schedule_replaying`), which plan without a setup budget, so their
   tables hold shapes chosen within the shipped setup.
 

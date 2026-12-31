@@ -694,3 +694,55 @@ fn a_level_reading_a_projected_witness_keeps_only_the_forms_that_shorten_it() {
     assert!(!balanced.is_empty());
     assert!(balanced.iter().all(|&next| next < LEN), "{balanced:?}");
 }
+
+/// A compressed level's B and D images feed the compression ladder, which
+/// the Fp64 modulus refuses at ring 32: the Fp64 request at `d_B = d_D = 32`
+/// has no projected-L2 forms on a compressed payload, and some on a raw one.
+#[test]
+fn a_compressed_fp64_level_at_ring_32_has_no_projected_forms() {
+    use akita_config::proof_optimized::fp64;
+    if !crate::projected_l2_build() {
+        return;
+    }
+    let mut policy = policy_of::<fp64::Dense>(ChunkedWitnessCfg::default_non_chunked());
+    let with_32 = |dims: &'static [usize]| -> &'static [usize] {
+        let mut dims = dims.to_vec();
+        dims.push(32);
+        dims.sort_unstable();
+        dims.dedup();
+        Vec::leak(dims)
+    };
+    let rings = &mut policy.ring_dimension_schedule;
+    rings.potential_b_dimensions = with_32(rings.potential_b_dimensions);
+    rings.potential_d_dimensions = with_32(rings.potential_d_dimensions);
+    policy.sis_table_digest = policy.ring_dimension_schedule.sis_table_digest();
+    let placement = ProjectedL2Placement {
+        levels: ProjectedL2Levels::Every,
+        outer_opening_ring_dims: &[32],
+        opening_basis_range: (3, 6),
+    };
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
+    policy.projected_l2 = Some(placement);
+    assert!(
+        CompressionChainPlan::try_for_image(policy.sis_modulus_profile, 1, 32)
+            .unwrap()
+            .is_none()
+    );
+    let request = |payload_mode| RecursiveCandidateRequest {
+        payload_mode,
+        opening: PlannerOpeningCandidate::evaluation_trace(
+            fp64::Dense::ring_challenge_config(64).unwrap(),
+        ),
+        dimensions: CommitmentRingDims {
+            inner: 64,
+            outer: 32,
+            opening: 32,
+        },
+        log_basis_open: 5,
+        ..level_request(&policy, 1, 1 << 20, None)
+    };
+    assert!(planned_forms(request(CommitmentPayloadMode::Compressed)).is_empty());
+    assert!(!planned_forms(request(CommitmentPayloadMode::Raw)).is_empty());
+}
