@@ -35,6 +35,7 @@ const DECODE_CHUNK: usize = 256;
 /// response-norm check ([`ProjectedL2Shape::check_response_norm`]), which the
 /// fold's response acceptance rules out, and [`AkitaError::InvalidSize`] when
 /// a square set ends past the witness.
+#[tracing::instrument(skip_all, name = "project_recursive_witness")]
 pub fn project_parts(
     coeffs: &WitnessCoeffs,
     shape: &ProjectedL2Shape,

@@ -212,33 +212,6 @@ const LAYER0_DIGITS: usize = 5;
 const LAYER0_LUT_LEN: usize = 243;
 type Layer0Lut = [Lanes; LAYER0_LUT_LEN];
 
-/// Fill `lut` with the signed sums of up to five `weights`, indexed like
-/// [`Layer0Indices`]: coefficient `j` contributes `(c_j + 1)·3^j`.
-#[inline(always)]
-fn build_layer0_lut(lut: &mut Layer0Lut, weights: &[Lanes]) {
-    let weight = |j: usize| weights.get(j).copied().unwrap_or([0; 8]);
-    let signed = |c: usize, w: Lanes| match c {
-        0 => sub([0; 8], w),
-        1 => [0; 8],
-        _ => w,
-    };
-    // Entry `i + 27·j` is `low[i] + high[j]`, where `low` sums the first
-    // three weights and `high` the last two.
-    let [w0, w1, w2, w3, w4] = core::array::from_fn(weight);
-    let low: [Lanes; 27] = core::array::from_fn(|i| {
-        add(
-            add(signed(i % 3, w0), signed(i / 3 % 3, w1)),
-            signed(i / 9, w2),
-        )
-    });
-    for (j, entries) in lut.chunks_exact_mut(27).enumerate() {
-        let high = add(signed(j % 3, w3), signed(j / 3, w4));
-        for (entry, &low) in entries.iter_mut().zip(&low) {
-            *entry = add(low, high);
-        }
-    }
-}
-
 /// The base-3 index of every run of [`LAYER0_DIGITS`] coefficients of a
 /// layer-zero core, as the byte offset of its entry in a [`Layer0Lut`] (the
 /// index times 32), laid out `[group][block][address]`: a lookup is one
@@ -261,14 +234,14 @@ impl Layer0Indices {
             for (address, slot) in slots.iter_mut().enumerate() {
                 let mut index = 0u16;
                 for output in (block * LAYER0_DIGITS..(block + 1) * LAYER0_DIGITS).rev() {
-                    let coefficient = if output < outputs {
+                    let digit = if output < outputs {
                         let byte =
                             core.bytes[(group * bytes_blocks + output / 4) * radix + address];
-                        crate::core::selector_coefficient(byte, output % 4)
+                        (SELECTOR_DIGITS[usize::from(byte)] >> (8 * (output % 4))) & 0xff
                     } else {
                         0
                     };
-                    index = 3 * index + u16::from((coefficient + 1).unsigned_abs());
+                    index = 3 * index + digit as u16;
                 }
                 // At most 242·32 = 7,744.
                 *slot = index * size_of::<Lanes>() as u16;
@@ -390,7 +363,7 @@ signed_sum(bytes: &[u8], j: usize, values: &[Lanes]) -> Lanes {
 }
 
 /// Largest layer-zero radix evaluated by direct signed sums. Above it a fiber
-/// has enough cells to repay its 81-entry lookup tables.
+/// has enough cells to repay its 243-entry lookup tables.
 const DIRECT_MAX_RADIX: usize = 128;
 
 /// Encoded top contraction and selector indices shared by slab workers.
@@ -399,10 +372,16 @@ pub(super) struct WideTables {
     top: Vec<Lanes>,
     /// Base-3 index of every middle-layer selector byte (three layers only).
     middle_indices: Base3Indices,
-    /// Small layer-zero radix: the nonzero rows of each layer-zero column.
-    columns: Option<Columns>,
-    /// Larger layer-zero radix: the indices of its five-coefficient tables.
-    layer0: Option<Layer0Indices>,
+    /// How layer zero is evaluated.
+    layer0: Layer0Cells,
+}
+
+/// Layer zero's cells, by its radix.
+enum Layer0Cells {
+    /// A small radix: direct signed sums over each column's nonzero rows.
+    Direct(Columns),
+    /// A larger radix: five-coefficient lookup tables at these indices.
+    Tables(Layer0Indices),
 }
 
 /// Rows `group·c_0 + c_0` with a nonzero layer-zero coefficient, per address.
@@ -478,15 +457,14 @@ impl WideTables {
             [_, middle, _] => Base3Indices::new(&middle.bytes),
             _ => Base3Indices::new(&[]),
         };
-        let (columns, layer0) = if layer0.radix <= DIRECT_MAX_RADIX {
-            (Some(Columns::new(layer0)?), None)
+        let layer0 = if layer0.radix <= DIRECT_MAX_RADIX {
+            Layer0Cells::Direct(Columns::new(layer0)?)
         } else {
-            (None, Some(Layer0Indices::new(layer0)))
+            Layer0Cells::Tables(Layer0Indices::new(layer0))
         };
         Some(Self {
             top: encoded,
             middle_indices,
-            columns,
             layer0,
         })
     }
@@ -550,9 +528,9 @@ impl WideScratch {
         };
         self.acc.resize(out.len(), [0; 8]);
         let acc = &mut self.acc[..out.len()];
-        match (&tables.columns, &tables.layer0) {
-            (Some(columns), _) => direct_cells(columns, weights, first, acc),
-            (None, Some(indices)) => {
+        match &tables.layer0 {
+            Layer0Cells::Direct(columns) => direct_cells(columns, weights, first, acc),
+            Layer0Cells::Tables(indices) => {
                 lut_cells(
                     &cores[0],
                     indices,
@@ -562,7 +540,6 @@ impl WideScratch {
                     acc,
                 );
             }
-            (None, None) => acc.fill([0; 8]),
         }
         store::<F, ADD>(acc, out);
     }
@@ -630,7 +607,7 @@ lut_cells(core: &TernaryCore, indices: &Layer0Indices, weights: &[Lanes], luts: 
     }
     for (group, weights) in weights.chunks_exact(core.c_out).enumerate() {
         for (lut, block) in luts.iter_mut().zip(weights.chunks(LAYER0_DIGITS)) {
-            build_layer0_lut(lut, block);
+            build_table(lut, block);
         }
         let group_indices = group * blocks * radix + first;
         let (quads, tail) = acc.as_chunks_mut::<4>();
@@ -641,7 +618,7 @@ lut_cells(core: &TernaryCore, indices: &Layer0Indices, weights: &[Lanes], luts: 
                 // SAFETY: `group < groups` (from `chunks_exact(c_out)` over
                 // the asserted `groups·c_out` weights) and `block < blocks`
                 // keep the row inside the asserted `groups·blocks·radix`
-                // indices, `first + acc.len() <= radix` keeps the four bytes
+                // offsets, `first + acc.len() <= radix` keeps the four offsets
                 // inside the row, and every `Layer0Indices` offset is a
                 // multiple of 32 below `size_of::<Layer0Lut>()`, so it
                 // addresses one whole entry of `lut`.

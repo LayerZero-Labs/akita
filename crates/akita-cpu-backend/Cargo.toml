@@ -30,6 +30,9 @@ akita-projection = { version = "0.1.0", path = "../akita-projection", default-fe
 rayon = { version = "1.10", optional = true }
 tracing = "0.1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }
+
 [dev-dependencies]
 akita-params = { version = "0.1.0", path = "../akita-params", default-features = false, features = [
   "test-support",
@@ -88,6 +91,7 @@ projected-l2 = [
   "akita-prover/projected-l2",
   "akita-types/projected-l2",
   "dep:akita-projection",
+  "dep:libc",
 ]
 binary = [
   "akita-challenges/binary",

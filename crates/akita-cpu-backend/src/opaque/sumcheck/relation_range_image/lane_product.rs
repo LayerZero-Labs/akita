@@ -192,15 +192,16 @@ const TAIL_FOLD_CHUNK: usize = 1 << 14;
 
 impl<E: Field + Unreduced + Fold> LaneProduct<E> {
     /// Fold the terminal lane tables; no round polynomial follows this challenge.
-    fn final_fold(&mut self, witness: &mut Vec<E>, challenge: E) {
-        let fold = E::precompute(challenge);
-        let fold_all = |values: &[E]| -> Vec<E> {
-            (0..values.len().div_ceil(2))
-                .map(|index| fold_pair(values, 2 * index, &fold))
-                .collect()
-        };
-        *witness = fold_all(witness);
-        self.weights = fold_all(&self.weights);
+    /// An empty table stays empty.
+    fn final_fold(&mut self, witness: &mut Vec<E>, challenge: E)
+    where
+        E: 'static,
+    {
+        for table in [witness, &mut self.weights] {
+            if !table.is_empty() {
+                fold_evals_in_place(table, challenge);
+            }
+        }
     }
 
     /// Terms over `witness`, optionally folded by `challenge`, with equality tables
@@ -294,7 +295,7 @@ impl<E: Field + Unreduced + Fold> LaneProduct<E> {
     }
 }
 
-impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
+impl<E: Field + Ring + Unreduced + Fold + 'static> RelationRoundState<E> {
     /// Bind `r` in the lane-product state: fold the witness and the lane
     /// table and cache the next round's message.
     pub(super) fn ingest_lane_product_challenge(

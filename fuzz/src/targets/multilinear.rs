@@ -29,7 +29,7 @@ pub fn run(data: &[u8]) {
 fn case<F, E>(reader: &mut Reader<'_>)
 where
     F: Field + CanonicalEncoding,
-    E: ExtField<F> + Fold,
+    E: ExtField<F> + Fold + 'static,
 {
     let num_vars = usize::from(reader.u8() % 13);
     let point = gen::point::<F, E>(reader, num_vars);

@@ -52,7 +52,7 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
     }
 }
 
-impl<E: Field + Ring + Unreduced + Fold> EqFactoredSumcheckInstanceProver<E>
+impl<E: Field + Ring + Unreduced + Fold + 'static> EqFactoredSumcheckInstanceProver<E>
     for LowBasisRangeCheckProver<E>
 {
     fn num_rounds(&self) -> usize {
@@ -120,7 +120,7 @@ impl<E: Field + Ring + Unreduced + Fold> EqFactoredSumcheckInstanceProver<E>
     }
 }
 
-impl<E: Field + Ring + Unreduced + Fold> LowBasisRangeCheckProver<E> {
+impl<E: Field + Ring + Unreduced + Fold + 'static> LowBasisRangeCheckProver<E> {
     fn ingest_generic_challenge(
         &mut self,
         mut range_image: Vec<E>,
@@ -139,8 +139,6 @@ impl<E: Field + Ring + Unreduced + Fold> LowBasisRangeCheckProver<E> {
                 });
             self.cached_round_poly = Some(round_poly);
             next_range_image
-        } else if current == RoundKernel::LivePrefix {
-            Self::fold_live_prefix(&range_image, r)
         } else {
             fold_evals_in_place(&mut range_image, r);
             range_image

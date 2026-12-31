@@ -15,11 +15,11 @@
 use super::quadratic::{PairSegment, QuadraticPairs};
 use crate::opaque::sumcheck::relation_range_image::ProductSum;
 use crate::sources::witness_coeffs::CoeffView;
+use akita_algebra::PairFold;
 use akita_error::AkitaError;
 use akita_sumcheck::{fold_small_pair, CompactPairFoldLut};
-use core::any::TypeId;
 use jolt_field::solinas::parallel::*;
-use jolt_field::{Field, Fold, Prime128Offset6A23801F, Ring, Unreduced, Zero};
+use jolt_field::{Field, Fold, Ring, Unreduced, Zero};
 use std::ops::{Add, Range};
 
 /// Next-level pairs per task of a bind.
@@ -191,40 +191,6 @@ pub(super) trait WitnessFold<E>: Sync {
     fn fold_into(&self, start: usize, out: &mut [E]) -> Result<(), AkitaError>;
 }
 
-/// The fold of a pair at a challenge `r`, `even + r·(odd − even)`.
-///
-/// Over Fp128 it takes `(1 − r)·even + r·odd` as two unreduced products and
-/// one reduction, cheaper there than [`Fold::fold_one`], whose subtraction,
-/// product and addition each reduce; other fields keep [`Fold::fold_one`],
-/// which is cheaper for them. Both give the same element.
-#[derive(Clone, Copy)]
-pub(super) struct PairFold<E: Fold> {
-    ctx: E::Ctx,
-    low: E,
-    high: E,
-    two_products: bool,
-}
-
-impl<E: Field + Fold + Unreduced + 'static> PairFold<E> {
-    pub(super) fn new(challenge: E) -> Self {
-        Self {
-            ctx: E::precompute(challenge),
-            low: E::one() - challenge,
-            high: challenge,
-            two_products: TypeId::of::<E>() == TypeId::of::<Prime128Offset6A23801F>(),
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn fold(&self, even: E, odd: E) -> E {
-        if self.two_products {
-            E::reduce_product(self.low.mul_unreduced(even) + self.high.mul_unreduced(odd))
-        } else {
-            E::fold_one(&self.ctx, even, odd)
-        }
-    }
-}
-
 /// A bound field table and the fold of the challenge it binds.
 pub(super) struct FieldFold<'a, E: Fold> {
     pub(super) values: &'a [E],
@@ -238,9 +204,7 @@ impl<E: Field + Fold + Unreduced + 'static> WitnessFold<E> for FieldFold<'_, E> 
             .values
             .get(start..start + 2 * out.len())
             .ok_or_else(|| AkitaError::Internal("a bound table ends before its fold".into()))?;
-        for (slot, pair) in out.iter_mut().zip(input.chunks_exact(2)) {
-            *slot = self.fold.fold(pair[0], pair[1]);
-        }
+        self.fold.fold_pairs(input, out);
         Ok(())
     }
 }
@@ -322,6 +286,11 @@ impl<S: CoeffView, E: Field + Ring + Unreduced + Fold + 'static> WitnessFold<E>
             None => (2, start),
         };
         let mut cells = [S::Coeff::default(); COMPACT_READ];
+        // The first-bound cells of a block, which the second bind folds.
+        let mut bound = match self.second {
+            Some(_) => vec![E::zero(); COMPACT_READ / 2],
+            None => Vec::new(),
+        };
         for (block, out) in out.chunks_mut(COMPACT_READ / per).enumerate() {
             let first = first + block * COMPACT_READ;
             let live = self.view.len().saturating_sub(first).min(per * out.len());
@@ -340,9 +309,11 @@ impl<S: CoeffView, E: Field + Ring + Unreduced + Fold + 'static> WitnessFold<E>
                     }
                 }
                 Some(second) => {
-                    for (slot, quad) in out.iter_mut().zip(cells.chunks_exact(4)) {
-                        *slot = second.fold(fold(&quad[..2]), fold(&quad[2..]));
+                    let bound = &mut bound[..2 * out.len()];
+                    for (slot, pair) in bound.iter_mut().zip(cells.chunks_exact(2)) {
+                        *slot = fold(pair);
                     }
+                    second.fold_pairs(bound, out);
                 }
             }
         }
@@ -350,29 +321,40 @@ impl<S: CoeffView, E: Field + Ring + Unreduced + Fold + 'static> WitnessFold<E>
     }
 }
 
-/// The outputs of one bind: the next level's witness, `L` and, on a
-/// shifted level, `ω₀`, each over the cells it computes. Without a witness
-/// table the bind folds the witness for the next round's sums alone.
+/// The outputs of one bind: the next level's witness and, on a shifted
+/// level, `ω₀`, each over the cells it computes, and the count of `L` cells
+/// it computes, which the bind writes over the first cells of `L`'s table.
+/// Without a witness table the bind folds the witness for the next round's
+/// sums alone.
 pub(super) struct BindOutputs<'a, E> {
     pub(super) witness: Option<&'a mut [E]>,
-    pub(super) linear: &'a mut [E],
+    pub(super) linear: usize,
     pub(super) public: Option<&'a mut [E]>,
 }
 
-/// Bind one variable at `challenge`: fold the witness, `linear` and
-/// `public` into `outputs` and, when the next round has `next` pairs of
-/// `ω₂`, gather its [`DenseSums`] from the outputs in the same pass, with
-/// `ω₀`'s value at zero added to the constant.
+/// Bind one variable at `challenge`: fold the witness and `public` into
+/// `outputs`, fold `linear` in place into its first `outputs.linear` cells
+/// and, when the next round has `next` pairs of `ω₂`, gather its
+/// [`DenseSums`] from the outputs in the same pass, with `ω₀`'s value at
+/// zero added to the constant.
 ///
-/// Each output slice holds the next level's cells up to an even length,
-/// and each input table the two children of every output cell.
+/// Each output holds the next level's cells up to an even count, and each
+/// input table the two children of every output cell.
+///
+/// `L` folds in waves of tasks so that it needs no second table: task `k`
+/// reads cells `2kT..2(k + 1)T` and writes `kT..(k + 1)T`, where `T` is the
+/// cells a task writes. Task 0 runs first, then tasks `2^j..2^{j + 1}` for
+/// `j = 0, 1, ..`: a wave writes below `2^{j + 1} T`, where the cells it
+/// reads begin, and the tasks it overwrites all ran in earlier waves. Each
+/// task folds straight into its cells; task 0 reads a copy of its input.
 ///
 /// # Errors
 ///
-/// Returns the witness's error when its store refuses a read.
+/// Returns the witness's error when its store refuses a read. `linear` is
+/// then partly folded, and the caller must discard the prover.
 pub(super) fn bind_and_sum<E, W>(
     witness: &W,
-    linear: &[E],
+    linear: &mut [E],
     public: Option<&[E]>,
     challenge: E,
     outputs: BindOutputs<'_, E>,
@@ -384,20 +366,18 @@ where
 {
     let BindOutputs {
         witness: witness_outputs,
-        linear: linear_outputs,
+        linear: cells,
         public: public_outputs,
     } = outputs;
     let public_fits = match (public, &public_outputs) {
-        (Some(public), Some(out)) => {
-            out.len() <= linear_outputs.len() && 2 * out.len() <= public.len()
-        }
+        (Some(public), Some(out)) => out.len() <= cells && 2 * out.len() <= public.len(),
         (None, None) => true,
         _ => false,
     };
     if witness_outputs
         .as_ref()
-        .is_some_and(|out| out.len() != linear_outputs.len())
-        || linear.len() < 2 * linear_outputs.len()
+        .is_some_and(|out| out.len() != cells)
+        || linear.len() < 2 * cells
         || !public_fits
     {
         return Err(AkitaError::Internal(
@@ -406,48 +386,71 @@ where
     }
     let fold = PairFold::new(challenge);
     let task = 2 * BIND_TASK_PAIRS;
-    let tasks = linear_outputs.len().div_ceil(task);
-    let (witness_tasks, public_tasks) = (
-        task_slices(witness_outputs, task, tasks),
-        task_slices(public_outputs, task, tasks),
-    );
-    cfg_chunks_mut!(linear_outputs, task)
-        .zip(cfg_into_iter!(witness_tasks))
-        .zip(cfg_into_iter!(public_tasks))
-        .enumerate()
-        .map(|(index, ((linear_out, witness_out), public_out))| {
-            let start = index * task;
-            let mut scratch = Vec::new();
-            let witness_out = match witness_out {
-                Some(out) => out,
-                None => {
-                    scratch.resize(linear_out.len(), E::zero());
-                    scratch.as_mut_slice()
-                }
-            };
-            witness.fold_into(2 * start, witness_out)?;
-            let input = &linear[2 * start..2 * (start + linear_out.len())];
-            for (slot, pair) in linear_out.iter_mut().zip(input.chunks_exact(2)) {
-                *slot = fold.fold(pair[0], pair[1]);
+    let tasks = cells.div_ceil(task);
+    let mut witness_tasks = task_slices(witness_outputs, task, tasks).into_iter();
+    let mut public_tasks = task_slices(public_outputs, task, tasks).into_iter();
+    // One task: its `L` cells from `input`, and the next round's sums.
+    let run = |index: usize,
+               input: &[E],
+               linear_out: &mut [E],
+               witness_out: Option<&mut [E]>,
+               public_out: Option<&mut [E]>|
+     -> Result<DenseSums<E>, AkitaError> {
+        let start = index * task;
+        let mut scratch = Vec::new();
+        let witness_out = match witness_out {
+            Some(out) => out,
+            None => {
+                scratch.resize(linear_out.len(), E::zero());
+                scratch.as_mut_slice()
             }
-            let mut sums = DenseSums::zero();
-            if let (Some(public_out), Some(public)) = (public_out, public) {
-                let input = &public[2 * start..2 * (start + public_out.len())];
-                for (slot, pair) in public_out.iter_mut().zip(input.chunks_exact(2)) {
-                    *slot = fold.fold(pair[0], pair[1]);
-                }
-                if next.is_some() {
-                    sums.constant = public_out.iter().step_by(2).copied().sum();
-                }
+        };
+        witness.fold_into(2 * start, witness_out)?;
+        fold.fold_pairs(input, linear_out);
+        let mut sums = DenseSums::zero();
+        if let (Some(public_out), Some(public)) = (public_out, public) {
+            fold.fold_pairs(&public[2 * start..], public_out);
+            if next.is_some() {
+                sums.constant = public_out.iter().step_by(2).copied().sum();
             }
-            if let Some(next) = next {
-                let pairs = start / 2..(start + linear_out.len()) / 2;
-                sums = sums + field_pair_sums(witness_out, linear_out, pairs, next);
-            }
-            Ok(sums)
-        })
-        .collect::<Result<Vec<_>, AkitaError>>()
-        .map(|partials| partials.into_iter().fold(DenseSums::zero(), Add::add))
+        }
+        if let Some(next) = next {
+            let pairs = start / 2..(start + linear_out.len()) / 2;
+            sums = sums + field_pair_sums(witness_out, linear_out, pairs, next);
+        }
+        Ok(sums)
+    };
+    let mut total = DenseSums::zero();
+    let mut wave = 0..tasks.min(1);
+    while !wave.is_empty() {
+        let (head, tail) = linear.split_at_mut(2 * wave.start * task);
+        let written = wave.start * task..(wave.end * task).min(cells);
+        let first_input;
+        let jobs: Vec<(usize, &[E], &mut [E])> = if wave.start == 0 {
+            // Task 0 reads the cells it writes, so it reads a copy of them.
+            first_input = tail[..2 * written.len()].to_vec();
+            vec![(0, first_input.as_slice(), &mut tail[..written.len()])]
+        } else {
+            wave.clone()
+                .zip(tail.chunks(2 * task))
+                .zip(head[written].chunks_mut(task))
+                .map(|((index, input), out)| (index, input, out))
+                .collect()
+        };
+        let jobs: Vec<_> = jobs
+            .into_iter()
+            .zip(witness_tasks.by_ref())
+            .zip(public_tasks.by_ref())
+            .collect();
+        let partials = cfg_into_iter!(jobs)
+            .map(|(((index, input, out), witness_out), public_out)| {
+                run(index, input, out, witness_out, public_out)
+            })
+            .collect::<Result<Vec<_>, AkitaError>>()?;
+        total = partials.into_iter().fold(total, Add::add);
+        wave = wave.end..(2 * wave.end).min(tasks);
+    }
+    Ok(total)
 }
 
 /// `outputs` in slices of `task` cells, one per task of `tasks`, `None`

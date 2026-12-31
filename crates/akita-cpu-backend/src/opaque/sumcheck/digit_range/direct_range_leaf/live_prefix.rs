@@ -141,12 +141,4 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
             ),
         )
     }
-
-    /// Fold a flat live-prefix table at `r`, zero-padding an odd tail.
-    #[tracing::instrument(skip_all, name = "LowBasisRangeCheckProver::fold_live_prefix")]
-    pub(super) fn fold_live_prefix(range_image: &[E], r: E) -> Vec<E> {
-        cfg_into_iter!(0..range_image.len().div_ceil(2))
-            .map(|pair| fold_prefix_pair_with_zero_padding(range_image, 2 * pair, r))
-            .collect()
-    }
 }

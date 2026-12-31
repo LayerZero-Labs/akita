@@ -264,7 +264,7 @@ where
 
 impl<E> crate::opaque::eor::ExtensionOpeningSession<E> for CpuExtensionOpeningSession<E>
 where
-    E: Field + jolt_field::Unreduced + jolt_field::Fold,
+    E: Field + jolt_field::Unreduced + jolt_field::Fold + 'static,
 {
     fn num_rounds(&self) -> usize {
         akita_sumcheck::SumcheckInstanceProver::num_rounds(&self.prover)

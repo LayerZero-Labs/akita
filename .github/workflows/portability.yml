@@ -194,6 +194,8 @@ jobs:
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-algebra --no-default-features --features binary --lib limb
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-algebra --lib --features binary binary
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-algebra --lib ifma52 -- --include-ignored
+          cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-algebra --lib pair_fold -- --include-ignored
+          cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-algebra --features parallel --lib poly::fold_tests::fp128_fold_matches_a_new_table_in_place_and_pooled
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-algebra --lib ntt::avx -- --include-ignored
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-types --lib ifma -- --include-ignored
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-verifier --lib terminal::ntt::
