@@ -133,19 +133,25 @@ fn refusal<Cfg: CommitmentConfig>(row: (CommittedGroupBatchProfile, FoldSchedule
     .to_string()
 }
 
-/// A `fp64_dense_projected_l2` row with a digit-range root, the one the set
-/// shipped before its every-level search planned the family: its fold 2 is
-/// unshifted, which an edit can store again at another acceptance cap.
-const FP64_DIGIT_RANGE_ROOT_ROW: &[u8] =
-    include_bytes!("fixtures/fp64_dense_projected_l2_digit_range_root.aks");
+/// The fixture's path: an `fp64_dense_projected_l2` artifact whose one row
+/// has a digit-range root followed by an unshifted projected-L2 fold 2,
+/// which no set row has and which an edit can store again at another
+/// acceptance cap. Rebuild it with
+/// `git show c616d778f16116790ca908bd3b7a8e25da11ca5a:artifacts/schedules-projected-l2/fp64_dense_projected_l2.aks > crates/akita-config/tests/trusted_schedule_artifact/fixtures/fp64_dense_projected_l2_digit_range_root.aks`.
+fn fixture_path() -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "tests/trusted_schedule_artifact/fixtures/fp64_dense_projected_l2_digit_range_root.aks",
+    )
+}
 
 /// The fixture's one row.
 fn fixture_row() -> (CommittedGroupBatchProfile, FoldSchedule) {
-    let catalog = TrustedScheduleCatalog::<Fp64DenseProjectedL2>::from_artifact_bytes(
-        FP64_DIGIT_RANGE_ROOT_ROW,
-        CHUNKING,
-    )
-    .expect("the fixture binds as trusted");
+    let path = fixture_path();
+    let bytes = std::fs::read(&path)
+        .unwrap_or_else(|error| panic!("the fixture {} reads: {error}", path.display()));
+    let catalog =
+        TrustedScheduleCatalog::<Fp64DenseProjectedL2>::from_artifact_bytes(&bytes, CHUNKING)
+            .expect("the fixture binds as trusted");
     let row = catalog.rows().next().expect("a fixture row");
     (row.profiles().clone(), row.schedule().clone())
 }
