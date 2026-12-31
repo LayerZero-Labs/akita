@@ -81,6 +81,70 @@ fn scalar<const ROUNDS: usize>(state: [u32; 16], out: &mut [u8; 64]) {
     }
 }
 
+/// Blocks one [`wide`] call computes.
+#[cfg_attr(
+    not(any(test, target_feature = "avx2")),
+    expect(
+        dead_code,
+        reason = "only a build for an AVX2 target computes wide batches"
+    )
+)]
+const WIDE_BLOCKS: usize = 16;
+
+/// The blocks at `counters`, each state word held as one lane per block in a
+/// plain array. The lanes run the scalar schedule side by side, which the
+/// compiler turns into vector instructions on a target with wide vector
+/// registers.
+#[cfg_attr(
+    not(any(test, target_feature = "avx2")),
+    expect(
+        dead_code,
+        reason = "only a build for an AVX2 target computes wide batches"
+    )
+)]
+fn wide<const ROUNDS: usize>(
+    key: &[u8; 32],
+    counters: [u64; WIDE_BLOCKS],
+    out: &mut [[u8; 64]; WIDE_BLOCKS],
+) {
+    type Lanes = [u32; WIDE_BLOCKS];
+    #[inline(always)]
+    fn add(a: Lanes, b: Lanes) -> Lanes {
+        core::array::from_fn(|lane| a[lane].wrapping_add(b[lane]))
+    }
+    #[inline(always)]
+    fn xor(a: Lanes, b: Lanes) -> Lanes {
+        core::array::from_fn(|lane| a[lane] ^ b[lane])
+    }
+    macro_rules! rotate {
+        ($v:expr, $n:literal) => {{
+            let v: Lanes = $v;
+            let mut rotated = [0; WIDE_BLOCKS];
+            for lane in 0..WIDE_BLOCKS {
+                rotated[lane] = (v[lane] << $n) | (v[lane] >> (32 - $n));
+            }
+            rotated
+        }};
+    }
+    let mut state = initial(key, 0).map(|word| [word; WIDE_BLOCKS]);
+    state[12] = counters.map(|counter| counter as u32);
+    state[13] = counters.map(|counter| (counter >> 32) as u32);
+    let mut x = state;
+    permute!(x, ROUNDS, add, xor, rotate);
+    let mut blocks = [[0u32; 16]; WIDE_BLOCKS];
+    for word in 0..16 {
+        let sum = add(x[word], state[word]);
+        for lane in 0..WIDE_BLOCKS {
+            blocks[lane][word] = sum[lane];
+        }
+    }
+    for (block, dst) in blocks.iter().zip(out) {
+        for (word, bytes) in block.iter().zip(dst.as_chunks_mut::<4>().0) {
+            *bytes = word.to_le_bytes();
+        }
+    }
+}
+
 #[cfg(all(feature = "simd", target_arch = "aarch64"))]
 #[target_feature(enable = "neon")]
 fn neon<const ROUNDS: usize>(key: &[u8; 32], mut counter: u64, batches: &mut [[u8; 256]]) {
@@ -211,8 +275,9 @@ fn avx2<const ROUNDS: usize>(key: &[u8; 32], mut counter: u64, batches: &mut [[u
 ///
 /// The round count must be positive and even. Each block uses a zero nonce and
 /// the 64-bit counter corresponding to its stream position. Both x86 SIMD
-/// variants use AVX2 when available. Partial batches and targets without
-/// the selected SIMD instructions use scalar blocks.
+/// variants use AVX2 when available. Otherwise, a build for a target with
+/// AVX2 computes whole batches of blocks lane by lane ([`wide`]), in portable
+/// code. Partial batches and other targets use scalar blocks.
 pub fn fill_at<const ROUNDS: usize>(
     backend: Backend,
     key: &[u8; 32],
@@ -254,6 +319,17 @@ pub fn fill_at<const ROUNDS: usize>(
         }
         _ => (),
     }
+    #[cfg(target_feature = "avx2")]
+    {
+        let (blocks, _) = out.as_chunks_mut::<64>();
+        let (batches, _) = blocks.as_chunks_mut::<WIDE_BLOCKS>();
+        let batched = batches.len() * WIDE_BLOCKS * 64;
+        for batch in batches {
+            wide::<ROUNDS>(key, core::array::from_fn(|i| counter + i as u64), batch);
+            counter += WIDE_BLOCKS as u64;
+        }
+        out = &mut out[batched..];
+    }
     let (blocks, tail) = out.as_chunks_mut::<64>();
     for block in blocks {
         scalar::<ROUNDS>(initial(key, counter), block);
@@ -262,6 +338,87 @@ pub fn fill_at<const ROUNDS: usize>(
     if !tail.is_empty() {
         scalar::<ROUNDS>(initial(key, counter), &mut scratch.block);
         tail.copy_from_slice(&scratch.block[..tail.len()]);
+    }
+}
+
+/// Fill each `(byte_offset, out)` piece as [`fill_at`] with the portable
+/// backend does.
+///
+/// Where a build computes [`wide`] batches, the whole blocks of every piece
+/// join one queue of batches, so pieces shorter than a batch still fill a
+/// batch at a time; each block depends only on its position.
+pub fn fill_pieces_at<'a, const ROUNDS: usize>(
+    key: &[u8; 32],
+    pieces: impl IntoIterator<Item = (u64, &'a mut [u8])>,
+    scratch: &mut ChaChaScratch,
+) {
+    #[cfg(not(target_feature = "avx2"))]
+    for (byte_offset, out) in pieces {
+        fill_at::<ROUNDS>(Backend::Portable, key, byte_offset, out, scratch);
+    }
+    #[cfg(target_feature = "avx2")]
+    {
+        let mut queue = BlockQueue::<ROUNDS>::new(key);
+        for (byte_offset, out) in pieces {
+            // A piece's partial head and tail blocks fill directly.
+            let head = ((64 - byte_offset % 64) % 64).min(out.len() as u64) as usize;
+            let (head_out, rest) = out.split_at_mut(head);
+            fill_at::<ROUNDS>(Backend::Portable, key, byte_offset, head_out, scratch);
+            let (blocks, tail) = rest.as_chunks_mut::<64>();
+            let first = (byte_offset + head as u64) / 64;
+            let tail_offset = (first + blocks.len() as u64) * 64;
+            fill_at::<ROUNDS>(Backend::Portable, key, tail_offset, tail, scratch);
+            for (index, block) in blocks.iter_mut().enumerate() {
+                queue.push(first + index as u64, block);
+            }
+        }
+        queue.flush();
+    }
+}
+
+/// Blocks waiting for a [`wide`] batch.
+#[cfg(target_feature = "avx2")]
+struct BlockQueue<'a, 'k, const ROUNDS: usize> {
+    key: &'k [u8; 32],
+    counters: [u64; WIDE_BLOCKS],
+    blocks: [Option<&'a mut [u8; 64]>; WIDE_BLOCKS],
+    len: usize,
+}
+
+#[cfg(target_feature = "avx2")]
+impl<'a, 'k, const ROUNDS: usize> BlockQueue<'a, 'k, ROUNDS> {
+    fn new(key: &'k [u8; 32]) -> Self {
+        Self {
+            key,
+            counters: [0; WIDE_BLOCKS],
+            blocks: core::array::from_fn(|_| None),
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, counter: u64, block: &'a mut [u8; 64]) {
+        self.counters[self.len] = counter;
+        self.blocks[self.len] = Some(block);
+        self.len += 1;
+        if self.len == WIDE_BLOCKS {
+            let mut out = [[0; 64]; WIDE_BLOCKS];
+            wide::<ROUNDS>(self.key, self.counters, &mut out);
+            for (dst, src) in self.blocks.iter_mut().zip(&out) {
+                if let Some(dst) = dst.take() {
+                    *dst = *src;
+                }
+            }
+            self.len = 0;
+        }
+    }
+
+    /// Fill the blocks short of a batch one at a time.
+    fn flush(self) {
+        for (counter, block) in self.counters.into_iter().zip(self.blocks) {
+            if let Some(block) = block {
+                scalar::<ROUNDS>(initial(self.key, counter), block);
+            }
+        }
     }
 }
 
@@ -328,6 +485,68 @@ mod tests {
         }
         scratch.wipe();
         assert_eq!(scratch.block, [0; 64]);
+    }
+
+    #[test]
+    fn wide_blocks_match_scalar_blocks() {
+        let key = core::array::from_fn(|i| (i * 11 + 5) as u8);
+        // The second and third batches carry the counter's low word into its
+        // high word inside one batch.
+        for counter in [0, 3, (1 << 32) - 7, (1 << 32) - 16, 1 << 40] {
+            for rounds in [12, 20] {
+                let mut wide_out = [[0; 64]; WIDE_BLOCKS];
+                let mut scalar_out = [[0; 64]; WIDE_BLOCKS];
+                let counters = core::array::from_fn(|i| counter + i as u64);
+                if rounds == 12 {
+                    wide::<12>(&key, counters, &mut wide_out);
+                } else {
+                    wide::<20>(&key, counters, &mut wide_out);
+                }
+                for (block, dst) in scalar_out.iter_mut().enumerate() {
+                    let state = initial(&key, counter + block as u64);
+                    if rounds == 12 {
+                        scalar::<12>(state, dst);
+                    } else {
+                        scalar::<20>(state, dst);
+                    }
+                }
+                assert_eq!(wide_out, scalar_out, "counter {counter}, rounds {rounds}");
+            }
+        }
+    }
+
+    #[test]
+    fn fill_pieces_at_matches_fill_at() {
+        let key = core::array::from_fn(|i| (i * 13 + 1) as u8);
+        let mut scratch = ChaChaScratch::default();
+        // Aligned and unaligned pieces of whole, partial and sub-block
+        // lengths, enough of them to fill several batches and a short one.
+        let pieces: Vec<(u64, usize)> = (0..23u64)
+            .map(|i| {
+                (
+                    i * 2752 + (i % 3) * 256 + if i % 5 == 4 { 7 } else { 0 },
+                    256,
+                )
+            })
+            .chain([(64, 0), (100, 30), (1 << 32, 1088), (5 * 64, 64)])
+            .collect();
+        let total: usize = pieces.iter().map(|&(_, len)| len).sum();
+        let mut actual = vec![0xaa; total];
+        let mut rest = &mut actual[..];
+        let mut views = Vec::new();
+        for &(offset, len) in &pieces {
+            let (piece, tail) = rest.split_at_mut(len);
+            views.push((offset, piece));
+            rest = tail;
+        }
+        fill_pieces_at::<12>(&key, views, &mut scratch);
+        let mut expected = Vec::with_capacity(total);
+        for &(offset, len) in &pieces {
+            let mut piece = vec![0; len];
+            fill_at::<12>(Backend::Portable, &key, offset, &mut piece, &mut scratch);
+            expected.extend(piece);
+        }
+        assert_eq!(actual, expected);
     }
 
     #[test]
