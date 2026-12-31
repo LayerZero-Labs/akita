@@ -340,7 +340,7 @@ impl<E: Field> PreparedEvaluationTrace<E> {
                                     * inner_trace_evaluation
                                     * eval_affine_digit_intervals(
                                         column_point,
-                                        (&[base], 0),
+                                        &[base],
                                         unit.global_block_start,
                                         unit.block_count,
                                         lane_stride_per_block,

@@ -256,7 +256,7 @@ fn semantics_bind_partial_blocks_claims_slots_and_positive_q_convention() {
     );
     let alpha = E::from_u64(13);
     let (semantics, events) = prepare(&fixture, alpha);
-    assert_eq!(semantics.geometry().packing_factor(), 2);
+    assert_eq!(semantics.geometry().subring_embedding_stride(), 4);
     assert_eq!(semantics.group_claim_range(), 0..2);
     assert_eq!(
         semantics.group_claim_coefficients(),
@@ -375,7 +375,7 @@ fn semantics_bind_partial_blocks_claims_slots_and_positive_q_convention() {
 }
 
 #[test]
-fn packing_and_ambient_challenge_evaluations_cannot_be_substituted_when_h_exceeds_one() {
+fn packing_and_ambient_challenges_differ_when_stride_exceeds_degree() {
     type F4 = Prime32Offset99;
     type E4 = FpExt4<F4>;
 
@@ -399,7 +399,7 @@ fn packing_and_ambient_challenge_evaluations_cannot_be_substituted_when_h_exceed
         } => (geometry, canonical_subring_challenges, ambient_a_challenges),
         RingRelationGroupOpeningView::EvaluationTrace { .. } => panic!("method was erased"),
     };
-    assert!(geometry.packing_factor() > 1);
+    assert!(geometry.subring_embedding_stride() > geometry.extension_degree());
     let packing_eval = canonical
         .eval_at_pows::<F4, E4>(
             0,
@@ -716,7 +716,7 @@ fn malformed_authorities_and_exact_overlap_dispatch_by_method() {
 }
 
 #[test]
-fn production_extension_degrees_include_exact_overlap_and_h_greater_than_one() {
+fn production_extension_degrees_cover_equal_and_reduced_widths() {
     type F1 = Prime128Offset6A23801F;
     let overlap = fixture::<F1, F1>(
         SisModulusProfileId::Q128Offset6A23801F,
@@ -731,7 +731,7 @@ fn production_extension_degrees_include_exact_overlap_and_h_greater_than_one() {
     );
     let (overlap_semantics, _) = prepare(&overlap, F1::from_u64(29));
     assert_eq!(overlap_semantics.geometry().extension_degree(), 1);
-    assert_eq!(overlap_semantics.geometry().packing_factor(), 1);
+    assert_eq!(overlap_semantics.geometry().subring_embedding_stride(), 1);
     assert_eq!(
         overlap_semantics.geometry().partial_base_field_width(),
         overlap.params.role_dims().d_a()
@@ -756,7 +756,10 @@ fn production_extension_degrees_include_exact_overlap_and_h_greater_than_one() {
     );
     let (degree_four_semantics, degree_four_events) = prepare(&degree_four, E4::from_u64(31));
     assert_eq!(degree_four_semantics.geometry().extension_degree(), 4);
-    assert_eq!(degree_four_semantics.geometry().packing_factor(), 4);
+    assert_eq!(
+        degree_four_semantics.geometry().subring_embedding_stride(),
+        16
+    );
     let q_events = degree_four
         .relation_plan
         .witness_layout()

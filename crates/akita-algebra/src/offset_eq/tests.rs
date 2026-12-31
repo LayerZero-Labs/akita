@@ -700,7 +700,7 @@ fn affine_digit_interval_matches_dense_subwindows_and_partial_rows() {
         let low = random_vec(&mut rng, low_len);
         let got = eval_affine_digit_intervals(
             &challenges,
-            (&[base], 0),
+            &[base],
             outer_start,
             live_len,
             stride,
@@ -739,22 +739,12 @@ fn affine_digit_interval_factored_high_weights_match_dense_product() {
         .collect::<Vec<_>>();
     let factored = AffineWeightProduct::new(&outer, &inner).unwrap();
 
-    let expected = eval_affine_digit_intervals(
-        &challenges,
-        (&[7], 0),
-        1,
-        43,
-        7,
-        1,
-        &digits,
-        &dense,
-        &low,
-        &[],
-    )
-    .unwrap();
+    let expected =
+        eval_affine_digit_intervals(&challenges, &[7], 1, 43, 7, 1, &digits, &dense, &low, &[])
+            .unwrap();
     let actual = eval_affine_digit_intervals(
         &challenges,
-        (&[7], 0),
+        &[7],
         1,
         43,
         7,
@@ -774,24 +764,61 @@ fn affine_digit_interval_empty_low_factor_is_structural_identity() {
     let challenges = random_vec(&mut rng, 12);
     let digit_weights = random_vec(&mut rng, 5);
     let high = random_vec(&mut rng, 13);
-    for (digits, stride) in [(&digit_weights[..], 2), (&digit_weights[..1], 1)] {
-        let evaluate = |low: &[F]| {
-            eval_affine_digit_intervals(
-                &challenges,
-                (&[7, 19], 0),
-                2,
-                9,
-                11,
-                stride,
-                digits,
-                &high,
-                low,
-                &[],
-            )
-            .unwrap()
-        };
-        assert_eq!(evaluate(&[]), evaluate(&[F::one()]));
-    }
+    let dense = eval_affine_digit_intervals(
+        &challenges,
+        &[7, 19],
+        2,
+        9,
+        11,
+        2,
+        &digit_weights,
+        &high,
+        &[F::one()],
+        &[],
+    )
+    .unwrap();
+    let identity = eval_affine_digit_intervals(
+        &challenges,
+        &[7, 19],
+        2,
+        9,
+        11,
+        2,
+        &digit_weights,
+        &high,
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(identity, dense);
+
+    let dense_single_digit = eval_affine_digit_intervals(
+        &challenges,
+        &[7, 19],
+        2,
+        9,
+        11,
+        1,
+        &digit_weights[..1],
+        &high,
+        &[F::one()],
+        &[],
+    )
+    .unwrap();
+    let identity_single_digit = eval_affine_digit_intervals(
+        &challenges,
+        &[7, 19],
+        2,
+        9,
+        11,
+        1,
+        &digit_weights[..1],
+        &high,
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(identity_single_digit, dense_single_digit);
 }
 
 #[test]
@@ -806,7 +833,7 @@ fn affine_digit_interval_matches_independent_strided_digit_oracle() {
         let low = random_vec(&mut rng, low_len);
         let got = eval_affine_digit_intervals(
             &challenges,
-            (&[base], 0),
+            &[base],
             outer_start,
             live_len,
             outer_stride,
@@ -853,19 +880,9 @@ fn affine_digit_interval_handles_boolean_challenges_without_inversion() {
         F::from_u64(23),
         F::from_u64(29),
     ];
-    let got = eval_affine_digit_intervals(
-        &challenges,
-        (&[5], 0),
-        3,
-        7,
-        6,
-        1,
-        &digits,
-        &high[..],
-        &low,
-        &[],
-    )
-    .unwrap();
+    let got =
+        eval_affine_digit_intervals(&challenges, &[5], 3, 7, 6, 1, &digits, &high[..], &low, &[])
+            .unwrap();
     assert_eq!(
         got,
         reference_affine_digit_interval(&challenges, 5, 3, 7, 6, &digits, &high, &low)
@@ -879,7 +896,7 @@ fn affine_digit_interval_rejects_work_above_cap() {
     let low = vec![F::one(); 1 << 14];
     let err = eval_affine_digit_intervals(
         &challenges,
-        (&[0], 0),
+        &[0],
         0,
         1 << 14,
         1 << 14,
@@ -897,7 +914,7 @@ fn affine_digit_interval_rejects_work_above_cap() {
 fn affine_digit_interval_rejects_addresses_outside_eq_domain() {
     let err = eval_affine_digit_intervals(
         &[F::from_u64(2); 3],
-        (&[7], 0),
+        &[7],
         0,
         2,
         2,
@@ -1295,7 +1312,7 @@ fn affine_digit_interval_matches_reference() {
         );
         let got = eval_affine_digit_intervals(
             &challenges,
-            (&[base], 0),
+            &[base],
             outer_start,
             live_len,
             stride,
@@ -1349,7 +1366,7 @@ fn affine_digit_interval_matches_boolean_challenges() {
         );
         let got = eval_affine_digit_intervals(
             &challenges,
-            (&[base], 0),
+            &[base],
             outer_start,
             live_len,
             5,
@@ -1377,7 +1394,7 @@ fn affine_digit_intervals_batch_matches_independent_families() {
     for base_offsets in [vec![3usize, 67, 131], vec![3, 68, 133]] {
         let got = eval_affine_digit_intervals(
             &challenges,
-            (&base_offsets, 0),
+            &base_offsets,
             1,
             63,
             7,
@@ -1458,7 +1475,7 @@ fn affine_digit_interval_matches_geometric_digits() {
         );
         let got = eval_affine_digit_intervals(
             &challenges,
-            (&[base], 0),
+            &[base],
             outer_start,
             live_len,
             stride,

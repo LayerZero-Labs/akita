@@ -53,14 +53,14 @@ fn recursive_prefix_slot_id_fixture() {
         onehot,
         (
             4,
-            "0624c79a342592fe682a8b3d8bbb12fcd1bdf1491cfc46de304243e10c60d6f5".to_string(),
+            "f7c8690cdfe14b2a76ada81c0162ac7149816633152c35ff35609197e754a92f".to_string(),
         )
     );
     assert_eq!(
         multichunk,
         (
             3,
-            "1a171050af7e87ee4164a90fe2b7599df239c241da172c1d6a9221ced411c626".to_string(),
+            "77103df7310a9f3affdf8acf863324368bca6edf0f0ee1eeedc7c72f8365986d".to_string(),
         )
     );
 }

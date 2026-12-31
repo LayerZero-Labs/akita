@@ -8,8 +8,8 @@ fp32_dense_recursive	final=20:1;precommitted=	311682	197556	-114126	-
 fp32_dense_recursive	final=22:1;precommitted=	222714	185896	-36818	-
 fp32_dense_recursive	final=24:1;precommitted=	199278	72620	-126658	-
 fp32_dense_recursive	final=26:1;precommitted=	71019	71230	211	collapse at 2 levels (+192 message, +4 nonce), fold nonce -1, terminal L2 cap +16
-fp32_dense_recursive	final=28:1;precommitted=	75192	74077	-1115	-
-fp32_dense_recursive	final=30:1;precommitted=	75725	75520	-205	-
+fp32_dense_recursive	final=28:1;precommitted=	74710	74077	-633	-
+fp32_dense_recursive	final=30:1;precommitted=	75676	75520	-156	-
 fp32_onehot	final=14:1;precommitted=	41849	41947	98	collapse at 1 level (+96 message, +2 nonce)
 fp32_onehot	final=16:1;precommitted=	56337	54385	-1952	-
 fp32_onehot	final=16:2;precommitted=	60856	58221	-2635	-
@@ -28,10 +28,10 @@ fp64_dense	final=28:1;precommitted=	75617	75431	-186	-
 fp64_dense	final=29:1;precommitted=	75733	75869	136	collapse at 4 levels (+128 message, +8 nonce)
 fp64_dense	final=30:1;precommitted=	75849	75984	135	collapse at 4 levels (+128 message, +8 nonce), fold nonce -1
 fp64_dense_recursive	final=21:1;precommitted=	73942	72611	-1331	-
-fp64_dense_recursive	final=23:1;precommitted=	73112	75762	2650	collapse at 3 levels (+96 message, +6 nonce), smaller direct setup adds Stage 3 +640, outer and D +1536, Stages 1 and 2 +288, opening reduction +32, other nonces +52
-fp64_dense_recursive	final=25:1;precommitted=	76214	76350	136	collapse at 4 levels (+128 message, +8 nonce)
-fp64_dense_recursive	final=27:1;precommitted=	77095	78123	1028	collapse at 4 levels (+128 message, +8 nonce), smaller direct setup changes Stage 1 range +3104, norm -1472, Stage 2 -96, opening reduction -720, other nonces +76
-fp64_dense_recursive	final=29:1;precommitted=	77587	77462	-125	-
+fp64_dense_recursive	final=23:1;precommitted=	73112	72259	-853	-
+fp64_dense_recursive	final=25:1;precommitted=	77009	76694	-315	-
+fp64_dense_recursive	final=27:1;precommitted=	78136	79545	1409	collapse at 2 levels (+64 message, +4 nonce), evaluation trace starts at L2 instead of L4 (opening reductions +1408), Stages 1 and 2 -144, other nonces +77
+fp64_dense_recursive	final=29:1;precommitted=	77360	77462	102	collapse at 3 levels (+96 message, +6 nonce)
 fp64_onehot	final=28:1;precommitted=	73229	73071	-158	-
 fp64_onehot	final=30:1;precommitted=	74804	74180	-624	-
 fp64_onehot	final=32:1;precommitted=	75617	75431	-186	-

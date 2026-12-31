@@ -51,9 +51,7 @@ fn synthetic_packing_row_is_derived_from_one_checked_authority() {
     );
     assert_eq!(
         root.d_a(),
-        geometry.extension_degree()
-            * geometry.challenge_subring_dimension()
-            * geometry.packing_factor(),
+        geometry.challenge_subring_dimension() * geometry.subring_embedding_stride(),
     );
     assert_eq!(
         akita_params::OpeningDUnit::new(

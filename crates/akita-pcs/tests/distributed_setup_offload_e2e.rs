@@ -139,7 +139,7 @@ fn assert_w8r2_profile_shape(schedule: &FoldSchedule) {
     );
     for (level, (params, expected_d_a, expected_s, expected_rho)) in [
         (&schedule.root.params, 512, 128, 4),
-        (&schedule.recursive_folds[0].params, 512, 64, 8),
+        (&schedule.recursive_folds[0].params, 128, 64, 2),
     ]
     .into_iter()
     .enumerate()

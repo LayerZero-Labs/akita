@@ -1262,7 +1262,7 @@ following values.
 10. Successor witness length and the complete suffix cost.
 
 The report MUST show `opening_method`, `challenge_subring_dimension`,
-`a_ring_dimension`, `packing_factor`, `partial_base_field_width`,
+`a_ring_dimension`, `rho = d_A / s`, `partial_base_field_width`,
 `packing_quotient_base_field_width`, the secure A route, first-direct padded
 setup capacity, total setup field elements, proof bytes, and successor witness
 length. It must list every catalog regression against the selective L2

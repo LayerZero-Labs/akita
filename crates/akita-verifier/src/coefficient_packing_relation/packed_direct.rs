@@ -16,6 +16,8 @@ pub(super) struct PackedDirect<E: Field> {
     unit_stride: usize,
     digits: Arc<[E]>,
     scalar: E,
+    // Each role stores the claim bases in window order, shared by all terms.
+    bases_by_role: Vec<Vec<usize>>,
     terms: Vec<ScalarTerm<E>>,
 }
 
@@ -23,14 +25,8 @@ pub(super) struct PackedDirect<E: Field> {
 struct ScalarTerm<E> {
     omega: Vec<E>,
     claims: Vec<E>,
-    windows: Vec<Window<E>>,
-}
-
-/// In one witness chunk, a fixed slot of each successive D unit.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Window<E> {
-    bases: Vec<usize>,
-    blocks: Vec<E>,
+    // One block-weight vector per live slot in each witness chunk.
+    windows: Vec<Vec<E>>,
 }
 
 impl<E: Field> PackedDirect<E> {
@@ -45,6 +41,38 @@ impl<E: Field> PackedDirect<E> {
         let unit_stride = (d.width / coefficient_count)
             .checked_mul(digits.len())
             .ok_or(AkitaError::InvalidProof)?;
+        let windows = group
+            .witness_layout()
+            .units_for_group(group.group_index())?
+            .flat_map(|unit| {
+                unit.global_block_range()
+                    .take(d.slots)
+                    .enumerate()
+                    .map(move |(slot, block)| (unit, slot, block))
+            });
+        let mut bases_by_role = Vec::new();
+        for role in 0..d.ring_elements {
+            let mut bases = Vec::new();
+            for (unit, _, block) in windows.clone() {
+                for claim in 0..group.num_claims() {
+                    let address = unit.e_coefficient_index(
+                        group.d_d(),
+                        group.num_claims(),
+                        digits.len(),
+                        claim,
+                        block,
+                        role,
+                        0,
+                        0,
+                    )?;
+                    bases.push(
+                        akita_error::checked::exact_div(address, coefficient_count)
+                            .ok_or(AkitaError::InvalidProof)?,
+                    );
+                }
+            }
+            bases_by_role.push(bases);
+        }
         let mut terms = Vec::new();
         for branch in group.branches() {
             let weights = basis_weights_prefix(
@@ -52,41 +80,17 @@ impl<E: Field> PackedDirect<E> {
                 group.prepared_point().basis(),
                 group.num_live_blocks(),
             )?;
-            let mut windows = Vec::new();
-            for unit in group
-                .witness_layout()
-                .units_for_group(group.group_index())?
-            {
+            let mut block_weights = Vec::new();
+            for (unit, slot, _) in windows.clone() {
                 let blocks = weights
                     .get(unit.global_block_range())
                     .ok_or(AkitaError::InvalidProof)?;
-                for (slot, block) in unit.global_block_range().take(d.slots).enumerate() {
-                    let bases = (0..group.num_claims())
-                        .map(|claim| {
-                            let address = unit.e_coefficient_index(
-                                group.d_d(),
-                                group.num_claims(),
-                                digits.len(),
-                                claim,
-                                block,
-                                0,
-                                0,
-                                0,
-                            )?;
-                            akita_error::checked::exact_div(address, coefficient_count)
-                                .ok_or(AkitaError::InvalidProof)
-                        })
-                        .collect::<Result<_, _>>()?;
-                    windows.push(Window {
-                        bases,
-                        blocks: blocks.iter().skip(slot).step_by(d.slots).copied().collect(),
-                    });
-                }
+                block_weights.push(blocks.iter().skip(slot).step_by(d.slots).copied().collect());
             }
             terms.push(ScalarTerm {
                 omega: branch.omega.clone(),
                 claims: branch.claims.clone(),
-                windows,
+                windows: block_weights,
             });
         }
         Ok(Self {
@@ -95,6 +99,7 @@ impl<E: Field> PackedDirect<E> {
             unit_stride,
             digits,
             scalar: group.scalar_claim_weight(),
+            bases_by_role,
             terms,
         })
     }
@@ -106,22 +111,28 @@ impl<E: Field> PackedDirect<E> {
         let equality = akita_algebra::eq_evals_prefix(low, self.coefficient_count)?;
         let mut total = E::zero();
         for term in &self.terms {
-            for (role, omega) in term.omega.chunks_exact(self.coefficient_count).enumerate() {
+            for (omega, bases) in term
+                .omega
+                .chunks_exact(self.coefficient_count)
+                .zip(&self.bases_by_role)
+            {
                 let coefficient: E = omega.iter().zip(&equality).map(|(&w, &eq)| w * eq).sum();
-                let offset = role
-                    .checked_mul(self.digits.len())
-                    .ok_or(AkitaError::InvalidProof)?;
-                for window in &term.windows {
+                // The validated group has one nonempty set of claims per window.
+                for (blocks, bases) in term
+                    .windows
+                    .iter()
+                    .zip(bases.chunks_exact(term.claims.len()))
+                {
                     total += coefficient
                         * eval_affine_digit_intervals(
                             high,
-                            (&window.bases, offset),
+                            bases,
                             0,
-                            window.blocks.len(),
+                            blocks.len(),
                             self.unit_stride,
                             self.digit_stride,
                             &self.digits,
-                            window.blocks.as_slice(),
+                            blocks.as_slice(),
                             &[],
                             &term.claims,
                         )?;

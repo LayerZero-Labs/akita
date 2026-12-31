@@ -42,7 +42,7 @@ pub(crate) struct SetupPrefixSearchRequest<'a> {
 }
 
 type SetupPrefixFrontierEntry = (
-    [usize; 5],
+    [usize; 2],
     Vec<u8>,
     LayoutCandidateScore,
     GroupOpenPhaseParams,
@@ -187,21 +187,7 @@ impl SetupPrefixCandidateContext<'_> {
                 .slot_id()
                 .expect("setup prefix group"),
         )?;
-        // The slot includes the incoming prefix and compression. Only the
-        // physical A and B matrices compete with the main group and shared D
-        // for the next direct setup. Slicing B can shrink that footprint at
-        // the cost of more logical rows. With fixed opening and chunk parameters,
-        // fewer blocks also reduce or preserve the shared D width.
-        let coords = [
-            physical_width,
-            padded_setup_prefix_len(setup_fields),
-            akita_params::matrix_setup_field_elements(
-                &profile.inner.matrix,
-                &profile.outer.matrix,
-            )?,
-            params.logical_b_rows_len()?,
-            split.num_live_blocks,
-        ];
+        let coords = [physical_width, padded_setup_prefix_len(setup_fields)];
         let descriptor = params.canonical_descriptor_bytes();
         Ok(Some((coords, descriptor, score, params)))
     }
@@ -223,7 +209,7 @@ fn setup_prefix_slice_counts(
         })
 }
 
-/// Defines the setup-prefix domain by witness and setup Pareto pruning;
+/// Defines the setup-prefix domain by physical-width/setup Pareto pruning;
 /// restricted query search intentionally reuses it without query tradeoffs.
 pub(in crate::schedule_params) fn derive_setup_prefix_groups(
     cache: &mut SetupPrefixSearchCache,
@@ -382,7 +368,8 @@ pub(in crate::schedule_params) fn derive_setup_prefix_groups(
 
     frontier.sort_by_key(|(coords, _, score, params)| {
         (
-            *coords,
+            coords[0],
+            coords[1],
             *score,
             params.profile.inner.digits.log_basis,
             params.profile.blocks.live_blocks,
@@ -414,49 +401,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1, 2]
         );
-    }
-
-    #[test]
-    fn incoming_prefix_does_not_hide_a_smaller_direct_setup() {
-        use akita_config::{policy_of, proof_optimized::fp64::Dense, RecursiveCommitmentConfig};
-
-        // fp64 dense recursive nv 27, first successor. Every slot includes the
-        // incoming 2^21 fields, even when its A and B projections fit in 2^19.
-        let policy = policy_of::<RecursiveCommitmentConfig<Dense>>(
-            akita_params::ChunkedWitnessCfg::default_non_chunked(),
-        );
-        let dims = CommitmentRingDims {
-            inner: 512,
-            outer: 64,
-            opening: 64,
-        };
-        let groups = derive_setup_prefix_groups(
-            &mut SetupPrefixSearchCache::default(),
-            SetupPrefixSearchRequest {
-                policy: &policy,
-                opening: PlannerOpeningCandidate::coefficient_packing(
-                    policy.claim_ext_degree,
-                    dims,
-                    64,
-                )
-                .unwrap()
-                .unwrap(),
-                log_basis_open: 4,
-                n_prefix: 1 << 21,
-                num_chunks: 1,
-                inner_ring_dimension: dims.d_a(),
-                outer_ring_dimension: dims.d_b(),
-                opening_ring_dimension: dims.d_d(),
-                guide: None,
-            },
-        )
-        .unwrap();
-        assert!(groups.iter().any(|group| {
-            let profile = &group.profile;
-            akita_params::matrix_setup_field_elements(&profile.inner.matrix, &profile.outer.matrix)
-                .unwrap()
-                <= 1 << 19
-        }));
     }
 
     #[test]

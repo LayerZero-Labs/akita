@@ -307,7 +307,7 @@ fn compact_factors_cover_overlap_and_fp32_h4_geometries() {
 
     for d_d in [64, 128] {
         type X = FpExt4<Prime32Offset99>;
-        let h4 = coefficient_packing_fixture::<Prime32Offset99, X>(
+        let rho16 = coefficient_packing_fixture::<Prime32Offset99, X>(
             SisModulusProfileId::Q32Offset99,
             1024,
             d_d,
@@ -319,11 +319,11 @@ fn compact_factors_cover_overlap_and_fp32_h4_geometries() {
             2,
         );
         assert_eq!(
-            h4.prepared_point.geometry().packing_factor(),
-            4,
-            "k=4,dA=1024,s=64 must exercise h=4"
+            rho16.prepared_point.geometry().subring_embedding_stride(),
+            16,
+            "k=4,dA=1024,s=64 must exercise rho=16"
         );
-        assert_compact_factors_match_dense(&h4, alphas.map(X::from_u64), 29);
+        assert_compact_factors_match_dense(&rho16, alphas.map(X::from_u64), 29);
     }
     let recursive_role_subcolumns =
         coefficient_packing_fixture::<Prime128Offset6A23801F, Prime128Offset6A23801F>(

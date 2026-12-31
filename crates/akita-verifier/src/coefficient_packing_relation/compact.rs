@@ -223,7 +223,7 @@ impl<E: Field> CoefficientPackingCompactFactors<E> {
                 }
                 affine += eval_affine_digit_intervals(
                     outer_point,
-                    (&base_offsets, 0),
+                    &base_offsets,
                     0,
                     family.outer_len,
                     family.outer_stride,

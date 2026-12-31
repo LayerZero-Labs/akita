@@ -32,7 +32,7 @@ pub const MAX_COMPACT_STRIDE_TERMS: usize = 1 << 28;
 /// ```text
 /// Σ_base base_scale[base] · Σ_i Σ_d high[i / Q] · low[i % Q] · digit[d]
 ///     · eq(challenges,
-///          base + base_shift + outer_stride · (i - outer_start) + digit_stride · d).
+///          base + outer_stride · (i - outer_start) + digit_stride · d).
 /// ```
 /// An empty `base_scales` slice denotes unit scale for every base, avoiding
 /// multiplication by one. Otherwise it must contain one scale per base offset.
@@ -60,7 +60,7 @@ pub const MAX_COMPACT_STRIDE_TERMS: usize = 1 << 28;
 #[allow(clippy::too_many_arguments)]
 pub fn eval_affine_digit_intervals<F, A, H>(
     challenges: &[F],
-    (base_offsets, base_shift): (&[usize], usize),
+    base_offsets: &[usize],
     outer_start: usize,
     live_len: usize,
     outer_stride: usize,
@@ -133,7 +133,8 @@ where
         .and_then(|delta| delta.checked_add(digit_span))
         .ok_or_else(|| AkitaError::InvalidInput("affine address overflow".into()))?;
     for &base_offset in base_offsets {
-        let max_address = checked::sum([base_offset, base_shift, address_span])
+        let max_address = base_offset
+            .checked_add(address_span)
             .ok_or_else(|| AkitaError::InvalidInput("affine address overflow".into()))?;
         if challenges.len() < usize::BITS as usize && max_address >= (1usize << challenges.len()) {
             return Err(AkitaError::InvalidSize {
@@ -143,11 +144,9 @@ where
         }
     }
 
-    // The maximum address check above covers every shifted base.
-    let base_offsets = base_offsets.iter().map(|base| base + base_shift);
     if let Some(value) = try_eval_bit_aligned_digit_intervals(
         challenges,
-        base_offsets.clone(),
+        base_offsets,
         outer_start,
         live_len,
         outer_stride,
@@ -210,7 +209,7 @@ where
     }
     if let Some(value) = prepared_digits::try_eval_prepared_digit_intervals(
         challenges,
-        base_offsets.clone(),
+        base_offsets,
         outer_start,
         live_len,
         outer_stride,
@@ -233,7 +232,7 @@ where
             &mut out,
             low_challenges,
             high_challenges,
-            base_offsets.clone(),
+            base_offsets,
             outer_start,
             outer_stride,
             digit_stride,
@@ -252,7 +251,7 @@ where
             &mut out,
             low_challenges,
             high_challenges,
-            base_offsets.clone(),
+            base_offsets,
             outer_start,
             outer_stride,
             digit_stride,
@@ -307,7 +306,7 @@ where
 #[allow(clippy::too_many_arguments)]
 fn try_eval_bit_aligned_digit_intervals<F, A, H>(
     challenges: &[F],
-    base_offsets: impl ExactSizeIterator<Item = usize>,
+    base_offsets: &[usize],
     outer_start: usize,
     live_len: usize,
     outer_stride: usize,
@@ -355,7 +354,7 @@ where
         .checked_add(live_len)
         .ok_or_else(|| AkitaError::InvalidInput("affine outer window overflow".into()))?;
     let mut out = template.zero_like();
-    for (base_index, base_offset) in base_offsets.enumerate() {
+    for (base_index, &base_offset) in base_offsets.iter().enumerate() {
         let base_low = base_offset & low_mask;
         let mut digit_evaluations = [F::zero(), F::zero()];
         for (digit, &digit_weight) in digit_weights.iter().enumerate() {
@@ -413,7 +412,7 @@ fn accumulate_affine_rows<F, A, H>(
     out: &mut A,
     low_challenges: &[F],
     high_challenges: &[F],
-    mut base_offsets: impl ExactSizeIterator<Item = usize>,
+    base_offsets: &[usize],
     outer_start: usize,
     outer_stride: usize,
     digit_stride: usize,
@@ -573,9 +572,8 @@ where
     };
 
     if base_offsets.len() == 1 {
-        let first_address = base_offsets
-            .next()
-            .and_then(|base| base.checked_add(address_delta))
+        let first_address = base_offsets[0]
+            .checked_add(address_delta)
             .ok_or_else(|| AkitaError::InvalidInput("affine row address overflow".into()))?;
         let addresses = [AffineAddress {
             first: first_address,
@@ -585,7 +583,7 @@ where
     }
 
     let mut addresses = Vec::with_capacity(base_offsets.len());
-    for (base_index, base_offset) in base_offsets.enumerate() {
+    for (base_index, &base_offset) in base_offsets.iter().enumerate() {
         let first_address = base_offset
             .checked_add(address_delta)
             .ok_or_else(|| AkitaError::InvalidInput("affine row address overflow".into()))?;

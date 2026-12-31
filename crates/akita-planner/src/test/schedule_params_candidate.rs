@@ -1088,13 +1088,9 @@ fn setup_prefix_cache_separates_equal_width_opening_methods() {
     assert!(trace_groups
         .iter()
         .any(|group| group.profile.blocks.live_blocks == 16));
-    // Eight blocks trade a wider witness for a smaller shared D segment.
-    assert!(
-        trace_groups
-            .iter()
-            .any(|group| group.profile.blocks.live_blocks == 8
-                && group.outer_slice_count().get() == 4)
-    );
+    assert!(trace_groups
+        .iter()
+        .all(|group| group.profile.blocks.live_blocks != 8));
     assert!(trace_groups.iter().all(|group| {
         group.opening.opening_method == akita_params::OpeningMethod::EvaluationTrace
     }));

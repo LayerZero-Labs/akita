@@ -12,7 +12,7 @@ fn weighted_bases_match_independent_oracle() {
 
     let got = eval_affine_digit_intervals(
         &challenges,
-        (&base_offsets, 11),
+        &base_offsets,
         0,
         high.len(),
         outer_stride,
@@ -32,7 +32,7 @@ fn weighted_bases_match_independent_oracle() {
                 for (digit, &digit_weight) in digit_weights.iter().enumerate() {
                     family += high_weight
                         * digit_weight
-                        * eq_eval_at_index(&challenges, base + 11 + outer_stride * outer + digit);
+                        * eq_eval_at_index(&challenges, base + outer_stride * outer + digit);
                 }
             }
             base_scale * family
@@ -42,7 +42,7 @@ fn weighted_bases_match_independent_oracle() {
 
     let err = eval_affine_digit_intervals(
         &challenges,
-        (&base_offsets, 0),
+        &base_offsets,
         0,
         high.len(),
         outer_stride,
@@ -80,7 +80,7 @@ fn weighted_bases_match_oracle_across_residues_and_parallel_buckets() {
 
     let got = eval_affine_digit_intervals(
         &challenges,
-        (&base_offsets, 0),
+        &base_offsets,
         0,
         live_len,
         outer_stride,
@@ -124,7 +124,7 @@ fn many_short_families_avoid_quadratic_bucketing() {
 
     let got = eval_affine_digit_intervals(
         &challenges,
-        (&base_offsets, 0),
+        &base_offsets,
         0,
         1,
         outer_stride,
@@ -162,7 +162,7 @@ fn bit_aligned_digit_intervals_factor_without_carry_buckets() {
         for live_len in [145usize, 256] {
             let factored = try_eval_bit_aligned_digit_intervals(
                 challenges,
-                base_offsets.into_iter(),
+                &base_offsets,
                 outer_start,
                 live_len,
                 outer_stride,
@@ -198,7 +198,7 @@ fn bit_aligned_digit_intervals_factor_without_carry_buckets() {
             assert_eq!(
                 eval_affine_digit_intervals(
                     challenges,
-                    (&base_offsets, 0),
+                    &base_offsets,
                     outer_start,
                     live_len,
                     outer_stride,
@@ -216,7 +216,7 @@ fn bit_aligned_digit_intervals_factor_without_carry_buckets() {
 
     assert!(try_eval_bit_aligned_digit_intervals(
         &challenge_cases[0],
-        [0].into_iter(),
+        &[0],
         0,
         high.len(),
         outer_stride - 1,

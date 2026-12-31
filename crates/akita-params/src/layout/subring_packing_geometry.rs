@@ -5,15 +5,14 @@ use akita_error::{checked, AkitaError};
 
 /// Canonical geometry for one subring coefficient packing opening.
 ///
-/// The A ring dimension satisfies `d_a = k * h * s`. The subring challenge
-/// embeds through `Y -> X^(k * h)`, while one collapsed partial opening contains `s`
-/// base field coordinates.
+/// The A ring dimension is a multiple of `k * s`. The subring challenge
+/// embeds through `Y -> X^(d_a / s)`. A collapsed partial opening contains
+/// `s` base field coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SubringCoefficientPackingGeometry {
     extension_degree: usize,
     a_ring_dimension: usize,
     challenge_subring_dimension: usize,
-    packing_factor: usize,
     subring_embedding_stride: usize,
     uncollapsed_width: usize,
     fold_challenge_config: SparseChallengeConfig,
@@ -65,16 +64,12 @@ impl SubringCoefficientPackingGeometry {
                 "uncollapsed width {uncollapsed_width} does not divide A ring dimension {a_ring_dimension}"
             )));
         }
-        let packing_factor = a_ring_dimension / uncollapsed_width;
-        let subring_embedding_stride = extension_degree
-            .checked_mul(packing_factor)
-            .ok_or_else(|| AkitaError::InvalidSetup("subring embedding stride overflow".into()))?;
+        let subring_embedding_stride = a_ring_dimension / challenge_subring_dimension;
 
         Ok(Self {
             extension_degree,
             a_ring_dimension,
             challenge_subring_dimension,
-            packing_factor,
             subring_embedding_stride,
             uncollapsed_width,
             fold_challenge_config,
@@ -99,13 +94,7 @@ impl SubringCoefficientPackingGeometry {
         self.challenge_subring_dimension
     }
 
-    /// Packing factor `h = d_a / (k * s)`.
-    #[must_use]
-    pub const fn packing_factor(self) -> usize {
-        self.packing_factor
-    }
-
-    /// Exponent stride `k * h` in the embedding `Y -> X^(k * h)`.
+    /// Exponent stride `rho = d_a / s` in the embedding `Y -> X^rho`.
     #[must_use]
     pub const fn subring_embedding_stride(self) -> usize {
         self.subring_embedding_stride
@@ -244,7 +233,6 @@ mod tests {
                     assert_eq!(geometry.extension_degree(), k);
                     assert_eq!(geometry.a_ring_dimension(), d_a);
                     assert_eq!(geometry.challenge_subring_dimension(), s);
-                    assert_eq!(geometry.packing_factor(), h);
                     assert_eq!(geometry.subring_embedding_stride(), k * h);
                     assert_eq!(geometry.uncollapsed_width(), k * s);
                     assert_eq!(geometry.partial_base_field_width(), s);

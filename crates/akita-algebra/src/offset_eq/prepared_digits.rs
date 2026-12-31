@@ -334,7 +334,7 @@ impl<F: Field, A: AffineWeight<F>> PreparedDigits<F, A> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_eval_prepared_digit_intervals<F, A, H>(
     challenges: &[F],
-    base_offsets: impl ExactSizeIterator<Item = usize>,
+    base_offsets: &[usize],
     outer_start: usize,
     live_len: usize,
     outer_stride: usize,
@@ -373,7 +373,7 @@ where
     };
     let first = outer_start / lanes;
     let mut out = template.zero_like();
-    for (index, base) in base_offsets.enumerate() {
+    for (index, &base) in base_offsets.iter().enumerate() {
         let mut rows_sum = template.zero_like();
         prepared.accumulate(&mut rows_sum, base, first, rows, high_weights)?;
         match base_scales.get(index) {
@@ -440,7 +440,7 @@ mod tests {
                         let got = rows(&prepared, base, first, row_count, &high);
                         let old = eval_affine_digit_intervals(
                             &point,
-                            (&[base], 0),
+                            &[base],
                             first * lanes,
                             row_count * lanes,
                             digit_count,
