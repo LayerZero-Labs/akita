@@ -4,6 +4,7 @@ mod eor_sites;
 pub mod extension_opening_reduction;
 pub mod field_reduction;
 mod fold_sites;
+pub mod galois_collapse;
 pub mod instance_descriptor;
 mod l2_sites;
 pub mod ntt_cache;
@@ -28,6 +29,7 @@ pub use field_reduction::{
     recover_ring_subfield_inner_product, trace_h, FpExtEncoding, SubfieldParams,
 };
 pub use fold_sites::{bind_fold_openings, FoldSite};
+pub use galois_collapse::GaloisCollapse;
 pub use instance_descriptor::{
     digest_effective_schedule, digest_serializable, setup_seed_digest, AkitaInstanceDescriptor,
     AlgebraSection, CallSection, PlanSection, ProtocolFeatureSet, SetupSection,
