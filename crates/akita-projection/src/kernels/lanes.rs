@@ -24,6 +24,18 @@ pub(crate) trait SignedSum: Copy {
     fn minus(self, other: Self) -> Self;
 }
 
+impl SignedSum for Lanes {
+    #[inline(always)]
+    fn plus(self, other: Self) -> Self {
+        add(self, other)
+    }
+
+    #[inline(always)]
+    fn minus(self, other: Self) -> Self {
+        sub(self, other)
+    }
+}
+
 impl<const N: usize> SignedSum for [Lanes; N] {
     #[inline(always)]
     fn plus(self, other: Self) -> Self {

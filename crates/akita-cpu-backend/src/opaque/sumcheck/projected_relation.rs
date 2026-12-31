@@ -63,7 +63,8 @@ use std::sync::Arc;
 /// pairs of pairs; `spare` is the previous level's allocation. The first
 /// level's domain has at least four cells, so its first bind reads whole
 /// pairs of pairs too; the last two levels' padding lies past their one-
-/// and two-cell domains, and no round reads it.
+/// and two-cell domains, and only the last bind reads it, as the zeros it
+/// holds.
 struct Table<E> {
     values: Vec<E>,
     spare: Vec<E>,

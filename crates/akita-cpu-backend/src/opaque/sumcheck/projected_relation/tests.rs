@@ -136,11 +136,12 @@ fn prove_level(
         batching: F::from_u64(rng.gen()),
     };
     let (opening, opening_table) = opening_trace_fixture::<F>(live_lanes, coefficients);
-    if trim == Trim::Sparse {
+    let sparse_end = (trim == Trim::Sparse).then(|| {
         let last = (level.witness_len.max(live_lanes * coefficients) + 37) | 1;
         assert!(last + 1 < domain_len);
         sparse.push((last, F::from_u64(rng.gen())));
-    }
+        last + 1
+    });
     let opening_at = |cell: usize| opening_table.get(cell).copied().unwrap_or(F::zero());
     // `ω₀`: `−T·μ_Z`, with `μ_Z` the inverse of the response planes' weight
     // sum, times the relation and opening weights on the response cells.
@@ -215,7 +216,7 @@ fn prove_level(
         let reached = match trim {
             Trim::Relation => relation_end * coefficients,
             Trim::Opening => live_lanes * coefficients,
-            _ => len,
+            Trim::Sparse | Trim::Full => sparse_end.unwrap_or(domain_len),
         };
         assert_eq!(
             len,
