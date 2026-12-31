@@ -357,9 +357,9 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
             "extension_degree": 2,
             "d_a": 256,
             "challenge_subring_dimension": 64,
-            "packing_factor": 2,
-            "packing_partial_width": 128,
-            "packing_quotient_width": 128,
+            "rho": 4,
+            "packing_partial_width": 64,
+            "packing_quotient_width": 64,
             "challenge_count_pm1": 23,
             "challenge_count_pm2": 0,
         }
@@ -370,9 +370,9 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
                 "Subring coefficient packing",
                 "Extension degree: k2",
                 "Challenge subring: S64",
-                "Packing factor: h2",
-                "Packed partial width: 128 base-field coefficients",
-                "Q_pack width: 128 base-field coefficients",
+                "Embedding stride: rho=4",
+                "Packed partial width: 64 base-field coefficients",
+                "Q_pack width: 64 base-field coefficients",
                 "Committed source: canonical coefficient table",
             ],
         )
@@ -402,7 +402,7 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
             "d_a=256 d_b=128 d_d=64 source_encoding=canonical_coefficients "
             "extension_degree=1 "
             "opening_method=subring_coefficient_packing "
-            "challenge_subring_dimension=Some(64) packing_factor=Some(4) "
+            "challenge_subring_dimension=Some(64) rho=Some(4) "
             "packing_partial_width=Some(64) packing_quotient_width=Some(64) "
             "n_a=2 n_b=3 n_d=4 log_basis_inner=5 log_basis_outer=5 "
             "log_basis_open=5 num_digits_inner=4 num_digits_outer=5 "
@@ -416,7 +416,7 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
             "group_role=precommitted consumer_level=1 witness_field_elements=512 "
             "d_a=256 d_b=128 d_d=64 source_encoding=canonical_coefficients "
             "extension_degree=1 opening_method=subring_coefficient_packing "
-            "challenge_subring_dimension=Some(128) packing_factor=Some(2) "
+            "challenge_subring_dimension=Some(128) rho=Some(2) "
             "packing_partial_width=Some(128) packing_quotient_width=Some(128) "
             "n_a=2 n_b=3 n_d=4 log_basis_inner=5 log_basis_outer=5 "
             "log_basis_open=5 num_digits_inner=4 num_digits_outer=5 "
@@ -431,7 +431,7 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
             "witness_chunk_count=8 witness_chunk_active=true "
             "witness_chunk_activated_levels=2 "
             "opening_method=subring_coefficient_packing "
-            "challenge_subring_dimension=Some(64) packing_factor=Some(4) "
+            "challenge_subring_dimension=Some(64) rho=Some(4) "
             "packing_partial_width=Some(64) packing_quotient_width=Some(64) "
             "extension_opening_reduction_present=false "
             "extension_opening_reduction_bytes=0 n_a=2 n_b=3 n_d=4 "
@@ -449,7 +449,7 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
         self.assertEqual(level["opening_method"], "subring_coefficient_packing")
         self.assertEqual(level["source_encoding"], "canonical_coefficients")
         self.assertEqual(level["challenge_subring_dimension"], 64)
-        self.assertEqual(level["packing_factor"], 4)
+        self.assertEqual(level["rho"], 4)
         self.assertEqual(level["packing_partial_width"], 64)
         self.assertEqual(level["packing_quotient_width"], 64)
         self.assertEqual(level["witness_chunk_count"], 8)
@@ -461,9 +461,9 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
         self.assertEqual(group["opening_method"], "subring_coefficient_packing")
         self.assertEqual(group["source_encoding"], "canonical_coefficients")
         self.assertEqual(group["challenge_subring_dimension"], 64)
-        self.assertEqual(group["packing_factor"], 4)
+        self.assertEqual(group["rho"], 4)
         self.assertEqual(precommit["challenge_subring_dimension"], 128)
-        self.assertEqual(precommit["packing_factor"], 2)
+        self.assertEqual(precommit["rho"], 2)
 
         rendered = render_group_choices(
             level["groups"], [], lambda item: "<br>".join(opening_method_lines(item))

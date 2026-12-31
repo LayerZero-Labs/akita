@@ -60,7 +60,7 @@ pub(crate) fn collapse_message<'a, F: Field + 'a, E: FpExtEncoding<F> + 'a>(
                 pairs.push((block, conjugates));
             }
         }
-        // Tile the j axis so that a worker accumulates into one stack matrix.
+        // Read each block contiguously within a tile and keep its sums on the stack.
         const TILE: usize = 16;
         let add = |mut left: [[E; 4]; 4], right: [[E; 4]; 4]| {
             for (row, terms) in left.iter_mut().zip(right) {
@@ -74,14 +74,17 @@ pub(crate) fn collapse_message<'a, F: Field + 'a, E: FpExtEncoding<F> + 'a>(
             0..s.div_ceil(TILE),
             || [[E::zero(); 4]; 4],
             |mut result, tile| {
-                for j in tile * TILE..s.min((tile + 1) * TILE) {
-                    let mut sums = [E::zero(); 4];
-                    for (block, conjugates) in &pairs {
+                let indices = tile * TILE..s.min((tile + 1) * TILE);
+                let mut tile_sums = [[E::zero(); 4]; TILE];
+                for (block, conjugates) in &pairs {
+                    for (j, sums) in indices.clone().zip(&mut tile_sums) {
                         let p = uncollapsed_coefficient::<F, E>(block, s, j);
                         for (sum, &u) in sums.iter_mut().take(k).zip(conjugates) {
                             *sum += p * u;
                         }
                     }
+                }
+                for (j, sums) in indices.zip(&tile_sums) {
                     for (r, row) in result.iter_mut().take(k).enumerate() {
                         for (t, (slot, taps)) in row.iter_mut().zip(&omega).enumerate() {
                             *slot += maps.inverse_frobenius(sums[(t + k - r) % k], r) * taps[j];

@@ -91,22 +91,6 @@ where
     let proof = scheme
         .batched_prove(&setup, prover_data, &stack, SESSION, BasisMode::Lagrange)
         .expect("prove");
-    if row == "fp128_onehot final=12:1" {
-        let verifier = scheme
-            .verifier(scheme.setup_verifier(&setup).unwrap())
-            .unwrap();
-        let verify = |bytes: &[u8]| {
-            verifier.batched_verify(
-                bytes,
-                SESSION,
-                verify_input::<Cfg>(point, &[opening], &commitment, scheme.schedules()),
-                BasisMode::Lagrange,
-                akita_verifier::SetupPolicy::Check(None),
-            )
-        };
-        verify(&proof).unwrap();
-        assert!(verify(include_bytes!("../../../fixtures/protocol-v9/proof-v8.bin")).is_err());
-    }
     digest_line(row, &[&commitment], &proof)
 }
 

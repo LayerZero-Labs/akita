@@ -202,20 +202,10 @@ pub fn accumulate_matrix_field_elements_for_level(
         "opening setup",
     )?;
     for group in params.precommitted_groups() {
-        include_matrix_field_elements(
-            max_field_elements,
-            group.profile.inner.matrix.output_rank(),
-            group.inner_width(),
-            group.profile.inner.matrix.ring_dimension(),
-            "precommitted inner setup",
-        )?;
-        include_matrix_field_elements(
-            max_field_elements,
-            group.profile.outer.matrix.output_rank(),
-            group.outer_width(),
-            group.profile.outer.matrix.ring_dimension(),
-            "precommitted outer setup",
-        )?;
+        *max_field_elements = (*max_field_elements).max(matrix_setup_field_elements(
+            &group.profile.inner.matrix,
+            &group.profile.outer.matrix,
+        )?);
     }
     accumulate_compression_matrix_field_elements_for_level(params, max_field_elements)?;
     if let Some(slot) = &params.setup_prefix() {
@@ -251,6 +241,16 @@ pub fn commit_only_setup_field_elements(
         outer_slice_count.logical_output_rows(outer_commit_matrix.output_rank())?,
         outer_commit_matrix.ring_dimension(),
     )?;
+    let mut fields = matrix_setup_field_elements(inner_commit_matrix, outer_commit_matrix)?;
+    include_compression_setup(&mut fields, &compression)?;
+    Ok(fields)
+}
+
+/// Largest physical A or B footprint in the consuming fold's setup projection.
+pub fn matrix_setup_field_elements(
+    inner_commit_matrix: &InnerCommitMatrixParams,
+    outer_commit_matrix: &OuterCommitMatrixParams,
+) -> Result<usize, AkitaError> {
     commitment_execution_setup_field_elements(
         CommitmentSetupMatrixShape {
             rows: inner_commit_matrix.output_rank(),
@@ -262,7 +262,7 @@ pub fn commit_only_setup_field_elements(
             columns: outer_commit_matrix.input_width(),
             ring_dimension: outer_commit_matrix.ring_dimension(),
         }),
-        Some(&compression),
+        None,
     )
 }
 
@@ -312,22 +312,11 @@ pub fn setup_prefix_slot_field_elements(slot: &SetupPrefixSlotId) -> Result<usiz
     slot.commitment_profile
         .validate_setup_prefix_geometry(slot.natural_len)?;
     let n_prefix = slot.n_prefix()?;
-    let mut max_field_elements = n_prefix;
     let params = &slot.commitment_profile;
-    include_matrix_field_elements(
-        &mut max_field_elements,
-        params.inner.matrix.output_rank(),
-        params.inner.matrix.input_width(),
-        params.inner.matrix.ring_dimension(),
-        "setup-prefix inner setup",
-    )?;
-    include_matrix_field_elements(
-        &mut max_field_elements,
-        params.outer.matrix.output_rank(),
-        params.outer.matrix.input_width(),
-        params.outer.matrix.ring_dimension(),
-        "setup-prefix outer setup",
-    )?;
+    let mut max_field_elements = n_prefix.max(matrix_setup_field_elements(
+        &params.inner.matrix,
+        &params.outer.matrix,
+    )?);
     include_compression_setup(&mut max_field_elements, &params.outer_compression_plan()?)?;
     Ok(max_field_elements)
 }

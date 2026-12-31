@@ -74,16 +74,21 @@ fn replace_schedule_evaluation_trace_challenges(
 fn catalog_binding_revalidates_recursive_setup_prefix_challenge_hook() {
     type RecursiveMultiChunk = RecursiveCommitmentConfig<OneHotMultiChunk>;
 
-    // No checked-in recursive row consumes a setup prefix with an
-    // evaluation-trace opening. The W8R2 recursive nv38 schedule offloads
-    // setup into folds 1 and 2, and fold 2 opens its prefix by evaluation trace.
     let chunking = MultiChunkProfileId::W8R2.cfg();
     let policy = policy_of::<RecursiveMultiChunk>(chunking);
+    // Production rows open every setup prefix by packing. Restrict only the
+    // fixture search so fold 2 opens its prefix by evaluation trace. Both
+    // catalog checks below still use the full production policy.
+    let mut search = policy;
+    search.ring_dimension_schedule.potential_a_dimensions = &[64];
+    search.ring_dimension_schedule.potential_b_dimensions = &[64];
+    search.ring_dimension_schedule.potential_d_dimensions = &[64];
+    search.opening_basis_range = (4, 4);
     let planned = find_schedule(
         &ScheduleLookupKey::single(PolynomialGroupLayout::singleton(38)),
         RecursiveMultiChunk::committed_source_contract().unwrap(),
         &[],
-        &policy,
+        &search,
         RecursiveMultiChunk::ring_challenge_config,
     )
     .expect("W8R2 recursive nv38 schedule");

@@ -207,7 +207,8 @@ scope.
 ### Why later folds and the terminal stay unchanged
 
 The current audited sparse challenge ladder starts at dimension 64. A subring
-packing candidate using that smallest challenge requires a multiple of the following A dimension
+packing candidate using that smallest challenge requires `d_A` to be a
+multiple of `k s`:
 
 ```text
 k s = 64       for fp128,

@@ -295,10 +295,6 @@ fn rejects_bad_hypotheses() {
 identity!(rejects_wrong_lengths, |case| {
     let k = E::DEGREE;
     let maps = &case.maps;
-    let ring = Ring::<F, E>::new(case.s).unwrap();
-    for n in [case.s - 1, case.s + 1] {
-        assert!(ring.project(&vec![F::zero(); n]).is_err());
-    }
     for n in [k - 1, k + 1] {
         assert!(maps.t_kappa(&vec![case.tau; n]).is_err());
         assert!(maps

@@ -1140,7 +1140,7 @@ def extract_summary(
                         key: parse_tracing_optional_int(kvs.get(key))
                         for key in (
                             "challenge_subring_dimension",
-                            "packing_factor",
+                            "rho",
                             "packing_partial_width",
                             "packing_quotient_width",
                         )
@@ -1332,7 +1332,7 @@ def extract_summary(
                     key: parse_tracing_optional_int(kvs.get(key))
                     for key in (
                         "challenge_subring_dimension",
-                        "packing_factor",
+                        "rho",
                         "packing_partial_width",
                         "packing_quotient_width",
                     )

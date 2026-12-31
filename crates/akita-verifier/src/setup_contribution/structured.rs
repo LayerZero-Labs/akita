@@ -487,7 +487,7 @@ where
             group.consistency_weight()
                 * eval_affine_digit_intervals(
                     point,
-                    &[d_tensor.right_offset],
+                    (&[d_tensor.right_offset], 0),
                     e_outer_start,
                     e_live_len,
                     opening_digits.len(),
@@ -526,7 +526,7 @@ where
                     .ok_or(AkitaError::InvalidProof)?;
                 contribution += eval_affine_digit_intervals(
                     point,
-                    &[b_tensor.right_offset],
+                    (&[b_tensor.right_offset], 0),
                     t_outer_start,
                     t_live_len,
                     commitment_digits.len(),
@@ -575,7 +575,7 @@ where
     let z = if witness_gadget.len().is_power_of_two() {
         eval_affine_digit_intervals(
             point,
-            &a_base_offsets,
+            (&a_base_offsets, 0),
             0,
             z_cols,
             fold_digits.len(),
@@ -617,7 +617,7 @@ where
         }
         eval_affine_digit_intervals(
             point,
-            &weighted_bases,
+            (&weighted_bases, 0),
             0,
             group.depth_witness(),
             fold_digits.len(),

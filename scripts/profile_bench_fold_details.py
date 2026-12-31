@@ -199,7 +199,7 @@ def opening_method_lines(params: dict[str, object]) -> list[str]:
             f"Extension degree: k{fmt_count(float(params['extension_degree']))}",
             "Challenge subring: S"
             f"{fmt_count(float(params['challenge_subring_dimension']))}",
-            f"Packing factor: h{fmt_count(float(params['packing_factor']))}",
+            f"Embedding stride: rho={fmt_count(float(params['rho']))}",
             "Packed partial width: "
             f"{fmt_count(float(params['packing_partial_width']))} base-field coefficients",
             "Q_pack width: "

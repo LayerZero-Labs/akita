@@ -112,15 +112,10 @@ impl<E: Field> PackedDirect<E> {
                     .checked_mul(self.digits.len())
                     .ok_or(AkitaError::InvalidProof)?;
                 for window in &term.windows {
-                    let bases = window
-                        .bases
-                        .iter()
-                        .map(|base| base.checked_add(offset).ok_or(AkitaError::InvalidProof))
-                        .collect::<Result<Vec<_>, _>>()?;
                     total += coefficient
                         * eval_affine_digit_intervals(
                             high,
-                            &bases,
+                            (&window.bases, offset),
                             0,
                             window.blocks.len(),
                             self.unit_stride,
