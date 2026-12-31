@@ -140,7 +140,11 @@ fn stage1_materialized_fold_matches_direct_formula() {
         .collect();
     let folded: Vec<F> = materialized
         .chunks(5)
-        .flat_map(|row| LowBasisRangeCheckProver::<F>::fold_live_prefix(row, r))
+        .flat_map(|row| {
+            let mut row = row.to_vec();
+            fold_evals_in_place(&mut row, r);
+            row
+        })
         .collect();
     assert_eq!(
         folded,

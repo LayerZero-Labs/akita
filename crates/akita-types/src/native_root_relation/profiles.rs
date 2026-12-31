@@ -70,7 +70,7 @@ impl<E: Field> RootWeightProfiles<E> {
     /// fold as one table.
     pub fn bind(&mut self, challenge: E)
     where
-        E: Fold,
+        E: Fold + 'static,
     {
         debug_assert!(self.width_bits > 0);
         akita_algebra::poly::fold_evals_with_spare(&mut self.rows, &mut self.spare, challenge);

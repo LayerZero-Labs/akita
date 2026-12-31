@@ -132,10 +132,7 @@ fn prepared_workers_share_indices_and_seek_independently() {
     let mut first = prepared.evaluator();
     let mut second = prepared.evaluator();
     assert!(Arc::ptr_eq(&first.tables, &second.tables));
-    assert_eq!(
-        first.tables.l0_indices.len(),
-        projection.cores()[0].bytes.len()
-    );
+    assert!(matches!(first.tables.layer0, Layer0Path::Wide(_)));
 
     // Cross a middle-layer boundary, seek backwards, then reuse the first
     // worker after the second has selected a different fiber.

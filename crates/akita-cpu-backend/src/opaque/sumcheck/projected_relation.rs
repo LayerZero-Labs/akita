@@ -42,6 +42,7 @@ use crate::projected_l2::{
     add_projection_window, add_square_set_weights, PartCells, ProjectionBoundary, FILL_WINDOW,
 };
 use crate::sources::witness_coeffs::{CoeffKernel, CoeffView, WitnessCoeffs};
+use akita_algebra::PairFold;
 use akita_error::AkitaError;
 use akita_params::{ProjectedL2Shape, SquareSetCells};
 use akita_projection::transpose::{PreparedTranspose, TransposeEvaluator};
@@ -52,9 +53,7 @@ use jolt_field::solinas::parallel::*;
 use jolt_field::{Field, Fold, Ring, Unreduced};
 use jolt_poly::UnivariatePoly;
 use quadratic::{QuadraticPairs, QuadraticRuns};
-use rounds::{
-    bind_and_sum, compact_pair_sums, BindOutputs, CompactFold, DenseSums, FieldFold, PairFold,
-};
+use rounds::{bind_and_sum, compact_pair_sums, BindOutputs, CompactFold, DenseSums, FieldFold};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -63,7 +62,8 @@ use std::sync::Arc;
 /// pairs of pairs; `spare` is the previous level's allocation. The first
 /// level's domain has at least four cells, so its first bind reads whole
 /// pairs of pairs too; the last two levels' padding lies past their one-
-/// and two-cell domains, and no round reads it.
+/// and two-cell domains, and only the last bind reads it, as the zeros it
+/// holds.
 struct Table<E> {
     values: Vec<E>,
     spare: Vec<E>,
@@ -263,7 +263,12 @@ where
         };
         let mut public = public_len.map(zeros);
         drop(prepare);
-        let sums = tracing::info_span!("projected_stage2_fill", cells = len).in_scope(|| {
+        let sums = tracing::info_span!(
+            "projected_stage2_fill",
+            cells = len,
+            parts = fill.parts.len()
+        )
+        .in_scope(|| {
             witness.dispatch(RoundZeroFill {
                 fill: &fill,
                 linear: &mut linear,
