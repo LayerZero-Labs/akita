@@ -1,6 +1,6 @@
 //! Corrections of a part's merged Stage 2 table on straddling pairs.
 //!
-//! [`add_projection_weights`](super::add_projection_weights) puts the
+//! [`add_projection_window`](super::add_projection_window) puts the
 //! extension `M̃` of `χ_P·v` in place of the product `χ̃_P·ṽ`. After `k`
 //! variables are bound, both are tables over aligned blocks of `2^k` cells.
 //! On a block inside `P`, `χ̃_P = 1` and `M̃ = ṽ`; outside, `χ̃_P = M̃ = 0`. A

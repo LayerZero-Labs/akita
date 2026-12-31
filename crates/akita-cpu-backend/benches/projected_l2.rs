@@ -11,7 +11,8 @@
 //! pairs from the first round on.
 //!
 //! `projection_weights` times `PreparedTranspose::new` with the fill, as the
-//! prover runs both once per part and level; `projection_boundary` times
+//! prover runs both once per part and level, through one evaluator over
+//! windows of the prover's fill window; `projection_boundary` times
 //! the corrections over every round from an existing preparation;
 //! `transpose_slab` times `PreparedTranspose::new` and one
 //! `TransposeEvaluator::eval_slab` over the whole domain on the calling
@@ -26,7 +27,7 @@ mod levels;
 
 use akita_cpu_backend::benchmark_support::{PackedSignedDigits, WitnessCoeffs};
 use akita_cpu_backend::projected_l2::{
-    add_projection_weights, add_square_set_weights, project_parts, PartCells, ProjectionBoundary,
+    add_projection_window, add_square_set_weights, project_parts, PartCells, ProjectionBoundary,
 };
 use akita_projection::transpose::PreparedTranspose;
 use akita_projection::Projection;
@@ -35,6 +36,9 @@ use jolt_field::{Prime128Offset6A23801F as F, Ring};
 use std::hint::black_box;
 
 const SEED: [u8; 32] = [0x5e; 32];
+
+/// Cells per window of the prover's round-0 fill.
+const PROJECTION_WINDOW: usize = 1 << 13;
 
 fn projected_l2(c: &mut Criterion) {
     let mut group = c.benchmark_group("projected_l2");
@@ -90,7 +94,11 @@ fn projected_l2(c: &mut Criterion) {
         group.bench_function(BenchmarkId::new("projection_weights", name), |b| {
             b.iter(|| {
                 let prepared = PreparedTranspose::new(&projections[0], &lambda).unwrap();
-                add_projection_weights(&prepared, &part, 0, &mut table).unwrap();
+                let mut evaluator = prepared.evaluator();
+                for (window, cells) in table.chunks_mut(PROJECTION_WINDOW).enumerate() {
+                    add_projection_window(&mut evaluator, &part, window * PROJECTION_WINDOW, cells)
+                        .unwrap();
+                }
             });
         });
         group.bench_function(BenchmarkId::new("transpose_slab", name), |b| {

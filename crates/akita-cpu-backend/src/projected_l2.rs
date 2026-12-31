@@ -9,7 +9,7 @@
 //!   sum `S_σ = Σ_{i∈σ} w_i²`, in one streamed pass per part;
 //! - [`add_square_set_weights`]: `Σ_σ c_σ·χ_σ` on a window of the Stage 2
 //!   domain, which gives the square-set terms' weights;
-//! - [`add_projection_weights`]: `Π_jᵀλ_j` on the cells of `P_j` in a
+//! - [`add_projection_window`]: `Π_jᵀλ_j` on the cells of `P_j` in a
 //!   window, streamed from the sampled cores without materializing `Π_j`;
 //! - [`ProjectionBoundary`]: the round-by-round corrections that turn the
 //!   merged table `χ_{P_j}·v_j` into the product `χ̃_{P_j}·ṽ_j` the verifier
@@ -27,7 +27,7 @@ mod weights;
 pub use boundary::{ProjectionBoundary, StraddlingPair};
 pub use field_shift::shift_field_planes;
 pub use project::project_parts;
-pub use weights::{add_projection_weights, add_projection_window, add_square_set_weights};
+pub use weights::{add_projection_window, add_square_set_weights};
 
 use akita_error::AkitaError;
 use akita_params::ProjectedL2Shape;
@@ -98,11 +98,6 @@ impl PartCells {
     fn contains(&self, cell: usize) -> bool {
         let next = self.runs.partition_point(|run| run.start <= cell);
         next > 0 && self.runs[next - 1].end > cell
-    }
-
-    /// Whether any cell of `window` lies in the part.
-    fn overlaps(&self, window: Range<usize>) -> bool {
-        self.within(window).next().is_some()
     }
 
     /// The runs clipped to `window`, ascending and nonempty.
