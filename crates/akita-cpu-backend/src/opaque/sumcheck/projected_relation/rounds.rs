@@ -232,6 +232,12 @@ enum CompactFolder<E: Field> {
 }
 
 /// The most distinct cell values a [`CompactFold`] tabulates.
+///
+/// [`CoeffView::first_bind`] folds a whole store once and tabulates every
+/// packed store, up to 256 values (a 1 MiB table). This fold runs inside
+/// the first and second binds' passes, whose other tables stream through
+/// the same caches, so it tabulates only ranges whose table stays within
+/// 64 KiB and folds wider stores directly.
 const LUT_MAX_VALUES: u16 = 64;
 
 impl<S: CoeffView, E: Field + Ring + Unreduced + Fold> CompactFold<S, E> {
@@ -373,10 +379,13 @@ where
         .enumerate()
         .map(|(index, ((linear_out, witness_out), public_out))| {
             let start = index * task;
-            let mut scratch = [E::zero(); 2 * BIND_TASK_PAIRS];
+            let mut scratch = Vec::new();
             let witness_out = match witness_out {
                 Some(out) => out,
-                None => &mut scratch[..linear_out.len()],
+                None => {
+                    scratch.resize(linear_out.len(), E::zero());
+                    scratch.as_mut_slice()
+                }
             };
             witness.fold_into(2 * start, witness_out)?;
             let input = &linear[2 * start..2 * (start + linear_out.len())];

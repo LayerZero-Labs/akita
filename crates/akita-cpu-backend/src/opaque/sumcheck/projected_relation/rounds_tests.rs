@@ -213,20 +213,31 @@ fn bind_and_sum_folds_and_gathers_the_next_round() {
 }
 
 /// A first bind without a witness table gathers the same sums, and the
-/// store's second bind writes the twice-folded witness and its sums.
+/// store's second bind writes the twice-folded witness and its sums, for
+/// cells few enough to fold through a lookup table and for 16-bit cells
+/// that span more values than it holds.
 #[test]
 fn the_store_stands_for_the_first_bound_witness() {
     let mut rng = StdRng::seed_from_u64(29);
     let len = 1 << 12;
     let case = case(&mut rng, len);
-    let mut digits = case.digits.clone();
-    digits.truncate(len - 77);
-    let mut w = field(&digits);
+    let narrow: Vec<i16> = case.digits[..len - 77].iter().map(|&d| d.into()).collect();
+    let wide: Vec<i16> = (0..len - 77).map(|_| rng.gen_range(-300..=300)).collect();
+    for cells in [narrow, wide] {
+        let r = (F::from_u64(rng.gen()), F::from_u64(rng.gen()));
+        check_store_binds(&case, cells, r);
+    }
+}
+
+/// [`the_store_stands_for_the_first_bound_witness`] for one store of
+/// `cells`, zero past them up to `case`'s length.
+fn check_store_binds(case: &Case, cells: Vec<i16>, (r0, r1): (F, F)) {
+    let len = case.linear.len();
+    let mut w: Vec<F> = cells.iter().map(|&c| F::from_i64(c.into())).collect();
     w.resize(len, F::zero());
-    let (r0, r1) = (F::from_u64(rng.gen()), F::from_u64(rng.gen()));
     let level1 = case.runs.pairs().bind(r0);
     let level2 = level1.pairs().bind(r1);
-    let store = WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits));
+    let store = WitnessCoeffs::from_i16_coeffs(cells);
     struct Kernel<'a> {
         linear: &'a [F],
         first: F,

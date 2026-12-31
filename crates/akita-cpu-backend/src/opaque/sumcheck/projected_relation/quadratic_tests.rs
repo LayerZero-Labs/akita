@@ -74,13 +74,3 @@ fn rounds_match_the_dense_table() {
         assert_eq!(runs.first(), table[0], "case {case}");
     }
 }
-
-/// Segments cover a window that starts and ends inside runs and gaps.
-#[test]
-fn segments_cover_a_window_inside_runs() {
-    let uniform = [(4..20, F::from_u64(3)), (24..40, F::from_u64(5))];
-    let pairs = QuadraticRuns::new(&uniform, &[(30, F::from_u64(7))]).pairs();
-    let mut seen = Vec::new();
-    pairs.for_each_segment(5..17, |segment, _| seen.push(segment));
-    assert_eq!(seen, [5..10, 10..12, 12..15, 15..16, 16..17]);
-}

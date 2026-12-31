@@ -61,16 +61,13 @@ const FILL_WINDOW: usize = 1 << 13;
 
 /// A level's table over its first `len` cells, zero past them. `values`
 /// pads `len` to a multiple of four with zeros, so a bind reads whole
-/// pairs of pairs; `spare` is the previous level's allocation.
+/// pairs of pairs; `spare` is the previous level's allocation. A level's
+/// domain has at least four cells, so its first bind reads whole pairs of
+/// pairs too.
 struct Table<E> {
     values: Vec<E>,
     spare: Vec<E>,
     len: usize,
-}
-
-/// `len` padded to a multiple of four.
-const fn padded(len: usize) -> usize {
-    len.next_multiple_of(4)
 }
 
 /// `len` zeros, written by every worker so that the first touch of the
@@ -92,10 +89,11 @@ impl<E: Field> Table<E> {
     fn next(&mut self) -> Table<E> {
         let len = self.len.div_ceil(2);
         let mut values = std::mem::take(&mut self.spare);
-        if values.len() < padded(len) {
-            values = zeros(padded(len));
+        let padded = len.next_multiple_of(4);
+        if values.len() < padded {
+            values = zeros(padded);
         }
-        values.truncate(padded(len));
+        values.truncate(padded);
         values[len.next_multiple_of(2)..].fill(E::zero());
         Table::new(values, len)
     }
@@ -138,9 +136,10 @@ pub(crate) struct ProjectedRelationProver<E: Field + 'static> {
     /// `ω₀`, on a level that shifts a segment or carries sparse public
     /// weights.
     public: Option<Table<E>>,
-    /// `ω₂` at the current level, and its pairs for the current round.
-    quadratic: QuadraticRuns<E>,
+    /// `ω₂`'s pairs for the current round.
     quadratic_pairs: QuadraticPairs<E>,
+    /// `ω₂` at the bound point, once every variable is bound.
+    quadratic_terminal: E,
     boundaries: Vec<ProjectionBoundary<E, Arc<Projection>>>,
     /// The dense part of the current round's message.
     sums: DenseSums<E>,
@@ -169,7 +168,7 @@ where
         input_claim: E,
     ) -> Result<Self, AkitaError> {
         let shape = projected.shape;
-        if domain_len < 2
+        if domain_len < 4
             || !domain_len.is_power_of_two()
             || shape.domain_vars() != domain_len.trailing_zeros() as usize
             || witness.len() > domain_len
@@ -245,15 +244,16 @@ where
             },
             projected,
         )?;
-        let quadratic = fill.quadratic();
-        let quadratic_pairs = quadratic.pairs();
-        let public_len = fill.public_extent().map(|len| padded(len).min(domain_len));
-        let len = padded(
-            fill.linear_extent(reduced.as_deref())
-                .max(witness.len())
-                .max(public_len.unwrap_or(0)),
-        )
-        .min(domain_len);
+        let quadratic_pairs = fill.quadratic().pairs();
+        let public_len = fill
+            .public_extent()
+            .map(|len| len.next_multiple_of(4).min(domain_len));
+        let len = fill
+            .linear_extent(reduced.as_deref())
+            .max(witness.len())
+            .max(public_len.unwrap_or(0))
+            .next_multiple_of(4)
+            .min(domain_len);
         let mut linear = match reduced {
             Some(mut evaluations) => {
                 evaluations.truncate(len);
@@ -287,8 +287,8 @@ where
             public: public
                 .zip(public_len)
                 .map(|(values, len)| Table::new(values, len)),
-            quadratic,
             quadratic_pairs,
+            quadratic_terminal: E::zero(),
             boundaries,
             sums,
             bound: 0,
@@ -369,7 +369,7 @@ where
                     None => (challenge, None),
                 };
                 let mut witness_out = (second.is_some() || last)
-                    .then(|| Table::new(zeros(padded(linear_out.len)), linear_out.len));
+                    .then(|| Table::new(zeros(linear_out.len.next_multiple_of(4)), linear_out.len));
                 let sums = coeffs.dispatch(CompactBind {
                     linear: &self.linear.values,
                     public: public_in,
@@ -413,7 +413,9 @@ where
         if let (Some(public), Some(next)) = (&mut self.public, public_out) {
             public.advance(next);
         }
-        self.quadratic = quadratic;
+        if last {
+            self.quadratic_terminal = quadratic.first();
+        }
         self.quadratic_pairs = quadratic_pairs;
         self.sums = sums;
         for boundary in &mut self.boundaries {
@@ -463,7 +465,7 @@ where
             .map(ProjectionBoundary::final_correction)
             .sum::<Result<E, _>>()?;
         let public = self.public.as_ref().map_or_else(E::zero, Table::terminal);
-        Ok(public + w * (self.linear.terminal() + corrections + self.quadratic.first() * w))
+        Ok(public + w * (self.linear.terminal() + corrections + self.quadratic_terminal * w))
     }
 
     /// The boundary corrections' share of the current round's message at
@@ -682,7 +684,8 @@ impl<'a, E: Field + Fold + 'static> Stage2Fill<'a, E> {
     }
 
     /// The cells past which every term of `L` vanishes, for the reduced
-    /// relation table when the level has one.
+    /// relation table when the level has one. Every term [`Self::window`]
+    /// adds to `L` must reach no further than this extent.
     fn linear_extent(&self, reduced: Option<&[E]>) -> usize {
         let relation = match (&self.relation, reduced) {
             (Some(relation), _) => {
@@ -731,9 +734,10 @@ impl<'a, E: Field + Fold + 'static> Stage2Fill<'a, E> {
         spans.chain(sparse).max()
     }
 
-    /// Write `L` and `ω₀` on the cells `start..start + linear.len()` into
-    /// windows that hold the reduced relation table or zero, and zero.
-    /// `ω₀` reads the relation and opening weights on the response cells
+    /// Write `L` on the cells `start..start + linear.len()` into `linear`,
+    /// which holds the reduced relation table or zero there, and with
+    /// `public` write `ω₀` on the same cells into that zeroed window. `ω₀`
+    /// reads the relation and opening weights on the response cells
     /// before the other terms of `L` are added: the compression weights read
     /// other cells, and the norm-check terms read the digits.
     fn window(
@@ -872,9 +876,10 @@ impl<E: Field + Unreduced + Fold + 'static> CoeffKernel for RoundZeroFill<'_, '_
     fn run<S: CoeffView>(self, view: S) -> Self::Output {
         let fill = self.fill;
         let quadratic = self.quadratic;
-        // One cell buffer and one transpose evaluator per part and worker,
-        // reused across its windows: a worker's windows are consecutive, so
-        // its evaluators contract each top-layer block once.
+        // One cell buffer, one `i32` witness buffer and one transpose
+        // evaluator per part for each Rayon job, reused across the job's
+        // windows: they are consecutive, so its evaluators contract each
+        // top-layer block once.
         let scratch = || {
             (
                 vec![S::Coeff::default(); FILL_WINDOW],
