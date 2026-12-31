@@ -1,13 +1,19 @@
 # Step 2 catalog comparison
 
-The base is `f7b9878ba935a367879a9aec031417b16663f0e1`. The head is the
-commit that updates this file and the accompanying catalog. Both use
-the original setup-prefix frontier.
-All 88 fp128 schedules are unchanged apart from the v9 tags. The catalog
+The base is `f7b9878ba935a367879a9aec031417b16663f0e1`. The head is
+`57eefbd1b`, the commit that last regenerated the catalog. Both use main's
+setup-prefix frontier. The 88 fp128 schedules are unchanged apart from the
+descriptor epoch (`protocol_epoch` 6 to 7 in each `.aks` file). The catalog
 reports the embedding stride as `rho` in place of `h`.
 
+Recursive schedules rank the padded setup envelope first, then the padded
+first-direct setup capacity, then proof bytes and work. A recursive row can
+therefore grow when the planner finds a smaller setup.
+
 Run this command from the head checkout to reproduce the planner byte counts
-for all 38 fp32 and fp64 rows. The output uses a dash for each cause until review.
+for all 38 fp32 and fp64 rows. The command prints a dash in the cause column;
+the committed file replaces it with a checked explanation for each row whose
+estimate grew.
 
 ```sh
 git show f7b9878ba935a367879a9aec031417b16663f0e1:artifacts/schedule-catalog.tsv |

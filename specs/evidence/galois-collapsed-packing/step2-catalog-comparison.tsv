@@ -30,7 +30,7 @@ fp64_dense	final=30:1;precommitted=	75849	75984	135	collapse at 4 levels (+128 m
 fp64_dense_recursive	final=21:1;precommitted=	73942	72611	-1331	-
 fp64_dense_recursive	final=23:1;precommitted=	73112	72259	-853	-
 fp64_dense_recursive	final=25:1;precommitted=	77009	76694	-315	-
-fp64_dense_recursive	final=27:1;precommitted=	78136	79545	1409	collapse at 2 levels (+64 message, +4 nonce), evaluation trace starts at L2 instead of L4 (opening reductions +1408), Stages 1 and 2 -144, other nonces +77
+fp64_dense_recursive	final=27:1;precommitted=	78136	79545	1409	collapse at 2 levels (+64 message, +4 nonce), evaluation trace starts at L2 instead of L4 (opening reductions +1408), Stages 1 and 2 -144, other nonces +77; setup envelope (2,097,152) and first-direct capacity (1,048,576) match the base, so the objective ranks this schedule below a cheaper one that the setup-prefix frontier on main prunes (with that frontier fixed, this row is 78,123 B at first-direct capacity 262,144)
 fp64_dense_recursive	final=29:1;precommitted=	77360	77462	102	collapse at 3 levels (+96 message, +6 nonce)
 fp64_onehot	final=28:1;precommitted=	73229	73071	-158	-
 fp64_onehot	final=30:1;precommitted=	74804	74180	-624	-

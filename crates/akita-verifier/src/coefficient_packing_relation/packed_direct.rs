@@ -26,7 +26,7 @@ struct ScalarTerm<E> {
     omega: Vec<E>,
     claims: Vec<E>,
     // One block-weight vector per live slot in each witness chunk.
-    windows: Vec<Vec<E>>,
+    block_weights: Vec<Vec<E>>,
 }
 
 impl<E: Field> PackedDirect<E> {
@@ -90,7 +90,7 @@ impl<E: Field> PackedDirect<E> {
             terms.push(ScalarTerm {
                 omega: branch.omega.clone(),
                 claims: branch.claims.clone(),
-                windows: block_weights,
+                block_weights,
             });
         }
         Ok(Self {
@@ -119,7 +119,7 @@ impl<E: Field> PackedDirect<E> {
                 let coefficient: E = omega.iter().zip(&equality).map(|(&w, &eq)| w * eq).sum();
                 // The validated group has one nonempty set of claims per window.
                 for (blocks, bases) in term
-                    .windows
+                    .block_weights
                     .iter()
                     .zip(bases.chunks_exact(term.claims.len()))
                 {
