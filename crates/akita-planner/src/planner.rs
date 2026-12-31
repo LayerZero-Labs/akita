@@ -1,6 +1,5 @@
 //! Root schedule planning.
 
-use std::sync::Arc;
 use std::time::Instant;
 
 mod root_layouts;
@@ -31,12 +30,11 @@ use akita_schedules::planner_support::projected_collision_role_price;
 use akita_schedules::ResolvedScheduleRow;
 
 use crate::schedule_params::{
-    complete_schedule_score, derive_ab_commitment_candidate, derive_selected_suffix_schedule,
+    derive_ab_commitment_candidate, derive_selected_suffix_schedule,
     materialize_candidate_schedule, recursive_split_search_domain, select_complete_candidate,
-    AbCommitmentCandidateRequest, CandidateMaterializationCost, CompleteScheduleScore,
-    PlannerOpeningCandidate, ProjectedL2Offer, ReplayLevel, ResolvedReplay, ResolvedRoot,
-    RingChallengeConfigFn, ScheduleCandidate, ScheduleMemo, SetupFieldBudget, SuffixCtx,
-    SuffixState,
+    AbCommitmentCandidateRequest, CandidateMaterializationCost, PlannerOpeningCandidate,
+    ProjectedL2Offer, ReplayLevel, ResolvedReplay, ResolvedRoot, RingChallengeConfigFn,
+    ScheduleCandidate, ScheduleMemo, SetupFieldBudget, SuffixCtx, SuffixState,
 };
 use crate::PlannerPolicy;
 
@@ -777,18 +775,14 @@ pub(crate) fn find_schedule_in_relation_order(
     if options.projected_l2_replay.is_some() {
         return search(policy, Some(ProjectedL2Offer::EVERY_LEVEL));
     }
-    // An every-level placement plans the schedule without a placement, then
-    // searches its forms within that schedule's setup field elements, with
-    // each projected-L2 witness's bounds rounded up
-    // (`ProjectedSource::rounded_up`) and a level's forms kept by the
-    // heuristics of `suffix_dp::prune`, at fold levels up to one past that
-    // schedule's. One search starts a chain of projected-L2 levels at the
-    // root, a second at fold 1 after that schedule's root. The planner sizes
-    // the better shape they select again at the exact bounds, replaying it
-    // level by level, and keeps the schedule planned without a placement
-    // unless the replay is better under the policy's objective.
-    let candidate = |policy: &PlannerPolicy,
-                     options: ScheduleSearchOptions<'_>,
+    // An every-level placement plans the best schedule whose levels, the
+    // root included, take their projected-L2 forms: with each projected-L2
+    // witness's bounds rounded up (`ProjectedSource::rounded_up`) and a
+    // level's forms kept by the heuristics of `suffix_dp::prune`, then again
+    // at the exact bounds, replaying the selected shape level by level. Only
+    // where no such schedule exists does a schedule keep digit-range levels
+    // before its first projected-L2 level, the fewest that admit one.
+    let candidate = |options: ScheduleSearchOptions<'_>,
                      projected_l2_offer: Option<ProjectedL2Offer>| {
         search_candidate(
             key,
@@ -800,96 +794,45 @@ pub(crate) fn find_schedule_in_relation_order(
             projected_l2_offer,
         )
     };
-    let opted_out_policy = PlannerPolicy {
-        projected_l2: None,
-        ..*policy
-    };
-    let opted_out = candidate(&opted_out_policy, options, None)?;
-    let budgeted = PlannerPolicy {
-        setup_field_budget: Some(opted_out.setup_field_elements),
-        ..*policy
-    };
-    let fold_levels = opted_out.folds.len() + 1;
-    let diagnostics = crate::diagnostics::active();
-    let score = |candidate: &ScheduleCandidate| {
-        complete_schedule_score(policy, candidate, diagnostics.as_deref())
-    };
-    let opted_out_root = opted_out
-        .folds
-        .first()
-        .map(|fold| Arc::clone(&fold.params))
-        .ok_or_else(|| AkitaError::InvalidSetup("selected schedule is missing its root".into()))?;
-    let after_opted_out_root = ResolvedReplay {
-        root: ResolvedRoot::Policy(&opted_out_root),
-        levels: &[],
-        terminal_ring_dimension: None,
-    };
-    let mut searched: Option<(CompleteScheduleScore, ScheduleCandidate)> = None;
-    for (entry_levels, replay) in [(1, None), (2, Some(&after_opted_out_root))] {
-        let offer = Some(ProjectedL2Offer::Every {
-            fold_levels,
+    let mut no_schedule = None;
+    for entry_levels in 1..=akita_schedules::planner_support::MAX_RECURSION_DEPTH {
+        let offer = ProjectedL2Offer::Every {
+            fold_levels: akita_schedules::planner_support::MAX_RECURSION_DEPTH,
             entry_levels,
             rounded: true,
-        });
-        let options = ScheduleSearchOptions {
-            projected_l2_replay: replay,
-            ..options
         };
-        match candidate(&budgeted, options, offer) {
-            // A shape of digit-range levels alone is one the search without
-            // a placement already ranked.
-            Ok(shape)
-                if shape
-                    .folds
-                    .to_vec()
-                    .iter()
-                    .any(|fold| fold.params.projected_l2.is_some()) =>
-            {
-                let shape_score = score(&shape)?;
-                if searched
-                    .as_ref()
-                    .is_none_or(|(best, _)| shape_score < *best)
-                {
-                    searched = Some((shape_score, shape));
-                }
+        let rounded = match candidate(options, Some(offer)) {
+            Ok(rounded) => rounded,
+            Err(AkitaError::UnsupportedSchedule(reason)) => {
+                no_schedule.get_or_insert(reason);
+                continue;
             }
-            Ok(_) | Err(AkitaError::UnsupportedSchedule(_)) => {}
             Err(error) => return Err(error),
-        }
+        };
+        let levels = rounded
+            .folds
+            .to_vec()
+            .iter()
+            .map(|fold| ReplayLevel::of(&fold.params))
+            .collect::<Vec<_>>();
+        let replay = ResolvedReplay {
+            root: ResolvedRoot::Replayed,
+            levels: &levels,
+            terminal_ring_dimension: Some(rounded.terminal.params.d_a()),
+        };
+        let exact = candidate(
+            ScheduleSearchOptions {
+                projected_l2_replay: Some(&replay),
+                ..options
+            },
+            Some(ProjectedL2Offer::EVERY_LEVEL),
+        )?;
+        return materialize_selected(key, policy, &exact);
     }
-    let searched = searched.map(|(_, shape)| shape);
-    let replayed = match searched {
-        None => Err(AkitaError::UnsupportedSchedule(
-            "the every-level search selected no schedule".into(),
-        )),
-        Some(rounded) => {
-            let levels = rounded
-                .folds
-                .to_vec()
-                .iter()
-                .map(|fold| ReplayLevel::of(&fold.params))
-                .collect::<Vec<_>>();
-            let replay = ResolvedReplay {
-                root: ResolvedRoot::Replayed,
-                levels: &levels,
-                terminal_ring_dimension: Some(rounded.terminal.params.d_a()),
-            };
-            candidate(
-                &budgeted,
-                ScheduleSearchOptions {
-                    projected_l2_replay: Some(&replay),
-                    ..options
-                },
-                Some(ProjectedL2Offer::EVERY_LEVEL),
-            )
-        }
-    };
-    let selected = match replayed {
-        Ok(replayed) if score(&replayed)? < score(&opted_out)? => replayed,
-        Ok(_) | Err(AkitaError::UnsupportedSchedule(_)) => opted_out,
-        Err(error) => return Err(error),
-    };
-    materialize_selected(key, policy, &selected)
+    Err(AkitaError::UnsupportedSchedule(format!(
+        "no schedule with a projected-L2 level: {}",
+        no_schedule.unwrap_or_default()
+    )))
 }
 
 /// One schedule search of `policy` offering `projected_l2_offer`'s forms.

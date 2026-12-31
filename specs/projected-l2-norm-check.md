@@ -1272,11 +1272,11 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   offers projected-L2 forms at. `At` offers one fold level in one response
   digits. `Every` offers every fold level, the root included, in the response
   digits of the planner's every-level table, and lets a projected-L2 level read
-  a projected-L2 witness. It plans the schedule without a placement, then
-  searches within that schedule's setup field elements. The planner keeps
-  the schedule planned without a placement unless the every-level search
-  finds one better under the policy's objective, so the every-level schedule
-  is never worse, and its proof bytes do not grow where setup and score tie.
+  a projected-L2 witness. It plans the best schedule under the policy's
+  objective whose every level, the root included, takes its projected-L2
+  form; only where no such schedule exists does a schedule keep the fewest
+  digit-range levels before its first projected-L2 level that admit one. It
+  reads nothing of the schedule planned without a placement.
   The every-level search (`find_schedule_in_relation_order`) is heuristic:
   - **Rounded witness bounds.** A state after a projected-L2 level reads that
     level's witness bound, energy and honest energy rounded up to keep 4
@@ -1284,7 +1284,6 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
     rounded witness is sized at bounds no smaller than its exact ones, so the
     checks it passes hold at the exact bounds, and states and projected-L2
     forms (`ProjectedFormsCache`) whose witnesses round alike are shared.
-  - **Contraction.** Every projected-L2 form shortens the witness it reads.
   - **Dominance.** Of two projected-L2 forms of a level with the same
     coordinates otherwise, one whose next witness is no longer, no larger in
     bound and energies and no shorter in horizon removes the other
@@ -1295,13 +1294,12 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
     proof bytes at its smallest successor, the bits of its next witness and
     that witness's honest energy are searched, at most 4 spread along it
     (`suffix_dp::prune::projected_beam`).
-  - **Levels.** Projected-L2 forms are offered at fold levels up to one past
-    the schedule planned without a placement. One search starts a chain of
-    projected-L2 levels at the root, a second at fold 1 after the root of the
-    schedule planned without a placement, the two places the projected-L2
-    study's schedules start theirs. A schedule of digit-range levels alone is
-    not searched again.
-  - **Exact sizing.** The better shape of the two searches is replayed level
+  - **Contraction.** Every projected-L2 form the search keeps leaves a next
+    witness at most `8/9` of the one it reads
+    (`candidate::recursive::PROJECTED_CONTRACTION`), which bounds the number
+    of fold levels by the witness length; the projected-L2 study's schedules
+    contract every level by `1/1.197` or more.
+  - **Exact sizing.** The selected shape is replayed level
     by level at the exact bounds (`ReplayLevel::of`: each level's rings,
     radices, split, opening, response digits and payload, under either
     challenge filter, and the terminal's A ring), and that replay is the

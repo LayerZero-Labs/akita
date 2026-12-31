@@ -800,7 +800,15 @@ pub(super) fn projected_level_candidates(
     search: &RecursiveLevelSearch,
     level: &EligibleLevel,
 ) -> Result<Vec<FoldCandidate>, AkitaError> {
-    level_candidates(request, search, level, SuccessorPolicy::RequireContraction)
+    let successor_policy = if request
+        .projected_l2_offer
+        .is_some_and(crate::schedule_params::ProjectedL2Offer::rounded)
+    {
+        SuccessorPolicy::RequireProjectedContraction
+    } else {
+        SuccessorPolicy::RequireContraction
+    };
+    level_candidates(request, search, level, successor_policy)
 }
 
 /// [`projected_level_candidates`] without the contraction requirement, the

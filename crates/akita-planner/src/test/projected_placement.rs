@@ -151,12 +151,11 @@ fn opting_in_to_a_projected_level_never_worsens_the_objective() {
     assert!(opted_in <= required, "{opted_in:?} > {required:?}");
 }
 
-/// An every-level placement searches its forms within the setup field
-/// elements of the schedule planned without a placement, a schedule its
-/// search space holds, so its schedule needs no more setup and is never worse
-/// under the policy's selection objective. At 8 variables, one radix and one
-/// ring keep the every-level search within a few seconds, and it plans a
-/// projected-L2 level.
+/// An every-level placement plans a schedule whose levels take their
+/// projected-L2 forms. At 8 variables, one radix and one ring, that schedule
+/// needs no more setup than the one planned without a placement and is no
+/// worse under the policy's selection objective (a projected-L2 root on half
+/// the first direct setup), and the search takes well under a second.
 #[test]
 fn an_every_level_placement_never_worsens_the_objective() {
     if !plans_projected_levels() {
