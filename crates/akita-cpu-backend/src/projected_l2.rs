@@ -27,7 +27,7 @@ mod weights;
 pub use boundary::{ProjectionBoundary, StraddlingPair};
 pub use field_shift::shift_field_planes;
 pub use project::project_parts;
-pub use weights::{add_projection_weights, add_square_set_weights};
+pub use weights::{add_projection_weights, add_projection_window, add_square_set_weights};
 
 use akita_error::AkitaError;
 use akita_params::ProjectedL2Shape;

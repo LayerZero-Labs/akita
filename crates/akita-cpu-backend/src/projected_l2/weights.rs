@@ -81,8 +81,9 @@ pub fn add_square_set_weights<E: Field>(
 /// `ρ_{Π,j}` into `λ`. The merged table differs from the product of the
 /// separate multilinear extensions only on pairs that straddle a boundary
 /// of `P_j`, which [`ProjectionBoundary`](super::ProjectionBoundary)
-/// corrects. Workers take whole top-layer blocks, so each contracts the
-/// upper layers once per block, and no cell outside `P_j` is evaluated.
+/// corrects. Workers take whole top-layer blocks through
+/// [`add_projection_window`], so each contracts the upper layers once per
+/// block, and no cell outside `P_j` is evaluated.
 ///
 /// # Errors
 ///
@@ -95,23 +96,8 @@ pub fn add_projection_weights<E: Field + 'static, P: Borrow<Projection> + Sync>(
     start: usize,
     out: &mut [E],
 ) -> Result<(), AkitaError> {
-    let plan = prepared.projection().plan();
-    let domain_len = plan.domain_len();
-    if part.domain_len() != domain_len {
-        return Err(AkitaError::InvalidInput(format!(
-            "a part of a {}-cell domain under a {domain_len}-cell projection",
-            part.domain_len()
-        )));
-    }
-    let end = start
-        .checked_add(out.len())
-        .filter(|&end| end <= domain_len)
-        .ok_or(AkitaError::InvalidSize {
-            expected: domain_len,
-            actual: start.saturating_add(out.len()),
-        })?;
     let block = prepared.top_block_len();
-    let mut slabs = Vec::with_capacity((end - start).div_ceil(block) + 1);
+    let mut slabs = Vec::with_capacity(out.len().div_ceil(block) + 1);
     let mut rest = out;
     let mut slab_start = start;
     while !rest.is_empty() {
@@ -125,11 +111,7 @@ pub fn add_projection_weights<E: Field + 'static, P: Borrow<Projection> + Sync>(
     }
     let add = |evaluator: &mut TransposeEvaluator<E, &Projection>,
                (slab_start, slab): (usize, &mut [E])| {
-        part.within(slab_start..slab_start + slab.len())
-            .try_for_each(|run| {
-                let cells = &mut slab[run.start - slab_start..run.end - slab_start];
-                evaluator.add_slab(run.start, cells)
-            })
+        add_projection_window(evaluator, part, slab_start, slab)
     };
     #[cfg(feature = "parallel")]
     {
@@ -144,4 +126,39 @@ pub fn add_projection_weights<E: Field + 'static, P: Borrow<Projection> + Sync>(
             .into_iter()
             .try_for_each(|slab| add(&mut evaluator, slab))
     }
+}
+
+/// [`add_projection_weights`] on one worker, through its `evaluator`.
+///
+/// An evaluator keeps the upper layers' contraction of the last top-layer
+/// block it read, so a worker that adds consecutive windows of one block
+/// contracts them once.
+///
+/// # Errors
+///
+/// As [`add_projection_weights`].
+pub fn add_projection_window<E: Field + 'static, P: Borrow<Projection>>(
+    evaluator: &mut TransposeEvaluator<E, P>,
+    part: &PartCells,
+    start: usize,
+    out: &mut [E],
+) -> Result<(), AkitaError> {
+    let domain_len = evaluator.projection().plan().domain_len();
+    if part.domain_len() != domain_len {
+        return Err(AkitaError::InvalidInput(format!(
+            "a part of a {}-cell domain under a {domain_len}-cell projection",
+            part.domain_len()
+        )));
+    }
+    let end = start
+        .checked_add(out.len())
+        .filter(|&end| end <= domain_len)
+        .ok_or(AkitaError::InvalidSize {
+            expected: domain_len,
+            actual: start.saturating_add(out.len()),
+        })?;
+    part.within(start..end).try_for_each(|run| {
+        let cells = &mut out[run.start - start..run.end - start];
+        evaluator.add_slab(run.start, cells)
+    })
 }

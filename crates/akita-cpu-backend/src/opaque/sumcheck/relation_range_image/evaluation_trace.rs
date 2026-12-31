@@ -779,6 +779,12 @@ impl<E: Field> PreparedProverLinearTerms<E> {
         }
     }
 
+    /// The cells the terms can weigh: every cell of a live lane.
+    #[cfg(feature = "projected-l2")]
+    pub(crate) fn cell_extent(&self) -> usize {
+        self.live_lane_count.saturating_mul(self.coeff_count)
+    }
+
     /// Check both Stage-2 dimensions, not only their product: lookups index
     /// by `(lane, coefficient)` against the prover's own coefficient count.
     pub(crate) fn validate_shape(
