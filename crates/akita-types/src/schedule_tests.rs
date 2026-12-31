@@ -1191,6 +1191,22 @@ fn validate_frozen_precommit_rejects_geometry_mismatch() {
 }
 
 #[test]
+fn validate_frozen_precommit_rejects_block_longer_than_polynomial() {
+    let one_full_block = precommitted_descriptor(10);
+    one_full_block
+        .validate_frozen_precommit(128)
+        .expect("one block covering the whole polynomial");
+
+    let mut oversized_block = one_full_block;
+    oversized_block.group = PolynomialGroupLayout::new(9, 1);
+    oversized_block.blocks.live_ring_elements_per_claim = 8;
+    assert!(matches!(
+        oversized_block.validate_frozen_precommit(128),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+}
+
+#[test]
 fn checked_committed_profile_construction_rejects_invalid_params() {
     let schedule = recursive_schedule(64, 64, false);
     let mut params = schedule.root.params;
