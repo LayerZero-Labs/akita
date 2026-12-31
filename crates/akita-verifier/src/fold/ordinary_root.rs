@@ -32,6 +32,7 @@ pub(super) fn verify_root<F, E, G: ClaimReplay<F, E>>(
     next_fold_params: Option<&FoldParams>,
     terminal: &TerminalFoldParams,
     setup_policy: &mut crate::SetupPolicy<'_, '_, E>,
+    setup_checks: &mut crate::stages::stage2::PendingSetupChecks<E>,
 ) -> Result<FoldVerifyOutput<F, E, G::Claim>, AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
@@ -170,5 +171,6 @@ where
             segment_shifts: SegmentShifts::default(),
         },
         setup_policy,
+        setup_checks,
     )
 }

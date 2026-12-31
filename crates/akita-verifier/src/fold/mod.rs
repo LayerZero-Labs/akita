@@ -134,6 +134,7 @@ pub(crate) fn verify_fold<F, E, G: ClaimReplay<F, E>>(
     grinding: &mut G,
     prepared: PreparedFoldReplay<'_, F, E, G::Claim>,
     setup_policy: &mut crate::SetupPolicy<'_, '_, E>,
+    setup_checks: &mut crate::stages::stage2::PendingSetupChecks<E>,
 ) -> Result<FoldVerifyOutput<F, E, G::Claim>, AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
@@ -327,6 +328,7 @@ where
         &stage2_terms,
         stage2_rounds,
         fold_setup,
+        setup_checks,
     )?;
     drop(stage2_span);
     Ok(FoldVerifyOutput {

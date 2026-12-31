@@ -41,10 +41,11 @@ pub use direct_scan::DirectScan;
 pub(crate) use direct_scan::{
     DirectScanMode, DirectScanWeights, GroupScanPartition, ReducedDirectScanWeights,
 };
+pub(crate) use scan::{evaluate_scans, ScanSplit, ScanSums};
 pub(crate) use structured::{evaluate_structured_group, StructuredSegmentWeights};
 
 use akita_error::{checked, AkitaError};
-use akita_params::{dispatch_for_field, RingMatrixView, SetupProjectionGeometry};
+use akita_params::{dispatch_for_field, SetupProjectionGeometry};
 use akita_types::{
     checked_slice, AkitaExpandedSetup, PhysicalBWeightSegment, PhysicalBWeightTerm,
     SetupContributionGroupPlan, SetupContributionPlan,

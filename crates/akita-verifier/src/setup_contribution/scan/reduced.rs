@@ -43,31 +43,31 @@ type ReducedFunctionalClasses<'a, E> = (
     Vec<ReducedScanGroup<'a, E>>,
 );
 
-pub(super) fn evaluate_groups_reduced<F, E, const BASE_D: usize>(
-    plan: &SetupContributionPlan<E>,
-    setup_view: &RingMatrixView<'_, F, BASE_D>,
-    required: usize,
-    weights: &[ReducedDirectScanWeights<E>],
-    partitions: &[GroupScanPartition<E>],
+/// The reduced scan over `setup`, the materialized base rings of its
+/// footprint.
+pub(super) fn prepare_reduced_scan<'a, F, E, const BASE_D: usize>(
+    plan: &'a SetupContributionPlan<E>,
+    setup: &'a [CyclotomicRing<F, BASE_D>],
+    weights: &'a [ReducedDirectScanWeights<E>],
+    partitions: &'a [GroupScanPartition<E>],
     split: ScanSplit,
-) -> Result<ScanSums<E>, AkitaError>
+) -> Result<Box<dyn RingRangeScan<E> + 'a>, AkitaError>
 where
     F: Field,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     let (functional_classes, scan_groups) = reduced_functional_classes::<_, BASE_D>(plan, weights)?;
+    if partitions.len() != plan.groups().len() {
+        return Err(AkitaError::InvalidSetup(
+            "cached setup scan geometry is malformed".into(),
+        ));
+    }
     // A single base-ring functional is independent of the physical ring
     // index, so the scan is the lifted weighted scan with that functional as
     // its powers and identity role projections. Mixed dimensions or distinct
     // functionals retain the general per-class path.
     if let [class] = functional_classes.as_slice() {
         if class.ratio == 1 {
-            if partitions.len() != plan.groups().len() {
-                return Err(AkitaError::InvalidSetup(
-                    "cached setup scan geometry is malformed".into(),
-                ));
-            }
-            let identity = RoleProjection::Identity;
             let groups = plan
                 .groups()
                 .iter()
@@ -78,34 +78,30 @@ where
                         group,
                         partition,
                         &direct.weights,
-                        [&identity, &identity, &identity],
+                        [
+                            RoleProjection::Identity,
+                            RoleProjection::Identity,
+                            RoleProjection::Identity,
+                        ],
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            return evaluate_weighted_scan(plan, setup_view, class.functional, &groups, split);
+            return weighted_scan::<F, E, BASE_D>(setup, class.functional, groups, split);
         }
     }
-    if E::SUM_IS_EXACT {
-        evaluate_groups_reduced_with::<F, _, BASE_D, DelayedProductSum<E>>(
-            plan,
-            setup_view,
-            required,
-            &functional_classes,
-            &scan_groups,
-            partitions,
-            split,
-        )
-    } else {
-        evaluate_groups_reduced_with::<F, _, BASE_D, CanonicalProductSum<E>>(
-            plan,
-            setup_view,
-            required,
-            &functional_classes,
-            &scan_groups,
-            partitions,
-            split,
-        )
+    if plan.d_weights().len() != plan.d_rows() || scan_groups.len() != plan.groups().len() {
+        return Err(AkitaError::InvalidSetup(
+            "cached setup scan geometry is malformed".into(),
+        ));
     }
+    super::ensure_partitions_fit_required(partitions, setup.len())?;
+    Ok(Box::new(ReducedScan {
+        setup,
+        functional_classes,
+        scan_groups,
+        partitions,
+        split,
+    }))
 }
 
 fn reduced_functional_classes<'a, E: Field, const BASE_D: usize>(
@@ -167,124 +163,132 @@ fn reduced_functional_classes<'a, E: Field, const BASE_D: usize>(
     Ok((classes, scan_groups))
 }
 
-fn evaluate_groups_reduced_with<F, E, const BASE_D: usize, A>(
-    plan: &SetupContributionPlan<E>,
-    setup_view: &RingMatrixView<'_, F, BASE_D>,
-    required: usize,
-    functional_classes: &[ReducedFunctionalClass<'_, E>],
-    scan_groups: &[ReducedScanGroup<'_, E>],
-    partitions: &[GroupScanPartition<E>],
+struct ReducedScan<'a, F: Field, E: Field, const BASE_D: usize> {
+    setup: &'a [CyclotomicRing<F, BASE_D>],
+    functional_classes: Vec<ReducedFunctionalClass<'a, E>>,
+    scan_groups: Vec<ReducedScanGroup<'a, E>>,
+    partitions: &'a [GroupScanPartition<E>],
     split: ScanSplit,
-) -> Result<ScanSums<E>, AkitaError>
+}
+
+impl<F, E, const BASE_D: usize> RingRangeScan<E> for ReducedScan<'_, F, E, BASE_D>
 where
     F: Field,
     E: ExtField<F> + MulBaseUnreduced<F>,
-    A: ProductSum<E>,
 {
-    if plan.d_weights().len() != plan.d_rows()
-        || scan_groups.len() != plan.groups().len()
-        || partitions.len() != plan.groups().len()
-    {
-        return Err(AkitaError::InvalidSetup(
-            "cached setup scan geometry is malformed".into(),
-        ));
+    fn base_ring_dim(&self) -> usize {
+        BASE_D
     }
-    super::ensure_partitions_fit_required(partitions, required)?;
-    let setup_flat = setup_view.as_slice();
-    let job_rings = SETUP_SCAN_JOB_RINGS;
-    let num_jobs = required.div_ceil(job_rings);
-    cfg_try_fold_reduce!(
-        0..num_jobs,
-        ScanSums::zero,
-        |acc, job| {
-            let lo = job.checked_mul(job_rings).ok_or(AkitaError::InvalidProof)?;
-            let hi = lo
-                .checked_add(job_rings)
-                .ok_or(AkitaError::InvalidProof)?
-                .min(required);
-            let setup = setup_flat.get(lo..hi).ok_or(AkitaError::InvalidProof)?;
-            let mut segment_cursors = partitions
-                .iter()
-                .map(|partition| {
-                    partition
-                        .segments
-                        .partition_point(|segment| segment.hi <= lo)
-                })
-                .collect::<Vec<_>>();
-            let new_scalars = || {
-                (0..functional_classes.len())
-                    .map(|_| A::zero())
-                    .collect::<Vec<_>>()
-            };
-            let mut class_scalars = new_scalars();
-            // The `A` scalars of a split scan, by class.
-            let mut a_class_scalars = match split {
-                ScanSplit::Total => None,
-                ScanSplit::ARole => Some(new_scalars()),
-            };
-            let mut term = A::zero();
-            let mut a_term = A::zero();
-            for (offset, ring) in setup.iter().enumerate() {
-                let base_idx = lo.checked_add(offset).ok_or(AkitaError::InvalidProof)?;
-                for ((partition, direct), cursor) in
-                    partitions.iter().zip(scan_groups).zip(&mut segment_cursors)
+
+    fn rings(&self) -> usize {
+        self.setup.len()
+    }
+
+    fn evaluate_rings(&self, lo: usize, hi: usize) -> Result<ScanSums<E>, AkitaError> {
+        if E::SUM_IS_EXACT {
+            self.evaluate_rings_with::<DelayedProductSum<E>>(lo, hi)
+        } else {
+            self.evaluate_rings_with::<CanonicalProductSum<E>>(lo, hi)
+        }
+    }
+}
+
+impl<F, E, const BASE_D: usize> ReducedScan<'_, F, E, BASE_D>
+where
+    F: Field,
+    E: ExtField<F> + MulBaseUnreduced<F>,
+{
+    fn evaluate_rings_with<A: ProductSum<E>>(
+        &self,
+        lo: usize,
+        hi: usize,
+    ) -> Result<ScanSums<E>, AkitaError> {
+        let (functional_classes, scan_groups, partitions, split) = (
+            self.functional_classes.as_slice(),
+            self.scan_groups.as_slice(),
+            self.partitions,
+            self.split,
+        );
+        let setup = self.setup.get(lo..hi).ok_or(AkitaError::InvalidProof)?;
+        let mut segment_cursors = partitions
+            .iter()
+            .map(|partition| {
+                partition
+                    .segments
+                    .partition_point(|segment| segment.hi <= lo)
+            })
+            .collect::<Vec<_>>();
+        let new_scalars = || {
+            (0..functional_classes.len())
+                .map(|_| A::zero())
+                .collect::<Vec<_>>()
+        };
+        let mut class_scalars = new_scalars();
+        // The `A` scalars of a split scan, by class.
+        let mut a_class_scalars = match split {
+            ScanSplit::Total => None,
+            ScanSplit::ARole => Some(new_scalars()),
+        };
+        let mut term = A::zero();
+        let mut a_term = A::zero();
+        for (offset, ring) in setup.iter().enumerate() {
+            let base_idx = lo.checked_add(offset).ok_or(AkitaError::InvalidProof)?;
+            for ((partition, direct), cursor) in
+                partitions.iter().zip(scan_groups).zip(&mut segment_cursors)
+            {
+                while partition
+                    .segments
+                    .get(*cursor)
+                    .is_some_and(|segment| segment.hi <= base_idx)
                 {
-                    while partition
-                        .segments
-                        .get(*cursor)
-                        .is_some_and(|segment| segment.hi <= base_idx)
-                    {
-                        *cursor += 1;
-                    }
-                    let Some(segment) = partition.segments.get(*cursor) else {
-                        continue;
-                    };
-                    if base_idx < segment.lo || base_idx >= segment.hi {
-                        continue;
-                    }
-                    add_reduced_functional_products(
-                        base_idx,
-                        segment,
-                        direct,
-                        &mut class_scalars,
-                        a_class_scalars.as_deref_mut(),
-                    )?;
+                    *cursor += 1;
                 }
-                for (index, (class, scalar)) in functional_classes
-                    .iter()
-                    .zip(&mut class_scalars)
-                    .enumerate()
-                {
-                    let scalar = std::mem::replace(scalar, A::zero()).finish();
-                    let a_scalar = match a_class_scalars.as_deref_mut() {
-                        Some(a_scalars) => std::mem::replace(
-                            a_scalars.get_mut(index).ok_or(AkitaError::InvalidProof)?,
-                            A::zero(),
-                        )
-                        .finish(),
-                        None => E::zero(),
-                    };
-                    if scalar.is_zero() && a_scalar.is_zero() {
-                        continue;
-                    }
-                    let functional = class.chunk::<BASE_D>(base_idx)?;
-                    let dot = MulBaseUnreduced::dot_base(functional, ring.coefficients());
-                    if !scalar.is_zero() {
-                        term.add_product(dot, scalar);
-                    }
-                    if !a_scalar.is_zero() {
-                        a_term.add_product(dot, a_scalar);
-                    }
+                let Some(segment) = partition.segments.get(*cursor) else {
+                    continue;
+                };
+                if base_idx < segment.lo || base_idx >= segment.hi {
+                    continue;
+                }
+                add_reduced_functional_products(
+                    base_idx,
+                    segment,
+                    direct,
+                    &mut class_scalars,
+                    a_class_scalars.as_deref_mut(),
+                )?;
+            }
+            for (index, (class, scalar)) in functional_classes
+                .iter()
+                .zip(&mut class_scalars)
+                .enumerate()
+            {
+                let scalar = std::mem::replace(scalar, A::zero()).finish();
+                let a_scalar = match a_class_scalars.as_deref_mut() {
+                    Some(a_scalars) => std::mem::replace(
+                        a_scalars.get_mut(index).ok_or(AkitaError::InvalidProof)?,
+                        A::zero(),
+                    )
+                    .finish(),
+                    None => E::zero(),
+                };
+                if scalar.is_zero() && a_scalar.is_zero() {
+                    continue;
+                }
+                let functional = class.chunk::<BASE_D>(base_idx)?;
+                let dot = MulBaseUnreduced::dot_base(functional, ring.coefficients());
+                if !scalar.is_zero() {
+                    term.add_product(dot, scalar);
+                }
+                if !a_scalar.is_zero() {
+                    a_term.add_product(dot, a_scalar);
                 }
             }
-            Ok(acc
-                + ScanSums {
-                    rest: term.finish(),
-                    a_role: a_term.finish(),
-                })
-        },
-        |lhs, rhs| Ok(lhs + rhs)
-    )
+        }
+        Ok(ScanSums {
+            rest: term.finish(),
+            a_role: a_term.finish(),
+        })
+    }
 }
 
 #[inline(always)]

@@ -1295,3 +1295,121 @@ fn single_group_streaming_matches_stored_reference_and_refuses_oob_segment() {
         sm_ref
     );
 }
+
+/// Scans of different footprints, functionals and splits evaluated in one
+/// batch return what each returns alone.
+#[test]
+fn batched_scans_match_each_scan_alone() {
+    let role_dims = CommitmentRingDims {
+        inner: 128,
+        outer: 64,
+        opening: 64,
+    };
+    let (inputs, groups, layout, lifted_plan, _, relation_point, fold_gadget) =
+        structured_weight_fixture_with_outgoing(5, &[2, 2, 1], role_dims, 32);
+    let mixed_plan = || {
+        SetupContributionPlan::prepare::<F>(
+            &inputs.level_params,
+            &inputs.opening_batch,
+            1,
+            inputs.eq_tau1.clone(),
+            &layout,
+            &groups,
+            PreparedRelationAddress::new(&relation_point).unwrap(),
+            Some(&fold_gadget),
+            lifted_plan.relation_address_geometry(),
+        )
+        .unwrap()
+    };
+    let reduced = |plan: SetupContributionPlan<F>, seed: u128| {
+        let geometry = plan.relation_address_geometry();
+        let point = (0..geometry.relation_coefficient_variable_count())
+            .map(|index| test_scalar(seed + index as u128))
+            .collect::<Vec<_>>();
+        DirectScan::new(
+            plan,
+            PreparedCoefficientFunctional::reduced_evaluation(test_scalar(seed), &point, geometry)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let HeterogeneousSetupFixture {
+        inputs: heterogeneous_inputs,
+        groups: heterogeneous_groups,
+        witness_layout,
+        relation_address_geometry,
+        relation_point: heterogeneous_point,
+        fold_gadget: heterogeneous_gadget,
+    } = heterogeneous_setup_fixture();
+    let heterogeneous_plan = || {
+        SetupContributionPlan::prepare::<F>(
+            &heterogeneous_inputs.level_params,
+            &heterogeneous_inputs.opening_batch,
+            1,
+            heterogeneous_inputs.eq_tau1.clone(),
+            &witness_layout,
+            &heterogeneous_groups,
+            PreparedRelationAddress::new(&heterogeneous_point).unwrap(),
+            Some(&heterogeneous_gadget),
+            relation_address_geometry,
+        )
+        .unwrap()
+    };
+    let scans = [
+        reduced(mixed_plan(), 401),
+        DirectScan::new(
+            mixed_plan(),
+            PreparedCoefficientFunctional::lifted_power(test_scalar(11)),
+        )
+        .unwrap(),
+        reduced(heterogeneous_plan(), 1701),
+        DirectScan::new(
+            heterogeneous_plan(),
+            PreparedCoefficientFunctional::lifted_power(test_scalar(29)),
+        )
+        .unwrap(),
+    ];
+    let setup_coefficients = scans
+        .iter()
+        .map(|scan| scan.plan().required() * scan.plan().projection_geometry().base_ring_dim())
+        .max()
+        .unwrap();
+    let setup = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 0,
+            max_num_batched_polys: 0,
+            num_field_elements: setup_coefficients,
+            setup_seed: [0u8; 32].into(),
+        },
+        FlatMatrix::from_flat_data(
+            (0..setup_coefficients)
+                .map(|index| test_scalar(907 + index as u128))
+                .collect(),
+        ),
+    );
+    let requests = scans
+        .iter()
+        .flat_map(|scan| [(scan, ScanSplit::ARole), (scan, ScanSplit::Total)])
+        .collect::<Vec<_>>();
+    let batch = evaluate_scans::<F, F>(&requests, &setup).unwrap();
+    assert_eq!(batch.len(), requests.len());
+    for (&(scan, split), sums) in requests.iter().zip(&batch) {
+        match split {
+            ScanSplit::ARole => {
+                let (total, a_role) = scan.evaluate_direct_with_a_role::<F>(&setup).unwrap();
+                assert_eq!((sums.total(), sums.a_role), (total, a_role));
+                assert!(!a_role.is_zero());
+            }
+            ScanSplit::Total => {
+                assert_eq!(sums.total(), scan.evaluate_direct::<F>(&setup).unwrap());
+                assert!(sums.a_role.is_zero());
+            }
+        }
+    }
+    // Footprints that end inside different windows.
+    let footprints = scans
+        .iter()
+        .map(|scan| scan.plan().required() * scan.plan().projection_geometry().base_ring_dim())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(footprints.len() > 1, "{footprints:?}");
+}

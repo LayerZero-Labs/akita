@@ -1,5 +1,6 @@
 use super::root::verify_root;
 use super::suffix::{verify_suffix, SuffixVerifierState};
+use crate::stages::stage2::PendingSetupChecks;
 // Top-level batched verifier orchestration once a schedule is selected.
 
 use akita_config::{transcript_instance_descriptor, CommitmentConfig};
@@ -160,6 +161,9 @@ where
                 )?;
             }
             let raw_claims = opening.raw_claims(&claims)?;
+            // Every level's setup scan, evaluated in one pass after the last
+            // level ([`PendingSetupChecks`]).
+            let mut setup_checks = PendingSetupChecks::new();
             let root = verify_root::<Cfg::Field, Cfg::ExtField>(
                 setup,
                 &mut grinding,
@@ -168,6 +172,7 @@ where
                 basis,
                 schedule,
                 setup_policy,
+                &mut setup_checks,
             )?;
             verify_suffix::<Cfg::Field, Cfg::ExtField>(
                 setup,
@@ -176,7 +181,9 @@ where
                 schedule,
                 SuffixVerifierState::from_fold(root, schedule.root_fold().output_witness_len),
                 setup_policy,
+                &mut setup_checks,
             )?;
+            setup_checks.settle(setup.expanded())?;
             let pending = grinding.finish()?;
             Ok((pending, output(&raw_claims)?))
         })();

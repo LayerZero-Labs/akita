@@ -205,6 +205,43 @@ regression.
 the cause was not isolated further. The Xeon 6 runner was not measured
 outside CI.
 
+### One pass for every fold
+
+The folds read prefixes of one matrix, so separate scans read the shared
+prefix once per fold. In the fp128 dense projected-L2 schedule at nv 26 the
+six folds read 4.68M elements over 2.10M distinct ones; the fold after the
+root alone rereads 1.57M of them.
+
+A fold that resolves its setup contribution in place (no Stage 3 claim, no
+offloaded or deferred policy) now records its Stage 2 output check without
+the setup term. The relation weight enters `ω₁` and the shifted segments'
+public weight `ω₀`, so the check is affine in the scan's sums `S` and its `A`
+share `S_A`: `claim = expected + w·c·S + s_Z·c·S_A`, with `c` the common
+alpha factor (one on a reduced fold) and `s_Z` the response's shift scale
+(`PendingSetupChecks`, `stages/stage2.rs`). After the last fold the verifier
+evaluates every recorded scan in one pass (`evaluate_scans`) and checks each
+fold's equation in fold order. Each equation is the one the fold would have
+checked, so the verifier accepts and rejects the same proofs, with the same
+transcript; a failing fold is reported after the transcript is replayed.
+
+The pass walks the matrix in 256 KiB windows. Each scan is a ring-range
+kernel (`RingRangeScan`); a window calls every scan on its rings of the
+window, so every fold after the first reads its rings from the core's cache.
+Each scan sums the same products as alone, in ranges of at most
+`SETUP_SCAN_JOB_RINGS` rings, so the delayed-reduction headroom above holds.
+A scan alone is the batch of one. Small-modulus plans and footprints past
+the materialized prefix are evaluated alone, as before.
+
+On a 4-core x86-64-v3 VM (Xeon, 2.1 GHz), fifteen alternated rounds of nine
+verifications per run, median of paired differences: one-thread verification
+of the fp128 dense projected-L2 schedule at nv 26 drops 3.2 ms (13 of 15
+rounds faster), and the other five rows of the projected-L2 and catalog
+comparison move by −0.5 to +1.3 ms, within this machine's noise.
+Multi-threaded verification is faster on every row, by 0.9–2.9 ms (6–24%),
+because one parallel pass replaces one fork-join per fold. The gain is
+largest when other tenants contend for memory bandwidth: there the separate
+scans run at DRAM speed after the root's.
+
 ## Results
 
 Every figure is the median of three interleaved runs of the base binary
@@ -252,12 +289,6 @@ of 1.7–2.6 times slower.
   commitment slices every physical B ring sums one term per slice.
   Contracting those terms through the tensor structure of `t` would remove
   most of that weight work. It does not remove any coefficient product.
-- **Fusing the folds' scans.** The folds read overlapping prefixes of one
-  matrix: 110,592 ring reads over 65,536 distinct rings in `onehot_fp128` at
-  nv 33. One pass that serves every fold would save memory traffic and
-  scheduling but no multiplications. It needs every fold's weights and
-  functional before the first fold's check, which changes the verifier's
-  control flow.
 - **Parallel balance.** Folds run in sequence, and the smallest reduced
   folds have one job each, so they run serially. Smaller jobs did not give a
   parallel gain distinguishable from noise on the shared M4, and each job's

@@ -7,7 +7,8 @@ use crate::coefficient_packing_relation::{
 };
 use crate::fold::FoldSetup;
 use crate::relation::evaluation_trace::PreparedEvaluationTrace;
-use crate::relation::Stage2RelationWeights;
+use crate::relation::{SetupScanTerm, Stage2RelationWeights};
+use crate::setup_contribution::evaluate_scans;
 use crate::stages::ring_switch::{PreparedStage2Compression, RingSwitchVerifyOutput};
 use akita_error::AkitaError;
 use akita_serialization::AkitaSerialize;
@@ -439,14 +440,17 @@ where
         setup: &AkitaExpandedSetup<F>,
         relation_weight: RelationWeightSource<E>,
         point: &[E],
-    ) -> Result<RelationSumcheckTermWeights<E>, AkitaError> {
+    ) -> Result<(RelationSumcheckTermWeights<E>, Option<SetupScanTerm<E>>), AkitaError> {
         let relation_is_reduced = self.relation.weights.is_reduced_evaluation();
         let scales = &self.shift_scales;
         // The relation weight and, on a shifted level, its segments' public
         // weight.
+        // A level without a Stage 3 setup claim leaves its setup scan to the
+        // returned term when its weights can, so the verifier evaluates it
+        // with every other level's in one pass over the setup.
         let evaluate_relation_weight = || match (relation_weight, scales.is_none()) {
-            (RelationWeightSource::Resolved(weight), true) => Ok((weight, E::zero())),
-            (RelationWeightSource::Matrix { setup_claim }, true) => {
+            (RelationWeightSource::Resolved(weight), true) => Ok((weight, E::zero(), None)),
+            (RelationWeightSource::Matrix { setup_claim: None }, _) => {
                 // `cfg_join!` may execute this closure on a Rayon worker which
                 // does not inherit the caller's `stage2_verifier` span. Carry
                 // the authenticated relation mode on this worker-local owner
@@ -455,24 +459,45 @@ where
                 let _span =
                     tracing::info_span!("stage2_relation_weight", reduced = relation_is_reduced)
                         .entered();
+                if let Some(parts) = self.relation.weights.evaluate_with_setup_term(
+                    point,
+                    self.relation.alpha,
+                    scales,
+                )? {
+                    return Ok((parts.weight, parts.shifts, Some(parts.setup)));
+                }
+                let (weight, shifts) = if scales.is_none() {
+                    let weight =
+                        self.relation
+                            .weights
+                            .evaluate(point, setup, self.relation.alpha, None)?;
+                    (weight, E::zero())
+                } else {
+                    self.relation.weights.evaluate_with_shifts(
+                        point,
+                        setup,
+                        self.relation.alpha,
+                        scales,
+                    )?
+                };
+                Ok((weight, shifts, None))
+            }
+            (
+                RelationWeightSource::Matrix {
+                    setup_claim: Some(setup_claim),
+                },
+                true,
+            ) => {
+                let _span =
+                    tracing::info_span!("stage2_relation_weight", reduced = relation_is_reduced)
+                        .entered();
                 let weight = self.relation.weights.evaluate(
                     point,
                     setup,
                     self.relation.alpha,
-                    setup_claim,
+                    Some(setup_claim),
                 )?;
-                Ok((weight, E::zero()))
-            }
-            (RelationWeightSource::Matrix { setup_claim: None }, false) => {
-                let _span =
-                    tracing::info_span!("stage2_relation_weight", reduced = relation_is_reduced)
-                        .entered();
-                self.relation.weights.evaluate_with_shifts(
-                    point,
-                    setup,
-                    self.relation.alpha,
-                    scales,
-                )
+                Ok((weight, E::zero(), None))
             }
             // A Stage 3 claim, an offloaded or a deferred setup contribution
             // speaks of the whole setup term, from which a shifted level's
@@ -492,17 +517,17 @@ where
         let parent = tracing::Span::current();
         let evaluate_relation_and_opening = || match &self.opening.0 {
             OpeningFamily::EvaluationTrace(trace) => {
-                let (relation, shifts) = evaluate_relation_weight()?;
+                let (relation, shifts, setup_term) = evaluate_relation_weight()?;
                 let _span = tracing::info_span!(parent: &parent, "stage2_trace_oracle").entered();
                 let opening = trace.row_weight * trace.trace.evaluate_at_point(point)?;
                 // The evaluation-trace opening reads `ê` recomposed.
                 let opening_shift = scales.opening.map_or(E::zero(), |scale| scale * opening);
-                Ok(((relation, shifts + opening_shift), opening))
+                Ok(((relation, shifts + opening_shift, setup_term), opening))
             }
             OpeningFamily::SubringCoefficientPacking(packing) => {
                 let (relation, opening) =
                     cfg_join!(evaluate_relation_weight, || packing.weight_at_point(point));
-                let ((relation, shifts), opening) = (relation?, opening?);
+                let ((relation, shifts, setup_term), opening) = (relation?, opening?);
                 // The packed E events and the scalar opening read `ê`
                 // recomposed, and the packing consistency term reads `ẑ`.
                 let segment_shift =
@@ -510,7 +535,7 @@ where
                 let shifts = shifts
                     + segment_shift(scales.opening, opening.opening)
                     + segment_shift(scales.response, opening.response);
-                Ok(((relation, shifts), opening.total()))
+                Ok(((relation, shifts, setup_term), opening.total()))
             }
         };
         // A projected-L2 level's norm-check weights evaluate its parts'
@@ -522,7 +547,7 @@ where
         };
         let (relation_and_opening, norm_check) =
             cfg_join!(evaluate_relation_and_opening, evaluate_norm_check);
-        let ((relation, shifts), opening) = relation_and_opening?;
+        let ((relation, shifts, setup_term), opening) = relation_and_opening?;
         let compression = self
             .compression
             .as_ref()
@@ -544,14 +569,87 @@ where
             .map(|response_norm| response_norm.weights_at(point))
             .transpose()?;
         let norm_check = norm_check?;
-        Ok(RelationSumcheckTermWeights {
-            norm_check,
-            relation,
-            opening,
-            response_norm,
-            compression,
-            shifts,
-        })
+        Ok((
+            RelationSumcheckTermWeights {
+                norm_check,
+                relation,
+                opening,
+                response_norm,
+                compression,
+                shifts,
+            },
+            setup_term,
+        ))
+    }
+}
+
+/// A level's Stage 2 output check without its setup contribution, which
+/// the verifier evaluates after the last level.
+///
+/// The relation weight enters `ω₁` and the shifts `ω₀`, so the setup scan's
+/// sums `S` complete the expected claim to
+/// `expected + w·c·S + s_Z·c·S_A` ([`SetupScanTerm::weight_and_shift`]):
+/// the claim the level would have checked with the setup scanned in place.
+struct PendingSetupCheck<E: Field> {
+    output_claim: E,
+    expected: E,
+    witness_value: E,
+    setup: SetupScanTerm<E>,
+}
+
+/// The Stage 2 output checks whose setup contributions the verifier
+/// evaluates together, in one pass over the setup, once every level has
+/// replayed.
+///
+/// Each check is the equation its level would have checked, so the verifier
+/// accepts and rejects the same proofs; it rejects a proof with a failed
+/// check after replaying the transcript to the end.
+pub(crate) struct PendingSetupChecks<E: Field> {
+    checks: Vec<PendingSetupCheck<E>>,
+}
+
+impl<E: Field> PendingSetupChecks<E> {
+    pub(crate) const fn new() -> Self {
+        Self { checks: Vec::new() }
+    }
+
+    /// Evaluate every pending check's setup scan in one pass over `setup`
+    /// and check each level's output claim, in level order.
+    ///
+    /// # Errors
+    ///
+    /// The scans' errors, and [`AkitaError::InvalidProof`] for the first
+    /// level whose output claim fails.
+    pub(crate) fn settle<F>(self, setup: &AkitaExpandedSetup<F>) -> Result<(), AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: ExtField<F> + MulBaseUnreduced<F>,
+    {
+        if self.checks.is_empty() {
+            return Ok(());
+        }
+        let sums = {
+            let _span =
+                tracing::info_span!("relation_setup_scan", levels = self.checks.len()).entered();
+            evaluate_scans(
+                &self
+                    .checks
+                    .iter()
+                    .map(|check| (&check.setup.scan, check.setup.split))
+                    .collect::<Vec<_>>(),
+                setup,
+            )?
+        };
+        if sums.len() != self.checks.len() {
+            return Err(AkitaError::Internal("a scan batch lost its scan".into()));
+        }
+        for (check, sums) in self.checks.iter().zip(sums) {
+            let (weight, shift) = check.setup.weight_and_shift(sums);
+            if check.output_claim != check.expected + check.witness_value * weight + shift {
+                return Err(AkitaError::InvalidProof);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -608,6 +706,7 @@ pub(crate) fn validate_stage2_replay<F, E, G: ClaimReplay<F, E>>(
     terms: &RelationSumcheckTerms<'_, F, E, G::Claim>,
     replay: Stage2RoundReplay<E, G::Claim>,
     fold_setup: FoldSetup<'_, '_, E>,
+    setup_checks: &mut PendingSetupChecks<E>,
 ) -> Result<Stage2Output<E, G::Claim>, AkitaError>
 where
     F: Field + CanonicalEncoding + AkitaSerialize,
@@ -636,12 +735,18 @@ where
         replay.output_claim,
     ])?)
     .map_err(|_| AkitaError::InvalidProof)?;
-    let expected = terms
-        .weights_at(setup.expanded(), relation_weight, &replay.challenges)?
-        .accumulate()
-        .output_claim(witness_value);
-    if output_claim != expected {
-        return Err(AkitaError::InvalidProof);
+    let (weights, setup_term) =
+        terms.weights_at(setup.expanded(), relation_weight, &replay.challenges)?;
+    let expected = weights.accumulate().output_claim(witness_value);
+    match setup_term {
+        Some(setup) => setup_checks.checks.push(PendingSetupCheck {
+            output_claim,
+            expected,
+            witness_value,
+            setup,
+        }),
+        None if output_claim != expected => return Err(AkitaError::InvalidProof),
+        None => {}
     }
     Ok(Stage2Output {
         point: replay.challenges,

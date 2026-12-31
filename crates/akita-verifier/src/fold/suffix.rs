@@ -340,6 +340,7 @@ pub(super) fn verify_suffix_level<F, E, G: ClaimReplay<F, E>>(
     offset: usize,
     current_state: SuffixVerifierState<F, E, G::Claim>,
     setup_policy: &mut crate::SetupPolicy<'_, '_, E>,
+    setup_checks: &mut crate::stages::stage2::PendingSetupChecks<E>,
 ) -> Result<SuffixVerifierState<F, E, G::Claim>, AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + PseudoMersenne,
@@ -371,7 +372,7 @@ where
         next,
         &schedule.terminal,
     )?;
-    let output = verify_fold(setup, grinding, prepared, setup_policy)?;
+    let output = verify_fold(setup, grinding, prepared, setup_policy, setup_checks)?;
     Ok(SuffixVerifierState::from_fold(
         output,
         step.output_witness_len,
@@ -385,6 +386,7 @@ pub(super) fn verify_suffix<F, E>(
     schedule: &FoldSchedule,
     mut current_state: SuffixVerifierState<F, E>,
     setup_policy: &mut crate::SetupPolicy<'_, '_, E>,
+    setup_checks: &mut crate::stages::stage2::PendingSetupChecks<E>,
 ) -> Result<(), AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + PseudoMersenne,
@@ -403,6 +405,7 @@ where
             offset,
             current_state,
             setup_policy,
+            setup_checks,
         )?;
     }
     verify_terminal_suffix(

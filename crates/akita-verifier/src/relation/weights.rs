@@ -1,6 +1,6 @@
 //! Public-weight boundary consumed by the ordinary fused Stage 2.
 
-use super::{PreparedRelationGroups, RelationMatrixEvaluator};
+use super::{PreparedRelationGroups, RelationMatrixEvaluator, RelationWeightParts};
 use akita_error::AkitaError;
 use akita_types::{AkitaExpandedSetup, FpExtEncoding, SegmentShiftScales};
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
@@ -43,6 +43,24 @@ pub trait Stage2RelationWeights<F: Field, E: Field>: Sync {
             "relation weights without the shifted segments' shares".into(),
         ))
     }
+
+    /// [`Self::evaluate_with_shifts`] with the setup contribution left to
+    /// the returned parts' scan term, which the verifier evaluates with
+    /// every other level's in one pass over the setup; `None` for weights
+    /// that resolve their setup contribution themselves, as the default
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::evaluate_with_shifts`] but the setup scan's.
+    fn evaluate_with_setup_term(
+        &self,
+        _point: &[E],
+        _alpha: E,
+        _scales: &SegmentShiftScales<E>,
+    ) -> Result<Option<RelationWeightParts<E>>, AkitaError> {
+        Ok(None)
+    }
 }
 
 impl<F, E> Stage2RelationWeights<F, E> for RelationMatrixEvaluator<E>
@@ -75,5 +93,15 @@ where
         scales: &SegmentShiftScales<E>,
     ) -> Result<(E, E), AkitaError> {
         self.eval_flat_at_point_with_shifts::<F>(point, setup, alpha, scales)
+    }
+
+    fn evaluate_with_setup_term(
+        &self,
+        point: &[E],
+        alpha: E,
+        scales: &SegmentShiftScales<E>,
+    ) -> Result<Option<RelationWeightParts<E>>, AkitaError> {
+        self.eval_flat_at_point_with_setup_term::<F>(point, alpha, scales)
+            .map(Some)
     }
 }
