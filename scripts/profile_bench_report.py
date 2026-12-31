@@ -14,7 +14,6 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from enum import Enum
 
 if __package__:
     from .profile_bench_fold_details import (
@@ -122,13 +121,6 @@ class BenchmarkCaseSpec:
         return case_id(self.mode, self.num_vars, self.num_polys, self.setup_mode)
 
 
-class RuntimePlan(Enum):
-    """Policy of a profile that plans its schedule in the measured process."""
-
-    DEFAULT_POLICY = "default policy"
-    PROJECTED_L2 = "projected L2"
-
-
 @dataclass(frozen=True)
 class CaseMetadata:
     field_family: str
@@ -136,7 +128,9 @@ class CaseMetadata:
     workload_label: str
     config: str
     opening_topology: str = "single_group"
-    runtime_plan: RuntimePlan | None = None
+    # The checked-in artifact set the mode's row comes from, where it is not
+    # the default one.
+    schedule_set: str | None = None
 
 
 # Securable families under honest committed-fold A-role pricing, i.e. the ones
@@ -180,23 +174,14 @@ CASE_METADATA: dict[str, CaseMetadata] = {
     "onehot_fp32": CaseMetadata("fp32", "onehot", ONEHOT_WORKLOAD_LABEL, "adaptive"),
     "dense_fp64": CaseMetadata("fp64", "dense", "dense", "adaptive"),
     "onehot_fp64": CaseMetadata("fp64", "onehot", ONEHOT_WORKLOAD_LABEL, "adaptive"),
-    # Runtime-planned pairs: the preset's default policy beside the same
-    # preset with a projected-L2 level.
-    "dense_fp128_planned": CaseMetadata(
-        "fp128", "dense", "dense", "planned default policy",
-        runtime_plan=RuntimePlan.DEFAULT_POLICY,
-    ),
     "dense_fp128_projected_l2": CaseMetadata(
-        "fp128", "dense", "dense", "planned projected L2",
-        runtime_plan=RuntimePlan.PROJECTED_L2,
-    ),
-    "onehot_fp128_planned": CaseMetadata(
-        "fp128", "onehot", ONEHOT_WORKLOAD_LABEL, "planned default policy",
-        runtime_plan=RuntimePlan.DEFAULT_POLICY,
+        "fp128", "dense", "dense", "adaptive", schedule_set="projected-L2 set"
     ),
     "onehot_fp128_projected_l2": CaseMetadata(
-        "fp128", "onehot", ONEHOT_WORKLOAD_LABEL, "planned projected L2",
-        runtime_plan=RuntimePlan.PROJECTED_L2,
+        "fp128", "onehot", ONEHOT_WORKLOAD_LABEL, "adaptive", schedule_set="projected-L2 set"
+    ),
+    "dense_fp64_projected_l2": CaseMetadata(
+        "fp64", "dense", "dense", "adaptive", schedule_set="projected-L2 set"
     ),
 }
 
@@ -702,19 +687,8 @@ def require_int(summary: dict[str, object], key: str) -> int:
     return int(value)
 
 
-def required_planning_metrics(summary: dict[str, object]) -> tuple[str, ...]:
-    """Metrics a runtime-planned profile emits before setup."""
-    plan = case_metadata(str(summary.get("mode", ""))).runtime_plan
-    if plan is None:
-        return ()
-    if plan is RuntimePlan.PROJECTED_L2:
-        return ("schedule_plan_s", "schedule_planner", *PROJECTED_L2_LEVEL_KEYS)
-    return ("schedule_plan_s", "schedule_planner")
-
-
 def missing_required_run_metrics(summary: dict[str, object]) -> list[str]:
-    missing = [key for key in required_planning_metrics(summary) if summary.get(key) is None]
-    missing += [key for key in REQUIRED_RUN_METRICS if summary.get(key) is None]
+    missing = [key for key in REQUIRED_RUN_METRICS if summary.get(key) is None]
     if (
         summary.get("verification_modes") == "multi_and_single"
         and summary.get("verify_single_total_s") is None
@@ -765,7 +739,6 @@ def missing_required_run_metrics(summary: dict[str, object]) -> list[str]:
 
 
 TIMING_SAMPLE_METRICS = (
-    "schedule_plan_s",
     "setup_s",
     "setup_expand_s",
     "backend_prepare_s",
@@ -999,14 +972,6 @@ def extract_summary(
             summary["backend_prepare_s"] = float(kvs["elapsed_s"])
         elif is_info_event(line, "setup") and kvs.get("label") == mode:
             summary["setup_s"] = float(kvs["elapsed_s"])
-        elif is_info_event(line, "schedule_plan") and kvs.get("label") == mode:
-            summary["schedule_plan_s"] = float(kvs["elapsed_s"])
-        elif is_info_event(line, "runtime schedule plan") and kvs.get("label") == mode:
-            summary["schedule_planner"] = kvs["planner"]
-            for key in PROJECTED_L2_LEVEL_KEYS:
-                value = parse_tracing_optional_int(kvs.get(key))
-                if value is not None:
-                    summary[key] = value
         elif is_info_event(line, "commit") and kvs.get("label") == mode:
             summary["commit_s"] = float(kvs["elapsed_s"])
         elif "one hot commit schedule" in line:
@@ -1777,13 +1742,8 @@ def infer_failure_phase(summary: dict[str, object], first_missing: str | None = 
         "tail_encoding": "tail encoding",
         "tail_bits_per_elem": "tail encoding",
     }
-    planning_metrics = required_planning_metrics(summary)
-    if first_missing in planning_metrics:
-        return "schedule planning"
     if first_missing in phase_by_metric:
         return phase_by_metric[first_missing]
-    if any(summary.get(metric) is None for metric in planning_metrics):
-        return "schedule planning"
     for metric, phase in phase_by_metric.items():
         if metric == "consistent_proof_accounting":
             continue
@@ -1936,11 +1896,6 @@ SUMMARY_CSV_COLUMNS = (
     "num_vars",
     "num_polys",
     "runs",
-    "schedule_planner",
-    "schedule_plan_s",
-    "projected_l2_fold_level",
-    "projected_l2_response_digits",
-    "projected_l2_response_log_basis",
     "setup_s",
     "setup_expand_s",
     "backend_prepare_s",
@@ -2595,7 +2550,6 @@ class Metric:
 
 
 MEASURED_METRICS = [
-    Metric("schedule_plan_s", "Schedule planning", "s", fmt_seconds),
     Metric("setup_s", "Setup", "s", fmt_seconds),
     Metric("setup_expand_s", "↳ Setup expansion", "s", fmt_seconds),
     Metric("backend_prepare_s", "↳ Backend preparation", "s", fmt_seconds),
@@ -2763,22 +2717,6 @@ def render_execution_parameters(
     if verifier_threads is not None:
         rows.append(("Verifier threads", verifier_threads))
 
-    planner = parameter_value(
-        current,
-        baseline,
-        ("schedule_planner",),
-        lambda name: f"planned at runtime by {code_text(name)}",
-    )
-    if planner is not None:
-        rows.append(("Schedule source", planner))
-        projected = parameter_value(
-            current,
-            baseline,
-            PROJECTED_L2_LEVEL_KEYS,
-            lambda *values: code_text(projected_l2_level_text(*values)),
-        )
-        rows.append(("Projected-L2 level", projected or "none"))
-
     print("#### Execution parameters")
     print()
     for label, value in rows:
@@ -2861,27 +2799,9 @@ def human_case_label(summary: dict[str, object]) -> str:
     num_polys = int(summary.get("num_polys", 1))
     if num_polys > 1:
         label += f", {num_polys} polynomials"
-    if metadata.runtime_plan is not None:
-        label += f", planned, {metadata.runtime_plan.value}"
+    if metadata.schedule_set is not None:
+        label += f", {metadata.schedule_set}"
     return f"{label}, {setup_mode} setup check"
-
-
-PROJECTED_L2_LEVEL_KEYS = (
-    "projected_l2_fold_level",
-    "projected_l2_response_digits",
-    "projected_l2_response_log_basis",
-)
-
-
-def projected_l2_level_text(level: object, digits: object, log_basis: object) -> str:
-    return f"level {int(level)}, {int(digits)} response digits of radix 2^{int(log_basis)}"
-
-
-def projected_l2_level(summary: dict[str, object]) -> str | None:
-    """Describe the projected-L2 level of a runtime-planned schedule."""
-    if any(summary.get(key) is None for key in PROJECTED_L2_LEVEL_KEYS):
-        return None
-    return projected_l2_level_text(*(summary[key] for key in PROJECTED_L2_LEVEL_KEYS))
 
 
 def public_opening_group_candidates(
@@ -3048,15 +2968,6 @@ def render_profile_definitions(cases: list[dict[str, object]]) -> None:
         print(
             f"The chunked profiles {variants} divide the witness relation into the stated "
             "number of exact chunks for the first two fold levels."
-        )
-    if any(case.get("schedule_planner") is not None for case in cases):
-        print()
-        print(
-            "Planned profiles build their schedule at runtime instead of reading the "
-            "checked-in catalog, and time that planning apart from setup. The "
-            "default-policy profile plans under the preset's own policy. The projected-L2 "
-            "profile plans the same shape with a projected-L2 level required at its "
-            "listed fold."
         )
     if any(
         "mixed" in str(case.get("config", "")).lower()
@@ -3253,17 +3164,10 @@ def render_matrix_summary(
             )
         )
     proof_shape_metrics.append(Metric("akita_levels", "Fold levels", "", fmt_count))
-    plan_metrics = (
-        [Metric("schedule_plan_s", "Schedule planning", " s", fmt_seconds)]
-        if any(case.get("schedule_plan_s") is not None for case in current_cases)
-        else []
-    )
-    any_projected = any(projected_l2_level(case) is not None for case in current_cases)
     tables = [
         (
             "Phase time",
             [
-                *plan_metrics,
                 Metric("setup_s", "Setup", " s", fmt_seconds),
                 Metric("commit_s", "Commit", " s", fmt_seconds),
                 Metric("prove_total_s", "Prove", " s", fmt_seconds),
@@ -3338,11 +3242,7 @@ def render_matrix_summary(
             print()
         print(f"### {title}")
         print()
-        shape_headers = (
-            ["Fold A/B/D schedule", *(["Projected-L2 level"] if any_projected else [])]
-            if include_fold_schedule
-            else []
-        )
+        shape_headers = ["Fold A/B/D schedule"] if include_fold_schedule else []
         grind_headers = ["Grinding retries"] if include_fold_schedule else []
         headers = [
             "Profile",
@@ -3371,12 +3271,8 @@ def render_matrix_summary(
             row = [md_text(human_case_label(current))]
             if include_fold_schedule:
                 row.append(fold_dimension_schedule(current))
-                if any_projected:
-                    row.append(projected_l2_level(current) or "—")
             for metric in metrics:
-                if metric.key == "schedule_plan_s" and current.get("schedule_planner") is None:
-                    row.append("—")
-                elif metric.key == "tail_bytes":
+                if metric.key == "tail_bytes":
                     row.append(
                         terminal_response_metric_value(
                             current,

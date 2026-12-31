@@ -195,18 +195,25 @@ their digits.
   form's `z_linf_cap`-position states. An `I32` terminal proves only end to
   end.
 - **End to end** (`crates/akita-pcs/tests/projected_l2_e2e.rs` and its
-  submodules): planned and checked-in schedules with a projected-L2 level on
-  each route, unshifted and with `ẑ`, `ê` and `t̂` shifts and a flip bit; a
-  terminal reading a projected-L2 witness at `I32`; a packed fold 1; every
-  recursive fold projected-L2; dense and one-hot projected roots, with B and
-  D searched at 32; and an Fp64 level that commits its source by the tensor
-  subfield projection, whose wide witness the next fold tensor-packs from
-  `I16` cells. Each proves, verifies, matches its byte model, rejects a wrong
-  claim and is pinned by a golden line. A failed image check retries the
-  level; a commitment whose B key names another collision bucket is refused;
-  the audit refuses a schedule whose last fold draws below its honest
-  acceptance cap; and a deferred setup policy refuses a shifted level before
-  reading the proof.
+  submodules): each row of the projected-L2 schedule set proves from its
+  checked-in artifact, matches its byte model, verifies, rejects a wrong claim
+  and is pinned by a golden line (`schedule_set.rs`). Between them the rows
+  take a projected root on each route, dense and one-hot with its stored
+  source bound; `ẑ`, `ê` and `t̂` shifts and the flip bit; carry planes;
+  compressed and raw levels; packed folds; the Fp64 tensor subfield
+  projection; B and D at 32; and a terminal reading a projected-L2 witness at
+  `I32`. A deferred setup policy refuses a set row, whose levels shift their
+  segments, before reading the proof
+  (`a_deferred_setup_policy_refuses_a_shifted_level_before_reading_the_proof`).
+  On planned dense schedules at `2^16`, a failed image check retries the
+  level (`a_failed_image_check_retries_the_projected_level`), and a projected
+  root's commitment whose B key names another collision bucket is refused
+  (`a_projected_root_commitment_on_another_euclidean_key_is_refused`).
+  `crates/akita-pcs/tests/outer_opening_ring32.rs` proves a coefficient-L∞
+  schedule with B and D at 32. The audit refuses an edited set row whose fold
+  falls below its honest acceptance cap, or whose shifted segment leaves its
+  stored depth
+  (`crates/akita-config/tests/trusted_schedule_artifact/projected_l2_set.rs`).
 - **Planner:** artifact drift; every artifact passes the audit; forms at a
   placed packed level draw at the packing subring and leave out a form whose
   re-keyed B or D image the compression ladder cannot take; a required
@@ -1202,7 +1209,8 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   via `ceil_supported_l2_collision_sq`); a terminal bound
   `X_term ≤ 2^31 − 2^15 − 1` (terminal route-and-width check). Storage
   constrains a radix only through the prover admission's cell bound,
-  `2^15 − 1`, or `2^31 − 1` with the `I32` store.
+  `2^15 − 1`; an `I32` store, which is not built, would raise it to
+  `2^31 − 1`.
 - **Pricing.** `collision_bound(role, class bounds, family)` takes the bounds of
   every occurrence in the comparison class and returns
   `ScheduleSisBound::L2Squared` for A (Security: A collision) and B (Security:
@@ -1823,11 +1831,10 @@ never reads `dev-protocol` (Invariant 2).
   it. Step 3 of the `main` sync procedure in `docs/branches.md` runs the
   `--projected-l2` regeneration, because a `main` change to shared pricing can
   move these bytes.
-- The end-to-end schedules other than the set's store their one-row catalogs
-  beside their tests, as
-  `crates/akita-pcs/tests/small_modulus_root/schedule_row.json` does; the
-  set's rows prove from the set's artifacts
-  (`crates/akita-pcs/tests/projected_l2_e2e/schedule_set.rs`).
+- The set's rows prove from the set's artifacts
+  (`crates/akita-pcs/tests/projected_l2_e2e/schedule_set.rs`), and the profile
+  benchmark's `_projected_l2` cases read the same rows. The remaining
+  end-to-end schedules are planned in the test that proves them.
 
 Guardrails per pull request: bytes exact (golden digests, artifact drift);
 kernel benchmarks within ±2% (`scripts/bench_ab.py`); end-to-end phases within

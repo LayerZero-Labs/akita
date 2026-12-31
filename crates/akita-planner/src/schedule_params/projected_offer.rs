@@ -178,6 +178,7 @@ pub enum ReplayRoot {
     not(feature = "catalog-gen"),
     expect(
         unreachable_pub,
+        dead_code,
         reason = "only the catalog-gen replay entry point builds and exports a replay"
     )
 )]
@@ -188,13 +189,41 @@ pub struct ProjectedL2Replay<'a> {
     pub terminal_ring_dimension: Option<usize>,
 }
 
-impl ProjectedL2Replay<'_> {
+/// The root of a replay, with [`ReplayRoot::PolicyRoot`] resolved to the root
+/// the policy plans ([`crate::find_schedule_replaying`]).
+#[cfg_attr(
+    not(feature = "catalog-gen"),
+    expect(
+        dead_code,
+        reason = "only the catalog-gen replay entry point resolves a replay"
+    )
+)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ResolvedRoot<'a> {
+    /// [`ReplayRoot::Replayed`].
+    Replayed,
+    /// [`ReplayRoot::Linf`].
+    Linf,
+    /// [`ReplayRoot::PolicyRoot`]: the root the policy plans for the key
+    /// without its placement.
+    Policy(&'a CommittedGroupParams),
+}
+
+/// A [`ProjectedL2Replay`] with its root resolved.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResolvedReplay<'a> {
+    pub(crate) root: ResolvedRoot<'a>,
+    pub(crate) levels: &'a [ReplayLevel],
+    pub(crate) terminal_ring_dimension: Option<usize>,
+}
+
+impl ResolvedReplay<'_> {
     /// The replayed level of fold level `level`, `None` at a root the replay
     /// does not replay and past the last replayed level.
-    pub(crate) fn replayed_level(&self, level: usize) -> Option<&ReplayLevel> {
+    fn replayed_level(&self, level: usize) -> Option<&ReplayLevel> {
         match self.root {
-            ReplayRoot::Replayed => self.levels.get(level),
-            ReplayRoot::Linf | ReplayRoot::PolicyRoot => level
+            ResolvedRoot::Replayed => self.levels.get(level),
+            ResolvedRoot::Linf | ResolvedRoot::Policy(_) => level
                 .checked_sub(1)
                 .and_then(|level| self.levels.get(level)),
         }
@@ -204,34 +233,22 @@ impl ProjectedL2Replay<'_> {
     /// fold level.
     fn fixed_levels(&self) -> usize {
         match self.root {
-            ReplayRoot::Replayed => self.levels.len(),
-            ReplayRoot::Linf | ReplayRoot::PolicyRoot => self.levels.len() + 1,
+            ResolvedRoot::Replayed => self.levels.len(),
+            ResolvedRoot::Linf | ResolvedRoot::Policy(_) => self.levels.len() + 1,
         }
     }
-}
 
-/// A replay whose [`ReplayRoot::PolicyRoot`] is resolved to the root the
-/// policy plans ([`crate::find_schedule_replaying`]).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ResolvedReplay<'a> {
-    pub(crate) replay: &'a ProjectedL2Replay<'a>,
-    /// The policy's root, under [`ReplayRoot::PolicyRoot`].
-    pub(crate) policy_root: Option<&'a CommittedGroupParams>,
-}
-
-impl ResolvedReplay<'_> {
     /// Whether fold level `level` may take the fold `params`.
     pub(crate) fn admits_fold(&self, level: usize, params: &CommittedGroupParams) -> bool {
         if level == 0 {
-            match (self.replay.root, self.policy_root) {
-                (ReplayRoot::Linf, _) => return params.projected_l2.is_none(),
-                (ReplayRoot::PolicyRoot, root) => return root == Some(params),
-                (ReplayRoot::Replayed, _) => {}
+            match self.root {
+                ResolvedRoot::Linf => return params.projected_l2.is_none(),
+                ResolvedRoot::Policy(root) => return root == params,
+                ResolvedRoot::Replayed => {}
             }
         }
-        self.replay
-            .replayed_level(level)
-            .map_or(self.replay.terminal_ring_dimension.is_none(), |replayed| {
+        self.replayed_level(level)
+            .map_or(self.terminal_ring_dimension.is_none(), |replayed| {
                 replayed.admits(params)
             })
     }
@@ -246,18 +263,17 @@ impl ResolvedReplay<'_> {
         ceiling: CommitmentRingDims,
     ) -> Option<CommitmentRingDims> {
         if level == 0 {
-            match self.replay.root {
-                ReplayRoot::Linf => return None,
-                ReplayRoot::PolicyRoot => return self.policy_root.map(|root| root.role_dims()),
-                ReplayRoot::Replayed => {}
+            match self.root {
+                ResolvedRoot::Linf => return None,
+                ResolvedRoot::Policy(root) => return Some(root.role_dims()),
+                ResolvedRoot::Replayed => {}
             }
         }
-        match self.replay.replayed_level(level) {
+        match self.replayed_level(level) {
             Some(replayed) => Some(replayed.dimensions),
             None => self
-                .replay
                 .terminal_ring_dimension
-                .filter(|_| level == self.replay.fixed_levels())
+                .filter(|_| level == self.fixed_levels())
                 .map(|inner| CommitmentRingDims {
                     inner,
                     outer: ceiling.d_b().min(inner),
@@ -268,8 +284,8 @@ impl ResolvedReplay<'_> {
 
     /// Whether fold level `level` may take the terminal `params`.
     pub(crate) fn admits_terminal(&self, level: usize, params: &CommittedGroupParams) -> bool {
-        let fixed = self.replay.fixed_levels();
-        match self.replay.terminal_ring_dimension {
+        let fixed = self.fixed_levels();
+        match self.terminal_ring_dimension {
             Some(dimension) => level == fixed && params.d_a() == dimension,
             None => level >= fixed,
         }

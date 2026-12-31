@@ -373,11 +373,15 @@ mod tests {
         });
     }
 
+    /// Deferred admission refuses a projected-L2 level that shifts `ẑ`, `ê`
+    /// or `t̂` alone before sizing it, and treats one that shifts nothing as
+    /// checked admission does, which never reads the shifts.
     #[cfg(feature = "projected-l2")]
     #[test]
-    fn deferred_admission_refuses_a_shifted_projected_response() {
+    fn deferred_admission_refuses_each_shifted_projected_segment() {
         use akita_config::verifier_schedule_fits_setup;
         use akita_params::test_fixtures::ProjectedL2Fixture;
+        use akita_params::ProjectedShifts;
         on_large_stack(|| {
             let (catalog, selection, schedule, _) = catalog_row();
             let row = catalog.resolve_selection(selection).expect("selected row");
@@ -390,20 +394,38 @@ mod tests {
             .expect("compression capacity")
             .num_field_elements;
             let compact = setup(15, fields);
-            let admits = |schedule: &FoldSchedule| {
-                verifier_schedule_fits_setup(
-                    compact.expanded(),
-                    schedule,
-                    &layout,
-                    crate::SetupMode::Defer,
+            let admits = |schedule: &FoldSchedule, mode| {
+                format!(
+                    "{:?}",
+                    verifier_schedule_fits_setup(compact.expanded(), schedule, &layout, mode)
                 )
-                .expect("Defer admission")
             };
-            assert!(admits(&schedule));
-            let mut shifted = schedule.clone();
-            shifted.root.params.projected_l2 =
-                Some(ProjectedL2Fixture::new(2).stored_shifted_planes());
-            assert!(!admits(&shifted));
+            let refused = format!("{:?}", Ok::<bool, AkitaError>(false));
+            let accepted = format!("{:?}", Ok::<bool, AkitaError>(true));
+            assert_eq!(admits(&schedule, crate::SetupMode::Defer), accepted);
+            let with_root_form = |stored| {
+                let mut schedule = schedule.clone();
+                schedule.root.params.projected_l2 = Some(stored);
+                schedule
+            };
+            let fixture = ProjectedL2Fixture::new(2);
+            let unshifted = with_root_form(fixture.stored_planes(false));
+            assert!(unshifted.has_projected_l2_level());
+            let checked = admits(&unshifted, crate::SetupMode::Check);
+            assert_ne!(checked, refused);
+            assert_eq!(admits(&unshifted, crate::SetupMode::Defer), checked);
+            let response = with_root_form(fixture.stored_shifted_planes());
+            assert_eq!(admits(&response, crate::SetupMode::Defer), refused);
+            for segment in [
+                |shifts: &mut ProjectedShifts| shifts.opening = true,
+                |shifts: &mut ProjectedShifts| shifts.inner_image = true,
+            ] {
+                let mut stored = fixture.stored_planes(false);
+                segment(&mut stored.shifts);
+                let shifted = with_root_form(stored);
+                assert_ne!(admits(&shifted, crate::SetupMode::Check), refused);
+                assert_eq!(admits(&shifted, crate::SetupMode::Defer), refused);
+            }
         });
     }
 

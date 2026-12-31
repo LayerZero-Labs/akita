@@ -47,47 +47,46 @@ impl Hooks<NativeBackend, F, E> for FirstImageCheckFails {
     }
 }
 
-/// A failed image check aborts the projected level's fold attempt; the
-/// prover forks the witness build again for an attempt at a later nonce,
-/// and the proof of the accepted attempt verifies. The schedule's one
-/// projected-L2 level is the only one that forks or projects. The counts
-/// hold because the transcript is fixed and its second attempt passes the
-/// cap.
-fn assert_a_failed_image_check_retries<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
-    suffix: ProjectedL2Suffix,
-    golden: &'static str,
-) {
-    common::run_on_large_stack(move || {
-        let fixture = Fixture::<Cfg>::new(planned_catalog(suffix, LevelEdit::Nothing));
+/// The planned [`Fp128DenseProjected`] schedule proves, verifies and keeps
+/// its bytes. A failed image check then aborts its projected level's fold
+/// attempt; the prover forks the witness build again for an attempt at a
+/// later nonce, and the proof of the accepted attempt, which differs from
+/// the first attempt's, verifies. The schedule's one projected-L2 level is
+/// the only one that forks or projects. The counts hold because the
+/// transcript is fixed and its second attempt passes the cap.
+#[test]
+fn a_failed_image_check_retries_the_projected_level() {
+    common::run_on_large_stack(|| {
+        let catalog =
+            required_level_catalog::<Fp128DenseProjected>(PolynomialGroupLayout::singleton(NV));
+        let fixture = Fixture::new(catalog, NV);
+        let (commitment, proof) = fixture.prove_and_verify(|data| {
+            fixture.scheme.batched_prove(
+                &fixture.setup,
+                data,
+                &fixture.backend,
+                SESSION,
+                BasisMode::Lagrange,
+            )
+        });
+        let layout = PolynomialGroupLayout::singleton(NV);
+        assert_golden(
+            &golden_line("fp128_dense_projected", layout, &commitment, &proof),
+            GOLDEN,
+        );
+
         let backend = Forwarding {
             inner: Arc::clone(&fixture.backend),
             hooks: FirstImageCheckFails::default(),
         };
-        let (_, proof) =
-            fixture.prove_and_verify(|data| fixture.prove_on(&backend, data), |_| Vec::new());
+        let (_, retried) = fixture.prove_and_verify(|data| fixture.prove_on(&backend, data));
         assert_eq!(backend.hooks.projections.load(Ordering::SeqCst), 2);
         assert_eq!(backend.hooks.forks.load(Ordering::SeqCst), 2);
-        if golden_applies() {
-            let retried = hex(&akita_params::digest_descriptor_bytes(&proof));
-            assert!(
-                !golden.ends_with(&retried),
-                "the retried proof equals the first attempt's"
-            );
-        }
+        assert_ne!(
+            retried, proof,
+            "the retried proof equals the first attempt's"
+        );
     });
-}
-
-#[test]
-fn a_failed_image_check_retries_the_projected_level() {
-    assert_a_failed_image_check_retries::<Fp128DenseProjected>(ProjectedL2Suffix::Searched, GOLDEN);
-}
-
-#[test]
-fn a_failed_image_check_retries_the_projected_level_the_terminal_reads() {
-    assert_a_failed_image_check_retries::<Fp128DenseProjectedI32Terminal>(
-        ProjectedL2Suffix::Terminal,
-        GOLDEN_TERMINAL_AFTER_PROJECTED,
-    );
 }
 
 impl<Cfg: CommitmentConfig<Field = F, ExtField = E>> Fixture<Cfg> {

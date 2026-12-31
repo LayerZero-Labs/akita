@@ -19,6 +19,9 @@ from pathlib import Path
 MODES_RS = "crates/akita-pcs/examples/profile/modes.rs"
 PCS_TOML = "crates/akita-pcs/Cargo.toml"
 CATALOG = "artifacts/schedule-catalog.tsv"
+# Extension seam: projected L2 norm check (#538), whose schedule set has a
+# catalog of its own.
+PROJECTED_L2_CATALOG = "artifacts/schedule-catalog-projected-l2.tsv"
 PROFILE_CI_MARKER = "const PROFILE_CI_MODES"
 PROFILE_SELECTED_MARKER = "const PROFILE_SELECTED_MODES"
 PROFILE_ALL_MARKER = "const PROFILE_ALL_MODES"
@@ -48,11 +51,14 @@ def read_matrix_cases(path: Path) -> list[tuple[str, str, str]]:
     return cases
 
 
+def ref_has_path(ref: str, path: str) -> bool:
+    return bool(
+        subprocess.check_output(["git", "ls-tree", "--name-only", ref, "--", path], text=True).strip()
+    )
+
+
 def load_workloads(ref: str) -> list[dict]:
-    present = subprocess.check_output(
-        ["git", "ls-tree", "--name-only", ref, "--", WORKLOADS], text=True
-    ).strip()
-    if present:
+    if ref_has_path(ref, WORKLOADS):
         rows = json.loads(git_show(ref, WORKLOADS))
     else:
         # Frozen adapters for pre-contract drivers. An unknown old driver is
@@ -189,19 +195,28 @@ def resolve_baseline(merge_base_ref: str, case_specs: list[str]) -> dict[str, ob
         raise ValueError("duplicate benchmark cases")
     modes = merge_base_profile_modes(merge_base_ref)
     workloads = load_workloads(merge_base_ref)
-    table = csv.DictReader(io.StringIO(git_show(merge_base_ref, CATALOG)), delimiter="\t")
-    if not {"family", "logical_key", "lookup_key_digest"}.issubset(table.fieldnames or []):
-        raise ValueError("invalid merge-base catalog header")
+    head_families = {
+        (row["mode"], row["setup_mode"]): row["family"]
+        for row in json.loads(Path(WORKLOADS).read_text())
+    }
     keys = set()
-    for row in table:
-        if (
-            not row["family"]
-            or not row["logical_key"].startswith("final=")
-            or ";precommitted=" not in row["logical_key"]
-            or not re.fullmatch(r"[0-9a-f]{64}", row["lookup_key_digest"])
-        ):
-            raise ValueError("invalid merge-base catalog row")
-        keys.add((row["family"], row["logical_key"]))
+    for path in (CATALOG, PROJECTED_L2_CATALOG):
+        # A merge base without the projected-L2 set (any `main` commit, or
+        # `dev` before it) has no projected-L2 catalog.
+        if path == PROJECTED_L2_CATALOG and not ref_has_path(merge_base_ref, path):
+            continue
+        table = csv.DictReader(io.StringIO(git_show(merge_base_ref, path)), delimiter="\t")
+        if not {"family", "logical_key", "lookup_key_digest"}.issubset(table.fieldnames or []):
+            raise ValueError("invalid merge-base catalog header")
+        for row in table:
+            if (
+                not row["family"]
+                or not row["logical_key"].startswith("final=")
+                or ";precommitted=" not in row["logical_key"]
+                or not re.fullmatch(r"[0-9a-f]{64}", row["lookup_key_digest"])
+            ):
+                raise ValueError("invalid merge-base catalog row")
+            keys.add((row["family"], row["logical_key"]))
     decisions = []
     for case in cases:
         reason = ""
@@ -215,6 +230,11 @@ def resolve_baseline(merge_base_ref: str, case_specs: list[str]) -> dict[str, ob
             elif any(row[key] is not None and value not in row[key] for key, value in
                      (("num_vars", case.num_vars), ("num_polys", case.num_polys))):
                 reason = "merge-base driver does not accept this workload shape"
+            elif row["family"] != head_families.get((case.mode, case.setup_mode)):
+                reason = (
+                    f"merge-base mode {case.mode} reads family {row['family']}, head reads "
+                    f"{head_families.get((case.mode, case.setup_mode))}"
+                )
             else:
                 family = row["family"]
                 final_np = row["final_polys"] if row["precommitted"] else case.num_polys

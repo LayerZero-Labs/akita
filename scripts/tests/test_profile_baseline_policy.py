@@ -29,6 +29,7 @@ class BaselinePolicyTests(unittest.TestCase):
                 return_value=modes or {"dense_fp32", "onehot_fp32"},
             ),
             mock.patch.object(policy, "git_show", return_value=self.catalog(keys)),
+            mock.patch.object(policy, "ref_has_path", return_value=True),
             mock.patch.object(policy, "load_workloads", return_value=json.loads(
                 pathlib.Path(policy.WORKLOADS).read_text()
             )),
@@ -68,6 +69,50 @@ class BaselinePolicyTests(unittest.TestCase):
             [f"{mode}:31:4:recursive", f"{mode}:29:4:recursive"], {mode},
         )
         self.assertEqual([x["supported"] for x in result["cases"]], [True, False])
+
+    def resolve_with(self, catalogs, cases, modes, workloads, has_projected_l2=True):
+        def has_path(ref, path):
+            return path != policy.PROJECTED_L2_CATALOG or has_projected_l2
+
+        with (
+            mock.patch.object(policy, "merge_base_profile_modes", return_value=modes),
+            mock.patch.object(policy, "git_show", side_effect=lambda ref, path: catalogs[path]),
+            mock.patch.object(policy, "ref_has_path", side_effect=has_path),
+            mock.patch.object(policy, "load_workloads", return_value=workloads),
+        ):
+            return policy.resolve_baseline("main", cases)["cases"]
+
+    def test_projected_l2_rows_come_from_the_projected_l2_catalog(self):
+        catalogs = {
+            policy.CATALOG: self.catalog([("fp128_dense", "final=28:1;precommitted=")]),
+            policy.PROJECTED_L2_CATALOG: self.catalog(
+                [("fp128_dense_projected_l2", "final=26:1;precommitted=")]
+            ),
+        }
+        cases = ["dense_fp128:28:1", "dense_fp128_projected_l2:26:1"]
+        modes = {"dense_fp128", "dense_fp128_projected_l2"}
+        workloads = json.loads(pathlib.Path(policy.WORKLOADS).read_text())
+        supported = [x["supported"] for x in self.resolve_with(catalogs, cases, modes, workloads)]
+        self.assertEqual(supported, [True, True])
+        without = self.resolve_with(catalogs, cases, modes, workloads, has_projected_l2=False)
+        self.assertEqual([x["supported"] for x in without], [True, False])
+
+    def test_a_mode_reading_another_family_at_the_merge_base_is_unsupported(self):
+        mode = "dense_fp128_projected_l2"
+        catalogs = {
+            policy.CATALOG: self.catalog([("fp128_dense", "final=26:1;precommitted=")]),
+            policy.PROJECTED_L2_CATALOG: self.catalog([]),
+        }
+        workloads = [
+            dict(row, family="fp128_dense", num_vars=None) if row["mode"] == mode else row
+            for row in json.loads(pathlib.Path(policy.WORKLOADS).read_text())
+        ]
+        (case,) = self.resolve_with(catalogs, [f"{mode}:26:1"], {mode}, workloads)
+        self.assertFalse(case["supported"])
+        self.assertEqual(
+            case["reason"],
+            f"merge-base mode {mode} reads family fp128_dense, head reads fp128_dense_projected_l2",
+        )
 
     def test_missing_mode_is_explicitly_unsupported(self):
         result = self.resolve([], ["onehot_fp32:31:1"], {"dense_fp32"})

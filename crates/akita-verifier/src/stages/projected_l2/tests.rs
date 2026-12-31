@@ -506,6 +506,31 @@ fn a_shifted_level_receives_its_shift_before_its_seeds() {
     assert_ne!(seeds_after(SHIFT + 1), proven.seeds);
 }
 
+/// A level that shifts its opening digits receives `T_E` before its seeds,
+/// right after its opening payload: the seeds depend on `T_E`.
+#[test]
+fn an_opening_shift_precedes_the_seeds() {
+    let level = segment_shifted_level(RingRelationMode::QuotientLift);
+    let shape = level.shape();
+    assert!(shape.opening_shift().is_some());
+    let plan = level.prove(1).plan;
+    let seeds_after = |opening_shift: u64| {
+        let mut state = new_prover_channel(RingSwitchLevel::LABEL);
+        let mut prover = ProverGrinding::new(&mut state, &plan);
+        akita_types::projected_l2_opening_shift::<F, _>(
+            &mut prover,
+            LEVEL,
+            true,
+            Some(F::from_u64(opening_shift)),
+        )
+        .unwrap();
+        projected_l2_shifts::<F, _>(&mut prover, LEVEL, shape, Some(&shifts_of(shape))).unwrap();
+        prover.projection_seeds(LEVEL, shape.parts().len()).unwrap()
+    };
+    assert_eq!(seeds_after(OPENING_SHIFT), seeds_after(OPENING_SHIFT));
+    assert_ne!(seeds_after(OPENING_SHIFT), seeds_after(OPENING_SHIFT + 1));
+}
+
 /// At each vertex `x` the relation weight's share on the response cells is
 /// the relation weight at `x` when `x` is a response cell and zero
 /// elsewhere.
@@ -576,8 +601,8 @@ fn flipped_level(mode: RingRelationMode) -> RingSwitchLevel {
 
 /// The flip byte follows the shift and precedes the seeds:
 /// `ProjectedL2Received::receive` hands on the honest shifts, and rejects a
-/// changed byte, under which the seeds' proof of work no longer verifies, and
-/// a byte other than 0 or 1.
+/// changed byte, under which the `ProjectionLambda` proof of work no longer
+/// verifies, and a byte other than 0 or 1.
 #[test]
 fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
     let level = flipped_level(RingRelationMode::QuotientLift);
@@ -786,8 +811,8 @@ fn carrying_level() -> RingSwitchLevel {
 
 /// The successor's `T_T` follows the shift and precedes the seeds:
 /// `ProjectedL2Received::receive` hands on the honest value, and rejects a
-/// changed one, under which the seeds' proof of work no longer verifies, and
-/// a non-canonical one.
+/// changed one, under which the `ProjectionLambda` proof of work no longer
+/// verifies, and a non-canonical one.
 #[test]
 fn a_carrying_level_reads_its_successors_inner_image_shift_before_its_seeds() {
     let level = carrying_level();

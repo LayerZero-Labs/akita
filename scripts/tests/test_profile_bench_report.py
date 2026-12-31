@@ -251,110 +251,24 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
         self.assertEqual(summary["prove_total_s"], 3.0)
         self.assertEqual(summary["verifier_ntt_cache_bytes"], 8192)
 
-    def test_runtime_schedule_plan_pairs_render_side_by_side(self) -> None:
-        from scripts.profile_bench_report import (
-            extract_summary,
-            human_case_label,
-            normalize_case_summary,
-            render_matrix_summary,
-        )
+    def test_projected_l2_set_profiles_name_their_set(self) -> None:
+        from scripts.profile_bench_report import human_case_label, normalize_case_summary
 
-        def plan_log(mode: str, planner: str, level: str, digits: str, basis: str) -> str:
-            return (
-                f" INFO akita_profile_run: schedule_plan label={mode} elapsed_s=12.5\n"
-                f" INFO akita_profile_run: runtime schedule plan label={mode} "
-                f"planner={planner} projected_l2_fold_level={level} "
-                f"projected_l2_response_digits={digits} "
-                f"projected_l2_response_log_basis={basis}\n"
+        labels = [
+            human_case_label(
+                normalize_case_summary(
+                    {"mode": mode, "num_vars": nv, "num_polys": 1, "exit_code": 0}
+                )
             )
-
-        projected = extract_summary(
-            plan_log(
-                "dense_fp128_projected_l2",
-                "find_schedule_with_required_projected_l2_level",
-                "Some(2)",
-                "Some(2)",
-                "Some(8)",
-            ),
-            "dense_fp128_projected_l2",
-            28,
-            1,
-        )
-        default = extract_summary(
-            plan_log("dense_fp128_planned", "find_schedule", "None", "None", "None"),
-            "dense_fp128_planned",
-            28,
-            1,
-        )
-
-        self.assertEqual(projected["schedule_plan_s"], 12.5)
-        self.assertEqual(
-            projected["schedule_planner"], "find_schedule_with_required_projected_l2_level"
-        )
-        self.assertEqual(projected["projected_l2_fold_level"], 2)
-        self.assertEqual(projected["projected_l2_response_digits"], 2)
-        self.assertEqual(projected["projected_l2_response_log_basis"], 8)
-        self.assertEqual(default["schedule_planner"], "find_schedule")
-        self.assertNotIn("projected_l2_fold_level", default)
-
-        catalog = {"mode": "dense_fp128", "num_vars": 28, "num_polys": 1, "setup_s": 1.0}
-        cases = [
-            normalize_case_summary(dict(summary, exit_code=0))
-            for summary in (catalog, default, projected)
+            for mode, nv in (("dense_fp128", 28), ("dense_fp64_projected_l2", 26))
         ]
         self.assertEqual(
-            [human_case_label(case) for case in cases],
+            labels,
             [
                 "Fp128 dense nv28, direct setup check",
-                "Fp128 dense nv28, planned, default policy, direct setup check",
-                "Fp128 dense nv28, planned, projected L2, direct setup check",
+                "Fp64 dense nv26, projected-L2 set, direct setup check",
             ],
         )
-        self.assertEqual(len({case["case_id"] for case in cases}), 3)
-
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            render_matrix_summary(cases, None)
-        report = output.getvalue()
-        self.assertIn("| Profile | Schedule planning | Setup |", report)
-        self.assertIn("| Fp128 dense nv28, direct setup check | — | 1.000 s |", report)
-        self.assertIn("| Profile | Fold A/B/D schedule | Projected-L2 level |", report)
-        self.assertIn("level 2, 2 response digits of radix 2^8", report)
-
-    def test_runtime_planned_profiles_require_their_planning_metrics(self) -> None:
-        from scripts.profile_bench_report import (
-            infer_failure_phase,
-            missing_required_run_metrics,
-        )
-
-        planned = {"mode": "dense_fp128_planned"}
-        projected = {
-            "mode": "onehot_fp128_projected_l2",
-            "schedule_plan_s": 6.5,
-            "schedule_planner": "find_schedule_with_required_projected_l2_level",
-        }
-        self.assertEqual(
-            missing_required_run_metrics(planned)[:3],
-            ["schedule_plan_s", "schedule_planner", "setup_s"],
-        )
-        self.assertEqual(
-            missing_required_run_metrics(projected)[:4],
-            [
-                "projected_l2_fold_level",
-                "projected_l2_response_digits",
-                "projected_l2_response_log_basis",
-                "setup_s",
-            ],
-        )
-        self.assertNotIn("schedule_plan_s", missing_required_run_metrics({"mode": "dense_fp128"}))
-
-        self.assertEqual(infer_failure_phase(planned), "schedule planning")
-        self.assertEqual(infer_failure_phase(projected, "projected_l2_fold_level"), "schedule planning")
-        self.assertEqual(
-            infer_failure_phase(dict(planned, schedule_plan_s=1.0, schedule_planner="find_schedule")),
-            "setup",
-        )
-        self.assertEqual(infer_failure_phase({"mode": "dense_fp128"}), "setup")
 
     def test_onehot_commit_schedule_is_recorded(self) -> None:
         from scripts.profile_bench_report import extract_summary

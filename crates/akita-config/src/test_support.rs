@@ -16,8 +16,9 @@ pub fn workspace_schedule_artifact_path<Cfg: CommitmentConfig>() -> std::path::P
 }
 
 /// Path to this config's checked-in artifact in the workspace artifact set
-/// `artifact_set`, `artifacts/<artifact_set>/<family>.aks`. Extension seam:
-/// projected L2 norm check (#538), whose set is
+/// `artifact_set`, `artifacts/<artifact_set>/<family>.aks`.
+///
+/// Extension seam: projected L2 norm check (#538), whose set is
 /// `akita_params::PROJECTED_L2_SCHEDULE_ARTIFACT_SET`.
 pub fn workspace_set_artifact_path<Cfg: CommitmentConfig>(
     artifact_set: &str,
@@ -33,7 +34,16 @@ pub fn workspace_set_artifact_path<Cfg: CommitmentConfig>(
 pub fn workspace_schedule_catalog<Cfg: CommitmentConfig>(
     chunking: akita_params::ChunkedWitnessCfg,
 ) -> Result<crate::TrustedScheduleCatalog<Cfg>, AkitaError> {
-    let path = workspace_schedule_artifact_path::<Cfg>();
+    workspace_set_schedule_catalog::<Cfg>(akita_params::SCHEDULE_ARTIFACT_SET, chunking)
+}
+
+/// Load this config's checked-in artifact in the workspace artifact set
+/// `artifact_set` ([`workspace_set_artifact_path`]).
+pub fn workspace_set_schedule_catalog<Cfg: CommitmentConfig>(
+    artifact_set: &str,
+    chunking: akita_params::ChunkedWitnessCfg,
+) -> Result<crate::TrustedScheduleCatalog<Cfg>, AkitaError> {
+    let path = workspace_set_artifact_path::<Cfg>(artifact_set);
     let bytes = std::fs::read(&path).map_err(|error| {
         AkitaError::InvalidSetup(format!(
             "failed to read workspace schedule artifact {}: {error}",

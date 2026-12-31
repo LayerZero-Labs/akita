@@ -127,7 +127,7 @@ class EnvelopeValidationTests(unittest.TestCase):
                 collect(root / "parts", root / "head", root / "base",
                         Path(".github/workflows/profile-bench.yml"))
                 cases = json.loads((root / "head/summary.json").read_text())["cases"]
-                self.assertEqual(len(cases), 17)
+                self.assertEqual(len(cases), 16)
                 self.assertTrue(all(case["exit_code"] == 1 for case in cases))
                 self.assertEqual(cases[0]["failure_phase"], "benchmark orchestration")
                 output = io.StringIO()
@@ -135,7 +135,7 @@ class EnvelopeValidationTests(unittest.TestCase):
                                           main_baseline_dir="", previous_baseline_dir="", compact=True)
                 with contextlib.redirect_stdout(output):
                     self.assertEqual(report.render_report(args), 0)
-                self.assertIn("0 of 17 profiles passed", output.getvalue())
+                self.assertIn("0 of 16 profiles passed", output.getvalue())
 
     def test_malformed_baseline_envelopes_preserve_unpaired_neighbor(self):
         for payload in self.malformed_payloads():

@@ -88,11 +88,13 @@ fn transpose_inner_product_and_verifier_mle_identities_hold() {
             step += 1;
         }
 
-        // Cross-check free function `eval_transpose_slab` on an unaligned mid-domain slice.
+        // Cross-check a fresh evaluator on an unaligned mid-domain slice.
         let mid_start = n / 3 + 7;
         let mid_len = 519.min(n - mid_start);
         let mut mid_slab = vec![F::zero(); mid_len];
-        eval_transpose_slab(&plan, seed, &lambda, mid_start, &mut mid_slab).unwrap();
+        TransposeEvaluator::from_seed(plan, seed, &lambda)
+            .and_then(|mut eval| eval.eval_slab(mid_start, &mut mid_slab))
+            .unwrap();
         assert_eq!(mid_slab, full_w[mid_start..mid_start + mid_len]);
 
         // Identity 1: <lambda, Pi z> == <Pi^T lambda, z>
@@ -181,7 +183,9 @@ fn transpose_point_matches_second_tile_at_nu_z_22() {
     point[..low_bits].copy_from_slice(&deterministic_field_vec(low_bits, 256));
     point[low_bits] = F::one();
     let mut slab = vec![F::zero(); tile];
-    eval_transpose_slab(&plan, seed, &lambda, tile, &mut slab).unwrap();
+    TransposeEvaluator::from_seed(plan, seed, &lambda)
+        .and_then(|mut eval| eval.eval_slab(tile, &mut slab))
+        .unwrap();
     let expected = mle_eval_le_reference(&slab, &point[..low_bits]);
     assert_eq!(
         eval_transpose_at_point(&plan, seed, &lambda, &point).unwrap(),
@@ -262,7 +266,9 @@ fn transpose_supports_q64_and_ext2_fields() {
         .map(|i| G2::new(G::from_u64(i), G::from_u64(i + 5)))
         .collect();
     let mut slab_ext = vec![G2::zero(); plan.domain_len()];
-    eval_transpose_slab(&plan, seed, &lambda_ext, 0, &mut slab_ext).unwrap();
+    TransposeEvaluator::from_seed(plan, seed, &lambda_ext)
+        .and_then(|mut eval| eval.eval_slab(0, &mut slab_ext))
+        .unwrap();
     let expected_ext = mle_eval_le_reference(&slab_ext, &r_ext);
     assert_eq!(
         eval_transpose_at_point(&plan, seed, &lambda_ext, &r_ext).unwrap(),
@@ -295,7 +301,8 @@ fn transpose_rejects_mismatched_field_modulus() {
             Err(AkitaError::InvalidSetup(_))
         ));
         assert!(matches!(
-            eval_transpose_slab(&plan, seed, &lambda, 0, &mut slab),
+            TransposeEvaluator::from_seed(plan, seed, &lambda)
+                .and_then(|mut eval| eval.eval_slab(0, &mut slab)),
             Err(AkitaError::InvalidSetup(_))
         ));
         assert!(matches!(
@@ -446,7 +453,8 @@ fn transpose_rejects_mismatched_dimensions() {
     ));
     let mut buf = vec![F::zero(); 10];
     assert!(matches!(
-        eval_transpose_slab(&plan, seed, &good_lambda, 1020, &mut buf),
+        TransposeEvaluator::from_seed(plan, seed, &good_lambda)
+            .and_then(|mut eval| eval.eval_slab(1020, &mut buf)),
         Err(AkitaError::InvalidSize { .. })
     ));
 }
@@ -622,7 +630,9 @@ fn fallback_topologies_split_upper_layer_rows_at_q64() {
             .collect();
         let r: Vec<_> = (0..10u64).map(|i| G::from_u64(i * 11 + 2)).collect();
         let mut slab = vec![G::zero(); plan.domain_len()];
-        eval_transpose_slab(&plan, seed, &lambda, 0, &mut slab).unwrap();
+        TransposeEvaluator::from_seed(plan, seed, &lambda)
+            .and_then(|mut eval| eval.eval_slab(0, &mut slab))
+            .unwrap();
         assert_eq!(
             eval_transpose_at_point(&plan, seed, &lambda, &r).unwrap(),
             mle_eval_le_reference(&slab, &r),

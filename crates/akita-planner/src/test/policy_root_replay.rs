@@ -11,7 +11,7 @@ use akita_params::{
     ProjectedL2Levels, ProjectedL2Placement, ProjectedResponseDigits,
 };
 
-use crate::schedule_params::ResolvedReplay;
+use crate::schedule_params::{ResolvedReplay, ResolvedRoot};
 use crate::{ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
 
 /// The one-hot preset's policy with a placement at every level, B and D on 64.
@@ -72,8 +72,9 @@ fn a_policy_root_outside_the_candidates_is_refused() {
     let policy = every_level_policy();
     let other = opted_out_schedule(&policy, 14);
     let resolved = ResolvedReplay {
-        replay: &AFTER_POLICY_ROOT,
-        policy_root: Some(&other.root.params),
+        root: ResolvedRoot::Policy(&other.root.params),
+        levels: AFTER_POLICY_ROOT.levels,
+        terminal_ring_dimension: AFTER_POLICY_ROOT.terminal_ring_dimension,
     };
     let planned = find_schedule_in_relation_order(
         &key(12),

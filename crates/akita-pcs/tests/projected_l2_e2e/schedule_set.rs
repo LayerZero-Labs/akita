@@ -1,13 +1,7 @@
 //! The projected-L2 schedule set end to end: the fp128 dense `2^26`, fp128
 //! one-hot `2^30` and fp64 dense `2^26` rows each prove from their checked-in
 //! artifact, match their byte model, verify, refuse a wrong claim and keep
-//! their bytes. Openings of this size take minutes and gigabytes, so the
-//! tests run on request:
-//!
-//! ```text
-//! cargo test --release -p akita-pcs --test projected_l2_e2e --features projected-l2 \
-//!     -- --ignored schedule_set --test-threads 1
-//! ```
+//! their bytes.
 
 use super::*;
 use akita_config::proof_optimized::projected_l2::{
@@ -24,13 +18,12 @@ const GOLDEN_FP128_ONE_HOT: &str = "fp128_onehot_projected_l2 final=30:1 commitm
 const GOLDEN_FP64_DENSE: &str = "fp64_dense_projected_l2 final=26:1 commitments=491a82c53bc427efcfbbccfcaf15029f3fadb8b0cf0bb148cd0d8a8639757c87 proof_len=58960 proof=c95444a38a49e02fc6e0238e69bced1fe6913790f6200c39cba88dbbff9630d2";
 
 /// `Cfg`'s checked-in catalog in the projected-L2 schedule set.
-fn set_catalog<Cfg: CommitmentConfig>() -> TrustedScheduleCatalog<Cfg> {
-    let path = akita_config::test_support::workspace_set_artifact_path::<Cfg>(
+pub(super) fn set_catalog<Cfg: CommitmentConfig>() -> TrustedScheduleCatalog<Cfg> {
+    akita_config::test_support::workspace_set_schedule_catalog::<Cfg>(
         akita_params::PROJECTED_L2_SCHEDULE_ARTIFACT_SET,
-    );
-    let bytes =
-        std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    TrustedScheduleCatalog::<Cfg>::from_artifact_bytes(&bytes, CHUNKING).unwrap()
+        CHUNKING,
+    )
+    .unwrap()
 }
 
 /// Commits one dense polynomial of `$num_vars` variables under `$cfg`'s
@@ -109,7 +102,6 @@ macro_rules! dense_row_golden_line {
 }
 
 #[test]
-#[ignore = "proves a 2^26 opening; run on request"]
 fn the_projected_l2_sets_fp128_dense_row_proves_and_verifies() {
     common::run_on_large_stack(|| {
         let line = dense_row_golden_line!(Fp128DenseProjectedL2, 26, "fp128_dense_projected_l2");
@@ -118,7 +110,6 @@ fn the_projected_l2_sets_fp128_dense_row_proves_and_verifies() {
 }
 
 #[test]
-#[ignore = "proves a 2^30 opening; run on request"]
 fn the_projected_l2_sets_fp128_one_hot_row_proves_and_verifies() {
     common::run_on_large_stack(|| {
         let line = prove_and_verify_one_hot(
@@ -131,7 +122,6 @@ fn the_projected_l2_sets_fp128_one_hot_row_proves_and_verifies() {
 }
 
 #[test]
-#[ignore = "proves a 2^26 opening; run on request"]
 fn the_projected_l2_sets_fp64_dense_row_proves_and_verifies() {
     common::run_on_large_stack(|| {
         let line = dense_row_golden_line!(Fp64DenseProjectedL2, 26, "fp64_dense_projected_l2");

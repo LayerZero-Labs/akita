@@ -53,8 +53,10 @@ pub(super) fn resolved_output_path(path: &Path) -> Result<PathBuf, String> {
 }
 
 /// Refuse an explicit sweep whose output lies in `artifact_set`'s checked-in
-/// directory. Extension seam: projected L2 norm check (#538), whose set has a
-/// directory of its own.
+/// directory.
+///
+/// Extension seam: projected L2 norm check (#538), whose set has a directory
+/// of its own.
 pub(super) fn validate_explicit_output_isolation(
     base_dir: &Path,
     artifact_set: ScheduleArtifactSet,

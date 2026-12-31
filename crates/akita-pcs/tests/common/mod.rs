@@ -4,6 +4,7 @@
 pub(crate) mod mutations;
 mod opening_oracles;
 pub(crate) mod proof_size;
+pub(crate) mod test_family;
 #[path = "../../examples/support/workspace_schedules.rs"]
 mod workspace_schedules;
 
