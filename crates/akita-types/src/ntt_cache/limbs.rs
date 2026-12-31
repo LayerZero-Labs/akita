@@ -7,13 +7,13 @@
 //! one transform and `R` dots per field-sized CRT prime. The field result is
 //! `sum_l 2^(b*l) * y_l`, where `y_l` is the exact integer product of limb `l`.
 
-use super::exact::{ifma52_cache_enabled, IFMA52_TRANSFORM_DOTS};
+use super::exact::{ifma52_cache_enabled, I32_TRANSFORM_DOTS, IFMA52_TRANSFORM_DOTS};
 use super::*;
-use akita_algebra::ntt::ExactLimbSplit;
+use akita_algebra::ntt::{portable_exact_limb_split, ExactLimbSplit};
 use jolt_field::{cfg_chunks, cfg_into_iter};
 
 /// CRT primes per limb accumulation.
-pub(super) const LIMB_PRIMES: usize = 2;
+const LIMB_PRIMES: usize = 2;
 /// Matrix columns split and transformed per parallel preparation task.
 const PREPARE_TILE_COLUMNS: usize = 16;
 
@@ -98,29 +98,45 @@ impl LimbCandidate {
         rhs_abs_bound: u64,
     ) -> Result<Option<Self>, AkitaError> {
         let modulus = field_modulus::<F>()?;
-        let ifma = ifma52_cache_enabled::<D>();
-        let capacity = if ifma {
+        if !ifma52_cache_enabled::<D>() {
+            return Ok(Self::portable(width, D, modulus, rhs_abs_bound));
+        }
+        Ok(
             CrtCapacity::from_prime_moduli([IFMA52_PRIMES[0], IFMA52_PRIMES[1]].map(u128::from))
-        } else if let Some(capacity) = CrtCapacity::portable_limb_primes(D) {
-            capacity
-        } else {
-            return Ok(None);
-        };
-        Ok(capacity
-            .exact_limb_split(width, D, modulus, rhs_abs_bound)
-            .map(|ExactLimbSplit { count, bits }| Self {
-                split: LimbSplit { count, bits },
-                ifma,
-            }))
+                .exact_limb_split(width, D, modulus, rhs_abs_bound)
+                .map(|split| Self::new(split, true)),
+        )
     }
 
-    /// Per-column cost over `rows` output rows, in half prime-row dots.
-    pub(super) fn cost(self, rows: usize) -> usize {
-        if self.ifma {
-            2 * LIMB_PRIMES * (IFMA52_TRANSFORM_DOTS + rows * self.split.count)
-        } else {
-            super::exact::portable_limb_cost(self.split.count, rows)
+    /// The portable limb split ([`portable_exact_limb_split`]) of a row of
+    /// `width` columns at ring dimension `ring_dimension`.
+    pub(super) fn portable(
+        width: usize,
+        ring_dimension: usize,
+        modulus: u128,
+        rhs_abs_bound: u64,
+    ) -> Option<Self> {
+        portable_exact_limb_split(width, ring_dimension, modulus, rhs_abs_bound)
+            .map(|split| Self::new(split, false))
+    }
+
+    const fn new(ExactLimbSplit { count, bits }: ExactLimbSplit, ifma: bool) -> Self {
+        Self {
+            split: LimbSplit { count, bits },
+            ifma,
         }
+    }
+
+    /// Per-column cost over `rows` output rows, in half prime-row dots: each
+    /// limb prime transforms the column once and multiplies it into
+    /// `rows·count` limb rows.
+    pub(super) fn cost(self, rows: usize) -> usize {
+        let transform = if self.ifma {
+            IFMA52_TRANSFORM_DOTS
+        } else {
+            I32_TRANSFORM_DOTS
+        };
+        2 * LIMB_PRIMES * (transform + rows * self.split.count)
     }
 
     /// Build the limb primes' transform tables.

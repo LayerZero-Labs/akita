@@ -15,9 +15,10 @@ const NARROW_CHUNK: usize = 4096;
 /// A witness whose bound ([`akita_params::FoldSchedule::witness_coeff_abs`])
 /// lies in the packed range is written by the packed writer at the narrowest
 /// width of that bound. A wider bound starts with 8-bit packed digits and
-/// promotes on the first written value outside them: the packed prefix
-/// widens to `i16` cells and every later write lands there. A witness that
-/// never promoted finishes packed.
+/// promotes when its caller writes rows that its fit check found to leave
+/// them ([`Self::write_generated_i16_planes`]): the packed prefix widens to
+/// `i16` cells and every later write lands there. A witness that never
+/// promoted finishes packed.
 pub(crate) struct CpuRecursiveWitnessBuilder {
     cells: BuilderCells,
     /// Whether a write may promote the packed digits to `i16` cells.

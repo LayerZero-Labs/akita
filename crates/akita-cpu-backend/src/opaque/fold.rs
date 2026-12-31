@@ -282,9 +282,9 @@ impl<F: Field> CpuAcceptedFold<F> {
             }
         };
         // A witness bound past the packed range: a digit of an accepted
-        // projected-L2 response can leave `i8`. A response whose range keeps
-        // every digit in `i8` is generated straight into the packed store,
-        // the cells the `i16` path would narrow it to.
+        // projected-L2 response can leave `i8`. The response's range decides
+        // the store: every digit in `i8` is generated straight into the
+        // packed store, and otherwise into `i16` cells.
         let span = tracing::info_span!(
             "emit_z_planes",
             ring_dimension = D,

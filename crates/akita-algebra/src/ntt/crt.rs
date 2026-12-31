@@ -257,6 +257,23 @@ pub struct ExactLimbSplit {
     pub bits: u32,
 }
 
+/// The smallest limb split of centered entries modulo `modulus` whose exact
+/// accumulation fits [`CrtCapacity::portable_limb_primes`] on every CPU, or
+/// `None` where none does or past those primes' largest ring dimension.
+pub fn portable_exact_limb_split(
+    width: usize,
+    ring_dimension: usize,
+    modulus: u128,
+    rhs_abs_bound: u64,
+) -> Option<ExactLimbSplit> {
+    CrtCapacity::portable_limb_primes(ring_dimension)?.exact_limb_split(
+        width,
+        ring_dimension,
+        modulus,
+        rhs_abs_bound,
+    )
+}
+
 /// Whether an exact signed product over whole matrix rows has a plan on every
 /// CPU, for centered entries modulo `modulus` whose protocol CRT primes have
 /// capacity `protocol`: those primes with the i16 tail
@@ -273,9 +290,7 @@ pub fn exact_product_fits_portably(
     protocol
         .exact_tail_requirement_for_modulus(width, ring_dimension, modulus, rhs_abs_bound)
         .is_some()
-        || CrtCapacity::portable_limb_primes(ring_dimension)
-            .and_then(|limbs| limbs.exact_limb_split(width, ring_dimension, modulus, rhs_abs_bound))
-            .is_some()
+        || portable_exact_limb_split(width, ring_dimension, modulus, rhs_abs_bound).is_some()
 }
 
 /// Limb radix bit-width (`2^14`).

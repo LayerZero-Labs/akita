@@ -66,12 +66,6 @@ pub(super) const fn portable_q128_cost(tail: bool, rows: usize) -> usize {
     (12 + tail as usize) * (I32_TRANSFORM_DOTS + rows)
 }
 
-/// Per-column cost, in half prime-row dots over `rows` output rows, of a
-/// portable limb split into `count` limbs.
-pub(super) const fn portable_limb_cost(count: usize, rows: usize) -> usize {
-    2 * super::limbs::LIMB_PRIMES * (I32_TRANSFORM_DOTS + rows * count)
-}
-
 impl<const D: usize> ExactCachePlan<D> {
     /// Per-column cost over `rows` output rows, in half prime-row dots: an
     /// i16 tail costs half a prime and an i32 tail beside IFMA52 primes a
