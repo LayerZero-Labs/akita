@@ -164,8 +164,8 @@ where
                 )?;
             }
             let raw_claims = opening.raw_claims(&claims)?;
-            // Every level's setup scan, evaluated in one pass after the last
-            // level ([`PendingSetupChecks`]).
+            // The levels that record a check leave their setup scans here; one
+            // pass over the setup after the last level checks them all.
             let mut setup_checks = PendingSetupChecks::new();
             let root = verify_root::<Cfg::Field, Cfg::ExtField>(
                 setup,
@@ -186,7 +186,7 @@ where
                 setup_policy,
                 &mut setup_checks,
             )?;
-            setup_checks.settle(setup.expanded())?;
+            setup_checks.check_all(setup.expanded())?;
             let pending = grinding.finish()?;
             Ok((pending, output(&raw_claims)?))
         })();

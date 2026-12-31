@@ -71,7 +71,8 @@ fn delayed_scan_matches_row_oracle_across_jobs_with_projected_roles() {
     assert_eq!(geometry.a_ratio(), 2);
     let required = geometry.required();
     let job_rings = super::super::scan::SETUP_SCAN_JOB_RINGS;
-    // Several jobs, a partial last job, and blocks that cut through segments.
+    // More rings than one range accumulator sums, a partial last range, and
+    // blocks that cut through segments.
     assert!(required > job_rings);
     assert_ne!(required % job_rings, 0);
 

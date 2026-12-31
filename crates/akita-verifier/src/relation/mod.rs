@@ -19,7 +19,6 @@ use std::sync::Arc;
 
 pub(crate) mod evaluation;
 mod weights;
-pub use evaluation::{RelationWeightParts, SetupScanTerm};
 pub use weights::Stage2RelationWeights;
 pub(crate) mod evaluation_trace;
 mod prepared_point;

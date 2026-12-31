@@ -904,6 +904,10 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
             "verify_mode=single_threaded relation_mode=reduced "
             "phase=structured_groups calls=3 mean_elapsed_nanos=2000000 "
             "total_elapsed_nanos=6000000\n"
+            "INFO verifier relation phase timing label=onehot_fp128 "
+            "verify_mode=single_threaded relation_mode=all_levels "
+            "phase=setup_scan_batch calls=1 mean_elapsed_nanos=9000000 "
+            "total_elapsed_nanos=9000000\n"
         )
         summary = extract_summary(
             log, "onehot_fp128", 24, 1, allow_legacy_relation_mode=True
@@ -920,7 +924,25 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
         report = output.getvalue()
         self.assertIn("Reduced evaluation", report)
         self.assertIn("Structured groups", report)
+        self.assertIn("| All levels | Setup scan, one pass for every level |", report)
         self.assertIn("single threaded `12.0ms`", report)
+
+    def test_verify_repeats_report_their_median(self) -> None:
+        from scripts.profile_bench_report import extract_summary
+
+        log = "".join(
+            f"INFO akita batched verify complete label=onehot_fp128 "
+            f'verify_mode="single threaded" elapsed_s={elapsed}\n'
+            f"INFO verify single threaded OK label=onehot_fp128 elapsed_s={elapsed}\n"
+            for elapsed in ["0.030", "0.010", "0.020"]
+        ) + (
+            'INFO verify repeats label=onehot_fp128 verify_mode="single threaded" '
+            "repeats=3 median_s=0.020 min_s=0.010 max_s=0.030\n"
+        )
+        summary = extract_summary(
+            log, "onehot_fp128", 24, 1, allow_legacy_relation_mode=True
+        )
+        self.assertEqual(summary["verify_single_total_s"], 0.020)
 
     def test_terminal_fold_reports_its_full_geometry(self) -> None:
         from scripts.profile_bench_report import (

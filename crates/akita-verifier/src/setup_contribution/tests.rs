@@ -58,7 +58,7 @@ impl TestSetupInputs {
         Ok(self.level_params.num_digits_fold())
     }
 }
-fn test_scalar(value: u128) -> F {
+pub(crate) fn test_scalar(value: u128) -> F {
     F::from_u128_checked(value).expect("test scalar must be canonical")
 }
 
@@ -429,7 +429,7 @@ fn lifted_test_scan(plan: SetupContributionPlan<F>) -> DirectScan<F> {
     )
     .expect("lifted test scan")
 }
-fn finalize_test_plan<E: Field>(
+pub(crate) fn finalize_test_plan<E: Field>(
     d_rows: usize,
     d_physical_cols: usize,
     groups: Vec<(SetupContributionGroupPlan<E>, DirectScanWeights<E>)>,
@@ -454,7 +454,7 @@ fn finalize_test_plan<E: Field>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn test_group_plan<E: Field>(
+pub(crate) fn test_group_plan<E: Field>(
     d_col_range: std::ops::Range<usize>,
     t_cols: usize,
     z_cols: usize,

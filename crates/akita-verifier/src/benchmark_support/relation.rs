@@ -1,6 +1,6 @@
 //! Fixtures for benchmarking the production relation evaluator.
 
-use crate::relation::evaluation::PreparedDirectRelation;
+use crate::relation::evaluation::{PreparedDirectRelation, SetupScanTerm};
 use crate::relation::{
     prepare_relation_matrix_evaluator, RelationMatrixEvaluator, RingSwitchReplay,
 };
@@ -13,7 +13,7 @@ use akita_params::{
 };
 use akita_types::{
     relation_rhs_coeff_len, AkitaExpandedSetup, AkitaSetupDescriptor, RingMultiplierOpeningPoint,
-    RingRelationGroupOpening, RingRelationInstance, RingVec,
+    RingRelationGroupOpening, RingRelationInstance, RingVec, SegmentShiftScales,
 };
 use jolt_field::{CanonicalEncoding, Prime128Offset6A23801F};
 
@@ -48,31 +48,51 @@ impl RelationEvaluatorBenchmarkCase {
 }
 
 impl PreparedRelationEvaluatorBenchmark<'_> {
-    /// Scan the active setup exactly once with the prepared direct scan.
-    pub fn setup_scan(
-        self,
-        setup: &AkitaExpandedSetup<Prime128Offset6A23801F>,
-    ) -> Result<Prime128Offset6A23801F, AkitaError> {
-        self.prepared
-            .evaluate_setup::<Prime128Offset6A23801F>(setup)
-    }
-
-    /// Evaluate only the non-setup relation weight.
-    pub fn relation_weight(self) -> Result<Prime128Offset6A23801F, AkitaError> {
-        self.prepared
-            .evaluate_relation_weight::<Prime128Offset6A23801F>()
-    }
-
-    /// Evaluate the structured group contribution only.
-    pub fn structured_groups(self) -> Result<Prime128Offset6A23801F, AkitaError> {
-        self.prepared
-            .evaluate_structured::<Prime128Offset6A23801F>()
+    /// Split the prepared relation into its setup-free weight and its setup
+    /// scan term: the structured groups and the quotient tail, without the
+    /// scan.
+    pub fn relation_weight(self) -> Result<PreparedSetupScanBenchmark, AkitaError> {
+        let parts = self
+            .prepared
+            .into_parts::<Prime128Offset6A23801F>(&SegmentShiftScales::default())?;
+        Ok(PreparedSetupScanBenchmark {
+            weight: parts.weight,
+            setup: parts.setup,
+        })
     }
 
     /// Evaluate the quotient-tail contribution, identically zero in reduced mode.
     pub fn quotient_tail(self) -> Result<Prime128Offset6A23801F, AkitaError> {
         self.prepared
             .evaluate_quotient_tail::<Prime128Offset6A23801F>()
+    }
+}
+
+/// A relation's setup-free weight and its prepared setup scan, for timing
+/// the scan alone.
+pub struct PreparedSetupScanBenchmark {
+    weight: Prime128Offset6A23801F,
+    setup: SetupScanTerm<Prime128Offset6A23801F>,
+}
+
+impl PreparedSetupScanBenchmark {
+    /// The relation weight without its setup contribution.
+    #[must_use]
+    pub const fn weight(&self) -> Prime128Offset6A23801F {
+        self.weight
+    }
+
+    /// Scan the active setup exactly once with the prepared direct scan and
+    /// return the setup contribution to the relation weight.
+    pub fn setup_scan(
+        &self,
+        setup: &AkitaExpandedSetup<Prime128Offset6A23801F>,
+    ) -> Result<Prime128Offset6A23801F, AkitaError> {
+        let sums = self
+            .setup
+            .scan
+            .evaluate_split::<Prime128Offset6A23801F>(setup, self.setup.split)?;
+        Ok(self.setup.weight_and_shift(sums).0)
     }
 }
 

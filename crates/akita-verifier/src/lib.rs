@@ -42,9 +42,7 @@ pub use benchmark_support::{
     RelationEvaluatorBenchmarkCase,
 };
 pub use prepared_cache::{build_riscv64_terminal_ntt_cache, TrustedTerminalCache};
-pub use relation::{
-    RelationMatrixEvaluator, RelationWeightParts, SetupScanTerm, Stage2RelationWeights,
-};
+pub use relation::{RelationMatrixEvaluator, Stage2RelationWeights};
 pub use setup_contribution::{DirectScan, PreparedCoefficientFunctional, SetupIndexWeightMle};
 pub use stages::stage1::Stage1Verifier;
 pub use verifier::AkitaVerifier;

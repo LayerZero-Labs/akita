@@ -50,29 +50,17 @@ fn bench_relation_evaluator(c: &mut Criterion) {
                 &case,
                 |b, benchmark_case| {
                     b.iter_batched(
-                        || benchmark_case.prepare().expect("relation preparation"),
+                        || {
+                            benchmark_case
+                                .prepare()
+                                .and_then(|prepared| prepared.relation_weight())
+                                .expect("relation preparation")
+                        },
                         |prepared| {
                             black_box(
                                 prepared
                                     .setup_scan(black_box(&benchmark_case.setup))
                                     .expect("setup scan"),
-                            )
-                        },
-                        BatchSize::SmallInput,
-                    );
-                },
-            );
-            group.bench_with_input(
-                BenchmarkId::new(format!("{cell}/{mode_name}"), "structured_groups"),
-                &case,
-                |b, benchmark_case| {
-                    b.iter_batched(
-                        || benchmark_case.prepare().expect("relation preparation"),
-                        |prepared| {
-                            black_box(
-                                prepared
-                                    .structured_groups()
-                                    .expect("structured group evaluation"),
                             )
                         },
                         BatchSize::SmallInput,
@@ -102,7 +90,8 @@ fn bench_relation_evaluator(c: &mut Criterion) {
                             black_box(
                                 prepared
                                     .relation_weight()
-                                    .expect("relation weight evaluation"),
+                                    .expect("relation weight evaluation")
+                                    .weight(),
                             )
                         },
                         BatchSize::SmallInput,

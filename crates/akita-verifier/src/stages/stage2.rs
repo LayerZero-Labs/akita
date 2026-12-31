@@ -6,8 +6,9 @@ use crate::coefficient_packing_relation::{
     CoefficientPackingWeights,
 };
 use crate::fold::FoldSetup;
+use crate::relation::evaluation::SetupScanTerm;
 use crate::relation::evaluation_trace::PreparedEvaluationTrace;
-use crate::relation::{SetupScanTerm, Stage2RelationWeights};
+use crate::relation::{RelationMatrixEvaluator, Stage2RelationWeights};
 use crate::setup_contribution::evaluate_scans;
 use crate::stages::ring_switch::{PreparedStage2Compression, RingSwitchVerifyOutput};
 use akita_error::AkitaError;
@@ -216,8 +217,10 @@ pub(crate) struct RelationSumcheckTerms<'a, F: Field, E: Field, V = E> {
 /// the prepared relation rows the verifier evaluates its weight from.
 pub(crate) struct RelationTerm<'a, F: Field, E: Field> {
     pub(crate) claim: E,
-    pub(crate) weights: &'a dyn Stage2RelationWeights<F, E>,
+    pub(crate) weights: &'a RelationMatrixEvaluator<E>,
     pub(crate) alpha: E,
+    /// The base field the rows' setup is over.
+    pub(crate) field: std::marker::PhantomData<F>,
 }
 
 /// Where the relation term's weight at the Stage 2 point comes from.
@@ -441,13 +444,14 @@ where
         relation_weight: RelationWeightSource<E>,
         point: &[E],
     ) -> Result<(RelationSumcheckTermWeights<E>, Option<SetupScanTerm<E>>), AkitaError> {
-        let relation_is_reduced = self.relation.weights.is_reduced_evaluation();
+        let relation_is_reduced =
+            Stage2RelationWeights::<F, E>::is_reduced_evaluation(self.relation.weights);
         let scales = &self.shift_scales;
         // The relation weight and, on a shifted level, its segments' public
         // weight.
         // A level without a Stage 3 setup claim leaves its setup scan to the
-        // returned term when its weights can, so the verifier evaluates it
-        // with every other level's in one pass over the setup.
+        // returned term, which the verifier evaluates with the other recorded
+        // levels' scans in one pass over the setup.
         let evaluate_relation_weight = || match (relation_weight, scales.is_none()) {
             (RelationWeightSource::Resolved(weight), true) => Ok((weight, E::zero(), None)),
             (RelationWeightSource::Matrix { setup_claim: None }, _) => {
@@ -459,28 +463,11 @@ where
                 let _span =
                     tracing::info_span!("stage2_relation_weight", reduced = relation_is_reduced)
                         .entered();
-                if let Some(parts) = self.relation.weights.evaluate_with_setup_term(
-                    point,
-                    self.relation.alpha,
-                    scales,
-                )? {
-                    return Ok((parts.weight, parts.shifts, Some(parts.setup)));
-                }
-                let (weight, shifts) = if scales.is_none() {
-                    let weight =
-                        self.relation
-                            .weights
-                            .evaluate(point, setup, self.relation.alpha, None)?;
-                    (weight, E::zero())
-                } else {
-                    self.relation.weights.evaluate_with_shifts(
-                        point,
-                        setup,
-                        self.relation.alpha,
-                        scales,
-                    )?
-                };
-                Ok((weight, shifts, None))
+                let parts = self
+                    .relation
+                    .weights
+                    .eval_flat_at_point_with_setup_term::<F>(point, self.relation.alpha, scales)?;
+                Ok((parts.weight, parts.shifts, Some(parts.setup)))
             }
             (
                 RelationWeightSource::Matrix {
@@ -491,12 +478,14 @@ where
                 let _span =
                     tracing::info_span!("stage2_relation_weight", reduced = relation_is_reduced)
                         .entered();
-                let weight = self.relation.weights.evaluate(
-                    point,
-                    setup,
-                    self.relation.alpha,
-                    Some(setup_claim),
-                )?;
+                let weight = self
+                    .relation
+                    .weights
+                    .eval_flat_at_point_with_deferred_setup::<F>(
+                        point,
+                        self.relation.alpha,
+                        setup_claim,
+                    )?;
                 Ok((weight, E::zero(), None))
             }
             // A Stage 3 claim, an offloaded or a deferred setup contribution
@@ -620,7 +609,7 @@ impl<E: Field> PendingSetupChecks<E> {
     ///
     /// The scans' errors, and [`AkitaError::InvalidProof`] for the first
     /// level whose output claim fails.
-    pub(crate) fn settle<F>(self, setup: &AkitaExpandedSetup<F>) -> Result<(), AkitaError>
+    pub(crate) fn check_all<F>(self, setup: &AkitaExpandedSetup<F>) -> Result<(), AkitaError>
     where
         F: Field + CanonicalEncoding,
         E: ExtField<F> + MulBaseUnreduced<F>,
@@ -630,7 +619,7 @@ impl<E: Field> PendingSetupChecks<E> {
         }
         let sums = {
             let _span =
-                tracing::info_span!("relation_setup_scan", levels = self.checks.len()).entered();
+                tracing::info_span!("setup_scan_batch", levels = self.checks.len()).entered();
             evaluate_scans(
                 &self
                     .checks
@@ -668,7 +657,7 @@ pub(crate) struct Stage2Output<E: Field, V = E> {
 }
 
 /// Replay the Stage 2 rounds from the terms' input claim.
-#[tracing::instrument(skip_all, name = "stage2_rounds")]
+#[tracing::instrument(skip_all, name = "stage2_rounds", fields(level = level))]
 pub(crate) fn replay_stage2<F, E, G: ClaimReplay<F, E>>(
     grinding: &mut G,
     level: u32,
@@ -964,3 +953,98 @@ mod tests {
 #[cfg(test)]
 #[path = "stage2/compressed_reduced_tests.rs"]
 mod compressed_reduced_tests;
+
+#[cfg(test)]
+mod setup_check_tests {
+    use super::*;
+    use crate::setup_contribution::tests::{finalize_test_plan, test_group_plan, test_scalar};
+    use crate::setup_contribution::ScanSplit;
+    use akita_params::{CommitmentRingDims, FlatMatrix};
+    use akita_types::AkitaSetupDescriptor;
+    use jolt_field::{One, Prime128Offset6A23801F as F, Zero};
+
+    fn scan(seed: u128) -> crate::setup_contribution::DirectScan<F> {
+        let (group, weights) = test_group_plan(
+            0..17,
+            8,
+            6,
+            2,
+            2,
+            (0..17).map(|i| test_scalar(seed + i as u128)).collect(),
+            (0..8)
+                .map(|i| test_scalar(seed + 100 + i as u128))
+                .collect(),
+            (0..6)
+                .map(|i| test_scalar(seed + 200 + i as u128))
+                .collect(),
+            vec![test_scalar(seed + 301), test_scalar(seed + 303)],
+            vec![test_scalar(seed + 307), test_scalar(seed + 311)],
+        );
+        finalize_test_plan(
+            2,
+            17,
+            vec![(group, weights)],
+            CommitmentRingDims {
+                inner: 128,
+                outer: 64,
+                opening: 64,
+            },
+        )
+    }
+
+    /// Three checks of which only the middle fails, and only through its
+    /// `A` share: the batch rejects, and accepts once that scale is right.
+    #[test]
+    fn check_all_rejects_a_middle_check_that_fails_only_in_its_a_share() {
+        let seeds = [11, 5_011, 9_011];
+        let fields = scan(11).plan().projection_geometry().natural_field_len();
+        let setup = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+            AkitaSetupDescriptor {
+                max_num_vars: 0,
+                max_num_batched_polys: 1,
+                num_field_elements: fields,
+                setup_seed: [0u8; 32].into(),
+            },
+            FlatMatrix::from_flat_data((0..fields).map(|i| test_scalar(77 + i as u128)).collect()),
+        );
+        let build = |a_scale_error: F| {
+            let mut checks = PendingSetupChecks::new();
+            for (index, &seed) in seeds.iter().enumerate() {
+                let scan = scan(seed);
+                let sums = scan.evaluate_split::<F>(&setup, ScanSplit::ARole).unwrap();
+                assert!(!sums.a_role.is_zero());
+                let (total_scale, a_role_scale, witness_value, expected) = (
+                    test_scalar(3 + index as u128),
+                    test_scalar(13 + index as u128),
+                    test_scalar(29 + index as u128),
+                    test_scalar(97 + index as u128),
+                );
+                let output_claim = expected
+                    + witness_value * total_scale * sums.total()
+                    + a_role_scale * sums.a_role;
+                let a_role_scale = if index == 1 {
+                    a_role_scale + a_scale_error
+                } else {
+                    a_role_scale
+                };
+                checks.checks.push(PendingSetupCheck {
+                    output_claim,
+                    expected,
+                    witness_value,
+                    setup: SetupScanTerm {
+                        scan,
+                        split: ScanSplit::ARole,
+                        total_scale,
+                        a_role_scale,
+                    },
+                });
+            }
+            checks
+        };
+        assert!(matches!(
+            build(F::one()).check_all(&setup),
+            Err(AkitaError::InvalidProof)
+        ));
+        assert!(build(F::zero()).check_all(&setup).is_ok());
+    }
+}

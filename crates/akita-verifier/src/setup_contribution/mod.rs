@@ -34,7 +34,7 @@ mod test_oracle;
 #[cfg(test)]
 mod test_oracle_weights;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use akita_types::{PreparedCoefficientFunctional, SetupIndexWeightMle};
 pub use direct_scan::DirectScan;

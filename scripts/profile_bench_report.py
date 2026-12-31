@@ -1018,6 +1018,15 @@ def extract_summary(
             if level in fold_response_nonces:
                 raise ValueError(f"duplicate native fold response nonce for level {level}")
             fold_response_nonces[level] = accepted_nonce
+        elif "verify repeats" in line and kvs.get("label") == mode:
+            # Repeated verifications report their median after the samples,
+            # so it replaces the last sample.
+            key = (
+                "verify_single_total_s"
+                if kvs.get("verify_mode") == "single threaded"
+                else "verify_total_s"
+            )
+            summary[key] = float(kvs["median_s"])
         elif "verify single threaded OK" in line and kvs.get("label") == mode:
             summary["verify_single_total_s"] = float(kvs["elapsed_s"])
         elif (
@@ -2608,8 +2617,13 @@ def render_relation_phase_timings(summary: dict[str, object]) -> None:
         "setup_scan": "Setup scan",
         "quotient_tail": "Quotient tail",
         "complete_stage2": "Complete Stage 2",
+        "setup_scan_batch": "Setup scan, one pass for every level",
     }
-    relation_labels = {"quotient": "Quotient lift", "reduced": "Reduced evaluation"}
+    relation_labels = {
+        "quotient": "Quotient lift",
+        "reduced": "Reduced evaluation",
+        "all_levels": "All levels",
+    }
     for timing in timings:
         if not isinstance(timing, dict):
             continue

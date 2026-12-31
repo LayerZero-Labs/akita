@@ -14,11 +14,15 @@ pub(crate) fn run_timings<S, P, F>(
     P: Fn() -> S + Copy + Send + Sync,
     F: Fn(S) -> Result<(), AkitaError> + Copy + Send + Sync,
 {
-    let repeats = std::env::var("AKITA_PROFILE_VERIFY_REPEATS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(1)
-        .max(1);
+    let repeats = std::env::var("AKITA_PROFILE_VERIFY_REPEATS").map_or(1, |value| {
+        value
+            .parse::<usize>()
+            .ok()
+            .filter(|&repeats| repeats > 0)
+            .unwrap_or_else(|| {
+                panic!("AKITA_PROFILE_VERIFY_REPEATS must be a positive integer, got {value:?}")
+            })
+    });
     for (verify_mode, single_threaded) in [("multi threaded", false), ("single threaded", true)] {
         let mut samples = Vec::with_capacity(repeats);
         for _ in 0..repeats {
@@ -47,7 +51,11 @@ pub(crate) fn run_timings<S, P, F>(
         }
         if repeats > 1 {
             samples.sort_by(f64::total_cmp);
-            let median_s = samples[repeats / 2];
+            let median_s = if repeats % 2 == 1 {
+                samples[repeats / 2]
+            } else {
+                (samples[repeats / 2 - 1] + samples[repeats / 2]) / 2.0
+            };
             let (min_s, max_s) = (samples[0], samples[repeats - 1]);
             tracing::info!(
                 label,

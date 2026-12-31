@@ -15,8 +15,7 @@ use super::{
     RelationMatrixEvaluator, RelationMatrixGroupEvaluator,
 };
 use crate::setup_contribution::{
-    evaluate_scans, evaluate_structured_group, DirectScan, ScanSplit, ScanSums,
-    StructuredSegmentWeights,
+    evaluate_structured_group, DirectScan, ScanSplit, ScanSums, StructuredSegmentWeights,
 };
 use akita_algebra::offset_eq::OffsetEqWindow;
 use akita_error::AkitaError;
@@ -81,12 +80,11 @@ impl<E: Field> RelationMatrixEvaluator<E> {
         let parts = self.eval_flat_at_point_with_setup_term::<F>(point, alpha, scales)?;
         let sums = {
             let _span = tracing::info_span!("relation_setup_scan").entered();
-            evaluate_scans(&[(&parts.setup.scan, parts.setup.split)], setup)?
+            parts
+                .setup
+                .scan
+                .evaluate_split::<F>(setup, parts.setup.split)?
         };
-        let sums = sums
-            .first()
-            .copied()
-            .ok_or_else(|| AkitaError::Internal("a scan batch lost its scan".into()))?;
         Ok(parts.with_setup(sums))
     }
 
@@ -445,39 +443,6 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
         .natural_field_len()
     }
 
-    #[cfg(feature = "benchmark-support")]
-    pub(crate) fn evaluate_setup<F>(&self, setup: &AkitaExpandedSetup<F>) -> Result<E, AkitaError>
-    where
-        F: Field + CanonicalEncoding,
-        E: ExtField<F> + MulBaseUnreduced<F>,
-    {
-        let _span = tracing::info_span!("relation_setup_scan").entered();
-        match self {
-            Self::Quotient { relation, scan } => {
-                Ok(relation.point.common_alpha_evaluation() * scan.evaluate_direct::<F>(setup)?)
-            }
-            Self::Reduced { scan, .. } => scan.evaluate_direct::<F>(setup),
-        }
-    }
-
-    #[cfg(feature = "benchmark-support")]
-    pub(crate) fn evaluate_structured<F>(&self) -> Result<E, AkitaError>
-    where
-        F: Field + CanonicalEncoding,
-        E: FpExtEncoding<F> + Ring + ExtField<F>,
-    {
-        match self {
-            Self::Quotient { relation, scan } => {
-                Self::quotient_structured_segments::<F>(relation, scan)
-                    .map(StructuredSegmentWeights::total)
-            }
-            Self::Reduced { relation, scan } => {
-                Self::reduced_structured_segments::<F>(relation, scan)
-                    .map(StructuredSegmentWeights::total)
-            }
-        }
-    }
-
     pub(crate) fn evaluate_quotient_tail<F>(&self) -> Result<E, AkitaError>
     where
         F: Field + CanonicalEncoding,
@@ -546,7 +511,7 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
     /// `s_Z·(segments_Z + c·S_A)`, where `S` is the setup scan, `S_A` its `A`
     /// share and `c` the common alpha factor (one on a reduced level), so the
     /// term carries `c` and `s_Z·c`.
-    fn into_parts<F>(
+    pub(crate) fn into_parts<F>(
         self,
         scales: &SegmentShiftScales<E>,
     ) -> Result<RelationWeightParts<E>, AkitaError>
@@ -593,19 +558,10 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
             },
         })
     }
-
-    #[cfg(feature = "benchmark-support")]
-    pub(crate) fn evaluate_relation_weight<F>(&self) -> Result<E, AkitaError>
-    where
-        F: Field + CanonicalEncoding,
-        E: FpExtEncoding<F> + Ring + ExtField<F>,
-    {
-        Ok(self.evaluate_structured::<F>()? + self.evaluate_quotient_tail::<F>()?)
-    }
 }
 
 /// A relation weight at a point with its setup contribution apart.
-pub struct RelationWeightParts<E: Field> {
+pub(crate) struct RelationWeightParts<E: Field> {
     /// The relation weight without its setup contribution.
     pub(crate) weight: E,
     /// The shifted segments' public weight without the setup's `A` share.
@@ -616,7 +572,7 @@ pub struct RelationWeightParts<E: Field> {
 
 /// A level's setup contribution: its scan, and the scales its sums enter
 /// the relation weight and the shifts with.
-pub struct SetupScanTerm<E: Field> {
+pub(crate) struct SetupScanTerm<E: Field> {
     pub(crate) scan: DirectScan<E>,
     pub(crate) split: ScanSplit,
     /// The scale of the scan's total in the relation weight.

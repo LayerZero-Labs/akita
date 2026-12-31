@@ -101,10 +101,28 @@ impl<E: Field> DirectScan<E> {
         F: Field + CanonicalEncoding,
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
-        let sums = evaluate_scans(&[(self, ScanSplit::Total)], setup)?;
-        sums.first()
-            .copied()
+        self.evaluate_split::<F>(setup, ScanSplit::Total)
             .map(ScanSums::total)
+    }
+
+    /// This scan's sums, split as `split` asks: the batch of one of
+    /// [`evaluate_scans`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`evaluate_scans`].
+    pub(crate) fn evaluate_split<F>(
+        &self,
+        setup: &AkitaExpandedSetup<F>,
+        split: ScanSplit,
+    ) -> Result<ScanSums<E>, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: ExtField<F> + MulBaseUnreduced<F>,
+    {
+        evaluate_scans(&[(self, split)], setup)?
+            .first()
+            .copied()
             .ok_or_else(|| AkitaError::Internal("a scan batch lost its scan".into()))
     }
 
@@ -132,13 +150,11 @@ impl<E: Field> DirectScan<E> {
         F: Field + CanonicalEncoding,
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
-        let sums = evaluate_scans(&[(self, ScanSplit::ARole)], setup)?;
-        sums.first()
-            .map(|sums| (sums.total(), sums.a_role))
-            .ok_or_else(|| AkitaError::Internal("a scan batch lost its scan".into()))
+        let sums = self.evaluate_split::<F>(setup, ScanSplit::ARole)?;
+        Ok((sums.total(), sums.a_role))
     }
 
-    fn prepare<'s, F>(
+    pub(super) fn prepare<'s, F>(
         &'s self,
         setup: &'s AkitaExpandedSetup<F>,
         split: ScanSplit,
@@ -238,13 +254,17 @@ where
 }
 
 /// Field elements of `F` in a [`SCAN_WINDOW_BYTES`] window.
+///
+/// The count is rounded down to a power of two, so the windows tile every
+/// power-of-two base ring dimension up to it whatever the field's size.
 fn scan_window_fields<F>() -> usize {
-    (SCAN_WINDOW_BYTES / std::mem::size_of::<F>().max(1)).max(1)
+    let fields = (SCAN_WINDOW_BYTES / std::mem::size_of::<F>().max(1)).max(1);
+    1 << fields.ilog2()
 }
 
 /// The sums of `scans` from one pass over the rings they read, in windows of
 /// `window_fields` field elements.
-fn evaluate_windows<E: Field>(
+pub(super) fn evaluate_windows<E: Field>(
     scans: &[&dyn RingRangeScan<E>],
     window_fields: usize,
 ) -> Result<Vec<ScanSums<E>>, AkitaError> {
@@ -744,9 +764,11 @@ where
     }
 }
 
-/// Base rings in one parallel scan job. At fp128/D64 this is 2 MiB of
-/// contiguous setup data. A batched pass evaluates each scan's rings of a
-/// window in ranges of at most this many rings.
+/// Most base rings one call of [`RingRangeScan::evaluate_rings`] sums: the
+/// bound on the terms of one range accumulator. A window, the parallel unit
+/// of a pass, holds at most this many rings of a scan whose base ring
+/// dimension is at least its field count over this; a scan with more rings
+/// in a window evaluates them in several ranges.
 pub(super) const SETUP_SCAN_JOB_RINGS: usize = 2048;
 
 /// Base rings whose weights a scan job assembles before contracting them.
