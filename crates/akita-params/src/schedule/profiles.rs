@@ -364,9 +364,7 @@ impl GroupCommitPhaseParams {
         Ok(())
     }
 
-    /// Validate that frozen exact block geometry matches `group.num_vars` and
-    /// that one block fits in the padded polynomial, so every commit path reads
-    /// the A matrix with the stride `positions_per_block * num_digits`.
+    /// Validate that frozen exact block geometry matches `group.num_vars`.
     pub fn validate_root_geometry(&self) -> Result<(), AkitaError> {
         let inner_ring_dimension = self.inner.matrix.ring_dimension();
         let alpha = inner_ring_dimension.trailing_zeros() as usize;
@@ -389,7 +387,6 @@ impl GroupCommitPhaseParams {
             || source_field_len.checked_next_power_of_two() != Some(expected_field_len)
             || self.blocks.positions_per_block == 0
             || !self.blocks.positions_per_block.is_power_of_two()
-            || self.blocks.positions_per_block > expected_field_len / inner_ring_dimension
             || self.blocks.live_blocks
                 != self
                     .blocks

@@ -307,6 +307,61 @@ fn signed_block_commit_matches_field_full_and_short_all_storage() {
 }
 
 #[test]
+fn dense_and_signed_commits_read_whole_a_rows_when_the_block_outruns_the_polynomial() {
+    use crate::commitment::{AcceptedReach, SignedBlocks};
+    let (setup, prepared) = prepared();
+    let backend = CpuBackend::<F, F>::for_arithmetic_tests();
+    let plan = plan();
+    let mut values = vec![0i8; 4 * D];
+    values[3 * D] = 1;
+    let matrix = setup
+        .expanded
+        .shared_matrix
+        .ring_view::<D>(plan.n_a, plan.num_positions_per_block)
+        .unwrap();
+    let expected = matrix
+        .rows()
+        .flat_map(|row| row[3].coeffs)
+        .collect::<Vec<_>>();
+
+    let dense =
+        DensePoly::from_field_evals(8, values.iter().map(|&v| F::from_i8(v)).collect::<Vec<_>>())
+            .unwrap();
+    let dense_refs: [&dyn CommitmentSource<F>; 1] = [&dense];
+    let dense_resolved = compile_commitment_request(
+        &plan,
+        &dense_refs,
+        &capabilities(vec![PolynomialType::Dense(DenseType::Coefficients)]),
+    )
+    .unwrap()
+    .materialize(None)
+    .unwrap();
+
+    let signed = SignedCommitSource(SignedBlocks::i8(&values, 8).unwrap());
+    let signed_refs: [&dyn CommitmentSource<F>; 1] = [&signed];
+    let signed_resolved = compile_commitment_request(
+        &plan,
+        &signed_refs,
+        &capabilities(vec![PolynomialType::Dense(DenseType::SignedBlocks)]),
+    )
+    .unwrap()
+    .materialize(Some(AcceptedReach {
+        modulus: (-F::from_u64(1)).to_u128_checked().unwrap() + 1,
+        centering_threshold: akita_params::field_modulus::<F>().unwrap() / 2,
+        negative_abs: None,
+        positive: None,
+    }))
+    .unwrap();
+
+    for resolved in [dense_resolved, signed_resolved] {
+        let actual = backend
+            .commit_resolved_inner_host::<D>(&prepared, &resolved, plan)
+            .unwrap();
+        assert_eq!(actual[0].coeffs(), expected.as_slice());
+    }
+}
+
+#[test]
 fn signed_block_dispatch_requires_accepted_reach_and_rejects_outside_bound() {
     use crate::commitment::{AcceptedReach, SignedBlocks};
     let (_setup, prepared) = prepared();
