@@ -92,23 +92,104 @@ fn greedy_shifts_bound_every_plane_on_random_responses() {
     }
 }
 
+/// The greedy shift by brute force: each lower plane tries every shift digit
+/// `t ∈ [−B/2, B/2)` on the carried values, keeps the first least square sum
+/// of balanced digits and carries; the top plane recenters on its rounded
+/// mean.
+fn brute_force_shift(z: &[i64], log_basis: u32, planes: usize) -> i128 {
+    let radix = 1i128 << log_basis;
+    let half = radix / 2;
+    let balanced = |value: i128| (value + half).rem_euclid(radix) - half;
+    let mut values: Vec<i128> = z.iter().map(|&value| i128::from(value)).collect();
+    let (mut shift, mut weight) = (0i128, 1i128);
+    for _ in 1..planes {
+        let energy = |digit: i128| -> i128 {
+            values
+                .iter()
+                .map(|&value| balanced(value + digit).pow(2))
+                .sum()
+        };
+        let digit = (-half..half)
+            .min_by_key(|&digit| (energy(digit), digit))
+            .unwrap();
+        for value in &mut values {
+            *value = (*value + digit - balanced(*value + digit)) / radix;
+        }
+        shift += weight * digit;
+        weight *= radix;
+    }
+    let count = values.len() as i128;
+    let sum: i128 = values.iter().sum();
+    shift - weight * (2 * sum + count).div_euclid(2 * count)
+}
+
+/// The histogram shift matches the brute-force minimizer at every radix a
+/// shipped response uses and past it, on adversarial residues (ties, every
+/// cell on one residue, the extremes of `i64`) and random responses, over
+/// more cells than one histogram task.
+#[test]
+fn choose_response_shift_matches_the_brute_force_minimizer() {
+    let mut rng = StdRng::seed_from_u64(0x4f52_4143_4c45);
+    for (log_basis, planes) in [
+        (1, 2),
+        (1, 9),
+        (2, 3),
+        (3, 2),
+        (3, 3),
+        (4, 2),
+        (4, 3),
+        (5, 2),
+        (6, 2),
+        (8, 2),
+        (8, 3),
+        (16, 2),
+        (16, 4),
+    ] {
+        let radix = 1i64 << log_basis;
+        let half = radix / 2;
+        let mut cases: Vec<Vec<i64>> = vec![
+            vec![half; 64],
+            vec![-half; 64],
+            (0..64).map(|i| i * radix + half).collect(),
+            (0..64)
+                .map(|i| if i % 2 == 0 { half - 1 } else { -half })
+                .collect(),
+            (0..64).map(|i| i % radix).collect(),
+            vec![i64::MAX, i64::MIN, 0, -1, 1],
+            vec![i64::MAX; 3],
+            vec![i64::MIN; 3],
+            vec![0],
+        ];
+        for spread in [1i64, 50, 70_000, 1 << 40] {
+            let center = rng.gen_range(-spread..=spread);
+            cases.push(
+                (0..48)
+                    .map(|_| center + rng.gen_range(-spread..=spread))
+                    .collect(),
+            );
+        }
+        let long: Vec<i64> = (0..(super::SHIFT_CHUNK as i64) * 2 + 77)
+            .map(|_| rng.gen_range(-9_000..=9_000))
+            .collect();
+        if log_basis <= 8 {
+            cases.push(long);
+        }
+        for z in cases {
+            assert_eq!(
+                choose_response_shift(&z, GadgetDigits::new(log_basis, planes)).unwrap(),
+                brute_force_shift(&z, log_basis, planes),
+                "radix 2^{log_basis}, {planes} planes, {} cells",
+                z.len()
+            );
+        }
+    }
+}
+
 #[test]
 fn choose_response_shift_refuses_what_it_cannot_shift() {
     assert!(choose_response_shift(&[1, 2], GadgetDigits::new(3, 1)).is_err());
     assert!(choose_response_shift::<i64>(&[], GadgetDigits::new(3, 2)).is_err());
     assert!(choose_response_shift(&[1], GadgetDigits::new(17, 2)).is_err());
-    // At radix 4, `i128::MAX` has balanced residue `−1` under the greedy
-    // digit `0`, and `i128::MIN` meets the digit `−1` that the residues
-    // `0, 1, 1` select: each carry leaves `i128`.
-    for z in [[i128::MAX, 0, 0], [i128::MIN, 1, 1]] {
-        assert!(
-            matches!(
-                choose_response_shift(&z, GadgetDigits::new(2, 2)),
-                Err(AkitaError::InvalidInput(_))
-            ),
-            "{z:?}"
-        );
-    }
 }
 
 // At two fold digits of radix 8 over `N = 512` cells and `Z_acc = 2^30`,
