@@ -315,7 +315,7 @@ fn incoming_width_guard_preserves_the_unpruned_complete_winner() {
             }
             attach_source_moments(&ctx, state, false, candidates).unwrap()
         };
-        let guarded = prune::level_candidates(&consumer_layout, true, generate()).unwrap();
+        let guarded = prune::level_candidates(&consumer_layout, true, generate(), false).unwrap();
         let guarded_schedules = guarded
             .iter()
             .map(|candidate| fixture.complete(&fixture.suffix(&candidate.params)))
@@ -332,7 +332,8 @@ fn incoming_width_guard_preserves_the_unpruned_complete_winner() {
         // For these single-chunk consumers, false disables only the incoming
         // width conjunct. Requiring one survivor proves every other dominance
         // condition holds, instead of merely exercising different widths.
-        let unguarded = prune::level_candidates(&consumer_layout, false, generate()).unwrap();
+        let unguarded =
+            prune::level_candidates(&consumer_layout, false, generate(), false).unwrap();
         assert_eq!(unguarded.len(), 1);
         assert_eq!(unguarded[0].params.blocks().positions_per_block, 4096);
         let wrong = fixture.complete(&fixture.suffix(&unguarded[0].params));
@@ -742,11 +743,13 @@ fn contracting_chunk_pruning_preserves_consumer_widths_in_both_orders() {
             aligned_lengths.len() > 1,
             "producer padding must depend on consumer width"
         );
-        let pruned = prune::level_candidates(&domain.opening_layout, true, candidates).unwrap();
+        let pruned =
+            prune::level_candidates(&domain.opening_layout, true, candidates, false).unwrap();
         assert_eq!(widths(&pruned), expected_widths);
         let mut reversed = generate();
         reversed.reverse();
-        let reversed = prune::level_candidates(&domain.opening_layout, true, reversed).unwrap();
+        let reversed =
+            prune::level_candidates(&domain.opening_layout, true, reversed, false).unwrap();
         let descriptors = |candidates: &[PlannedFoldCandidate]| {
             candidates
                 .iter()

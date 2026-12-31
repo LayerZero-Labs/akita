@@ -189,7 +189,6 @@ fn each_projected_l2_family_mirrors_a_shipped_family_and_adds_its_placement() {
             (projected_family.source_contract)().unwrap(),
             (shipped_family.source_contract)().unwrap()
         );
-        assert!(!projected_family.replayed_rows.is_empty());
         for row in projected_family.replayed_rows {
             assert!(projected_family.scalar_keys.contains(&row.key));
             assert!(shipped_family.scalar_keys.contains(&row.key), "{projected}");

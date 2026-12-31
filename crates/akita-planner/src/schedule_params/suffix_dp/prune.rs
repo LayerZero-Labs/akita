@@ -16,6 +16,7 @@ pub(super) fn level_candidates(
     opening_layout: &OpeningClaimsLayout,
     incoming_chunk_padding: bool,
     candidates: Vec<super::PlannedFoldCandidate>,
+    rounded: bool,
 ) -> Result<Vec<super::PlannedFoldCandidate>, AkitaError> {
     let mut frontier: Vec<LevelFrontierEntry> = Vec::new();
     for candidate in candidates {
@@ -85,11 +86,12 @@ pub(super) fn level_candidates(
                         || (best_candidate.params.blocks().positions_per_block
                             == candidate_entry.params.blocks().positions_per_block
                             && best_candidate.chunk_shape == candidate_entry.chunk_shape))
-                    && best_candidate.next_witness_len == candidate_entry.next_witness_len
                     && best_candidate.next_source_moment == candidate_entry.next_source_moment
-                    && best_candidate.next_projected == candidate_entry.next_projected
                     && best_loss == candidate_loss
-                    && {
+                    && successor_dominates(best_candidate, candidate_entry, rounded)
+                    && (best_candidate.next_projected != candidate_entry.next_projected
+                        || best_candidate.next_witness_len != candidate_entry.next_witness_len
+                        || {
                         // Descriptors only break exact coordinate ties. Cache
                         // them on demand; unequal costs need no serialization.
                         let (best_descriptor, candidate_descriptor): (&[u8], &[u8]) =
@@ -111,7 +113,8 @@ pub(super) fn level_candidates(
                             candidate,
                             candidate_descriptor,
                         )
-                    }
+                    })
+                    && pareto::canonical_dominates(best, &(), candidate, &())
             },
         );
     }
@@ -119,4 +122,154 @@ pub(super) fn level_candidates(
         .into_iter()
         .map(|(_, _, _, candidate)| candidate)
         .collect())
+}
+
+/// Extension seam: projected L2 norm check (#538). Whether `best`'s child
+/// state is at least as good as `candidate`'s for every suffix: the same
+/// witness length and projected-L2 ancestor, or, between two projected-L2
+/// forms of the every-level search (`rounded`), a witness no longer and no
+/// larger in bound or energy, with a pool-exhaustion horizon no shorter.
+/// The second is a heuristic of that search, which
+/// would otherwise keep a child state for nearly every form of a level: a
+/// shorter witness of smaller bounds is assumed to cost no more to fold or
+/// to end. The exact search of the shape it selects sizes every level again
+/// (`find_schedule_in_relation_order`).
+fn successor_dominates(
+    best: &super::PlannedFoldCandidate,
+    candidate: &super::PlannedFoldCandidate,
+    rounded: bool,
+) -> bool {
+    let (true, Some(best_ancestor), Some(candidate_ancestor)) =
+        (rounded, best.next_projected, candidate.next_projected)
+    else {
+        return best.next_projected == candidate.next_projected
+            && best.next_witness_len == candidate.next_witness_len;
+    };
+    if best_ancestor.horizon < candidate_ancestor.horizon {
+        return false;
+    }
+    match (best_ancestor.source, candidate_ancestor.source) {
+        (Some(best_source), Some(candidate_source)) => {
+            best.next_witness_len <= candidate.next_witness_len
+                && best_source.abs <= candidate_source.abs
+                && best_source.energy <= candidate_source.energy
+                && best_source.honest_energy <= candidate_source.honest_energy
+        }
+        (best_source, candidate_source) => {
+            best_source == candidate_source && best.next_witness_len == candidate.next_witness_len
+        }
+    }
+}
+
+/// Extension seam: projected L2 norm check (#538). The most projected-L2
+/// forms of one state the every-level search keeps per group
+/// ([`projected_beam`]).
+pub(super) const PROJECTED_BEAM_WIDTH: usize = 4;
+
+/// Extension seam: projected L2 norm check (#538). `candidates` with, for
+/// each payload and relation mode, and at the root for each padded direct
+/// setup capacity (which the policy's objective ranks first), only the
+/// projected-L2 forms on the Pareto front of the level's own proof bytes (at its smallest successor),
+/// the bits of its next witness (cells times the bits of their bound) and
+/// that witness's honest energy, at most `width` of them spread along the
+/// front; every digit-range
+/// candidate is kept. A heuristic of the every-level search: a form's cost
+/// is its own bytes and what folding its next witness costs, which grows
+/// with that witness's size, and the exact search of the selected shape
+/// sizes every level again.
+pub(super) fn projected_beam<T>(
+    policy: &crate::PlannerPolicy,
+    candidates: Vec<(T, super::PlannedFoldCandidate)>,
+    width: usize,
+    is_root_level: bool,
+) -> Result<Vec<(T, super::PlannedFoldCandidate)>, AkitaError> {
+    use std::collections::BTreeMap;
+    let field_bits = policy.decomposition.field_bits();
+    let challenge_bits = policy.challenge_field_bits()?;
+    let mut kept = Vec::new();
+    type Ranked<T> = (usize, u128, u128, Vec<u8>, T, super::PlannedFoldCandidate);
+    let mut groups: BTreeMap<(bool, bool, usize), Vec<Ranked<T>>> = BTreeMap::new();
+    for (tag, candidate) in candidates {
+        let Some(source) = candidate
+            .next_projected
+            .and_then(|ancestor| ancestor.source)
+        else {
+            kept.push((tag, candidate));
+            continue;
+        };
+        let params = &candidate.params;
+        let opening_layout = params.opening_layout_for_final_group(params.group())?;
+        let relation_geometry = params.relation_address_geometry(
+            &opening_layout,
+            policy.claim_ext_degree,
+            1,
+            candidate.next_witness_len,
+        )?;
+        // A form the projection has no plan for at the smallest successor
+        // takes no bytes, as in the guided search's bound.
+        let level_bytes = match candidate.checked_level.proof_shape(relation_geometry, None) {
+            Ok(shape) => shape.encoded_len(field_bits, challenge_bits)?,
+            Err(AkitaError::UnsupportedSchedule(_)) => 0,
+            Err(error) => return Err(error),
+        };
+        let cell_bits = u128::from(u64::BITS - source.abs.leading_zeros() + 1);
+        let witness_bits = (candidate.next_witness_len as u128).saturating_mul(cell_bits);
+        let group = (
+            params.payload_mode.is_compressed(),
+            params.ring_relation_mode.is_reduced_evaluation(),
+            if is_root_level {
+                akita_params::padded_setup_prefix_len(active_setup_field_len(
+                    params,
+                    &opening_layout,
+                )?)
+            } else {
+                0
+            },
+        );
+        let descriptor = params.canonical_descriptor_bytes();
+        groups.entry(group).or_default().push((
+            level_bytes,
+            witness_bits,
+            source.honest_energy,
+            descriptor,
+            tag,
+            candidate,
+        ));
+    }
+    for (_, mut group) in groups {
+        group.sort_by(|left, right| {
+            (left.0, left.1, left.2, &left.3).cmp(&(right.0, right.1, right.2, &right.3))
+        });
+        // Sorted by bytes, a form is on the front when no form before it
+        // has a witness no larger in bits and in honest energy.
+        let mut front: Vec<Ranked<T>> = Vec::new();
+        for form in group {
+            if !front
+                .iter()
+                .any(|kept| kept.1 <= form.1 && kept.2 <= form.2)
+            {
+                front.push(form);
+            }
+        }
+        // A front wider than `width` keeps `width` forms spread evenly
+        // along it by bytes, both ends included.
+        let len = front.len();
+        if len <= width || width < 2 {
+            kept.extend(
+                front
+                    .into_iter()
+                    .take(width.max(1).min(len))
+                    .map(|form| (form.4, form.5)),
+            );
+            continue;
+        }
+        let mut next = 0;
+        for (index, form) in front.into_iter().enumerate() {
+            if index * (width - 1) >= next * (len - 1) {
+                kept.push((form.4, form.5));
+                next += 1;
+            }
+        }
+    }
+    Ok(kept)
 }

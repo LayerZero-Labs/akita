@@ -646,14 +646,14 @@ fn a_compressed_level_refuses_a_form_whose_b_image_outgrows_the_ladder() {
     assert!(ladder(eight, 2).is_none());
 }
 
-/// A level reading a projected-L2 witness keeps the forms that lengthen it:
-/// before the terminal, a longer witness of a smaller bound can cost less.
-/// At fold 5 of the dense fp128 plan at `2^26`, which reads the 63,488 cells
-/// of a direct level opened at radix `2^8`, the forms at `d_B = d_D = 64`
-/// emit a witness at least as long; reading balanced digits of the same
-/// radix, every form shortens it.
+/// A level reading a projected-L2 witness, like one reading balanced digits,
+/// keeps only the forms that shorten it. At fold 5 of the dense fp128 plan
+/// at `2^26`, which reads the 63,488 cells of a direct level opened at radix
+/// `2^8`, the forms at `d_B = d_D = 64` reading balanced digits all shorten
+/// the witness, and those reading a projected-L2 witness, which lengthen it,
+/// are refused.
 #[test]
-fn a_level_reading_a_projected_witness_keeps_the_forms_that_lengthen_it() {
+fn a_level_reading_a_projected_witness_keeps_only_the_forms_that_shorten_it() {
     if !crate::projected_l2_build() {
         return;
     }
@@ -672,7 +672,7 @@ fn a_level_reading_a_projected_witness_keeps_the_forms_that_lengthen_it() {
         source,
         log_basis_inner: 8,
         log_basis_open: 4,
-        projected_l2_offer: Some(crate::schedule_params::ProjectedL2Offer::Every),
+        projected_l2_offer: Some(crate::schedule_params::ProjectedL2Offer::EVERY_LEVEL),
         ..level_request(&policy, 5, LEN, None)
     };
     let lengths = |source| {
@@ -687,10 +687,62 @@ fn a_level_reading_a_projected_witness_keeps_the_forms_that_lengthen_it() {
         honest_energy: 1_211_313_970,
     });
     assert!(
-        projected_source.iter().any(|&next| next >= LEN),
+        projected_source.iter().all(|&next| next < LEN),
         "{projected_source:?}"
     );
     let balanced = lengths(crate::InnerBasisSource::BalancedDigits { log_basis: 8 });
     assert!(!balanced.is_empty());
     assert!(balanced.iter().all(|&next| next < LEN), "{balanced:?}");
+}
+
+/// A compressed level's B and D images feed the compression ladder, which
+/// the Fp64 modulus refuses at ring 32: the Fp64 request at `d_B = d_D = 32`
+/// has no projected-L2 forms on a compressed payload, and some on a raw one.
+#[test]
+fn a_compressed_fp64_level_at_ring_32_has_no_projected_forms() {
+    use akita_config::proof_optimized::fp64;
+    if !crate::projected_l2_build() {
+        return;
+    }
+    let mut policy = policy_of::<fp64::Dense>(ChunkedWitnessCfg::default_non_chunked());
+    let with_32 = |dims: &'static [usize]| -> &'static [usize] {
+        let mut dims = dims.to_vec();
+        dims.push(32);
+        dims.sort_unstable();
+        dims.dedup();
+        Vec::leak(dims)
+    };
+    let rings = &mut policy.ring_dimension_schedule;
+    rings.potential_b_dimensions = with_32(rings.potential_b_dimensions);
+    rings.potential_d_dimensions = with_32(rings.potential_d_dimensions);
+    policy.sis_table_digest = policy.ring_dimension_schedule.sis_table_digest();
+    let placement = ProjectedL2Placement {
+        levels: ProjectedL2Levels::Every,
+        outer_opening_ring_dims: &[32],
+        opening_basis_range: (3, 6),
+    };
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
+    policy.projected_l2 = Some(placement);
+    assert!(
+        CompressionChainPlan::try_for_image(policy.sis_modulus_profile, 1, 32)
+            .unwrap()
+            .is_none()
+    );
+    let request = |payload_mode| RecursiveCandidateRequest {
+        payload_mode,
+        opening: PlannerOpeningCandidate::evaluation_trace(
+            fp64::Dense::ring_challenge_config(64).unwrap(),
+        ),
+        dimensions: CommitmentRingDims {
+            inner: 64,
+            outer: 32,
+            opening: 32,
+        },
+        log_basis_open: 5,
+        ..level_request(&policy, 1, 1 << 20, None)
+    };
+    assert!(planned_forms(request(CommitmentPayloadMode::Compressed)).is_empty());
+    assert!(!planned_forms(request(CommitmentPayloadMode::Raw)).is_empty());
 }

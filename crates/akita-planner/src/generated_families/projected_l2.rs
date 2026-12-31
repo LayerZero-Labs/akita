@@ -2,8 +2,10 @@
 //! projected-L2 schedule set ([`super::ScheduleArtifactSet::ProjectedL2`]) and
 //! the level-by-level shapes their rows replay.
 //!
-//! The every-level search does not yet finish at these sizes, so each row is
-//! planned by replaying its shape through the planner and its audit
+//! The every-level search, a heuristic one, plans the 64-bit dense row: a
+//! schedule projected-L2 at every fold level, root included. Each 128-bit
+//! row, whose shape below takes fewer proof bytes than the search's pick, is
+//! planned by replaying that shape through the planner and its audit
 //! ([`crate::find_schedule_replaying`]) under its family's policy: every
 //! replayed fold takes its projected-L2 form, and the terminal follows the
 //! last replayed level on `d_A = 64`. The tables are the one copy of these
@@ -49,10 +51,10 @@ const fn level_on(
         log_basis_open,
         log_basis_inner: None,
         response_digits,
+        challenge_filter: Some(challenge_filter),
         dimensions,
         positions_per_block: Some(positions_per_block),
         opening,
-        challenge_filter,
         payload_mode,
     }
 }
@@ -174,67 +176,6 @@ pub const ONE_HOT_LEVELS: [ReplayLevel; 5] = [
     level_on(8, Direct, rings_of(64, 32, 32), 512, Trace, Certified, Raw),
 ];
 
-/// The 64-bit dense shape at `2^26` from fold 1, after the root its policy
-/// plans without a placement ([`ReplayRoot::PolicyRoot`]). Its row's family
-/// is [`Fp64DenseProjectedL2`], and its bytes and setup are in the set's
-/// snapshot.
-pub const FP64_DENSE_LEVELS: [ReplayLevel; 6] = [
-    level_on(
-        4,
-        digit_norm(2, 5),
-        rings_of(512, 256, 64),
-        1024,
-        Packed(128),
-        Unfiltered,
-        Compressed,
-    ),
-    level_on(
-        4,
-        digit_norm(2, 4),
-        rings_of(256, 64, 64),
-        512,
-        Packed(128),
-        Certified,
-        Compressed,
-    ),
-    level_on(
-        5,
-        digit_norm(2, 5),
-        rings_of(128, 64, 64),
-        512,
-        Trace,
-        Certified,
-        Compressed,
-    ),
-    level_on(
-        6,
-        digit_norm(2, 5),
-        rings_of(64, 32, 32),
-        512,
-        Trace,
-        Certified,
-        Raw,
-    ),
-    level_on(
-        6,
-        digit_norm(2, 5),
-        rings_of(64, 32, 32),
-        256,
-        Trace,
-        Certified,
-        Raw,
-    ),
-    level_on(
-        6,
-        digit_norm(2, 5),
-        rings_of(64, 32, 32),
-        256,
-        Trace,
-        Certified,
-        Raw,
-    ),
-];
-
 /// The replay of `levels` after `root`, the terminal on `d_A = 64`.
 const fn replay(root: ReplayRoot, levels: &'static [ReplayLevel]) -> ProjectedL2Replay<'static> {
     ProjectedL2Replay {
@@ -251,10 +192,6 @@ pub const DENSE_REPLAY: ProjectedL2Replay<'static> = replay(ReplayRoot::Replayed
 pub const ONE_HOT_REPLAY: ProjectedL2Replay<'static> =
     replay(ReplayRoot::Replayed, &ONE_HOT_LEVELS);
 
-/// The replay of [`FP64_DENSE_LEVELS`] after the policy's root.
-pub const FP64_DENSE_REPLAY: ProjectedL2Replay<'static> =
-    replay(ReplayRoot::PolicyRoot, &FP64_DENSE_LEVELS);
-
 const DENSE_KEY: PolynomialGroupLayout = PolynomialGroupLayout::singleton(26);
 const ONE_HOT_KEY: PolynomialGroupLayout = PolynomialGroupLayout::singleton(30);
 
@@ -268,13 +205,9 @@ const ONE_HOT_ROWS: &[ReplayedRow] = &[ReplayedRow {
     replay: ONE_HOT_REPLAY,
 }];
 
-const FP64_DENSE_ROWS: &[ReplayedRow] = &[ReplayedRow {
-    key: DENSE_KEY,
-    replay: FP64_DENSE_REPLAY,
-}];
-
-/// Every family of the projected-L2 schedule set, each row replayed. Each is
-/// generated without `dev-protocol`, priced for the current wire format.
+/// Every family of the projected-L2 schedule set: the 128-bit rows replayed,
+/// the 64-bit row searched. Each is generated without `dev-protocol`, priced
+/// for the current wire format.
 pub const PROJECTED_L2_GENERATED_FAMILIES: &[GeneratedFamily] = &[
     family_row!(
         &[DENSE_KEY],
@@ -294,7 +227,6 @@ pub const PROJECTED_L2_GENERATED_FAMILIES: &[GeneratedFamily] = &[
         &[DENSE_KEY],
         Fp64DenseProjectedL2,
         no_grouped_requests,
-        ChunkedWitnessCfg::default_non_chunked(),
-        replayed_rows = FP64_DENSE_ROWS
+        ChunkedWitnessCfg::default_non_chunked()
     ),
 ];
