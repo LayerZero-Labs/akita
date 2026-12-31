@@ -41,7 +41,8 @@ fn packed_direct_matches_row_fallback_with_d_offset() {
     let alpha_pows = scalar_powers(test_scalar(3), TEST_D);
     let expected = scan
         .evaluate_direct_by_rows::<F>(&setup, &alpha_pows, &alpha_pows, &alpha_pows, TEST_D)
-        .unwrap();
+        .unwrap()
+        .total;
     let got = scan.evaluate_direct::<F>(&setup).unwrap();
     assert_eq!(got, expected);
 }
@@ -105,7 +106,8 @@ fn multi_group_packed_direct_matches_row_fallback() {
     let alpha_pows = scalar_powers(test_scalar(3), TEST_D);
     let expected = scan
         .evaluate_direct_by_rows::<F>(&setup, &alpha_pows, &alpha_pows, &alpha_pows, TEST_D)
-        .unwrap();
+        .unwrap()
+        .total;
     let got = scan.evaluate_direct::<F>(&setup).unwrap();
     assert_eq!(got, expected);
 }
@@ -160,7 +162,8 @@ fn packed_direct_matches_row_fallback_with_nested_role_dims() {
     let alpha_pows_d = scalar_powers(alpha, D_D);
     let expected = scan
         .evaluate_direct_by_rows::<F>(&setup, &alpha_pows_a, &alpha_pows_b, &alpha_pows_d, D)
-        .unwrap();
+        .unwrap()
+        .total;
     let got = scan.evaluate_direct::<F>(&setup).unwrap();
     assert_eq!(got, expected);
 }
@@ -219,7 +222,8 @@ fn packed_direct_accepts_d_footprint_at_nested_d_d() {
     let alpha_pows_d = scalar_powers(alpha, D_D);
     let expected = scan
         .evaluate_direct_by_rows::<F>(&setup, &alpha_pows_a, &alpha_pows_b, &alpha_pows_d, D_A)
-        .unwrap();
+        .unwrap()
+        .total;
     let got = scan.evaluate_direct::<F>(&setup).unwrap();
     assert_eq!(got, expected);
 }

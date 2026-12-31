@@ -983,8 +983,9 @@ pub(crate) use witness_build::CpuCommitmentMaterialHandle;
 #[cfg(test)]
 pub(crate) use witness_build::{cpu_recursive_witness_build, RingRelationWitness};
 pub(crate) use witness_build::{
-    decompose_response_planes, CpuCommitmentMaterial, CpuRecursiveWitnessAssemblyState,
-    OpaqueCompressionState, OpaqueInnerRelationState, PreparedOpeningWitness,
+    decompose_response_planes, response_planes_fit_i8, CpuCommitmentMaterial,
+    CpuRecursiveWitnessAssemblyState, OpaqueCompressionState, OpaqueInnerRelationState,
+    PreparedOpeningWitness,
 };
 #[cfg(test)]
 pub(crate) use witness_build::{

@@ -1,9 +1,25 @@
+use super::super::test_oracle::OracleSums;
 use super::super::test_oracle_weights::{
     setup_e_col_weights, setup_t_col_weights, setup_z_col_weights, RoleLaneSpec, RoleLaneWeighting,
 };
 use super::*;
 use akita_algebra::offset_eq::OffsetEqWindow;
 use jolt_field::{ExtField, MulBaseUnreduced, Ring};
+
+/// The `A`-split scan returns an independent oracle's total and `A`-row
+/// share, and its total is [`DirectScan::evaluate_direct`].
+fn assert_a_role_split<E>(
+    scan: &DirectScan<E>,
+    setup: &AkitaExpandedSetup<F>,
+    expected: OracleSums<E>,
+) where
+    E: ExtField<F> + MulBaseUnreduced<F>,
+{
+    let (total, a_role) = scan.evaluate_direct_with_a_role::<F>(setup).unwrap();
+    assert_eq!(OracleSums { total, a_role }, expected);
+    assert_eq!(total, scan.evaluate_direct::<F>(setup).unwrap());
+    assert!(!a_role.is_zero() && a_role != total);
+}
 
 fn literal_terminal_functional<E: Field>(point: &[E], dimension: usize, alpha: E) -> Vec<E> {
     assert_eq!(point.len(), dimension.trailing_zeros() as usize);
@@ -99,11 +115,12 @@ pub(super) fn reduced_direct_literal_oracle<E>(
     row_weights: &[E],
     coefficient_point: &[E],
     alpha: E,
-) -> E
+) -> OracleSums<E>
 where
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     let mut evaluation = E::zero();
+    let mut a_role = E::zero();
     let row_families = akita_params::RelationWitnessGeometry::for_level(
         &inputs.level_params,
         &inputs.opening_batch,
@@ -214,7 +231,7 @@ where
             for (column, &column_weight) in z_weights.iter().enumerate() {
                 let ring = &a_view.row_flat(row).unwrap()
                     [column * group.role_dims().d_a()..(column + 1) * group.role_dims().d_a()];
-                evaluation += row_weights[group_input.a_row_start + row]
+                a_role += row_weights[group_input.a_row_start + row]
                     * column_weight
                     * literal_ring_dot(ring, &a_functional);
             }
@@ -241,7 +258,10 @@ where
         d_column_start += e_weights.len();
     }
     assert_eq!(d_column_start, plan.d_physical_cols());
-    evaluation
+    OracleSums {
+        total: evaluation + a_role,
+        a_role,
+    }
 }
 
 #[test]
@@ -313,11 +333,12 @@ fn multi_group_packed_direct_matches_row_fallback_with_nested_role_dims() {
     let alpha_pows_a = scalar_powers(alpha, D_A);
     let alpha_pows_b = scalar_powers(alpha, D_B);
     let alpha_pows_d = scalar_powers(alpha, D_D);
-    let expected = scan
+    let oracle = scan
         .evaluate_direct_by_rows::<F>(&setup, &alpha_pows_a, &alpha_pows_b, &alpha_pows_d, D_A)
         .unwrap();
     let got = scan.evaluate_direct::<F>(&setup).unwrap();
-    assert_eq!(got, expected);
+    assert_eq!(got, oracle.total);
+    assert_a_role_split(&scan, &setup, oracle);
 
     let a_functional: std::sync::Arc<[F]> = akita_algebra::ring::terminal_residue_kernel(
         &(0..D_A)
@@ -382,7 +403,8 @@ fn multi_group_packed_direct_matches_row_fallback_with_nested_role_dims() {
             &projected_functional,
             D_A,
         )
-        .unwrap();
+        .unwrap()
+        .total;
     assert_eq!(scan.evaluate_direct::<F>(&setup).unwrap(), reduced_expected);
 }
 
@@ -450,7 +472,7 @@ fn reduced_fused_scan_matches_dense_rows_for_mixed_dimensions_and_chunks() {
         &d_role.functional
     ));
     assert!(std::sync::Arc::ptr_eq(&b_role.equality, &d_role.equality));
-    let expected = reduced_direct_literal_oracle(
+    let oracle = reduced_direct_literal_oracle(
         plan,
         &setup,
         &inputs,
@@ -461,7 +483,8 @@ fn reduced_fused_scan_matches_dense_rows_for_mixed_dimensions_and_chunks() {
         &coefficient_point,
         test_scalar(7),
     );
-    assert_eq!(scan.evaluate_direct::<F>(&setup).unwrap(), expected);
+    assert_eq!(scan.evaluate_direct::<F>(&setup).unwrap(), oracle.total);
+    assert_a_role_split(&scan, &setup, oracle);
 }
 
 #[test]
@@ -515,20 +538,19 @@ fn reduced_fused_scan_matches_independent_heterogeneous_two_group_oracle() {
                 .collect(),
         ),
     );
-    assert_eq!(
-        scan.evaluate_direct::<F>(&setup).unwrap(),
-        reduced_direct_literal_oracle(
-            plan,
-            &setup,
-            &inputs,
-            &groups,
-            &witness_layout,
-            &fold_gadget,
-            &inputs.eq_tau1,
-            &coefficient_point,
-            alpha,
-        )
+    let oracle = reduced_direct_literal_oracle(
+        plan,
+        &setup,
+        &inputs,
+        &groups,
+        &witness_layout,
+        &fold_gadget,
+        &inputs.eq_tau1,
+        &coefficient_point,
+        alpha,
     );
+    assert_eq!(scan.evaluate_direct::<F>(&setup).unwrap(), oracle.total);
+    assert_a_role_split(&scan, &setup, oracle);
 }
 
 #[test]
@@ -592,20 +614,19 @@ fn reduced_fused_scan_matches_independent_oracle_over_extension_field() {
                 .collect(),
         ),
     );
-    assert_eq!(
-        scan.evaluate_direct::<F>(&setup).unwrap(),
-        reduced_direct_literal_oracle(
-            plan,
-            &setup,
-            &inputs,
-            &groups,
-            &layout,
-            &fold_gadget,
-            &row_weights,
-            &coefficient_point,
-            alpha,
-        )
+    let oracle = reduced_direct_literal_oracle(
+        plan,
+        &setup,
+        &inputs,
+        &groups,
+        &layout,
+        &fold_gadget,
+        &row_weights,
+        &coefficient_point,
+        alpha,
     );
+    assert_eq!(scan.evaluate_direct::<F>(&setup).unwrap(), oracle.total);
+    assert_a_role_split(&scan, &setup, oracle);
 }
 
 #[test]
@@ -1189,6 +1210,19 @@ fn single_group_streaming_matches_stored_reference_and_refuses_oob_segment() {
             .expect("single-group streaming scan"),
         ref_eval
     );
+    let alpha = test_scalar(3);
+    let oracle = scan
+        .evaluate_direct_by_rows::<F>(
+            &full_setup,
+            &scalar_powers(alpha, role_dims.d_a()),
+            &scalar_powers(alpha, role_dims.d_b()),
+            &scalar_powers(alpha, role_dims.d_d()),
+            role_dims.d_a(),
+        )
+        .unwrap();
+    assert_eq!(oracle.total, ref_eval);
+    assert_a_role_split(&scan, &stream_setup, oracle);
+    assert_a_role_split(&scan, &full_setup, oracle);
 
     // Out-of-range segment must be refused on single-group materialized and streaming paths.
     let saved_hi = scan.partitions[0].segments.last().expect("segment").hi;

@@ -1,15 +1,21 @@
 use akita_types::PairedFieldPages;
 use jolt_field::{CanonicalEncoding, Field, MulBaseUnreduced, Zero};
 
+/// `(Σ_r weights[r]·⟨ring_r, powers⟩, Σ_r a_weights[r]·⟨ring_r, powers⟩)`
+/// over the rings of at most two page-aligned pages, with the pages derived
+/// once and each ring's evaluation shared by both sums. Without `a_weights`
+/// the second sum is zero.
+///
 /// The caller has validated the power table and computed one weight per
-/// complete ring in at most two page-aligned pages.
+/// complete ring, in each slice given.
 pub(super) fn contract<F, E, const D: usize>(
     generator: &PairedFieldPages<F>,
     first_page: usize,
     rings_per_page: usize,
     powers: &[E],
     weights: &[E],
-) -> E
+    a_weights: Option<&[E]>,
+) -> (E, E)
 where
     F: Field + CanonicalEncoding,
     E: MulBaseUnreduced<F>,
@@ -21,24 +27,27 @@ where
     ];
     let mut dots = [E::Product::zero(), E::Product::zero()];
     let mut live = [false; 2];
+    let a_weight = |ring: usize| a_weights.map_or_else(E::zero, |a| a[ring]);
     let mut sum = E::zero();
+    let mut a_sum = E::zero();
     generator.visit(pages, |lane, index, value| {
         // Rejection advances neither the coefficient nor its power.
         let col = index % D;
         let ring = lane * rings_per_page + index / D;
         if col == 0 {
-            live[lane] = !weights[ring].is_zero();
+            live[lane] = !weights[ring].is_zero() || !a_weight(ring).is_zero();
         }
         if !live[lane] {
             return;
         }
         dots[lane] += powers[col].mul_base_unreduced(value);
         if col + 1 == D {
-            let dot = std::mem::replace(&mut dots[lane], E::Product::zero());
-            sum += weights[ring] * E::reduce_product(dot);
+            let dot = E::reduce_product(std::mem::replace(&mut dots[lane], E::Product::zero()));
+            sum += weights[ring] * dot;
+            a_sum += a_weight(ring) * dot;
         }
     });
-    sum
+    (sum, a_sum)
 }
 
 #[cfg(test)]
@@ -73,6 +82,7 @@ mod tests {
         let rings_per_page = page_size / D;
         let powers = akita_algebra::ring::scalar_powers(E::new(F::from_u64(5), F::from_u64(7)), D);
         for rings in [1, rings_per_page, rings_per_page + 1, 2 * rings_per_page] {
+            // Zero weights in either slice, in both and in neither.
             let weights = (0..rings)
                 .map(|i| {
                     if i % 5 == 2 {
@@ -82,21 +92,43 @@ mod tests {
                     }
                 })
                 .collect::<Vec<_>>();
+            let a_weights = (0..rings)
+                .map(|i| {
+                    if i % 3 == 0 {
+                        E::zero()
+                    } else {
+                        E::from_u64((7 * i + 3) as u64)
+                    }
+                })
+                .collect::<Vec<_>>();
             let mut stored = vec![F::zero(); rings * D];
             akita_types::derive_public_matrix_range(255 * page_size, &mut stored, &seed).unwrap();
-            let expected = stored
-                .chunks_exact(D)
-                .zip(&weights)
-                .fold(E::zero(), |acc, (row, w)| {
-                    let dot = row
-                        .iter()
-                        .zip(&powers)
-                        .fold(E::zero(), |s, (&x, &p)| s + E::lift_base(x) * p);
-                    acc + *w * dot
-                });
+            let oracle = |weights: &[E]| {
+                stored
+                    .chunks_exact(D)
+                    .zip(weights)
+                    .fold(E::zero(), |acc, (row, w)| {
+                        let dot = row
+                            .iter()
+                            .zip(&powers)
+                            .fold(E::zero(), |s, (&x, &p)| s + E::lift_base(x) * p);
+                        acc + *w * dot
+                    })
+            };
             assert_eq!(
-                contract::<F, E, D>(&generator, 255, rings_per_page, &powers, &weights),
-                expected
+                contract::<F, E, D>(&generator, 255, rings_per_page, &powers, &weights, None),
+                (oracle(&weights), E::zero())
+            );
+            assert_eq!(
+                contract::<F, E, D>(
+                    &generator,
+                    255,
+                    rings_per_page,
+                    &powers,
+                    &weights,
+                    Some(&a_weights),
+                ),
+                (oracle(&weights), oracle(&a_weights))
             );
         }
     }

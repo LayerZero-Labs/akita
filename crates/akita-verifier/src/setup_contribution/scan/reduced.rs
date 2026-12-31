@@ -8,12 +8,14 @@ use jolt_field::Unreduced;
 /// separate classes and need no alternate scan implementation.
 struct ReducedFunctionalClass<'a, E> {
     functional: &'a [E],
+    /// A power of two, validated by [`reduced_functional_classes`].
     ratio: usize,
 }
 
 impl<'a, E> ReducedFunctionalClass<'a, E> {
     fn chunk<const D: usize>(&self, base_idx: usize) -> Result<&'a [E], AkitaError> {
-        let chunk = base_idx % self.ratio;
+        // `ratio` is a power of two, so the mask is the remainder.
+        let chunk = base_idx & (self.ratio - 1);
         let start = chunk.checked_mul(D).ok_or_else(|| {
             AkitaError::InvalidSetup("coefficient functional offset overflow".into())
         })?;
@@ -30,7 +32,9 @@ struct ReducedScanGroup<'a, E> {
     e: &'a [E],
     t: &'a [E],
     z: &'a [E],
-    role_ratios: [usize; 3],
+    /// `log2` of each role's power-of-two projection ratio: a base ring's
+    /// role ring is its index shifted right by it.
+    role_shifts: [u32; 3],
     role_classes: [usize; 3],
 }
 
@@ -45,7 +49,8 @@ pub(super) fn evaluate_groups_reduced<F, E, const BASE_D: usize>(
     required: usize,
     weights: &[ReducedDirectScanWeights<E>],
     partitions: &[GroupScanPartition<E>],
-) -> Result<E, AkitaError>
+    split: ScanSplit,
+) -> Result<ScanSums<E>, AkitaError>
 where
     F: Field,
     E: ExtField<F> + MulBaseUnreduced<F>,
@@ -77,7 +82,7 @@ where
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            return evaluate_weighted_scan(plan, setup_view, class.functional, &groups);
+            return evaluate_weighted_scan(plan, setup_view, class.functional, &groups, split);
         }
     }
     if E::SUM_IS_EXACT {
@@ -88,6 +93,7 @@ where
             &functional_classes,
             &scan_groups,
             partitions,
+            split,
         )
     } else {
         evaluate_groups_reduced_with::<F, _, BASE_D, CanonicalProductSum<E>>(
@@ -97,6 +103,7 @@ where
             &functional_classes,
             &scan_groups,
             partitions,
+            split,
         )
     }
 }
@@ -153,7 +160,7 @@ fn reduced_functional_classes<'a, E: Field, const BASE_D: usize>(
             e: &direct.weights.e,
             t: &direct.weights.t,
             z: &direct.weights.z,
-            role_ratios: ratios,
+            role_shifts: ratios.map(usize::trailing_zeros),
             role_classes: group_classes,
         });
     }
@@ -167,7 +174,8 @@ fn evaluate_groups_reduced_with<F, E, const BASE_D: usize, A>(
     functional_classes: &[ReducedFunctionalClass<'_, E>],
     scan_groups: &[ReducedScanGroup<'_, E>],
     partitions: &[GroupScanPartition<E>],
-) -> Result<E, AkitaError>
+    split: ScanSplit,
+) -> Result<ScanSums<E>, AkitaError>
 where
     F: Field,
     E: ExtField<F> + MulBaseUnreduced<F>,
@@ -187,7 +195,7 @@ where
     let num_jobs = required.div_ceil(job_rings);
     cfg_try_fold_reduce!(
         0..num_jobs,
-        E::zero,
+        ScanSums::zero,
         |acc, job| {
             let lo = job.checked_mul(job_rings).ok_or(AkitaError::InvalidProof)?;
             let hi = lo
@@ -203,10 +211,19 @@ where
                         .partition_point(|segment| segment.hi <= lo)
                 })
                 .collect::<Vec<_>>();
-            let mut class_scalars = (0..functional_classes.len())
-                .map(|_| A::zero())
-                .collect::<Vec<_>>();
+            let new_scalars = || {
+                (0..functional_classes.len())
+                    .map(|_| A::zero())
+                    .collect::<Vec<_>>()
+            };
+            let mut class_scalars = new_scalars();
+            // The `A` scalars of a split scan, by class.
+            let mut a_class_scalars = match split {
+                ScanSplit::Total => None,
+                ScanSplit::ARole => Some(new_scalars()),
+            };
             let mut term = A::zero();
+            let mut a_term = A::zero();
             for (offset, ring) in setup.iter().enumerate() {
                 let base_idx = lo.checked_add(offset).ok_or(AkitaError::InvalidProof)?;
                 for ((partition, direct), cursor) in
@@ -225,20 +242,46 @@ where
                     if base_idx < segment.lo || base_idx >= segment.hi {
                         continue;
                     }
-                    add_reduced_functional_products(base_idx, segment, direct, &mut class_scalars)?;
+                    add_reduced_functional_products(
+                        base_idx,
+                        segment,
+                        direct,
+                        &mut class_scalars,
+                        a_class_scalars.as_deref_mut(),
+                    )?;
                 }
-                for (class, scalar) in functional_classes.iter().zip(&mut class_scalars) {
+                for (index, (class, scalar)) in functional_classes
+                    .iter()
+                    .zip(&mut class_scalars)
+                    .enumerate()
+                {
                     let scalar = std::mem::replace(scalar, A::zero()).finish();
+                    let a_scalar = match a_class_scalars.as_deref_mut() {
+                        Some(a_scalars) => std::mem::replace(
+                            a_scalars.get_mut(index).ok_or(AkitaError::InvalidProof)?,
+                            A::zero(),
+                        )
+                        .finish(),
+                        None => E::zero(),
+                    };
+                    if scalar.is_zero() && a_scalar.is_zero() {
+                        continue;
+                    }
+                    let functional = class.chunk::<BASE_D>(base_idx)?;
+                    let dot = MulBaseUnreduced::dot_base(functional, ring.coefficients());
                     if !scalar.is_zero() {
-                        let functional = class.chunk::<BASE_D>(base_idx)?;
-                        term.add_product(
-                            MulBaseUnreduced::dot_base(functional, ring.coefficients()),
-                            scalar,
-                        );
+                        term.add_product(dot, scalar);
+                    }
+                    if !a_scalar.is_zero() {
+                        a_term.add_product(dot, a_scalar);
                     }
                 }
             }
-            Ok(acc + term.finish())
+            Ok(acc
+                + ScanSums {
+                    rest: term.finish(),
+                    a_role: a_term.finish(),
+                })
         },
         |lhs, rhs| Ok(lhs + rhs)
     )
@@ -250,15 +293,16 @@ fn add_reduced_functional_products<E, A>(
     segment: &GroupSetupSegment<E>,
     group: &ReducedScanGroup<'_, E>,
     output: &mut [A],
+    a_output: Option<&mut [A]>,
 ) -> Result<(), AkitaError>
 where
     E: Field + Unreduced,
     A: ProductSum<E>,
 {
-    let [a_ratio, b_ratio, d_ratio] = group.role_ratios;
+    let [a_shift, b_shift, d_shift] = group.role_shifts;
     let [a_class, b_class, d_class] = group.role_classes;
     if segment.has_d {
-        let role_idx = projected_role_index(base_idx, d_ratio)?;
+        let role_idx = base_idx >> d_shift;
         let eq_idx = role_idx
             .checked_sub(segment.d_start_abs)
             .ok_or(AkitaError::InvalidProof)?;
@@ -269,7 +313,7 @@ where
             .add_product(segment.d_weight, equality);
     }
     if segment.has_b {
-        let role_idx = projected_role_index(base_idx, b_ratio)?;
+        let role_idx = base_idx >> b_shift;
         let local = role_idx
             .checked_sub(segment.b_start_abs)
             .ok_or(AkitaError::InvalidProof)?;
@@ -285,26 +329,18 @@ where
         }
     }
     if segment.has_a {
-        let role_idx = projected_role_index(base_idx, a_ratio)?;
+        let role_idx = base_idx >> a_shift;
         let eq_idx = role_idx
             .checked_sub(segment.a_start_abs)
             .ok_or(AkitaError::InvalidProof)?;
         let equality = *group.z.get(eq_idx).ok_or(AkitaError::InvalidProof)?;
-        output
+        a_output
+            .unwrap_or(output)
             .get_mut(a_class)
             .ok_or(AkitaError::InvalidProof)?
             .add_product(segment.a_row_weight, equality);
     }
     Ok(())
-}
-
-fn projected_role_index(base_idx: usize, ratio: usize) -> Result<usize, AkitaError> {
-    if !ratio.is_power_of_two() {
-        return Err(AkitaError::InvalidSetup(
-            "setup role projection ratio must be a power of two".into(),
-        ));
-    }
-    Ok(base_idx / ratio)
 }
 
 #[cfg(test)]

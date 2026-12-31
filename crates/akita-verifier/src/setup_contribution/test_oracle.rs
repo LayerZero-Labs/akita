@@ -1,7 +1,16 @@
 use super::*;
 
+/// A test oracle's setup contribution and its `A` rows' share of it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OracleSums<E> {
+    pub(crate) total: E,
+    pub(crate) a_role: E,
+}
+
 impl<E: Field> DirectScan<E> {
-    /// Row-by-row reference evaluation of this scan, for tests.
+    /// Row-by-row reference evaluation of this scan, for tests, with the
+    /// `A` rows' terms also summed on their own.
     #[cfg(test)]
     pub(crate) fn evaluate_direct_by_rows<F>(
         &self,
@@ -10,7 +19,7 @@ impl<E: Field> DirectScan<E> {
         alpha_pows_b: &[E],
         alpha_pows_d: &[E],
         d_a: usize,
-    ) -> Result<E, AkitaError>
+    ) -> Result<OracleSums<E>, AkitaError>
     where
         F: Field,
         E: ExtField<F> + MulBaseUnreduced<F>,
@@ -19,6 +28,7 @@ impl<E: Field> DirectScan<E> {
         let d_d = alpha_pows_d.len();
         let d_b = alpha_pows_b.len();
         let mut acc = E::zero();
+        let mut a_role = E::zero();
         if plan.d_rows() != 0 {
             let d_view =
                 setup
@@ -60,7 +70,7 @@ impl<E: Field> DirectScan<E> {
                     continue;
                 }
                 let row = a_view.row_flat(row_idx)?;
-                acc += evaluate_weighted_setup_row::<F, E>(
+                a_role += evaluate_weighted_setup_row::<F, E>(
                     row,
                     0,
                     z_eq_slice,
@@ -94,6 +104,9 @@ impl<E: Field> DirectScan<E> {
             }
         }
 
-        Ok(acc)
+        Ok(OracleSums {
+            total: acc + a_role,
+            a_role,
+        })
     }
 }
