@@ -33,7 +33,7 @@ use crate::schedule_params::{
     derive_ab_commitment_candidate, derive_selected_suffix_schedule,
     materialize_candidate_schedule, recursive_split_search_domain, select_complete_candidate,
     AbCommitmentCandidateRequest, CandidateMaterializationCost, PlannerOpeningCandidate,
-    ProjectedL2Offer, ReplayLevel, ResolvedReplay, ResolvedRoot, RingChallengeConfigFn,
+    ProjectedL2Offer, ProjectedL2Replay, ReplayLevel, ReplayRoot, RingChallengeConfigFn,
     ScheduleCandidate, ScheduleMemo, SetupFieldBudget, SuffixCtx, SuffixState,
 };
 use crate::PlannerPolicy;
@@ -69,8 +69,8 @@ pub(crate) struct ScheduleSearchOptions<'a> {
     pub(crate) adaptation_guide: Option<&'a akita_params::FoldSchedule>,
     pub(crate) root_setup_mode: Option<akita_params::SetupContributionMode>,
     /// Extension seam: projected L2 norm check (#538). The replay the search
-    /// follows, its policy root resolved (`find_schedule_replaying`).
-    pub(crate) projected_l2_replay: Option<&'a super::schedule_params::ResolvedReplay<'a>>,
+    /// follows (`find_schedule_replaying`).
+    pub(crate) projected_l2_replay: Option<&'a ProjectedL2Replay<'a>>,
     #[cfg(test)]
     pub(crate) query_prefix_count: u64,
 }
@@ -472,16 +472,6 @@ pub fn find_schedule_replaying(
             )));
         }
     }
-    use super::schedule_params::{ReplayRoot, ResolvedRoot};
-    let root = match replay.root {
-        ReplayRoot::Replayed => ResolvedRoot::Replayed,
-        ReplayRoot::Linf => ResolvedRoot::Linf,
-    };
-    let resolved = super::schedule_params::ResolvedReplay {
-        root,
-        levels: replay.levels,
-        terminal_ring_dimension: replay.terminal_ring_dimension,
-    };
     let (planned, diagnostics) = crate::diagnostics::capture(true, || {
         find_schedule_in_relation_order(
             key,
@@ -490,7 +480,7 @@ pub fn find_schedule_replaying(
             policy,
             ring_challenge_config,
             ScheduleSearchOptions {
-                projected_l2_replay: Some(&resolved),
+                projected_l2_replay: Some(replay),
                 ..ScheduleSearchOptions::canonical()
             },
         )
@@ -788,9 +778,9 @@ pub(crate) fn find_schedule_in_relation_order(
         .to_vec()
         .iter()
         .map(|fold| ReplayLevel::of(&fold.params))
-        .collect::<Vec<_>>();
-    let replay = ResolvedReplay {
-        root: ResolvedRoot::Replayed,
+        .collect::<Result<Vec<_>, _>>()?;
+    let replay = ProjectedL2Replay {
+        root: ReplayRoot::Replayed,
         levels: &levels,
         terminal_ring_dimension: Some(rounded.terminal.params.d_a()),
     };

@@ -12,7 +12,7 @@
 //! shapes; the set's artifacts are what the end-to-end tests prove.
 
 use super::{explicit_precommitted_group, no_grouped_requests, GeneratedFamily, ReplayedRow};
-use crate::{ProjectedL2Replay, ReplayForm, ReplayLevel, ReplayOpening, ReplayRoot};
+use crate::{ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
 use akita_config::proof_optimized::projected_l2::{
     Fp128DenseProjectedL2, Fp128OneHotProjectedL2, Fp64DenseProjectedL2,
 };
@@ -50,10 +50,8 @@ const fn level_on(
     ReplayLevel {
         log_basis_open,
         log_basis_inner: None,
-        form: ReplayForm::Projected {
-            response_digits,
-            challenge_filter: Some(challenge_filter),
-        },
+        response_digits,
+        challenge_filter: Some(challenge_filter),
         dimensions,
         positions_per_block: Some(positions_per_block),
         opening,

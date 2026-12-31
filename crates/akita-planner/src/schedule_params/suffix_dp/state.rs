@@ -412,7 +412,7 @@ pub(crate) struct SuffixCtx<'a> {
     pub(crate) projected_l2_offer: Option<super::super::ProjectedL2Offer>,
     /// Extension seam: projected L2 norm check (#538). The schedule the
     /// search replays, whose forms alone each level takes.
-    pub(crate) projected_l2_replay: Option<&'a super::super::ResolvedReplay<'a>>,
+    pub(crate) projected_l2_replay: Option<&'a super::super::ProjectedL2Replay<'a>>,
 }
 
 #[derive(Clone, Copy)]

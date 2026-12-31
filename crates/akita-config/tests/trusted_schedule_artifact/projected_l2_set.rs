@@ -136,8 +136,17 @@ fn refusal<Cfg: CommitmentConfig>(row: (CommittedGroupBatchProfile, FoldSchedule
 /// The fixture's path: an `fp64_dense_projected_l2` artifact whose one row
 /// has a digit-range root followed by an unshifted projected-L2 fold 2,
 /// which no set row has and which an edit can store again at another
-/// acceptance cap. Rebuild it with
-/// `git show c616d778f16116790ca908bd3b7a8e25da11ca5a:artifacts/schedules-projected-l2/fp64_dense_projected_l2.aks > crates/akita-config/tests/trusted_schedule_artifact/fixtures/fp64_dense_projected_l2_digit_range_root.aks`.
+/// acceptance cap. The fixture is frozen: no planner path regenerates it.
+/// This command restores its bytes:
+///
+/// ```text
+/// git show c616d778f16116790ca908bd3b7a8e25da11ca5a:artifacts/schedules-projected-l2/fp64_dense_projected_l2.aks \
+///     > crates/akita-config/tests/trusted_schedule_artifact/fixtures/fp64_dense_projected_l2_digit_range_root.aks
+/// ```
+///
+/// A change to the family's policy digest unbinds it. Then the two audit
+/// cases that read it move to a live row with an unshifted projected fold, or
+/// the fixture is rebuilt by replaying that shape through the planner.
 fn fixture_path() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/trusted_schedule_artifact/fixtures/fp64_dense_projected_l2_digit_range_root.aks",

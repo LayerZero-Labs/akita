@@ -37,8 +37,8 @@ use akita_params::{
     SisTableDigest, TerminalResponsePolicyId,
 };
 use akita_planner::{
-    find_schedule, find_schedule_replaying, PlannerPolicy, ProjectedL2Replay, ReplayForm,
-    ReplayLevel, ReplayOpening, ReplayRoot,
+    find_schedule, find_schedule_replaying, PlannerPolicy, ProjectedL2Replay, ReplayLevel,
+    ReplayOpening, ReplayRoot,
 };
 use akita_schedules::ValidatedScheduleCatalog;
 use serde_json::{json, Value};
@@ -117,10 +117,8 @@ fn replay_level(level: &Value) -> Result<(ReplayLevel, Vec<String>), String> {
         ReplayLevel {
             log_basis_open,
             log_basis_inner: u32_at(level, &["log_basis", "inner"])?,
-            form: ReplayForm::Projected {
-                response_digits,
-                challenge_filter: Some(challenge_filter),
-            },
+            response_digits,
+            challenge_filter: Some(challenge_filter),
             dimensions: CommitmentRingDims {
                 inner: usize_at(level, &["ring_dims", "A"])?,
                 outer: usize_at(level, &["ring_dims", "B"])?,

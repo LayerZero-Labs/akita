@@ -1845,10 +1845,12 @@ never reads `dev-protocol` (Invariant 2).
   family's spec, and refuses an explicit sweep of such a family. The 64-bit
   row is planned by `find_schedule`, the every-level search (Parameters:
   offered levels). `find_schedule_replaying` refuses a replayed level whose B
-  or D ring is in neither the placement nor the policy's domains. One command regenerates the set and its snapshot, in about 15
-  minutes, most of it the 64-bit row's search (917 s on one core, measured by
-  `cargo run --release -p akita-planner --features catalog-gen,projected-l2 --example projected_l2_replay -- --search fp64-dense 26`):
+  or D ring is in neither the placement nor the policy's domains. One
+  command regenerates the set and its snapshot:
   `scripts/generate-schedule-artifacts.sh --projected-l2 --catalog-snapshot artifacts/schedule-catalog-projected-l2.tsv`.
+  Most of its time is the 64-bit row's search, 917 s on one core, measured
+  by
+  `cargo run --release -p akita-planner --features catalog-gen,projected-l2 --example projected_l2_replay -- --search fp64-dense 26`.
 - The CI job `test-projected-l2-drift`, beside `test-dev-protocol-drift`, runs
   the generator's tests and the planner's set-family tests; runs the trusted-artifact guard on the set (`trusted_schedule_artifact`
   `projected_l2_set`: the directory holds an artifact of each family of the
@@ -2151,19 +2153,14 @@ cases within ±2%.
   byte-identical.
 - **Every-level search.** The every-level search (Parameters: offered
   levels) is heuristic, and plans the 128-bit rows larger than their
-  replayed shapes. An exact search, which keys each state by its
-  predecessor's exact witness bounds and keeps forms that lengthen a
-  projected-L2 witness, chains projected-L2 levels to the deepest fold level
-  it plans and runs past 70 CPU-minutes per family. Under its heuristics, on
-  four cores with three planner runs at once, it plans
-  `fp128_dense_projected_l2` at 61,665 B in 2,130 s and
-  `fp128_onehot_projected_l2` at 61,036 B in 651 s, against the replayed
-  60,592 B and 59,603 B, and `fp64_dense_projected_l2` at 62,300 B in
-  1,375 s, every level projected L2. A front of 8 forms per group runs the
-  one-hot row past 19 minutes;
-  with the front unbounded it reaches 59,708 B, and the dense row's search
-  runs past 10 minutes. The search figures come from
-  `cargo run --release -p akita-planner --features catalog-gen,projected-l2 --example projected_l2_replay -- --search <fp128-dense|fp128-onehot|fp64-dense> <num_vars>`.
+  replayed shapes. On one core of four, shared with two other planner runs,
+  `cargo run --release -p akita-planner --features catalog-gen,projected-l2 --example projected_l2_replay -- --search <fp128-dense|fp128-onehot|fp64-dense> <num_vars>`
+  plans `fp128_onehot_projected_l2` at 61,036 B in 481 s, against the
+  replayed 59,603 B, and `fp64_dense_projected_l2` at 62,300 B in 917 s,
+  every level projected L2; it plans `fp128_dense_projected_l2` at 61,665 B,
+  against the replayed 60,592 B, in 2,130 s. A wider front
+  (`suffix_dp::prune::PROJECTED_BEAM_WIDTH`) or exact witness bounds in
+  place of rounded ones make the search slower by more than it can afford.
   The 128-bit rows therefore replay fixed shapes
   (`find_schedule_replaying`), which plan without a setup budget, so their
   tables hold shapes chosen within the shipped setup.
