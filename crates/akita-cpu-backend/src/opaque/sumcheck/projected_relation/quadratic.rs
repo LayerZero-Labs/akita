@@ -265,29 +265,26 @@ impl<E: Field + Fold + 'static> QuadraticPairs<E> {
                     cells: pairs.clone(),
                     value: *value,
                 }),
-                PairRun::Explicit { start, values } => {
+                PairRun::Explicit { start, values } => match pieces.last_mut() {
                     // A run that continues the last explicit piece folds
                     // onto its end.
-                    let out = match pieces.last_mut() {
-                        Some(Piece::Explicit {
-                            start: last,
-                            values: last_values,
-                        }) if *last + last_values.len() == *start => last_values,
-                        _ => {
-                            pieces.push(Piece::Explicit {
-                                start: *start,
-                                values: Vec::with_capacity(values.len()),
-                            });
-                            let Some(Piece::Explicit { values, .. }) = pieces.last_mut() else {
-                                unreachable!("an explicit piece was just pushed")
-                            };
-                            values
-                        }
-                    };
-                    let from = out.len();
-                    out.resize(from + values.len(), E::zero());
-                    fold.fold_pairs(values.as_flattened(), &mut out[from..]);
-                }
+                    Some(Piece::Explicit {
+                        start: last,
+                        values: out,
+                    }) if *last + out.len() == *start => {
+                        let from = out.len();
+                        out.resize(from + values.len(), E::zero());
+                        fold.fold_pairs(values.as_flattened(), &mut out[from..]);
+                    }
+                    _ => {
+                        let mut out = vec![E::zero(); values.len()];
+                        fold.fold_pairs(values.as_flattened(), &mut out);
+                        pieces.push(Piece::Explicit {
+                            start: *start,
+                            values: out,
+                        });
+                    }
+                },
             }
         }
         QuadraticRuns { pieces }

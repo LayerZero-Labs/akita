@@ -234,7 +234,6 @@ impl Layer0Indices {
             for (address, slot) in slots.iter_mut().enumerate() {
                 let mut index = 0u16;
                 for output in (block * LAYER0_DIGITS..(block + 1) * LAYER0_DIGITS).rev() {
-                    // `build_table`'s digits: `0` for `0`, `1` for `+1`, `2` for `-1`.
                     let digit = if output < outputs {
                         let byte =
                             core.bytes[(group * bytes_blocks + output / 4) * radix + address];
