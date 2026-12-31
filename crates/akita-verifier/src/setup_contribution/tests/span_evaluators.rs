@@ -667,7 +667,8 @@ fn sliced_b_setup_weights_contract_logical_rows_onto_one_physical_matrix() {
                 &alpha_pows_d,
                 role_dims.d_a(),
             )
-            .unwrap(),
+            .unwrap()
+            .total,
             "factorized direct B scan mismatch for S={}",
             slice_count.get(),
         );

@@ -52,27 +52,6 @@ pub(crate) struct GroupScanPartition<E> {
     pub(crate) segments: Vec<GroupSetupSegment<E>>,
 }
 
-#[cfg(test)]
-impl<E: Clone> GroupScanPartition<E> {
-    /// This partition with only its segments' `A` terms: the reference for
-    /// the `A` share of a split scan.
-    pub(crate) fn a_role(&self) -> Self {
-        Self {
-            required: self.required,
-            segments: self
-                .segments
-                .iter()
-                .filter(|segment| segment.has_a)
-                .map(|segment| GroupSetupSegment {
-                    has_d: false,
-                    has_b: false,
-                    ..segment.clone()
-                })
-                .collect(),
-        }
-    }
-}
-
 impl<E: Field> DirectScanMode<E> {
     pub(crate) fn weights(&self, group_index: usize) -> Option<&DirectScanWeights<E>> {
         match self {

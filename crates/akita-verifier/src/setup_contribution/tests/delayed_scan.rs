@@ -95,7 +95,8 @@ fn delayed_scan_matches_row_oracle_across_jobs_with_projected_roles() {
     let alpha_pows_d = scalar_powers(alpha, D_D);
     let expected = scan
         .evaluate_direct_by_rows::<P>(&setup, &alpha_pows_a, &alpha_pows_b, &alpha_pows_d, D_A)
-        .unwrap();
+        .unwrap()
+        .total;
     assert_ne!(expected, E::zero());
     assert_eq!(scan.evaluate_direct::<P>(&setup).unwrap(), expected);
 }

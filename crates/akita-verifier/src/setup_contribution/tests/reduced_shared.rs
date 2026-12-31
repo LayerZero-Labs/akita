@@ -99,7 +99,8 @@ where
         &row_weights,
         &coefficient_point,
         alpha,
-    );
+    )
+    .total;
     assert_eq!(scan.evaluate_direct::<F>(&setup).unwrap(), expected);
     if zero_rows {
         assert_eq!(expected, E::zero());

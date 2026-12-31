@@ -81,7 +81,7 @@ impl<E: Field> DirectScan<E> {
         if self.has_small_modulus_group() {
             return self.evaluate_direct_with_small_modulus::<F>(setup);
         }
-        self.evaluate_partitions::<F>(setup, &self.partitions, ScanSplit::Total)
+        self.evaluate_partitions::<F>(setup, ScanSplit::Total)
             .map(ScanSums::total)
     }
 
@@ -113,14 +113,13 @@ impl<E: Field> DirectScan<E> {
                 "the A role's setup share of a small-modulus group".into(),
             ));
         }
-        let sums = self.evaluate_partitions::<F>(setup, &self.partitions, ScanSplit::ARole)?;
+        let sums = self.evaluate_partitions::<F>(setup, ScanSplit::ARole)?;
         Ok((sums.total(), sums.a_role))
     }
 
-    pub(super) fn evaluate_partitions<F>(
+    fn evaluate_partitions<F>(
         &self,
         setup: &AkitaExpandedSetup<F>,
-        partitions: &[GroupScanPartition<E>],
         split: ScanSplit,
     ) -> Result<ScanSums<E>, AkitaError>
     where
@@ -128,6 +127,7 @@ impl<E: Field> DirectScan<E> {
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
         let plan = &self.plan;
+        let partitions = &self.partitions;
         match &self.mode {
             DirectScanMode::Lifted { alpha, groups } => {
                 let geometry = plan.projection_geometry();
@@ -839,22 +839,16 @@ where
                     }
                     #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
                     if let Some(paired) = &paired {
-                        let page = start_page_base + batch_idx * batch_width;
-                        let contract = |weights: &[E]| {
-                            paired::contract::<F, E, BASE_D>(
-                                paired,
-                                page,
-                                rings_per_page,
-                                base_pows,
-                                weights,
-                            )
-                        };
                         let (weights, a_weights) = &weights;
-                        return Ok(acc
-                            + ScanSums {
-                                rest: contract(weights),
-                                a_role: a_weights.as_deref().map_or_else(E::zero, contract),
-                            });
+                        let (rest, a_role) = paired::contract::<F, E, BASE_D>(
+                            paired,
+                            start_page_base + batch_idx * batch_width,
+                            rings_per_page,
+                            base_pows,
+                            weights,
+                            a_weights.as_deref(),
+                        );
+                        return Ok(acc + ScanSums { rest, a_role });
                     }
                     let mut buf = vec![F::zero(); (hi - lo) * BASE_D];
                     akita_types::derive_public_matrix_pages_into(
