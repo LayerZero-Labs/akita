@@ -18,9 +18,46 @@ fn report(
     key: &ScheduleLookupKey,
     planned: &PlannedFoldSchedule,
     objective: Option<crate::SelectedObjective>,
+    policy: &PlannerPolicy,
+    source: akita_params::sis::CommittedSourceContract,
 ) {
     let schedule = &planned.schedule;
     eprintln!("=== {label}");
+    let folds: Vec<_> = std::iter::once(&schedule.root)
+        .chain(&schedule.recursive_folds)
+        .collect();
+    let commit = crate::schedule_params::root_commit_work_elements(
+        policy,
+        &schedule.root.params,
+        Some(source),
+        schedule.root.input_witness_len,
+    )
+    .unwrap();
+    let norm_checks: usize = folds
+        .iter()
+        .enumerate()
+        .map(|(level, fold)| {
+            let params = &fold.params;
+            let output = folds
+                .get(level + 1)
+                .map_or(schedule.terminal.input_witness_len, |next| {
+                    next.input_witness_len
+                });
+            let layout = if level == 0 {
+                key.opening_layout().unwrap()
+            } else {
+                params
+                    .opening_layout_for_final_group(params.group())
+                    .unwrap()
+            };
+            let geometry = params
+                .relation_address_geometry(&layout, policy.claim_ext_degree, 1, output)
+                .unwrap();
+            crate::schedule_params::norm_check_work_elements(policy, params, geometry, output)
+                .unwrap()
+        })
+        .sum();
+    eprintln!("modelled prover work: root commit {commit}, norm checks {norm_checks}");
     if let Some(objective) = objective {
         let work = objective.exact_score
             - (objective.proof_bytes as u128)
@@ -129,6 +166,8 @@ fn search_row<Cfg: CommitmentConfig>(num_vars: usize) {
         &key,
         &planned.unwrap(),
         diag.selected_objective_coordinates(),
+        &policy,
+        Cfg::committed_source_contract().unwrap(),
     );
 }
 
@@ -143,7 +182,14 @@ fn replay_row<Cfg: CommitmentConfig>(num_vars: usize, replay: &crate::ProjectedL
         replay,
     )
     .unwrap();
-    report("replayed", &key, &planned, Some(objective));
+    report(
+        "replayed",
+        &key,
+        &planned,
+        Some(objective),
+        &policy,
+        Cfg::committed_source_contract().unwrap(),
+    );
 }
 
 #[test]
@@ -172,7 +218,7 @@ fn replay_rows() {
     replay_row::<Fp128OneHotProjectedL2>(30, &ONE_HOT_REPLAY);
 }
 
-fn linf_row<Cfg: CommitmentConfig>(num_vars: usize) {
+fn linf_row<Cfg: CommitmentConfig, Projected: CommitmentConfig>(num_vars: usize) {
     let policy = PlannerPolicy {
         projected_l2: None,
         ..policy_of::<Cfg>(ChunkedWitnessCfg::default_non_chunked())
@@ -187,11 +233,15 @@ fn linf_row<Cfg: CommitmentConfig>(num_vars: usize) {
             Cfg::ring_challenge_config,
         )
     });
+    // Priced, for comparison, under the work terms of the projected-L2
+    // family's policy.
     report(
         "linf",
         &key,
         &planned.unwrap(),
         diag.unwrap().selected_objective_coordinates(),
+        &policy_of::<Projected>(ChunkedWitnessCfg::default_non_chunked()),
+        Cfg::committed_source_contract().unwrap(),
     );
 }
 
@@ -199,7 +249,7 @@ fn linf_row<Cfg: CommitmentConfig>(num_vars: usize) {
 #[ignore = "manual report of the rows planned without a placement"]
 fn linf_rows() {
     use akita_config::proof_optimized::{fp128, fp64};
-    linf_row::<fp128::Dense>(26);
-    linf_row::<fp128::OneHot>(30);
-    linf_row::<fp64::Dense>(26);
+    linf_row::<fp128::Dense, Fp128DenseProjectedL2>(26);
+    linf_row::<fp128::OneHot, Fp128OneHotProjectedL2>(30);
+    linf_row::<fp64::Dense, Fp64DenseProjectedL2>(26);
 }

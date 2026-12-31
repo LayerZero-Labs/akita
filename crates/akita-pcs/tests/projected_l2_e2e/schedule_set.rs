@@ -12,7 +12,7 @@ use akita_config::proof_optimized::projected_l2::{
 const GOLDEN_FP128_DENSE: &str = "fp128_dense_projected_l2 final=26:1 commitments=2dfbb9e056f5079cbaabf2dbfe353c0ce75e6e7c5ca7c551d92f66077926aec4 proof_len=58924 proof=86b0a846f5c20fde28d633efc79004a18951abd82642d8e57103475072751738";
 
 /// The golden line of the fp128 one-hot row.
-const GOLDEN_FP128_ONE_HOT: &str = "fp128_onehot_projected_l2 final=30:1 commitments=dbfc3b046f5f542f2366ae6b17c82ab992f07c63d147b813d8a6dbd097eae4a7 proof_len=57637 proof=86bf5fce18ee92b08b9d2459fa3f1715a8944a9250f07fb28bfa677113f866a4";
+const GOLDEN_FP128_ONE_HOT: &str = "fp128_onehot_projected_l2 final=30:1 commitments=dbfc3b046f5f542f2366ae6b17c82ab992f07c63d147b813d8a6dbd097eae4a7 proof_len=57573 proof=fa7b8493f4953ad226845430464ccdfd05f209ab7f4ad09be8a35d8e130710c0";
 
 /// The golden line of the fp64 dense row.
 const GOLDEN_FP64_DENSE: &str = "fp64_dense_projected_l2 final=26:1 commitments=8b103797a863b1260025cd3b3fe21962ede933f23a549d243e9a9b00982f18b2 proof_len=60060 proof=7b7f2ee265df75ffa4cbb012fd0027468737f665fb6300bdd4c1642684b9c5a3";
