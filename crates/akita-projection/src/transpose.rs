@@ -278,15 +278,6 @@ impl<F: Field + 'static, P: Borrow<Projection>> PreparedTranspose<F, P> {
         self.projection.borrow()
     }
 
-    /// `2^ν / r_top`, the cells that share one top-layer address. An
-    /// evaluator caches the upper layers' weights of the block it last
-    /// read, so a worker given whole blocks derives them once per block.
-    #[must_use]
-    pub fn top_block_len(&self) -> usize {
-        let plan = self.projection().plan();
-        plan.domain_len() / plan.radices().last().copied().unwrap_or(1)
-    }
-
     /// Create mutable worker scratch space borrowing the shared weights.
     pub fn evaluator(&self) -> TransposeEvaluator<F, &Projection> {
         TransposeEvaluator::with_tables(self.projection.borrow(), Arc::clone(&self.tables))

@@ -29,6 +29,10 @@ pub use field_shift::shift_field_planes;
 pub use project::project_parts;
 pub use weights::{add_projection_window, add_square_set_weights};
 
+/// Cells per window of the Stage 2 round-0 fill, which adds each part's
+/// projection weights through one evaluator per worker.
+pub const FILL_WINDOW: usize = 1 << 13;
+
 use akita_error::AkitaError;
 use akita_params::ProjectedL2Shape;
 use std::ops::Range;

@@ -74,7 +74,8 @@ pub fn add_square_set_weights<E: Field>(
 
 /// Add `(Πᵀλ)[x]` to `out[x − start]` for every cell `x` of `part` in the
 /// window `start..start + out.len()`, for the projection and `λ` of the
-/// [`PreparedTranspose`] whose worker `evaluator` is.
+/// [`PreparedTranspose`](akita_projection::transpose::PreparedTranspose)
+/// whose worker `evaluator` is.
 ///
 /// This adds the merged form `χ_{P_j}·v_j` of a part's Stage 2 product term
 /// to a dense linear-weight table: `Πᵀλ` is linear in `λ`, so a caller folds
