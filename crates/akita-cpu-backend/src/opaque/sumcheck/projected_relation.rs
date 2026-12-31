@@ -52,7 +52,9 @@ use jolt_field::solinas::parallel::*;
 use jolt_field::{Field, Fold, Ring, Unreduced};
 use jolt_poly::UnivariatePoly;
 use quadratic::{QuadraticPairs, QuadraticRuns};
-use rounds::{bind_and_sum, compact_pair_sums, BindOutputs, CompactFold, DenseSums, FieldFold};
+use rounds::{
+    bind_and_sum, compact_pair_sums, BindOutputs, CompactFold, DenseSums, FieldFold, PairFold,
+};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -390,7 +392,7 @@ where
                 let sums = bind_and_sum(
                     &FieldFold {
                         values: &witness.values,
-                        ctx: E::precompute(challenge),
+                        fold: PairFold::new(challenge),
                     },
                     &self.linear.values,
                     public_in,
@@ -954,7 +956,7 @@ struct CompactBind<'k, E> {
     next: Option<&'k QuadraticPairs<E>>,
 }
 
-impl<E: Field + Ring + Unreduced + Fold> CoeffKernel for CompactBind<'_, E> {
+impl<E: Field + Ring + Unreduced + Fold + 'static> CoeffKernel for CompactBind<'_, E> {
     type Output = Result<DenseSums<E>, AkitaError>;
 
     fn run<S: CoeffView>(self, view: S) -> Self::Output {
