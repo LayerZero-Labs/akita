@@ -219,8 +219,13 @@ pub(crate) fn accum_selector_limb_rows(
     // table lookups.
     let (quads, rest) = luts.as_chunks::<4>();
     for (quad_index, [lut0, lut1, lut2, lut3]) in quads.iter().enumerate() {
-        let first = quad_index * 4;
-        let (row0, row1, row2, row3) = (row(first), row(first + 1), row(first + 2), row(first + 3));
+        let base_row = quad_index * 4;
+        let (row0, row1, row2, row3) = (
+            row(base_row),
+            row(base_row + 1),
+            row(base_row + 2),
+            row(base_row + 3),
+        );
         for (column, slot) in acc.iter_mut().enumerate() {
             let entries = [
                 lut0[usize::from(row0[column])],
