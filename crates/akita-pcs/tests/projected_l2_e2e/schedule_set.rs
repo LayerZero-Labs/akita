@@ -9,13 +9,13 @@ use akita_config::proof_optimized::projected_l2::{
 };
 
 /// The golden line of the fp128 dense row.
-const GOLDEN_FP128_DENSE: &str = "fp128_dense_projected_l2 final=26:1 commitments=2dfbb9e056f5079cbaabf2dbfe353c0ce75e6e7c5ca7c551d92f66077926aec4 proof_len=58927 proof=dfa51d626c3472669412c1fcf0d9cb00244b2ebd5072c11dc7dff8d830e5b428";
+const GOLDEN_FP128_DENSE: &str = "fp128_dense_projected_l2 final=26:1 commitments=2dfbb9e056f5079cbaabf2dbfe353c0ce75e6e7c5ca7c551d92f66077926aec4 proof_len=58924 proof=86b0a846f5c20fde28d633efc79004a18951abd82642d8e57103475072751738";
 
 /// The golden line of the fp128 one-hot row.
-const GOLDEN_FP128_ONE_HOT: &str = "fp128_onehot_projected_l2 final=30:1 commitments=dbfc3b046f5f542f2366ae6b17c82ab992f07c63d147b813d8a6dbd097eae4a7 proof_len=57738 proof=5029ba6725a8fe99fdba70a05005f80fa498b828e4effeb887a17bd408ac6f3d";
+const GOLDEN_FP128_ONE_HOT: &str = "fp128_onehot_projected_l2 final=30:1 commitments=dbfc3b046f5f542f2366ae6b17c82ab992f07c63d147b813d8a6dbd097eae4a7 proof_len=57637 proof=86bf5fce18ee92b08b9d2459fa3f1715a8944a9250f07fb28bfa677113f866a4";
 
 /// The golden line of the fp64 dense row.
-const GOLDEN_FP64_DENSE: &str = "fp64_dense_projected_l2 final=26:1 commitments=491a82c53bc427efcfbbccfcaf15029f3fadb8b0cf0bb148cd0d8a8639757c87 proof_len=58960 proof=c95444a38a49e02fc6e0238e69bced1fe6913790f6200c39cba88dbbff9630d2";
+const GOLDEN_FP64_DENSE: &str = "fp64_dense_projected_l2 final=26:1 commitments=8b103797a863b1260025cd3b3fe21962ede933f23a549d243e9a9b00982f18b2 proof_len=60060 proof=7b7f2ee265df75ffa4cbb012fd0027468737f665fb6300bdd4c1642684b9c5a3";
 
 /// `Cfg`'s checked-in catalog in the projected-L2 schedule set.
 pub(super) fn set_catalog<Cfg: CommitmentConfig>() -> TrustedScheduleCatalog<Cfg> {
