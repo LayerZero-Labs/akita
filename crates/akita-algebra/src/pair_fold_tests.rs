@@ -103,3 +103,22 @@ fn other_fields_fold_through_fold_one() {
     assert!(matches!(fold.kernel, Kernel::Generic));
     check(&fold, r, &input);
 }
+
+/// The IFMA52 kernel itself, which [`fp128_folds_match_the_field_operations`]
+/// runs only on hosts that have it.
+#[test]
+#[ignore = "requires AVX-512F/DQ/IFMA hardware or emulation"]
+#[cfg(target_arch = "x86_64")]
+fn fp128_ifma_folds_match_the_field_operations() {
+    let mut rng = StdRng::seed_from_u64(0x1f3a);
+    let mut input = fp128_edge_pairs(&mut rng);
+    input.extend(fp128_cells(&mut rng, 70).split_off(7));
+    for r in fp128_challenges(&mut rng) {
+        let fold = PairFold::new(r);
+        assert!(
+            matches!(fold.kernel, Kernel::Fp128 { ifma: Some(_), .. }),
+            "the IFMA52 kernel was not selected"
+        );
+        check(&fold, r, &input);
+    }
+}

@@ -234,20 +234,15 @@ impl Layer0Indices {
             for (address, slot) in slots.iter_mut().enumerate() {
                 let mut index = 0u16;
                 for output in (block * LAYER0_DIGITS..(block + 1) * LAYER0_DIGITS).rev() {
-                    let coefficient = if output < outputs {
+                    // `build_table`'s digits: `0` for `0`, `1` for `+1`, `2` for `-1`.
+                    let digit = if output < outputs {
                         let byte =
                             core.bytes[(group * bytes_blocks + output / 4) * radix + address];
-                        crate::core::selector_coefficient(byte, output % 4)
+                        (SELECTOR_DIGITS[usize::from(byte)] >> (8 * (output % 4))) & 0xff
                     } else {
                         0
                     };
-                    // `build_table`'s digits: `0` for `0`, `1` for `+1`, `2` for `-1`.
-                    let digit = match coefficient {
-                        1 => 1,
-                        -1 => 2,
-                        _ => 0,
-                    };
-                    index = 3 * index + digit;
+                    index = 3 * index + digit as u16;
                 }
                 // At most 242·32 = 7,744.
                 *slot = index * size_of::<Lanes>() as u16;

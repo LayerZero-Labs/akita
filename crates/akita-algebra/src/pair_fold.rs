@@ -55,7 +55,7 @@ impl<E: Fold + 'static> PairFold<E> {
                 low: <Fp128 as jolt_field::One>::one() - high,
                 high,
                 #[cfg(target_arch = "x86_64")]
-                ifma: crate::ntt::ifma52::ifma52_available().then(|| x86::Challenge::new(high)),
+                ifma: ifma_enabled().then(|| x86::Challenge::new(high)),
             },
             None => Kernel::Generic,
         };
@@ -106,7 +106,8 @@ impl<E: Fold + 'static> PairFold<E> {
                 #[cfg(target_arch = "x86_64")]
                 let out = match ifma {
                     // SAFETY: `ifma` exists only on hosts that run AVX-512F,
-                    // AVX-512DQ and AVX-512IFMA.
+                    // AVX-512DQ and AVX-512IFMA ([`ifma_enabled`]), and the
+                    // reslice above gives `input.len() == 2 * out.len()`.
                     Some(challenge) => unsafe { x86::fold_pairs(&challenge, input, out) },
                     None => out,
                 };
@@ -117,6 +118,15 @@ impl<E: Fold + 'static> PairFold<E> {
             }
         }
     }
+}
+
+/// Whether [`PairFold`] runs the IFMA52 kernel: the host runs it and x86
+/// SIMD is not switched off ([`crate::ntt::ifma52::ifma52_enabled`]), read
+/// once per process.
+#[cfg(target_arch = "x86_64")]
+fn ifma_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(crate::ntt::ifma52::ifma52_enabled)
 }
 
 /// `low·even + high·odd` with one reduction.

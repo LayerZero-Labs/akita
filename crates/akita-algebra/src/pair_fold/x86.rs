@@ -67,7 +67,9 @@ pub(super) unsafe fn fold_pairs<'a>(
     for block in 0..blocks {
         // SAFETY: block `block` reads cells `16 block .. 16 block + 16`, below
         // `2 * out.len() <= input.len()`, and writes outputs
-        // `8 block .. 8 block + 8`, below `out.len()`; `Fp128` is two `u64`.
+        // `8 block .. 8 block + 8`, below `out.len()`. jolt's `Fp128` is
+        // `#[repr(transparent)]` over `[u64; 2]`, the little-endian limbs
+        // `[low, high]`, so each cell is two consecutive `u64`.
         let rows =
             [0, 1, 2, 3].map(|row| unsafe { _mm512_loadu_si512(source.add(4 * block + row)) });
         // Lows and highs of cells `even0 odd0 .. even3 odd3`, then of the
@@ -85,7 +87,9 @@ pub(super) unsafe fn fold_pairs<'a>(
             _mm512_permutex2var_epi64(high01, odd_u64, high23),
         ];
         let [low, high] = fold8(challenge, even, odd);
-        // SAFETY: see the loads.
+        // SAFETY: see the loads. Each stored lane pair is the canonical
+        // residue below `p` that `fold8`'s last step leaves, the invariant
+        // `Fp128` holds.
         unsafe {
             _mm512_storeu_si512(
                 target.add(2 * block),

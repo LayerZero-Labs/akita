@@ -173,7 +173,7 @@ enum Layer0Path {
     /// Any other field: the base-3 index of every layer-zero selector byte.
     /// All fibers use the same public selectors, so each new boundary needs
     /// just the 81 distinct signed sums per block.
-    Field(Base3Indices),
+    Field(Arc<Base3Indices>),
 }
 
 impl<F: Field + 'static> Tables<F> {
@@ -181,7 +181,7 @@ impl<F: Field + 'static> Tables<F> {
         let top_contracted = prepare_top(projection, lambda)?;
         let layer0 = match WideTables::new(projection, &top_contracted) {
             Some(wide) => Layer0Path::Wide(Arc::new(wide)),
-            None => Layer0Path::Field(Base3Indices::new(&projection.cores()[0].bytes)),
+            None => Layer0Path::Field(Arc::new(Base3Indices::new(&projection.cores()[0].bytes))),
         };
         Ok(Self {
             top_contracted,
@@ -197,6 +197,8 @@ enum Scratch<F: Field + 'static> {
 }
 
 struct FieldScratch<F: Field + 'static> {
+    /// The shared layer-zero indices of the evaluator's tables.
+    indices: Arc<Base3Indices>,
     fiber_weights: Vec<F>,
     /// For 3-layer: cached `a_2` index currently expanded into `cached_w1_slice`.
     cached_a2: Option<usize>,
@@ -350,7 +352,6 @@ impl<F: Field + 'static> FieldScratch<F> {
         &mut self,
         cores: &[TernaryCore],
         top_contracted: &[F],
-        l0_indices: &Base3Indices,
         fiber: usize,
         first: usize,
         out: &mut [F],
@@ -361,13 +362,13 @@ impl<F: Field + 'static> FieldScratch<F> {
             let mut tile = std::mem::take(&mut self.tile);
             tile.resize(out.len(), F::zero());
             self.cached_l0_luts
-                .contract(l0_indices, r0, first, &mut tile);
+                .contract(&self.indices, r0, first, &mut tile);
             for (slot, &value) in out.iter_mut().zip(&tile) {
                 *slot += value;
             }
             self.tile = tile;
         } else {
-            self.cached_l0_luts.contract(l0_indices, r0, first, out);
+            self.cached_l0_luts.contract(&self.indices, r0, first, out);
         }
     }
 }
@@ -382,7 +383,8 @@ impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
     fn with_tables(projection: P, tables: Arc<Tables<F>>) -> Self {
         let scratch = match &tables.layer0 {
             Layer0Path::Wide(wide) => Scratch::Wide(WideScratch::new(Arc::clone(wide))),
-            Layer0Path::Field(_) => Scratch::Field(FieldScratch {
+            Layer0Path::Field(indices) => Scratch::Field(FieldScratch {
+                indices: Arc::clone(indices),
                 fiber_weights: Vec::new(),
                 cached_a2: None,
                 cached_w1_slice: Vec::new(),
@@ -450,13 +452,7 @@ impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
                     scratch.fiber::<F, ADD>(cores, fiber, first, run);
                 }
                 Scratch::Field(scratch) => {
-                    // `with_tables` gives a field scratch only to field tables.
-                    let Layer0Path::Field(indices) = &tables.layer0 else {
-                        return Err(AkitaError::Internal(
-                            "a field transpose evaluator over lane tables".into(),
-                        ));
-                    };
-                    scratch.fiber::<ADD>(cores, &tables.top_contracted, indices, fiber, first, run);
+                    scratch.fiber::<ADD>(cores, &tables.top_contracted, fiber, first, run);
                 }
             }
             written += take;

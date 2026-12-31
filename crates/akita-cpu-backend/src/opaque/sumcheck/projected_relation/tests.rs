@@ -216,7 +216,8 @@ fn prove_level(
         let reached = match trim {
             Trim::Relation => relation_end * coefficients,
             Trim::Opening => live_lanes * coefficients,
-            Trim::Sparse | Trim::Full => sparse_end.unwrap_or(domain_len),
+            Trim::Sparse => sparse_end.expect("sparse fixture"),
+            Trim::Full => unreachable!("full tables are not trimmed"),
         };
         assert_eq!(
             len,
