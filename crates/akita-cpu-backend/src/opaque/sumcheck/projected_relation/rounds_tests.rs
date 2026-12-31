@@ -120,12 +120,19 @@ fn pair_sums_give_the_dense_message() {
 /// A bind from the witness store and from a field table folds every table
 /// and gathers the next round's dense message, with `ω₀`'s value at zero.
 ///
-/// The tables span sixteen bind tasks, so `L` folds in place over five
-/// waves.
+/// `L` folds in place over sixteen whole tasks in five waves, and over six
+/// tasks, the last one partial, whose last wave is two tasks short.
 #[test]
 fn bind_and_sum_folds_and_gathers_the_next_round() {
+    for len in [1 << 16, 2 * (5 * 2048 + 6)] {
+        check_bind_and_sum(len);
+    }
+}
+
+/// [`bind_and_sum_folds_and_gathers_the_next_round`] on tables of `len`
+/// cells.
+fn check_bind_and_sum(len: usize) {
     let mut rng = StdRng::seed_from_u64(11);
-    let len = 1 << 16;
     // A witness shorter than the tables, so the fold reads zero past it.
     let witness_len = len - 300;
     let case = case(&mut rng, len);

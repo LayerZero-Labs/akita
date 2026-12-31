@@ -350,7 +350,8 @@ pub(super) struct BindOutputs<'a, E> {
 ///
 /// # Errors
 ///
-/// Returns the witness's error when its store refuses a read.
+/// Returns the witness's error when its store refuses a read. `linear` is
+/// then partly folded, and the caller must discard the prover.
 pub(super) fn bind_and_sum<E, W>(
     witness: &W,
     linear: &mut [E],
