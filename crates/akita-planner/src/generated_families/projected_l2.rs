@@ -2,8 +2,9 @@
 //! projected-L2 schedule set ([`super::ScheduleArtifactSet::ProjectedL2`]) and
 //! the level-by-level shapes their rows replay.
 //!
-//! The every-level search does not yet finish at these sizes, so each row is
-//! planned by replaying its shape through the planner and its audit
+//! The every-level search, a heuristic one, does not yet plan these rows as
+//! small as these shapes, so each row is planned by replaying its shape
+//! through the planner and its audit
 //! ([`crate::find_schedule_replaying`]) under its family's policy: every
 //! replayed fold takes its projected-L2 form, and the terminal follows the
 //! last replayed level on `d_A = 64`. The tables are the one copy of these
@@ -48,11 +49,11 @@ const fn level_on(
     ReplayLevel {
         log_basis_open,
         log_basis_inner: None,
-        response_digits,
+        response_digits: Some(response_digits),
         dimensions,
         positions_per_block: Some(positions_per_block),
         opening,
-        challenge_filter,
+        challenge_filter: Some(challenge_filter),
         payload_mode,
     }
 }

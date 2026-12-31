@@ -111,7 +111,7 @@ fn replay_level(level: &Value) -> Result<(ReplayLevel, Vec<String>), String> {
         ReplayLevel {
             log_basis_open,
             log_basis_inner: u32_at(level, &["log_basis", "inner"])?,
-            response_digits,
+            response_digits: Some(response_digits),
             dimensions: CommitmentRingDims {
                 inner: usize_at(level, &["ring_dims", "A"])?,
                 outer: usize_at(level, &["ring_dims", "B"])?,
@@ -119,7 +119,7 @@ fn replay_level(level: &Value) -> Result<(ReplayLevel, Vec<String>), String> {
             },
             positions_per_block: Some(usize_at(level, &["positions"])?),
             opening,
-            challenge_filter,
+            challenge_filter: Some(challenge_filter),
             payload_mode,
         },
         unexpressed,

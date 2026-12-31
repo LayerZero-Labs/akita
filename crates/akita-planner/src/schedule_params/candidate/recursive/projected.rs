@@ -448,6 +448,24 @@ impl RecursiveCandidateContext<'_, '_> {
         geometry: &RecursiveSplitGeometry,
         relation_domain: RelationSearchDomain,
     ) -> Result<Vec<FoldCandidate>, AkitaError> {
+        // A compressed level's B and D images feed the compression ladder,
+        // which some moduli refuse at a narrow ring (Fp64 at 32). The stored
+        // form's relation layout reads the ladder, so such a level has no
+        // form.
+        if self.request.payload_mode.is_compressed() {
+            let dimensions = self.request.dimensions;
+            for ring in [dimensions.d_b(), dimensions.d_d()] {
+                if akita_params::CompressionChainPlan::try_for_image(
+                    self.request.policy.sis_modulus_profile,
+                    1,
+                    ring,
+                )?
+                .is_none()
+                {
+                    return Ok(Vec::new());
+                }
+            }
+        }
         let fold_digits = level.response_digits.fold_digits();
         let Some(probe_inner) =
             level.probe_inner_matrix(self.request.dimensions.d_a(), geometry.width_s)?
@@ -672,13 +690,6 @@ pub(super) struct EligibleLevel {
     pub(super) relation_domain: RelationSearchDomain,
 }
 
-impl EligibleLevel {
-    /// Whether the level reads a projected-L2 witness.
-    pub(super) const fn reads_projected_witness(&self) -> bool {
-        matches!(self.source, HonestSource::ProjectedL2 { .. })
-    }
-}
-
 /// The level `request` plans under fold work `work`, when it may carry
 /// projected-L2 forms: a level the search offers forms at, at an opening
 /// radix of the placement's range, reading balanced digits or a projected-L2
@@ -717,6 +728,13 @@ pub(super) fn eligibility(
         return Err(ProjectedLevelRefusal::FollowsProjectedLevel);
     }
     let (predecessor, source) = match request.source {
+        crate::InnerBasisSource::BalancedDigits { .. }
+            if !request
+                .projected_l2_offer
+                .is_some_and(|offer| offer.starts_chain_at(request.fold_level)) =>
+        {
+            return Err(ProjectedLevelRefusal::NotPlaced);
+        }
         crate::InnerBasisSource::BalancedDigits { log_basis } => {
             let abs = akita_params::balanced_signed_digit_abs_bound(log_basis)
                 .ok_or(ProjectedLevelRefusal::UnbalancedSource)?;
@@ -762,13 +780,17 @@ pub(super) fn eligibility(
 /// The projected-L2 fold candidates of the eligible `level` `request` plans
 /// ([`eligibility`]), offered beside its digit-range candidates at the
 /// request's ring dimensions, in each response digits the search offers
-/// there, whose next witness contracts, except at a level reading a
-/// projected-L2 witness, which keeps a form whatever its next witness's
-/// length. A form takes each split the level searches
-/// ([`RecursiveCandidateContext::split_domain`]) in each relation mode the
-/// level searches, over the split's geometry
+/// there, whose next witness contracts. A form takes each split the level
+/// searches ([`RecursiveCandidateContext::split_domain`]) in each relation
+/// mode the level searches, over the split's geometry
 /// ([`RecursiveCandidateContext::split_geometry`]): it reads no L∞ form of
 /// the level.
+///
+/// Every form contracts, a level reading a projected-L2 witness included.
+/// There a longer witness of a smaller bound can cost less, but a search that
+/// keeps such forms chains them to the deepest fold level it plans, each
+/// state keyed by its predecessor's exact witness bounds, and does not
+/// finish at the sizes the projected-L2 schedule set plans.
 ///
 /// # Errors
 ///
@@ -778,16 +800,7 @@ pub(super) fn projected_level_candidates(
     search: &RecursiveLevelSearch,
     level: &EligibleLevel,
 ) -> Result<Vec<FoldCandidate>, AkitaError> {
-    // A level reading a projected-L2 witness may lengthen it: the cost of
-    // what follows, the terminal above all, reads the witness's bound and
-    // energy as well as its length, so a longer witness of a smaller bound
-    // can be the cheaper one.
-    let successor_policy = if level.reads_projected_witness() {
-        SuccessorPolicy::AllowNonContracting
-    } else {
-        SuccessorPolicy::RequireContraction
-    };
-    level_candidates(request, search, level, successor_policy)
+    level_candidates(request, search, level, SuccessorPolicy::RequireContraction)
 }
 
 /// [`projected_level_candidates`] without the contraction requirement, the

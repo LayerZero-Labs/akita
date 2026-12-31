@@ -646,14 +646,14 @@ fn a_compressed_level_refuses_a_form_whose_b_image_outgrows_the_ladder() {
     assert!(ladder(eight, 2).is_none());
 }
 
-/// A level reading a projected-L2 witness keeps the forms that lengthen it:
-/// before the terminal, a longer witness of a smaller bound can cost less.
-/// At fold 5 of the dense fp128 plan at `2^26`, which reads the 63,488 cells
-/// of a direct level opened at radix `2^8`, the forms at `d_B = d_D = 64`
-/// emit a witness at least as long; reading balanced digits of the same
-/// radix, every form shortens it.
+/// A level reading a projected-L2 witness, like one reading balanced digits,
+/// keeps only the forms that shorten it. At fold 5 of the dense fp128 plan
+/// at `2^26`, which reads the 63,488 cells of a direct level opened at radix
+/// `2^8`, the forms at `d_B = d_D = 64` reading balanced digits all shorten
+/// the witness, and those reading a projected-L2 witness, which lengthen it,
+/// are refused.
 #[test]
-fn a_level_reading_a_projected_witness_keeps_the_forms_that_lengthen_it() {
+fn a_level_reading_a_projected_witness_keeps_only_the_forms_that_shorten_it() {
     if !crate::projected_l2_build() {
         return;
     }
@@ -672,7 +672,7 @@ fn a_level_reading_a_projected_witness_keeps_the_forms_that_lengthen_it() {
         source,
         log_basis_inner: 8,
         log_basis_open: 4,
-        projected_l2_offer: Some(crate::schedule_params::ProjectedL2Offer::Every),
+        projected_l2_offer: Some(crate::schedule_params::ProjectedL2Offer::EVERY_LEVEL),
         ..level_request(&policy, 5, LEN, None)
     };
     let lengths = |source| {
@@ -687,7 +687,7 @@ fn a_level_reading_a_projected_witness_keeps_the_forms_that_lengthen_it() {
         honest_energy: 1_211_313_970,
     });
     assert!(
-        projected_source.iter().any(|&next| next >= LEN),
+        projected_source.iter().all(|&next| next < LEN),
         "{projected_source:?}"
     );
     let balanced = lengths(crate::InnerBasisSource::BalancedDigits { log_basis: 8 });

@@ -471,6 +471,75 @@ pub(crate) struct ProjectedSource {
     pub(crate) honest_energy: u128,
 }
 
+/// Extension seam: projected L2 norm check (#538). The leading bits a
+/// rounded [`ProjectedSource`] keeps of each bound
+/// ([`ProjectedSource::rounded_up`]).
+pub(crate) const PROJECTED_SOURCE_GRID_BITS: u32 = 4;
+
+/// `value` rounded up to keep at most `bits` leading bits.
+fn round_up_to_leading_bits(value: u128, bits: u32) -> u128 {
+    let shift = (u128::BITS - value.leading_zeros()).saturating_sub(bits);
+    if shift == 0 {
+        return value;
+    }
+    let unit = 1u128 << shift;
+    value.div_ceil(unit).saturating_mul(unit)
+}
+
+impl ProjectedSource {
+    /// Each bound rounded up to keep its [`PROJECTED_SOURCE_GRID_BITS`]
+    /// leading bits, a relative increase below `2^-3`. A level reading the
+    /// rounded witness is sized at bounds no smaller than its exact ones, so
+    /// every check it passes still holds at the exact bounds, and states
+    /// whose witnesses round alike share one memo entry and one set of
+    /// projected-L2 forms.
+    #[must_use]
+    pub(crate) fn rounded_up(self) -> Self {
+        let bits = PROJECTED_SOURCE_GRID_BITS;
+        Self {
+            abs: u64::try_from(round_up_to_leading_bits(self.abs.into(), bits)).unwrap_or(u64::MAX),
+            energy: round_up_to_leading_bits(self.energy, bits),
+            honest_energy: round_up_to_leading_bits(self.honest_energy, bits),
+        }
+    }
+}
+
+/// Rounding keeps a bound's leading bits and never lowers it, by less than
+/// `2^-3` of it.
+#[cfg(test)]
+#[test]
+fn a_rounded_projected_source_is_never_below_the_exact_one() {
+    for value in [
+        0u128,
+        1,
+        15,
+        16,
+        17,
+        31,
+        1_211_313_970,
+        32_303,
+        u128::from(u64::MAX),
+    ] {
+        let rounded = round_up_to_leading_bits(value, PROJECTED_SOURCE_GRID_BITS);
+        assert!(rounded >= value);
+        assert!(
+            (rounded - value) * 8 <= value.max(1),
+            "{value} -> {rounded}"
+        );
+        let significant = u128::BITS - rounded.leading_zeros();
+        assert!(
+            rounded.trailing_zeros() + PROJECTED_SOURCE_GRID_BITS >= significant || rounded == 0
+        );
+    }
+    let source = ProjectedSource {
+        abs: 32_303,
+        energy: 3_848_290_697_216,
+        honest_energy: 1_211_313_970,
+    }
+    .rounded_up();
+    assert_eq!((source.abs, source.honest_energy), (32_768, 1_342_177_280));
+}
+
 /// Extension seam: projected L2 norm check (#538). The witness a terminal
 /// reads after a state whose projected-L2 source is `source`, as
 /// [`akita_params::FoldSchedule::terminal_source`] derives it from the
@@ -568,6 +637,17 @@ impl SuffixTopology {
     }
 }
 
+impl SuffixCtx<'_> {
+    /// Extension seam: projected L2 norm check (#538). Whether the search
+    /// rounds each projected-L2 witness's bounds up
+    /// ([`ProjectedSource::rounded_up`]): the every-level search does, and
+    /// the planner sizes its schedule's shape again at the exact bounds.
+    pub(crate) fn rounds_projected_sources(&self) -> bool {
+        self.projected_l2_offer
+            .is_some_and(super::super::ProjectedL2Offer::rounded)
+    }
+}
+
 impl SuffixState<'_> {
     /// The witness the fold at this state reads, which only a projected-L2
     /// level reads ([`FoldPredecessor`]): the closed bound of a projected-L2
@@ -605,6 +685,7 @@ impl SuffixState<'_> {
         level_zero_is_root: bool,
         params: &CommittedGroupParams,
         checked_level: &akita_params::CheckedFoldLevel,
+        rounded: bool,
     ) -> Result<Option<ProjectedAncestor>, AkitaError> {
         if params.projected_l2.is_none() {
             return Ok(self.projected.map(|ancestor| ProjectedAncestor {
@@ -625,12 +706,13 @@ impl SuffixState<'_> {
         let energies = checked_level.projected_witness_energies().ok_or_else(|| {
             AkitaError::Internal("a projected-L2 fold without its witness energy".into())
         })?;
+        let source = ProjectedSource {
+            abs: params.witness_coeff_abs(predecessor_abs)?.abs(),
+            energy: energies.witness,
+            honest_energy: energies.honest,
+        };
         Ok(Some(ProjectedAncestor {
-            source: Some(ProjectedSource {
-                abs: params.witness_coeff_abs(predecessor_abs)?.abs(),
-                energy: energies.witness,
-                honest_energy: energies.honest,
-            }),
+            source: Some(if rounded { source.rounded_up() } else { source }),
             horizon: self
                 .projected
                 .map_or(usize::MAX, |ancestor| ancestor.horizon)

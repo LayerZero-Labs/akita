@@ -77,13 +77,16 @@ pub(crate) use candidate::{
 pub(crate) use candidate::{
     derive_unpruned_fold_candidates_for_oracle, derive_unpruned_terminal_candidates_for_oracle,
 };
-pub(crate) use objective::{select_complete_candidate, CompleteObjectiveBound};
+pub(crate) use objective::{
+    complete_schedule_score, select_complete_candidate, CompleteObjectiveBound,
+    CompleteScheduleScore,
+};
 pub(crate) use projected_offer::ProjectedL2Offer;
-pub(crate) use projected_offer::ResolvedReplay;
-#[cfg(feature = "catalog-gen")]
-pub(crate) use projected_offer::ResolvedRoot;
+#[cfg(not(feature = "catalog-gen"))]
+pub(crate) use projected_offer::ReplayLevel;
 #[cfg(feature = "catalog-gen")]
 pub use projected_offer::{ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
+pub(crate) use projected_offer::{ResolvedReplay, ResolvedRoot};
 #[cfg(feature = "test-support")]
 pub use relation_transition::TestRelationModeFilter;
 pub(crate) use relation_transition::{

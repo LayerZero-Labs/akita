@@ -81,9 +81,11 @@ impl ProjectedFormsKey {
 /// planned ([`derive_projected_forms`]), so states that differ only in what
 /// the forms do not read, such as their source moment or topology, share
 /// them. A request [`eligibility`] refuses is never entered, so a search
-/// without a placement leaves the cache empty, and neither is a level reading
-/// a projected-L2 witness ([`ProjectedFormsCache::forms`]). Each key is
-/// stored once, for the map and the eviction order.
+/// without a placement leaves the cache empty. A level reading a projected-L2
+/// witness keys that witness's bound and energy (the request's source),
+/// which the every-level search rounds so its states share forms
+/// (`ProjectedSource::rounded_up`). Each key is stored once, for the map and
+/// the eviction order.
 #[derive(Default)]
 pub(crate) struct ProjectedFormsCache {
     entries: HashMap<Arc<ProjectedFormsKey>, Vec<FoldCandidate>>,
@@ -98,8 +100,7 @@ impl ProjectedFormsCache {
     }
 
     /// The projected-L2 forms of `request` under fold work `work`: none for
-    /// a level [`eligibility`] refuses, and, for a level reading a
-    /// projected-L2 witness, derived without being kept.
+    /// a level [`eligibility`] refuses.
     ///
     /// # Errors
     ///
@@ -112,13 +113,6 @@ impl ProjectedFormsCache {
         let Ok(level) = eligibility(request, work) else {
             return Ok(Vec::new());
         };
-        // A level reading a projected-L2 witness would key that witness's
-        // exact bound and energy, which states the suffix memo tells apart
-        // do not share, so a cached entry would almost never be hit (none of
-        // 33,248 lookups in `an_every_level_placement_never_worsens_the_objective`).
-        if level.reads_projected_witness() {
-            return derive_projected_forms(request, &level);
-        }
         let key = ProjectedFormsKey::of(request, level.relation_domain);
         if let Some(forms) = self.entries.get(&key) {
             return Ok(forms.clone());

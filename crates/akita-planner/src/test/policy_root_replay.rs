@@ -95,7 +95,7 @@ fn a_policy_root_replay_refuses_a_level_on_a_ring_the_policy_does_not_offer() {
     let level = ReplayLevel {
         log_basis_open: 4,
         log_basis_inner: None,
-        response_digits: ProjectedResponseDigits::Direct,
+        response_digits: Some(ProjectedResponseDigits::Direct),
         dimensions: CommitmentRingDims {
             inner: 64,
             outer: 32,
@@ -103,7 +103,7 @@ fn a_policy_root_replay_refuses_a_level_on_a_ring_the_policy_does_not_offer() {
         },
         positions_per_block: None,
         opening: ReplayOpening::Any,
-        challenge_filter: ChallengeFilter::Unfiltered,
+        challenge_filter: Some(ChallengeFilter::Unfiltered),
         payload_mode: CommitmentPayloadMode::Raw,
     };
     let refused = find_schedule_replaying(

@@ -1273,10 +1273,39 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   digits. `Every` offers every fold level, the root included, in the response
   digits of the planner's every-level table, and lets a projected-L2 level read
   a projected-L2 witness. It plans the schedule without a placement, then
-  searches within that schedule's setup field elements; that space holds the
-  schedule planned without a placement, so the every-level schedule is never
-  worse under the policy's objective, and its proof bytes do not grow where
-  setup and score tie.
+  searches within that schedule's setup field elements. The planner keeps
+  the schedule planned without a placement unless the every-level search
+  finds one better under the policy's objective, so the every-level schedule
+  is never worse, and its proof bytes do not grow where setup and score tie.
+  The every-level search (`find_schedule_in_relation_order`) is heuristic:
+  - **Rounded witness bounds.** A state after a projected-L2 level reads that
+    level's witness bound, energy and honest energy rounded up to keep 4
+    leading bits (`ProjectedSource::rounded_up`). Every level reading the
+    rounded witness is sized at bounds no smaller than its exact ones, so the
+    checks it passes hold at the exact bounds, and states and projected-L2
+    forms (`ProjectedFormsCache`) whose witnesses round alike are shared.
+  - **Contraction.** Every projected-L2 form shortens the witness it reads.
+  - **Dominance.** Of two projected-L2 forms of a level with the same
+    coordinates otherwise, one whose next witness is no longer, no larger in
+    bound and energies and no shorter in horizon removes the other
+    (`suffix_dp::prune::level_candidates`).
+  - **Front.** Of a state's projected-L2 forms, for each payload and relation
+    mode, and at the root for each padded direct setup capacity (which the
+    objective ranks first), only those on the Pareto front of the level's own
+    proof bytes at its smallest successor, the bits of its next witness and
+    that witness's honest energy are searched, at most 4 spread along it
+    (`suffix_dp::prune::projected_beam`).
+  - **Levels.** Projected-L2 forms are offered at fold levels up to one past
+    the schedule planned without a placement. One search starts a chain of
+    projected-L2 levels at the root, a second at fold 1 after the root of the
+    schedule planned without a placement, the two places the projected-L2
+    study's schedules start theirs. A schedule of digit-range levels alone is
+    not searched again.
+  - **Exact sizing.** The better shape of the two searches is replayed level
+    by level at the exact bounds (`ReplayLevel::of`: each level's rings,
+    radices, split, opening, response digits and payload, under either
+    challenge filter, and the terminal's A ring), and that replay is the
+    every-level schedule.
   An offered level takes every split its search covers, over the geometry its
   L∞ forms share, so it has projected-L2 forms at an opening radix where no
   L∞ form survives. Each form is offered unshifted and with every shift and the
@@ -2121,16 +2150,20 @@ cases within ±2%.
   and the planner search. The Base and Filters column definitions are revised with
   the deterministic schedules, in which the Shifts and Filters schedules are
   byte-identical.
-- **Every-level search time.** Under an every-level placement the planner
-  search does not finish at the Performance configurations: a state after a
-  projected-L2 level keys its memo entry by that level's exact witness bounds
-  (`ProjectedSource`), so chains of projected-L2 levels share few entries, and
-  the search runs past 70 CPU-minutes per family where the search without a
-  placement plans the same rows in 18 to 269 s. The set's rows therefore
-  replay fixed shapes. The replay plans without a setup budget, so the set's
-  tables hold shapes chosen within the shipped setup. A search that
-  finishes would plan within the shipped setup itself (Parameters:
-  placement).
+- **Every-level search.** The every-level search (Parameters: offered
+  levels) is heuristic and does not yet match the set's replayed shapes. An
+  exact search, which keys each state by its predecessor's exact witness
+  bounds and keeps forms that lengthen a projected-L2 witness, chains
+  projected-L2 levels to the deepest fold level it plans and runs past 70
+  CPU-minutes per family. Under its heuristics, run on four cores with four
+  searches at once, it plans `fp128_onehot_projected_l2` at 61,238 B in
+  831 s and `fp64_dense_projected_l2` at 64,333 B in 1,063 s, against the
+  replayed 59,603 B and 61,204 B; most of the 64-bit row's time is its
+  search without a placement. With the front unbounded the one-hot row
+  reaches 59,708 B, and the dense row runs past 10 minutes. The set's rows
+  therefore replay fixed shapes (`find_schedule_replaying`), which plan
+  without a setup budget, so the set's tables hold shapes chosen within the
+  shipped setup.
 
 ## Documentation
 

@@ -120,8 +120,12 @@ pub(super) fn attach_source_moments(
             }
             None => check()?,
         };
-        let next_projected =
-            state.successor_projected(ctx.level_zero_is_root, &params, &checked_level)?;
+        let next_projected = state.successor_projected(
+            ctx.level_zero_is_root,
+            &params,
+            &checked_level,
+            ctx.rounds_projected_sources(),
+        )?;
         candidates_with_source.push(PlannedFoldCandidate {
             chunk_shape,
             params,

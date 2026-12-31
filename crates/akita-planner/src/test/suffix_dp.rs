@@ -649,6 +649,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         generated,
         &mut frontiers,
         &super::QuerySearch::Restricted(prefix.clone()),
+        None,
     )
     .unwrap();
     assert!(frontiers
@@ -1306,6 +1307,7 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
         &super::suffix_opening_layout(current_witness_len, None).unwrap(),
         false,
         planned,
+        false,
     )
     .unwrap()
     .iter()
