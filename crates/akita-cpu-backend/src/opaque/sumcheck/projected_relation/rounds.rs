@@ -15,11 +15,11 @@
 use super::quadratic::{PairSegment, QuadraticPairs};
 use crate::opaque::sumcheck::relation_range_image::ProductSum;
 use crate::sources::witness_coeffs::CoeffView;
+use akita_algebra::PairFold;
 use akita_error::AkitaError;
 use akita_sumcheck::{fold_small_pair, CompactPairFoldLut};
-use core::any::TypeId;
 use jolt_field::solinas::parallel::*;
-use jolt_field::{Field, Fold, Prime128Offset6A23801F, Ring, Unreduced, Zero};
+use jolt_field::{Field, Fold, Ring, Unreduced, Zero};
 use std::ops::{Add, Range};
 
 /// Next-level pairs per task of a bind.
@@ -191,40 +191,6 @@ pub(super) trait WitnessFold<E>: Sync {
     fn fold_into(&self, start: usize, out: &mut [E]) -> Result<(), AkitaError>;
 }
 
-/// The fold of a pair at a challenge `r`, `even + r·(odd − even)`.
-///
-/// Over Fp128 it takes `(1 − r)·even + r·odd` as two unreduced products and
-/// one reduction, cheaper there than [`Fold::fold_one`], whose subtraction,
-/// product and addition each reduce; other fields keep [`Fold::fold_one`],
-/// which is cheaper for them. Both give the same element.
-#[derive(Clone, Copy)]
-pub(super) struct PairFold<E: Fold> {
-    ctx: E::Ctx,
-    low: E,
-    high: E,
-    two_products: bool,
-}
-
-impl<E: Field + Fold + Unreduced + 'static> PairFold<E> {
-    pub(super) fn new(challenge: E) -> Self {
-        Self {
-            ctx: E::precompute(challenge),
-            low: E::one() - challenge,
-            high: challenge,
-            two_products: TypeId::of::<E>() == TypeId::of::<Prime128Offset6A23801F>(),
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn fold(&self, even: E, odd: E) -> E {
-        if self.two_products {
-            E::reduce_product(self.low.mul_unreduced(even) + self.high.mul_unreduced(odd))
-        } else {
-            E::fold_one(&self.ctx, even, odd)
-        }
-    }
-}
-
 /// A bound field table and the fold of the challenge it binds.
 pub(super) struct FieldFold<'a, E: Fold> {
     pub(super) values: &'a [E],
@@ -238,9 +204,7 @@ impl<E: Field + Fold + Unreduced + 'static> WitnessFold<E> for FieldFold<'_, E> 
             .values
             .get(start..start + 2 * out.len())
             .ok_or_else(|| AkitaError::Internal("a bound table ends before its fold".into()))?;
-        for (slot, pair) in out.iter_mut().zip(input.chunks_exact(2)) {
-            *slot = self.fold.fold(pair[0], pair[1]);
-        }
+        self.fold.fold_pairs(input, out);
         Ok(())
     }
 }
@@ -322,6 +286,11 @@ impl<S: CoeffView, E: Field + Ring + Unreduced + Fold + 'static> WitnessFold<E>
             None => (2, start),
         };
         let mut cells = [S::Coeff::default(); COMPACT_READ];
+        // The first-bound cells of a block, which the second bind folds.
+        let mut bound = match self.second {
+            Some(_) => vec![E::zero(); COMPACT_READ / 2],
+            None => Vec::new(),
+        };
         for (block, out) in out.chunks_mut(COMPACT_READ / per).enumerate() {
             let first = first + block * COMPACT_READ;
             let live = self.view.len().saturating_sub(first).min(per * out.len());
@@ -340,9 +309,11 @@ impl<S: CoeffView, E: Field + Ring + Unreduced + Fold + 'static> WitnessFold<E>
                     }
                 }
                 Some(second) => {
-                    for (slot, quad) in out.iter_mut().zip(cells.chunks_exact(4)) {
-                        *slot = second.fold(fold(&quad[..2]), fold(&quad[2..]));
+                    let bound = &mut bound[..2 * out.len()];
+                    for (slot, pair) in bound.iter_mut().zip(cells.chunks_exact(2)) {
+                        *slot = fold(pair);
                     }
+                    second.fold_pairs(bound, out);
                 }
             }
         }
@@ -426,16 +397,10 @@ where
                 }
             };
             witness.fold_into(2 * start, witness_out)?;
-            let input = &linear[2 * start..2 * (start + linear_out.len())];
-            for (slot, pair) in linear_out.iter_mut().zip(input.chunks_exact(2)) {
-                *slot = fold.fold(pair[0], pair[1]);
-            }
+            fold.fold_pairs(&linear[2 * start..], linear_out);
             let mut sums = DenseSums::zero();
             if let (Some(public_out), Some(public)) = (public_out, public) {
-                let input = &public[2 * start..2 * (start + public_out.len())];
-                for (slot, pair) in public_out.iter_mut().zip(input.chunks_exact(2)) {
-                    *slot = fold.fold(pair[0], pair[1]);
-                }
+                fold.fold_pairs(&public[2 * start..], public_out);
                 if next.is_some() {
                     sums.constant = public_out.iter().step_by(2).copied().sum();
                 }

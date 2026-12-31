@@ -1,0 +1,163 @@
+//! The fold of a sumcheck table's pairs at a challenge.
+//!
+//! Binding one variable of a multilinear table maps each pair of cells
+//! `(even, odd)` to `even + r·(odd − even)`. [`PairFold`] is that map for one
+//! challenge `r`, for a single pair and over a slice of pairs.
+//!
+//! Over the 128-bit field `p = 2^128 − 0x6a23801f` it uses a kernel of its
+//! own, because [`Fold::fold_one`]'s subtraction, product and addition each
+//! reduce there:
+//!
+//! - on x86-64 hosts with AVX-512IFMA, [`PairFold::fold_pairs`] folds eight
+//!   pairs at once in radix `2^52`;
+//! - elsewhere (scalar, AVX2, NEON hosts), and for single pairs and slice
+//!   tails, it computes `(1 − r)·even + r·odd` as two unreduced products and
+//!   one reduction.
+//!
+//! Every other field keeps [`Fold::fold_one`]. Every path returns the
+//! canonical element, so the result does not depend on the host.
+
+use core::any::TypeId;
+use jolt_field::{Fold, Prime128Offset6A23801F, Unreduced};
+
+#[cfg(target_arch = "x86_64")]
+mod x86;
+
+type Fp128 = Prime128Offset6A23801F;
+
+/// The fold of pairs at one challenge `r`: `even + r·(odd − even)`.
+#[derive(Clone, Copy)]
+pub struct PairFold<E: Fold> {
+    ctx: E::Ctx,
+    kernel: Kernel,
+}
+
+#[derive(Clone, Copy)]
+enum Kernel {
+    /// [`Fold::fold_one`].
+    Generic,
+    /// The Fp128 fold `(1 − r)·even + r·odd`, with the IFMA52 challenge
+    /// when the host runs the vector kernel.
+    Fp128 {
+        low: Fp128,
+        high: Fp128,
+        #[cfg(target_arch = "x86_64")]
+        ifma: Option<x86::Challenge>,
+    },
+}
+
+impl<E: Fold + 'static> PairFold<E> {
+    /// The fold at `challenge`.
+    #[must_use]
+    pub fn new(challenge: E) -> Self {
+        let kernel = match as_fp128(&challenge) {
+            Some(&high) => Kernel::Fp128 {
+                low: <Fp128 as jolt_field::One>::one() - high,
+                high,
+                #[cfg(target_arch = "x86_64")]
+                ifma: crate::ntt::ifma52::ifma52_available().then(|| x86::Challenge::new(high)),
+            },
+            None => Kernel::Generic,
+        };
+        Self {
+            ctx: E::precompute(challenge),
+            kernel,
+        }
+    }
+
+    /// `even + r·(odd − even)`.
+    #[inline(always)]
+    pub fn fold(&self, even: E, odd: E) -> E {
+        match self.kernel {
+            Kernel::Generic => E::fold_one(&self.ctx, even, odd),
+            Kernel::Fp128 { low, high, .. } => {
+                let (Some(&even), Some(&odd)) = (as_fp128(&even), as_fp128(&odd)) else {
+                    unreachable!("the Fp128 kernel folds Fp128 pairs")
+                };
+                from_fp128(fp128_fold(low, high, even, odd))
+            }
+        }
+    }
+
+    /// `out[i]` is the fold of `input[2i]` and `input[2i + 1]`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `input` holds fewer than `2 * out.len()` cells.
+    #[inline]
+    pub fn fold_pairs(&self, input: &[E], out: &mut [E]) {
+        let input = &input[..2 * out.len()];
+        match self.kernel {
+            Kernel::Generic => {
+                for (slot, pair) in out.iter_mut().zip(input.chunks_exact(2)) {
+                    *slot = E::fold_one(&self.ctx, pair[0], pair[1]);
+                }
+            }
+            Kernel::Fp128 {
+                low,
+                high,
+                #[cfg(target_arch = "x86_64")]
+                ifma,
+            } => {
+                let (Some(input), Some(out)) = (as_fp128_slice(input), as_fp128_slice_mut(out))
+                else {
+                    unreachable!("the Fp128 kernel folds Fp128 pairs")
+                };
+                #[cfg(target_arch = "x86_64")]
+                let out = match ifma {
+                    // SAFETY: `ifma` exists only on hosts that run AVX-512F,
+                    // AVX-512DQ and AVX-512IFMA.
+                    Some(challenge) => unsafe { x86::fold_pairs(&challenge, input, out) },
+                    None => out,
+                };
+                let input = &input[2 * (input.len() / 2 - out.len())..];
+                for (slot, pair) in out.iter_mut().zip(input.chunks_exact(2)) {
+                    *slot = fp128_fold(low, high, pair[0], pair[1]);
+                }
+            }
+        }
+    }
+}
+
+/// `low·even + high·odd` with one reduction.
+#[inline(always)]
+fn fp128_fold(low: Fp128, high: Fp128, even: Fp128, odd: Fp128) -> Fp128 {
+    Fp128::reduce_product(low.mul_unreduced(even) + high.mul_unreduced(odd))
+}
+
+#[inline(always)]
+fn as_fp128<E: 'static>(value: &E) -> Option<&Fp128> {
+    (value as &dyn core::any::Any).downcast_ref()
+}
+
+#[inline(always)]
+fn from_fp128<E: 'static>(value: Fp128) -> E {
+    let mut value = Some(value);
+    let Some(value) = (&mut value as &mut dyn core::any::Any)
+        .downcast_mut::<Option<E>>()
+        .and_then(Option::take)
+    else {
+        unreachable!("the Fp128 kernel returns Fp128")
+    };
+    value
+}
+
+#[inline(always)]
+fn as_fp128_slice<E: 'static>(values: &[E]) -> Option<&[Fp128]> {
+    (TypeId::of::<E>() == TypeId::of::<Fp128>()).then(|| {
+        // SAFETY: `E` is `Fp128`, so the cast changes no layout.
+        unsafe { core::slice::from_raw_parts(values.as_ptr().cast(), values.len()) }
+    })
+}
+
+#[inline(always)]
+fn as_fp128_slice_mut<E: 'static>(values: &mut [E]) -> Option<&mut [Fp128]> {
+    (TypeId::of::<E>() == TypeId::of::<Fp128>()).then(|| {
+        // SAFETY: `E` is `Fp128`, so the cast changes no layout.
+        unsafe { core::slice::from_raw_parts_mut(values.as_mut_ptr().cast(), values.len()) }
+    })
+}
+
+#[cfg(test)]
+#[path = "pair_fold_tests.rs"]
+mod tests;

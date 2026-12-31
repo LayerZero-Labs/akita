@@ -129,7 +129,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
     }
 }
 
-impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
+impl<E: Field + Ring + Unreduced + Fold + 'static> RelationRoundState<E> {
     /// Bind `r` in a coefficient round of an unfactored relation; the caller
     /// binds its weights.
     fn ingest_unfactored_challenge(&mut self, witness: &mut WitnessState<E>, r: E) {
@@ -211,7 +211,9 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
     }
 }
 
-impl<E: Field + Ring + Unreduced + Fold> SumcheckInstanceProver<E> for RelationRangeImageProver<E> {
+impl<E: Field + Ring + Unreduced + Fold + 'static> SumcheckInstanceProver<E>
+    for RelationRangeImageProver<E>
+{
     fn num_rounds(&self) -> usize {
         self.state.num_vars
     }

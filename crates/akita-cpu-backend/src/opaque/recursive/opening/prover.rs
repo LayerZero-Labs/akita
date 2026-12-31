@@ -69,7 +69,9 @@ impl<E: Field> ExtensionOpeningReductionProver<E> {
     }
 }
 
-impl<E: Field + Unreduced + Fold> SumcheckInstanceProver<E> for ExtensionOpeningReductionProver<E> {
+impl<E: Field + Unreduced + Fold + 'static> SumcheckInstanceProver<E>
+    for ExtensionOpeningReductionProver<E>
+{
     fn num_rounds(&self) -> usize {
         self.num_rounds
     }

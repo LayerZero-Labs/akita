@@ -299,28 +299,3 @@ fn check_store_binds(case: &Case, cells: Vec<i16>, (r0, r1): (F, F)) {
     let expected = message(&w2, &l2, &fold(&fold(&case.quadratic, r0), r1));
     assert_eq!(evaluate(sums, expected[0] + expected[1]), expected);
 }
-
-/// The pair fold is `even + r·(odd − even)` over Fp128, which takes two
-/// unreduced products, and over the fp64 extension, which keeps `Fold`, on
-/// random elements and on `0`, `1` and `−1` in every position.
-#[test]
-fn the_pair_fold_is_the_line_through_the_pair() {
-    fn check<E: Field + Fold + Unreduced + Ring + 'static>(rng: &mut StdRng) {
-        let edges = [E::zero(), E::one(), -E::one()];
-        for even in edges {
-            for odd in edges {
-                for r in edges {
-                    assert_eq!(PairFold::new(r).fold(even, odd), even + r * (odd - even));
-                }
-            }
-        }
-        let mut draw = || E::from_u64(rng.gen()) * E::from_u64(rng.gen());
-        for _ in 0..64 {
-            let (even, odd, r) = (draw(), draw(), draw());
-            assert_eq!(PairFold::new(r).fold(even, odd), even + r * (odd - even));
-        }
-    }
-    let mut rng = StdRng::seed_from_u64(31);
-    check::<F>(&mut rng);
-    check::<jolt_field::Ext2<jolt_field::Prime64Offset59>>(&mut rng);
-}

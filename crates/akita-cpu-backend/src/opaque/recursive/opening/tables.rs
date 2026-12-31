@@ -91,7 +91,7 @@ impl<E: Field> ExtensionOpeningReductionGroup<E> {
     }
 }
 
-impl<E: Field + Unreduced + Fold> ExtensionOpeningReductionGroup<E> {
+impl<E: Field + Unreduced + Fold + 'static> ExtensionOpeningReductionGroup<E> {
     pub(in crate::opaque::recursive::opening) fn accumulate_into(
         &mut self,
         constant: &mut E,

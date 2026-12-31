@@ -8,6 +8,7 @@
 //! run, or one with an explicit child, needs its two values; so the explicit
 //! cells stay few until the runs themselves are a few cells long.
 
+use akita_algebra::PairFold;
 use jolt_field::{Field, Fold};
 use std::ops::Range;
 
@@ -253,10 +254,10 @@ fn push_uniform<E: Copy>(runs: &[Piece<E>], window: Range<usize>, out: &mut Vec<
     }
 }
 
-impl<E: Field + Fold> QuadraticPairs<E> {
+impl<E: Field + Fold + 'static> QuadraticPairs<E> {
     /// The next level's table, each pair folded at `challenge`.
     pub(super) fn bind(&self, challenge: E) -> QuadraticRuns<E> {
-        let ctx = E::precompute(challenge);
+        let fold = PairFold::new(challenge);
         let mut pieces: Vec<Piece<E>> = Vec::with_capacity(self.runs.len());
         for run in &self.runs {
             match run {
@@ -265,9 +266,8 @@ impl<E: Field + Fold> QuadraticPairs<E> {
                     value: *value,
                 }),
                 PairRun::Explicit { start, values } => {
-                    let folded = values
-                        .iter()
-                        .map(|&[even, odd]| E::fold_one(&ctx, even, odd));
+                    let mut folded = vec![E::zero(); values.len()];
+                    fold.fold_pairs(values.as_flattened(), &mut folded);
                     match pieces.last_mut() {
                         Some(Piece::Explicit {
                             start: last,
@@ -275,7 +275,7 @@ impl<E: Field + Fold> QuadraticPairs<E> {
                         }) if *last + last_values.len() == *start => last_values.extend(folded),
                         _ => pieces.push(Piece::Explicit {
                             start: *start,
-                            values: folded.collect(),
+                            values: folded,
                         }),
                     }
                 }
