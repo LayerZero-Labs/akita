@@ -7,6 +7,8 @@
 pub(crate) mod arithmetic;
 mod cache;
 pub(crate) mod commitment;
+#[cfg(feature = "projected-l2")]
+pub(crate) mod huge_pages;
 #[doc(hidden)]
 pub mod kernels;
 pub(crate) mod opaque;

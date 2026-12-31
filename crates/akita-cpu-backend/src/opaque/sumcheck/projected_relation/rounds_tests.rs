@@ -119,10 +119,20 @@ fn pair_sums_give_the_dense_message() {
 
 /// A bind from the witness store and from a field table folds every table
 /// and gathers the next round's dense message, with `ω₀`'s value at zero.
+///
+/// `L` folds in place over sixteen whole tasks in five waves, and over six
+/// tasks, the last one partial, whose last wave is two tasks short.
 #[test]
 fn bind_and_sum_folds_and_gathers_the_next_round() {
+    for len in [1 << 16, 2 * (5 * 2048 + 6)] {
+        check_bind_and_sum(len);
+    }
+}
+
+/// [`bind_and_sum_folds_and_gathers_the_next_round`] on tables of `len`
+/// cells.
+fn check_bind_and_sum(len: usize) {
     let mut rng = StdRng::seed_from_u64(11);
-    let len = 1 << 13;
     // A witness shorter than the tables, so the fold reads zero past it.
     let witness_len = len - 300;
     let case = case(&mut rng, len);
@@ -153,14 +163,11 @@ fn bind_and_sum_folds_and_gathers_the_next_round() {
             expected
         );
     };
-    let mut outputs = (
-        vec![F::zero(); len / 2],
-        vec![F::zero(); len / 2],
-        vec![F::zero(); len / 4],
-    );
+    let mut outputs = (vec![F::zero(); len / 2], vec![F::zero(); len / 4]);
+    let mut linear = case.linear.clone();
     let store = WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits));
     struct Kernel<'a>(
-        &'a [F],
+        &'a mut [F],
         &'a [F],
         F,
         BindOutputs<'a, F>,
@@ -181,35 +188,36 @@ fn bind_and_sum_folds_and_gathers_the_next_round() {
     }
     let sums = store
         .dispatch(Kernel(
-            &case.linear,
+            &mut linear,
             &public,
             r,
             BindOutputs {
                 witness: Some(&mut outputs.0),
-                linear: &mut outputs.1,
-                public: Some(&mut outputs.2),
+                linear: len / 2,
+                public: Some(&mut outputs.1),
             },
             &next_pairs,
         ))
         .unwrap();
-    check(sums, (&outputs.0, &outputs.1, &outputs.2));
+    check(sums, (&outputs.0, &linear[..len / 2], &outputs.1));
+    let mut linear = case.linear.clone();
     let sums = bind_and_sum(
         &FieldFold {
             values: &w,
             fold: PairFold::new(r),
         },
-        &case.linear,
+        &mut linear,
         Some(&public),
         r,
         BindOutputs {
             witness: Some(&mut outputs.0),
-            linear: &mut outputs.1,
-            public: Some(&mut outputs.2),
+            linear: len / 2,
+            public: Some(&mut outputs.1),
         },
         Some(&next_pairs),
     )
     .unwrap();
-    check(sums, (&outputs.0, &outputs.1, &outputs.2));
+    check(sums, (&outputs.0, &linear[..len / 2], &outputs.1));
 }
 
 /// A first bind without a witness table gathers the same sums, and the
@@ -239,7 +247,7 @@ fn check_store_binds(case: &Case, cells: Vec<i16>, (r0, r1): (F, F)) {
     let level2 = level1.pairs().bind(r1);
     let store = WitnessCoeffs::from_i16_coeffs(cells);
     struct Kernel<'a> {
-        linear: &'a [F],
+        linear: &'a mut [F],
         first: F,
         second: Option<F>,
         outputs: BindOutputs<'a, F>,
@@ -263,39 +271,40 @@ fn check_store_binds(case: &Case, cells: Vec<i16>, (r0, r1): (F, F)) {
         }
     }
     let (w1, l1) = (fold(&w, r0), fold(&case.linear, r0));
-    let mut linear_out = vec![F::zero(); len / 2];
+    let mut linear = case.linear.clone();
     let sums = store
         .dispatch(Kernel {
-            linear: &case.linear,
+            linear: &mut linear,
             first: r0,
             second: None,
             outputs: BindOutputs {
                 witness: None,
-                linear: &mut linear_out,
+                linear: len / 2,
                 public: None,
             },
             next: &level1.pairs(),
         })
         .unwrap();
-    assert_eq!(linear_out, l1);
+    assert_eq!(linear[..len / 2], l1);
     let expected = message(&w1, &l1, &fold(&case.quadratic, r0));
     assert_eq!(evaluate(sums, expected[0] + expected[1]), expected);
     let (w2, l2) = (fold(&w1, r1), fold(&l1, r1));
-    let mut outputs = (vec![F::zero(); len / 4], vec![F::zero(); len / 4]);
+    let mut witness_out = vec![F::zero(); len / 4];
+    let mut linear = l1.clone();
     let sums = store
         .dispatch(Kernel {
-            linear: &l1,
+            linear: &mut linear,
             first: r0,
             second: Some(r1),
             outputs: BindOutputs {
-                witness: Some(&mut outputs.0),
-                linear: &mut outputs.1,
+                witness: Some(&mut witness_out),
+                linear: len / 4,
                 public: None,
             },
             next: &level2.pairs(),
         })
         .unwrap();
-    assert_eq!((&outputs.0, &outputs.1), (&w2, &l2));
+    assert_eq!((&witness_out[..], &linear[..len / 4]), (&w2[..], &l2[..]));
     let expected = message(&w2, &l2, &fold(&fold(&case.quadratic, r0), r1));
     assert_eq!(evaluate(sums, expected[0] + expected[1]), expected);
 }

@@ -70,10 +70,29 @@ struct Table<E> {
     len: usize,
 }
 
-/// `len` zeros, written by every worker so that the first touch of the
-/// table's pages is spread across them.
+/// `len` zeros on huge pages where the host grants them, written by every
+/// worker so that the first touch of the table's pages is spread across
+/// them.
 fn zeros<E: Field>(len: usize) -> Vec<E> {
-    cfg_into_iter!(0..len).map(|_| E::zero()).collect()
+    let mut values = Vec::with_capacity(len);
+    crate::huge_pages::advise(values.spare_capacity_mut());
+    #[cfg(feature = "parallel")]
+    values.par_extend((0..len).into_par_iter().map(|_| E::zero()));
+    #[cfg(not(feature = "parallel"))]
+    values.extend((0..len).map(|_| E::zero()));
+    values
+}
+
+/// The cells of a table of `len` cells that a bind computes: its cells up
+/// to an even count.
+const fn computed_cells(len: usize) -> usize {
+    len.next_multiple_of(2)
+}
+
+/// The cells a table of `len` cells holds: a multiple of four, so that a
+/// bind reads whole pairs of pairs, zero past [`computed_cells`].
+const fn padded_cells(len: usize) -> usize {
+    len.next_multiple_of(4)
 }
 
 impl<E: Field> Table<E> {
@@ -85,23 +104,46 @@ impl<E: Field> Table<E> {
         }
     }
 
+    /// The cells of the next level's table.
+    const fn next_len(&self) -> usize {
+        self.len.div_ceil(2)
+    }
+
+    /// `values` cut to the cells of a table of `len` cells, zero past the
+    /// cells a bind computes; `values` holds at least that many.
+    fn pad(values: &mut Vec<E>, len: usize) {
+        values.truncate(padded_cells(len));
+        values[computed_cells(len)..].fill(E::zero());
+    }
+
     /// The next level's table, in the spare allocation when it fits.
     fn next(&mut self) -> Table<E> {
-        let len = self.len.div_ceil(2);
+        let len = self.next_len();
         let mut values = std::mem::take(&mut self.spare);
-        let padded = len.next_multiple_of(4);
-        if values.len() < padded {
-            values = zeros(padded);
+        if values.len() < padded_cells(len) {
+            values = zeros(padded_cells(len));
         }
-        values.truncate(padded);
-        values[len.next_multiple_of(2)..].fill(E::zero());
+        Self::pad(&mut values, len);
         Table::new(values, len)
     }
 
-    /// The cells a bind computes of a next level from [`Self::next`]: its
-    /// cells up to an even count.
+    /// The cells a bind computes of a next level from [`Self::next`].
     fn computed(&mut self) -> &mut [E] {
-        &mut self.values[..self.len.next_multiple_of(2)]
+        &mut self.values[..computed_cells(self.len)]
+    }
+
+    /// The cells a bind computes of the next level in place, over this
+    /// table's first cells.
+    fn halved_cells(&self) -> usize {
+        computed_cells(self.next_len())
+    }
+
+    /// Install the next level that a bind wrote over this table's first
+    /// [`Self::halved_cells`] cells.
+    fn halve(&mut self) {
+        let len = self.next_len();
+        Self::pad(&mut self.values, len);
+        self.len = len;
     }
 
     /// Install the next level from [`Self::next`].
@@ -247,13 +289,13 @@ where
         let quadratic_pairs = fill.quadratic().pairs();
         let public_len = fill
             .public_extent()
-            .map(|len| len.next_multiple_of(4).min(domain_len));
-        let len = fill
-            .linear_extent(reduced.as_deref())
-            .max(witness.len())
-            .max(public_len.unwrap_or(0))
-            .next_multiple_of(4)
-            .min(domain_len);
+            .map(|len| padded_cells(len).min(domain_len));
+        let len = padded_cells(
+            fill.linear_extent(reduced.as_deref())
+                .max(witness.len())
+                .max(public_len.unwrap_or(0)),
+        )
+        .min(domain_len);
         let mut linear = match reduced {
             Some(mut evaluations) => {
                 evaluations.truncate(len);
@@ -362,7 +404,7 @@ where
             quadratic.pairs()
         };
         let next = (!last).then_some(&quadratic_pairs);
-        let mut linear_out = self.linear.next();
+        let (linear_cells, next_len) = (self.linear.halved_cells(), self.linear.next_len());
         let mut public_out = self.public.as_mut().map(Table::next);
         let public_in = self.public.as_ref().map(|public| public.values.as_slice());
         let (sums, table) = match &mut self.witness {
@@ -374,15 +416,15 @@ where
                     None => (challenge, None),
                 };
                 let mut witness_out = (second.is_some() || last)
-                    .then(|| Table::new(zeros(linear_out.len.next_multiple_of(4)), linear_out.len));
+                    .then(|| Table::new(zeros(padded_cells(next_len)), next_len));
                 let sums = coeffs.dispatch(CompactBind {
-                    linear: &self.linear.values,
+                    linear: &mut self.linear.values,
                     public: public_in,
                     first: first_challenge,
                     second,
                     outputs: BindOutputs {
                         witness: witness_out.as_mut().map(Table::computed),
-                        linear: linear_out.computed(),
+                        linear: linear_cells,
                         public: public_out.as_mut().map(Table::computed),
                     },
                     next,
@@ -397,12 +439,12 @@ where
                         values: &witness.values,
                         fold: PairFold::new(challenge),
                     },
-                    &self.linear.values,
+                    &mut self.linear.values,
                     public_in,
                     challenge,
                     BindOutputs {
                         witness: Some(witness_out.computed()),
-                        linear: linear_out.computed(),
+                        linear: linear_cells,
                         public: public_out.as_mut().map(Table::computed),
                     },
                     next,
@@ -414,7 +456,7 @@ where
         if let Some(table) = table {
             self.witness = Stage2Witness::Bound(table);
         }
-        self.linear.advance(linear_out);
+        self.linear.halve();
         if let (Some(public), Some(next)) = (&mut self.public, public_out) {
             public.advance(next);
         }
@@ -950,7 +992,7 @@ impl<E: Field + Unreduced + Fold + 'static> CoeffKernel for RoundZeroFill<'_, '_
 
 /// The first or second bind, from the witness store.
 struct CompactBind<'k, E> {
-    linear: &'k [E],
+    linear: &'k mut [E],
     public: Option<&'k [E]>,
     first: E,
     /// The challenge of the second bind, after the first at `first`.
