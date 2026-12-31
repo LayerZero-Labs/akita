@@ -28,11 +28,10 @@ pub const PROJECTED_L2_SCHEDULE_ARTIFACT_SET: &str = "schedules-projected-l2";
 /// placement only adds candidates there, so the planned schedule is never
 /// worse under the policy's selection objective (setup, then exact work
 /// score, then proof bytes) than the one planned without it. At every level
-/// ([`ProjectedL2Levels::Every`]) a projected-L2 level may also follow
-/// another, and a level reading a projected-L2 witness takes a projected-L2
-/// form or the terminal; the planner plans the schedule without a placement
-/// first and searches the placed forms within its setup, so that schedule
-/// bounds the result.
+/// ([`ProjectedL2Levels::Every`]) every fold level, the root included, takes
+/// a projected-L2 form: the planner searches with each projected-L2
+/// witness's bounds rounded up, replays the shape it selects at the exact
+/// bounds, and returns `UnsupportedSchedule` when no such schedule exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectedL2Placement {
     /// The levels the planner offers projected-L2 forms at, and their
@@ -131,14 +130,14 @@ pub enum ProjectedL2Levels {
         fold_level: usize,
         response_digits: ProjectedResponseDigits,
     },
-    /// Every fold level, the root included, with any number of projected-L2
-    /// levels in a schedule: each level takes its cheapest form among its
-    /// projected-L2 and L∞ forms, and a projected-L2 level may read a
-    /// projected-L2 witness at its closed bound. The planner offers the
-    /// response digits of [`ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS`],
-    /// which the policy digest writes, at every split of each level, and
-    /// searches within the setup field elements of the schedule it plans
-    /// without a placement.
+    /// Every fold level, the root included, takes a projected-L2 form, each
+    /// after the root reading the projected-L2 witness of the level before
+    /// at its closed bound. The planner offers the response digits of
+    /// [`ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS`], which the policy
+    /// digest writes, at every split of each level; it searches with each
+    /// projected-L2 witness's bounds rounded up, replays the shape it selects
+    /// at the exact bounds, and returns `UnsupportedSchedule` when no such
+    /// schedule exists.
     Every,
 }
 

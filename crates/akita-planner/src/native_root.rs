@@ -341,8 +341,10 @@ fn native_root_suffix_candidates(
     // Re-audit the seed against the chosen policy before retaining its profile.
     ResolvedScheduleRow::try_new(seed.profiles().clone(), seed.schedule().clone(), policy)?;
     let setup_field_budget = policy.setup_field_budget.map(SetupFieldBudget::new);
-    // An every-level placement searches within the setup of the schedule
-    // planned without it, which this suffix search does not plan.
+    // Under an every-level placement every fold level, the root included,
+    // takes a projected-L2 form, found by a rounded search whose pick is
+    // replayed at exact bounds; a suffix after a seeded native root is
+    // neither.
     let projected_l2_offer = match policy.projected_l2.map(|placement| placement.levels) {
         None => None,
         Some(ProjectedL2Levels::Every) => {
