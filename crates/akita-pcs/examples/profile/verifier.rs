@@ -14,28 +14,54 @@ pub(crate) fn run_timings<S, P, F>(
     P: Fn() -> S + Copy + Send + Sync,
     F: Fn(S) -> Result<(), AkitaError> + Copy + Send + Sync,
 {
+    let repeats = std::env::var("AKITA_PROFILE_VERIFY_REPEATS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1);
     for (verify_mode, single_threaded) in [("multi threaded", false), ("single threaded", true)] {
-        let statement = prepare();
-        tracing::info!(label, verify_mode, "profile verification start");
-        let started = Instant::now();
-        let result = if single_threaded {
-            pools.in_verify_single(|| verify(statement))
-        } else {
-            pools.in_verify_multi(|| verify(statement))
-        };
-        let elapsed_s = started.elapsed().as_secs_f64();
-        if let Err(error) = result {
-            tracing::error!(label, verify_mode, elapsed_s, error = %error, "verify FAILED");
-            eprintln!("[{label}] verify {verify_mode} FAILED: {elapsed_s:.6}s ({error})");
-            panic!("[{label}] {failure_context} {verify_mode} verification failed: {error}");
+        let mut samples = Vec::with_capacity(repeats);
+        for _ in 0..repeats {
+            let statement = prepare();
+            tracing::info!(label, verify_mode, "profile verification start");
+            let started = Instant::now();
+            let result = if single_threaded {
+                pools.in_verify_single(|| verify(statement))
+            } else {
+                pools.in_verify_multi(|| verify(statement))
+            };
+            let elapsed_s = started.elapsed().as_secs_f64();
+            if let Err(error) = result {
+                tracing::error!(label, verify_mode, elapsed_s, error = %error, "verify FAILED");
+                eprintln!("[{label}] verify {verify_mode} FAILED: {elapsed_s:.6}s ({error})");
+                panic!("[{label}] {failure_context} {verify_mode} verification failed: {error}");
+            }
+            tracing::info!(
+                label,
+                verify_mode,
+                elapsed_s,
+                "akita batched verify complete"
+            );
+            report_timing(label, &format!("verify {verify_mode} OK"), elapsed_s);
+            samples.push(elapsed_s);
         }
-        tracing::info!(
-            label,
-            verify_mode,
-            elapsed_s,
-            "akita batched verify complete"
-        );
-        report_timing(label, &format!("verify {verify_mode} OK"), elapsed_s);
+        if repeats > 1 {
+            samples.sort_by(f64::total_cmp);
+            let median_s = samples[repeats / 2];
+            let (min_s, max_s) = (samples[0], samples[repeats - 1]);
+            tracing::info!(
+                label,
+                verify_mode,
+                repeats,
+                median_s,
+                min_s,
+                max_s,
+                "verify repeats"
+            );
+            eprintln!(
+                "[{label}] verify {verify_mode} median of {repeats}: {median_s:.6}s (min {min_s:.6}s, max {max_s:.6}s)"
+            );
+        }
 
         let (phase_result, measurements) = crate::relation_phase_timing::capture(|| {
             let statement = prepare();
