@@ -313,6 +313,7 @@ pub(super) fn process_candidate_batch(
     generated: candidates::GeneratedCandidates,
     frontiers: &mut StateFrontiers,
     query_search: &QuerySearch,
+    deferred: Option<&mut Vec<(u32, PlannedFoldCandidate)>>,
 ) -> Result<(), AkitaError> {
     let generated_candidate_count = generated
         .terminal
@@ -330,8 +331,23 @@ pub(super) fn process_candidate_batch(
     if let Some(replay) = ctx.projected_l2_replay {
         terminal.retain(|candidate| replay.admits_terminal(state.level, candidate));
     }
+    // Every fold level of a schedule the every-level search plans, the root
+    // included, takes a projected-L2 form. A state with no projected-L2
+    // level before it is the root's: it keeps only its projected-L2 forms,
+    // and no terminal. Every later state reads a projected-L2 witness, which
+    // takes a projected-L2 form or the terminal (below).
+    let root_of_every_level_search = state.projected.is_none()
+        && ctx
+            .projected_l2_offer
+            .is_some_and(ProjectedL2Offer::rounded);
+    if root_of_every_level_search {
+        terminal.clear();
+    }
     let mut generated_folds = Vec::new();
     for candidate in generated.folds {
+        if root_of_every_level_search && candidate.params.projected_l2.is_none() {
+            continue;
+        }
         if ctx
             .projected_l2_replay
             .is_some_and(|replay| !replay.admits_fold(state.level, &candidate.params))
@@ -400,6 +416,7 @@ pub(super) fn process_candidate_batch(
             opening_layout,
             state.input_chunks.is_some(),
             candidates_with_source,
+            ctx.rounds_projected_sources(),
         )?
     };
     if let Some(diagnostics) = ctx.diagnostics {
@@ -408,6 +425,45 @@ pub(super) fn process_candidate_batch(
             terminal_candidate_count.saturating_add(candidates.len()),
         );
     }
+    if let Some(deferred) = deferred {
+        deferred.extend(
+            candidates
+                .into_iter()
+                .map(|candidate| (open_log_basis, candidate)),
+        );
+        return Ok(());
+    }
+    price_fold_candidates(
+        ctx,
+        memo,
+        state,
+        depth,
+        open_log_basis,
+        opening_layout,
+        is_root_level,
+        require_child_fold,
+        candidates,
+        frontiers,
+        query_search,
+    )
+}
+
+/// Price the fold candidates one batch of `state` keeps, at the opening
+/// radix `open_log_basis`.
+#[allow(clippy::too_many_arguments)]
+fn price_fold_candidates(
+    ctx: &SuffixCtx<'_>,
+    memo: &mut ScheduleMemo,
+    state: SuffixState<'_>,
+    depth: usize,
+    open_log_basis: u32,
+    opening_layout: &OpeningClaimsLayout,
+    is_root_level: bool,
+    require_child_fold: bool,
+    candidates: Vec<PlannedFoldCandidate>,
+    frontiers: &mut StateFrontiers,
+    query_search: &QuerySearch,
+) -> Result<(), AkitaError> {
     if candidates.is_empty() {
         return Ok(());
     }
@@ -499,6 +555,10 @@ pub(crate) fn derive_selected_suffix_schedule(
     let root_level_key = candidate_domain.root_level_key;
     let opening_layout = &candidate_domain.opening_layout;
     let mut frontiers = StateFrontiers::new();
+    // The every-level search keeps a state's projected-L2 forms over all its
+    // batches at once (`prune::projected_beam`), so it prices them after the
+    // last batch.
+    let mut deferred = ctx.rounds_projected_sources().then(Vec::new);
     for (open_log_basis, linf_opening) in candidate_domain.opening_bases() {
         if root_level_key.is_some() {
             candidate_domain.visit_root_batches(
@@ -518,6 +578,7 @@ pub(crate) fn derive_selected_suffix_schedule(
                         generated,
                         &mut frontiers,
                         &query_search,
+                        deferred.as_mut(),
                     )
                 },
             )?;
@@ -540,6 +601,34 @@ pub(crate) fn derive_selected_suffix_schedule(
                 false,
                 candidate_domain.require_child_fold,
                 generated,
+                &mut frontiers,
+                &query_search,
+                deferred.as_mut(),
+            )?;
+        }
+    }
+    if let Some(deferred) = deferred {
+        let kept = prune::projected_beam(
+            ctx.policy,
+            deferred,
+            prune::PROJECTED_BEAM_WIDTH,
+            root_level_key.is_some(),
+        )?;
+        let mut by_basis: BTreeMap<u32, Vec<PlannedFoldCandidate>> = BTreeMap::new();
+        for (open_log_basis, candidate) in kept {
+            by_basis.entry(open_log_basis).or_default().push(candidate);
+        }
+        for (open_log_basis, candidates) in by_basis {
+            price_fold_candidates(
+                ctx,
+                memo,
+                state,
+                depth,
+                open_log_basis,
+                opening_layout,
+                root_level_key.is_some(),
+                candidate_domain.require_child_fold,
+                candidates,
                 &mut frontiers,
                 &query_search,
             )?;

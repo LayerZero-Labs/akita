@@ -33,17 +33,14 @@ use crate::schedule_params::{
     derive_ab_commitment_candidate, derive_selected_suffix_schedule,
     materialize_candidate_schedule, recursive_split_search_domain, select_complete_candidate,
     AbCommitmentCandidateRequest, CandidateMaterializationCost, PlannerOpeningCandidate,
-    ProjectedL2Offer, RingChallengeConfigFn, ScheduleMemo, SetupFieldBudget, SuffixCtx,
-    SuffixState,
+    ProjectedL2Offer, ProjectedL2Replay, ReplayLevel, ReplayRoot, RingChallengeConfigFn,
+    ScheduleCandidate, ScheduleMemo, SetupFieldBudget, SuffixCtx, SuffixState,
 };
 use crate::PlannerPolicy;
 
 #[cfg(test)]
 #[path = "test/adapted_schedule.rs"]
 mod adapted_schedule_tests;
-#[cfg(all(test, feature = "catalog-gen", feature = "projected-l2"))]
-#[path = "test/policy_root_replay.rs"]
-mod policy_root_replay_tests;
 #[cfg(test)]
 #[path = "test/projected_placement.rs"]
 mod projected_placement_tests;
@@ -72,8 +69,8 @@ pub(crate) struct ScheduleSearchOptions<'a> {
     pub(crate) adaptation_guide: Option<&'a akita_params::FoldSchedule>,
     pub(crate) root_setup_mode: Option<akita_params::SetupContributionMode>,
     /// Extension seam: projected L2 norm check (#538). The replay the search
-    /// follows, its policy root resolved (`find_schedule_replaying`).
-    pub(crate) projected_l2_replay: Option<&'a super::schedule_params::ResolvedReplay<'a>>,
+    /// follows.
+    pub(crate) projected_l2_replay: Option<&'a ProjectedL2Replay<'a>>,
     #[cfg(test)]
     pub(crate) query_prefix_count: u64,
 }
@@ -428,9 +425,7 @@ pub struct SelectedObjective {
 /// Extension seam: projected L2 norm check (#538). [`find_schedule`] under an
 /// every-level placement, with each level restricted to the form `replay`
 /// names and the terminal to its ring dimension, and without a setup budget,
-/// with the objective coordinates of the selected schedule. A
-/// [`ReplayRoot::PolicyRoot`](crate::ReplayRoot::PolicyRoot) is the root
-/// [`find_schedule`] plans for `key` under `policy` without its placement.
+/// with the objective coordinates of the selected schedule.
 ///
 /// # Errors
 ///
@@ -448,7 +443,7 @@ pub fn find_schedule_replaying(
         usize,
     )
         -> Result<akita_challenges::FoldChallengeDistribution, AkitaError>,
-    replay: &super::schedule_params::ProjectedL2Replay<'_>,
+    replay: &ProjectedL2Replay<'_>,
 ) -> Result<(PlannedFoldSchedule, SelectedObjective), AkitaError> {
     if policy
         .projected_l2
@@ -477,31 +472,6 @@ pub fn find_schedule_replaying(
             )));
         }
     }
-    use super::schedule_params::{ReplayRoot, ResolvedRoot};
-    let policy_schedule;
-    let root = match replay.root {
-        ReplayRoot::Replayed => ResolvedRoot::Replayed,
-        ReplayRoot::Linf => ResolvedRoot::Linf,
-        ReplayRoot::PolicyRoot => {
-            policy_schedule = find_schedule(
-                key,
-                final_source_contract,
-                &[],
-                &PlannerPolicy {
-                    projected_l2: None,
-                    ..*policy
-                },
-                &ring_challenge_config,
-            )?
-            .schedule;
-            ResolvedRoot::Policy(&policy_schedule.root.params)
-        }
-    };
-    let resolved = super::schedule_params::ResolvedReplay {
-        root,
-        levels: replay.levels,
-        terminal_ring_dimension: replay.terminal_ring_dimension,
-    };
     let (planned, diagnostics) = crate::diagnostics::capture(true, || {
         find_schedule_in_relation_order(
             key,
@@ -510,7 +480,7 @@ pub fn find_schedule_replaying(
             policy,
             ring_challenge_config,
             ScheduleSearchOptions {
-                projected_l2_replay: Some(&resolved),
+                projected_l2_replay: Some(replay),
                 ..ScheduleSearchOptions::canonical()
             },
         )
@@ -773,26 +743,55 @@ pub(crate) fn find_schedule_in_relation_order(
         return search(policy, Some(ProjectedL2Offer::placed(placement.levels)));
     };
     if options.projected_l2_replay.is_some() {
-        return search(policy, Some(ProjectedL2Offer::Every));
+        return search(policy, Some(ProjectedL2Offer::EVERY_LEVEL));
     }
-    // An every-level placement plans the schedule without a placement, then
-    // searches its forms within that schedule's setup field elements. The
-    // second search's space holds the first schedule, so its schedule is
-    // never worse under the policy's objective.
-    let opted_out = search(
-        &PlannerPolicy {
-            projected_l2: None,
-            ..*policy
+    // An every-level placement plans a schedule whose every fold level, the
+    // root included, takes a projected-L2 form. The rounded search selects
+    // its shape, with each projected-L2 witness's bounds rounded up
+    // (`ProjectedSource::rounded_up`) and a level's forms kept by the
+    // heuristics of `suffix_dp::prune`. The exact replay of that shape then
+    // checks every level again at its exact bounds; a level it refuses there
+    // fails the plan with its error.
+    let candidate = |options: ScheduleSearchOptions<'_>,
+                     projected_l2_offer: Option<ProjectedL2Offer>| {
+        search_candidate(
+            key,
+            final_source_contract,
+            precommitted_source_contracts,
+            policy,
+            ring_challenge_config,
+            options,
+            projected_l2_offer,
+        )
+    };
+    let rounded =
+        candidate(options, Some(ProjectedL2Offer::Every { rounded: true })).map_err(|error| {
+            match error {
+                AkitaError::UnsupportedSchedule(reason) => AkitaError::UnsupportedSchedule(
+                    format!("no schedule with every fold level projected-L2: {reason}"),
+                ),
+                error => error,
+            }
+        })?;
+    let levels = rounded
+        .folds
+        .to_vec()
+        .iter()
+        .map(|fold| ReplayLevel::of(&fold.params))
+        .collect::<Result<Vec<_>, _>>()?;
+    let replay = ProjectedL2Replay {
+        root: ReplayRoot::Replayed,
+        levels: &levels,
+        terminal_ring_dimension: Some(rounded.terminal.params.d_a()),
+    };
+    let exact = candidate(
+        ScheduleSearchOptions {
+            projected_l2_replay: Some(&replay),
+            ..options
         },
-        None,
+        Some(ProjectedL2Offer::EVERY_LEVEL),
     )?;
-    search(
-        &PlannerPolicy {
-            setup_field_budget: Some(opted_out.estimate.estimated_num_setup_field_elements),
-            ..*policy
-        },
-        Some(ProjectedL2Offer::Every),
-    )
+    materialize_selected(key, policy, &exact)
 }
 
 /// One schedule search of `policy` offering `projected_l2_offer`'s forms.
@@ -805,6 +804,29 @@ fn search_schedule(
     options: ScheduleSearchOptions<'_>,
     projected_l2_offer: Option<ProjectedL2Offer>,
 ) -> Result<PlannedFoldSchedule, AkitaError> {
+    let best = search_candidate(
+        key,
+        final_source_contract,
+        precommitted_source_contracts,
+        policy,
+        ring_challenge_config,
+        options,
+        projected_l2_offer,
+    )?;
+    materialize_selected(key, policy, &best)
+}
+
+/// The candidate one schedule search of `policy` offering
+/// `projected_l2_offer`'s forms selects.
+fn search_candidate(
+    key: &ScheduleLookupKey,
+    final_source_contract: CommittedSourceContract,
+    precommitted_source_contracts: &[CommittedSourceContract],
+    policy: &PlannerPolicy,
+    ring_challenge_config: RingChallengeConfigFn<'_>,
+    options: ScheduleSearchOptions<'_>,
+    projected_l2_offer: Option<ProjectedL2Offer>,
+) -> Result<ScheduleCandidate, AkitaError> {
     let diagnostics = crate::diagnostics::active();
     let diagnostics = diagnostics.as_deref();
     let root_input_witness_len = checked::pow2(key.final_group.num_vars()).ok_or_else(|| {
@@ -940,6 +962,17 @@ fn search_schedule(
             key.final_group.num_vars()
         )));
     };
+    Ok(best)
+}
+
+/// Record and materialize the schedule of the selected candidate `best`.
+fn materialize_selected(
+    key: &ScheduleLookupKey,
+    policy: &PlannerPolicy,
+    best: &ScheduleCandidate,
+) -> Result<PlannedFoldSchedule, AkitaError> {
+    let diagnostics = crate::diagnostics::active();
+    let diagnostics = diagnostics.as_deref();
     let first_direct_setup_field_len = Some(
         best.first_direct_setup_field_len
             .ok_or_else(|| {

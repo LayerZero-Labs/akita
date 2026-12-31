@@ -1,6 +1,7 @@
 //! Extension seam: projected L2 norm check (#538). The projected-L2 forms one
 //! schedule search offers, resolved from the policy's placement.
 
+use akita_error::AkitaError;
 use akita_params::{
     ChallengeFilter, CommitmentPayloadMode, CommitmentRingDims, CommittedGroupParams,
     OpeningMethod, ProjectedL2Levels, ProjectedResponseDigits,
@@ -18,11 +19,23 @@ pub(crate) enum ProjectedL2Offer {
     /// [`ProjectedL2Levels::Every`]: every fold level, the root included,
     /// in each response digits of
     /// [`ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS`] at every split of
-    /// the level, at any number of levels of a schedule.
-    Every,
+    /// the level. A `rounded` offer is the every-level search's: every fold
+    /// level of the schedules it plans takes a projected-L2 form, it rounds
+    /// each projected-L2 witness's bounds up (`ProjectedSource::rounded_up`)
+    /// and keeps a level's forms by the heuristics of `suffix_dp::prune`, and
+    /// the planner sizes the shape it selects again under an exact offer.
+    Every { rounded: bool },
 }
 
 impl ProjectedL2Offer {
+    /// [`ProjectedL2Levels::Every`] at every fold level a schedule plans.
+    pub(crate) const EVERY_LEVEL: Self = Self::Every { rounded: false };
+
+    /// Whether the offer is the every-level search's rounded one.
+    pub(crate) const fn rounded(self) -> bool {
+        matches!(self, Self::Every { rounded: true })
+    }
+
     /// The offer of `levels`.
     pub(crate) const fn placed(levels: ProjectedL2Levels) -> Self {
         match levels {
@@ -33,7 +46,7 @@ impl ProjectedL2Offer {
                 fold_level,
                 response_digits,
             },
-            ProjectedL2Levels::Every => Self::Every,
+            ProjectedL2Levels::Every => Self::EVERY_LEVEL,
         }
     }
 
@@ -43,13 +56,13 @@ impl ProjectedL2Offer {
             Self::At {
                 fold_level: placed, ..
             } => placed == fold_level,
-            Self::Every => true,
+            Self::Every { .. } => true,
         }
     }
 
     /// Whether a level after a projected-L2 level may be one too.
     pub(crate) const fn chains(self) -> bool {
-        matches!(self, Self::Every)
+        matches!(self, Self::Every { .. })
     }
 
     /// The response digits offered at `fold_level`.
@@ -60,7 +73,7 @@ impl ProjectedL2Offer {
                 response_digits,
             } if placed == fold_level => vec![response_digits],
             Self::At { .. } => Vec::new(),
-            Self::Every => ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS.to_vec(),
+            Self::Every { .. } => ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS.to_vec(),
         }
     }
 }
@@ -72,7 +85,8 @@ impl ProjectedL2Offer {
     expect(
         unreachable_pub,
         dead_code,
-        reason = "only the catalog-gen replay entry point builds and exports a replay"
+        reason = "only the catalog-gen replay entry point exports a replay and opens it at any \
+                  opening"
     )
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,12 +99,14 @@ pub enum ReplayOpening {
 }
 
 /// Extension seam: projected L2 norm check (#538). One level of a schedule
-/// an every-level search replays: the projected-L2 form the level must take.
+/// an every-level search replays: the projected-L2 form the level must take,
+/// in `response_digits`, drawn under `challenge_filter` (either filter when
+/// `None`).
 #[cfg_attr(
     not(feature = "catalog-gen"),
     expect(
         unreachable_pub,
-        reason = "only the catalog-gen replay entry point builds and exports a replay"
+        reason = "only the catalog-gen replay entry point exports a replay"
     )
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,25 +115,65 @@ pub struct ReplayLevel {
     /// The inner radix, when the replay names one.
     pub log_basis_inner: Option<u32>,
     pub response_digits: ProjectedResponseDigits,
+    pub challenge_filter: Option<ChallengeFilter>,
     pub dimensions: CommitmentRingDims,
     /// The split's positions per block, when the replay names one.
     pub positions_per_block: Option<usize>,
     pub opening: ReplayOpening,
-    pub challenge_filter: ChallengeFilter,
     pub payload_mode: CommitmentPayloadMode,
 }
 
 impl ReplayLevel {
+    /// The projected-L2 level `params` takes, with its radices, rings,
+    /// split, opening and payload, under either challenge filter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::Internal`] for a digit-range fold.
+    pub(crate) fn of(params: &CommittedGroupParams) -> Result<Self, AkitaError> {
+        let stored = params.projected_l2.as_ref().ok_or_else(|| {
+            AkitaError::Internal("a replayed level without a projected-L2 form".into())
+        })?;
+        Ok(Self {
+            log_basis_open: params.open().digits.log_basis,
+            log_basis_inner: Some(params.inner().digits.log_basis),
+            response_digits: match params.num_digits_fold() {
+                1 => ProjectedResponseDigits::Direct,
+                fold_digits => ProjectedResponseDigits::DigitNorm {
+                    fold_digits,
+                    log_basis: stored.response_log_basis,
+                },
+            },
+            challenge_filter: None,
+            dimensions: params.role_dims(),
+            positions_per_block: Some(params.blocks().positions_per_block),
+            opening: match params.opening_method() {
+                OpeningMethod::EvaluationTrace => ReplayOpening::EvaluationTrace,
+                OpeningMethod::SubringCoefficientPacking {
+                    challenge_subring_dimension,
+                } => ReplayOpening::CoefficientPacking(challenge_subring_dimension),
+            },
+            payload_mode: params.payload_mode,
+        })
+    }
+
     fn admits(&self, params: &CommittedGroupParams) -> bool {
-        let Some(stored) = params.projected_l2.as_ref() else {
-            return false;
-        };
-        let response_digits = match self.response_digits {
-            ProjectedResponseDigits::Direct => params.num_digits_fold() == 1,
-            ProjectedResponseDigits::DigitNorm {
-                fold_digits,
-                log_basis,
-            } => params.num_digits_fold() == fold_digits && stored.response_log_basis == log_basis,
+        let form = match params.projected_l2.as_ref() {
+            Some(stored) => {
+                self.challenge_filter
+                    .is_none_or(|filter| stored.challenge_filter == filter)
+                    && match self.response_digits {
+                        ProjectedResponseDigits::Direct => params.num_digits_fold() == 1,
+                        ProjectedResponseDigits::DigitNorm {
+                            fold_digits,
+                            log_basis,
+                        } => {
+                            params.num_digits_fold() == fold_digits
+                                && stored.response_log_basis == log_basis
+                        }
+                    }
+            }
+            None => false,
         };
         let opening = match (self.opening, params.opening_method()) {
             (ReplayOpening::Any, _)
@@ -130,8 +186,7 @@ impl ReplayLevel {
             ) => dimension == challenge_subring_dimension,
             _ => false,
         };
-        response_digits
-            && opening
+        form && opening
             && params.open().digits.log_basis == self.log_basis_open
             && self
                 .log_basis_inner
@@ -140,7 +195,6 @@ impl ReplayLevel {
             && self
                 .positions_per_block
                 .is_none_or(|positions| params.blocks().positions_per_block == positions)
-            && stored.challenge_filter == self.challenge_filter
             && params.payload_mode == self.payload_mode
     }
 }
@@ -152,7 +206,8 @@ impl ReplayLevel {
     expect(
         unreachable_pub,
         dead_code,
-        reason = "only the catalog-gen replay entry point builds and exports a replay"
+        reason = "only the catalog-gen replay entry point exports a replay and replays after an \
+                  L∞ root"
     )
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,25 +216,19 @@ pub enum ReplayRoot {
     Replayed,
     /// The root takes any L∞ form.
     Linf,
-    /// The root takes exactly the root the policy plans for the key without
-    /// its placement, on its rings: the digit-range root a shipped preset's
-    /// schedule takes. Every other root candidate is dropped before its
-    /// suffix is searched.
-    PolicyRoot,
 }
 
 /// Extension seam: projected L2 norm check (#538). A schedule an every-level
 /// search replays, level by level. Under [`ReplayRoot::Replayed`],
-/// `levels[i]` names fold level `i`; under the other roots the root is not
-/// replayed and `levels[i]` names fold level `i + 1`. With a terminal ring
+/// `levels[i]` names fold level `i`; under [`ReplayRoot::Linf`] the root is
+/// not replayed and `levels[i]` names fold level `i + 1`. With a terminal ring
 /// dimension, the terminal follows the last replayed level on that A ring;
 /// without one, the levels after them are searched.
 #[cfg_attr(
     not(feature = "catalog-gen"),
     expect(
         unreachable_pub,
-        dead_code,
-        reason = "only the catalog-gen replay entry point builds and exports a replay"
+        reason = "only the catalog-gen replay entry point exports a replay"
     )
 )]
 #[derive(Clone, Copy, Debug)]
@@ -189,41 +238,13 @@ pub struct ProjectedL2Replay<'a> {
     pub terminal_ring_dimension: Option<usize>,
 }
 
-/// The root of a replay, with [`ReplayRoot::PolicyRoot`] resolved to the root
-/// the policy plans ([`crate::find_schedule_replaying`]).
-#[cfg_attr(
-    not(feature = "catalog-gen"),
-    expect(
-        dead_code,
-        reason = "only the catalog-gen replay entry point resolves a replay"
-    )
-)]
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum ResolvedRoot<'a> {
-    /// [`ReplayRoot::Replayed`].
-    Replayed,
-    /// [`ReplayRoot::Linf`].
-    Linf,
-    /// [`ReplayRoot::PolicyRoot`]: the root the policy plans for the key
-    /// without its placement.
-    Policy(&'a CommittedGroupParams),
-}
-
-/// A [`ProjectedL2Replay`] with its root resolved.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ResolvedReplay<'a> {
-    pub(crate) root: ResolvedRoot<'a>,
-    pub(crate) levels: &'a [ReplayLevel],
-    pub(crate) terminal_ring_dimension: Option<usize>,
-}
-
-impl ResolvedReplay<'_> {
+impl ProjectedL2Replay<'_> {
     /// The replayed level of fold level `level`, `None` at a root the replay
     /// does not replay and past the last replayed level.
     fn replayed_level(&self, level: usize) -> Option<&ReplayLevel> {
         match self.root {
-            ResolvedRoot::Replayed => self.levels.get(level),
-            ResolvedRoot::Linf | ResolvedRoot::Policy(_) => level
+            ReplayRoot::Replayed => self.levels.get(level),
+            ReplayRoot::Linf => level
                 .checked_sub(1)
                 .and_then(|level| self.levels.get(level)),
         }
@@ -233,8 +254,8 @@ impl ResolvedReplay<'_> {
     /// fold level.
     fn fixed_levels(&self) -> usize {
         match self.root {
-            ResolvedRoot::Replayed => self.levels.len(),
-            ResolvedRoot::Linf | ResolvedRoot::Policy(_) => self.levels.len() + 1,
+            ReplayRoot::Replayed => self.levels.len(),
+            ReplayRoot::Linf => self.levels.len() + 1,
         }
     }
 
@@ -242,9 +263,8 @@ impl ResolvedReplay<'_> {
     pub(crate) fn admits_fold(&self, level: usize, params: &CommittedGroupParams) -> bool {
         if level == 0 {
             match self.root {
-                ResolvedRoot::Linf => return params.projected_l2.is_none(),
-                ResolvedRoot::Policy(root) => return root == params,
-                ResolvedRoot::Replayed => {}
+                ReplayRoot::Linf => return params.projected_l2.is_none(),
+                ReplayRoot::Replayed => {}
             }
         }
         self.replayed_level(level)
@@ -253,9 +273,9 @@ impl ResolvedReplay<'_> {
             })
     }
 
-    /// The rings fold level `level` takes: the policy root's or a replayed
-    /// level's own, and the terminal's A ring after the last one, its B and D
-    /// no wider than A or `ceiling`'s. `None` at an L∞ root and past them,
+    /// The rings fold level `level` takes: a replayed level's own, and the
+    /// terminal's A ring after the last one, its B and D no wider than A or
+    /// `ceiling`'s. `None` at an L∞ root and past them,
     /// where the policy's domain is searched.
     pub(crate) fn dimensions_at(
         &self,
@@ -264,9 +284,8 @@ impl ResolvedReplay<'_> {
     ) -> Option<CommitmentRingDims> {
         if level == 0 {
             match self.root {
-                ResolvedRoot::Linf => return None,
-                ResolvedRoot::Policy(root) => return Some(root.role_dims()),
-                ResolvedRoot::Replayed => {}
+                ReplayRoot::Linf => return None,
+                ReplayRoot::Replayed => {}
             }
         }
         match self.replayed_level(level) {

@@ -151,47 +151,40 @@ fn opting_in_to_a_projected_level_never_worsens_the_objective() {
     assert!(opted_in <= required, "{opted_in:?} > {required:?}");
 }
 
-/// An every-level placement searches its forms within the setup field
-/// elements of the schedule planned without a placement, a schedule its
-/// search space holds, so its schedule needs no more setup and is never worse
-/// under the policy's selection objective. At 8 variables, one radix and one
-/// ring keep the every-level search within a few seconds, and it plans a
-/// projected-L2 level.
+/// An every-level placement plans a schedule whose every fold level, the
+/// root included, takes a projected-L2 form, and the schedule audit admits
+/// it. At 8 variables, one radix and one ring, the search takes well under a
+/// second.
 #[test]
-fn an_every_level_placement_never_worsens_the_objective() {
+fn an_every_level_placement_plans_every_level_projected() {
     if !plans_projected_levels() {
         return;
     }
-    let plan = |placement| {
-        let policy = dense_policy(placement);
-        let (planned, diagnostics) = crate::diagnostics::capture(true, || {
-            find_schedule_in_relation_order(
-                &dense_key(8),
-                Dense::committed_source_contract().unwrap(),
-                &[],
-                &policy,
-                Dense::ring_challenge_config,
-                ScheduleSearchOptions::canonical(),
-            )
-        });
-        let objective = diagnostics.unwrap().selected_objective(&policy).unwrap();
-        (planned.unwrap(), objective)
-    };
-    let (opted_out, opted_out_objective) = plan(None);
-    let (every, every_objective) = plan(Some(ProjectedL2Placement {
+    let policy = dense_policy(Some(ProjectedL2Placement {
         levels: ProjectedL2Levels::Every,
         outer_opening_ring_dims: &[64],
         opening_basis_range: (4, 4),
     }));
-    assert!(every.schedule.has_projected_l2_level());
-    assert!(
-        every.estimate.estimated_num_setup_field_elements
-            <= opted_out.estimate.estimated_num_setup_field_elements
-    );
-    assert!(
-        every_objective <= opted_out_objective,
-        "{every_objective:?} > {opted_out_objective:?}"
-    );
+    let schedule = find_schedule_in_relation_order(
+        &dense_key(8),
+        Dense::committed_source_contract().unwrap(),
+        &[],
+        &policy,
+        Dense::ring_challenge_config,
+        ScheduleSearchOptions::canonical(),
+    )
+    .unwrap()
+    .schedule;
+    assert!(schedule.root.params.projected_l2.is_some());
+    assert!(schedule
+        .recursive_folds
+        .iter()
+        .all(|fold| fold.params.projected_l2.is_some()));
+    let profiles = CommittedGroupBatchProfile {
+        final_group: schedule.root.params.own_group().profile,
+        precommitteds: vec![],
+    };
+    ResolvedScheduleRow::try_new(profiles, schedule, &policy).unwrap();
 }
 
 /// A `Direct` level's response cells hold whole response coefficients, so

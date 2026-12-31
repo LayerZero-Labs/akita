@@ -15,7 +15,7 @@ const GOLDEN_FP128_DENSE: &str = "fp128_dense_projected_l2 final=26:1 commitment
 const GOLDEN_FP128_ONE_HOT: &str = "fp128_onehot_projected_l2 final=30:1 commitments=dbfc3b046f5f542f2366ae6b17c82ab992f07c63d147b813d8a6dbd097eae4a7 proof_len=57738 proof=5029ba6725a8fe99fdba70a05005f80fa498b828e4effeb887a17bd408ac6f3d";
 
 /// The golden line of the fp64 dense row.
-const GOLDEN_FP64_DENSE: &str = "fp64_dense_projected_l2 final=26:1 commitments=491a82c53bc427efcfbbccfcaf15029f3fadb8b0cf0bb148cd0d8a8639757c87 proof_len=58960 proof=c95444a38a49e02fc6e0238e69bced1fe6913790f6200c39cba88dbbff9630d2";
+const GOLDEN_FP64_DENSE: &str = "fp64_dense_projected_l2 final=26:1 commitments=8b103797a863b1260025cd3b3fe21962ede933f23a549d243e9a9b00982f18b2 proof_len=60062 proof=a009c81beffa8000abd49571995cd7f33dbe95a458f7b34a8b07fcbebfbdfb13";
 
 /// `Cfg`'s checked-in catalog in the projected-L2 schedule set.
 pub(super) fn set_catalog<Cfg: CommitmentConfig>() -> TrustedScheduleCatalog<Cfg> {
