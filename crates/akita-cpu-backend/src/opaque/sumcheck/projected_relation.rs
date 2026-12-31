@@ -70,10 +70,17 @@ struct Table<E> {
     len: usize,
 }
 
-/// `len` zeros, written by every worker so that the first touch of the
-/// table's pages is spread across them.
+/// `len` zeros on huge pages where the host grants them, written by every
+/// worker so that the first touch of the table's pages is spread across
+/// them.
 fn zeros<E: Field>(len: usize) -> Vec<E> {
-    cfg_into_iter!(0..len).map(|_| E::zero()).collect()
+    let mut values = Vec::with_capacity(len);
+    crate::huge_pages::advise(values.spare_capacity_mut());
+    #[cfg(feature = "parallel")]
+    values.par_extend((0..len).into_par_iter().map(|_| E::zero()));
+    #[cfg(not(feature = "parallel"))]
+    values.extend((0..len).map(|_| E::zero()));
+    values
 }
 
 impl<E: Field> Table<E> {
