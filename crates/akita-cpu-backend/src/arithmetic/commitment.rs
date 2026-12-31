@@ -274,10 +274,8 @@ impl<F: Field, E> CpuBackend<F, E> {
             num_digits: plan.num_digits_inner,
             log_basis: plan.log_basis_inner,
         };
-        // The matrix's full input width, as the NTT cache planner keys it; a
-        // source shorter than one block fills the rest with zero digits.
-        let row_width = plan
-            .num_positions_per_block
+        let row_width = ring_count
+            .min(plan.num_positions_per_block)
             .checked_mul(shape.num_digits)
             .ok_or_else(|| {
                 AkitaError::InvalidSetup("dense coefficient row width overflow".into())

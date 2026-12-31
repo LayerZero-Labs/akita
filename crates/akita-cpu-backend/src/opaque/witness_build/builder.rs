@@ -7,7 +7,7 @@ use akita_params::{WitnessCoeffBound, PROVER_CAPACITY};
 use jolt_field::solinas::parallel::*;
 
 /// Digits a promotion widens from the packed store per task.
-const NARROW_CHUNK: usize = 4096;
+const PROMOTE_CHUNK: usize = 4096;
 
 /// Writes a recursive witness in physical order into the narrowest store
 /// that holds it.
@@ -118,8 +118,9 @@ impl CpuRecursiveWitnessBuilder {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidInput`] on a witness whose bound keeps it
-    /// packed or on a write out of physical order, and the errors of the
-    /// promotion.
+    /// packed, on a write out of physical order, or when the rows' cell count
+    /// overflows; [`AkitaError::InvalidSize`] when the rows run past the
+    /// witness; and the errors of the promotion.
     pub(crate) fn write_generated_i16_planes<const D: usize>(
         &mut self,
         start: usize,
@@ -185,13 +186,13 @@ impl CpuRecursiveWitnessBuilder {
         let written = cells.get_mut(..position).ok_or_else(|| {
             AkitaError::Internal("packed witness position is past its length".into())
         })?;
-        cfg_chunks_mut!(written, NARROW_CHUNK)
+        cfg_chunks_mut!(written, PROMOTE_CHUNK)
             .enumerate()
             .try_for_each(|(chunk, cells)| -> Result<(), AkitaError> {
-                let mut narrow = [0i8; NARROW_CHUNK];
-                let narrow = &mut narrow[..cells.len()];
-                view.decode_range(chunk * NARROW_CHUNK, narrow)?;
-                for (cell, &digit) in cells.iter_mut().zip(narrow.iter()) {
+                let mut packed = [0i8; PROMOTE_CHUNK];
+                let packed = &mut packed[..cells.len()];
+                view.decode_range(chunk * PROMOTE_CHUNK, packed)?;
+                for (cell, &digit) in cells.iter_mut().zip(packed.iter()) {
                     *cell = i16::from(digit);
                 }
                 Ok(())
@@ -245,7 +246,7 @@ mod tests {
         }
     }
 
-    /// Copies each row's one cell into its one plane.
+    /// One-plane rows of one cell, whose digit is the cell.
     fn copy_row(row: &[i32; 1], planes: &mut [[i16; 1]]) {
         planes[0][0] = i16::try_from(row[0]).unwrap();
     }
@@ -281,7 +282,7 @@ mod tests {
     #[test]
     fn a_promotion_keeps_a_long_written_prefix_and_its_gaps() {
         const D: usize = 2;
-        let prefix = 3 * NARROW_CHUNK + 5;
+        let prefix = 3 * PROMOTE_CHUNK + 5;
         let narrow: Vec<i8> = (0..prefix)
             .map(|index| ((index % 255) as i16 - 127) as i8)
             .collect();

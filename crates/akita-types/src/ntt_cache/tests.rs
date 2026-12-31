@@ -248,7 +248,7 @@ fn the_portable_dense_i8_selector_agrees_with_the_exact_cache_planner() {
 /// negacyclic products over the field, on centered extreme entries and the
 /// extreme digits `−128` and `127`.
 #[test]
-fn a_portable_q128_limb_split_commit_matches_schoolbook_products() {
+fn a_portable_q128_limb_split_product_matches_the_schoolbook_ring_product() {
     type F = Prime128Offset6A23801F;
     const D: usize = 32;
     const LOG_BASIS: u32 = 8;

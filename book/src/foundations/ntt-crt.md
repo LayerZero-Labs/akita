@@ -141,13 +141,14 @@ Dense q128 commitments of `i8` digits add one further performance rule. If
 the complete row exceeds the three-prime IFMA capacity but fits after adding a
 tail, an eligible AVX-512IFMA host accumulates the row exactly. This avoids
 repeatedly transforming and reconstructing many small chunks. A scalar, AVX2,
-or NEON host takes the exact path's limb split instead, when one fits two
-small primes and the exact cache planner's per-column cost favours it over the
-six-prime Q128 base that the chunked `i8` path transforms every column under.
-Otherwise it keeps the chunked `i8` path. The limb tables cost about 40 bytes
-of prepared cache per matrix coefficient, against 24 for the Q128 base. The
-rule depends on CPU capability, the capacity bound, and the planner's cost,
-not on a machine name or a fixed problem size.
+or NEON host, and an AVX-512IFMA host at a ring dimension outside 64..=2048,
+takes the exact path's limb split instead, when one fits two small primes and
+the exact cache planner's per-column cost favours it over the six-prime Q128
+base that the chunked `i8` path transforms every column under. Otherwise it
+keeps the chunked `i8` path. The limb tables cost 8 bytes of prepared cache
+per limb of each matrix coefficient, about 40 for a five-limb split, against
+24 for the Q128 base. The rule depends on CPU capability, the capacity bound,
+and the planner's cost, not on a machine name or a fixed problem size.
 
 The IFMA matrix stores one transformed negacyclic matrix for each selected
 50 bit prime. When a Q128 tail is needed, the cache stores a shorter prefix of

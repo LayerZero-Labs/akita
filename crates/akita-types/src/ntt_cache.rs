@@ -316,9 +316,8 @@ fn dense_i8_exact_is_profitable(
                 .with_prime_modulus(q128_primes()[0].p as u128)
                 .supports_modulus(width, ring_dimension, field_modulus, rhs_abs_bound);
     }
-    // Without IFMA52 the chunked kernel transforms every column under the
-    // q128 base, which the exact path replaces by a limb split over two small
-    // primes wherever one fits and costs less.
+    // The chunked kernel runs the six-prime q128 base, so the exact path pays
+    // off exactly where its limb split is the cheaper plan.
     limbs::LimbCandidate::portable(width, ring_dimension, field_modulus, rhs_abs_bound)
         .is_some_and(|limbs| limbs.cost(rows) < exact::portable_q128_cost(false, rows))
 }
