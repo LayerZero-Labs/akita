@@ -147,6 +147,7 @@ where
 {
     let level = prepared.level;
     let relation_geometry = validate_fold_payloads(&prepared)?;
+    let fold_challenges_span = tracing::info_span!("fold_challenges", level).entered();
     grinding.read_fold_response(akita_params::GrindingSite::FoldResponse { level })?;
     let group_challenges = derive_multi_group_stage1_challenges::<F, E, _>(
         grinding,
@@ -154,6 +155,7 @@ where
         &prepared.opening_shape,
         prepared.lp,
     )?;
+    drop(fold_challenges_span);
     let relation_instance =
         assemble_relation_instance(&prepared, &relation_geometry, group_challenges)?;
     let next_witness = receive_next_witness(grinding, &prepared)?;

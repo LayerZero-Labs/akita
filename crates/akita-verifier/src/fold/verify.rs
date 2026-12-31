@@ -137,7 +137,10 @@ where
                 .accumulator()
                 .and_then(|a| a.batch.as_ref())
                 .map(|(level, _)| *level);
-            let opening = self.plan_opening(selection, &claims, basis, batch_level)?;
+            let opening = {
+                let _span = tracing::info_span!("plan_opening").entered();
+                self.plan_opening(selection, &claims, basis, batch_level)?
+            };
             let schedule = opening.schedule;
             // A shifted level's `ω₀` reads its segments' shares of the relation
             // weight, which a deferred setup contribution leaves to an external

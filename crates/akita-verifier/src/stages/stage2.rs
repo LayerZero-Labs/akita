@@ -668,6 +668,7 @@ pub(crate) struct Stage2Output<E: Field, V = E> {
 }
 
 /// Replay the Stage 2 rounds from the terms' input claim.
+#[tracing::instrument(skip_all, name = "stage2_rounds")]
 pub(crate) fn replay_stage2<F, E, G: ClaimReplay<F, E>>(
     grinding: &mut G,
     level: u32,

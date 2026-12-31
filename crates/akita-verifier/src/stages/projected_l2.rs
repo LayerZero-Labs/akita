@@ -65,6 +65,7 @@ where
     where
         G: ClaimReplay<F, E>,
     {
+        let _span = tracing::info_span!("projected_l2_receive", level).entered();
         let shifts = projected_l2_shifts::<F, _>(grinding, level, shape, None)?;
         let seeds = grinding.projection_seeds(level, shape.parts().len())?;
         let message = projected_l2_message::<F, _>(grinding, level, shape, shifts.response, None)?;
@@ -130,6 +131,7 @@ where
     where
         G: ClaimReplay<F, E>,
     {
+        let _span = tracing::info_span!("projected_l2_terms", level).entered();
         let batching = grinding.grinded_ext_challenges::<E>(
             GrindingSite::Stage2Batch { level },
             self.shape.stage2_batching_coefficients(),
