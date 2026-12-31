@@ -728,13 +728,6 @@ pub(super) fn eligibility(
         return Err(ProjectedLevelRefusal::FollowsProjectedLevel);
     }
     let (predecessor, source) = match request.source {
-        crate::InnerBasisSource::BalancedDigits { .. }
-            if !request
-                .projected_l2_offer
-                .is_some_and(|offer| offer.starts_chain_at(request.fold_level)) =>
-        {
-            return Err(ProjectedLevelRefusal::NotPlaced);
-        }
         crate::InnerBasisSource::BalancedDigits { log_basis } => {
             let abs = akita_params::balanced_signed_digit_abs_bound(log_basis)
                 .ok_or(ProjectedLevelRefusal::UnbalancedSource)?;

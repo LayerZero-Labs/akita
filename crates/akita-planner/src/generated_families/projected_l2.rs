@@ -2,18 +2,17 @@
 //! projected-L2 schedule set ([`super::ScheduleArtifactSet::ProjectedL2`]) and
 //! the level-by-level shapes their rows replay.
 //!
-//! The every-level search, a heuristic one, plans the 64-bit dense row, the
-//! best schedule it finds that is projected-L2 at every level, root
-//! included. It does not yet plan the 128-bit rows as well as their shapes,
-//! so each of those is planned by
-//! replaying its shape through the planner and its audit
+//! The every-level search, a heuristic one, plans the 64-bit dense row: a
+//! schedule projected-L2 at every fold level, root included. Each 128-bit
+//! row, whose shape below takes fewer proof bytes than the search's pick, is
+//! planned by replaying that shape through the planner and its audit
 //! ([`crate::find_schedule_replaying`]) under its family's policy: every
 //! replayed fold takes its projected-L2 form, and the terminal follows the
 //! last replayed level on `d_A = 64`. The tables are the one copy of these
 //! shapes; the set's artifacts are what the end-to-end tests prove.
 
 use super::{explicit_precommitted_group, no_grouped_requests, GeneratedFamily, ReplayedRow};
-use crate::{ProjectedL2Replay, ReplayLevel, ReplayOpening, ReplayRoot};
+use crate::{ProjectedL2Replay, ReplayForm, ReplayLevel, ReplayOpening, ReplayRoot};
 use akita_config::proof_optimized::projected_l2::{
     Fp128DenseProjectedL2, Fp128OneHotProjectedL2, Fp64DenseProjectedL2,
 };
@@ -51,11 +50,13 @@ const fn level_on(
     ReplayLevel {
         log_basis_open,
         log_basis_inner: None,
-        response_digits: Some(response_digits),
+        form: ReplayForm::Projected {
+            response_digits,
+            challenge_filter: Some(challenge_filter),
+        },
         dimensions,
         positions_per_block: Some(positions_per_block),
         opening,
-        challenge_filter: Some(challenge_filter),
         payload_mode,
     }
 }

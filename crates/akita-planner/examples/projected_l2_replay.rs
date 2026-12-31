@@ -1,28 +1,34 @@
 //! Extension seam: projected L2 norm check (#538). Replays a projected-L2
 //! study row through the planner and prints, per level, the planner's form
 //! and bytes beside the row's, and whether the planned schedule passes the
-//! trusted-catalog audit.
+//! trusted-catalog audit; or runs the every-level search of a projected-L2
+//! set family.
 //!
 //! ```text
 //! cargo run --release -p akita-planner --features catalog-gen,projected-l2 \
-//!     --example projected_l2_replay -- <study.json> [row] [--linf-root | --policy-root] \
-//!     [--prefix <levels>]
+//!     --example projected_l2_replay -- <study.json> [row] [--linf-root] [--prefix <levels>]
+//! cargo run --release -p akita-planner --features catalog-gen,projected-l2 \
+//!     --example projected_l2_replay -- --search <fp128-dense|fp128-onehot|fp64-dense> <num_vars>
 //! ```
 //!
 //! `study.json` is a study output (`fp128-dense-26.json`, `fp128-onehot-30.json`
 //! or `fp64-dense-26.json`); `row` defaults to `recommended`. `--linf-root`
-//! replaces the replayed root with the planner's best L∞ root, and
-//! `--policy-root` with the root the replay's policy plans for the row's key
-//! without its placement ([`ReplayRoot::PolicyRoot`]), as a row that keeps
-//! the catalog's root does. Under either, the row's root entry is not
-//! replayed.
-//! `--prefix k`
-//! replays the first `k` levels and searches the rest, which finds the first
-//! level the planner refuses.
+//! replaces the replayed root with the planner's best L∞ root, and the row's
+//! root entry is not replayed. `--prefix k` replays the first `k` levels and
+//! searches the rest, which finds the first level the planner refuses.
+//!
+//! `--search` plans the key `num_vars` of the projected-L2 set family of that
+//! shape (`Fp128DenseProjectedL2`, `Fp128OneHotProjectedL2` or
+//! `Fp64DenseProjectedL2`) with `find_schedule`, which runs its every-level
+//! search, and prints the search's seconds, the planned bytes, setup and
+//! levels, and whether the schedule passes the trusted-catalog audit.
 #![expect(clippy::print_stdout, reason = "the example prints its report")]
 
 use std::collections::BTreeSet;
 
+use akita_config::proof_optimized::projected_l2::{
+    Fp128DenseProjectedL2, Fp128OneHotProjectedL2, Fp64DenseProjectedL2,
+};
 use akita_config::{policy_of, proof_optimized, CommitmentConfig};
 use akita_params::{
     ChallengeFilter, ChunkedWitnessCfg, CommitmentPayloadMode, CommitmentRingDims,
@@ -31,8 +37,8 @@ use akita_params::{
     SisTableDigest, TerminalResponsePolicyId,
 };
 use akita_planner::{
-    find_schedule_replaying, PlannerPolicy, ProjectedL2Replay, ReplayLevel, ReplayOpening,
-    ReplayRoot,
+    find_schedule, find_schedule_replaying, PlannerPolicy, ProjectedL2Replay, ReplayForm,
+    ReplayLevel, ReplayOpening, ReplayRoot,
 };
 use akita_schedules::ValidatedScheduleCatalog;
 use serde_json::{json, Value};
@@ -111,7 +117,10 @@ fn replay_level(level: &Value) -> Result<(ReplayLevel, Vec<String>), String> {
         ReplayLevel {
             log_basis_open,
             log_basis_inner: u32_at(level, &["log_basis", "inner"])?,
-            response_digits: Some(response_digits),
+            form: ReplayForm::Projected {
+                response_digits,
+                challenge_filter: Some(challenge_filter),
+            },
             dimensions: CommitmentRingDims {
                 inner: usize_at(level, &["ring_dims", "A"])?,
                 outer: usize_at(level, &["ring_dims", "B"])?,
@@ -119,7 +128,6 @@ fn replay_level(level: &Value) -> Result<(ReplayLevel, Vec<String>), String> {
             },
             positions_per_block: Some(usize_at(level, &["positions"])?),
             opening,
-            challenge_filter: Some(challenge_filter),
             payload_mode,
         },
         unexpressed,
@@ -266,27 +274,9 @@ fn replay<Cfg: CommitmentConfig>(
     Ok(match planned {
         Ok((planned, objective)) => {
             let estimate = &planned.estimate;
-            let audit = GroupCommitPhaseParams::try_from_params(
-                key.final_group,
-                &planned.schedule.root.params,
-            )
-            .and_then(|final_group| {
-                ValidatedScheduleCatalog::try_new(
-                    Cfg::schedule_family_name(),
-                    [(
-                        CommittedGroupBatchProfile {
-                            final_group,
-                            precommitteds: key.precommitteds.clone(),
-                        },
-                        planned.schedule.clone(),
-                    )],
-                    &policy,
-                    Cfg::ring_challenge_config,
-                )
-            });
             json!({
                 "status": "planned",
-                "audit": audit.map_or_else(|error| format!("{error:?}"), |_| "passed".into()),
+                "audit": audit::<Cfg>(&key, &planned, &policy),
                 "seconds": seconds,
                 "unexpressed": unexpressed,
                 "model_bytes": estimate.estimated_proof_payload_bytes().map_err(|error| format!("{error:?}"))?,
@@ -312,11 +302,73 @@ fn replay<Cfg: CommitmentConfig>(
     })
 }
 
+/// Whether `planned` passes the trusted-catalog audit under `policy`.
+fn audit<Cfg: CommitmentConfig>(
+    key: &ScheduleLookupKey,
+    planned: &PlannedFoldSchedule,
+    policy: &PlannerPolicy,
+) -> String {
+    GroupCommitPhaseParams::try_from_params(key.final_group, &planned.schedule.root.params)
+        .and_then(|final_group| {
+            ValidatedScheduleCatalog::try_new(
+                Cfg::schedule_family_name(),
+                [(
+                    CommittedGroupBatchProfile {
+                        final_group,
+                        precommitteds: key.precommitteds.clone(),
+                    },
+                    planned.schedule.clone(),
+                )],
+                policy,
+                Cfg::ring_challenge_config,
+            )
+        })
+        .map_or_else(|error| format!("{error:?}"), |_| "passed".into())
+}
+
+/// The every-level search of `Cfg`'s key `num_vars`.
+fn search<Cfg: CommitmentConfig>(num_vars: usize) -> Result<Value, String> {
+    let policy = policy_of::<Cfg>(ChunkedWitnessCfg::default_non_chunked());
+    let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(num_vars));
+    let source = Cfg::committed_source_contract().map_err(|error| format!("{error:?}"))?;
+    let started = std::time::Instant::now();
+    let planned = find_schedule(&key, source, &[], &policy, Cfg::ring_challenge_config)
+        .map_err(|error| format!("{error:?}"))?;
+    let seconds = started.elapsed().as_secs_f64();
+    let estimate = &planned.estimate;
+    Ok(json!({
+        "family": Cfg::schedule_family_name(),
+        "num_vars": num_vars,
+        "seconds": seconds,
+        "audit": audit::<Cfg>(&key, &planned, &policy),
+        "proof_bytes": estimate.estimated_proof_payload_bytes().map_err(|error| format!("{error:?}"))?,
+        "setup_field_elements": estimate.estimated_num_setup_field_elements,
+        "first_direct_setup_field_len": estimate.first_direct_setup_field_len,
+        "levels": planned_levels(&planned),
+    }))
+}
+
+const USAGE: &str = "usage: projected_l2_replay <study.json> [row] [--linf-root] [--prefix k] \
+                     | --search <fp128-dense|fp128-onehot|fp64-dense> <num_vars>";
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let path = args.next().ok_or(
-        "usage: projected_l2_replay <study.json> [row] [--linf-root | --policy-root] [--prefix k]",
-    )?;
+    let path = args.next().ok_or(USAGE)?;
+    if path == "--search" {
+        let shape = args.next().ok_or(USAGE)?;
+        let num_vars: usize = args
+            .next()
+            .and_then(|num_vars| num_vars.parse().ok())
+            .ok_or(USAGE)?;
+        let report = match shape.as_str() {
+            "fp128-dense" => search::<Fp128DenseProjectedL2>(num_vars)?,
+            "fp128-onehot" => search::<Fp128OneHotProjectedL2>(num_vars)?,
+            "fp64-dense" => search::<Fp64DenseProjectedL2>(num_vars)?,
+            other => return Err(format!("shape {other}")),
+        };
+        println!("{report}");
+        return Ok(());
+    }
     let mut options = Options {
         row: "recommended".into(),
         root: ReplayRoot::Replayed,
@@ -325,7 +377,6 @@ fn main() -> Result<(), String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--linf-root" => options.root = ReplayRoot::Linf,
-            "--policy-root" => options.root = ReplayRoot::PolicyRoot,
             "--prefix" => {
                 options.prefix = Some(
                     args.next()

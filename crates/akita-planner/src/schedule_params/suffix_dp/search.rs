@@ -331,21 +331,21 @@ pub(super) fn process_candidate_batch(
     if let Some(replay) = ctx.projected_l2_replay {
         terminal.retain(|candidate| replay.admits_terminal(state.level, candidate));
     }
-    // The every-level search plans only schedules with a projected-L2
-    // level: a schedule of digit-range levels alone is the one the planner
-    // has from its search without a placement. So a state with no
-    // projected-L2 level before it, whose successors can no longer start a
-    // chain of them, keeps only its projected-L2 forms.
-    let starts_no_chain = state.projected.is_none()
+    // Every fold level of a schedule the every-level search plans, the root
+    // included, takes a projected-L2 form. A state with no projected-L2
+    // level before it is the root's: it keeps only its projected-L2 forms,
+    // and no terminal. Every later state reads a projected-L2 witness, which
+    // takes a projected-L2 form or the terminal (below).
+    let root_of_every_level_search = state.projected.is_none()
         && ctx
             .projected_l2_offer
-            .is_some_and(|offer| offer.rounded() && !offer.starts_chain_at(state.level + 1));
-    if starts_no_chain {
+            .is_some_and(ProjectedL2Offer::rounded);
+    if root_of_every_level_search {
         terminal.clear();
     }
     let mut generated_folds = Vec::new();
     for candidate in generated.folds {
-        if starts_no_chain && candidate.params.projected_l2.is_none() {
+        if root_of_every_level_search && candidate.params.projected_l2.is_none() {
             continue;
         }
         if ctx
