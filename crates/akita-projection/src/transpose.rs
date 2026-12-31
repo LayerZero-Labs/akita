@@ -366,6 +366,12 @@ impl<F: Field + 'static> FieldScratch<F> {
 }
 
 impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
+    /// The sampled projection.
+    #[must_use]
+    pub fn projection(&self) -> &Projection {
+        self.projection.borrow()
+    }
+
     fn with_tables(projection: P, tables: Arc<Tables<F>>) -> Self {
         let scratch = if let Some(wide) = &tables.wide {
             Scratch::Wide(WideScratch::new(Arc::clone(wide)))

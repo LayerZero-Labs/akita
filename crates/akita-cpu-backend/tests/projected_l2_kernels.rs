@@ -7,7 +7,7 @@ mod levels;
 use akita_algebra::poly::multilinear_eval;
 use akita_cpu_backend::benchmark_support::{PackedSignedDigits, WitnessCoeffs};
 use akita_cpu_backend::projected_l2::{
-    add_projection_weights, add_square_set_weights, project_parts, shift_field_planes, PartCells,
+    add_projection_window, add_square_set_weights, project_parts, shift_field_planes, PartCells,
     ProjectionBoundary,
 };
 use akita_error::AkitaError;
@@ -543,9 +543,10 @@ fn stage2_rounds_match_the_verifier_terms() {
             .map(|(projection, lambda)| PreparedTranspose::new(projection, lambda).unwrap())
             .collect();
         for (prepared, part) in prepared.iter().zip(&parts) {
+            let mut evaluator = prepared.evaluator();
             for window in windows(len) {
                 let start = window.start;
-                add_projection_weights(prepared, part, start, &mut linear[window]).unwrap();
+                add_projection_window(&mut evaluator, part, start, &mut linear[window]).unwrap();
             }
         }
         let mut boundaries: Vec<_> = prepared
