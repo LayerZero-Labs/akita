@@ -1,10 +1,13 @@
 //! Field maps for the Galois collapse of subring coefficient packing.
 
 use akita_error::{checked, AkitaError};
-use jolt_field::{registered_prime_offset_spec, PseudoMersenne};
+use jolt_field::{registered_prime_offset_spec, Field};
+
 use jolt_poly::lagrange::lagrange_evals_at_nodes;
 
 use crate::FpExtEncoding;
+
+mod weights;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod reference;
@@ -29,7 +32,7 @@ fn check_len(actual: usize, expected: usize) -> Result<(), AkitaError> {
     Ok(())
 }
 
-impl<F: PseudoMersenne, E: FpExtEncoding<F>> GaloisCollapse<F, E> {
+impl<F: Field, E: FpExtEncoding<F>> GaloisCollapse<F, E> {
     /// Precompute the signed permutations of the theta basis under sigma^d.
     ///
     /// # Errors
@@ -47,7 +50,7 @@ impl<F: PseudoMersenne, E: FpExtEncoding<F>> GaloisCollapse<F, E> {
             .ok_or_else(|| {
                 AkitaError::InvalidSetup("collapse requires power-of-two s divisible by 2k".into())
             })?;
-        let q = registered_prime_offset_spec(F::MODULUS_BITS, F::OFFSET)
+        let q = registered_prime_offset_spec(E::BASE_PRIME.0, E::BASE_PRIME.1)
             .map(|prime| prime.modulus)
             .filter(|q| q % 8 == 5 && *q > (2 * k - 2) as u128)
             .ok_or_else(|| {
@@ -81,6 +84,15 @@ impl<F: PseudoMersenne, E: FpExtEncoding<F>> GaloisCollapse<F, E> {
         })
     }
 
+    /// Iterate over the sparse coefficients of iota(x) in S.
+    pub fn iota(&self, x: E) -> impl Iterator<Item = (usize, F)> {
+        crate::field_reduction::subfield_terms(
+            self.s,
+            self.m,
+            (0..E::DEGREE).filter_map(move |b| x.ext_coords().get(b).copied()),
+        )
+    }
+
     /// Apply sigma^d by a signed permutation of theta coordinates.
     pub fn frobenius(&self, x: E, d: usize) -> E {
         let mut coords = [F::zero(); 4];
@@ -99,30 +111,6 @@ impl<F: PseudoMersenne, E: FpExtEncoding<F>> GaloisCollapse<F, E> {
     /// Apply sigma^(-d) using the order k of sigma.
     pub fn inverse_frobenius(&self, x: E, d: usize) -> E {
         self.frobenius(x, E::DEGREE - d % E::DEGREE)
-    }
-
-    /// The trace adjoint P(y) has coordinates y_0/k and (y_bm - y_(s-bm))/(2k).
-    ///
-    /// # Errors
-    /// Returns an error unless y has s coefficients.
-    pub fn project(&self, y: &[F]) -> Result<E, AkitaError> {
-        check_len(y.len(), self.s)?;
-        let mut slots = y.iter().step_by(self.m);
-        let mut scratch = [F::zero(); 4];
-        let coords = scratch
-            .get_mut(..E::DEGREE)
-            .ok_or_else(|| AkitaError::InvalidSetup("invalid theta degree".into()))?;
-        let missing = || AkitaError::InvalidInput("missing theta coefficient".into());
-        for (b, coord) in coords.iter_mut().enumerate() {
-            let low = *slots.next().ok_or_else(missing)?;
-            let high = if b == 0 {
-                -low
-            } else {
-                *slots.next_back().ok_or_else(missing)?
-            };
-            *coord = (low - high) * self.inv_two_k;
-        }
-        Ok(E::from_base_slice(coords))
     }
 
     /// Prepare T_kappa(theta_b) = sum_r kappa_r sigma^(-r)(theta_b) once
@@ -150,6 +138,12 @@ impl<F: PseudoMersenne, E: FpExtEncoding<F>> GaloisCollapse<F, E> {
         })
     }
 
+    /// Evaluate the k branch polynomials at a message node or at tau.
+    pub fn lagrange_weights(&self, t: E) -> Result<Vec<E>, AkitaError> {
+        let nodes: Vec<_> = (0..E::DEGREE).map(|i| E::from_u64(i as u64)).collect();
+        lagrange_evals_at_nodes(&nodes, t).map_err(|err| AkitaError::InvalidSetup(err.to_string()))
+    }
+
     /// Both prover and verifier use the same node order for the branch
     /// weights kappa and the target H(tau). Return both from H(0), ..., H(2k-2).
     ///
@@ -159,14 +153,9 @@ impl<F: PseudoMersenne, E: FpExtEncoding<F>> GaloisCollapse<F, E> {
         let k = E::DEGREE;
         check_len(values.len(), 2 * k - 1)?;
         let nodes: Vec<_> = (0..values.len()).map(|i| E::from_u64(i as u64)).collect();
-        let branches = nodes
-            .get(..k)
-            .ok_or_else(|| AkitaError::InvalidSetup("missing branch nodes".into()))?;
-        let invalid = |err: jolt_poly::lagrange::LagrangeNodesError| {
-            AkitaError::InvalidSetup(err.to_string())
-        };
-        let kappa = lagrange_evals_at_nodes(branches, tau).map_err(invalid)?;
-        let weights = lagrange_evals_at_nodes(&nodes, tau).map_err(invalid)?;
+        let kappa = self.lagrange_weights(tau)?;
+        let weights = lagrange_evals_at_nodes(&nodes, tau)
+            .map_err(|err| AkitaError::InvalidSetup(err.to_string()))?;
         Ok((
             kappa,
             weights.into_iter().zip(values).map(|(w, &y)| w * y).sum(),

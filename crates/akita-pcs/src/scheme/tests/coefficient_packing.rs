@@ -46,7 +46,7 @@ fn synthetic_packing_row_is_derived_from_one_checked_authority() {
     )
     .unwrap();
     assert!(
-        geometry.packing_factor() > 1,
+        geometry.subring_embedding_stride() > 1,
         "synthetic packing row must reduce the physical opening width"
     );
     assert_eq!(
@@ -56,7 +56,12 @@ fn synthetic_packing_row_is_derived_from_one_checked_authority() {
             * geometry.packing_factor(),
     );
     assert_eq!(
-        geometry.partial_base_field_width() / root.role_dims().d_d(),
+        akita_params::OpeningDUnit::new(
+            geometry.partial_base_field_width(),
+            root.role_dims().d_d()
+        )
+        .unwrap()
+        .slots,
         2,
     );
     assert_eq!(
@@ -173,13 +178,13 @@ fn packing_round_trip(prefixed_fold_count: usize) {
                 panic!("test catalog did not select coefficient packing");
             };
             assert!(
-                PackingCfg::EXT_DEGREE * challenge_subring_dimension < root.d_a(),
+                challenge_subring_dimension < root.d_a(),
                 "the authenticated fixture must exercise reduced packing width"
             );
             assert_eq!(
-                PackingCfg::EXT_DEGREE * challenge_subring_dimension / root.role_dims().d_d(),
+                root.role_dims().d_d() / challenge_subring_dimension,
                 2,
-                "the authenticated fixture must exercise two physical D subcolumns"
+                "the authenticated fixture must exercise two blocks per D unit"
             );
             assert_eq!(row.schedule().recursive_folds.len(), prefixed_fold_count);
             for (index, consumer) in row.schedule().recursive_folds.iter().enumerate() {

@@ -65,6 +65,28 @@ where
     F: Field + CanonicalEncoding,
     E: Field,
 {
+    /// Evaluate the private collapse message before the transcript draws tau.
+    fn collapse_message(
+        &self,
+        _handles: &[Self::PreparedOpeningHandle],
+        _row_coefficients: &[E],
+    ) -> Result<Vec<E>, AkitaError> {
+        Err(AkitaError::UnsupportedSchedule(
+            "backend does not implement Galois collapse".into(),
+        ))
+    }
+
+    /// Replace the extension partials by their images under T_kappa in S.
+    fn collapse_partials(
+        &self,
+        _handles: &mut [Self::PreparedOpeningHandle],
+        _kappa: &[E],
+    ) -> Result<(), AkitaError> {
+        Err(AkitaError::UnsupportedSchedule(
+            "backend does not implement Galois collapse".into(),
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn begin_recursive_witness(
         &self,

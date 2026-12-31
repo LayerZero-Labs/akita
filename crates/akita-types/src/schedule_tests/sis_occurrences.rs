@@ -123,7 +123,11 @@ fn covers_precommitted_groups_and_preserves_their_identity_binding() {
         );
     let precommitted = preceding_group_params(&group_params, group_layout);
     let extra_d_width = precommitted
-        .d_segment_width(1, schedule.root.params.role_dims().d_d())
+        .d_segment_width(
+            1,
+            schedule.root.params.role_dims().d_d(),
+            schedule.root.params.witness_chunk.num_chunks,
+        )
         .expect("root precommitted D width");
     let open = schedule.root.params.open().matrix;
     let widened_open = akita_params::sis::OpenCommitMatrixParams::new_unchecked(

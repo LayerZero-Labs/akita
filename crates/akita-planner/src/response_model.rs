@@ -131,6 +131,40 @@ impl SourceMomentEstimate {
         })
     }
 
+    /// Select the physical moments of a recursive source for this consumer.
+    /// The search state holds rounded logical components. Only the tensor
+    /// encoding introduces a second rounding, after transforming each component.
+    pub(crate) fn for_consumer(
+        self,
+        opening: akita_params::OpeningMethod,
+        extension_degree: usize,
+    ) -> Result<Self, AkitaError> {
+        if !opening.requires_extension_opening_reduction(extension_degree) {
+            return Ok(self);
+        }
+        let mut packed_components = [SourceMomentComponent::default(); SOURCE_COMPONENT_COUNT];
+        for (packed, logical) in packed_components.iter_mut().zip(self.components) {
+            if logical.mean_l2_sq == 0 {
+                continue;
+            }
+            let (energy, full_ring_peak, local_peak) = tensor_packed_moments(
+                logical.mean_l2_sq,
+                logical.full_ring_peak_second_moment_ppm,
+                extension_degree,
+            )
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("tensor-packed response energy overflow".into())
+            })?;
+            *packed = SourceMomentComponent {
+                mean_l2_sq: energy,
+                full_ring_peak_second_moment_ppm: full_ring_peak,
+                local_peak_second_moment_ppm: local_peak,
+            };
+        }
+        Self::from_components(packed_components, self.packing_ring_dimension)
+            .ok_or_else(|| AkitaError::InvalidSetup("tensor-packed moment overflow".into()))
+    }
+
     pub(crate) const fn mean_l2_sq(self) -> u128 {
         self.mean_l2_sq
     }
@@ -865,24 +899,7 @@ pub(crate) fn next_source_moment(
         )?;
     }
 
-    let mut packed_components = [SourceMomentComponent::default(); SOURCE_COMPONENT_COUNT];
-    for (packed, logical) in packed_components.iter_mut().zip(logical_components) {
-        if logical.mean_l2_sq == 0 {
-            continue;
-        }
-        let (energy, full_ring_peak, local_peak) = tensor_packed_moments(
-            logical.mean_l2_sq,
-            logical.full_ring_peak_second_moment_ppm,
-            extension_degree,
-        )
-        .ok_or_else(|| AkitaError::InvalidSetup("tensor-packed response energy overflow".into()))?;
-        *packed = SourceMomentComponent {
-            mean_l2_sq: energy,
-            full_ring_peak_second_moment_ppm: full_ring_peak,
-            local_peak_second_moment_ppm: local_peak,
-        };
-    }
-    SourceMomentEstimate::from_components(packed_components, params.d_a())
+    SourceMomentEstimate::from_components(logical_components, params.d_a())
         .ok_or_else(|| AkitaError::InvalidSetup("modeled recursive witness is empty".into()))
 }
 

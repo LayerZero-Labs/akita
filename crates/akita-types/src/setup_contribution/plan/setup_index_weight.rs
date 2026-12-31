@@ -311,8 +311,8 @@ pub(super) fn build_group_role_tensors<E: Field>(
                 continue;
             }
             let d_setup_column = claim
-                .checked_mul(group.num_live_blocks)
-                .and_then(|base| base.checked_add(unit.global_block_start()))
+                .checked_mul(unit.num_d_units_per_claim())
+                .and_then(|base| base.checked_add(unit.d_unit_range().start))
                 .and_then(|base| base.checked_mul(d_block_setup_stride))
                 .ok_or_else(|| AkitaError::InvalidSetup("setup D address overflow".into()))?;
             let d_witness_coefficient = unit.e_coefficient_index(
@@ -346,7 +346,7 @@ pub(super) fn build_group_role_tensors<E: Field>(
                         d_subcolumn_relation_stride,
                     ),
                     EqPairTensorAxis::unit(
-                        unit.num_live_blocks(),
+                        unit.d_unit_range().len(),
                         d_block_setup_stride,
                         d_block_relation_stride,
                     ),

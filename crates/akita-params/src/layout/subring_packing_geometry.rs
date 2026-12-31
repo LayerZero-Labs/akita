@@ -6,7 +6,7 @@ use akita_error::{checked, AkitaError};
 /// Canonical geometry for one subring coefficient packing opening.
 ///
 /// The A ring dimension satisfies `d_a = k * h * s`. The subring challenge
-/// embeds through `Y -> X^(k * h)`, while one partial opening contains `k * s`
+/// embeds through `Y -> X^(k * h)`, while one collapsed partial opening contains `s`
 /// base field coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SubringCoefficientPackingGeometry {
@@ -15,7 +15,7 @@ pub struct SubringCoefficientPackingGeometry {
     challenge_subring_dimension: usize,
     packing_factor: usize,
     subring_embedding_stride: usize,
-    partial_base_field_width: usize,
+    uncollapsed_width: usize,
     fold_challenge_config: SparseChallengeConfig,
 }
 
@@ -57,15 +57,15 @@ impl SubringCoefficientPackingGeometry {
                 ))
             })?;
 
-        let partial_base_field_width = extension_degree
+        let uncollapsed_width = extension_degree
             .checked_mul(challenge_subring_dimension)
-            .ok_or_else(|| AkitaError::InvalidSetup("partial opening width overflow".into()))?;
-        if !a_ring_dimension.is_multiple_of(partial_base_field_width) {
+            .ok_or_else(|| AkitaError::InvalidSetup("uncollapsed width overflow".into()))?;
+        if !a_ring_dimension.is_multiple_of(uncollapsed_width) {
             return Err(AkitaError::InvalidSetup(format!(
-                "partial opening width {partial_base_field_width} does not divide A ring dimension {a_ring_dimension}"
+                "uncollapsed width {uncollapsed_width} does not divide A ring dimension {a_ring_dimension}"
             )));
         }
-        let packing_factor = a_ring_dimension / partial_base_field_width;
+        let packing_factor = a_ring_dimension / uncollapsed_width;
         let subring_embedding_stride = extension_degree
             .checked_mul(packing_factor)
             .ok_or_else(|| AkitaError::InvalidSetup("subring embedding stride overflow".into()))?;
@@ -76,7 +76,7 @@ impl SubringCoefficientPackingGeometry {
             challenge_subring_dimension,
             packing_factor,
             subring_embedding_stride,
-            partial_base_field_width,
+            uncollapsed_width,
             fold_challenge_config,
         })
     }
@@ -111,10 +111,16 @@ impl SubringCoefficientPackingGeometry {
         self.subring_embedding_stride
     }
 
-    /// Base field coordinate width `k * s` of one partial opening.
+    /// Physical width of a committed partial opening and its quotient.
     #[must_use]
     pub const fn partial_base_field_width(self) -> usize {
-        self.partial_base_field_width
+        self.challenge_subring_dimension
+    }
+
+    /// Scratch width of the uncollapsed extension-valued partial opening.
+    #[must_use]
+    pub const fn uncollapsed_width(self) -> usize {
+        self.uncollapsed_width
     }
 
     /// Production sparse challenge family fixed by `s`.
@@ -174,13 +180,13 @@ impl SubringCoefficientPackingGeometry {
     }
 
     /// Flatten `(extension_coordinate, subring_coefficient_index)` in the
-    /// canonical partial opening layout.
+    /// uncollapsed partial opening layout.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when either coordinate is outside
     /// the checked geometry.
-    pub fn partial_base_field_coordinate_index(
+    pub fn uncollapsed_coordinate_index(
         self,
         extension_coordinate: usize,
         subring_coefficient_index: usize,
@@ -197,7 +203,7 @@ impl SubringCoefficientPackingGeometry {
             self.challenge_subring_dimension,
             subring_coefficient_index,
         )
-        .filter(|&index| index < self.partial_base_field_width)
+        .filter(|&index| index < self.uncollapsed_width)
         .ok_or_else(|| AkitaError::InvalidSetup("partial opening index overflow".into()))
     }
 
@@ -209,11 +215,8 @@ impl SubringCoefficientPackingGeometry {
     /// Returns [`AkitaError::InvalidSetup`] when `index` is outside the partial
     /// opening.
     #[cfg(test)]
-    pub fn partial_base_field_coordinates(
-        self,
-        index: usize,
-    ) -> Result<(usize, usize), AkitaError> {
-        if index >= self.partial_base_field_width {
+    pub fn uncollapsed_coordinates(self, index: usize) -> Result<(usize, usize), AkitaError> {
+        if index >= self.uncollapsed_width {
             return Err(AkitaError::InvalidSetup(
                 "partial opening coefficient lies outside subring packing geometry".into(),
             ));
@@ -243,7 +246,8 @@ mod tests {
                     assert_eq!(geometry.challenge_subring_dimension(), s);
                     assert_eq!(geometry.packing_factor(), h);
                     assert_eq!(geometry.subring_embedding_stride(), k * h);
-                    assert_eq!(geometry.partial_base_field_width(), k * s);
+                    assert_eq!(geometry.uncollapsed_width(), k * s);
+                    assert_eq!(geometry.partial_base_field_width(), s);
                     assert_eq!(
                         Some(geometry.fold_challenge_config()),
                         SparseChallengeConfig::production_for_ring_dim(s)
@@ -315,19 +319,19 @@ mod tests {
     }
 
     #[test]
-    fn partial_base_field_coordinates_round_trip() {
+    fn uncollapsed_coordinates_round_trip() {
         for &s in PRODUCTION_FOLD_CHALLENGE_RING_DIMS {
             for k in [1usize, 2, 4] {
                 for h in [1usize, 2, 4] {
                     let geometry = SubringCoefficientPackingGeometry::try_new(k, k * h * s, s)
                         .expect("geometry");
-                    for index in 0..geometry.partial_base_field_width() {
+                    for index in 0..geometry.uncollapsed_width() {
                         let (extension_coordinate, subring_coefficient_index) = geometry
-                            .partial_base_field_coordinates(index)
+                            .uncollapsed_coordinates(index)
                             .expect("coordinates");
                         assert_eq!(
                             geometry
-                                .partial_base_field_coordinate_index(
+                                .uncollapsed_coordinate_index(
                                     extension_coordinate,
                                     subring_coefficient_index,
                                 )
@@ -337,16 +341,13 @@ mod tests {
                         assert_eq!(index, extension_coordinate * s + subring_coefficient_index);
                     }
                     assert!(geometry
-                        .partial_base_field_coordinate_index(geometry.extension_degree(), 0)
+                        .uncollapsed_coordinate_index(geometry.extension_degree(), 0)
                         .is_err());
                     assert!(geometry
-                        .partial_base_field_coordinate_index(
-                            0,
-                            geometry.challenge_subring_dimension()
-                        )
+                        .uncollapsed_coordinate_index(0, geometry.challenge_subring_dimension())
                         .is_err());
                     assert!(geometry
-                        .partial_base_field_coordinates(geometry.partial_base_field_width())
+                        .uncollapsed_coordinates(geometry.uncollapsed_width())
                         .is_err());
                 }
             }

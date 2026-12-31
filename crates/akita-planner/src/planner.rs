@@ -284,7 +284,11 @@ impl PreparedRootProducers {
             };
             admitted.push((
                 group,
-                group.d_segment_width(policy.claim_ext_degree, shared_opening_ring_dimension)?,
+                group.d_segment_width(
+                    policy.claim_ext_degree,
+                    shared_opening_ring_dimension,
+                    policy.chunks_at_level(0),
+                )?,
             ));
         }
         Self::from_class_openings(

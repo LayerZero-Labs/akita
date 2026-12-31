@@ -9,7 +9,7 @@ use akita_algebra::poly::multilinear_eval;
 use akita_algebra::ring::scalar_powers;
 use akita_challenges::Challenges;
 use akita_error::{checked, AkitaError};
-use jolt_field::{canonical_extension_basis, CanonicalEncoding, ExtField, Field};
+use jolt_field::{CanonicalEncoding, ExtField, Field};
 
 use super::{
     relation_row_weight, RelationWeightContribution, RelationWeightEvent,
@@ -53,8 +53,7 @@ pub use test_fixtures::{
 /// explicitly expand it into relation events or Stage 2 terms; the verifier reads it
 /// through the accessors below to build compact factors.
 ///
-/// Holding one guarantees that `d_d` is nonzero and divides the partial
-/// width, and that the challenge count, alpha-power table and basis have the
+/// The validated D dimension is nonzero. The challenge count, powers and branches have the
 /// lengths the geometry fixes. Sparse challenge entries were checked by
 /// [`crate::CoefficientPackingChallenges::new`] when the relation opening was
 /// constructed. Challenge evaluation remains consumer-owned.
@@ -79,7 +78,7 @@ pub struct ValidatedCoefficientPackingGroup<'authority, 'output, F: Field, E: Fi
     coefficient_block: usize,
     physical_field_len: usize,
     alpha_powers: Vec<E>,
-    basis: Vec<E>,
+    branches: Vec<PackingBranch<E>>,
     opening_gadget: Vec<E>,
     quotient_gadget: Vec<E>,
     denominator: E,
@@ -170,8 +169,8 @@ impl<'authority, 'output, F: Field, E: Field>
     }
 
     #[must_use]
-    pub fn basis(&self) -> &[E] {
-        &self.basis
+    pub fn branches(&self) -> &[PackingBranch<E>] {
+        &self.branches
     }
 
     #[must_use]
@@ -204,6 +203,72 @@ impl<'authority, 'output, F: Field, E: Field>
     #[must_use]
     pub fn fold_gadget(&self) -> &[E] {
         &self.fold_gadget
+    }
+}
+
+/// One factored term in each of the scalar and consistency rows. At index r,
+/// the scalar factors use sigma^(-r), while the Z factors use sigma^r.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PackingBranch<E> {
+    pub omega: Vec<E>,
+    pub claims: Vec<E>,
+    pub block_point: Vec<E>,
+    pub packing_point: Vec<E>,
+    pub position_point: Vec<E>,
+    pub z_coefficient: E,
+}
+
+impl<E: Field> PackingBranch<E> {
+    fn prepare<F: Field>(
+        point: &PreparedSubringCoefficientPackingPoint<E>,
+        gamma: &[E],
+        kappa: &[E],
+        alpha_powers: &[E],
+    ) -> Result<Vec<Self>, AkitaError>
+    where
+        E: FpExtEncoding<F>,
+    {
+        let tail = akita_params::basis_weights(point.tail_point(), point.basis())?;
+        if E::DEGREE == 1 {
+            if !kappa.is_empty() {
+                return Err(AkitaError::InvalidProof);
+            }
+            return Ok(vec![Self {
+                omega: tail,
+                claims: gamma.to_vec(),
+                block_point: point.block_point().to_vec(),
+                packing_point: point.packing_point().to_vec(),
+                position_point: point.position_point().to_vec(),
+                z_coefficient: E::one(),
+            }]);
+        }
+        let maps = crate::GaloisCollapse::<F, E>::new(tail.len())?;
+        let z = maps.z_coefficients(kappa, alpha_powers)?;
+        let omega = maps.omega_branches(&tail)?;
+        Ok(omega
+            .into_iter()
+            .zip(z)
+            .zip(kappa)
+            .enumerate()
+            .map(|(r, ((omega, z_coefficient), &weight))| {
+                let forward = |&x: &E| maps.frobenius(x, r);
+                Self {
+                    omega,
+                    claims: gamma
+                        .iter()
+                        .map(|&x| weight * maps.inverse_frobenius(x, r))
+                        .collect(),
+                    block_point: point
+                        .block_point()
+                        .iter()
+                        .map(|&x| maps.inverse_frobenius(x, r))
+                        .collect(),
+                    packing_point: point.packing_point().iter().map(forward).collect(),
+                    position_point: point.position_point().iter().map(forward).collect(),
+                    z_coefficient,
+                }
+            })
+            .collect())
     }
 }
 
@@ -415,7 +480,7 @@ where
         .group_opening_geometry(inputs.group_index)?;
     if inputs.prepared_point.geometry() != geometry
         || opening_geometry.polynomial_modulus_dimension() != geometry.challenge_subring_dimension()
-        || opening_geometry.coordinate_plane_count() != geometry.extension_degree()
+        || opening_geometry.coordinate_plane_count() != 1
         || inputs.prepared_point.source_num_vars() != group_layout.num_vars()
         || inputs.prepared_point.num_live_positions()
             != group_params.num_live_ring_elements_per_claim()
@@ -479,23 +544,19 @@ where
     )?;
     let s = geometry.challenge_subring_dimension();
     let d_d = inputs.level_params.role_dims().d_d();
-    // `RelationRhsLayout::validate` already rejects both cases when the fold
-    // authority builds its relation geometry. Checking here keeps every
-    // division by `d_d` in the prover and verifier consumers local to this
-    // validator.
-    if d_d == 0 || !geometry.partial_base_field_width().is_multiple_of(d_d) {
-        return Err(AkitaError::InvalidSetup(
-            "coefficient-packing digit dimension does not divide the partial width".into(),
-        ));
-    }
+    akita_params::OpeningDUnit::new(s, d_d)?;
     let coefficient_block = inputs
         .relation_plan
         .relation_address_geometry()
         .relation_coefficient_block_len();
     let physical_field_len = inputs.relation_plan.digit_witness_domain().live_len();
     let alpha_powers = scalar_powers(inputs.alpha, s);
-    let basis = canonical_extension_basis::<F, E>(geometry.extension_degree())
-        .map_err(|error| AkitaError::InvalidInput(error.to_string()))?;
+    let branches = PackingBranch::prepare::<F>(
+        inputs.prepared_point,
+        group_claim_coefficients,
+        inputs.kappa,
+        &alpha_powers,
+    )?;
     let opening_gadget = gadget_row_scalars::<F>(
         group_params.num_digits_open(),
         group_params.log_basis_open(),
@@ -559,7 +620,7 @@ where
         coefficient_block,
         physical_field_len,
         alpha_powers,
-        basis,
+        branches,
         opening_gadget,
         quotient_gadget,
         denominator,
@@ -569,7 +630,7 @@ where
 }
 
 /// Relation-weight events of one shared packing group: the consistency
-/// row's E terms in claim, unit, block, digit and plane order, then its
+/// row's E terms in claim, unit, block, digit and subcolumn order, then its
 /// quotient terms. Events with a zero scalar are omitted.
 #[tracing::instrument(skip_all, name = "coefficient_packing_relation_events")]
 pub fn coefficient_packing_relation_events<F, E>(
@@ -594,22 +655,17 @@ where
         physical_field_len: group.physical_field_len,
     };
 
-    let block_event_capacity = checked::product([
-        group.opening_gadget.len(),
-        geometry.extension_degree(),
-        s.div_ceil(d_d),
-    ])
-    .ok_or_else(|| AkitaError::InvalidSetup("coefficient-packing E event count overflow".into()))?;
+    let block_event_capacity = checked::product([group.opening_gadget.len(), s.div_ceil(d_d)])
+        .ok_or_else(|| {
+            AkitaError::InvalidSetup("coefficient-packing E event count overflow".into())
+        })?;
     let e_event_capacity = checked::product([
         group.group_claim_range.len(),
         group.canonical_challenges.num_live_blocks_per_claim(),
         block_event_capacity,
     ])
     .ok_or_else(|| AkitaError::InvalidSetup("coefficient-packing E event count overflow".into()))?;
-    let q_event_capacity =
-        checked::product([group.quotient_gadget.len(), geometry.extension_degree()]).ok_or_else(
-            || AkitaError::InvalidSetup("coefficient-packing quotient event count overflow".into()),
-        )?;
+    let q_event_capacity = group.quotient_gadget.len();
     let event_capacity = e_event_capacity
         .checked_add(q_event_capacity)
         .ok_or_else(|| AkitaError::InvalidSetup("packing event count overflow".into()))?;
@@ -619,81 +675,49 @@ where
         .map_err(|_| AkitaError::InvalidInput("packing event allocation failed".into()))?;
     for claim in 0..group.group_claim_range.len() {
         for unit in &group.witness_units {
-            let block_events = unit
-                .global_block_range()
-                .map(|global_block| {
-                    let challenge_index = claim
-                        .checked_mul(group.canonical_challenges.num_live_blocks_per_claim())
-                        .and_then(|base| base.checked_add(global_block))
-                        .ok_or_else(|| {
-                            AkitaError::InvalidSetup("challenge index overflow".into())
-                        })?;
-                    let challenge_alpha =
-                        *challenge_alpha_values.get(challenge_index).ok_or_else(|| {
-                            AkitaError::Internal(
-                                "packing challenge index exceeds alpha table".into(),
-                            )
-                        })?;
-                    let mut events = Vec::with_capacity(block_event_capacity);
-                    for (digit, &gadget) in group.opening_gadget.iter().enumerate() {
-                        for (plane, &basis_element) in group.basis.iter().enumerate() {
-                            let mut plane_offset = 0usize;
-                            while plane_offset < s {
-                                let flat = plane
-                                    .checked_mul(s)
-                                    .and_then(|base| base.checked_add(plane_offset))
-                                    .ok_or_else(|| {
-                                        AkitaError::InvalidSetup("packing E plane overflow".into())
-                                    })?;
-                                let role_subcolumn = flat / d_d;
-                                let role_coefficient = flat % d_d;
-                                let count = (d_d - role_coefficient).min(s - plane_offset);
-                                let physical_start = unit.e_coefficient_index(
-                                    d_d,
-                                    group.group_claim_range.len(),
-                                    group.num_digits_open,
-                                    claim,
-                                    global_block,
-                                    role_subcolumn,
-                                    digit,
-                                    role_coefficient,
-                                )?;
-                                push_event(
-                                    &mut events,
-                                    physical_start,
-                                    count,
-                                    plane_offset,
-                                    group.consistency_weight
-                                        * challenge_alpha
-                                        * gadget
-                                        * basis_element,
-                                    event_domain,
-                                )?;
-                                plane_offset += count;
-                            }
-                        }
+            for global_block in unit.global_block_range() {
+                let challenge_index = claim
+                    .checked_mul(group.canonical_challenges.num_live_blocks_per_claim())
+                    .and_then(|base| base.checked_add(global_block))
+                    .ok_or_else(|| AkitaError::InvalidSetup("challenge index overflow".into()))?;
+                let challenge_alpha = *challenge_alpha_values
+                    .get(challenge_index)
+                    .ok_or(AkitaError::InvalidProof)?;
+                for (digit, &gadget) in group.opening_gadget.iter().enumerate() {
+                    for (role, offset) in (0..s).step_by(d_d).enumerate() {
+                        let physical_start = unit.e_coefficient_index(
+                            d_d,
+                            group.group_claim_range.len(),
+                            group.num_digits_open,
+                            claim,
+                            global_block,
+                            role,
+                            digit,
+                            0,
+                        )?;
+                        push_event(
+                            &mut events,
+                            physical_start,
+                            d_d.min(s),
+                            offset,
+                            group.consistency_weight * challenge_alpha * gadget,
+                            event_domain,
+                        )?;
                     }
-                    Ok(events)
-                })
-                .collect::<Result<Vec<_>, AkitaError>>()?;
-            for block in block_events {
-                events.extend(block);
+                }
             }
         }
     }
-
     for (digit, &gadget) in group.quotient_gadget.iter().enumerate() {
-        for (plane, &basis_element) in group.basis.iter().enumerate() {
-            let physical_start = group.quotient_row.coefficient_index(digit, plane, 0)?;
-            push_event(
-                &mut events,
-                physical_start,
-                s,
-                0,
-                -(group.consistency_weight * gadget * basis_element * group.denominator),
-                event_domain,
-            )?;
-        }
+        let physical_start = group.quotient_row.coefficient_index(digit, 0, 0)?;
+        push_event(
+            &mut events,
+            physical_start,
+            s,
+            0,
+            -(group.consistency_weight * gadget * group.denominator),
+            event_domain,
+        )?;
     }
     Ok(events)
 }
@@ -720,7 +744,7 @@ where
         coefficient_block,
         physical_field_len,
         alpha_powers,
-        basis,
+        branches,
         opening_gadget,
         witness_gadget,
         fold_gadget,
@@ -767,7 +791,7 @@ where
         physical_field_len,
         relation_coefficient_block_len: coefficient_block,
         alpha_powers,
-        basis,
+        branches,
         opening_gadget,
         witness_gadget,
         fold_gadget,
@@ -860,6 +884,7 @@ where
                         alpha: inputs.alpha,
                         tau1: inputs.tau1,
                         claim_coefficients: inputs.claim_coefficients,
+                        kappa: inputs.kappa,
                     },
                     &authority,
                 )?)?);

@@ -1422,6 +1422,26 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
         self.assertEqual(len(grouped), 2)
         self.assertEqual([run["grind_bits"] for run in grouped], [3, 4])
 
+    def test_review_medians_keep_a_matching_proof_breakdown(self) -> None:
+        from scripts.profile_bench_report import combine_case_run_summaries, validate_case_consistency
+
+        runs = [
+            dict(run_index=i, exit_code=0, proof_size_bytes=size, max_rss_kib=rss,
+                 accounted_bytes=size, native_non_nonce_bytes=99, native_nonce_bytes_actual=size - 99)
+            for i, (size, rss) in enumerate([(100, 120), (120, 101), (101, 100)])
+        ]
+        combined = combine_case_run_summaries(runs)
+        validate_case_consistency(combined)
+        for key in ("proof_size_bytes", "max_rss_kib"):
+            self.assertEqual(combined[key], 101)
+            self.assertEqual([s[key] for s in combined["samples"]], [s[key] for s in runs])
+
+        even = combine_case_run_summaries(runs[:2])
+        validate_case_consistency(even)
+        self.assertEqual(even["proof_size_bytes"], 110)
+        self.assertEqual(even["breakdown_proof_bytes"], 100)
+        self.assertEqual(even["max_rss_kib"], 110.5)
+
     def test_l2_grinding_observations_survive_sample_aggregation(self) -> None:
         from scripts.profile_bench_report import (
             combine_case_run_summaries,

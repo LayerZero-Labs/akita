@@ -106,7 +106,7 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
         &self.e_hat
     }
 
-    pub(crate) fn into_relation_witness(
+    pub(crate) fn into_relation_witness<E: akita_types::FpExtEncoding<F>>(
         self,
         fold: crate::opaque::CpuAcceptedFold<F>,
         challenges: akita_types::GroupFoldChallenges,
@@ -128,7 +128,7 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
                 ConsumerOpeningKind::CoefficientPacking { partials_by_claim },
                 akita_types::OpeningFamily::SubringCoefficientPacking(challenges),
             ) => {
-                let product = coefficient_packing::fold_coefficient_packing_group(
+                let product = coefficient_packing::fold_coefficient_packing_group::<F, E>(
                     challenges.geometry(),
                     &partials_by_claim,
                     challenges.canonical(),

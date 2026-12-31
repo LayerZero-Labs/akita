@@ -47,6 +47,7 @@ pub(in crate::protocol) struct PreparedRingRelationOutput<
     pub(in crate::protocol) relation: PreparedRingRelation<F, E, WitnessHandle>,
     pub(in crate::protocol) trace_claim: crate::protocol::prove::PreparedEvaluationTraceClaim<E>,
     pub(in crate::protocol) row_coefficients: Vec<E>,
+    pub(in crate::protocol) kappa: Vec<E>,
 }
 
 pub fn validate_prepared_relation_groups<F, E>(
@@ -123,7 +124,7 @@ pub struct RingRelationProver;
 
 impl RingRelationProver {
     /// Prepare the relation for one or more group-local opening points and
-    /// polynomial slots, preserving payload-before-claim transcript order.
+    /// polynomial slots in the opening method’s transcript order.
     ///
     /// Private arithmetic stays inside the backend; only scheduled public
     /// relation messages and opaque successor handles cross this boundary.
@@ -171,7 +172,7 @@ impl RingRelationProver {
         B: crate::backend::ProverBackend<F, PointF>,
     {
         let consumer = opening_ctx.backend();
-        let prepared_opening_handles = prepared_group_openings
+        let mut prepared_opening_handles = prepared_group_openings
             .into_iter()
             .map(PreparedGroupOpening::into_opening_handle)
             .collect::<Vec<_>>();
@@ -215,6 +216,33 @@ impl RingRelationProver {
             .into());
         }
         drop(prepare_span);
+
+        // Only the extension packing payload depends on the batched claim.
+        let batch = |grinding: &mut akita_types::ProverGrinding<'_, C>| {
+            crate::protocol::prove::prepare_evaluation_trace_claim::<F, PointF, C>(
+                reduction,
+                scalar_openings,
+                trace_opening_batch,
+                grinding,
+                level,
+            )
+        };
+        let mut kappa = Vec::new();
+        let early_claim = if lp.opening_method().requires_collapse(PointF::DEGREE) {
+            let (mut claim, coefficients) = batch(grinding)?;
+            let message = consumer.collapse_message(&prepared_opening_handles, &coefficients)?;
+            (kappa, claim.claimed_evaluation) = akita_types::collapse_claim::<F, PointF, _>(
+                grinding,
+                level,
+                lp.opening_method(),
+                claim.claimed_evaluation,
+                Some(message),
+            )?;
+            consumer.collapse_partials(&mut prepared_opening_handles, &kappa)?;
+            Some((claim, coefficients))
+        } else {
+            None
+        };
 
         // Bind only the scheduled opening payload; uncompressed private rows
         // stay in the backend's build state.
@@ -272,18 +300,10 @@ impl RingRelationProver {
         )?;
         drop(opening_rows_span);
 
-        // Public claim batching is intentionally delayed until every
-        // opening digit has been bound through the complete D/H payload above.
-        // Extension EOR supplies its already-bound coefficients because its
-        // shared reduced point and final relation depend on that earlier batch.
-        let (trace_claim, row_coefficients) =
-            crate::protocol::prove::prepare_evaluation_trace_claim::<F, PointF, C>(
-                reduction,
-                scalar_openings,
-                trace_opening_batch,
-                grinding,
-                level,
-            )?;
+        let (trace_claim, row_coefficients) = match early_claim {
+            Some(claim) => claim,
+            None => batch(grinding)?,
+        };
         let row_coefficient_rings = dispatch_for_field!(
             ProtocolDispatchSlot::Role(RingRole::Inner),
             F,
@@ -481,6 +501,7 @@ impl RingRelationProver {
                 groups: prepared_relation_groups,
             },
             trace_claim,
+            kappa,
             row_coefficients,
         })
     }

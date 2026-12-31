@@ -5,7 +5,7 @@ use super::prime::PrimeWidth;
 /// Kernels selected once when a CRT+NTT parameter set is prepared.
 ///
 /// AVX2 is the default x86 backend for both transforms and pointwise
-/// arithmetic; AVX-512 is an opt-in (see [`super::avx::avx_ntt_mode`]).
+/// arithmetic. On x86, `super::avx::avx_ntt_mode` selects the optional AVX-512 path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NttKernelPlan(NttKernelKind);
 

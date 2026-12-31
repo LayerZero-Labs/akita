@@ -154,8 +154,8 @@ where
     )?;
 
     let num_blocks = num_live_positions.div_ceil(num_positions_per_block);
-    let output_len = checked::product([num_blocks, geometry.partial_base_field_width()])
-        .ok_or_else(|| {
+    let output_len =
+        checked::product([num_blocks, geometry.uncollapsed_width()]).ok_or_else(|| {
             AkitaError::InvalidInput("subring packing partial opening length overflow".into())
         })?;
     let mut output = zero_vec::<F>("partial opening", output_len)?;
@@ -197,12 +197,12 @@ where
         }
 
         let block_offset = block_index
-            .checked_mul(geometry.partial_base_field_width())
+            .checked_mul(geometry.uncollapsed_width())
             .ok_or_else(|| {
                 AkitaError::InvalidInput("subring packing block output offset overflow".into())
             })?;
         let block_end = block_offset
-            .checked_add(geometry.partial_base_field_width())
+            .checked_add(geometry.uncollapsed_width())
             .ok_or_else(|| {
                 AkitaError::InvalidInput("subring packing block output extent overflow".into())
             })?;
@@ -217,7 +217,7 @@ where
                 geometry.extension_degree(),
             )?;
             for (extension_coordinate, coordinate) in coordinates.into_iter().enumerate() {
-                let output_index = geometry.partial_base_field_coordinate_index(
+                let output_index = geometry.uncollapsed_coordinate_index(
                     extension_coordinate,
                     subring_coefficient_index,
                 )?;
@@ -232,7 +232,16 @@ where
     Ok(output)
 }
 
-/// Reconstruct one group's scalar opening from canonical partial coordinates.
+/// Read p_(i,j) from k consecutive planes of length s in one validated block.
+pub(super) fn uncollapsed_coefficient<F: Field, E: ExtField<F>>(
+    block: &[F],
+    s: usize,
+    j: usize,
+) -> E {
+    E::from_base_fn(|b| block[b * s + j])
+}
+
+/// Reconstruct one group's scalar opening from uncommitted partial coordinates.
 ///
 /// Each entry in `partial_coordinates_by_claim` uses
 /// `[block][extension coordinate][subring coefficient]`. The three weight
@@ -268,8 +277,8 @@ where
         tail_weights.len(),
         geometry.challenge_subring_dimension(),
     )?;
-    let expected_claim_partials =
-        checked::product([num_blocks, geometry.partial_base_field_width()]).ok_or_else(|| {
+    let expected_claim_partials = checked::product([num_blocks, geometry.uncollapsed_width()])
+        .ok_or_else(|| {
             AkitaError::InvalidInput(
                 "subring packing scalar opening partial length overflow".into(),
             )
@@ -282,45 +291,20 @@ where
         )?;
     }
 
+    let s = geometry.challenge_subring_dimension();
     let mut opening = E::zero();
-    let mut coordinates = zero_vec::<F>("extension coefficient", geometry.extension_degree())?;
-    for (claim_index, (partial_coordinates, &claim_weight)) in partial_coordinates_by_claim
-        .iter()
-        .zip(claim_weights)
-        .enumerate()
-    {
-        let partial_coordinates = partial_coordinates.as_ref();
-        for (block_index, &block_weight) in block_weights.iter().enumerate() {
-            let partial_offset = block_index
-                .checked_mul(geometry.partial_base_field_width())
-                .ok_or_else(|| {
-                    AkitaError::InvalidInput(
-                        "subring packing scalar opening offset overflow".into(),
-                    )
-                })?;
-            for (subring_coefficient_index, &tail_weight) in tail_weights.iter().enumerate() {
-                for (extension_coordinate, coordinate) in coordinates.iter_mut().enumerate() {
-                    let local_index = geometry.partial_base_field_coordinate_index(
-                        extension_coordinate,
-                        subring_coefficient_index,
-                    )?;
-                    let source_index =
-                        partial_offset.checked_add(local_index).ok_or_else(|| {
-                            AkitaError::InvalidInput(
-                                "subring packing scalar opening source index overflow".into(),
-                            )
-                        })?;
-                    *coordinate = *partial_coordinates.get(source_index).ok_or_else(|| {
-                        AkitaError::InvalidInput(
-                            format!(
-                                "subring packing scalar opening source for claim {claim_index} is out of bounds"
-                            ),
-                        )
-                    })?;
-                }
-                let coefficient = E::from_base_slice(&coordinates);
-                opening += claim_weight * block_weight * tail_weight * coefficient;
-            }
+    for (claim, &claim_weight) in partial_coordinates_by_claim.iter().zip(claim_weights) {
+        for (block, &block_weight) in claim
+            .as_ref()
+            .chunks_exact(geometry.uncollapsed_width())
+            .zip(block_weights)
+        {
+            let value = tail_weights
+                .iter()
+                .enumerate()
+                .map(|(j, &w)| w * uncollapsed_coefficient::<F, E>(block, s, j))
+                .sum::<E>();
+            opening += claim_weight * block_weight * value;
         }
     }
     Ok(opening)
@@ -413,14 +397,12 @@ pub(crate) fn multiply_a_ring_by_subring_challenge<F: Field + Ring>(
 
 /// Canonical product data for one logical coefficient packing relation row.
 ///
-/// Both slices use physical layout
-/// `[extension coordinate][subring coefficient]`. Their length is `k s`, but
-/// the polynomial modulus used to derive them is `Y^s + 1`.
+/// Both slices have s base coefficients in increasing subring degree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CoefficientPackingFoldProduct<F: Field> {
     geometry: SubringCoefficientPackingGeometry,
     reduced_base_field_coordinates: Vec<F>,
-    quotient_high_half_base_field_coordinates: Vec<F>,
+    pub(crate) quotient_high_half_base_field_coordinates: Vec<F>,
 }
 
 impl<F: Field> CoefficientPackingFoldProduct<F> {
@@ -463,14 +445,33 @@ fn accumulate_small_signed_product<F: Field + Ring>(
     }
 }
 
-/// Fold coefficient packing partials by sparse subring challenges.
-///
-/// `partial_coordinates` uses
-/// `[challenge][extension coordinate][subring coefficient]`. The returned
-/// reduction and quotient each use
-/// `[extension coordinate][subring coefficient]` and contain exactly `k s`
-/// base-field coordinates. The two outputs are accumulated together so their
-/// negacyclic wrap sign and positive high-half convention cannot drift.
+/// Fold one polynomial into a negacyclic accumulator and, when requested,
+/// retain its positive ordinary-product high half.
+pub(super) fn accumulate_sparse_fold<F: Field + Ring>(
+    reduced: &mut [F],
+    mut high: Option<&mut [F]>,
+    plane: &[F],
+    challenge: &SparseChallenge,
+) {
+    for (&offset, &scale) in challenge.positions.iter().zip(&challenge.coeffs) {
+        let (lo, hi) = reduced.split_at_mut(offset as usize);
+        let (plain, wrap) = plane.split_at(hi.len());
+        for (slot, &value) in hi.iter_mut().zip(plain) {
+            accumulate_small_signed_product(slot, value, scale);
+        }
+        for (slot, &value) in lo.iter_mut().zip(wrap) {
+            accumulate_small_signed_product(slot, -value, scale);
+        }
+        if let Some(out) = high.as_deref_mut() {
+            for (slot, &value) in out.iter_mut().zip(wrap) {
+                accumulate_small_signed_product(slot, value, scale);
+            }
+        }
+    }
+}
+
+/// Fold the committed width-s partials by sparse subring challenges.
+/// Both outputs have a single coordinate plane.
 ///
 /// # Errors
 ///
@@ -501,95 +502,8 @@ pub(crate) fn fold_coefficient_packing_partials<F: Field + Ring>(
     )?;
     let mut quotient = zero_vec::<F>("packing quotient", geometry.partial_base_field_width())?;
     let s = geometry.challenge_subring_dimension();
-    for (term_index, challenge) in challenges.iter().enumerate() {
-        let partial_offset = term_index
-            .checked_mul(geometry.partial_base_field_width())
-            .ok_or_else(|| {
-                AkitaError::InvalidInput("subring packing fold offset overflow".into())
-            })?;
-        for extension_coordinate in 0..geometry.extension_degree() {
-            let coordinate_offset = extension_coordinate.checked_mul(s).ok_or_else(|| {
-                AkitaError::InvalidInput("subring packing plane offset overflow".into())
-            })?;
-            let plane_offset = partial_offset
-                .checked_add(coordinate_offset)
-                .ok_or_else(|| {
-                    AkitaError::InvalidInput("subring packing source offset overflow".into())
-                })?;
-            let plane_end = plane_offset.checked_add(s).ok_or_else(|| {
-                AkitaError::InvalidInput("subring packing source extent overflow".into())
-            })?;
-            let partial = partial_coordinates
-                .get(plane_offset..plane_end)
-                .ok_or_else(|| {
-                    AkitaError::InvalidInput("subring packing source plane is out of bounds".into())
-                })?;
-            let coordinate_end = coordinate_offset.checked_add(s).ok_or_else(|| {
-                AkitaError::InvalidInput("subring packing coordinate extent overflow".into())
-            })?;
-            let reduced_plane = reduced
-                .get_mut(coordinate_offset..coordinate_end)
-                .ok_or_else(|| {
-                    AkitaError::InvalidInput(
-                        "subring packing reduced plane is out of bounds".into(),
-                    )
-                })?;
-            let quotient_plane = quotient
-                .get_mut(coordinate_offset..coordinate_end)
-                .ok_or_else(|| {
-                    AkitaError::InvalidInput(
-                        "subring packing quotient plane is out of bounds".into(),
-                    )
-                })?;
-            for (&challenge_position, &challenge_coefficient) in
-                challenge.positions.iter().zip(&challenge.coeffs)
-            {
-                let challenge_index = challenge_position as usize;
-                for (partial_index, &partial_coefficient) in partial.iter().enumerate() {
-                    let ordinary_index =
-                        challenge_index.checked_add(partial_index).ok_or_else(|| {
-                            AkitaError::InvalidInput(
-                                "subring packing product index overflow".into(),
-                            )
-                        })?;
-                    let (output_index, wraps) = if ordinary_index >= s {
-                        (ordinary_index - s, true)
-                    } else {
-                        (ordinary_index, false)
-                    };
-                    let reduced_destination =
-                        reduced_plane.get_mut(output_index).ok_or_else(|| {
-                            AkitaError::InvalidInput(
-                                "subring packing reduced index is out of bounds".into(),
-                            )
-                        })?;
-                    if wraps {
-                        accumulate_small_signed_product(
-                            reduced_destination,
-                            -partial_coefficient,
-                            challenge_coefficient,
-                        );
-                        let quotient_destination =
-                            quotient_plane.get_mut(output_index).ok_or_else(|| {
-                                AkitaError::InvalidInput(
-                                    "subring packing quotient index is out of bounds".into(),
-                                )
-                            })?;
-                        accumulate_small_signed_product(
-                            quotient_destination,
-                            partial_coefficient,
-                            challenge_coefficient,
-                        );
-                    } else {
-                        accumulate_small_signed_product(
-                            reduced_destination,
-                            partial_coefficient,
-                            challenge_coefficient,
-                        );
-                    }
-                }
-            }
-        }
+    for (partial, challenge) in partial_coordinates.chunks_exact(s).zip(challenges) {
+        accumulate_sparse_fold(&mut reduced, Some(&mut quotient), partial, challenge);
     }
     Ok(CoefficientPackingFoldProduct {
         geometry,

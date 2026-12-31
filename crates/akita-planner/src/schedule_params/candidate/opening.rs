@@ -48,11 +48,11 @@ impl PlannerOpeningCandidate {
                 "challenge subring dimension {challenge_subring_dimension} has no production challenge family"
             )));
         }
-        let partial_width = extension_degree
+        let uncollapsed_width = extension_degree
             .checked_mul(challenge_subring_dimension)
-            .ok_or_else(|| AkitaError::InvalidSetup("partial opening width overflow".into()))?;
-        if !dimensions.d_a().is_multiple_of(partial_width)
-            || !partial_width.is_multiple_of(dimensions.d_d())
+            .ok_or_else(|| AkitaError::InvalidSetup("uncollapsed opening width overflow".into()))?;
+        if !dimensions.d_a().is_multiple_of(uncollapsed_width)
+            || !uncollapsed_width.is_multiple_of(dimensions.d_d())
         {
             return Ok(None);
         }
@@ -140,7 +140,7 @@ mod tests {
             64,
         )
         .expect("valid packing request")
-        .expect("registered two-subcolumn packing geometry");
+        .expect("registered quadratic packing geometry");
         assert_eq!(
             admitted.method(),
             akita_params::OpeningMethod::SubringCoefficientPacking {

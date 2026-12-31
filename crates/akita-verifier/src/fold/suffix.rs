@@ -1,8 +1,5 @@
 use super::terminal::verify_terminal_suffix;
-use super::{
-    receive_opening_payload, verify_fold, NextWitness, NextWitnessPlan, PreparedFoldReplay,
-    SetupPrefixOpening,
-};
+use super::{verify_fold, NextWitness, NextWitnessPlan, PreparedFoldReplay, SetupPrefixOpening};
 use crate::claims::ClaimReplay;
 use crate::prepared_cache::TerminalNttCache;
 use crate::stages::opening_claims::{
@@ -233,8 +230,14 @@ where
     };
     let relation_geometry = RelationWitnessGeometry::for_level(lp, &opening_batch, E::DEGREE)?;
     let opening_geometry = relation_geometry.rhs_layout().opening_payload_geometry()?;
-    let opening_payload = receive_opening_payload::<F, E, _>(grinding, level, &opening_geometry)?;
-    let prefix = finalize_claims::<F, E, _>(&opening_batch, material, grinding, level)?;
+    let (prefix, opening_payload) = finalize_claims::<F, E, _>(
+        lp.opening_method(),
+        &opening_geometry,
+        &opening_batch,
+        material,
+        grinding,
+        level,
+    )?;
     let commitment_payloads =
         suffix_commitment_payloads::<F, E>(setup, lp, &opening_batch, witness)?;
     let (next_witness, next_witness_ring_dim, next_opening_source_len, stage3) =

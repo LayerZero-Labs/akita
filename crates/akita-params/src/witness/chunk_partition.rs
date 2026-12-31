@@ -196,33 +196,48 @@ impl CommittedGroupParams {
                 .preceding_group_params(group_index)
                 .ok_or(AkitaError::InvalidSetup("missing witness group".into()))?
         };
-        if group_index != self.preceding_group_count() || self.witness_chunk_ends.is_empty() {
-            return dyadic_block_ranges(params.num_live_blocks(), num_chunks);
-        }
-        if self.witness_chunk_ends.len() != num_chunks
-            || !num_chunks.is_power_of_two()
-            || num_chunks > MAX_WITNESS_CHUNKS
-            || self.witness_chunk_ends.last() != Some(&params.num_live_blocks())
-        {
-            return Err(AkitaError::InvalidSetup(
-                "inherited witness partition has wrong extent".into(),
-            ));
-        }
-        let mut start = 0;
-        self.witness_chunk_ends
-            .iter()
-            .map(|&end| {
-                if end < start {
-                    return Err(AkitaError::InvalidSetup(
-                        "inherited witness partition is unordered".into(),
-                    ));
-                }
-                let range = start..end;
-                start = end;
-                Ok(range)
-            })
-            .collect()
+        let inherited = if group_index == self.preceding_group_count() {
+            self.witness_chunk_ends.as_slice()
+        } else {
+            &[]
+        };
+        resolve_witness_block_ranges(params.num_live_blocks(), num_chunks, inherited)
     }
+}
+
+/// Resolve inherited witness boundaries, or use the proportional partition
+/// when a producer has no inherited chunk ownership.
+pub fn resolve_witness_block_ranges(
+    num_live_blocks: usize,
+    num_chunks: usize,
+    inherited: &[usize],
+) -> Result<Vec<Range<usize>>, AkitaError> {
+    if inherited.is_empty() {
+        return dyadic_block_ranges(num_live_blocks, num_chunks);
+    }
+    if inherited.len() != num_chunks
+        || !num_chunks.is_power_of_two()
+        || num_chunks > MAX_WITNESS_CHUNKS
+        || inherited.last() != Some(&num_live_blocks)
+    {
+        return Err(AkitaError::InvalidSetup(
+            "inherited witness partition has wrong extent".into(),
+        ));
+    }
+    let mut start = 0;
+    inherited
+        .iter()
+        .map(|&end| {
+            if end < start {
+                return Err(AkitaError::InvalidSetup(
+                    "inherited witness partition is unordered".into(),
+                ));
+            }
+            let range = start..end;
+            start = end;
+            Ok(range)
+        })
+        .collect()
 }
 
 /// Partition an exact live block prefix into canonical dyadic ranges.

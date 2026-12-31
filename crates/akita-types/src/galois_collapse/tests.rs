@@ -2,7 +2,7 @@ use super::{reference::*, *};
 use akita_params::{basis_weights, BasisMode};
 use jolt_field::{
     Ext2, ExtField, Field, Fp32, Fp64, FpExt4, FpExt8, Prime32Offset99 as F32,
-    Prime64Offset59 as F64,
+    Prime64Offset59 as F64, PseudoMersenne,
 };
 use rand::{rngs::StdRng, RngCore, SeedableRng};
 
@@ -112,13 +112,19 @@ identity!(trace_adjoint_p1_and_p2, |case| {
     let x = case.tau;
     for j in 0..case.s {
         let y = ring.monomial(j, false).unwrap();
-        assert_eq!(case.maps.project(&y).unwrap(), ring.project(&y).unwrap());
+        let expected = ring
+            .theta
+            .iter()
+            .zip(&ring.dual)
+            .map(|(theta, &dual)| dual.mul_base(if j == 0 { theta[0] } else { -theta[case.s - j] }))
+            .sum::<E>();
+        assert_eq!(expected, ring.project(&y).unwrap());
     }
     for pair in case.inputs.iter().flat_map(|g| &g.pairs) {
         let y = &pair.c;
-        let p = case.maps.project(y).unwrap();
+        let p = ring.project(y).unwrap();
         let xy = mul(&ring.iota(x), y).unwrap();
-        assert_eq!(case.maps.project(&xy).unwrap(), x * p);
+        assert_eq!(ring.project(&xy).unwrap(), x * p);
         let trace: E = (0..E::DEGREE).map(|d| p.frobenius_pow(d)).sum();
         assert_eq!(trace, E::lift_base(y[0]));
     }
@@ -289,8 +295,9 @@ fn rejects_bad_hypotheses() {
 identity!(rejects_wrong_lengths, |case| {
     let k = E::DEGREE;
     let maps = &case.maps;
+    let ring = Ring::<F, E>::new(case.s).unwrap();
     for n in [case.s - 1, case.s + 1] {
-        assert!(maps.project(&vec![F::zero(); n]).is_err());
+        assert!(ring.project(&vec![F::zero(); n]).is_err());
     }
     for n in [k - 1, k + 1] {
         assert!(maps.t_kappa(&vec![case.tau; n]).is_err());

@@ -28,6 +28,7 @@ struct Fixture {
     tables: SubringCoefficientPackingTables<E>,
     claim_coefficients: Vec<E>,
     tau1: Vec<E>,
+    kappa: Vec<E>,
     relation_events: Vec<RelationWeightEvent<E>>,
 }
 
@@ -153,12 +154,14 @@ fn fixture_for_basis(basis: BasisMode) -> Fixture {
         .map(|index| E::from_u64(13 + index as u64))
         .collect::<Vec<_>>();
     let prepared_points = [(0, &prepared_point)];
+    let kappa = akita_types::CoefficientPackingFixture::<F, E>::kappa(s);
     let inputs = || CoefficientPackingBatchSemanticInputs {
         level_params: &params,
         opening_batch: &opening_batch,
         relation_plan: &relation_plan,
         relation: &relation,
         prepared_points: &prepared_points,
+        kappa: &kappa,
         alpha: E::from_u64(17),
         tau1: &tau1,
         claim_coefficients: &claim_coefficients,
@@ -179,6 +182,7 @@ fn fixture_for_basis(basis: BasisMode) -> Fixture {
         tables: SubringCoefficientPackingTables::new(prepared_point).unwrap(),
         claim_coefficients,
         tau1,
+        kappa,
         relation_events,
     }
 }
@@ -191,6 +195,7 @@ fn prepare_batch(fixture: &Fixture) -> CoefficientPackingBatchSemantics<'_, E> {
         relation_plan: &fixture.relation_plan,
         relation: &fixture.relation,
         prepared_points: &prepared_points,
+        kappa: &fixture.kappa,
         alpha: E::from_u64(17),
         tau1: &fixture.tau1,
         claim_coefficients: &fixture.claim_coefficients,
@@ -218,94 +223,6 @@ fn materialize_shared(semantics: &CoefficientPackingGroupSemantics<'_, E>) -> Ve
         }
     }
     dense
-}
-
-fn materialize_independent_oracles(
-    semantics: &CoefficientPackingGroupSemantics<'_, E>,
-) -> (Vec<E>, Vec<E>) {
-    let geometry = semantics.geometry();
-    let physical_len = semantics.physical_field_len();
-    let d_d = semantics.d_d();
-    let mut direct = vec![E::zero(); physical_len];
-    let tables = SubringCoefficientPackingTables::new(semantics.prepared_point().clone()).unwrap();
-    let direct_source = semantics
-        .basis()
-        .iter()
-        .flat_map(|&basis| tables.tail_weights().iter().map(move |&tail| basis * tail))
-        .collect::<Vec<_>>();
-
-    for (claim, &claim_coefficient) in semantics.group_claim_coefficients().iter().enumerate() {
-        for unit in semantics.witness_units() {
-            for global_block in unit.global_block_range() {
-                let block_weight = tables.live_block_weights()[global_block];
-                for (digit, &opening_weight) in semantics.opening_gadget().iter().enumerate() {
-                    let factor = semantics.scalar_claim_weight()
-                        * claim_coefficient
-                        * block_weight
-                        * opening_weight;
-                    for role_subcolumn in 0..geometry.partial_base_field_width() / d_d {
-                        let physical_start = unit
-                            .e_coefficient_index(
-                                d_d,
-                                semantics.group_claim_coefficients().len(),
-                                semantics.num_digits_open(),
-                                claim,
-                                global_block,
-                                role_subcolumn,
-                                digit,
-                                0,
-                            )
-                            .unwrap();
-                        let source_start = role_subcolumn * d_d;
-                        for coefficient in 0..d_d {
-                            direct[physical_start + coefficient] +=
-                                factor * direct_source[source_start + coefficient];
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let mut packing_z_source = vec![E::zero(); geometry.a_ring_dimension()];
-    for (low_index, &packing_weight) in tables.packing_weights().iter().enumerate() {
-        for (subring_index, &alpha_power) in semantics.alpha_powers().iter().enumerate() {
-            let coefficient = geometry
-                .a_ring_coefficient_index(low_index, subring_index)
-                .unwrap();
-            packing_z_source[coefficient] = packing_weight * alpha_power;
-        }
-    }
-    let mut packing_z = vec![E::zero(); physical_len];
-    for unit in semantics.witness_units() {
-        for (position, &position_weight) in tables.position_weights().iter().enumerate() {
-            for (witness_digit, &witness_weight) in semantics.witness_gadget().iter().enumerate() {
-                for (fold_digit, &fold_weight) in semantics.fold_gadget().iter().enumerate() {
-                    let physical_start = unit
-                        .z_coefficient_index(
-                            geometry.a_ring_dimension(),
-                            semantics.num_positions_per_block(),
-                            semantics.num_digits_inner(),
-                            semantics.num_digits_fold(),
-                            position,
-                            witness_digit,
-                            fold_digit,
-                            0,
-                        )
-                        .unwrap();
-                    let factor = -(semantics.consistency_weight()
-                        * position_weight
-                        * witness_weight
-                        * fold_weight);
-                    for (coefficient, &source) in packing_z_source.iter().enumerate() {
-                        packing_z[physical_start + coefficient] += factor * source;
-                    }
-                }
-            }
-        }
-    }
-
-    (direct, packing_z)
 }
 
 fn materialize_cpu_sources(
@@ -491,11 +408,75 @@ fn cpu_materialization_matches_independent_dense_source_oracles() {
     let batch = prepare_batch(&fixture);
     let semantics = &batch.groups()[0];
 
-    let expected = materialize_independent_oracles(semantics);
+    let expected = semantics.dense_stage2_weights::<F>(E::from_u64(17));
     let actual = materialize_cpu_sources(semantics);
 
     assert_eq!(actual.0, expected.0, "direct-opening source");
     assert_eq!(actual.1, expected.1, "packing-Z source");
+
+    use jolt_field::{FpExt4, Prime32Offset99};
+    for mode in [BasisMode::Lagrange, BasisMode::Monomial] {
+        compare_group_lanes::<F, E>(SisModulusProfileId::Q64Offset59, mode);
+        compare_group_lanes::<Prime32Offset99, FpExt4<Prime32Offset99>>(
+            SisModulusProfileId::Q32Offset99,
+            mode,
+        );
+    }
+}
+
+fn compare_group_lanes<
+    F: Field + jolt_field::CanonicalEncoding,
+    E: akita_types::FpExtEncoding<F>,
+>(
+    profile: SisModulusProfileId,
+    mode: BasisMode,
+) {
+    let fixture = akita_types::coefficient_packing_multigroup_fixture::<F, E>(profile, mode);
+    let points = fixture
+        .points
+        .iter()
+        .map(|(id, point)| (*id, point))
+        .collect::<Vec<_>>();
+    let alpha = E::from_base_fn(|i| F::from_u64(17 + 3 * i as u64));
+    let batch =
+        prepare_coefficient_packing_batch_semantics(CoefficientPackingBatchSemanticInputs {
+            level_params: &fixture.params,
+            opening_batch: &fixture.opening_batch,
+            relation_plan: &fixture.relation_plan,
+            relation: &fixture.relation,
+            prepared_points: &points,
+            alpha,
+            tau1: &fixture.tau1,
+            claim_coefficients: &fixture.claim_coefficients,
+            kappa: &fixture.kappa,
+        })
+        .unwrap();
+    let mut expected = vec![E::zero(); batch.groups()[0].physical_field_len()];
+    let mut prepared: Option<PreparedProverLinearTerms<E>> = None;
+    for semantics in batch.into_groups() {
+        let (scalar, z) = semantics.dense_stage2_weights::<F>(alpha);
+        for ((value, scalar), z) in expected.iter_mut().zip(scalar).zip(z) {
+            *value += scalar + z;
+        }
+        let tables =
+            SubringCoefficientPackingTables::new(semantics.prepared_point().clone()).unwrap();
+        let terms = prepare_coefficient_packing_linear_terms(semantics, &tables).unwrap();
+        if let Some(merged) = &mut prepared {
+            merged.merge(terms).unwrap();
+        } else {
+            prepared = Some(terms);
+        }
+    }
+    let merged = prepared.unwrap();
+    for (lane, weights) in expected.chunks_exact(merged.coeff_count).enumerate() {
+        for (j, &value) in weights.iter().enumerate() {
+            assert_eq!(
+                merged.get(lane, j, merged.coeff_count),
+                value,
+                "lane {lane}, coefficient {j}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -657,9 +638,8 @@ fn method_aware_relation_builder_uses_batch_packing_events_once() {
         .filter(|&lane| direct.lanes()[lane] != deferred.lanes()[lane])
         .count();
     let expected_d_columns = fixture.opening_batch.num_total_polynomials()
-        * fixture.tables.point().num_live_blocks()
-        * fixture.params.open().digits.num_digits
-        * (fixture.tables.point().geometry().partial_base_field_width() / opening_ring_dim);
+        * fixture.tables.point().num_live_blocks().div_ceil(2)
+        * fixture.params.open().digits.num_digits;
     assert_eq!(
         setup_e_lanes,
         expected_d_columns * (opening_ring_dim / block_len)
@@ -685,6 +665,7 @@ fn method_aware_relation_builder_uses_batch_packing_events_once() {
             relation_plan: &fixture.relation_plan,
             relation: &fixture.relation,
             prepared_points: &[(0, fixture.tables.point()), (0, fixture.tables.point())],
+            kappa: &fixture.kappa,
             alpha: E::from_u64(17),
             tau1: &fixture.tau1,
             claim_coefficients: &fixture.claim_coefficients,
@@ -725,8 +706,24 @@ fn recursive_packing_phases_share_one_relation_authority() {
     let source_refs = sources.iter().collect::<Vec<_>>();
     let batch =
         <RecursiveWitnessFlat as RootOpeningSource<F, 256>>::opening_batch(&source_refs).unwrap();
-    let partials = CpuBackend::<F, E>::for_arithmetic_tests()
+    let mut partials = CpuBackend::<F, E>::for_arithmetic_tests()
         .coefficient_packing_partials_batch(None, batch, SubringCoefficientPackingPlan { tables })
+        .unwrap();
+    let scalar_openings = partials
+        .iter()
+        .map(|partial| {
+            coefficient_packing_scalar_opening::<F, E>(
+                point.geometry(),
+                point.num_live_blocks(),
+                std::slice::from_ref(partial),
+                &[E::one()],
+                tables.live_block_weights(),
+                tables.tail_weights(),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    crate::arithmetic::galois_collapse::collapse_partials::<F, E>(&mut partials, &fixture.kappa)
         .unwrap();
     let d_input = materialize_coefficient_packing_d_input::<F, 128>(
         &fixture.params,
@@ -738,7 +735,7 @@ fn recursive_packing_phases_share_one_relation_authority() {
     .unwrap();
     assert_eq!(
         d_input.block_count(),
-        2 * point.num_live_blocks() * (point.geometry().partial_base_field_width() / 128),
+        2 * point.num_live_blocks().div_ceil(2),
     );
     assert!(d_input
         .block_sizes()
@@ -754,7 +751,8 @@ fn recursive_packing_phases_share_one_relation_authority() {
         panic!("packing fixture changed method");
     };
     let product =
-        fold_coefficient_packing_group(geometry, &partials, canonical_subring_challenges).unwrap();
+        fold_coefficient_packing_group::<F, E>(geometry, &partials, canonical_subring_challenges)
+            .unwrap();
     assert_eq!(product.geometry(), geometry);
     assert_eq!(
         product.reduced_base_field_coordinates().len(),
@@ -765,20 +763,6 @@ fn recursive_packing_phases_share_one_relation_authority() {
         product.reduced_base_field_coordinates().len(),
     );
 
-    let scalar_openings = partials
-        .iter()
-        .map(|partial| {
-            coefficient_packing_scalar_opening::<F, E>(
-                geometry,
-                point.num_live_blocks(),
-                std::slice::from_ref(partial),
-                &[E::one()],
-                tables.live_block_weights(),
-                tables.tail_weights(),
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
     let relation_groups = vec![PreparedRelationGroupPublic::new(
         akita_types::OpeningFamily::SubringCoefficientPacking(tables.clone()),
         scalar_openings.clone(),

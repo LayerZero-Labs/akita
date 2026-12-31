@@ -33,7 +33,6 @@ impl WitnessCoefficientSink for Vec<i8> {
 }
 
 /// Emit one group's role-native E planes at canonical witness addresses.
-#[allow(clippy::too_many_arguments)]
 pub fn emit_witness_e_planes<const D_ROLE: usize>(
     out: &mut impl WitnessCoefficientSink,
     unit: &WitnessUnitLayout,
@@ -41,17 +40,13 @@ pub fn emit_witness_e_planes<const D_ROLE: usize>(
     num_claims: usize,
     depth_open: usize,
     digits: &DigitBlocks,
-    source_num_live_blocks: usize,
 ) -> Result<(), AkitaError> {
-    if !source_physical_width.is_multiple_of(D_ROLE) {
-        return Err(AkitaError::InvalidSetup(
-            "witness E dimensions must satisfy D_ROLE | D_A".into(),
-        ));
-    }
+    let role_subcolumns =
+        akita_params::OpeningDUnit::new(source_physical_width, D_ROLE)?.ring_elements;
+    let source_units = unit.num_d_units_per_claim();
     digits.ensure_stride::<D_ROLE>()?;
-    let role_subcolumns = source_physical_width / D_ROLE;
     let expected = num_claims
-        .checked_mul(source_num_live_blocks)
+        .checked_mul(source_units)
         .and_then(|n| n.checked_mul(role_subcolumns))
         .and_then(|n| n.checked_mul(depth_open))
         .ok_or_else(|| AkitaError::InvalidSetup("witness E source length overflow".into()))?;
@@ -67,15 +62,20 @@ pub fn emit_witness_e_planes<const D_ROLE: usize>(
             "witness E source width disagrees with resolved geometry".into(),
         ));
     }
-    let planes_per_block = role_subcolumns
+    let planes_per_unit = role_subcolumns
         .checked_mul(depth_open)
         .ok_or_else(|| AkitaError::InvalidSetup("witness E source stride overflow".into()))?;
     if unit.num_live_blocks() == 0 {
         return Ok(());
     }
     for claim in 0..num_claims {
-        let source =
-            unit_claim_planes(unit, claim, source_num_live_blocks, planes_per_block, flat)?;
+        let source = unit_claim_planes(
+            unit.d_unit_range(),
+            claim,
+            source_units,
+            planes_per_unit,
+            flat,
+        )?;
         let destination = unit.e_coefficient_index(
             D_ROLE,
             num_claims,
@@ -130,8 +130,13 @@ pub fn emit_witness_t_planes<const D_A: usize, const D_ROLE: usize>(
         return Ok(());
     }
     for claim in 0..num_claims {
-        let source =
-            unit_claim_planes(unit, claim, source_num_live_blocks, planes_per_block, flat)?;
+        let source = unit_claim_planes(
+            unit.global_block_range(),
+            claim,
+            source_num_live_blocks,
+            planes_per_block,
+            flat,
+        )?;
         let destination = unit.t_coefficient_index(
             D_A,
             D_ROLE,
@@ -150,30 +155,25 @@ pub fn emit_witness_t_planes<const D_A: usize, const D_ROLE: usize>(
     Ok(())
 }
 
-/// The source planes of `claim` for the blocks `unit` owns.
-///
-/// Inside a claim, source and unit planes share the order (block, row,
-/// subcolumn, digit), and a unit owns consecutive blocks, so these planes fill
-/// one contiguous run of the unit's range from the claim's first owned plane.
-fn unit_claim_planes<'a, const D: usize>(
-    unit: &WitnessUnitLayout,
+/// Slice one claim's contiguous run of D units (E) or witness blocks (T).
+fn unit_claim_planes<const D: usize>(
+    entries: std::ops::Range<usize>,
     claim: usize,
-    source_num_live_blocks: usize,
-    planes_per_block: usize,
-    flat: &'a [[i8; D]],
-) -> Result<&'a [[i8; D]], AkitaError> {
-    let blocks = unit.global_block_range();
-    if blocks.end > source_num_live_blocks {
+    entries_per_claim: usize,
+    planes_per_entry: usize,
+    flat: &[[i8; D]],
+) -> Result<&[[i8; D]], AkitaError> {
+    if entries.end > entries_per_claim {
         return Err(AkitaError::InvalidSize {
-            expected: source_num_live_blocks,
-            actual: blocks.end,
+            expected: entries_per_claim,
+            actual: entries.end,
         });
     }
     let start = claim
-        .checked_mul(source_num_live_blocks)
-        .and_then(|block| block.checked_add(blocks.start))
-        .and_then(|block| block.checked_mul(planes_per_block));
-    let count = blocks.len().checked_mul(planes_per_block);
+        .checked_mul(entries_per_claim)
+        .and_then(|entry| entry.checked_add(entries.start))
+        .and_then(|entry| entry.checked_mul(planes_per_entry));
+    let count = entries.len().checked_mul(planes_per_entry);
     start
         .zip(count)
         .and_then(|(start, count)| flat.get(start..start.checked_add(count)?))

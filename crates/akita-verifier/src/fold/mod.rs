@@ -313,25 +313,3 @@ where
         }
     }
 }
-
-/// Receive a fold's opening payload, public in both modes.
-fn receive_opening_payload<F, E, G: ClaimReplay<F, E>>(
-    grinding: &mut G,
-    level: u32,
-    geometry: &akita_params::CommitmentPayloadGeometry,
-) -> Result<RingVec<F>, AkitaError>
-where
-    F: Field + CanonicalEncoding,
-    E: ExtField<F> + ChallengeCodec,
-{
-    grinding
-        .receive_public_field_group(
-            akita_types::FoldSite::OpeningPayload {
-                level,
-                ring_dimension: geometry.transcript_ring_dimension(),
-            }
-            .id()?,
-            geometry.transmitted_coefficients(),
-        )
-        .map(RingVec::from_coeffs)
-}

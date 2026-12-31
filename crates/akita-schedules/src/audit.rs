@@ -202,26 +202,25 @@ fn expected_d_width(
     extension_degree: usize,
 ) -> Result<usize, AkitaError> {
     let dims = params.role_dims();
+    let chunks = params.witness_chunk.num_chunks;
     let mut width = akita_params::opening_d_segment_width(
         params.opening_method(),
         extension_degree,
         dims.d_a(),
         dims.d_d(),
         params.open().digits.num_digits,
-        params.blocks().live_blocks,
+        params
+            .witness_block_ranges(params.preceding_group_count(), chunks)?
+            .into_iter()
+            .map(|range| range.len()),
         num_claims,
     )
     .map_err(|_| invalid(label, "main D width is incompatible with opening geometry"))?;
 
-    for group in params.precommitted_groups() {
+    for group in params.preceding_group_iter() {
         width = width
-            .checked_add(group.d_segment_width(extension_degree, dims.d_d())?)
-            .ok_or_else(|| invalid(label, "precommitted D width overflow"))?;
-    }
-    if let Some(prefix) = params.setup_prefix() {
-        width = width
-            .checked_add(prefix.d_segment_width(extension_degree, dims.d_d())?)
-            .ok_or_else(|| invalid(label, "setup-prefix D width overflow"))?;
+            .checked_add(group.d_segment_width(extension_degree, dims.d_d(), chunks)?)
+            .ok_or_else(|| invalid(label, "preceding group D width overflow"))?;
     }
     Ok(width)
 }

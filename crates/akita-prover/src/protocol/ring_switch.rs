@@ -59,6 +59,7 @@ pub(crate) fn ring_switch_finalize<'a, F, E, B, C>(
     opening_source_len: usize,
     opening_ring_dim: usize,
     gamma: Option<&[E]>,
+    kappa: &'a [E],
     opening_claim_coefficients: &'a [E],
     prepared_relation_groups: &'a [crate::backend::PreparedRelationGroupPublic<F, E>],
 ) -> Result<RingSwitchFinalization<'a, E, B::RelationHandle>, AkitaError>
@@ -181,6 +182,7 @@ where
                     alpha,
                     tau1: &tau1,
                     claim_coefficients: opening_claim_coefficients,
+                    kappa,
                 },
             )?;
             OpeningFamily::SubringCoefficientPacking(semantics)

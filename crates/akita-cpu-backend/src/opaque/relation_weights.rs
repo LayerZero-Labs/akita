@@ -71,35 +71,10 @@ use lane_weights::LaneWindow;
 pub(crate) use lane_weights::{RelationLaneWeights, RelationWeightFactorization};
 pub(crate) use reduced_dense::build_reduced_dense_relation_weights;
 
-fn relation_d_group_width(
-    lp: &CommittedGroupParams,
-    opening_batch: &OpeningClaimsLayout,
-    relation_geometry: &RelationWitnessGeometry,
-    group_index: usize,
-) -> Result<usize, AkitaError> {
-    let group_lp = lp.group_params_geometry(opening_batch, group_index)?;
-    let group_dims = lp.group_role_dims_geometry(opening_batch, group_index)?;
-    let opening_width = relation_geometry
-        .group_opening_geometry(group_index)?
-        .physical_coefficient_width();
-    let d_subcolumns = opening_width
-        .checked_div(group_dims.d_d())
-        .filter(|count| *count > 0 && opening_width.is_multiple_of(group_dims.d_d()))
-        .ok_or_else(|| {
-            AkitaError::Internal("setup D group opening width does not factor the D role".into())
-        })?;
-    let num_claims = opening_batch.group_layout(group_index)?.num_polynomials();
-    num_claims
-        .checked_mul(group_lp.num_live_blocks())
-        .and_then(|n| n.checked_mul(group_lp.num_digits_open()))
-        .and_then(|n| n.checked_mul(d_subcolumns))
-        .ok_or_else(|| AkitaError::Internal("setup D group width overflow".to_string()))
-}
-
 fn relation_d_column_ranges(
     lp: &CommittedGroupParams,
     opening_batch: &OpeningClaimsLayout,
-    relation_geometry: &RelationWitnessGeometry,
+    relation_plan: &RelationRangeImagePlan,
 ) -> Result<Vec<Range<usize>>, AkitaError> {
     let mut cursor = 0usize;
     let mut seen = vec![false; opening_batch.num_groups()];
@@ -113,7 +88,20 @@ fn relation_d_column_ranges(
                 "setup D group id appears more than once".into(),
             ));
         }
-        let width = relation_d_group_width(lp, opening_batch, relation_geometry, group_id)?;
+        let group = lp.group_params_geometry(opening_batch, group_id)?;
+        let dims = lp.group_role_dims_geometry(opening_batch, group_id)?;
+        let width = akita_params::opening_d_segment_width(
+            group.opening_method(),
+            relation_plan.relation_witness_geometry().extension_degree(),
+            dims.d_a(),
+            dims.d_d(),
+            group.num_digits_open(),
+            relation_plan
+                .witness_layout()
+                .units_for_group(group_id)?
+                .map(akita_params::WitnessUnitLayout::num_live_blocks),
+            opening_batch.group_layout(group_id)?.num_polynomials(),
+        )?;
         let end = cursor
             .checked_add(width)
             .ok_or_else(|| AkitaError::Internal("setup D cumulative width overflow".into()))?;

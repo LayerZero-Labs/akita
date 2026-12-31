@@ -176,6 +176,8 @@ fn plan_encoding_covers_every_discriminator() {
         GrindingSite::L2VirtualBatch { level: 1 },
         GrindingSite::CompressionBinary { level: 1 },
         GrindingSite::Stage2Batch { level: 1 },
+        GrindingSite::SetupBatch { level: 1 },
+        GrindingSite::CollapseChallenge { level: 1 },
     ];
     let mut runs = sites
         .into_iter()
@@ -198,16 +200,16 @@ fn plan_encoding_covers_every_discriminator() {
     .unwrap();
     let bytes = plan.canonical_bytes().unwrap();
     assert!(bytes.starts_with(GRINDING_PLAN_DOMAIN));
-    assert_eq!(plan.expanded_query_count(), 24);
-    assert_eq!(plan.total_nonce_bits(), 18 * 9 + 12);
+    assert_eq!(plan.expanded_query_count(), 26);
+    assert_eq!(plan.total_nonce_bits(), 20 * 9 + 12);
     let expected = match DIGEST_HASH {
         DigestHash::Sha3_256 => [
-            221, 22, 158, 189, 155, 93, 120, 42, 5, 41, 246, 165, 27, 108, 42, 131, 33, 24, 42,
-            117, 186, 242, 72, 28, 68, 63, 194, 27, 30, 155, 183, 104,
+            212, 32, 83, 176, 35, 3, 35, 87, 142, 37, 100, 244, 53, 16, 173, 147, 181, 54, 254,
+            188, 141, 198, 128, 136, 47, 151, 185, 157, 22, 236, 84, 210,
         ],
         DigestHash::Keccak256 => [
-            11, 136, 121, 17, 189, 178, 228, 156, 140, 13, 44, 197, 14, 106, 216, 153, 182, 33, 6,
-            39, 32, 93, 40, 79, 110, 102, 1, 173, 120, 210, 246, 149,
+            27, 99, 111, 160, 76, 214, 135, 208, 130, 101, 212, 122, 188, 1, 205, 16, 224, 77, 70,
+            36, 108, 1, 199, 191, 18, 122, 144, 248, 238, 197, 79, 85,
         ],
     };
     assert_eq!(plan.digest().unwrap(), expected);

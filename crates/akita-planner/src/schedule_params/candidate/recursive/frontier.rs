@@ -12,7 +12,7 @@ pub(super) fn derive_fold_candidate_frontier(
     let modeled_context = RecursiveCandidateContext {
         request: &request,
         search: &search,
-        source_moment: request.source_moment,
+        source_moment: search.source_moment,
         successor_policy: SuccessorPolicy::RequireContraction,
     };
     let mut candidates = Vec::new();
@@ -23,10 +23,10 @@ pub(super) fn derive_fold_candidate_frontier(
     let mut all_modeled = Vec::<BestLinfCandidate>::new();
     let best_modeled_score = std::cell::Cell::new(None::<LayoutCandidateScore>);
     for (source_index, candidate_source_moment) in
-        [request.source_moment, None].into_iter().enumerate()
+        [search.source_moment, None].into_iter().enumerate()
     {
         if candidate_source_moment.is_none()
-            && request.source_moment.is_none()
+            && search.source_moment.is_none()
             && !candidates.is_empty()
         {
             break;
@@ -90,7 +90,7 @@ pub(super) fn derive_fold_candidate_frontier(
                 Ok(())
             },
         )?;
-        if request.source_moment.is_none() {
+        if search.source_moment.is_none() {
             break;
         }
     }

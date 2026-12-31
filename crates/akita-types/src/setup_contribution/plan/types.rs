@@ -248,19 +248,6 @@ impl SetupContributionGroupInputs {
             .and_then(|n| n.checked_mul(num_live_blocks))
             .ok_or_else(|| AkitaError::InvalidSetup("setup B vector width overflow".into()))
     }
-
-    pub(crate) fn d_active_cols(
-        &self,
-        level_params: &CommittedGroupParams,
-        opening_batch: &OpeningClaimsLayout,
-    ) -> Result<usize, AkitaError> {
-        let num_live_blocks = self.num_live_blocks(level_params, opening_batch)?;
-        let depth_open = self.depth_open(level_params, opening_batch)?;
-        self.num_claims
-            .checked_mul(num_live_blocks)
-            .and_then(|cols| cols.checked_mul(depth_open))
-            .ok_or_else(|| AkitaError::InvalidSetup("setup D active width overflow".into()))
-    }
 }
 
 /// Checked relation-address point and its bounded equality window.

@@ -65,9 +65,7 @@ where
         .ok_or_else(|| AkitaError::InvalidSetup("structured E stride overflow".into()))?;
     let t_stride = checked::product([group.n_a(), group.depth_commit(), outer_subcolumns])
         .ok_or_else(|| AkitaError::InvalidSetup("structured T stride overflow".into()))?;
-    let e_len = block_claims
-        .checked_mul(e_stride)
-        .ok_or_else(|| AkitaError::InvalidSetup("structured E width overflow".into()))?;
+    let e_len = group.d_col_range().len();
     let t_len = block_claims
         .checked_mul(t_stride)
         .ok_or_else(|| AkitaError::InvalidSetup("structured T width overflow".into()))?;
@@ -187,21 +185,24 @@ impl<E: Field> DirectScan<E> {
         {
             return Err(AkitaError::InvalidProof);
         }
-        // E and T share the block-claim index space, so they stay one
-        // fused fold gated on their combined width, and Z keeps its own
-        // gate. Splitting E from T would drop the multi-core reduce
-        // whenever each side alone sits under the threshold but the pair
-        // clears it.
+        // Only trace folds have an E constraint on the same index as T.
+        // Packing folds evaluate the partials through their compact factors.
         let fold_et = |acc: Result<E, AkitaError>, block_claim: usize| {
-            let e_start = block_claim
-                .checked_mul(e_stride)
-                .ok_or(AkitaError::InvalidProof)?;
-            let e_eq = checked_slice(&weights.e, e_start, e_stride, "structured direct E slice")?;
-            #[rustfmt::skip] let e = lb2_alt! { off { e_eq
+            let consistency = if uses_evaluation_trace_consistency {
+                let e_start = block_claim
+                    .checked_mul(e_stride)
+                    .ok_or(AkitaError::InvalidProof)?;
+                let e_eq =
+                    checked_slice(&weights.e, e_start, e_stride, "structured direct E slice")?;
+                #[rustfmt::skip] let e = lb2_alt! { off { e_eq
                 .iter()
                 .zip(direct_opening_gadget)
                 .fold(E::zero(), |sum, (&eq, &gadget)| sum + eq * gadget) } on { lb2_dot(e_eq, direct_opening_gadget) } };
 
+                group.consistency_weight() * e
+            } else {
+                E::zero()
+            };
             let t_start = block_claim
                 .checked_mul(t_stride)
                 .ok_or(AkitaError::InvalidProof)?;
@@ -219,11 +220,6 @@ impl<E: Field> DirectScan<E> {
             let block_challenge = *block_challenges
                 .get(block_claim)
                 .ok_or(AkitaError::InvalidProof)?;
-            let consistency = if uses_evaluation_trace_consistency {
-                group.consistency_weight() * e
-            } else {
-                E::zero()
-            };
             Ok(acc? + block_challenge * (consistency + t))
         };
         const PARALLEL_THRESHOLD: usize = 1 << 14;
@@ -452,8 +448,10 @@ where
             .checked_mul(group.num_live_blocks())
             .and_then(|block| block.checked_add(global_block_start))
             .ok_or(AkitaError::InvalidProof)?;
-        let expected_d_offset = setup_block
-            .checked_mul(e_stride)
+        let expected_d_offset = claim
+            .checked_mul(unit.num_d_units_per_claim())
+            .and_then(|start| start.checked_add(unit.d_unit_range().start))
+            .and_then(|offset| offset.checked_mul(e_stride))
             .ok_or(AkitaError::InvalidProof)?;
         if d_tensor.left_offset != expected_d_offset {
             return Err(AkitaError::InvalidSetup(

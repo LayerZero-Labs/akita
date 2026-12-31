@@ -5,209 +5,143 @@ witness. The schedule also selects how each commitment group is opened.
 
 ## Subring coefficient packing
 
-The preceding pages established the two semantic facts needed by
-`SubringCoefficientPacking`:
-
-1. the [direct packed scalar
-   row](./field-ring-reduction.md#subring-coefficient-packing-shorter-partials)
-   recombines the packed opening digits into the original scalar claim; and
-2. [packing commutes with the sparse source
-   fold](./akita-fold.md#subring-coefficient-packing-consistency), so the
-   packed partial and folded source describe the same random combination.
-
-This section starts from those facts and explains their physical realization:
-the packing quotient, its coordinate planes, and evaluation at the ring-switch
-challenge.
+Each packing fold commits one partial opening per claim and live block.
+Each partial and each group's consistency quotient have $s$ base-field
+coordinates, where $s$ is the challenge subring dimension. For an extension
+of degree $k>1$, a single interpolation challenge lets the prover reduce
+the width before commitment. All groups in the fold share that challenge.
 
 ### Native geometry
 
-Let $F$ be the base field and $E$ the opening field, with $k=[E:F]$. The
-schedule chooses $D$, $s$, and a packing factor $\eta$ satisfying
+Let $F$ be the base field and $E$ the opening field. The schedule requires
+$ks\mid d_A$ and $d_D\mid ks$. Put $\rho=d_A/s$ and
+$S=F[Y]/(Y^s+1)$. The map $Y\mapsto X^\rho$ embeds $S$ in the A ring.
+For a claim and block pair $i$ and position $x$, write
 
 $$
-D=k\eta s.
+F_{i,x}(X)=\sum_{a<\rho}X^a F_{i,x,a}(X^\rho),\qquad
+F_{i,x,a}(Y)=\sum_{j<s} f_{i,x,a,j}Y^j.
 $$
 
-The implementation and live specification call these values `d_A`, `s`, and
-`h`, respectively. The three relevant rings are
-
-| Ring | Definition | Physical role |
-|---|---|---|
-| A ring | $R=F[X]/(X^D+1)$ | source witness and A rows |
-| challenge subring | $S=F[U]/(U^s+1)$ | sparse fold challenges |
-| extension opening ring | $C=E[U]/(U^s+1)$ | packed partial and packing quotient |
-
-The embedding used by the A relation is
+The physical index is $a+\rho j$. The opening point splits into packing,
+tail, position, and block coordinates, in that order. With the selected
+basis weights $w$, the prover computes
 
 $$
-\iota:S\hookrightarrow R,
-\qquad
-\iota(U)=X^{k\eta}.
+\lambda_{x,a}=w(r_M,x)w(r_{\rm pack},a),\qquad
+p_{i,j}=\sum_{x,a}\lambda_{x,a} f_{i,x,a,j}.
 $$
-
-The [two-dimensional source
-table](./field-ring-reduction.md#subring-coefficient-packing-shorter-partials)
-already showed how the $u$ columns are contracted and the $j$ rows are kept.
-This page starts from its output. One packed partial has $s$ coefficients in
-$E$. Expanding each coefficient in the canonical $E/F$ basis gives the
-following physical representation:
-
-| Object | Logical shape | Base-field storage | Width |
-|---|---|---|---:|
-| all packed partials $e_i(U)$ | one $s$-coefficient element of $C$ per claim/block pair | `[claim][block][extension coordinate][subring coefficient]` | $ks$ per pair |
-| one group's $Q_{\mathrm{pack}}(U)$ | one degree-below-$s$ polynomial in $E[U]$ | `[extension coordinate][subring coefficient]` | $ks$ |
-
-Within either object, one extension-coordinate plane contains all $s$
-coefficients in increasing $j$ order. Its width $ks=D/\eta$ is **not** the
-dimension of one larger ring. A packed partial is one logical $C$-valued
-element represented by $k$ base-field planes. The quotient has the same
-coefficient shape, but is kept as a degree-below-$s$ representative in
-$E[U]$. The D commitment, or its compressed H realization, binds the
-digit-decomposed partial planes before the fold challenge is sampled.
-
-### The packing consistency quotient
-
-Let $e_i(U)\in C$ be the packed partial for a live claim/block pair and let
-$c_i(U)\in S$ be its fold challenge. For the folded-source digits, use the
-shorthand
-
-$$
-G\hat{\mathbf z}
-:=
-\left(
-\sum_fG_f^{\mathrm{fold}}\hat z_{p,a,f}
-\right)_{p,a}.
-$$
-
-This notation preserves the $(p,a)$ vector: the sum recomposes only the fold
-digit index $f$. Applying the packing map gives $L(G\hat{\mathbf z})(U)$.
-Semantic consistency says
-
-$$
-\sum_i c_i(U)e_i(U)=L(G\hat{\mathbf z})(U)
-\qquad\text{in }C.
-$$
-
-Canonical representatives of the two sides need not be equal as ordinary
-polynomials. Their difference is divisible by the cyclotomic modulus, so the
-prover supplies
-
-$$
-Q_{\mathrm{pack}}(U)\in E[U],
-\qquad
-\deg Q_{\mathrm{pack}}<s,
-$$
-
-such that the following identity holds in $E[U]$:
-
-$$
-\boxed{
-\sum_i c_i(U)e_i(U)-L(G\hat{\mathbf z})(U)
-=
-(U^s+1)Q_{\mathrm{pack}}(U).
-}
-\tag{1}
-$$
-
-The quotient also has $s$ coefficients in $E$, hence $k$ coordinate planes of
-length $s$. Its digit coordinates occupy the consistency-row slot in the
-shared pre-compression quotient range. In Stage 2, the packed E and Q events
-join the common relation-weight factorization, while the folded-source side is
-the separate packing-Z structured term. These contributions replace the
-legacy `EvaluationTrace` consistency coefficients; they do not add a second
-copy of the obligation.
-
-### Evaluate the native relations at one challenge
-
-After the quotient and next witness are bound, the transcript samples the
-ring-switch challenge $\alpha$. Evaluating Equation (1) at $U=\alpha$ gives
-
-$$
-\sum_i c_i(\alpha)e_i(\alpha)
--L(G\hat{\mathbf z})(\alpha)
-=
-(\alpha^s+1)Q_{\mathrm{pack}}(\alpha).
-\tag{2}
-$$
-
-The A rows use the same challenge polynomials through the embedding. For a
-challenge
-
-$$
-c_i(U)=\sum_{j=0}^{s-1}c_{i,j}U^j,
-$$
-
-the two required evaluations are
-
-$$
-c_i(\alpha)
-\qquad\text{and}\qquad
-\iota(c_i)(\alpha)
-=
-c_i(\alpha^{k\eta}).
-\tag{3}
-$$
-
-Equation (3) does not introduce a second transcript challenge. It evaluates
-one coefficient list in the two native geometries required by packing
-consistency and the A relation.
 
 ### One packing fold in transcript order
 
-1. The schedule fixes $D$, $s$, the canonical extension basis, and the sparse
-   challenge family.
-2. The prover forms each packed partial and digit-decomposes its $ks$
-   base-field coordinates.
-3. The prover binds the complete D payload, or its compressed H payload.
-4. The transcript samples one $c_i(U)$ for each live claim/block pair.
-5. The prover folds the A-ring sources with $c_i(X^{k\eta})$ and computes
-   $Q_{\mathrm{pack}}$.
-6. The prover binds $Q_{\mathrm{pack}}$ and the next witness; only then does
-   the transcript sample $\alpha$.
-7. Stage 2 checks the scalar opening, Equation (2), and the A rows using the
-   two evaluations in Equation (3).
+For $k>1$ the prover and verifier first bind all commitments, points and
+claimed values. They draw the evaluation batching coefficients $\gamma$
+and form the batched target $v$. Write $u_i=\gamma_{\rm claim(i)}
+w(r_B,{\rm block}(i))$.
 
-This ordering fixes the packed digits before the subring challenges and fixes
-the quotient and next witness before the evaluation point.
+Let $\sigma$ be Frobenius on $E$, $\iota:E\to S$ the subfield embedding
+and $P:S\to E$ its trace adjoint. The two properties we need are
+$P(\iota(x)y)=xP(y)$ and $\mathrm{Tr}(P(y))=y_0$.
+For the Lagrange basis $L_r$ on $0,\ldots,k-1$, put
+
+$$
+T_t(x)=\sum_{r<k} L_r(t)\sigma^{-r}(x),\qquad
+e_i(t)=\sum_j\iota(T_t(p_{i,j}))Y^j.
+$$
+
+The prover combines these partials with the tail weights to form
+
+$$
+V_r=\sum_j\iota(\sigma^{-r}(w(r_{\rm tail},j)))Y^{-j},\qquad
+H(t)=\sum_{i,r}L_r(t)\sigma^{-r}(u_i)P(V_r e_i(t)).
+$$
+
+Each factor has degree at most $k-1$ in $t$. The identity
+$v=\sum_{r<k}\sigma^r(H(r))$ determines the missing value $H(k-1)$.
+The prover sends $H(0),\ldots,H(k-2)$ followed by
+$H(k),\ldots,H(2k-2)$ as one private message. Both roles draw $\tau$
+with proof of work and interpolate $v^*=H(\tau)$.
+
+The prover commits the digits of $e_i=e_i(\tau)$. The temporary $p_i$
+never enters the transcript. The scalar row checks the committed
+coefficients against $v^*$ with weights
+
+$$
+\Omega(i,j)=\sum_{r<k}L_r(\tau)\sigma^{-r}(u_i)P(V_rY^j).
+$$
+
+For $k=1$, the prover commits $e_i=p_i$ before the batching draw. There
+is no collapse message or challenge. The target is $v$ and the weight is
+$u_i w(r_{\rm tail},j)$. In both cases the roles sample the fold
+challenges $c_i$ after binding the payload.
+
+### D layout
+
+A D source unit holds $\max(s,d_D)$ coordinates per digit. It contains
+$\max(s,d_D)/s$ block slots and spans $\max(s,d_D)/d_D$ ring elements.
+Start a fresh unit at each claim and witness chunk boundary. For example,
+with $s=64$ and $d_D=128$, two chunks of three blocks each need four
+units per claim. The last slot of each chunk holds zeros. These slots
+have zero scalar and consistency weights. The D rows and range check
+still include them.
+
+### The packing consistency quotient
+
+Let $Z=G\hat{\mathbf z}$ denote the recomposed folded source and
+$\lambda^*_{x,a}=T_\tau(\lambda_{x,a})$. For $k=1$ both $T_\tau$ and
+$\iota$ are identities. Multiplying by $c_i(X^\rho)$ preserves the low
+index $a$. Thus the two sums below agree in $S$. Using ordinary
+polynomial representatives before reduction gives
+
+$$
+\sum_i c_i(Y)e_i(Y) -
+\sum_{x,a}\iota(\lambda^*_{x,a})(Y) Z_{x,a}(Y)
+=(Y^s+1)Q_{\rm pack}(Y).
+\tag{1}
+$$
+
+The prover subtracts the high half of the second sum from the high
+half of the first. The quotient occupies one plane of $s$ coefficients in
+$F$. The second sum can have a nonzero high half because the embedded
+weights are polynomials.
+
+### Evaluate the native relations at one challenge
+
+At $Y=\alpha$ the verifier checks
+
+$$
+\sum_i c_i(\alpha)e_i(\alpha) -
+\sum_{x,a} W_z(x,a) Z_{x,a}(\alpha)
+=(\alpha^s+1)Q_{\rm pack}(\alpha).
+\tag{2}
+$$
+
+Here $W_z(x,a)=\iota(\lambda^*_{x,a})(\alpha)$. The verifier uses $k$
+tensor products of the position and packing weights at conjugate points.
+The prover adds all terms that address the same Stage 2 lane. Both roles
+evaluate the same sparse challenge twice,
+
+$$
+c_i(\alpha)\quad\text{for consistency},\qquad
+c_i(\alpha^\rho)\quad\text{for A}.
+\tag{3}
+$$
 
 ### Worked production geometry
 
-For the fp32 candidate
-
-```text
-d_A = 1024,
-k   = 4,
-s   = 128,
-h   = 2,
-k h = 8,
-```
-
-the A-ring coefficient index is `a + 8j`. For every fixed `j`, the partial
-contracts eight base-field coefficients into one element of the degree-four
-extension field. That value occupies four base-field coordinates:
-
-```text
-evaluation-trace partial:  1024 coordinates in F
-packed partial:              128 values in E
-                             128 * 4 = 512 coordinates in F
-```
-
-The packed partial and $Q_{\mathrm{pack}}$ are each half as wide as their
-full-A-ring counterparts. The challenge embeds at exponents
-`0, 8, 16, ..., 1016`.
-
-Choosing `s = 64` with the same `d_A` and `k` would instead give `h = 4` and
-256 base-field coordinates per packed object. That smaller subring needs a
-different sparse challenge family and can increase the A response bound or
-change the recursive suffix. The planner therefore prices the complete
-schedule rather than minimizing `s` alone.
+For $d_A=1024$, $k=4$ and $s=128$, the A index is $a+8j$. Each temporary
+partial has 128 extension elements. Both the committed partial and the
+quotient have 128 base-field coordinates. The challenge embeds at exponents
+$0,8,16,\ldots,1016$. Choosing $s=64$ halves the width again but changes
+the sparse challenge family and can increase the response bound. The planner
+prices the entire schedule.
 
 ### Scope and schedule placement
 
 Packing gives two direct savings at an eligible fold: it removes EOR for a
 proper extension-field opening, and it reduces each partial and packing
-quotient from $D$ to $ks$ base-field coordinates before digit decomposition.
-It does not shrink every proof component by $\eta$; gadget depths, matrix
+quotient from $d_A$ to $s$ base-field coordinates before digit decomposition.
+It does not shrink every proof component by $\rho$. Gadget depths, matrix
 ranks, compression payloads, response bounds, and later folds can change.
 
 Current generated schedules require packing at levels 0 and 1 and every
@@ -313,17 +247,10 @@ field relation suitable for the fused Stage-2 sumcheck.
 
 ### Preserve each row's native ring
 
-Akita does not enlarge every relation to one common ring dimension before
-computing Equation (5). Consistency and A rows use `d_A`, B rows use `d_B`, and
-D rows use `d_D`. Their quotients retain those same native dimensions. This is
-both the mathematical layout and the physical recursive-witness layout; the
-row geometry records the native dimension and the number of coordinate planes.
-
-The coefficient-packing consistency row is the one nonstandard geometry. It is
-an equation over `E[Y]/(Y^s + 1)`, represented as `k` base-field coordinate
-planes of length `s`. Its quotient therefore has `k s` physical coordinates.
-It is not reinterpreted as one ring of dimension `k s`. Its modulus evaluates
-to `alpha^s + 1`, as in the packing identity in Equation (2).
+A, B and D rows have dimensions $d_A$, $d_B$ and $d_D$, respectively.
+The evaluation-trace consistency row also uses $d_A$. Packing consistency
+uses $s$ and the factor $\alpha^s+1$ in Equation (2). Each quotient has
+the same dimension as its row.
 
 ### Compute only the coefficients that survive
 
@@ -362,6 +289,10 @@ quotient checked by the verifier.
 
 ## Implementation map
 
+- `crates/akita-types/src/fold_sites.rs` handles the collapse exchange and
+  derives the scalar target and interpolation weights for both roles.
+- `crates/akita-cpu-backend/src/arithmetic/galois_collapse.rs` computes the
+  collapse message and collapsed partials.
 - `crates/akita-prover/src/protocol/ring_relation.rs` assembles ordinary
   relation terms.
 - `crates/akita-cpu-backend/src/opaque/witness_build/relation_quotient.rs` computes

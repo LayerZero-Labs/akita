@@ -162,7 +162,7 @@ where
                 }
             }
             for (extension_coordinate, value) in coefficient.to_base_vec().into_iter().enumerate() {
-                output[block * geometry.partial_base_field_width()
+                output[block * geometry.uncollapsed_width()
                     + extension_coordinate * s
                     + subring_index] = value;
             }
@@ -385,62 +385,38 @@ where
     let product =
         fold_coefficient_packing_partials(geometry, &challenges, &partials).expect("fold product");
 
-    let mut packed_quotient = vec![E::zero(); s];
-    for extension_coordinate in 0..E::DEGREE {
-        let mut ordinary = vec![F::zero(); 2 * s - 1];
-        for (term, challenge) in challenges.iter().enumerate() {
-            let partial_offset =
-                term * geometry.partial_base_field_width() + extension_coordinate * s;
-            for (&position, &coefficient) in challenge.positions.iter().zip(&challenge.coeffs) {
-                for partial_index in 0..s {
-                    ordinary[position as usize + partial_index] +=
-                        signed_scale(partials[partial_offset + partial_index], coefficient);
-                }
+    let mut ordinary = vec![F::zero(); 2 * s];
+    for (term, challenge) in challenges.iter().enumerate() {
+        for (&position, &coefficient) in challenge.positions.iter().zip(&challenge.coeffs) {
+            for partial_index in 0..s {
+                ordinary[position as usize + partial_index] +=
+                    signed_scale(partials[term * s + partial_index], coefficient);
             }
         }
-        for index in 0..s {
-            let high = ordinary.get(index + s).copied().unwrap_or_else(F::zero);
-            assert_eq!(
-                product.reduced_base_field_coordinates()[extension_coordinate * s + index],
-                ordinary[index] - high
-            );
-            assert_eq!(
-                product.quotient_high_half_base_field_coordinates()
-                    [extension_coordinate * s + index],
-                high
-            );
-            assert_eq!(ordinary[index] - (ordinary[index] - high), high);
-        }
     }
-
-    for (subring_index, packed_coefficient) in packed_quotient.iter_mut().enumerate() {
-        let coordinates = (0..E::DEGREE)
-            .map(|extension_coordinate| {
-                product.quotient_high_half_base_field_coordinates()
-                    [extension_coordinate * s + subring_index]
-            })
-            .collect::<Vec<_>>();
-        *packed_coefficient = E::from_base_slice(&coordinates);
+    for index in 0..s {
+        let high = ordinary[index + s];
+        assert_eq!(
+            product.reduced_base_field_coordinates()[index],
+            ordinary[index] - high
+        );
+        assert_eq!(
+            product.quotient_high_half_base_field_coordinates()[index],
+            high
+        );
     }
-    let alpha = field_value::<E>(997);
-    let packed_eval = packed_quotient
-        .iter()
-        .rev()
-        .fold(E::zero(), |acc, &coefficient| acc * alpha + coefficient);
-    let basis_combined_eval = (0..E::DEGREE).fold(E::zero(), |sum, coordinate| {
-        let mut basis_coordinates = vec![F::zero(); E::DEGREE];
-        basis_coordinates[coordinate] = F::one();
-        let basis = E::from_base_slice(&basis_coordinates);
-        let plane_eval = product.quotient_high_half_base_field_coordinates()
-            [coordinate * s..(coordinate + 1) * s]
-            .iter()
-            .rev()
-            .fold(E::zero(), |acc, &coefficient| {
-                acc * alpha + E::lift_base(coefficient)
-            });
-        sum + basis * plane_eval
-    });
-    assert_eq!(packed_eval, basis_combined_eval);
+    let alpha = E::from_base_fn(|b| field_value::<F>(997 + b));
+    let eval = |coeffs: &[F]| {
+        coeffs.iter().rev().fold(E::zero(), |acc, &coefficient| {
+            acc * alpha + E::lift_base(coefficient)
+        })
+    };
+    let denominator = (0..s).fold(E::one(), |p, _| p * alpha) + E::one();
+    assert_eq!(
+        eval(&ordinary),
+        eval(product.reduced_base_field_coordinates())
+            + denominator * eval(product.quotient_high_half_base_field_coordinates())
+    );
 }
 
 #[test]
@@ -540,7 +516,7 @@ fn malformed_reference_inputs_reject_without_panicking() {
     let num_claims = 2;
     let num_blocks = 2;
     let scalar_partials =
-        vec![vec![F::one(); num_blocks * geometry.partial_base_field_width()]; num_claims];
+        vec![vec![F::one(); num_blocks * geometry.uncollapsed_width()]; num_claims];
     let claim_weights = vec![E::one(); num_claims];
     let block_weights = vec![E::one(); num_blocks];
     let tail_weights = vec![E::one(); geometry.challenge_subring_dimension()];
@@ -683,10 +659,9 @@ mod packing_relation {
     use akita_algebra::ring::scalar_powers;
     use akita_params::SisModulusProfileId;
     use akita_types::{coefficient_packing_fixture, RingRelationGroupOpeningView};
-    use jolt_field::canonical_extension_basis;
 
     #[test]
-    fn every_extension_plane_is_bound_by_the_packing_divisibility_identity() {
+    fn every_collapsed_coordinate_is_bound_by_the_packing_divisibility_identity() {
         type F4 = Prime32Offset99;
         type E4 = FpExt4<F4>;
 
@@ -718,7 +693,6 @@ mod packing_relation {
         let alpha_powers = scalar_powers(alpha, geometry.challenge_subring_dimension());
         let challenge_eval = challenge[0].eval_at_pows::<F4, E4>(&alpha_powers).unwrap();
         let denominator = alpha_powers.last().copied().unwrap() * alpha + E4::one();
-        let basis = canonical_extension_basis::<F4, E4>(geometry.extension_degree()).unwrap();
         let plane_eval = |coefficients: &[F4]| {
             coefficients
                 .iter()
@@ -728,17 +702,9 @@ mod packing_relation {
                 })
         };
         let residual = |reduced: &[F4]| {
-            (0..geometry.extension_degree()).fold(E4::zero(), |sum, plane| {
-                let range = plane * geometry.challenge_subring_dimension()
-                    ..(plane + 1) * geometry.challenge_subring_dimension();
-                sum + basis[plane]
-                    * (challenge_eval * plane_eval(&partials[range.clone()])
-                        - plane_eval(&reduced[range.clone()])
-                        - denominator
-                            * plane_eval(
-                                &product.quotient_high_half_base_field_coordinates()[range],
-                            ))
-            })
+            challenge_eval * plane_eval(&partials)
+                - plane_eval(reduced)
+                - denominator * plane_eval(product.quotient_high_half_base_field_coordinates())
         };
         assert_eq!(
             residual(product.reduced_base_field_coordinates()),
@@ -746,12 +712,10 @@ mod packing_relation {
         );
 
         let mut tampered = product.reduced_base_field_coordinates().to_vec();
-        let nonzero_plane_coefficient = geometry.challenge_subring_dimension() + 7;
-        tampered[nonzero_plane_coefficient] += F4::one();
-        assert_ne!(
-            residual(&tampered),
-            E4::zero(),
-            "the E[Y] oracle must detect a mutation outside the base extension plane"
-        );
+        for j in 0..geometry.partial_base_field_width() {
+            tampered[j] += F4::one();
+            assert_ne!(residual(&tampered), E4::zero(), "missed coefficient {j}");
+            tampered[j] -= F4::one();
+        }
     }
 }

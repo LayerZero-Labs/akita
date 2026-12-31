@@ -18,7 +18,7 @@ on a state it borrows, so it can run either on its own session or inside a
 caller's transcript.
 
 A standalone proof builds its own state. The session identifier is derived
-with SHAKE128 from `STANDALONE_SESSION_TAG`, `akita-pcs/standalone-session/v8`
+with SHAKE128 from `STANDALONE_SESSION_TAG`, `akita-pcs/standalone-session/v9`
 zero-padded to 32 bytes. The Spongefish instance is the caller's session
 bytes, as a `u64` little-endian length word, the bytes, and zero padding to
 the next 8-byte word.
@@ -26,8 +26,8 @@ the next 8-byte word.
 In both modes, Akita's first absorbs are its binding of the instance, made by
 `bind_instance` as one public message:
 
-1. Akita's protocol tag, `akita-pcs/transcript/v8/sha3` zero-padded to 32
-   bytes (`akita-pcs/transcript/v8/keccak` when the application selects
+1. Akita's protocol tag, `akita-pcs/transcript/v9/sha3` zero-padded to 32
+   bytes (`akita-pcs/transcript/v9/keccak` when the application selects
    Keccak-256 digests). The tag names the protocol, its version and the digest
    hash. The version fixes the field challenge codec, the proof-of-work
    layout, the absorb layout and the sparse message codec, so changing any of
@@ -68,7 +68,7 @@ therefore does not depend on what the caller absorbed. The caller must:
 The root binds each commitment group by a 32-byte `CommitmentDigest`, not by
 its rows. The digest is the selected digest hash (SHA3-256, or Keccak-256
 under `keccak256-digests`) of `COMMITMENT_DIGEST_TAG`,
-`akita-pcs/commitment-digest/v8` zero-padded to 32 bytes, followed by the
+`akita-pcs/commitment-digest/v9` zero-padded to 32 bytes, followed by the
 uncompressed serialization of the group: its profile, then its rows in
 canonical form. `CommittedGroup` computes the digest when it is built or
 decoded, and no path accepts a digest from outside. The verifier therefore
@@ -294,7 +294,7 @@ The descriptor records the following identities:
 | Grinding | The ordered grinding plan and its wire contract |
 | Call | Commitment-group counts, polynomial counts, variable counts, opening-layout digest, and basis |
 
-Version 6 of the descriptor is word aligned. Every scalar field, including
+Version 7 of the descriptor is word aligned. Every scalar field, including
 flags and small tags, is one `u64` little-endian word; each 32-byte digest or
 modulus is its bare bytes; and each vector is a length word followed by one
 word per element. A word that its field cannot hold, or a flag word other
@@ -340,8 +340,12 @@ A nonterminal fold then follows these dependencies:
 
 1. Prepare the opening claim. If evaluation trace over a proper extension
    requires extension-opening reduction, replay that reduction first.
-2. Absorb the complete opening payload, either compressed $p_H$ or raw
-   $\mathbf v_D$, then draw the application claim-batching coefficients.
+2. For packing over a proper extension, draw `EvaluationBatch` after all
+   groups are bound. Exchange the private `CollapseMessage`, check the
+   `CollapseChallenge` proof of work, draw $\tau$, then absorb the complete
+   opening payload (compressed $p_H$ or raw $\mathbf v_D$). All other folds
+   absorb the payload before application batching. A singleton batch uses
+   coefficient one without a draw.
 3. Consume the fold-response nonce and draw the sparse fold challenges for
    each group.
 4. Absorb the next-witness binding as the prover sends it. It is a recursive
@@ -355,6 +359,13 @@ A nonterminal fold then follows these dependencies:
    to the successor.
 7. If the schedule offloads setup, replay Stage 3 and carry its separate
    setup-prefix opening alongside the witness opening.
+
+The [collapse message](./proving/root-fold-ring-switch.md#one-packing-fold-in-transcript-order)
+has $2(k-1)$ extension elements without a length prefix. It adds 96 bytes on
+fp32 and 32 bytes on fp64 before the nonce. Grinding policy revision 6 adds
+one query per such fold with discriminator 17, family 117 and polynomial
+degree $2k-2$. The challenge determines the partials that D binds. Degree-one
+packing has no collapse message, work or challenge.
 
 This order makes the next witness binding independent of the random points
 that check its relations. The witness itself can remain prover-only until

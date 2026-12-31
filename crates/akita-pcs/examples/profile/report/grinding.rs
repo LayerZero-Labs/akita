@@ -66,6 +66,7 @@ fn site_report(site: GrindingSite) -> SiteReport {
         group: None,
     };
     match site {
+        GrindingSite::CollapseChallenge { .. } => plain("opening", "collapse_challenge"),
         GrindingSite::EvaluationBatch { .. } => plain("opening", "evaluation_batch"),
         GrindingSite::ExtensionOpeningPoint { .. } => plain("extension_opening", "opening_point"),
         GrindingSite::ExtensionOpeningClaimBatch { .. } => {

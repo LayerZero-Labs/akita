@@ -79,6 +79,9 @@ pub(crate) fn terminal_direct_suffix_cost(
     }
     let (mut terminal_params, certified_linf_cap) =
         akita_params::TerminalFoldParams::try_from_expanded_group(terminal_lp.clone())?;
+    let source_moment = source_moment
+        .map(|moment| moment.for_consumer(terminal_lp.opening_method(), policy.claim_ext_degree))
+        .transpose()?;
     if route_guide != Some(CandidateInnerRoute::Linf) {
         if let Some(l2_challenge) =
             akita_challenges::selective_l2_challenge_config(terminal_params.d_a())

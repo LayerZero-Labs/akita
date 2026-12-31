@@ -125,6 +125,22 @@ between them in the transcript. `relation/` holds the prepared relation
 evaluator, the relation point, and the evaluation trace. `terminal/` holds the
 direct terminal checks and the exact A-product evaluation.
 
+For a packing fold of extension degree $k>1$, the verifier first binds
+every group and batches the claims. The validated schedule fixes the private
+message length at $2(k-1)$ extension elements. The verifier reconstructs the
+last diagonal from the batched target, checks the work nonce, draws $\tau$
+and interpolates $v^*$ before reading D or H. A masked channel, invalid
+encoding, truncated message or failed proof of work returns an error.
+Degree-one packing keeps the payload before batching.
+
+Stage 2 checks one scalar row against $v^*$ using $\Omega(i,j)$ and evaluates
+the folded source using $k$ factored Frobenius terms. The
+[packing identity](./proving/root-fold-ring-switch.md#the-packing-consistency-quotient)
+uses a quotient of $s$ base-field coordinates. Each D unit contains
+$\max(s,d_D)$ coordinates from one chunk and one claim. The verifier gives
+unused slots zero weight in the opening and consistency rows and includes
+them in D and the range check.
+
 At each nonterminal fold, the verifier checks fixed 256-byte `p_H` and `p_F`
 payload shapes, reconstructs the B, D, F, and H relation right hand sides, and
 folds the compression relations at their native ring dimensions. It derives

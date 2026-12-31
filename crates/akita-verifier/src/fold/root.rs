@@ -1,6 +1,4 @@
-use super::{
-    receive_opening_payload, verify_fold, FoldVerifyOutput, NextWitnessPlan, PreparedFoldReplay,
-};
+use super::{verify_fold, FoldVerifyOutput, NextWitnessPlan, PreparedFoldReplay};
 use crate::claims::ClaimReplay;
 use crate::stages::opening_claims::{finalize_claims, verify_coefficient_packing_root_prefix};
 use akita_error::AkitaError;
@@ -91,8 +89,14 @@ where
         root_lp,
     )?;
     let payload_geometry = relation_layout.opening_payload_geometry()?;
-    let opening_payload = receive_opening_payload::<F, E, _>(grinding, 0, &payload_geometry)?;
-    let prefix = finalize_claims::<F, E, _>(opening_batch, material, grinding, 0)?;
+    let (prefix, opening_payload) = finalize_claims::<F, E, _>(
+        root_lp.opening_method(),
+        &payload_geometry,
+        opening_batch,
+        material,
+        grinding,
+        0,
+    )?;
     let order = opening_batch.root_group_order()?;
     let commitment_payloads = order
         .into_iter()

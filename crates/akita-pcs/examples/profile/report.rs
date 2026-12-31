@@ -301,7 +301,7 @@ fn opening_report_geometry(
                 challenge_subring_dimension: Some(geometry.challenge_subring_dimension()),
                 packing_factor: Some(geometry.packing_factor()),
                 partial_width: Some(geometry.partial_base_field_width()),
-                quotient_width: Some(geometry.partial_base_field_width()),
+                quotient_width: Some(geometry.challenge_subring_dimension()),
             })
         }
     }

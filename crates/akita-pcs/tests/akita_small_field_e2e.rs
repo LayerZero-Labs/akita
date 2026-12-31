@@ -12,9 +12,8 @@
 //!   ign — supported, but production-sized nv; run with `-- --ignored`
 //!   NA  — no production schedule row exists; cell is intentionally absent
 //!
-//! Every cell resolves against a real shipped catalog row. No cell is backed by
-//! a schedule added purely to make a test pass: where the production catalog
-//! has no row, the cell is NA rather than propped up by a test-only fixture.
+//! Each cell exercises a shipped catalog row. The direct dense cases also
+//! exercise test-only schedules with a two-chunk packing root.
 //!
 //! ```text
 //! ╔══════════╦═════════════════════════════╦═════════════════════════════╗
@@ -117,30 +116,21 @@ macro_rules! small_field_test {
                             .expect("dense poly");
 
                     let point: Vec<$se> = (0..nv)
-                        .map(|i| <$se>::from_u64((i as u64).wrapping_mul(3).wrapping_add(1)))
+                        .map(|i| <$se>::from_base_fn(|j| <$sf>::from_u64((3 * i + 13 * j + 1) as u64)))
                         .collect();
                     let weights = lagrange_weights::<$se>(&point).expect("weights");
                     let expected: $se = (0..n)
                         .map(|i| weights[i] * <$se>::lift_base(evals[i]))
                         .fold(<$se>::from_u64(0), |a, b| a + b);
 
-                    $(
-                        let roundtrip = single_group_roundtrip::<
-                            $cfg,
-                            akita_cpu_backend::DensePoly<$sf>,
-                        >(
-                            nv,
-                            &poly,
-                            point.clone(),
-                            expected,
-                            label,
-                            stringify!($name),
-                        );
-                        $check(&roundtrip, label, stringify!($name));
-                        drop(roundtrip);
-                    )?
-                    let _ = single_group_roundtrip::<$cfg, akita_cpu_backend::DensePoly<$sf>>(
-                        nv, &poly, point, expected, label, stringify!($name),
+                    let roundtrip = single_group_roundtrip::<$cfg, _>(
+                        load_workspace_scheme(akita_params::ChunkedWitnessCfg::default_non_chunked()).unwrap(),
+                        nv, &poly, point.clone(), expected, label, stringify!($name),
+                    );
+                    $($check(&roundtrip, label, stringify!($name));)?
+                    drop(roundtrip);
+                    single_group_roundtrip::<$cfg, _>(
+                        akita_pcs::AkitaCommitmentScheme::new(two_chunk_catalog(nv)), nv, &poly, point, expected, label, stringify!($name),
                     );
                 }
             });
@@ -300,6 +290,7 @@ scheme.schedules());
                         $cfg,
                         akita_cpu_backend::OneHotPoly<$sf, u8>,
                     >(
+                        load_workspace_scheme(akita_params::ChunkedWitnessCfg::default_non_chunked()).unwrap(),
                         nv,
                         &poly,
                         point,

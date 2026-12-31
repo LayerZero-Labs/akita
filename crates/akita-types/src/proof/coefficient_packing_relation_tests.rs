@@ -44,6 +44,7 @@ fn packing_batch_rejects_out_of_range_prepared_point_group() {
             alpha: E::from_u64(3),
             tau1: &fixture.tau1,
             claim_coefficients: &fixture.claim_coefficients,
+            kappa: &fixture.kappa,
         }),
         Err(AkitaError::InvalidInput(_))
     ));
@@ -82,6 +83,7 @@ fn packing_batch_rejects_claim_range_from_a_different_opening_batch() {
             alpha: E::from_u64(3),
             tau1: &fixture.tau1,
             claim_coefficients: &fixture.claim_coefficients,
+            kappa: &fixture.kappa,
         }),
         Err(AkitaError::InvalidInput(_))
     ));
@@ -134,6 +136,7 @@ where
         alpha,
         tau1: &fixture.tau1,
         claim_coefficients: &fixture.claim_coefficients,
+        kappa: &fixture.kappa,
     })
     .unwrap()
 }
@@ -239,7 +242,7 @@ fn relation_event_large_batch_matches_dense_oracle() {
 }
 
 #[test]
-fn semantics_bind_partial_blocks_claims_planes_and_positive_q_convention() {
+fn semantics_bind_partial_blocks_claims_slots_and_positive_q_convention() {
     let fixture = fixture::<F, E>(
         SisModulusProfileId::Q64Offset59,
         256,
@@ -282,9 +285,8 @@ fn semantics_bind_partial_blocks_claims_planes_and_positive_q_convention() {
         .witness_layout()
         .quotient_depth()
         .expect("quotient-lift fixture");
-    let extension_degree = <E as ExtField<F>>::DEGREE;
-    let expected_e_events = 2 * 2 * depth_open * extension_degree;
-    let expected_q_events = quotient_depth * extension_degree;
+    let expected_e_events = 2 * 2 * depth_open;
+    let expected_q_events = quotient_depth;
     let events = events.events();
     assert_eq!(events.len(), expected_e_events + expected_q_events);
     for event in &events[..expected_e_events] {
@@ -304,10 +306,6 @@ fn semantics_bind_partial_blocks_claims_planes_and_positive_q_convention() {
     .unwrap();
     let geometry = semantics.geometry();
     let alpha_powers = scalar_powers(alpha, geometry.challenge_subring_dimension());
-    let basis = [
-        E::from_base_slice(&[F::one(), F::zero()]),
-        E::from_base_slice(&[F::zero(), F::one()]),
-    ];
     let challenges = match fixture.relation.group_opening_view(0).unwrap() {
         RingRelationGroupOpeningView::SubringCoefficientPacking {
             canonical_subring_challenges,
@@ -337,7 +335,7 @@ fn semantics_bind_partial_blocks_claims_planes_and_positive_q_convention() {
     let first_challenge = challenges.eval_at_pows::<F, E>(0, &alpha_powers).unwrap();
     assert_eq!(
         events[0].scalar(),
-        consistency_weight * first_challenge * E::lift_base(opening_gadget[0]) * basis[0]
+        consistency_weight * first_challenge * E::lift_base(opening_gadget[0])
     );
     let denominator = alpha_powers.last().copied().unwrap() * alpha + E::one();
     let quotient_gadget = gadget_row_scalars::<F>(
@@ -350,7 +348,7 @@ fn semantics_bind_partial_blocks_claims_planes_and_positive_q_convention() {
     );
     assert_eq!(
         events[expected_e_events].scalar(),
-        -(consistency_weight * E::lift_base(quotient_gadget[0]) * basis[0] * denominator)
+        -(consistency_weight * E::lift_base(quotient_gadget[0]) * denominator)
     );
 
     assert_eq!(semantics.prepared_point(), &fixture.prepared_point);
@@ -366,7 +364,7 @@ fn semantics_bind_partial_blocks_claims_planes_and_positive_q_convention() {
         fixture.params.num_digits_fold()
     );
     assert_eq!(semantics.alpha_powers(), alpha_powers);
-    assert_eq!(semantics.basis(), basis);
+    assert_eq!(semantics.branches().len(), 2);
     assert_eq!(
         semantics.opening_gadget(),
         opening_gadget
@@ -453,7 +451,7 @@ fn e_events_split_planes_at_d_boundaries_without_changing_exponents() {
         .collect::<Vec<_>>();
     assert_eq!(
         continued_plane_chunks.len(),
-        fixture.params.open().digits.num_digits * 2
+        fixture.params.open().digits.num_digits
     );
     for event in continued_plane_chunks {
         assert_eq!(event.physical_coefficients().len(), 64);
@@ -480,10 +478,6 @@ fn semantic_events_match_an_independent_dense_accumulation() {
     let geometry = semantics.geometry();
     let s = geometry.challenge_subring_dimension();
     let powers = scalar_powers(alpha, s);
-    let basis = [
-        E::from_base_slice(&[F::one(), F::zero()]),
-        E::from_base_slice(&[F::zero(), F::one()]),
-    ];
     let challenges = match fixture.relation.group_opening_view(0).unwrap() {
         RingRelationGroupOpeningView::SubringCoefficientPacking {
             canonical_subring_challenges,
@@ -517,27 +511,21 @@ fn semantic_events_match_an_independent_dense_accumulation() {
                     )
                     .unwrap();
                 for (digit, &gadget) in opening_gadget.iter().enumerate() {
-                    for (plane, &basis_element) in basis.iter().enumerate() {
-                        for (coefficient, &power) in powers.iter().enumerate() {
-                            let flat = plane * s + coefficient;
-                            let physical = unit
-                                .e_coefficient_index(
-                                    d_d,
-                                    claims,
-                                    fixture.params.open().digits.num_digits,
-                                    claim,
-                                    block,
-                                    flat / d_d,
-                                    digit,
-                                    flat % d_d,
-                                )
-                                .unwrap();
-                            expected[physical] += consistency_weight
-                                * challenge
-                                * E::lift_base(gadget)
-                                * basis_element
-                                * power;
-                        }
+                    for (flat, &power) in powers.iter().enumerate() {
+                        let physical = unit
+                            .e_coefficient_index(
+                                d_d,
+                                claims,
+                                fixture.params.open().digits.num_digits,
+                                claim,
+                                block,
+                                flat / d_d,
+                                digit,
+                                flat % d_d,
+                            )
+                            .unwrap();
+                        expected[physical] +=
+                            consistency_weight * challenge * E::lift_base(gadget) * power;
                     }
                 }
             }
@@ -554,16 +542,13 @@ fn semantic_events_match_an_independent_dense_accumulation() {
     );
     let row = fixture.relation_plan.consistency_row_index(0).unwrap();
     for (digit, &gadget) in quotient_gadget.iter().enumerate() {
-        for (plane, &basis_element) in basis.iter().enumerate() {
-            for (coefficient, &power) in powers.iter().enumerate() {
-                let physical = fixture
-                    .relation_plan
-                    .witness_layout()
-                    .r_coefficient_index(row, digit, plane, coefficient)
-                    .unwrap();
-                expected[physical] -=
-                    consistency_weight * E::lift_base(gadget) * basis_element * denominator * power;
-            }
+        for (coefficient, &power) in powers.iter().enumerate() {
+            let physical = fixture
+                .relation_plan
+                .witness_layout()
+                .r_coefficient_index(row, digit, 0, coefficient)
+                .unwrap();
+            expected[physical] -= consistency_weight * E::lift_base(gadget) * denominator * power;
         }
     }
     assert_eq!(got, expected);
@@ -596,6 +581,7 @@ fn malformed_authorities_and_exact_overlap_dispatch_by_method() {
             alpha: E::from_u64(3),
             tau1: &fixture.tau1,
             claim_coefficients: &short_claims,
+            kappa: &fixture.kappa,
         })
         .is_err()
     );
@@ -612,6 +598,7 @@ fn malformed_authorities_and_exact_overlap_dispatch_by_method() {
             alpha: E::from_u64(3),
             tau1: &short_tau,
             claim_coefficients: &fixture.claim_coefficients,
+            kappa: &fixture.kappa,
         })
         .is_err()
     );
@@ -626,6 +613,7 @@ fn malformed_authorities_and_exact_overlap_dispatch_by_method() {
             alpha: E::from_u64(3),
             tau1: &fixture.tau1,
             claim_coefficients: &fixture.claim_coefficients,
+            kappa: &fixture.kappa,
         }),
         Err(AkitaError::Internal(_))
     ));
@@ -649,6 +637,7 @@ fn malformed_authorities_and_exact_overlap_dispatch_by_method() {
             alpha: E::from_u64(3),
             tau1: &fixture.tau1,
             claim_coefficients: &fixture.claim_coefficients,
+            kappa: &fixture.kappa,
         })
         .is_err()
     );
@@ -688,13 +677,14 @@ fn malformed_authorities_and_exact_overlap_dispatch_by_method() {
             alpha: E::from_u64(3),
             tau1: &fixture.tau1,
             claim_coefficients: &fixture.claim_coefficients,
+            kappa: &fixture.kappa,
         })
         .is_err()
     );
 
     match fixture.relation.group_opening_view(0).unwrap() {
         RingRelationGroupOpeningView::SubringCoefficientPacking { geometry, .. } => {
-            assert_eq!(geometry.partial_base_field_width(), 128);
+            assert_eq!(geometry.partial_base_field_width(), 64);
         }
         RingRelationGroupOpeningView::EvaluationTrace { .. } => panic!("method was erased"),
     }
@@ -718,6 +708,7 @@ fn malformed_authorities_and_exact_overlap_dispatch_by_method() {
                 alpha: E::from_u64(3),
                 tau1: &fixture.tau1,
                 claim_coefficients: &fixture.claim_coefficients,
+                kappa: &fixture.kappa,
             })
         }));
         assert!(matches!(outcome, Ok(Err(_))));
@@ -752,7 +743,7 @@ fn production_extension_degrees_include_exact_overlap_and_h_greater_than_one() {
 
     type F4 = Prime32Offset99;
     type E4 = FpExt4<F4>;
-    let four_planes = fixture::<F4, E4>(
+    let degree_four = fixture::<F4, E4>(
         SisModulusProfileId::Q32Offset99,
         1024,
         128,
@@ -763,16 +754,15 @@ fn production_extension_degrees_include_exact_overlap_and_h_greater_than_one() {
         1,
         1,
     );
-    let (four_plane_semantics, four_plane_events) = prepare(&four_planes, E4::from_u64(31));
-    assert_eq!(four_plane_semantics.geometry().extension_degree(), 4);
-    assert_eq!(four_plane_semantics.geometry().packing_factor(), 4);
-    let q_events = four_planes
+    let (degree_four_semantics, degree_four_events) = prepare(&degree_four, E4::from_u64(31));
+    assert_eq!(degree_four_semantics.geometry().extension_degree(), 4);
+    assert_eq!(degree_four_semantics.geometry().packing_factor(), 4);
+    let q_events = degree_four
         .relation_plan
         .witness_layout()
         .quotient_depth()
-        .expect("quotient-lift fixture")
-        * 4;
-    let events = four_plane_events.events();
+        .expect("quotient-lift fixture");
+    let events = degree_four_events.events();
     for event in &events[events.len() - q_events..] {
         assert_eq!(event.physical_coefficients().len(), 64);
         assert_eq!(event.alpha_exponent_start(), 0);

@@ -11,7 +11,7 @@ use crate::layout::relation_layout::{
 use crate::layout::CommittedGroupParams;
 use crate::{
     CommitmentRingDims, CommitmentSliceCount, CommittedSourceEncoding, CompressionChainPlan,
-    OpeningMethod, SubringCoefficientPackingGeometry,
+    OpeningMethod,
 };
 
 /// Row geometry for one group's opening.
@@ -26,6 +26,7 @@ pub(crate) fn opening_row_geometry(
     params: &crate::GroupOpenPhaseParams,
     source_encoding: CommittedSourceEncoding,
     extension_degree: usize,
+    d_d: usize,
 ) -> Result<RelationRowGeometry, AkitaError> {
     let d_a = params.inner_commit_matrix_params().ring_dimension();
     match (params.opening_method(), source_encoding) {
@@ -37,23 +38,15 @@ pub(crate) fn opening_row_geometry(
         ) if encoded_degree != extension_degree => Err(AkitaError::InvalidSetup(
             "tensor source encoding does not match the protocol extension degree".into(),
         )),
-        (OpeningMethod::EvaluationTrace, _) => RelationRowGeometry::native(d_a),
-        (
-            OpeningMethod::SubringCoefficientPacking {
-                challenge_subring_dimension,
-            },
+        (OpeningMethod::EvaluationTrace, _)
+        | (
+            OpeningMethod::SubringCoefficientPacking { .. },
             CommittedSourceEncoding::CanonicalCoefficientTable,
-        ) => {
-            let geometry = SubringCoefficientPackingGeometry::try_new(
-                extension_degree,
-                d_a,
-                challenge_subring_dimension,
-            )?;
-            RelationRowGeometry::new(
-                geometry.challenge_subring_dimension(),
-                geometry.extension_degree(),
-            )
-        }
+        ) => RelationRowGeometry::native(params.opening_method().physical_coefficient_width(
+            extension_degree,
+            d_a,
+            d_d,
+        )?),
         (OpeningMethod::SubringCoefficientPacking { .. }, _) => Err(AkitaError::InvalidSetup(
             "coefficient packing requires the canonical coefficient source encoding".into(),
         )),
@@ -105,13 +98,21 @@ impl RelationRhsLayout {
                     "relation rhs groups disagree with the level-shared D dimension".into(),
                 ));
             }
-            if !group
-                .opening_geometry
-                .physical_coefficient_width()
-                .is_multiple_of(self.d_ring_dimension)
-            {
+            let valid = match group.opening_method {
+                OpeningMethod::EvaluationTrace => group
+                    .opening_geometry
+                    .physical_coefficient_width()
+                    .is_multiple_of(self.d_ring_dimension),
+                OpeningMethod::SubringCoefficientPacking {
+                    challenge_subring_dimension,
+                } => {
+                    group.opening_geometry
+                        == RelationRowGeometry::native(challenge_subring_dimension)?
+                }
+            };
+            if !valid {
                 return Err(AkitaError::InvalidSetup(
-                    "relation opening width is not divisible by the D dimension".into(),
+                    "relation opening row disagrees with its opening method".into(),
                 ));
             }
         }
@@ -151,9 +152,9 @@ impl RelationRhsLayout {
     /// Ring dimension of every physical relation-quotient row, in canonical
     /// relation-matrix order.
     ///
-    /// Each group contributes one native-A consistency row, its native A rows,
-    /// and its native B rows. The trailing D rows use the level-shared opening
-    /// dimension.
+    /// The consistency row has width `s` for packing or `d_a` for evaluation
+    /// trace. Each group also contributes its native A and B rows. The trailing
+    /// D rows use the level's shared opening dimension.
     pub fn row_geometries(&self) -> Result<Vec<RelationRowGeometry>, AkitaError> {
         Ok(self
             .row_families()?
@@ -266,8 +267,12 @@ fn build_relation_rhs_layout(
         // Use the layout the opening batch already carries rather than
         // deriving one: it is the authority, and it is correct even for a
         // fixture whose geometry has not been through validate_root_geometry.
-        let opening_geometry =
-            opening_row_geometry(&lp.final_group(), lp.source_encoding, extension_degree)?;
+        let opening_geometry = opening_row_geometry(
+            &lp.final_group(),
+            lp.source_encoding,
+            extension_degree,
+            role_dims.d_d(),
+        )?;
         let groups = group_indices
             .iter()
             .map(|&group_index| RelationGroupRows {
@@ -316,6 +321,7 @@ fn build_relation_rhs_layout(
             &lp.final_group(),
             lp.source_encoding,
             extension_degree,
+            final_role_dims.d_d(),
         )?,
         opening_method: lp.opening_method(),
         n_a: lp.inner().matrix.output_rank(),
@@ -337,6 +343,7 @@ fn build_relation_rhs_layout(
                 group,
                 crate::CommittedSourceEncoding::CanonicalCoefficientTable,
                 extension_degree,
+                role_dims.d_d(),
             )?,
             opening_method: group.opening.opening_method,
             n_a: group.profile.inner.matrix.output_rank(),

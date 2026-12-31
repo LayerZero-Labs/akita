@@ -108,11 +108,11 @@ pub use transcript_grinding_plan::{
     fold_challenge_runs, transcript_grinding_cost_for_planner_edge,
 };
 pub use witness::{
-    dyadic_block_ranges, grouped_witness_body_coefficients, ChunkedWitnessCfg,
-    CompressionWitnessLayerLayout, CompressionWitnessSpan, MultiChunkProfileId,
-    QuotientCoefficientBreakdown, RelationQuotientLayout, RelationQuotientPlan, WitnessChunkShape,
-    WitnessLayout, WitnessQuotientRowLayout, WitnessRandomnessLayout, WitnessTailShape,
-    WitnessUnitLayout, MAX_WITNESS_CHUNKS,
+    dyadic_block_ranges, grouped_witness_body_coefficients, resolve_witness_block_ranges,
+    ChunkedWitnessCfg, CompressionWitnessLayerLayout, CompressionWitnessSpan, MultiChunkProfileId,
+    OpeningDUnit, QuotientCoefficientBreakdown, RelationQuotientLayout, RelationQuotientPlan,
+    WitnessChunkShape, WitnessLayout, WitnessQuotientRowLayout, WitnessRandomnessLayout,
+    WitnessTailShape, WitnessUnitLayout, MAX_WITNESS_CHUNKS,
 };
 
 #[cfg(any(test, feature = "test-support"))]

@@ -31,13 +31,18 @@ fn reference_payload_bytes(
 }
 
 fn reference_level_proof_bytes(
-    base_field_bits: u32,
-    challenge_field_bits: u32,
+    policy: &PlannerPolicy,
     params: &CommittedGroupParams,
     successor: Option<&CommittedGroupParams>,
     output_witness_len: usize,
 ) -> Result<usize, AkitaError> {
-    let challenge_bytes = akita_params::field_bytes(challenge_field_bits);
+    let base_field_bits = policy.decomposition.field_bits();
+    let challenge_bytes = akita_params::field_bytes(policy.challenge_field_bits()?);
+    let collapse_bytes = params
+        .opening_method()
+        .collapse_message_len(policy.claim_ext_degree)?
+        .checked_mul(challenge_bytes)
+        .ok_or_else(|| AkitaError::InvalidSetup("reference collapse size overflow".into()))?;
     let rounds = akita_params::sumcheck_rounds(params.d_a(), output_witness_len);
     let stage2_bytes = rounds
         .checked_mul(3)
@@ -97,8 +102,9 @@ fn reference_level_proof_bytes(
         })
         .transpose()?
         .unwrap_or_default();
-    opening_bytes
-        .checked_add(stage1_bytes)
+    collapse_bytes
+        .checked_add(opening_bytes)
+        .and_then(|bytes| bytes.checked_add(stage1_bytes))
         .and_then(|bytes| bytes.checked_add(stage2_bytes))
         .and_then(|bytes| bytes.checked_add(successor_bytes))
         .and_then(|bytes| bytes.checked_add(challenge_bytes))
@@ -134,6 +140,10 @@ pub(super) fn terminal(
             Err(AkitaError::InvalidSetup(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
+    let source_moment = state
+        .source_moment
+        .map(|moment| moment.for_consumer(params.opening_method(), ctx.policy.claim_ext_degree))
+        .transpose()?;
     if let Some(l2_challenge) =
         akita_challenges::selective_l2_challenge_config(terminal_params.d_a())
     {
@@ -142,8 +152,7 @@ pub(super) fn terminal(
             .ok_or_else(|| {
                 AkitaError::InvalidSetup("reference terminal L2 basis overflow".into())
             })?;
-        let response_l2_sq_cap = state
-            .source_moment
+        let response_l2_sq_cap = source_moment
             .and_then(|moment| moment.response_l2_sq_cap(l2_challenge.challenge_l2_sq_max()));
         let physical_response_len = terminal_params
             .inner_width()
@@ -180,7 +189,7 @@ pub(super) fn terminal(
         .ok_or_else(|| {
             AkitaError::InvalidSetup("reference terminal response length overflow".into())
         })?;
-    let modeled_encoding_scale = state.source_moment.and_then(|moment| {
+    let modeled_encoding_scale = source_moment.and_then(|moment| {
         moment.response_linf_cap(
             terminal_params.fold_challenge_config.challenge_l2_sq_max(),
             terminal_params.blocks.live_blocks,
@@ -271,8 +280,7 @@ pub(in crate::schedule_params) fn prepend_fold(
         0
     };
     let direct_bytes = reference_level_proof_bytes(
-        policy.decomposition.field_bits(),
-        policy.challenge_field_bits()?,
+        policy,
         params,
         child.first_fold_params(),
         output_witness_len,
@@ -374,8 +382,7 @@ pub(in crate::schedule_params) fn prepend_root(
         |fold| akita_params::FoldSuccessor::Recursive(fold.params.as_ref()),
     );
     let root_bytes = reference_level_proof_bytes(
-        policy.decomposition.field_bits(),
-        policy.challenge_field_bits()?,
+        policy,
         root_params,
         suffix.first_fold_params(),
         output_witness_len,

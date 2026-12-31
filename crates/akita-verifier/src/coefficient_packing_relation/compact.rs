@@ -33,7 +33,7 @@ pub(crate) struct CoefficientPackingCompactFactors<E: Field> {
     /// length alone.
     pub(super) coefficient_weights: Arc<[E]>,
     pub(super) direct_opening_point: Arc<[E]>,
-    pub(super) packing_z_point: Arc<[E]>,
+    pub(super) packing_z_points: Vec<(E, Vec<E>)>,
     pub(super) affine_relation_families: Vec<CoefficientPackingAffineRelationFamily<E>>,
     pub(super) quotient_families: Vec<EqPairTensorFamily<E>>,
     pub(super) direct_opening: DirectOpening<E>,
@@ -262,13 +262,14 @@ impl<E: Field> CoefficientPackingCompactFactors<E> {
         };
 
         let direct = match &self.direct_opening {
-            DirectOpening::Packed(packed) => {
-                packed.evaluate(self.basis, &self.direct_opening_point, point)?
-            }
+            DirectOpening::Packed(packed) => packed.evaluate(point)?,
             DirectOpening::Families(families) => evaluate(&self.direct_opening_point, families)?,
         };
-        let z = evaluate(&self.packing_z_point, &self.packing_z_families)?;
-        Ok(direct + z)
+        self.packing_z_points
+            .iter()
+            .try_fold(direct, |sum, (scale, point)| {
+                Ok(sum + *scale * evaluate(point, &self.packing_z_families)?)
+            })
     }
 }
 
@@ -400,11 +401,9 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
     let k = group.geometry().extension_degree();
     let kh = group.geometry().subring_embedding_stride();
     let d_a = group.geometry().a_ring_dimension();
-    // The validated group fixes the point geometry, claim count, challenge
-    // count, alpha powers and basis, and guarantees `d_d | partial_width`.
-    let partial_width = group.geometry().partial_base_field_width();
-
-    let semantic_stride = partial_width
+    let d = akita_params::OpeningDUnit::new(s, group.d_d())?;
+    let semantic_stride = d
+        .width
         .checked_mul(group.opening_gadget().len())
         .ok_or_else(|| AkitaError::InvalidSetup("packing E stride overflow".into()))?;
     let digit_segments = dyadic_segments(0..group.opening_gadget().len())?;
@@ -413,7 +412,9 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
     let claim_coefficients = shared_slice(group.group_claim_coefficients(), "packing claim axis")?;
     let coefficient_weights = shared_slice(group.alpha_powers(), "packing coefficient axis")?;
     let opening_gadget = shared_slice(group.opening_gadget(), "packing digit axis")?;
-    let packed_direct = PackedDirect::new(group, Arc::clone(&opening_gadget), &claim_coefficients)?;
+    let packed_direct = (k > 1 || group.num_claims() > 1)
+        .then(|| PackedDirect::new(group, Arc::clone(&opening_gadget)))
+        .transpose()?;
     let mut affine_relation_families = Vec::new();
     let mut quotient_families = Vec::new();
     let mut direct_opening_families = Vec::new();
@@ -427,243 +428,150 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
         }
         let semantic_count = group
             .num_claims()
-            .checked_mul(unit.num_live_blocks())
-            .ok_or_else(|| AkitaError::InvalidSetup("packing E semantic count overflow".into()))?;
-        let mut challenge_weights = Vec::new();
-        challenge_weights
-            .try_reserve_exact(semantic_count)
-            .map_err(|_| {
-                AkitaError::InvalidInput("packing challenge axis allocation failed".into())
-            })?;
-        for claim in 0..group.num_claims() {
-            for global_block in unit.global_block_range() {
-                let challenge = claim
+            .checked_mul(unit.d_unit_range().len())
+            .ok_or(AkitaError::InvalidProof)?;
+        let coefficient_count = s.min(group.d_d());
+        for (slot, first) in unit.global_block_range().take(d.slots).enumerate() {
+            let mut challenge_weights = Vec::new();
+            challenge_weights
+                .try_reserve_exact(semantic_count)
+                .map_err(|_| AkitaError::InvalidProof)?;
+            for claim in 0..group.num_claims() {
+                let claim_start = claim
                     .checked_mul(group.num_live_blocks())
-                    .and_then(|base| base.checked_add(global_block))
-                    .and_then(|index| challenge_alpha_values.get(index).copied())
                     .ok_or(AkitaError::InvalidProof)?;
-                challenge_weights.push(challenge);
+                for blocks in unit.global_block_range().step_by(d.slots) {
+                    let block = blocks.checked_add(slot).ok_or(AkitaError::InvalidProof)?;
+                    let challenge = if block < unit.global_block_range().end {
+                        claim_start
+                            .checked_add(block)
+                            .and_then(|i| challenge_alpha_values.get(i).copied())
+                            .ok_or(AkitaError::InvalidProof)?
+                    } else {
+                        E::zero()
+                    };
+                    challenge_weights.push(challenge);
+                }
             }
-        }
-        let challenge_weights: Arc<[E]> = challenge_weights.into();
-        let mut plane_segments = 0usize;
-        for plane in 0..k {
-            let mut plane_offset = 0usize;
-            while plane_offset < s {
-                let flat = plane
-                    .checked_mul(s)
-                    .and_then(|base| base.checked_add(plane_offset))
-                    .ok_or_else(|| AkitaError::InvalidSetup("packing plane overflow".into()))?;
-                let role_coefficient = flat % group.d_d();
-                let coefficient_count = (group.d_d() - role_coefficient).min(s - plane_offset);
-                plane_segments = plane_segments.checked_add(1).ok_or_else(|| {
-                    AkitaError::InvalidInput("packing plane segment count overflow".into())
-                })?;
-                plane_offset += coefficient_count;
-            }
-        }
-        reserve_families(&mut affine_relation_families, plane_segments)?;
-        for (plane, &basis_element) in group.basis().iter().enumerate() {
-            let mut plane_offset = 0usize;
-            while plane_offset < s {
-                let flat = plane
-                    .checked_mul(s)
-                    .and_then(|base| base.checked_add(plane_offset))
-                    .ok_or_else(|| AkitaError::InvalidSetup("packing plane overflow".into()))?;
-                let role_subcolumn = flat / group.d_d();
-                let role_coefficient = flat % group.d_d();
-                let coefficient_count = (group.d_d() - role_coefficient).min(s - plane_offset);
+            let challenge_weights: Arc<[E]> = challenge_weights.into();
+            reserve_families(&mut affine_relation_families, d.ring_elements)?;
+            for (role, offset) in (0..s).step_by(group.d_d()).enumerate() {
                 let alpha_offset = *group
                     .alpha_powers()
-                    .get(plane_offset)
+                    .get(offset)
                     .ok_or(AkitaError::InvalidProof)?;
-                let physical_start = unit.e_coefficient_index(
+                let start = unit.e_coefficient_index(
                     group.d_d(),
                     group.num_claims(),
                     group.opening_gadget().len(),
                     0,
-                    unit.global_block_start(),
-                    role_subcolumn,
+                    first,
+                    role,
                     0,
-                    role_coefficient,
+                    0,
                 )?;
-                if !physical_start.is_multiple_of(coefficient_count)
-                    || !semantic_stride.is_multiple_of(coefficient_count)
-                    || !group.d_d().is_multiple_of(coefficient_count)
-                {
-                    return Err(AkitaError::InvalidSetup(
-                        "packing E affine geometry is not coefficient aligned".into(),
-                    ));
-                }
+                let base_offset = akita_error::checked::exact_div(start, coefficient_count)
+                    .ok_or(AkitaError::InvalidProof)?;
                 affine_relation_families.push(CoefficientPackingAffineRelationFamily {
-                    scalar: group.consistency_weight() * basis_element * alpha_offset,
+                    scalar: group.consistency_weight() * alpha_offset,
                     coefficient_len: coefficient_count,
-                    base_offset: physical_start / coefficient_count,
+                    base_offset,
                     outer_len: semantic_count,
                     outer_stride: semantic_stride / coefficient_count,
                     digit_stride: group.d_d() / coefficient_count,
                     digit_weights: Arc::clone(&opening_gadget),
                     outer_weights: Arc::clone(&challenge_weights),
                 });
-                plane_offset += coefficient_count;
             }
         }
 
         if packed_direct.is_some() {
             continue;
         }
+        // Degree-one single claims keep the tensor evaluation of the two
+        // original opening axes, including the role axis when s > d_D.
         let block_segments = dyadic_segments(unit.global_block_range())?;
-        // A full direct-opening plane can cross several physical E role
-        // subcolumns. When those boundaries are coefficient-aligned, retain
-        // the role as another unit tensor axis instead of emitting one family
-        // per subcolumn. Unlike the affine relation above, this source term
-        // has no alpha weight along the role axis.
-        let compact_role_axis = if s > group.d_d() && s.is_multiple_of(group.d_d()) {
-            let role_subcolumns = s / group.d_d();
-            let role_stride = group
-                .opening_gadget()
-                .len()
-                .checked_mul(group.d_d())
-                .ok_or_else(|| AkitaError::InvalidSetup("packing role stride overflow".into()))?;
-            Some(EqPairTensorAxis::unit(
-                role_subcolumns,
-                group.d_d(),
-                role_stride,
-            ))
-        } else {
-            None
-        };
-        let direct_plane_segments = if compact_role_axis.is_some() {
-            k
-        } else {
-            plane_segments
-        };
-        let direct_count = direct_plane_segments
-            .checked_mul(digit_segments.len())
-            .and_then(|count| count.checked_mul(block_segments.len()))
-            .ok_or_else(|| AkitaError::InvalidInput("packing family count overflow".into()))?;
+        let role_stride = group
+            .opening_gadget()
+            .len()
+            .checked_mul(group.d_d())
+            .ok_or(AkitaError::InvalidProof)?;
+        let direct_count = digit_segments
+            .len()
+            .checked_mul(block_segments.len())
+            .ok_or(AkitaError::InvalidProof)?;
         reserve_families(&mut direct_opening_families, direct_count)?;
         let claim_stride = unit
-            .num_live_blocks()
+            .d_unit_range()
+            .len()
             .checked_mul(semantic_stride)
-            .ok_or_else(|| {
-                AkitaError::InvalidSetup("direct-opening claim stride overflow".into())
-            })?;
-        for (plane, &basis_element) in group.basis().iter().enumerate() {
-            let mut plane_offset = 0usize;
-            while plane_offset < s {
-                let flat = plane
+            .ok_or(AkitaError::InvalidProof)?;
+        for (digit_segment, digit_axis) in digit_segments.iter().zip(&opening_digit_axes) {
+            for block_segment in &block_segments {
+                let physical_start = unit.e_coefficient_index(
+                    group.d_d(),
+                    group.num_claims(),
+                    group.opening_gadget().len(),
+                    0,
+                    block_segment.start,
+                    0,
+                    digit_segment.start,
+                    0,
+                )?;
+                let left_offset = block_segment
+                    .start
                     .checked_mul(s)
-                    .and_then(|base| base.checked_add(plane_offset))
-                    .ok_or_else(|| AkitaError::InvalidSetup("packing plane overflow".into()))?;
-                let role_subcolumn = flat / group.d_d();
-                let role_coefficient = flat % group.d_d();
-                let coefficient_count = if compact_role_axis.is_some() {
-                    if role_coefficient != 0 {
-                        return Err(AkitaError::InvalidSetup(
-                            "compact packing role axis is not coefficient aligned".into(),
-                        ));
-                    }
-                    group.d_d()
-                } else {
-                    (group.d_d() - role_coefficient).min(s - plane_offset)
-                };
-                if compact_role_axis.is_some() && coefficient_count > s - plane_offset {
-                    return Err(AkitaError::InvalidSetup(
-                        "compact packing role axis exceeds its plane".into(),
+                    .ok_or(AkitaError::InvalidProof)?;
+                let opening_weight = group
+                    .opening_gadget()
+                    .get(digit_segment.start)
+                    .copied()
+                    .ok_or(AkitaError::InvalidProof)?;
+                let mut axes = vec![EqPairTensorAxis::unit(coefficient_count, 1, 1)];
+                if d.ring_elements > 1 {
+                    axes.push(EqPairTensorAxis::unit(
+                        d.ring_elements,
+                        group.d_d(),
+                        role_stride,
                     ));
                 }
-                for (digit_segment, digit_axis) in digit_segments.iter().zip(&opening_digit_axes) {
-                    for block_segment in &block_segments {
-                        let physical_start = unit.e_coefficient_index(
-                            group.d_d(),
-                            group.num_claims(),
-                            group.opening_gadget().len(),
-                            0,
-                            block_segment.start,
-                            role_subcolumn,
-                            digit_segment.start,
-                            role_coefficient,
-                        )?;
-                        let left_offset = block_segment
-                            .start
-                            .checked_mul(s)
-                            .and_then(|base| base.checked_add(plane_offset))
-                            .ok_or_else(|| {
-                                AkitaError::InvalidSetup("direct-opening offset overflow".into())
-                            })?;
-                        let opening_weight = group
-                            .opening_gadget()
-                            .get(digit_segment.start)
-                            .copied()
-                            .ok_or(AkitaError::InvalidProof)?;
-                        let mut axes = vec![EqPairTensorAxis::unit(coefficient_count, 1, 1)];
-                        if let Some(role_axis) = &compact_role_axis {
-                            axes.push(role_axis.clone());
-                        }
-                        axes.extend([
-                            digit_axis.clone(),
-                            EqPairTensorAxis::unit(block_segment.len(), s, semantic_stride),
-                            EqPairTensorAxis::dense(
-                                0,
-                                claim_stride,
-                                Arc::clone(&claim_coefficients),
-                            ),
-                        ]);
-                        direct_opening_families.push(EqPairTensorFamily::new(
-                            left_offset,
-                            physical_start,
-                            group.scalar_claim_weight() * basis_element * opening_weight,
-                            axes,
-                        )?);
-                    }
-                }
-                if compact_role_axis.is_some() {
-                    plane_offset = s;
-                } else {
-                    plane_offset += coefficient_count;
-                }
+                axes.extend([
+                    digit_axis.clone(),
+                    EqPairTensorAxis::unit(block_segment.len(), s, semantic_stride),
+                    EqPairTensorAxis::dense(0, claim_stride, Arc::clone(&claim_coefficients)),
+                ]);
+                direct_opening_families.push(EqPairTensorFamily::new(
+                    left_offset,
+                    physical_start,
+                    group.scalar_claim_weight() * opening_weight,
+                    axes,
+                )?);
             }
         }
     }
 
     let quotient_digit_segments = dyadic_segments(0..group.quotient_gadget().len())?;
-    let quotient_digit_axes = geometric_axes(
-        0,
-        partial_width,
-        group.quotient_gadget(),
-        &quotient_digit_segments,
-    )?;
+    let quotient_digit_axes =
+        geometric_axes(0, s, group.quotient_gadget(), &quotient_digit_segments)?;
     let alpha_axis = geometric_axis(0, 1, group.alpha_powers(), s)?;
-    reserve_families(
-        &mut quotient_families,
-        k.checked_mul(quotient_digit_segments.len())
-            .ok_or_else(|| AkitaError::InvalidInput("packing family count overflow".into()))?,
-    )?;
-    for (plane, &basis_element) in group.basis().iter().enumerate() {
-        for (digit_segment, digit_axis) in quotient_digit_segments.iter().zip(&quotient_digit_axes)
-        {
-            let physical_start = group.witness_layout().r_coefficient_index(
-                group.consistency_row(),
-                digit_segment.start,
-                plane,
-                0,
-            )?;
-            let quotient_weight = group
-                .quotient_gadget()
-                .get(digit_segment.start)
-                .copied()
-                .ok_or(AkitaError::InvalidProof)?;
-            quotient_families.push(EqPairTensorFamily::new(
-                0,
-                physical_start,
-                -(group.consistency_weight()
-                    * basis_element
-                    * group.denominator()
-                    * quotient_weight),
-                vec![alpha_axis.clone(), digit_axis.clone()],
-            )?);
-        }
+    reserve_families(&mut quotient_families, quotient_digit_segments.len())?;
+    for (digit_segment, axis) in quotient_digit_segments.iter().zip(&quotient_digit_axes) {
+        let start = group.witness_layout().r_coefficient_index(
+            group.consistency_row(),
+            digit_segment.start,
+            0,
+            0,
+        )?;
+        let weight = *group
+            .quotient_gadget()
+            .get(digit_segment.start)
+            .ok_or(AkitaError::InvalidProof)?;
+        quotient_families.push(EqPairTensorFamily::new(
+            0,
+            start,
+            -(group.consistency_weight() * group.denominator() * weight),
+            vec![alpha_axis.clone(), axis.clone()],
+        )?);
     }
 
     let witness_digit_segments = dyadic_segments(0..group.witness_gadget().len())?;
@@ -756,12 +664,13 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
         &mut direct_opening_point,
         group.prepared_point().block_point(),
     )?;
-    let mut packing_z_point = Vec::new();
-    extend_point(&mut packing_z_point, group.prepared_point().packing_point())?;
-    extend_point(
-        &mut packing_z_point,
-        group.prepared_point().position_point(),
-    )?;
+    let mut packing_z_points = Vec::new();
+    for branch in group.branches() {
+        let mut point = Vec::new();
+        extend_point(&mut point, &branch.packing_point)?;
+        extend_point(&mut point, &branch.position_point)?;
+        packing_z_points.push((branch.z_coefficient, point));
+    }
     let direct_opening = match packed_direct {
         Some(packed) => DirectOpening::Packed(packed),
         None => DirectOpening::Families(direct_opening_families),
@@ -772,7 +681,7 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
         physical_field_len: group.physical_field_len(),
         coefficient_weights,
         direct_opening_point: direct_opening_point.into(),
-        packing_z_point: packing_z_point.into(),
+        packing_z_points,
         affine_relation_families,
         quotient_families,
         packing_z_families,

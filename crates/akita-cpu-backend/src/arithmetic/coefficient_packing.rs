@@ -104,7 +104,7 @@ where
         });
     }
     let num_blocks = point.num_live_blocks();
-    let partial_width = geometry.partial_base_field_width();
+    let partial_width = geometry.uncollapsed_width();
     let output_len = num_blocks.checked_mul(partial_width).ok_or_else(|| {
         AkitaError::InvalidInput("coefficient-packing output length overflow".into())
     })?;
@@ -243,7 +243,7 @@ where
                 }
                 for (extension_coordinate, &coordinate) in coordinates.iter().enumerate() {
                     let local_index = geometry
-                        .partial_base_field_coordinate_index(extension_coordinate, subring_index)?;
+                        .uncollapsed_coordinate_index(extension_coordinate, subring_index)?;
                     *output_coordinates.get_mut(local_index).ok_or_else(|| {
                         AkitaError::Internal(
                             "coefficient-packing output coordinate is outside its geometry".into(),

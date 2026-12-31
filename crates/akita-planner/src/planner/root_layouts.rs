@@ -273,7 +273,9 @@ pub(super) fn root_final_group_level_params_candidate(
         d_a,
         dimensions.d_d(),
         num_digits_open,
-        num_live_blocks,
+        akita_params::dyadic_block_ranges(num_live_blocks, num_chunks)?
+            .into_iter()
+            .map(|range| range.len()),
         ctx.main_num_polys,
     ) else {
         return Ok(None);

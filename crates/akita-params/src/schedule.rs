@@ -662,6 +662,7 @@ impl FoldSchedule {
         validate_level_opening_execution(
             0,
             root_final.witness_chunk.num_chunks,
+            root_final.role_dims().d_d(),
             extension_degree,
             &root_groups,
         )?;
@@ -694,6 +695,7 @@ impl FoldSchedule {
             validate_level_opening_execution(
                 index + 1,
                 witness.witness_chunk.num_chunks,
+                witness.role_dims().d_d(),
                 extension_degree,
                 &groups,
             )?;
@@ -737,6 +739,7 @@ struct OpeningExecutionGroup<'a> {
 fn validate_level_opening_execution(
     absolute_level: usize,
     num_chunks: usize,
+    d_d: usize,
     extension_degree: usize,
     groups: &[OpeningExecutionGroup<'_>],
 ) -> Result<(), AkitaError> {
@@ -827,10 +830,10 @@ fn validate_level_opening_execution(
                 "coefficient packing requires its audited production challenge family".into(),
             ));
         }
-        crate::SubringCoefficientPackingGeometry::try_new(
+        opening_method.physical_coefficient_width(
             extension_degree,
             matrix.ring_dimension(),
-            challenge_subring_dimension,
+            d_d,
         )?;
     }
     Ok(())

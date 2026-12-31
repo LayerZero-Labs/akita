@@ -154,6 +154,17 @@ fn bounded_source_charges_the_carry_plane_past_its_bound() {
 
 #[test]
 fn tensor_pack_moments_match_supported_extension_factors() {
+    let packing = akita_params::OpeningMethod::SubringCoefficientPacking {
+        challenge_subring_dimension: 64,
+    };
+    let trace = akita_params::OpeningMethod::EvaluationTrace;
+    for (input, logical, packed) in [(129, 130, 228), (100, 100, 176)] {
+        let state = SourceMomentEstimate::new(input).unwrap();
+        assert_eq!(state.mean_l2_sq(), logical);
+        assert_eq!(state.for_consumer(packing, 4).unwrap(), state);
+        assert_eq!(state.for_consumer(trace, 1).unwrap(), state);
+        assert_eq!(state.for_consumer(trace, 4).unwrap().mean_l2_sq(), packed);
+    }
     assert_eq!(tensor_packed_moments(400, 100, 1), Some((400, 100, 100)));
     assert_eq!(tensor_packed_moments(400, 100, 2), Some((600, 150, 200)));
     assert_eq!(tensor_packed_moments(400, 100, 4), Some((700, 175, 200)));

@@ -38,7 +38,11 @@ pub(crate) fn smallest_witness_root_candidates(
                 dimensions.d_d(),
                 open_basis,
             )? {
-                let width = group.d_segment_width(policy.claim_ext_degree, dimensions.d_d())?;
+                let width = group.d_segment_width(
+                    policy.claim_ext_degree,
+                    dimensions.d_d(),
+                    policy.chunks_at_level(0),
+                )?;
                 admitted.push((group, width));
             }
         }

@@ -120,14 +120,18 @@ fn decoder_rejects_format_policy_and_duplicate_row_tampering() {
     .expect_err("unsupported version must reject");
     assert!(format!("{error}").contains("format"));
 
-    let mut wrong_epoch = bytes.clone();
-    mutate_first_json_digit(&mut wrong_epoch, b"\"protocol_epoch\"");
-    let error = TrustedScheduleCatalog::<fp128::Dense>::from_artifact_bytes(
-        &wrong_epoch,
-        akita_params::ChunkedWitnessCfg::default_non_chunked(),
-    )
-    .expect_err("wrong protocol epoch must reject");
-    assert!(format!("{error}").contains("protocol epoch"));
+    let epoch = json_value_start(&bytes, b"\"protocol_epoch\"", 0);
+    assert_eq!(bytes[epoch], b'7');
+    for replacement in *b"68" {
+        let mut wrong_epoch = bytes.clone();
+        wrong_epoch[epoch] = replacement;
+        let error = TrustedScheduleCatalog::<fp128::Dense>::from_artifact_bytes(
+            &wrong_epoch,
+            akita_params::ChunkedWitnessCfg::default_non_chunked(),
+        )
+        .expect_err("wrong protocol epoch must reject");
+        assert!(format!("{error}").contains("protocol epoch"));
+    }
 
     let mut wrong_policy = bytes.clone();
     mutate_first_json_number_without_changing_width(&mut wrong_policy, b"\"policy_digest\"");

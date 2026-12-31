@@ -48,13 +48,7 @@ pub(super) fn level_candidates(
                     && best_candidate.params.ring_relation_mode
                         == candidate_entry.params.ring_relation_mode
                     && best_candidate.params.role_dims() == candidate_entry.params.role_dims()
-                    && matches!(
-                        best_candidate.params.opening_method(),
-                        akita_params::OpeningMethod::SubringCoefficientPacking { .. }
-                    ) == matches!(
-                        candidate_entry.params.opening_method(),
-                        akita_params::OpeningMethod::SubringCoefficientPacking { .. }
-                    )
+                    && best_candidate.params.opening_method() == candidate_entry.params.opening_method()
                     && std::mem::discriminant(
                         &best_candidate.params.inner().matrix.security_route(),
                     ) == std::mem::discriminant(

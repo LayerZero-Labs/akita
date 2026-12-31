@@ -421,7 +421,6 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
                     num_claims,
                     group.params.num_digits_open(),
                     &group.e_hat,
-                    group.params.num_live_blocks(),
                 )
             }
         )?;
