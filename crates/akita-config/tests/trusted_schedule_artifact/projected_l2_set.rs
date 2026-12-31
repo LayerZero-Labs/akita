@@ -144,9 +144,12 @@ fn refusal<Cfg: CommitmentConfig>(row: (CommittedGroupBatchProfile, FoldSchedule
 ///     > crates/akita-config/tests/trusted_schedule_artifact/fixtures/fp64_dense_projected_l2_digit_range_root.aks
 /// ```
 ///
-/// A change to the family's policy digest unbinds it. Then the two audit
-/// cases that read it move to a live row with an unshifted projected fold, or
-/// the fixture is rebuilt by replaying that shape through the planner.
+/// A change to the family's policy digest, or a bump of
+/// `AKITA_INSTANCE_DESCRIPTOR_VERSION`, unbinds it. Then the two audit cases
+/// that read it move to a live row with an unshifted projected fold, or the
+/// fixture is rebuilt by replaying that shape after an L∞ root:
+/// `find_schedule_replaying` with `ReplayRoot::Linf`, which
+/// `projected_l2_replay --linf-root` runs.
 fn fixture_path() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/trusted_schedule_artifact/fixtures/fp64_dense_projected_l2_digit_range_root.aks",

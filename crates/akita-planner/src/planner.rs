@@ -69,7 +69,7 @@ pub(crate) struct ScheduleSearchOptions<'a> {
     pub(crate) adaptation_guide: Option<&'a akita_params::FoldSchedule>,
     pub(crate) root_setup_mode: Option<akita_params::SetupContributionMode>,
     /// Extension seam: projected L2 norm check (#538). The replay the search
-    /// follows (`find_schedule_replaying`).
+    /// follows.
     pub(crate) projected_l2_replay: Option<&'a ProjectedL2Replay<'a>>,
     #[cfg(test)]
     pub(crate) query_prefix_count: u64,
@@ -443,7 +443,7 @@ pub fn find_schedule_replaying(
         usize,
     )
         -> Result<akita_challenges::FoldChallengeDistribution, AkitaError>,
-    replay: &super::schedule_params::ProjectedL2Replay<'_>,
+    replay: &ProjectedL2Replay<'_>,
 ) -> Result<(PlannedFoldSchedule, SelectedObjective), AkitaError> {
     if policy
         .projected_l2

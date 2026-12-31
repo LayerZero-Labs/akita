@@ -72,12 +72,13 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
                 write_u64(&mut bytes, fold_level as u64);
                 write_response_digits(&mut bytes, response_digits);
             }
-            // The tag pins the placement's offered forms beyond its response
-            // digits (projected-L2 forms at every fold level and every
-            // split) and, with the rest of these bytes, the policy. It does
-            // not pin the planner's search heuristics, whose pick the exact
-            // replay re-checks at every level. The response digits table
-            // follows, so an edit to it changes the identity.
+            // The tag identifies the every-level placement (a projected-L2 form may
+            // sit at any fold level and split, after a projected-L2 level too) and,
+            // with the table below and the rest of these bytes, the policy. It does not
+            // identify the planner's selection rules or search heuristics: the audit
+            // checks each row against the policy whichever search found it, and the
+            // drift job catches a changed pick. The response digits table follows, so
+            // an edit to it changes the identity.
             ProjectedL2Levels::Every => {
                 bytes.extend_from_slice(b"projected-l2-every-level-v1");
                 let table = ProjectedL2Levels::EVERY_LEVEL_RESPONSE_DIGITS;

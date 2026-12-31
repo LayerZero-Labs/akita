@@ -206,7 +206,8 @@ impl ReplayLevel {
     expect(
         unreachable_pub,
         dead_code,
-        reason = "only the catalog-gen replay entry point builds and exports a replay"
+        reason = "only the catalog-gen replay entry point exports a replay and replays after an \
+                  L∞ root"
     )
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

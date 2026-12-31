@@ -21,8 +21,9 @@ pub const PROJECTED_L2_SCHEDULE_ARTIFACT_SET: &str = "schedules-projected-l2";
 /// projected-L2 levels, the response digits it gives them and the rings B
 /// and D their forms may take. A policy without one places none.
 ///
-/// The planner offers projected-L2 folds beside the digit-range ones at the
-/// levels and in the response digits `levels` names. At one level
+/// At the levels and in the response digits `levels` names, the planner
+/// offers projected-L2 folds: beside the digit-range ones at one level, and
+/// in their place at every level. At one level
 /// ([`ProjectedL2Levels::At`]) that is the root at 0, whose cells the
 /// committed source bounds, or a level after a digit-range fold; the
 /// placement only adds candidates there, so the planned schedule is never

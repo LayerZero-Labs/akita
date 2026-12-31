@@ -293,7 +293,8 @@ jobs:
   test-projected-l2-drift:
     name: Projected-L2 schedule artifact drift
     runs-on: ubuntu-latest
-    # The 64-bit row runs the every-level search: 917 s on one core, measured
+    # The 64-bit row runs the every-level search: 917 s on one thread of a
+    # four-core machine running two other planner jobs, measured
     # by `projected_l2_replay --search fp64-dense 26`
     # (specs/projected-l2-norm-check.md).
     timeout-minutes: 50

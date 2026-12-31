@@ -342,9 +342,9 @@ fn native_root_suffix_candidates(
     ResolvedScheduleRow::try_new(seed.profiles().clone(), seed.schedule().clone(), policy)?;
     let setup_field_budget = policy.setup_field_budget.map(SetupFieldBudget::new);
     // Under an every-level placement every fold level, the root included,
-    // takes a projected-L2 form, found by a rounded search whose pick is
-    // replayed at exact bounds; a suffix after a seeded native root is
-    // neither.
+    // takes a projected-L2 form, planned by the rounded search and its exact
+    // replay (`find_schedule_in_relation_order`). This suffix search runs
+    // neither, after a native root that is not projected-L2.
     let projected_l2_offer = match policy.projected_l2.map(|placement| placement.levels) {
         None => None,
         Some(ProjectedL2Levels::Every) => {
