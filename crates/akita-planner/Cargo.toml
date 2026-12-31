@@ -86,6 +86,11 @@ path = "examples/projected_l2_replay.rs"
 required-features = ["catalog-gen", "projected-l2"]
 
 [[example]]
+name = "projected_l2_cost_study"
+path = "examples/projected_l2_cost_study.rs"
+required-features = ["catalog-gen", "projected-l2"]
+
+[[example]]
 name = "catalog_security"
 path = "examples/catalog_security.rs"
 required-features = ["catalog-security"]

@@ -1,0 +1,16 @@
+diff --git a/crates/akita-params/src/schedule/fold_response.rs b/crates/akita-params/src/schedule/fold_response.rs
+index f04a1f5..3ac6331 100644
+--- a/crates/akita-params/src/schedule/fold_response.rs
++++ b/crates/akita-params/src/schedule/fold_response.rs
+@@ -208,9 +208,9 @@ pub struct ProverCapacity {
+ /// the digit-range prover restricted to packed cells), `i32` fold responses,
+ /// and the exact products every CPU plans.
+ pub const PROVER_CAPACITY: ProverCapacity = ProverCapacity {
+-    cell_abs: i16::MIN.unsigned_abs() as u64,
++    cell_abs: i32::MIN.unsigned_abs() as u64,
+     packed_only_consumers: &[WitnessConsumer::DigitRange],
+-    response_abs: i32::MAX as u128,
++    response_abs: i64::MAX as u128,
+     exact_product_fits: portable_exact_product_fits,
+ };
+ 
