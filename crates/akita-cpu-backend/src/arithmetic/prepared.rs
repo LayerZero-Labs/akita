@@ -1,6 +1,6 @@
 use super::compression_cache::CompressionNttCache;
 use super::CpuBackend;
-use crate::arithmetic::requirements::RoutedNttRequirement;
+use crate::arithmetic::requirements::{ntt_cache_reporting_order, RoutedNttRequirement};
 use crate::kernels::linear::{selected_crt_i8_capacity_profile, CrtI8CapacityProfile};
 use crate::opaque::ComputeBackendSetup;
 use akita_error::AkitaError;
@@ -296,15 +296,7 @@ impl<F: Field + CanonicalEncoding> CpuPreparedSetup<F> {
                 cache_bytes: slot.cache_bytes,
             })
             .collect::<Vec<_>>();
-        metrics.sort_by_key(|metric| {
-            let domain = match metric.key.domain {
-                NttTransformDomain::Negacyclic => 0,
-                NttTransformDomain::Cyclic => 1,
-                NttTransformDomain::I16TailBothTransforms => 2,
-                NttTransformDomain::ExactNegacyclicI16 { .. } => 3,
-            };
-            (metric.key.ring_d, domain, metric.key.num_ring_elements)
-        });
+        metrics.sort_by_key(|metric| ntt_cache_reporting_order(&metric.key));
         Ok(metrics)
     }
 

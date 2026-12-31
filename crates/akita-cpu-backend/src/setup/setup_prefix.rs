@@ -635,6 +635,7 @@ mod tests {
                 None => expected_keys.push(requirement.key),
             }
         }
+        expected_keys.sort_by_key(crate::arithmetic::requirements::ntt_cache_reporting_order);
         executor
             .prewarm_request(&plan, &sources)
             .expect("prewarm setup-prefix request");

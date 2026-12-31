@@ -697,6 +697,12 @@ const fn cluster_order(cluster: NttOperationCluster) -> u8 {
     }
 }
 
+/// The order shared NTT cache entries are reported in: by ring dimension,
+/// transform domain and prefix length.
+pub(crate) const fn ntt_cache_reporting_order(key: &NttCacheKey) -> (usize, u8, usize) {
+    (key.ring_d, domain_order(key.domain), key.num_ring_elements)
+}
+
 const fn domain_order(domain: NttTransformDomain) -> u8 {
     match domain {
         NttTransformDomain::Negacyclic => 0,
