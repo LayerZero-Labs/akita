@@ -670,16 +670,6 @@ fn child_choice(
     };
     let work_elements = output_witness_len
         .checked_add(direct_scan_elements)
-        .and_then(|work| {
-            super::norm_check_work_elements(
-                edge.policy,
-                &edge.candidate_params,
-                edge_price.relation_geometry,
-                output_witness_len,
-            )
-            .ok()
-            .and_then(|norm_check| work.checked_add(norm_check))
-        })
         .ok_or_else(|| AkitaError::InvalidSetup("edge work overflow".into()))?;
     let cost = suffix.cost.checked_prepend(
         edge_payload_bytes,
@@ -937,13 +927,7 @@ fn price_terminal_candidate(
             AkitaError::InvalidSetup("direct setup field length must be nonzero".into())
         })?),
         first_direct_output_witness_len: 0,
-        cost: ProofCost::new(
-            total,
-            0,
-            0,
-            super::projected_terminal_work_elements(policy, natural_len, direct_step.params.d_a())?
-                as u128,
-        )?,
+        cost: ProofCost::new(total, 0, 0, 0)?,
         setup_field_elements: terminal_setup_field_elements(&direct_step.params)?,
         folds: super::CandidateFoldChain::default(),
         terminal: Arc::new(direct_step),

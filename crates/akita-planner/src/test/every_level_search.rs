@@ -32,7 +32,7 @@ fn report(
             .chain(std::iter::once(schedule.terminal.input_witness_len))
             .sum();
         eprintln!(
-            "setup={} first_direct={} proof_bytes={} work={} (witness cells {} + setup scan and norm checks {}) score={}",
+            "setup={} first_direct={} proof_bytes={} work={} (witness cells {} + direct setup scan {}) score={}",
             objective.setup_field_elements,
             objective.first_direct_setup_capacity,
             objective.proof_bytes,
