@@ -602,6 +602,16 @@ impl<F: Field, E> CpuBackend<F, E> {
             num_digits: num_digits_inner,
             log_basis: log_basis_inner,
         };
+        let _span = tracing::info_span!(
+            "recursive_witness_commit_rows",
+            ring_dimension = D,
+            n_rows,
+            row_width,
+            ring_elems,
+            num_digits_inner,
+            log_basis_inner,
+        )
+        .entered();
         if num_digits_inner == 1 {
             let extrema = coeffs.extrema();
             let raw = !extrema.fits_balanced_log_basis(log_basis_inner);

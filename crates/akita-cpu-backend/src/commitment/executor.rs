@@ -506,6 +506,7 @@ where
                 "commitment execution plan does not contain an outer stage".into(),
             )
         })?;
+        let materialize_span = tracing::info_span!("commit_materialize_sources").entered();
         let compiled = compile_commitment_request(
             uncompressed.inner(),
             sources,
@@ -513,6 +514,7 @@ where
         )?;
         self.prepare_request_resources(plan, &compiled)?;
         let resolved = compiled.materialize(accepted)?;
+        drop(materialize_span);
         let binding = CommitmentStateBinding::new(
             self.setup.clone(),
             *uncompressed.inner(),
@@ -536,11 +538,14 @@ where
         }
         let inner_registration = self.split_inner()?;
         let outer_registration = self.split_outer()?;
+        let inner_span = tracing::info_span!("commit_inner_stage").entered();
         let inner = inner_registration.stage.operation.commit_inner(
             &binding,
             uncompressed.inner(),
             &resolved,
         )?;
+        drop(inner_span);
+        let _outer_span = tracing::info_span!("commit_outer_stage").entered();
         Self::validate_output_state(&binding, inner.image(), &inner_registration.owner, "inner")?;
         let outer = if inner_registration
             .owner
@@ -612,12 +617,14 @@ where
         let (image, u) = uncompressed.into_parts();
         let expected_binding = image.binding().clone();
         let compression_registration = self.compression()?;
+        let compress_span = tracing::info_span!("commit_compress_stage").entered();
         let compression = compression_registration.stage.operation.compress(
             &expected_binding,
             compression_plan,
             relation_mode,
             u,
         )?;
+        drop(compress_span);
         Self::validate_output_state(
             &expected_binding,
             compression.state(),
