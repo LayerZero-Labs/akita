@@ -21,6 +21,7 @@ pub mod fft;
 mod lift;
 pub mod ntt;
 pub mod offset_eq;
+pub mod pair_fold;
 pub mod poly;
 pub mod ring;
 pub mod round_grain;
@@ -43,6 +44,7 @@ pub use ntt::tables;
 pub use ntt::{
     CrtCapacity, GarnerData, LimbQ, MontCoeff, NttKernelPlan, NttPrime, PrimeWidth, RADIX_BITS,
 };
+pub use pair_fold::PairFold;
 pub use ring::{
     balanced_decompose_coefficients_pow2_i8_into, balanced_decompose_coefficients_pow2_i8_into_ct,
     cyclic_ntt_with_i16_tail_to_ring, mat_vec_i16_with_tail, ntt_with_i16_tail_to_ring,

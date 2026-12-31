@@ -165,7 +165,7 @@ impl<E: Field> CoefficientRelationMoments<E> {
     }
 }
 
-impl<E: Field + Fold> CoefficientRelationMoments<E> {
+impl<E: Field + Fold + 'static> CoefficientRelationMoments<E> {
     pub(super) fn bind(&mut self, challenge: E) {
         fold_evals_in_place(&mut self.alpha_mass, challenge);
         for mass in &mut self.source_mass {
@@ -906,7 +906,7 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
 /// A few tasks per worker for load balance.
 const TASKS_PER_THREAD: usize = 4;
 
-impl<E: Field + Ring + Unreduced + Fold> CompactQuotientPrefix<E> {
+impl<E: Field + Ring + Unreduced + Fold + 'static> CompactQuotientPrefix<E> {
     /// Bind the relation masses and record `r`.
     pub(super) fn bind(&mut self, r: E) {
         self.relation_moments.bind(r);
@@ -964,7 +964,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
     }
 }
 
-impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
+impl<E: Field + Ring + Unreduced + Fold + 'static> RelationRoundState<E> {
     /// Bind `r` in a compact-prefix round. The round before the last prefix
     /// round also materializes the folded witness and caches the last prefix
     /// round's message.

@@ -204,6 +204,54 @@ fn build_lut(lut: &mut Lut, weights: &[Lanes]) {
     }
 }
 
+/// Layer-zero coefficients per lookup: a five-coefficient table of 243
+/// entries takes 9 lookups per group of 43 outputs, where a four-coefficient
+/// one takes 11.
+const LAYER0_DIGITS: usize = 5;
+/// Signed sums of five coefficients.
+const LAYER0_LUT_LEN: usize = 243;
+type Layer0Lut = [Lanes; LAYER0_LUT_LEN];
+
+/// The base-3 index of every run of [`LAYER0_DIGITS`] coefficients of a
+/// layer-zero core, as the byte offset of its entry in a [`Layer0Lut`] (the
+/// index times 32), laid out `[group][block][address]`: a lookup is one
+/// load of the offset and one of the entry. Every offset is below
+/// `size_of::<Layer0Lut>()` and a multiple of 32: only [`Self::new`] builds
+/// them, so a table may be read at them unchecked. An output past `c_0`
+/// reads coefficient zero.
+struct Layer0Indices {
+    offsets: Vec<u16>,
+    blocks: usize,
+}
+
+impl Layer0Indices {
+    fn new(core: &TernaryCore) -> Self {
+        let (outputs, radix) = (core.c_out, core.radix);
+        let (bytes_blocks, blocks) = (outputs.div_ceil(4), outputs.div_ceil(LAYER0_DIGITS));
+        let mut offsets = vec![0u16; core.groups * blocks * radix];
+        for (row, slots) in offsets.chunks_exact_mut(radix).enumerate() {
+            let (group, block) = (row / blocks, row % blocks);
+            for (address, slot) in slots.iter_mut().enumerate() {
+                let mut index = 0u16;
+                for output in (block * LAYER0_DIGITS..(block + 1) * LAYER0_DIGITS).rev() {
+                    // `build_table`'s digits: `0` for `0`, `1` for `+1`, `2` for `-1`.
+                    let digit = if output < outputs {
+                        let byte =
+                            core.bytes[(group * bytes_blocks + output / 4) * radix + address];
+                        (SELECTOR_DIGITS[usize::from(byte)] >> (8 * (output % 4))) & 0xff
+                    } else {
+                        0
+                    };
+                    index = 3 * index + digit as u16;
+                }
+                // At most 242·32 = 7,744.
+                *slot = index * size_of::<Lanes>() as u16;
+            }
+        }
+        Self { offsets, blocks }
+    }
+}
+
 /// `ψ[g][o] = Σ_a C_0[g, o, 0, a]·eq[a]` for a layer-zero `core`, or `None`
 /// when `F` has no lane encoding or the radix could overflow a lane.
 pub(super) fn contract_rows<F: Field + 'static>(core: &TernaryCore, eq: &[F]) -> Option<Vec<F>> {
@@ -316,7 +364,7 @@ signed_sum(bytes: &[u8], j: usize, values: &[Lanes]) -> Lanes {
 }
 
 /// Largest layer-zero radix evaluated by direct signed sums. Above it a fiber
-/// has enough cells to repay its 81-entry lookup tables.
+/// has enough cells to repay its 243-entry lookup tables.
 const DIRECT_MAX_RADIX: usize = 128;
 
 /// Encoded top contraction and selector indices shared by slab workers.
@@ -325,8 +373,16 @@ pub(super) struct WideTables {
     top: Vec<Lanes>,
     /// Base-3 index of every middle-layer selector byte (three layers only).
     middle_indices: Base3Indices,
-    /// Small layer-zero radix: the nonzero rows of each layer-zero column.
-    columns: Option<Columns>,
+    /// How layer zero is evaluated.
+    layer0: Layer0Cells,
+}
+
+/// Layer zero's cells, by its radix.
+enum Layer0Cells {
+    /// A small radix: direct signed sums over each column's nonzero rows.
+    Direct(Columns),
+    /// A larger radix: five-coefficient lookup tables at these indices.
+    Tables(Layer0Indices),
 }
 
 /// Rows `group·c_0 + c_0` with a nonzero layer-zero coefficient, per address.
@@ -402,15 +458,15 @@ impl WideTables {
             [_, middle, _] => Base3Indices::new(&middle.bytes),
             _ => Base3Indices::new(&[]),
         };
-        let columns = if layer0.radix <= DIRECT_MAX_RADIX {
-            Some(Columns::new(layer0)?)
+        let layer0 = if layer0.radix <= DIRECT_MAX_RADIX {
+            Layer0Cells::Direct(Columns::new(layer0)?)
         } else {
-            None
+            Layer0Cells::Tables(Layer0Indices::new(layer0))
         };
         Some(Self {
             top: encoded,
             middle_indices,
-            columns,
+            layer0,
         })
     }
 }
@@ -424,6 +480,7 @@ pub(super) struct WideScratch {
     /// `w_1[a_1][group][c_0]` for `cached_top`.
     fibers: Vec<Lanes>,
     luts: Vec<Lut>,
+    layer0_luts: Vec<Layer0Lut>,
     acc: Vec<Lanes>,
 }
 
@@ -434,6 +491,7 @@ impl WideScratch {
             cached_top: None,
             fibers: Vec::new(),
             luts: Vec::new(),
+            layer0_luts: Vec::new(),
             acc: Vec::new(),
         }
     }
@@ -442,7 +500,6 @@ impl WideScratch {
     pub(super) fn fiber<F: Field + 'static, const ADD: bool>(
         &mut self,
         cores: &[TernaryCore],
-        l0_indices: &Base3Indices,
         fiber: usize,
         first: usize,
         out: &mut [F],
@@ -472,10 +529,18 @@ impl WideScratch {
         };
         self.acc.resize(out.len(), [0; 8]);
         let acc = &mut self.acc[..out.len()];
-        if let Some(columns) = &tables.columns {
-            direct_cells(columns, weights, first, acc);
-        } else {
-            lut_cells(&cores[0], l0_indices, weights, &mut self.luts, first, acc);
+        match &tables.layer0 {
+            Layer0Cells::Direct(columns) => direct_cells(columns, weights, first, acc),
+            Layer0Cells::Tables(indices) => {
+                lut_cells(
+                    &cores[0],
+                    indices,
+                    weights,
+                    &mut self.layer0_luts,
+                    first,
+                    acc,
+                );
+            }
         }
         store::<F, ADD>(acc, out);
     }
@@ -529,35 +594,41 @@ middle_slice(core: &TernaryCore, indices: &Base3Indices, top: &[Lanes], luts: &m
 
 with_avx2! {
 /// `acc[i] = Σ_{group, c_0} C_0[group, c_0, first + i]·weights[group][c_0]`
-/// through one group's lookup tables at a time, which stay in L1 while the
-/// accumulators stream past.
-lut_cells(core: &TernaryCore, indices: &Base3Indices, weights: &[Lanes], luts: &mut Vec<Lut>, first: usize, acc: &mut [Lanes]) {
+/// through one group's five-coefficient lookup tables at a time, which stay
+/// in cache while the accumulators stream past.
+lut_cells(core: &TernaryCore, indices: &Layer0Indices, weights: &[Lanes], luts: &mut Vec<Layer0Lut>, first: usize, acc: &mut [Lanes]) {
     let radix = core.radix;
-    let blocks = core.c_out.div_ceil(4);
+    let blocks = indices.blocks;
     assert!(first + acc.len() <= radix && weights.len() == core.groups * core.c_out);
-    assert!(indices.len() >= core.groups * blocks * radix);
-    luts.resize(blocks, [[0; 8]; LUT_LEN]);
-    acc.fill([0; 8]);
+    assert!(blocks == core.c_out.div_ceil(LAYER0_DIGITS) && indices.offsets.len() >= core.groups * blocks * radix);
+    luts.resize(blocks, [[0; 8]; LAYER0_LUT_LEN]);
+    // The first group writes the accumulators, and the others add to them.
+    if core.groups == 0 {
+        acc.fill([0; 8]);
+    }
     for (group, weights) in weights.chunks_exact(core.c_out).enumerate() {
-        for (lut, block) in luts.iter_mut().zip(weights.chunks(4)) {
-            build_lut(lut, block);
+        for (lut, block) in luts.iter_mut().zip(weights.chunks(LAYER0_DIGITS)) {
+            build_table(lut, block);
         }
         let group_indices = group * blocks * radix + first;
         let (quads, tail) = acc.as_chunks_mut::<4>();
         for (quad, sums) in quads.iter_mut().enumerate() {
-            let mut local = *sums;
+            let mut local = if group == 0 { [[0; 8]; 4] } else { *sums };
             for (block, lut) in luts.iter().enumerate() {
                 let offset = group_indices + block * radix + 4 * quad;
                 // SAFETY: `group < groups` (from `chunks_exact(c_out)` over
                 // the asserted `groups·c_out` weights) and `block < blocks`
                 // keep the row inside the asserted `groups·blocks·radix`
-                // indices, `first + acc.len() <= radix` keeps the four bytes
-                // inside the row, and every `Base3Indices` entry is below
-                // `LUT_LEN`.
+                // offsets, `first + acc.len() <= radix` keeps the four offsets
+                // inside the row, and every `Layer0Indices` offset is a
+                // multiple of 32 below `size_of::<Layer0Lut>()`, so it
+                // addresses one whole entry of `lut`.
                 unsafe {
-                    let row = indices.as_ptr().add(offset).cast::<[u8; 4]>().read_unaligned();
-                    for (sum, index) in local.iter_mut().zip(row) {
-                        *sum = add(*sum, *lut.get_unchecked(usize::from(index)));
+                    let offsets = indices.offsets.as_ptr().add(offset);
+                    let base = lut.as_ptr().cast::<u8>();
+                    for (j, sum) in local.iter_mut().enumerate() {
+                        let entry = base.add(usize::from(*offsets.add(j))).cast::<Lanes>();
+                        *sum = add(*sum, entry.read());
                     }
                 }
             }
@@ -565,10 +636,10 @@ lut_cells(core: &TernaryCore, indices: &Base3Indices, weights: &[Lanes], luts: &
         }
         let start = 4 * quads.len();
         for (cell, sum) in tail.iter_mut().enumerate() {
-            let mut local = *sum;
+            let mut local = if group == 0 { [0; 8] } else { *sum };
             for (block, lut) in luts.iter().enumerate() {
-                let index = indices[group_indices + block * radix + start + cell];
-                local = add(local, lut[usize::from(index)]);
+                let offset = indices.offsets[group_indices + block * radix + start + cell];
+                local = add(local, lut[usize::from(offset) / size_of::<Lanes>()]);
             }
             *sum = local;
         }

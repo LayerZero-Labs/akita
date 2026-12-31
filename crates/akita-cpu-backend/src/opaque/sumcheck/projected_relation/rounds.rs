@@ -15,6 +15,7 @@
 use super::quadratic::{PairSegment, QuadraticPairs};
 use crate::opaque::sumcheck::relation_range_image::ProductSum;
 use crate::sources::witness_coeffs::CoeffView;
+use akita_algebra::PairFold;
 use akita_error::AkitaError;
 use akita_sumcheck::{fold_small_pair, CompactPairFoldLut};
 use jolt_field::solinas::parallel::*;
@@ -190,22 +191,20 @@ pub(super) trait WitnessFold<E>: Sync {
     fn fold_into(&self, start: usize, out: &mut [E]) -> Result<(), AkitaError>;
 }
 
-/// A bound field table and the context of the challenge it folds at.
+/// A bound field table and the fold of the challenge it binds.
 pub(super) struct FieldFold<'a, E: Fold> {
     pub(super) values: &'a [E],
-    pub(super) ctx: E::Ctx,
+    pub(super) fold: PairFold<E>,
 }
 
-impl<E: Fold> WitnessFold<E> for FieldFold<'_, E> {
+impl<E: Field + Fold + Unreduced + 'static> WitnessFold<E> for FieldFold<'_, E> {
     #[inline]
     fn fold_into(&self, start: usize, out: &mut [E]) -> Result<(), AkitaError> {
         let input = self
             .values
             .get(start..start + 2 * out.len())
             .ok_or_else(|| AkitaError::Internal("a bound table ends before its fold".into()))?;
-        for (slot, pair) in out.iter_mut().zip(input.chunks_exact(2)) {
-            *slot = E::fold_one(&self.ctx, pair[0], pair[1]);
-        }
+        self.fold.fold_pairs(input, out);
         Ok(())
     }
 }
@@ -222,8 +221,9 @@ const COMPACT_READ: usize = 4 * BIND_TASK_PAIRS;
 pub(super) struct CompactFold<S, E: Fold> {
     view: S,
     folder: CompactFolder<E>,
-    /// The second variable's challenge, once the first is bound.
-    second: Option<E::Ctx>,
+    /// The fold of the second variable's challenge, once the first is
+    /// bound.
+    second: Option<PairFold<E>>,
 }
 
 enum CompactFolder<E: Field> {
@@ -240,7 +240,7 @@ enum CompactFolder<E: Field> {
 /// 64 KiB and folds wider stores directly.
 const LUT_MAX_VALUES: u16 = 64;
 
-impl<S: CoeffView, E: Field + Ring + Unreduced + Fold> CompactFold<S, E> {
+impl<S: CoeffView, E: Field + Ring + Unreduced + Fold + 'static> CompactFold<S, E> {
     /// The store's first bind at `first`.
     pub(super) fn new(view: S, first: E) -> Self {
         let extrema = view.extrema();
@@ -261,7 +261,7 @@ impl<S: CoeffView, E: Field + Ring + Unreduced + Fold> CompactFold<S, E> {
     /// The store's second bind at `second`, after its first at `first`.
     pub(super) fn second(view: S, first: E, second: E) -> Self {
         Self {
-            second: Some(E::precompute(second)),
+            second: Some(PairFold::new(second)),
             ..Self::new(view, first)
         }
     }
@@ -276,7 +276,9 @@ impl<S: CoeffView, E: Field + Ring + Unreduced + Fold> CompactFold<S, E> {
     }
 }
 
-impl<S: CoeffView, E: Field + Ring + Unreduced + Fold> WitnessFold<E> for CompactFold<S, E> {
+impl<S: CoeffView, E: Field + Ring + Unreduced + Fold + 'static> WitnessFold<E>
+    for CompactFold<S, E>
+{
     fn fold_into(&self, start: usize, out: &mut [E]) -> Result<(), AkitaError> {
         // Stored cells per output, and the first stored cell.
         let (per, first) = match self.second {
@@ -284,6 +286,11 @@ impl<S: CoeffView, E: Field + Ring + Unreduced + Fold> WitnessFold<E> for Compac
             None => (2, start),
         };
         let mut cells = [S::Coeff::default(); COMPACT_READ];
+        // The first-bound cells of a block, which the second bind folds.
+        let mut bound = match self.second {
+            Some(_) => vec![E::zero(); COMPACT_READ / 2],
+            None => Vec::new(),
+        };
         for (block, out) in out.chunks_mut(COMPACT_READ / per).enumerate() {
             let first = first + block * COMPACT_READ;
             let live = self.view.len().saturating_sub(first).min(per * out.len());
@@ -301,10 +308,12 @@ impl<S: CoeffView, E: Field + Ring + Unreduced + Fold> WitnessFold<E> for Compac
                         *slot = fold(pair);
                     }
                 }
-                Some(ctx) => {
-                    for (slot, quad) in out.iter_mut().zip(cells.chunks_exact(4)) {
-                        *slot = E::fold_one(ctx, fold(&quad[..2]), fold(&quad[2..]));
+                Some(second) => {
+                    let bound = &mut bound[..2 * out.len()];
+                    for (slot, pair) in bound.iter_mut().zip(cells.chunks_exact(2)) {
+                        *slot = fold(pair);
                     }
+                    second.fold_pairs(bound, out);
                 }
             }
         }
@@ -341,7 +350,7 @@ pub(super) fn bind_and_sum<E, W>(
     next: Option<&QuadraticPairs<E>>,
 ) -> Result<DenseSums<E>, AkitaError>
 where
-    E: Field + Unreduced + Fold,
+    E: Field + Unreduced + Fold + 'static,
     W: WitnessFold<E>,
 {
     let BindOutputs {
@@ -366,7 +375,7 @@ where
             "projected L2 Stage 2 bind tables differ in length".into(),
         ));
     }
-    let ctx = E::precompute(challenge);
+    let fold = PairFold::new(challenge);
     let task = 2 * BIND_TASK_PAIRS;
     let tasks = linear_outputs.len().div_ceil(task);
     let (witness_tasks, public_tasks) = (
@@ -388,16 +397,10 @@ where
                 }
             };
             witness.fold_into(2 * start, witness_out)?;
-            let input = &linear[2 * start..2 * (start + linear_out.len())];
-            for (slot, pair) in linear_out.iter_mut().zip(input.chunks_exact(2)) {
-                *slot = E::fold_one(&ctx, pair[0], pair[1]);
-            }
+            fold.fold_pairs(&linear[2 * start..], linear_out);
             let mut sums = DenseSums::zero();
             if let (Some(public_out), Some(public)) = (public_out, public) {
-                let input = &public[2 * start..2 * (start + public_out.len())];
-                for (slot, pair) in public_out.iter_mut().zip(input.chunks_exact(2)) {
-                    *slot = E::fold_one(&ctx, pair[0], pair[1]);
-                }
+                fold.fold_pairs(&public[2 * start..], public_out);
                 if next.is_some() {
                     sums.constant = public_out.iter().step_by(2).copied().sum();
                 }

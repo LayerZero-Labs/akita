@@ -60,6 +60,12 @@ pub(super) enum ExactCachePlan<const D: usize> {
     Limbs(LimbPlan<D>),
 }
 
+/// Per-column cost, in half prime-row dots over `rows` output rows, of the
+/// portable q128 base with or without its i16 tail.
+pub(super) const fn portable_q128_cost(tail: bool, rows: usize) -> usize {
+    (12 + tail as usize) * (I32_TRANSFORM_DOTS + rows)
+}
+
 impl<const D: usize> ExactCachePlan<D> {
     /// Per-column cost over `rows` output rows, in half prime-row dots: an
     /// i16 tail costs half a prime and an i32 tail beside IFMA52 primes a
@@ -69,7 +75,7 @@ impl<const D: usize> ExactCachePlan<D> {
         match self {
             Self::Q32 { .. } => (4 + tail) * (I32_TRANSFORM_DOTS + rows),
             Self::Q64 { .. } => (6 + tail) * (I32_TRANSFORM_DOTS + rows),
-            Self::Q128 { .. } => (12 + tail) * (I32_TRANSFORM_DOTS + rows),
+            Self::Q128 { .. } => portable_q128_cost(tail == 1, rows),
             Self::Q32Ifma52 { .. } => (2 + tail) * (IFMA52_TRANSFORM_DOTS + rows),
             Self::Q64Ifma52 { .. } => 4 * (IFMA52_TRANSFORM_DOTS + rows),
             Self::Q128Ifma52 { params, .. } => {

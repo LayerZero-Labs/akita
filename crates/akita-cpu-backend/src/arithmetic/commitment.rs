@@ -20,7 +20,7 @@ use akita_params::{
     balanced_signed_digit_abs_bound, field_modulus, SignedDigitKernel, MAX_I16_LOG_BASIS,
 };
 use akita_types::RingVec;
-use akita_types::{dense_i8_commit_prefers_exact_ifma52, NttCacheKey, NttTransformDomain};
+use akita_types::{dense_i8_commit_prefers_exact, NttCacheKey, NttTransformDomain};
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field, Unreduced, WithCommitAccumulator};
 use std::ops::Range;
@@ -532,10 +532,10 @@ impl<F: Field, E> CpuBackend<F, E> {
         F: Field + CanonicalEncoding,
         S: I8Rows<D> + I16Rows<D>,
     {
-        let use_exact_ifma52 = matches!(policy, I8CommitPolicy::Dense)
+        let use_exact = matches!(policy, I8CommitPolicy::Dense)
             && signed_digit_kernel == SignedDigitKernel::I8
-            && dense_i8_exact_ifma52_preferred::<F, D>(row_width, shape.log_basis)?;
-        if signed_digit_kernel == SignedDigitKernel::I16 || use_exact_ifma52 {
+            && dense_i8_exact_preferred::<F, D>(n_a, row_width, shape.log_basis)?;
+        if signed_digit_kernel == SignedDigitKernel::I16 || use_exact {
             commit_rows_i16(prepared, n_a, row_width, source, block_ranges, shape)
         } else {
             prepared.with_shared_ntt::<D, _>(
@@ -696,15 +696,17 @@ impl<F: Field + CanonicalEncoding, E, const D: usize> CoeffKernel
     }
 }
 
-fn dense_i8_exact_ifma52_preferred<F: Field + CanonicalEncoding, const D: usize>(
+fn dense_i8_exact_preferred<F: Field + CanonicalEncoding, const D: usize>(
+    rows: usize,
     row_width: usize,
     log_basis: u32,
 ) -> Result<bool, AkitaError> {
     let rhs_abs_bound = balanced_signed_digit_abs_bound(log_basis)
         .ok_or_else(|| AkitaError::InvalidSetup("invalid signed digit basis".into()))?;
-    Ok(dense_i8_commit_prefers_exact_ifma52(
+    Ok(dense_i8_commit_prefers_exact(
         field_modulus::<F>()?,
         D,
+        rows,
         row_width,
         rhs_abs_bound,
     ))

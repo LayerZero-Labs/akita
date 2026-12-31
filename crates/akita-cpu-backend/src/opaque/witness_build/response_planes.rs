@@ -56,8 +56,9 @@ where
 /// values in `[min, max]` fits `i8`. Its lower digits are balanced in
 /// `[−b/2, b/2)`, which `i8` holds up to radix `2^8`, and its top digit, the
 /// final carry, only grows with the centered value, so decomposing `min` and
-/// `max` bounds it over the whole range. False where a lower digit can leave
-/// `i8`.
+/// `max` bounds it over the whole range. Exact at radix up to `2^8` or with
+/// one fold digit; past radix `2^8` with lower digits, conservatively false,
+/// since a lower digit can leave `i8`.
 pub(crate) fn response_planes_fit_i8(
     min: i32,
     max: i32,

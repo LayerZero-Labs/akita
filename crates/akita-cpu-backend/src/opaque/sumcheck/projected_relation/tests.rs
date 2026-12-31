@@ -42,22 +42,36 @@ enum Relation {
     Factored,
 }
 
+/// Which term, if any, sets the extent of a test level's tables short of
+/// its domain.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trim {
+    /// The opening and relation terms cover the domain.
+    Full,
+    /// One sparse weight lies past every other term.
+    Sparse,
+    /// The relation lanes reach furthest, past the witness.
+    Relation,
+    /// The opening's live lanes reach furthest, past the witness.
+    Opening,
+}
+
 /// Run the prover over every round of `level` with an honest witness, a
 /// random relation table in the form `relation`, evaluation-trace opening
 /// terms, sparse linear weights and a compression check, and on a shifted
 /// level the response shift `shift`, and compare its last round with the
 /// verifier's weights at the bound point.
 ///
-/// With `trim` the opening terms cover three eighths of the lanes, the
-/// relation lanes vanish from an odd lane on, the sparse weights and the
-/// compression check stay inside the witness, and one sparse weight lies
-/// past every other term, at an odd cell short of the domain: the prover's
-/// tables then stop there and halve through odd lengths.
+/// Short of [`Trim::Full`] the relation lanes vanish from an odd lane on,
+/// the opening terms cover fewer lanes than the domain, and the sparse
+/// weights and the compression check stay inside the witness; `trim` names
+/// the term that reaches furthest, and the prover's tables stop at its
+/// extent padded to four cells, so they halve through odd lengths.
 fn prove_level(
     level: &Level,
     relation: Relation,
     shift: Option<i128>,
-    trim: bool,
+    trim: Trim,
     rng: &mut StdRng,
 ) {
     let shape = &level.shape;
@@ -87,15 +101,15 @@ fn prove_level(
     let coefficients = 16;
     let alpha = random_field(rng, coefficients);
     let mut lanes = random_field(rng, domain_len / coefficients);
-    let live_lanes = if trim {
-        lanes.len() * 3 / 8
-    } else {
-        lanes.len()
+    let witness_lanes = level.witness_len.div_ceil(coefficients);
+    let (live_lanes, relation_end) = match trim {
+        Trim::Full => (lanes.len(), lanes.len()),
+        Trim::Sparse => (lanes.len() * 3 / 8, (lanes.len() * 3 / 16) | 1),
+        Trim::Relation => ((witness_lanes / 2).max(8), (witness_lanes + 3) | 1),
+        Trim::Opening => (witness_lanes + 5, (witness_lanes / 2) | 1),
     };
-    if trim {
-        let end = (live_lanes / 2) | 1;
-        lanes[end..].fill(F::zero());
-    }
+    assert!(live_lanes.max(relation_end) <= lanes.len());
+    lanes[relation_end..].fill(F::zero());
     let relation_table: Vec<F> = (0..domain_len)
         .map(|cell| lanes[cell / coefficients] * alpha[cell % coefficients])
         .collect();
@@ -108,7 +122,11 @@ fn prove_level(
             RelationWeightFactorization::new(alpha, lanes).unwrap(),
         ),
     };
-    let reach = if trim { level.witness_len } else { domain_len };
+    let reach = if trim == Trim::Full {
+        domain_len
+    } else {
+        level.witness_len
+    };
     let mut sparse: Vec<(usize, F)> = (0..9)
         .map(|_| (rng.gen_range(0..reach), F::from_u64(rng.gen())))
         .collect();
@@ -118,11 +136,12 @@ fn prove_level(
         batching: F::from_u64(rng.gen()),
     };
     let (opening, opening_table) = opening_trace_fixture::<F>(live_lanes, coefficients);
-    if trim {
+    let sparse_end = (trim == Trim::Sparse).then(|| {
         let last = (level.witness_len.max(live_lanes * coefficients) + 37) | 1;
         assert!(last + 1 < domain_len);
         sparse.push((last, F::from_u64(rng.gen())));
-    }
+        last + 1
+    });
     let opening_at = |cell: usize| opening_table.get(cell).copied().unwrap_or(F::zero());
     // `ω₀`: `−T·μ_Z`, with `μ_Z` the inverse of the response planes' weight
     // sum, times the relation and opening weights on the response cells.
@@ -188,10 +207,22 @@ fn prove_level(
         input_claim,
     )
     .unwrap();
-    if trim {
+    if trim != Trim::Full {
+        let len = prover.linear.len;
         assert!(
-            prover.linear.len < domain_len,
+            len < domain_len && !len.is_power_of_two(),
             "the trimmed tables stop short"
+        );
+        let reached = match trim {
+            Trim::Relation => relation_end * coefficients,
+            Trim::Opening => live_lanes * coefficients,
+            Trim::Sparse => sparse_end.expect("sparse fixture"),
+            Trim::Full => unreachable!("full tables are not trimmed"),
+        };
+        assert_eq!(
+            len,
+            reached.next_multiple_of(4),
+            "the furthest term sets the tables' extent"
         );
     }
     let mut claim = input_claim;
@@ -236,14 +267,14 @@ fn stage2_rounds_end_at_the_verifier_weights() {
         .iter()
         .any(|level| level.witness_len + FILL_WINDOW <= 1 << level.shape.domain_vars()));
     for level in levels {
-        prove_level(&level, Relation::Reduced, None, false, &mut rng);
-        prove_level(&level, Relation::Factored, None, false, &mut rng);
+        prove_level(&level, Relation::Reduced, None, Trim::Full, &mut rng);
+        prove_level(&level, Relation::Factored, None, Trim::Full, &mut rng);
     }
 }
 
 /// On a level whose response is shifted by a nonzero `T`, the rounds end at
 /// the verifier's weights with the public weight `ω₀` at the bound point,
-/// the relation table reduced and factored.
+/// the relation table reduced and factored, and with trimmed tables.
 #[test]
 fn stage2_rounds_of_a_shifted_level_end_at_the_verifier_weights() {
     let mut rng = StdRng::seed_from_u64(23);
@@ -253,19 +284,28 @@ fn stage2_rounds_of_a_shifted_level_end_at_the_verifier_weights() {
         ProjectedL2Fixture::stored_shifted_planes,
     ));
     assert!(level.shape.response_shift().is_some());
-    prove_level(&level, Relation::Factored, Some(-37), false, &mut rng);
-    prove_level(&level, Relation::Reduced, Some(-37), false, &mut rng);
-    prove_level(&level, Relation::Factored, Some(-37), true, &mut rng);
+    prove_level(&level, Relation::Factored, Some(-37), Trim::Full, &mut rng);
+    prove_level(&level, Relation::Reduced, Some(-37), Trim::Full, &mut rng);
+    prove_level(
+        &level,
+        Relation::Factored,
+        Some(-37),
+        Trim::Sparse,
+        &mut rng,
+    );
 }
 
-/// With every weight short of the domain, the prover's tables stop at an
-/// odd cell and the rounds still end at the verifier's weights, the
-/// relation table reduced and factored.
+/// With every weight short of the domain, the prover's tables stop at the
+/// furthest term's extent padded to four cells, whether a sparse weight,
+/// the relation lanes or the opening sets it, and the rounds still end at
+/// the verifier's weights, the relation table reduced and factored.
 #[test]
 fn stage2_rounds_of_trimmed_tables_end_at_the_verifier_weights() {
     let mut rng = StdRng::seed_from_u64(29);
     for level in [level(4, 2), odd_parts_level(4)] {
-        prove_level(&level, Relation::Factored, None, true, &mut rng);
-        prove_level(&level, Relation::Reduced, None, true, &mut rng);
+        for trim in [Trim::Sparse, Trim::Relation, Trim::Opening] {
+            prove_level(&level, Relation::Factored, None, trim, &mut rng);
+            prove_level(&level, Relation::Reduced, None, trim, &mut rng);
+        }
     }
 }

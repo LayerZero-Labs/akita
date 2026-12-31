@@ -39,9 +39,10 @@ use super::relation_range_image::{PreparedCompressionBinaryTerm, PreparedProverL
 use crate::opaque::relation_weights::{RecomposedSegments, RelationWeightFactorization};
 use crate::opaque::{CompiledStage2Weights, RelationWeightDescription};
 use crate::projected_l2::{
-    add_projection_window, add_square_set_weights, PartCells, ProjectionBoundary,
+    add_projection_window, add_square_set_weights, PartCells, ProjectionBoundary, FILL_WINDOW,
 };
 use crate::sources::witness_coeffs::{CoeffKernel, CoeffView, WitnessCoeffs};
+use akita_algebra::PairFold;
 use akita_error::AkitaError;
 use akita_params::{ProjectedL2Shape, SquareSetCells};
 use akita_projection::transpose::{PreparedTranspose, TransposeEvaluator};
@@ -56,14 +57,13 @@ use rounds::{bind_and_sum, compact_pair_sums, BindOutputs, CompactFold, DenseSum
 use std::ops::Range;
 use std::sync::Arc;
 
-/// Cells per window of the round-0 fill.
-const FILL_WINDOW: usize = 1 << 13;
-
 /// A level's table over its first `len` cells, zero past them. `values`
 /// pads `len` to a multiple of four with zeros, so a bind reads whole
-/// pairs of pairs; `spare` is the previous level's allocation. A level's
-/// domain has at least four cells, so its first bind reads whole pairs of
-/// pairs too.
+/// pairs of pairs; `spare` is the previous level's allocation. The first
+/// level's domain has at least four cells, so its first bind reads whole
+/// pairs of pairs too; the last two levels' padding lies past their one-
+/// and two-cell domains, and only the last bind reads it, as the zeros it
+/// holds.
 struct Table<E> {
     values: Vec<E>,
     spare: Vec<E>,
@@ -263,7 +263,12 @@ where
         };
         let mut public = public_len.map(zeros);
         drop(prepare);
-        let sums = tracing::info_span!("projected_stage2_fill", cells = len).in_scope(|| {
+        let sums = tracing::info_span!(
+            "projected_stage2_fill",
+            cells = len,
+            parts = fill.parts.len()
+        )
+        .in_scope(|| {
             witness.dispatch(RoundZeroFill {
                 fill: &fill,
                 linear: &mut linear,
@@ -390,7 +395,7 @@ where
                 let sums = bind_and_sum(
                     &FieldFold {
                         values: &witness.values,
-                        ctx: E::precompute(challenge),
+                        fold: PairFold::new(challenge),
                     },
                     &self.linear.values,
                     public_in,
@@ -858,7 +863,7 @@ fn add_sparse<E: Field>(weights: &[(usize, E)], start: usize, out: &mut [E]) {
     }
 }
 
-/// One fill worker's cell and witness buffers and transpose evaluators.
+/// One fill Rayon job's cell and witness buffers and transpose evaluators.
 type FillScratch<'p, C, E> = (Vec<C>, Vec<i32>, Vec<TransposeEvaluator<E, &'p Projection>>);
 
 /// The round-0 fill: writes every window of `L` and `ω₀` and sums the
@@ -954,7 +959,7 @@ struct CompactBind<'k, E> {
     next: Option<&'k QuadraticPairs<E>>,
 }
 
-impl<E: Field + Ring + Unreduced + Fold> CoeffKernel for CompactBind<'_, E> {
+impl<E: Field + Ring + Unreduced + Fold + 'static> CoeffKernel for CompactBind<'_, E> {
     type Output = Result<DenseSums<E>, AkitaError>;
 
     fn run<S: CoeffView>(self, view: S) -> Self::Output {

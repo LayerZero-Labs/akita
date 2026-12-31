@@ -188,7 +188,7 @@ pub fn digit_range_session<E>(
     seed: u64,
 ) -> Result<Vec<E>, akita_error::AkitaError>
 where
-    E: Field + jolt_field::Ring + jolt_field::Fold + jolt_field::Unreduced,
+    E: Field + jolt_field::Ring + jolt_field::Fold + jolt_field::Unreduced + 'static,
 {
     use super::{Stage1PublicTransition, Stage1RoundPolynomial, Stage1Step, Stage1Transition};
     let mut state = seed;

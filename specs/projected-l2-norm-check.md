@@ -1118,9 +1118,10 @@ accumulator, through the prover admission.
   witness whose deterministic bound `witness_coeff_abs()` lies in the packed
   range uses the digit-range levels' packed writer, byte for byte. A wider
   bound, admitted only on projected-L2 levels, uses a promoting writer: it
-  writes packed digits until the first value outside the packed range, then
-  widens the prefix to `i16` and continues; it returns `Packed` if it never
-  widened. Every consumer dispatches once per kernel call over the store,
+  writes packed digits until a response whose digit range, checked before it
+  is written, leaves the packed range, then widens the prefix to `i16` and
+  writes that response and every later value there; it returns `Packed` if it
+  never widened. Every consumer dispatches once per kernel call over the store,
   through `WitnessCoeffs::dispatch`, which runs a `CoeffKernel` on the
   store's `CoeffView`; an engine with only a packed path reads
   `WitnessCoeffs::packed()`, a typed error on any other store. Commit, fold,

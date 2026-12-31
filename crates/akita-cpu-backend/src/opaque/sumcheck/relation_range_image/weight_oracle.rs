@@ -48,7 +48,7 @@ impl<E: Field> DenseRelationWeights<E> {
 
     pub(crate) fn bind(&mut self, challenge: E)
     where
-        E: jolt_field::Fold,
+        E: jolt_field::Fold + 'static,
     {
         fold_evals_with_spare(&mut self.evaluations, &mut self.spare, challenge);
         self.live_len = self.live_len.div_ceil(2);

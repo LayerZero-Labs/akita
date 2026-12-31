@@ -4,7 +4,7 @@ use super::super::quadratic::QuadraticRuns;
 use super::*;
 use crate::sources::packed_digits::PackedSignedDigits;
 use crate::sources::witness_coeffs::{CoeffKernel, WitnessCoeffs};
-use jolt_field::{Fold, Prime128Offset6A23801F as F, Zero};
+use jolt_field::{Prime128Offset6A23801F as F, Zero};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
@@ -196,7 +196,7 @@ fn bind_and_sum_folds_and_gathers_the_next_round() {
     let sums = bind_and_sum(
         &FieldFold {
             values: &w,
-            ctx: F::precompute(r),
+            fold: PairFold::new(r),
         },
         &case.linear,
         Some(&public),

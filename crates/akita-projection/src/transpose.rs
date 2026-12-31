@@ -61,20 +61,27 @@
 //! tile.
 //!
 //! **Slab evaluation.** [`PreparedTranspose`] shares the sampled cores,
-//! one top contraction (at most `512 * 2048` elements, 16 MiB), its encoding
-//! in 32-byte carry-free lanes for Q128, Q64 and Q64 Ext2 (32 MiB), and one
-//! cached base-3 index per layer-zero byte (at most `128 * 32768 = 4 MiB`).
-//! A three-layer plan also caches one index per middle-layer byte (at most
-//! `4 * 14 * 56 * 128` bytes, under 0.5 MiB), and a layer-zero radix of at
-//! most 128 caches each column's nonzero rows (under 64 KiB). The cores
-//! themselves use `groups * ceil(c_out / 4) * c_in * radix` bytes per layer,
-//! at most 4 MiB for layer zero and 128 MiB for all upper layers combined.
-//! That gives a shared bound of 185 MiB after preparation. Allow another
-//! 4 MiB if collecting indices into an `Arc` first builds a temporary
-//! vector. On the lane path each worker holds one middle-layer slice of at
-//! most `128 * 4 * 56` lanes (896 KiB), at most 14 lookup tables (36 KiB)
+//! one top contraction (at most `512 * 2048` elements, 16 MiB), and the
+//! layer-zero tables of one path. A field without a lane encoding caches one
+//! base-3 index per layer-zero byte (at most `128 * 32768 = 4 MiB`). Q128,
+//! Q64 and Q64 Ext2 take the lane path: the top contraction's encoding in
+//! 32-byte carry-free lanes (32 MiB), one index per middle-layer byte on a
+//! three-layer plan (at most `4 * 14 * 56 * 128` bytes, under 0.5 MiB), and
+//! for a layer-zero radix of at most 128 each column's nonzero rows (under
+//! 64 KiB), or for a larger one a two-byte table offset per five layer-zero
+//! coefficients of each address (at most `128 * 32768` offsets, 8 MiB). The
+//! cores themselves use `groups * ceil(c_out / 4) * c_in * radix` bytes per
+//! layer, at most 4 MiB for layer zero and 128 MiB for all upper layers
+//! combined. That gives a shared bound of 189 MiB after preparation. Allow
+//! another 4 MiB if collecting indices into an `Arc` first builds a
+//! temporary vector. On the lane path each worker holds one middle-layer
+//! slice of at most `128 * 4 * 56` lanes (896 KiB) and at most 14
+//! middle-layer lookup tables (36 KiB) on a three-layer plan, its layer-zero
+//! tables of 243 entries, one per five outputs of a group (12 tables,
+//! 93 KiB, on a three-layer plan; up to 103 tables, 782 KiB, on a two-layer
+//! Q64 plan of 512 layer-zero outputs, which holds no middle-layer slice),
 //! and one lane accumulator per cell of a run inside one fiber (at most
-//! 1 MiB), under 2 MiB in all. Other fields keep at most 512 fiber weights,
+//! 1 MiB), about 2 MiB in all. Other fields keep at most 512 fiber weights,
 //! 128 lookup tables, an 8 KiB limb tile and, when adding, one element per
 //! cell of a run. An owned [`TransposeEvaluator`] pays the shared storage
 //! cost for each instance.
@@ -156,20 +163,29 @@ struct Tables<F> {
     /// For 2-layer: `w_1` of shape `[g][c_0][r_1]`.
     /// For 3-layer: `w_2` of shape `[g][c_1][r_2]`.
     top_contracted: Vec<F>,
-    l0_indices: Base3Indices,
-    wide: Option<Arc<WideTables>>,
+    layer0: Layer0Path,
+}
+
+/// The layer-zero tables of the path a field's evaluators take.
+enum Layer0Path {
+    /// A field with a lane encoding: its encoded tables.
+    Wide(Arc<WideTables>),
+    /// Any other field: the base-3 index of every layer-zero selector byte.
+    /// All fibers use the same public selectors, so each new boundary needs
+    /// just the 81 distinct signed sums per block.
+    Field(Arc<Base3Indices>),
 }
 
 impl<F: Field + 'static> Tables<F> {
     fn new(projection: &Projection, lambda: &[F]) -> Result<Self, AkitaError> {
         let top_contracted = prepare_top(projection, lambda)?;
+        let layer0 = match WideTables::new(projection, &top_contracted) {
+            Some(wide) => Layer0Path::Wide(Arc::new(wide)),
+            None => Layer0Path::Field(Arc::new(Base3Indices::new(&projection.cores()[0].bytes))),
+        };
         Ok(Self {
-            wide: WideTables::new(projection, &top_contracted).map(Arc::new),
             top_contracted,
-            // All fibers use the same public selectors. Convert them once so
-            // each new boundary needs just the 81 distinct signed sums per
-            // block.
-            l0_indices: Base3Indices::new(&projection.cores()[0].bytes),
+            layer0,
         })
     }
 }
@@ -181,6 +197,8 @@ enum Scratch<F: Field + 'static> {
 }
 
 struct FieldScratch<F: Field + 'static> {
+    /// The shared layer-zero indices of the evaluator's tables.
+    indices: Arc<Base3Indices>,
     fiber_weights: Vec<F>,
     /// For 3-layer: cached `a_2` index currently expanded into `cached_w1_slice`.
     cached_a2: Option<usize>,
@@ -274,15 +292,6 @@ impl<F: Field + 'static, P: Borrow<Projection>> PreparedTranspose<F, P> {
         self.projection.borrow()
     }
 
-    /// `2^ν / r_top`, the cells that share one top-layer address. An
-    /// evaluator caches the upper layers' weights of the block it last
-    /// read, so a worker given whole blocks derives them once per block.
-    #[must_use]
-    pub fn top_block_len(&self) -> usize {
-        let plan = self.projection().plan();
-        plan.domain_len() / plan.radices().last().copied().unwrap_or(1)
-    }
-
     /// Create mutable worker scratch space borrowing the shared weights.
     pub fn evaluator(&self) -> TransposeEvaluator<F, &Projection> {
         TransposeEvaluator::with_tables(self.projection.borrow(), Arc::clone(&self.tables))
@@ -342,25 +351,24 @@ impl<F: Field + 'static> FieldScratch<F> {
     fn fiber<const ADD: bool>(
         &mut self,
         cores: &[TernaryCore],
-        tables: &Tables<F>,
+        top_contracted: &[F],
         fiber: usize,
         first: usize,
         out: &mut [F],
     ) {
-        self.prepare_fiber_luts(cores, &tables.top_contracted, fiber);
+        self.prepare_fiber_luts(cores, top_contracted, fiber);
         let r0 = cores[0].radix;
         if ADD {
             let mut tile = std::mem::take(&mut self.tile);
             tile.resize(out.len(), F::zero());
             self.cached_l0_luts
-                .contract(&tables.l0_indices, r0, first, &mut tile);
+                .contract(&self.indices, r0, first, &mut tile);
             for (slot, &value) in out.iter_mut().zip(&tile) {
                 *slot += value;
             }
             self.tile = tile;
         } else {
-            self.cached_l0_luts
-                .contract(&tables.l0_indices, r0, first, out);
+            self.cached_l0_luts.contract(&self.indices, r0, first, out);
         }
     }
 }
@@ -373,17 +381,17 @@ impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
     }
 
     fn with_tables(projection: P, tables: Arc<Tables<F>>) -> Self {
-        let scratch = if let Some(wide) = &tables.wide {
-            Scratch::Wide(WideScratch::new(Arc::clone(wide)))
-        } else {
-            Scratch::Field(FieldScratch {
+        let scratch = match &tables.layer0 {
+            Layer0Path::Wide(wide) => Scratch::Wide(WideScratch::new(Arc::clone(wide))),
+            Layer0Path::Field(indices) => Scratch::Field(FieldScratch {
+                indices: Arc::clone(indices),
                 fiber_weights: Vec::new(),
                 cached_a2: None,
                 cached_w1_slice: Vec::new(),
                 cached_fiber: None,
                 cached_l0_luts: SelectorLuts::new(),
                 tile: Vec::new(),
-            })
+            }),
         };
         Self {
             projection,
@@ -441,9 +449,11 @@ impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
             let run = &mut out[written..written + take];
             match &mut self.scratch {
                 Scratch::Wide(scratch) => {
-                    scratch.fiber::<F, ADD>(cores, &tables.l0_indices, fiber, first, run);
+                    scratch.fiber::<F, ADD>(cores, fiber, first, run);
                 }
-                Scratch::Field(scratch) => scratch.fiber::<ADD>(cores, tables, fiber, first, run),
+                Scratch::Field(scratch) => {
+                    scratch.fiber::<ADD>(cores, &tables.top_contracted, fiber, first, run);
+                }
             }
             written += take;
         }

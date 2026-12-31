@@ -2,6 +2,7 @@
 
 #[cfg(feature = "parallel")]
 use super::eq_poly::EqPolynomial;
+use crate::pair_fold::PairFold;
 use crate::Field;
 use akita_error::AkitaError;
 #[allow(unused_imports)]
@@ -81,7 +82,7 @@ fn multilinear_eval_ref<E: Field>(evals: &[E], point: &[E]) -> E {
 ///
 /// Panics if the evaluation prefix is empty. This is a prover-only helper where
 /// the caller guarantees a nonempty live domain.
-pub fn fold_evals_in_place<E: Fold>(evals: &mut Vec<E>, r: E) {
+pub fn fold_evals_in_place<E: Fold + 'static>(evals: &mut Vec<E>, r: E) {
     fold_evals_with_spare(evals, &mut Vec::new(), r);
 }
 
@@ -98,10 +99,13 @@ pub fn fold_evals_in_place<E: Fold>(evals: &mut Vec<E>, r: E) {
 ///
 /// Panics if the evaluation prefix is empty.
 #[tracing::instrument(skip_all, name = "fold_evals_in_place")]
-pub fn fold_evals_with_spare<E: Fold>(evals: &mut Vec<E>, spare: &mut Vec<E>, r: E) {
+pub fn fold_evals_with_spare<E: Fold + 'static>(evals: &mut Vec<E>, spare: &mut Vec<E>, r: E) {
     assert!(!evals.is_empty(), "evaluation prefix must be nonempty");
     let next_len = evals.len().div_ceil(2);
-    let ctx = E::precompute(r);
+    let pairs = evals.len() / 2;
+    let fold = PairFold::new(r);
+    // An odd table's last output folds its final entry with the padding.
+    let last = (evals.len() % 2 == 1).then(|| fold.fold(evals[2 * pairs], E::zero()));
 
     // A parallel in-place loop races because output `i` can clobber an input
     // needed by an earlier output. Large tables therefore use one parallel
@@ -114,34 +118,49 @@ pub fn fold_evals_with_spare<E: Fold>(evals: &mut Vec<E>, spare: &mut Vec<E>, r:
         const PAR_FOLD_THRESHOLD: usize = 1 << 12;
         if next_len >= PAR_FOLD_THRESHOLD {
             let source: &[E] = evals;
-            (0..next_len)
-                .into_par_iter()
-                .with_min_len(crate::round_grain::ROUND_TASK_MIN_ITEMS)
-                .map(|target| {
-                    let source_index = 2 * target;
-                    let left = source[source_index];
-                    let right = source
-                        .get(source_index + 1)
-                        .copied()
-                        .unwrap_or_else(E::zero);
-                    E::fold_one(&ctx, left, right)
-                })
-                .collect_into_vec(spare);
+            spare.clear();
+            spare.reserve(next_len);
+            spare.spare_capacity_mut()[..next_len]
+                .par_chunks_mut(crate::round_grain::ROUND_TASK_MIN_ITEMS)
+                .enumerate()
+                .for_each(|(task, out)| {
+                    for slot in out.iter_mut() {
+                        slot.write(E::zero());
+                    }
+                    // SAFETY: every slot of `out` was written above.
+                    let out = unsafe { &mut *(core::ptr::from_mut(out) as *mut [E]) };
+                    let start = task * crate::round_grain::ROUND_TASK_MIN_ITEMS;
+                    let full = out.len().min(pairs - start);
+                    fold.fold_pairs(&source[2 * start..], &mut out[..full]);
+                    if let (Some(slot), Some(last)) = (out.get_mut(full), last) {
+                        *slot = last;
+                    }
+                });
+            // SAFETY: the tasks above wrote all `next_len` outputs.
+            unsafe { spare.set_len(next_len) };
             std::mem::swap(evals, spare);
             spare.clear();
             return;
         }
     }
 
-    for target in 0..next_len {
-        let source = 2 * target;
-        let left = evals[source];
-        let right = evals.get(source + 1).copied().unwrap_or_else(E::zero);
-        evals[target] = E::fold_one(&ctx, left, right);
+    // In place in blocks: block outputs `start..start + n` overwrite cells
+    // that no later block reads.
+    let mut block = [E::zero(); FOLD_BLOCK];
+    for start in (0..pairs).step_by(FOLD_BLOCK) {
+        let block = &mut block[..FOLD_BLOCK.min(pairs - start)];
+        fold.fold_pairs(&evals[2 * start..], block);
+        evals[start..start + block.len()].copy_from_slice(block);
+    }
+    if let Some(last) = last {
+        evals[pairs] = last;
     }
     evals.truncate(next_len);
     release_fold_spare(evals, spare);
 }
+
+/// Outputs per block of an in-place fold.
+const FOLD_BLOCK: usize = 64;
 
 /// Release the spare of a table that no longer folds on the pool, and the
 /// table's unused capacity with it. A table that never had a spare is left
@@ -165,18 +184,40 @@ pub fn trim_trailing_zeros<E: Field>(coeffs: &mut Vec<E>) {
 #[cfg(test)]
 mod fold_tests {
     use super::{fold_evals_in_place, fold_evals_with_spare};
+    use crate::Field;
     use jolt_field::{Prime64Offset59, Ring, Zero};
 
     type F = Prime64Offset59;
 
-    fn folded_into_a_new_table(evals: &[F], challenge: F) -> Vec<F> {
+    fn folded_into_a_new_table<E: Field>(evals: &[E], challenge: E) -> Vec<E> {
         (0..evals.len().div_ceil(2))
             .map(|target| {
                 let left = evals[2 * target];
-                let right = evals.get(2 * target + 1).copied().unwrap_or_else(F::zero);
+                let right = evals.get(2 * target + 1).copied().unwrap_or_else(E::zero);
                 left + challenge * (right - left)
             })
             .collect()
+    }
+
+    /// The Fp128 kernel of [`crate::PairFold`], in place and pooled, on
+    /// even and odd tables whose pair counts are not whole vector blocks.
+    #[test]
+    fn fp128_fold_matches_a_new_table_in_place_and_pooled() {
+        type G = jolt_field::Prime128Offset6A23801F;
+        let challenge = G::from_u128(0x1234_5678_9abc_def0_0fed_cba9_8765_4321);
+        for len in [1, 2, 3, 17, 130, 8191, 8192, 8193, 16385, 24577] {
+            let original = (0..len)
+                .map(|index| {
+                    G::from_u128((index as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c) | 1)
+                })
+                .collect::<Vec<_>>();
+            let expected = folded_into_a_new_table(&original, challenge);
+            let mut actual = original;
+
+            fold_evals_with_spare(&mut actual, &mut Vec::new(), challenge);
+
+            assert_eq!(actual, expected, "length {len}");
+        }
     }
 
     #[test]
