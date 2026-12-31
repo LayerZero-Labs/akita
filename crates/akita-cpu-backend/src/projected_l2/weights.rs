@@ -9,7 +9,7 @@
 //! wherever a pair of bound cells lies wholly inside `P_j`, `χ̃_{P_j} = 1`
 //! and the product equals the extension of `χ_{P_j}·v_j`; wholly outside,
 //! both vanish. The prover therefore adds `ρ_{Π,j}·v_j` on `P_j` to its
-//! dense linear table ([`add_projection_weights`]) and corrects the few
+//! dense linear table ([`add_projection_window`]) and corrects the few
 //! pairs that straddle a boundary of `P_j`
 //! ([`ProjectionBoundary`](super::ProjectionBoundary)). The round messages
 //! are those of the two-table product.
@@ -17,7 +17,7 @@
 use super::PartCells;
 use akita_error::AkitaError;
 use akita_params::ProjectedL2Shape;
-use akita_projection::transpose::{PreparedTranspose, TransposeEvaluator};
+use akita_projection::transpose::TransposeEvaluator;
 use akita_projection::Projection;
 use jolt_field::solinas::parallel::*;
 use jolt_field::Field;
@@ -73,30 +73,30 @@ pub fn add_square_set_weights<E: Field>(
 }
 
 /// Add `(Πᵀλ)[x]` to `out[x − start]` for every cell `x` of `part` in the
-/// window `start..start + out.len()`, for the projection and `λ` of
-/// `prepared`.
+/// window `start..start + out.len()`, for the projection and `λ` of the
+/// [`PreparedTranspose`] whose worker `evaluator` is.
 ///
 /// This adds the merged form `χ_{P_j}·v_j` of a part's Stage 2 product term
 /// to a dense linear-weight table: `Πᵀλ` is linear in `λ`, so a caller folds
 /// `ρ_{Π,j}` into `λ`. The merged table differs from the product of the
 /// separate multilinear extensions only on pairs that straddle a boundary
 /// of `P_j`, which [`ProjectionBoundary`](super::ProjectionBoundary)
-/// corrects. Workers take whole top-layer blocks, so each contracts the
-/// upper layers once per block, and no cell outside `P_j` is evaluated.
+/// corrects. No cell outside `P_j` is evaluated. An evaluator keeps the
+/// upper layers' contraction of the last top-layer block it read, so a
+/// worker that adds consecutive windows of one block contracts them once.
 ///
 /// # Errors
 ///
 /// Returns [`AkitaError::InvalidInput`] when the part and the projection
 /// have different domains, and [`AkitaError::InvalidSize`] when the window
 /// ends past the domain.
-pub fn add_projection_weights<E: Field + 'static, P: Borrow<Projection> + Sync>(
-    prepared: &PreparedTranspose<E, P>,
+pub fn add_projection_window<E: Field + 'static, P: Borrow<Projection>>(
+    evaluator: &mut TransposeEvaluator<E, P>,
     part: &PartCells,
     start: usize,
     out: &mut [E],
 ) -> Result<(), AkitaError> {
-    let plan = prepared.projection().plan();
-    let domain_len = plan.domain_len();
+    let domain_len = evaluator.projection().plan().domain_len();
     if part.domain_len() != domain_len {
         return Err(AkitaError::InvalidInput(format!(
             "a part of a {}-cell domain under a {domain_len}-cell projection",
@@ -110,38 +110,8 @@ pub fn add_projection_weights<E: Field + 'static, P: Borrow<Projection> + Sync>(
             expected: domain_len,
             actual: start.saturating_add(out.len()),
         })?;
-    let block = prepared.top_block_len();
-    let mut slabs = Vec::with_capacity((end - start).div_ceil(block) + 1);
-    let mut rest = out;
-    let mut slab_start = start;
-    while !rest.is_empty() {
-        let len = (block - slab_start % block).min(rest.len());
-        let (slab, tail) = rest.split_at_mut(len);
-        if part.overlaps(slab_start..slab_start + len) {
-            slabs.push((slab_start, slab));
-        }
-        rest = tail;
-        slab_start += len;
-    }
-    let add = |evaluator: &mut TransposeEvaluator<E, &Projection>,
-               (slab_start, slab): (usize, &mut [E])| {
-        part.within(slab_start..slab_start + slab.len())
-            .try_for_each(|run| {
-                let cells = &mut slab[run.start - slab_start..run.end - slab_start];
-                evaluator.add_slab(run.start, cells)
-            })
-    };
-    #[cfg(feature = "parallel")]
-    {
-        slabs
-            .into_par_iter()
-            .try_for_each_init(|| prepared.evaluator(), add)
-    }
-    #[cfg(not(feature = "parallel"))]
-    {
-        let mut evaluator = prepared.evaluator();
-        slabs
-            .into_iter()
-            .try_for_each(|slab| add(&mut evaluator, slab))
-    }
+    part.within(start..end).try_for_each(|run| {
+        let cells = &mut out[run.start - start..run.end - start];
+        evaluator.add_slab(run.start, cells)
+    })
 }
