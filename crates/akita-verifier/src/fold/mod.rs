@@ -247,7 +247,6 @@ where
             claim: relation.claim,
             weights: &rs.relation_matrix_evaluator,
             alpha: rs.alpha,
-            field: std::marker::PhantomData,
         },
         opening: opening_semantics,
         response_norm,

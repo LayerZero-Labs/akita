@@ -83,8 +83,9 @@ pub(super) enum PreparedScan<'a, E> {
 ///
 /// Every scan of the batch reads its rings of a window while the window is
 /// in the core's cache, so a scan whose footprint another scan of the batch
-/// already covers reads it from the cache instead of memory. Field sizes and
-/// base ring dimensions are powers of two, so every scan's rings tile the
+/// already covers reads it from the cache instead of memory. A window holds
+/// the largest power of two of field elements that fits ([`scan_window_fields`]),
+/// so the rings of every power-of-two base ring dimension up to it tile the
 /// windows.
 const SCAN_WINDOW_BYTES: usize = 1 << 18;
 
@@ -257,7 +258,7 @@ where
 ///
 /// The count is rounded down to a power of two, so the windows tile every
 /// power-of-two base ring dimension up to it whatever the field's size.
-fn scan_window_fields<F>() -> usize {
+pub(super) fn scan_window_fields<F>() -> usize {
     let fields = (SCAN_WINDOW_BYTES / std::mem::size_of::<F>().max(1)).max(1);
     1 << fields.ilog2()
 }
@@ -303,11 +304,11 @@ pub(super) fn evaluate_windows<E: Field>(
                 let base_d = scan.base_ring_dim();
                 let lo = lo_field / base_d;
                 let hi = (lo + window_fields / base_d).min(scan.rings());
-                let mut job = lo;
-                while job < hi {
-                    let job_hi = job.saturating_add(SETUP_SCAN_JOB_RINGS).min(hi);
-                    *sum = *sum + scan.evaluate_rings(job, job_hi)?;
-                    job = job_hi;
+                let mut range_lo = lo;
+                while range_lo < hi {
+                    let range_hi = range_lo.saturating_add(SETUP_SCAN_JOB_RINGS).min(hi);
+                    *sum = *sum + scan.evaluate_rings(range_lo, range_hi)?;
+                    range_lo = range_hi;
                 }
             }
             Ok(acc)

@@ -202,9 +202,9 @@ impl<E: Field, V: Clone> NormCheckReplay<E, V> {
 /// `ω₀(r) + ω₁(r)·w + ω₂(r)·w(w+1)` ([`RelationSumcheckWeights`]):
 /// [`Self::weights_at`] evaluates each term at the Stage 2 point `r`, and
 /// [`RelationSumcheckTermWeights::accumulate`] sums the terms.
-pub(crate) struct RelationSumcheckTerms<'a, F: Field, E: Field, V = E> {
+pub(crate) struct RelationSumcheckTerms<'a, E: Field, V = E> {
     pub(crate) norm_check: NormCheckTerms<'a, E, V>,
-    pub(crate) relation: RelationTerm<'a, F, E>,
+    pub(crate) relation: RelationTerm<'a, E>,
     pub(crate) opening: Stage2OpeningSemantics<'a, E, V>,
     pub(crate) response_norm: Option<ResponseNormTerm<E>>,
     pub(crate) compression: Option<CompressionTerms<'a, E>>,
@@ -215,12 +215,10 @@ pub(crate) struct RelationSumcheckTerms<'a, F: Field, E: Field, V = E> {
 
 /// The ring relation's Stage 2 term, compressed RHS included: its claim and
 /// the prepared relation rows the verifier evaluates its weight from.
-pub(crate) struct RelationTerm<'a, F: Field, E: Field> {
+pub(crate) struct RelationTerm<'a, E: Field> {
     pub(crate) claim: E,
     pub(crate) weights: &'a RelationMatrixEvaluator<E>,
     pub(crate) alpha: E,
-    /// The base field the rows' setup is over.
-    pub(crate) field: std::marker::PhantomData<F>,
 }
 
 /// Where the relation term's weight at the Stage 2 point comes from.
@@ -405,16 +403,13 @@ impl<E: Field> RelationSumcheckTermWeights<E> {
     }
 }
 
-impl<F, E, V> RelationSumcheckTerms<'_, F, E, V>
-where
-    F: Field + CanonicalEncoding,
-    E: ExtField<F> + FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
-{
+impl<E: Field, V> RelationSumcheckTerms<'_, E, V> {
     /// The Stage 2 input claim in the claim algebra of `G`. The compression
     /// binary check claims zero.
-    pub(crate) fn input_claim<G>(&self) -> V
+    pub(crate) fn input_claim<F, G>(&self) -> V
     where
-        E: ChallengeCodec,
+        F: Field + CanonicalEncoding,
+        E: ExtField<F> + ChallengeCodec,
         G: ClaimReplay<F, E, Claim = V>,
     {
         let claim = G::add(
@@ -431,19 +426,19 @@ where
     }
 }
 
-impl<F, E, V: Sync> RelationSumcheckTerms<'_, F, E, V>
-where
-    F: Field + CanonicalEncoding,
-    E: ExtField<F> + FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
-{
+impl<E: Field, V: Sync> RelationSumcheckTerms<'_, E, V> {
     /// Each term's weights at the Stage 2 point `point`.
     #[tracing::instrument(skip_all, name = "stage2_expected_output_claim")]
-    pub(crate) fn weights_at(
+    pub(crate) fn weights_at<F>(
         &self,
         setup: &AkitaExpandedSetup<F>,
         relation_weight: RelationWeightSource<E>,
         point: &[E],
-    ) -> Result<(RelationSumcheckTermWeights<E>, Option<SetupScanTerm<E>>), AkitaError> {
+    ) -> Result<(RelationSumcheckTermWeights<E>, Option<SetupScanTerm<E>>), AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: ExtField<F> + FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
+    {
         let relation_is_reduced =
             Stage2RelationWeights::<F, E>::is_reduced_evaluation(self.relation.weights);
         let scales = &self.shift_scales;
@@ -661,7 +656,7 @@ pub(crate) struct Stage2Output<E: Field, V = E> {
 pub(crate) fn replay_stage2<F, E, G: ClaimReplay<F, E>>(
     grinding: &mut G,
     level: u32,
-    terms: &RelationSumcheckTerms<'_, F, E, G::Claim>,
+    terms: &RelationSumcheckTerms<'_, E, G::Claim>,
     shape: akita_sumcheck::SumcheckShape,
 ) -> Result<Stage2RoundReplay<E, G::Claim>, AkitaError>
 where
@@ -678,7 +673,7 @@ where
             degree: shape.degree_bound(),
             format: SumcheckFormat::Compressed,
         },
-        terms.input_claim::<G>(),
+        terms.input_claim::<F, G>(),
     )?;
     let witness_eval = grinding.witness_eval(level)?;
     Ok(Stage2RoundReplay {
@@ -693,7 +688,7 @@ pub(crate) fn validate_stage2_replay<F, E, G: ClaimReplay<F, E>>(
     setup: &AkitaVerifierSetup<F>,
     rs: &RingSwitchVerifyOutput<E>,
     setup_claim: Option<E>,
-    terms: &RelationSumcheckTerms<'_, F, E, G::Claim>,
+    terms: &RelationSumcheckTerms<'_, E, G::Claim>,
     replay: Stage2RoundReplay<E, G::Claim>,
     fold_setup: FoldSetup<'_, '_, E>,
     setup_checks: &mut PendingSetupChecks<E>,
@@ -957,38 +952,22 @@ mod compressed_reduced_tests;
 #[cfg(test)]
 mod setup_check_tests {
     use super::*;
-    use crate::setup_contribution::tests::{finalize_test_plan, test_group_plan, test_scalar};
+    use crate::setup_contribution::tests::batched_scan::synthetic_scan;
+    use crate::setup_contribution::tests::test_scalar;
     use crate::setup_contribution::ScanSplit;
     use akita_params::{CommitmentRingDims, FlatMatrix};
     use akita_types::AkitaSetupDescriptor;
     use jolt_field::{One, Prime128Offset6A23801F as F, Zero};
 
     fn scan(seed: u128) -> crate::setup_contribution::DirectScan<F> {
-        let (group, weights) = test_group_plan(
-            0..17,
-            8,
-            6,
-            2,
-            2,
-            (0..17).map(|i| test_scalar(seed + i as u128)).collect(),
-            (0..8)
-                .map(|i| test_scalar(seed + 100 + i as u128))
-                .collect(),
-            (0..6)
-                .map(|i| test_scalar(seed + 200 + i as u128))
-                .collect(),
-            vec![test_scalar(seed + 301), test_scalar(seed + 303)],
-            vec![test_scalar(seed + 307), test_scalar(seed + 311)],
-        );
-        finalize_test_plan(
-            2,
+        synthetic_scan(
             17,
-            vec![(group, weights)],
             CommitmentRingDims {
                 inner: 128,
                 outer: 64,
                 opening: 64,
             },
+            seed,
         )
     }
 

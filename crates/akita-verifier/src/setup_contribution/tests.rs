@@ -16,6 +16,7 @@ use akita_types::{
 use jolt_field::{CanonicalEncoding, One, Prime128Offset6A23801F, Zero};
 
 mod address_spans;
+pub(crate) mod batched_scan;
 mod delayed_scan;
 mod direct_evaluation_regressions;
 mod fused_scan;
@@ -429,7 +430,7 @@ fn lifted_test_scan(plan: SetupContributionPlan<F>) -> DirectScan<F> {
     )
     .expect("lifted test scan")
 }
-pub(crate) fn finalize_test_plan<E: Field>(
+fn finalize_test_plan<E: Field>(
     d_rows: usize,
     d_physical_cols: usize,
     groups: Vec<(SetupContributionGroupPlan<E>, DirectScanWeights<E>)>,
@@ -454,7 +455,7 @@ pub(crate) fn finalize_test_plan<E: Field>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn test_group_plan<E: Field>(
+fn test_group_plan<E: Field>(
     d_col_range: std::ops::Range<usize>,
     t_cols: usize,
     z_cols: usize,

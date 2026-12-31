@@ -943,6 +943,7 @@ const PROFILE_ALL_MODES: &[ProfileMode] = &[
             log, "onehot_fp128", 24, 1, allow_legacy_relation_mode=True
         )
         self.assertEqual(summary["verify_single_total_s"], 0.020)
+        self.assertEqual(summary["verify_single_akita_s"], 0.020)
 
     def test_terminal_fold_reports_its_full_geometry(self) -> None:
         from scripts.profile_bench_report import (

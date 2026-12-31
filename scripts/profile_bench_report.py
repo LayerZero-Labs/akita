@@ -1020,13 +1020,11 @@ def extract_summary(
             fold_response_nonces[level] = accepted_nonce
         elif "verify repeats" in line and kvs.get("label") == mode:
             # Repeated verifications report their median after the samples,
-            # so it replaces the last sample.
-            key = (
-                "verify_single_total_s"
-                if kvs.get("verify_mode") == "single threaded"
-                else "verify_total_s"
-            )
-            summary[key] = float(kvs["median_s"])
+            # so it replaces the last sample in both timings of that pool.
+            single = kvs.get("verify_mode") == "single threaded"
+            median = float(kvs["median_s"])
+            summary["verify_single_total_s" if single else "verify_total_s"] = median
+            summary["verify_single_akita_s" if single else "verify_akita_s"] = median
         elif "verify single threaded OK" in line and kvs.get("label") == mode:
             summary["verify_single_total_s"] = float(kvs["elapsed_s"])
         elif (

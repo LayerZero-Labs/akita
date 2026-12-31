@@ -12,6 +12,10 @@ static ELAPSED_NANOS: [[AtomicU64; PHASE_COUNT]; MODE_COUNT] =
     [const { [const { AtomicU64::new(0) }; PHASE_COUNT] }; MODE_COUNT];
 static CALLS: [[AtomicU64; PHASE_COUNT]; MODE_COUNT] =
     [const { [const { AtomicU64::new(0) }; PHASE_COUNT] }; MODE_COUNT];
+/// The one setup-scan pass after the last level, which spans levels of both
+/// relation modes and so has no mode slot.
+static BATCH_ELAPSED_NANOS: AtomicU64 = AtomicU64::new(0);
+static BATCH_CALLS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,19 +25,19 @@ enum TimedRelationPhase {
     SetupScan,
     QuotientTail,
     CompleteStage2,
-    /// The one pass that evaluates every recorded level's setup scan after
-    /// the last level, outside every Stage-2 span; it has no relation mode.
-    SetupScanBatch,
 }
 
+/// Span of the one pass that evaluates every recorded level's setup scan
+/// after the last level, outside every Stage-2 span.
+const SETUP_SCAN_BATCH_SPAN: &str = "setup_scan_batch";
+
 impl TimedRelationPhase {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 5] = [
         Self::CoefficientFunctionalPreparation,
         Self::StructuredGroups,
         Self::SetupScan,
         Self::QuotientTail,
         Self::CompleteStage2,
-        Self::SetupScanBatch,
     ];
 
     const fn index(self) -> usize {
@@ -43,7 +47,6 @@ impl TimedRelationPhase {
             Self::SetupScan => 2,
             Self::QuotientTail => 3,
             Self::CompleteStage2 => 4,
-            Self::SetupScanBatch => 5,
         }
     }
 
@@ -54,7 +57,6 @@ impl TimedRelationPhase {
             Self::SetupScan => "relation_setup_scan",
             Self::QuotientTail => "relation_quotient_tail",
             Self::CompleteStage2 => "stage2_verifier",
-            Self::SetupScanBatch => "setup_scan_batch",
         }
     }
 
@@ -65,7 +67,6 @@ impl TimedRelationPhase {
             Self::SetupScan => "setup_scan",
             Self::QuotientTail => "quotient_tail",
             Self::CompleteStage2 => "complete_stage2",
-            Self::SetupScanBatch => "setup_scan_batch",
         }
     }
 
@@ -80,13 +81,10 @@ impl TimedRelationPhase {
 enum TimedRelationMode {
     Quotient,
     Reduced,
-    /// The slot of [`TimedRelationPhase::SetupScanBatch`], which spans every
-    /// level of both modes.
-    AllLevels,
 }
 
 impl TimedRelationMode {
-    const ALL: [Self; 3] = [Self::Quotient, Self::Reduced, Self::AllLevels];
+    const ALL: [Self; 2] = [Self::Quotient, Self::Reduced];
 
     const fn from_reduced(reduced: bool) -> Self {
         if reduced {
@@ -100,7 +98,6 @@ impl TimedRelationMode {
         match self {
             Self::Quotient => 0,
             Self::Reduced => 1,
-            Self::AllLevels => 2,
         }
     }
 
@@ -108,7 +105,6 @@ impl TimedRelationMode {
         match self {
             Self::Quotient => "quotient",
             Self::Reduced => "reduced",
-            Self::AllLevels => "all_levels",
         }
     }
 }
@@ -124,6 +120,9 @@ impl Visit for RelationModeVisitor {
 
     fn record_debug(&mut self, _field: &tracing::field::Field, _value: &dyn std::fmt::Debug) {}
 }
+
+/// When the setup-scan pass's span was entered.
+struct BatchStart(Instant);
 
 struct PhaseStart {
     started: Instant,
@@ -155,16 +154,17 @@ where
         let Some(span) = context.span(id) else {
             return;
         };
+        if span.metadata().name() == SETUP_SCAN_BATCH_SPAN {
+            span.extensions_mut().insert(BatchStart(Instant::now()));
+            return;
+        }
         let Some(phase) = TimedRelationPhase::from_span_name(span.metadata().name()) else {
             return;
         };
-        let mode = if phase == TimedRelationPhase::SetupScanBatch {
-            Some(TimedRelationMode::AllLevels)
-        } else {
-            span.scope()
-                .from_root()
-                .find_map(|ancestor| ancestor.extensions().get::<TimedRelationMode>().copied())
-        };
+        let mode = span
+            .scope()
+            .from_root()
+            .find_map(|ancestor| ancestor.extensions().get::<TimedRelationMode>().copied());
         if let Some(mode) = mode {
             span.extensions_mut().insert(PhaseStart {
                 started: Instant::now(),
@@ -181,6 +181,12 @@ where
         let Some(span) = context.span(id) else {
             return;
         };
+        if let Some(BatchStart(started)) = span.extensions_mut().remove::<BatchStart>() {
+            let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            BATCH_ELAPSED_NANOS.fetch_add(elapsed, Ordering::Relaxed);
+            BATCH_CALLS.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let start = span.extensions_mut().remove::<PhaseStart>();
         if let Some(PhaseStart {
             started,
@@ -212,6 +218,8 @@ impl Drop for ActiveCapture {
 }
 
 fn reset() {
+    BATCH_ELAPSED_NANOS.store(0, Ordering::Relaxed);
+    BATCH_CALLS.store(0, Ordering::Relaxed);
     for counters in [&ELAPSED_NANOS, &CALLS] {
         for mode in counters {
             for counter in mode {
@@ -245,6 +253,15 @@ fn measurements() -> Vec<PhaseMeasurement> {
             });
         }
     }
+    let batch_calls = BATCH_CALLS.load(Ordering::Relaxed);
+    if batch_calls != 0 {
+        measurements.push(PhaseMeasurement {
+            relation_mode: "all_levels",
+            phase: SETUP_SCAN_BATCH_SPAN,
+            calls: batch_calls,
+            elapsed_nanos: BATCH_ELAPSED_NANOS.load(Ordering::Relaxed),
+        });
+    }
     measurements
 }
 
@@ -252,7 +269,7 @@ fn validate_complete_phase_counts() {
     let calls = |mode: TimedRelationMode, phase: TimedRelationPhase| {
         CALLS[mode.index()][phase.index()].load(Ordering::Relaxed)
     };
-    for mode in [TimedRelationMode::Quotient, TimedRelationMode::Reduced] {
+    for mode in TimedRelationMode::ALL {
         let complete = calls(mode, TimedRelationPhase::CompleteStage2);
         for phase in [
             TimedRelationPhase::CoefficientFunctionalPreparation,
@@ -276,7 +293,6 @@ fn validate_complete_phase_counts() {
                 quotient_tail, 0,
                 "reduced evaluation must not execute a quotient tail",
             ),
-            TimedRelationMode::AllLevels => {}
         }
     }
 }
