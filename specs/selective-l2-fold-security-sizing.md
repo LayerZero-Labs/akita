@@ -475,9 +475,10 @@ The constructor, schedule validation, prover, verifier, and proof-size code use
 the same equality. A layout cannot change the A width while retaining an old
 norm-proof length.
 
-The recursive L2 path currently applies to one scalar opening claim, one chunk,
-one committed group, and no incoming setup prefix. These restrictions
-match the candidate eligibility rule.
+For both opening methods, a recursive L2 fold must satisfy the
+[L2 eligibility conditions](#l2-eligibility). From level 3 onward, the
+entire fold must open one group with one polynomial in one chunk, consume
+no setup prefix, and use a fold basis of at least 8.
 
 ### Direct shape
 

@@ -164,15 +164,18 @@ The verifier rejects any return to quotient lifting. A reduced packing fold
 checks the consistency kernel at the subring dimension and the A kernel
 at the A-ring dimension.
 
-For an L2 packing fold, the verifier checks the entire opening occurrence
-before drawing challenges. It requires level 3 or later, one group, one
-polynomial, one chunk, no setup prefix, and a fold basis of at least 8.
-It checks the stored challenge family at subring dimension 64 or 128
-and replays the corresponding operator-norm rejection from the
-transcript. The schedule fixes the sparse challenge family and both the true
-subset threshold and strict integer threshold. A challenge is accepted only
-when the integer interval calculation proves that every spectral magnitude is
-within the strict threshold.
+For an L2 fold of either opening method, the verifier checks the entire
+opening occurrence before drawing challenges. It requires level 3 or later,
+one group, one polynomial, one chunk, no setup prefix, and a fold basis
+of at least 8. The challenge dimension $s$ is the subring dimension for
+packing and $d_A$ for evaluation trace.
+
+The verifier checks the stored family at $s=64$ or $128$ and replays the
+corresponding operator-norm filter from the transcript. The schedule fixes
+the sparse family, the certified subset threshold, and the strict integer
+threshold. The verifier accepts a challenge only when the integer interval
+calculation proves that every spectral magnitude is within the strict
+threshold.
 
 Root replay reads each commitment group's point directly from
 `PolynomialGroupClaims`.

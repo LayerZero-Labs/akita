@@ -1,4 +1,4 @@
-use crate::{FoldChallengeDrawDomain, FoldChallengeFamily, FoldDraw, SparseChallengeConfig};
+use crate::{FoldChallengeFamily, FoldDraw, PackingChallengeRoute};
 use akita_error::AkitaError;
 use jolt_field::{Prime128Offset6A23801F as F, Ring};
 struct Message(Vec<u8>);
@@ -12,20 +12,6 @@ impl FoldDraw for Message {
         decode(&self.0[1..])
     }
 }
-fn family() -> FoldChallengeFamily {
-    FoldChallengeFamily::new(
-        FoldChallengeDrawDomain::SubringCoefficientPacking {
-            challenge_subring_dimension: 64,
-        },
-        64,
-        SparseChallengeConfig {
-            count_pm1: 31,
-            count_pm2: 10,
-        },
-        None,
-    )
-    .unwrap()
-}
 fn message() -> Message {
     let mut bytes = vec![0];
     bytes.extend_from_slice(MESSAGE);
@@ -36,8 +22,9 @@ fn checked_hints_match_frozen_field_values_with_unaligned_ingress() {
     let mut hints = vec![0];
     hints.extend_from_slice(HINTS);
     crate::install_checked_hints(&hints[1..], hints.len() - 1).unwrap();
+    let family = FoldChallengeFamily::for_packing_route(64, PackingChallengeRoute::Linf).unwrap();
     let sampled = message()
-        .draw_fold_challenges(&family(), 1024, 1)
+        .draw_fold_challenges(&family, 1024, 1)
         .unwrap()
         .unwrap();
     crate::finish_checked_hints().unwrap();
@@ -69,13 +56,14 @@ fn checked_hints_reject_another_valid_challenge_at_the_wrong_transcript_slot() {
     tape.copy_within(32..64, 0);
     tape[32..64].copy_from_slice(&first);
     crate::install_checked_hints(&tape, tape.len()).unwrap();
-    assert!(message().draw_fold_challenges(&family(), 1024, 1).is_err());
+    let family = FoldChallengeFamily::for_packing_route(64, PackingChallengeRoute::Linf).unwrap();
+    assert!(message().draw_fold_challenges(&family, 1024, 1).is_err());
     crate::abort_checked_hints().unwrap();
 }
 
 #[test]
 fn checked_hint_sessions_reuse_the_same_thread_after_success_and_failure() {
-    let family = family();
+    let family = FoldChallengeFamily::for_packing_route(64, PackingChallengeRoute::Linf).unwrap();
     let draw = || message().draw_fold_challenges(&family, 1024, 1);
     for _ in 0..2 {
         crate::install_checked_hints(HINTS, HINTS.len()).unwrap();
@@ -114,8 +102,9 @@ fn finishing_an_incomplete_hint_session_rejects_and_clears_it() {
         crate::checked_hint::Advice::Off
     );
     crate::install_checked_hints(HINTS, HINTS.len()).unwrap();
+    let family = FoldChallengeFamily::for_packing_route(64, PackingChallengeRoute::Linf).unwrap();
     assert!(message()
-        .draw_fold_challenges(&family(), 1024, 1)
+        .draw_fold_challenges(&family, 1024, 1)
         .unwrap()
         .is_some());
     crate::finish_checked_hints().unwrap();
@@ -142,7 +131,7 @@ fn checked_hints_match_for_aligned_and_unaligned_messages_and_tapes() {
     struct Aligned<const N: usize>([u8; N]);
     let mut message = Aligned([0u8; MESSAGE.len() + 8]);
     let mut hints = Aligned([0u8; HINTS.len() + 8]);
-    let family = family();
+    let family = FoldChallengeFamily::for_packing_route(64, PackingChallengeRoute::Linf).unwrap();
     let stream = family.stream(1024).unwrap();
     let expected = stream.decode(MESSAGE).unwrap().unwrap();
     for offset in [0, 1] {

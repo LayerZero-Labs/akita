@@ -439,7 +439,6 @@ pub fn fold_challenge_runs(
     params: &CommittedGroupParams,
     layout: &OpeningClaimsLayout,
 ) -> Result<(GrindingRun, Vec<GrindingRun>), AkitaError> {
-    params.validate_selective_l2_occurrence(level as usize)?;
     let groups = params.validated_groups(layout)?;
     let mut runs = Vec::with_capacity(groups.len());
     let mut challenges = 0u64;
@@ -452,7 +451,7 @@ pub fn fold_challenge_runs(
             .num_polynomials()
             .checked_mul(group_params.num_live_blocks())
             .ok_or_else(|| AkitaError::InvalidSetup("fold coordinate count overflow".into()))?;
-        let family = group_params.fold_challenge_family()?;
+        let family = params.checked_fold_family(level as usize, group_params)?;
         // The set size does not depend on the count, but the message must fit.
         family.stream(count)?;
         set_bits = set_bits.min(family.set_bits());

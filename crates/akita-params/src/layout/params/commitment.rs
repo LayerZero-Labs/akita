@@ -5,37 +5,47 @@ impl CommittedGroupParams {
     pub fn validate_selective_l2_occurrence(&self, level: usize) -> Result<(), AkitaError> {
         self.validate_group_topology()?;
         for group in self.groups() {
-            let l2 = matches!(
+            if matches!(
+                group.opening_method(),
+                OpeningMethod::SubringCoefficientPacking { .. }
+            ) || matches!(
                 group.inner_commit_matrix_params().security_route(),
                 crate::InnerCommitSecurityRoute::L2 { .. }
-            );
-            if l2
-                || matches!(
-                    group.opening_method(),
-                    OpeningMethod::SubringCoefficientPacking { .. }
-                )
-            {
-                group.fold_challenge_family()?;
-            }
-            if l2 {
-                let basis = 1usize
-                    .checked_shl(group.log_basis_open())
-                    .ok_or_else(|| AkitaError::InvalidSetup("L2 fold basis overflow".into()))?;
-                if !crate::selective_l2_eligible(
-                    level,
-                    self.groups().len(),
-                    self.opening_polynomial_count()?,
-                    self.witness_chunk.num_chunks,
-                    self.setup_prefix().is_some(),
-                    basis,
-                ) {
-                    return Err(AkitaError::InvalidSetup(
-                        "opening occurrence is ineligible for a selective L2 fold".into(),
-                    ));
-                }
+            ) {
+                self.checked_fold_family(level, group)?;
             }
         }
         Ok(())
+    }
+
+    /// Resolve this group's family in the context of the complete fold.
+    /// The caller has already validated the group topology.
+    pub(crate) fn checked_fold_family(
+        &self,
+        level: usize,
+        group: &crate::GroupOpenPhaseParams,
+    ) -> Result<akita_challenges::FoldChallengeFamily, AkitaError> {
+        if matches!(
+            group.inner_commit_matrix_params().security_route(),
+            crate::InnerCommitSecurityRoute::L2 { .. }
+        ) {
+            let basis = 1usize
+                .checked_shl(group.log_basis_open())
+                .ok_or_else(|| AkitaError::InvalidSetup("L2 fold basis overflow".into()))?;
+            if !crate::selective_l2_eligible(
+                level,
+                self.groups().len(),
+                self.opening_polynomial_count()?,
+                self.witness_chunk.num_chunks,
+                self.setup_prefix().is_some(),
+                basis,
+            ) {
+                return Err(AkitaError::InvalidSetup(
+                    "opening occurrence is ineligible for a selective L2 fold".into(),
+                ));
+            }
+        }
+        group.fold_challenge_family()
     }
 
     /// Reject multi-group-root params at scalar-only call sites.
