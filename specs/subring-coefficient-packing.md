@@ -17,7 +17,9 @@ in all capitals.
 
 ## Review status
 
-Protocol v9 adds the Galois collapse. Maintainer review of the new
+Protocol v9 introduced the Galois collapse. Protocol v10 admits every
+registered subring dimension that divides the A ring dimension, regardless
+of the extension degree. Maintainer review of the new
 soundness argument is pending. In particular, review must cover source
 binding before claim batching, extraction across the collapse challenge,
 padding and the total loss across the complete extraction tree.
@@ -52,7 +54,7 @@ explanation, start with the Book chapter
 [Root fold and ring switching](../book/src/how/proving/root-fold-ring-switch.md#subring-coefficient-packing).
 That chapter shows the coefficient grid, explains why the challenge acts on
 only one axis, and works through the production fp32 geometry
-`d_A = 1024`, `k = 4`, `s = 128`, and `h = 2`.
+`d_A = 1024`, `k = 4`, `s = 128`, and `rho = 8`.
 
 ## Decision
 
@@ -122,10 +124,10 @@ the extension field. This viewpoint has three useful consequences:
 3. The current commitment type, A relation, B commitment, setup matrices, and
    most NTT caches can remain over the A ring.
 
-The mechanism is an axis split. Write each A coefficient index as
-`a + k h j`. The partial evaluation contracts `a` and keeps `j`. The fold
+Let `rho = d_A / s`. Write each A coefficient index as `a + rho j`.
+The partial evaluation contracts `a` and keeps `j`. The fold
 challenge is restricted to the `j` axis by sampling it in
-`K[Y]/(Y^s+1)` and embedding `Y` as `X^(k h)`. Challenge multiplication
+`K[Y]/(Y^s+1)` and embedding `Y` as `X^rho`. Challenge multiplication
 therefore commutes with the partial evaluation. A general A ring challenge
 would mix both axes, so the shorter partial would not contain enough
 information to reproduce the folded source.
@@ -153,7 +155,7 @@ use the following notation.
 | `d_A` | A ring dimension |
 | `n_A` | Secure output rank of the A matrix |
 | `s` | Challenge subring dimension selected by the schedule |
-| `h` | Packing factor `d_A / (k s)` |
+| `rho` | Subring embedding stride `d_A / s` |
 | `R` | A ring `K[X]/(X^{d_A}+1)` |
 | `S` | Challenge subring `K[Y]/(Y^s+1)` |
 | `C` | Extension opening ring `E[Y]/(Y^s+1) = E tensor_K S` |
@@ -162,15 +164,15 @@ use the following notation.
 Every admitted subring packing candidate satisfies
 
 ```text
-d_A = k h s,
-h >= 1,
-d_A, k, h, and s are powers of two.
+d_A = rho s,
+rho >= 1,
+d_A, k, rho, and s are powers of two.
 ```
 
 The embedding from the challenge subring into the A ring is
 
 ```text
-S -> R,       Y -> X^(k h).
+S -> R,       Y -> X^rho.
 ```
 
 It preserves coefficient support and the coefficient `l1`, `l2`, and `linf`
@@ -179,7 +181,7 @@ norms:
 ```text
 c(Y) = sum_(j < s) c_j Y^j
   maps to
-c(X^(k h)) = sum_(j < s) c_j X^(k h j).
+c(X^rho) = sum_(j < s) c_j X^(rho j).
 ```
 
 The implementation MUST use this canonical embedding. It MUST NOT search over
@@ -204,23 +206,14 @@ analysis below explains why a hidden subring packing tail would need another
 opening argument. That analysis is a security boundary, not implementation
 scope.
 
-### Why later folds and the terminal stay unchanged
+### A ring dimensions and the challenge ladder
 
-The current audited sparse challenge ladder starts at dimension 64. A subring
-packing candidate using that smallest challenge requires `d_A` to be a
-multiple of `k s`:
-
-```text
-k s = 64       for fp128,
-k s = 128      for fp64,
-k s = 256      for fp32.
-```
-
-All three cases commit 64 coordinates per partial. Thus fp32 can keep `s = 64` and use `d_A = 256`,
-while fp128 can keep `s = 64` with any admitted `d_A` in `{64, 128, 256}`. A
-larger A ring can be useful when its secure rank falls enough. It can also be
-worse when the secure rank falls by too little. The planner prices the exact
-candidate under its existing objective.
+The smallest audited sparse challenge dimension is `s = 64` for fp32,
+fp64 and fp128. In all three profiles, the planner can pair that challenge
+with `d_A = 128`. The embedding stride is 2 and each committed partial has
+64 base-field coordinates, even on fp32 where the temporary partial has
+256 base-field coordinates. The planner still checks the cost and
+feasibility of each complete candidate.
 
 The commitment slicing tables also show why the planner cannot always raise
 `d_A`. A representative fp32 fold has 128 A input
@@ -234,9 +227,9 @@ columns at coefficient bound `2^20 - 1`. The audited Q32 table gives:
 
 At dimension 256, rank 4 supports only 124 columns, so the fifth row makes that
 candidate worse. Dimension 512 recovers the same A image width as dimension
-128 and can carry the fp32 `s = 64` challenge. This example supports exact
-pricing at levels 0 and 1. It does not justify a new search policy after level
-1.
+128. All three dimensions admit the fp32 `s = 64` challenge. This example
+supports exact pricing at levels 0 and 1. It does not justify a new search
+policy after level 1.
 
 ## Why this feature does not change the terminal
 
@@ -305,8 +298,8 @@ and four-byte base-field elements, that proposal would send
 
 of raw partial openings. The representative EOR and Hachi baseline sends 3,072
 raw partial opening bytes and a 544 byte EOR proof, for 3,616 opening bytes.
-These historical sizes do not price a collapsed terminal. Protocol v9
-changes only nonterminal packing folds.
+These historical sizes do not price a collapsed terminal. The Galois collapse
+applies only to nonterminal packing folds.
 
 ## Evaluation trace method
 
@@ -348,26 +341,26 @@ Write one A ring element at block `i` and position `x` as
 
 ```text
 F_(i,x)(X)
-  = sum_(j < s) sum_(a < k h) f_(i,x,a,j) X^(a + k h j).
+  = sum_(j < s) sum_(a < rho) f_(i,x,a,j) X^(a + rho j).
 ```
 
 Thus `a` is the low coefficient index and `j` is the subring coefficient index.
 The physical A ring coefficient index is exactly
 
 ```text
-a + k h j.
+a + rho j.
 ```
 
 The opening point's coefficient variables are split in the same order:
 
 ```text
-r_pack     has log2(k h) coordinates and contracts a;
+r_pack     has log2(rho) coordinates and contracts a;
 r_tail     has log2(s) coordinates and later contracts j.
 ```
 
 The remaining existing axes are the position point `r_M` and block point
 `r_B`. The point order and descriptor MUST bind this split. Prover and verifier
-MUST derive it from `(k, d_A, s)`; it is not caller-selected layout metadata.
+MUST derive the split from `(d_A, s)` without caller-selected layout metadata.
 
 Let `w_basis(r, u)` denote the Boolean tensor-product weight selected by the
 protocol's authenticated `BasisMode`:
@@ -384,7 +377,7 @@ order. Every point axis below uses the same schedule-bound basis mode.
 
 ### Temporary partials and the batched claim
 
-Write `rho = k h`, `w = w_basis` and `theta_t = beta_t`. Let `sigma` be
+Write `w = w_basis` and `theta_t = beta_t`. Let `sigma` be
 Frobenius on `E`, `Tr` the trace to `K`, and `ct` the constant coefficient.
 Set `m = s / (2k)` for the extension profiles. For each claim and live block
 pair `i`, define
@@ -509,7 +502,7 @@ The same challenge is used in two rings:
 
 ```text
 packing consistency relation: c_i(Y)        in S;
-A relation:                   c_i(X^(k h))  in R.
+A relation:                   c_i(X^rho)    in R.
 ```
 
 No second challenge is sampled. The A ring form is the coefficient preserving
@@ -543,15 +536,15 @@ The A rows remain in the A ring:
 
 ```text
 [A G z_hat]_r
-  = sum_i c_i(X^(k h)) [G t_hat_i]_r
+  = sum_i c_i(X^rho) [G t_hat_i]_r
   in R, for every A row r.
 ```
 
 They keep `n_A` logical rows, A ring dimension `d_A`, the existing A matrix,
 and the existing `t_hat` layout. Only the challenge support changes. Subring
-coefficient position `j` appears at A ring position `k h j`.
+coefficient position `j` appears at A ring position `rho j`.
 
-The sparse challenge-times-`t` quotient can be viewed as `k h` independent
+The sparse challenge-times-`t` quotient can be viewed as `rho` independent
 length-`s` lanes. An implementation MAY exploit those lanes, but the result
 MUST match multiplication by the embedded challenge in `R` exactly.
 
@@ -577,7 +570,8 @@ with the unit as its entry. When `d_D <= s`, each block fills one unit.
 When `d_D > s`, one D ring element holds the same
 digit of `slots` consecutive blocks. Unused slots in a chunk's last unit hold
 zeros and have zero weight in the scalar opening and consistency terms. The
-D rows and range check include these digits. Admission requires `d_D | k s`.
+D rows and range check include these digits. Packing imposes no
+divisibility condition between `d_D` and `s`.
 
 Setup, the planner and schedule validation use the same resolved chunk
 partition to compute this width before rank selection and compression.
@@ -589,16 +583,15 @@ coefficient layouts. They MUST have distinct checked geometry types.
 
 The Stage 2 relation coefficient block must factor every row modulus used in
 the combined relation, including the subring modulus `s`. It may therefore be
-smaller than each A, B, and D role dimension. This remains valid when `d_D`
-divides `k s` but does not divide `s`. The unit layout determines the offset
-of each live block within its D segment.
+smaller than each A, B, and D role dimension. This remains valid when
+`d_D > s`. The unit layout determines the offset of each live block within
+its D segment.
 
 The Stage 3 setup projection keeps its existing base derived from the A, B, and
 D role dimensions. It does not shrink merely because Stage 2 includes a
 packing consistency row. The implementation MUST prove that both checked layouts
 produce the same flat coefficient weights for every shared A, B, and D scan.
-It MUST NOT strengthen the subring packing admission rule from `d_D | k s` to
-`d_D | s` to make the two layouts equal.
+It MUST NOT require `d_D` to divide `s` to make the two layouts equal.
 
 ### Stage 2 uses a sum of structured linear terms
 
@@ -610,13 +603,13 @@ Coefficient packing adds a different weight on the same `z_hat` coefficients.
 Write a physical A coefficient as
 
 ```text
-p = a + k h j.
+p = a + rho j.
 ```
 
 The native A and setup contribution uses
 
 ```text
-alpha^(a + k h j).
+alpha^(a + rho j).
 ```
 
 The consistency contribution has weight `W_z(x,a) alpha^j` before
@@ -651,8 +644,8 @@ derive two values from every subring challenge:
 subring_challenge_at_alpha = c_i(alpha)
   = sum_(j < s) c_(i,j) alpha^j;
 
-embedded_challenge_at_alpha = c_i(alpha^(k h))
-  = sum_(j < s) c_(i,j) alpha^(k h j).
+embedded_challenge_at_alpha = c_i(alpha^rho)
+  = sum_(j < s) c_(i,j) alpha^(rho j).
 ```
 
 The packing consistency row uses `subring_challenge_at_alpha`. Every A row uses
@@ -660,7 +653,7 @@ The packing consistency row uses `subring_challenge_at_alpha`. Every A row uses
 
 The current single `c_alphas` cache MUST be split or typed so that these values
 cannot be interchanged. Computing one and reusing it for both relations is a
-protocol error except in the degenerate case `k h = 1`.
+protocol error except in the degenerate case `rho = 1`.
 
 ### Evaluating the packing consistency quotient
 
@@ -728,7 +721,7 @@ The batching count and loss stay fixed. The collapse polynomial has degree
 at most `2k - 2`. One proof of work per extension packing fold uses
 `polynomial_identity_loss_factor(2k - 2)`, discriminator 17 and site
 family 117. This local bound leaves the complete-tree accounting subject
-to review. Protocol v9 uses descriptor and schedule epoch 7 and grinding
+to review. Protocol v10 uses descriptor and schedule epoch 8 and grinding
 query policy revision 6. The schedule schema and verifier-view layout stay
 fixed. Earlier proofs, descriptors and schedules fail validation.
 
@@ -777,22 +770,22 @@ candidate admission. The implementation MUST NOT add a per-candidate unit
 certificate, registry, or planner gate. A future production field profile or
 challenge family must establish the same LS18 condition during review.
 
-If `delta(Y)` is a unit in `S`, then `delta(X^(k h))` is a unit in `R`: the
+If `delta(Y)` is a unit in `S`, then `delta(X^rho)` is a unit in `R`. The
 subring embedding maps the inverse of `delta` to an A ring inverse. The same
 `delta` is also a unit after scalar extension to `C`.
 
 ### L2 norm under the subring embedding
 
-Write an A ring coefficient index as `r + k h j`, where `r < k h` and
-`j < s`. Multiplication by `c(X^(k h))` preserves `r`. For each fixed `r`, its
+Write an A ring coefficient index as `r + rho j`, where `r < rho` and
+`j < s`. Multiplication by `c(X^rho)` preserves `r`. For each fixed `r`, its
 action is negacyclic multiplication by `c(Y)` on the `s` coefficients indexed
 by `j`. A coefficient permutation therefore writes the A ring multiplication
-matrix as a block diagonal matrix with `k h` identical subring blocks.
+matrix as a block diagonal matrix with `rho` identical subring blocks.
 
 It follows that
 
 ```text
-||M_(c(X^(k h)))||_2 = ||M_(c(Y))||_2.
+||M_(c(X^rho))||_2 = ||M_(c(Y))||_2.
 ```
 
 Tests MUST compare this block reduction with direct A ring multiplication and
@@ -821,7 +814,7 @@ delta = c_j - c'_j.
 After subtracting the accepted A relations,
 
 ```text
-A (z - z') = delta(X^(k h)) t_j       in R^(n_A).
+A (z - z') = delta(X^rho) t_j       in R^(n_A).
 ```
 
 Under `SubringCoefficientPacking`, subtracting the accepted packing consistency
@@ -942,7 +935,7 @@ domains, and selected schedule.
 
 ### Base field coordinate savings
 
-Each partial and each consistency quotient occupies `s = d_A / (k h)`
+Each partial and each consistency quotient occupies `s = d_A / rho`
 base-field coordinates before digit decomposition. The D width also
 depends on the last unit of every chunk. The planner propagates the
 exact width through ranks, compression, relation domains, successors and
@@ -954,13 +947,15 @@ The candidates induced by the current production challenge ladder expose the
 main tradeoff. The fixed fp32 prime and every family in this table satisfy the
 LS18 condition above.
 
-| `s` | `h` | `k h` subring embedding stride | coordinates per partial | production sparse family at `s` | challenge `l1` mass |
-|---:|---:|---:|---:|---|---:|
-| 64 | 4 | 16 | 64 | 31 coefficients in `±1`, 10 in `±2` | 51 |
-| 128 | 2 | 8 | 128 | 31 coefficients in `±1` | 31 |
-| 256 | 1 | 4 | 256 | 23 coefficients in `±1` | 23 |
+| `s` | `rho` | coordinates per partial | production sparse family at `s` | challenge `l1` mass |
+|---:|---:|---:|---|---:|
+| 64 | 16 | 64 | 31 coefficients in `±1`, 10 in `±2` | 51 |
+| 128 | 8 | 128 | 31 coefficients in `±1` | 31 |
+| 256 | 4 | 256 | 23 coefficients in `±1` | 23 |
+| 512 | 2 | 512 | 19 coefficients in `±1` | 19 |
+| 1024 | 1 | 1024 | 16 coefficients in `±1` | 16 |
 
-For the middle choice, coefficient index `a + 8j` maps subring coefficient
+For `s = 128`, coefficient index `a + 8j` maps subring coefficient
 position `j` to A ring position `8j`. Every partial and packing consistency
 quotient uses one array of 128 base-field coordinates.
 
@@ -993,7 +988,7 @@ weights. It first runs EOR when `k > 1`. `SubringCoefficientPacking` uses the
 coefficient packing map and draws the fold challenge from the challenge
 subring.
 
-The methods coincide algebraically when `k = 1`, `h = 1`, and `s = d_A`. In
+The methods coincide algebraically when `k = 1`, `rho = 1`, and `s = d_A`. In
 that case `S = C = R`, up to the indeterminate name, the subring embedding is
 the identity, and the degree one trace is the identity. The schedule and
 transcript still bind one method tag. Multi-chunk folds require
@@ -1030,7 +1025,7 @@ reports, and the transcript MUST bind them. The terminal always uses
 
 A scalar recursive fold has one opening group. A grouped root stores one entry
 per group in `OpeningClaimsLayout::root_group_order`. All level 0 entries use
-`SubringCoefficientPacking`, but their `d_A`, `s`, and derived `h` may differ.
+`SubringCoefficientPacking`, but their `d_A`, `s`, and derived `rho` may differ.
 The planner does not pad them to one level wide `s`.
 
 The consuming fold owns this plan. The commitment profile does not. A
@@ -1053,7 +1048,7 @@ Coefficient packing in this feature supports `CanonicalCoefficientTable`.
 The existing EOR path may use `TensorSubfieldProjection`. These encodings are
 different commitment identities because the tensor subfield projection does
 not commute with the coefficient packing challenge action
-`Y -> X^(k h)`. The implementation MUST reject coefficient packing over a
+`Y -> X^rho`. The implementation MUST reject coefficient packing over a
 tensor projected source before transcript mutation. It MUST NOT choose a
 physical encoding by reading `OpeningMethod` after a commitment profile has
 already been fixed.
@@ -1077,8 +1072,8 @@ The consuming fold validates the frozen A and B matrices against its selected
 challenge bounds. A commitment that is too narrow for the selected challenge
 is not admissible even though its bytes do not depend on the challenge draw.
 
-`h` and the subring embedding stride are derived from `(k, d_A, s)`. They MUST
-NOT be serialized as independent choices.
+The planner derives the subring embedding stride `rho = d_A / s`. It MUST
+NOT serialize the stride as an independent choice.
 
 ### Transition to the single-chunk suffix
 
@@ -1117,29 +1112,34 @@ A subring packing candidate is admitted only when all of the following
 conditions hold.
 
 1. `k`, `d_A`, and `s` are powers of two.
-2. `k s` divides `d_A`.
-3. `h = d_A/(k s)` is positive.
-4. An audited sparse challenge configuration exists at dimension `s`.
-5. That configuration meets the existing challenge entropy and total schedule
+2. `s` divides `d_A`.
+3. An audited sparse challenge configuration exists at dimension `s`.
+4. That configuration meets the existing challenge entropy and total schedule
    error requirements.
-6. The field and ring dispatcher supports the A ring dimension and subring
+5. The field and ring dispatcher supports the A ring dimension and subring
    packing kernels.
-7. `d_D` divides `k s` in the first implementation.
-8. Every D or H compression source satisfies its current byte cap.
-9. A, B, and D matrix widths have secure ranks at the exact candidate bounds.
-10. The next witness and relation address geometry can be represented without
-    unchecked padding or allocation.
+6. Every D or H compression source satisfies its current byte cap.
+7. A, B, and D matrix widths have secure ranks at the audited bounds.
+8. The next witness and relation address geometry can be represented without
+   unchecked padding or allocation.
 
-The planner searches the existing production challenge dimensions
-`{64, 128, 256, 512, 1024, 2048}`. It keeps only values satisfying
-`k s | d_A`. Thus `s` is at least 64 and at most `d_A/k`. The algebra and
-kernels must be generic over checked `s`. The planner MUST NOT scan arbitrary
-integers or create a challenge family during schedule search.
+For every extension degree `k`, the planner searches the registered dimensions
+`{64, 128, 256, 512, 1024, 2048}` that divide `d_A`. Packing imposes no
+restriction on `d_D` beyond the existing role checks. The algebra and kernels
+must support every checked `s`. The planner MUST NOT scan arbitrary integers
+or create a challenge family during schedule search.
+
+The planner and schedule audit both use `rounded_up_role_a_inf_norm`.
+This function computes the A collision target and calls
+`ceil_supported_linf_bound` to select the smallest audited bound that
+covers the target at the same modulus profile and `d_A`. If no such
+bound exists, the planner MUST discard the candidate and the audit MUST
+reject a schedule that uses it.
 
 For `k = 1`, EOR is not valid and contributes no bytes. When a complete
 packing assignment exists, the planner uses `SubringCoefficientPacking`
 at every multi-chunk fold. It may choose `s < d_A` to reduce partial and quotient
-coordinates. The overlap with `EvaluationTrace` is `s = d_A` and `h = 1` when
+coordinates. The overlap with `EvaluationTrace` is `s = d_A` and `rho = 1` when
 that `s` exists in the audited registry.
 
 ### Linf security route and the preserved L2 identity
@@ -1150,9 +1150,9 @@ recursive subring packing fold uses the typed response model when its profile
 provides one. Otherwise it uses the current universal Linf bound. The resulting
 bound determines the secure A rank at the A ring dimension `d_A`.
 
-Multiplication by the embedded challenge `c(X^(k h))` preserves each residue
-class modulo `k h`. After a coefficient permutation, the A ring
-multiplication map is a direct sum of `k h` copies of multiplication by
+Multiplication by the embedded challenge `c(X^rho)` preserves each residue
+class modulo `rho`. After a coefficient permutation, the A ring
+multiplication map is a direct sum of `rho` copies of multiplication by
 `c(Y)` in the challenge subring. Its L2 operator norm is therefore exactly the
 subring operator norm at dimension `s`. Physical response length, SIS rank,
 and A geometry still depend on `d_A` and the complete response shape.
@@ -1195,7 +1195,7 @@ single-chunk consumer may use either method.
 
 The challenge subring dimension `s` controls challenge entropy and the width `s` of
 partials and quotients. The A ring dimension `d_A` controls the A rows.
-Once `s` is fixed, changing `d_A` changes the packing factor and A ring
+Once `s` is fixed, changing `d_A` changes the embedding stride and A ring
 geometry. It does not enlarge the partial opening or quotient.
 
 The planner enumerates every admitted `(d_A, s)` pair at levels 0 and 1 under
@@ -1336,7 +1336,7 @@ local pruning rule remain unchanged.
 
 The planner MUST keep the search bounded in the following ways.
 
-1. Derive `h` from `(k, d_A, s)`.
+1. Derive `rho` from `(d_A, s)`.
 2. Use one canonical coefficient layout and embedding.
 3. Use the fixed audited list of `s` values.
 4. Apply geometry, challenge entropy, dispatcher support, and divisibility
@@ -1388,7 +1388,7 @@ The planner MUST keep the search bounded in the following ways.
 - Decompose the `s` partial coefficients into D units inside each chunk.
 - Compute `Q_pack` from both high halves.
 
-- Keep A quotients over `d_A` with challenges embedded at stride `k h`.
+- Keep A quotients over `d_A` with challenges embedded at stride `rho`.
 - Split subring and embedded challenge evaluations in ring switch preparation.
 - Replace the trace specific Stage 2 term with the coefficient packing opening
   term at levels 0 and 1.
@@ -1403,7 +1403,7 @@ The planner MUST keep the search bounded in the following ways.
 
 - Evaluate the packing consistency quotient with denominator `alpha^s+1`.
 - For subring coefficient packing groups, evaluate the same challenge at `alpha` and
-  `alpha^(k h)` for its two roles.
+  `alpha^rho` for its two roles.
 - Use the `EvaluationTrace` verifier path at later folds and at the terminal.
 - Reject opening method, dimension, and layout mismatches before allocation.
 - Preserve the no-panic verifier contract.
@@ -1415,8 +1415,8 @@ The planner MUST keep the search bounded in the following ways.
   Keep the current equal-role suffix after that prefix.
 - Recompute exact ranks, setup, compression, proof bytes, and successors.
 - Regenerate every affected catalog on top of the selective L2 branch.
-- Add report columns for opening method, challenge subring dimension, packing
-  factor, security route, first-direct padded capacity, total setup field
+- Report the opening method, challenge subring dimension, embedding stride
+  `rho`, security route, first-direct padded capacity, total setup field
   elements, and proof bytes.
 - Preserve the shared first-direct, proof-payload, total-setup, output-witness
   objective without adding an `s` or `d_A` objective component.
@@ -1428,13 +1428,13 @@ The planner MUST keep the search bounded in the following ways.
 ### Algebra and completeness
 
 - [x] `SubringCoefficientPackingGeometry` accepts exactly supported
-      `(k,d_A,s)` triples and derives `h` and stride without independent
+      `(k,d_A,s)` triples and derives the stride `rho` without independent
       metadata.
-- [x] Coefficient index `a + k h j` round-trips for every supported geometry.
+- [x] Coefficient index `a + rho j` round-trips for every supported geometry.
 - [x] Dense, one-hot, and recursive partial openings match a flat MLE reference.
-- [x] `L(c(X^(k h))F) = c(Y)L(F)` holds against a naive reference for random
+- [x] `L(c(X^rho)F) = c(Y)L(F)` holds against a naive reference for random
       small fixtures and every supported field tier.
-- [x] A ring multiplication by `c(X^(k h))` matches `k h` permuted subring
+- [x] A ring multiplication by `c(X^rho)` matches `rho` permuted subring
       blocks, including negacyclic wraparound, and preserves the L2 operator
       norm.
 - [x] Coefficient packing scalar opening weights reproduce the claimed opening, including
@@ -1446,7 +1446,7 @@ The planner MUST keep the search bounded in the following ways.
       tier.
 - [x] A level 2 fold opens the flat output of a subring packing level 1 fold with the
       evaluation trace method without conversion or subring metadata reuse.
-- [x] Stage 2 accepts `d_D | k s` when `d_D` does not divide `s`, and its flat
+- [x] Stage 2 accepts `d_D > s`, and its flat
       A, B, and D weights match the separate Stage 3 setup projection.
 
 ### Soundness and transcript
@@ -1462,8 +1462,8 @@ The planner MUST keep the search bounded in the following ways.
 - [x] Packing consistency quotient and next-witness data are bound before `alpha`.
 - [x] Opening method, `s`, challenge configuration, coefficient layout, and group identity
       change the descriptor/transcript bytes.
-- [x] The verifier computes distinct `c(alpha)` and `c(alpha^(k h))` values and
-      tests fail when either is substituted for the other.
+- [x] The verifier evaluates `c(alpha)` for consistency and `c(alpha^rho)`
+      for A. Tests distinguish these roles when the two values differ.
 - [x] A nonzero consistency numerator is detected by the packed
       `E[Y]` ring-switch oracle.
 - [x] The subring coefficient packing theorem adds no `1/|K|` coordinate projection term.
@@ -1492,7 +1492,7 @@ The planner MUST keep the search bounded in the following ways.
       proof bytes, first-direct
       output-witness length, and then the canonical descriptor. The objective has no
       explicit `s`, `d_A`, or fold-count component.
-- [x] Packing admission checks `d_D | k s` before matrix construction.
+- [x] Packing admission checks that `s` is registered and divides `d_A` for every `k`.
       When `d_D > s`, D units can contain several live blocks.
 - [x] Exact D/H and A/B/F ranks are recomputed from subring coefficient packing geometry and norms.
 - [x] PR 388 B slicing is enumerated only after subring challenge derived A and `t`

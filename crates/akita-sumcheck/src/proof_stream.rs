@@ -915,7 +915,7 @@ mod tests {
                 .collect::<Vec<_>>())
         }
 
-        // Pinned at protocol v9: a change here is a proof-format change.
+        // Pinned at protocol v10: a change here is a proof-format change.
         let (evaluations, claim) = fixture();
         let mut standard = DenseInstance {
             evaluations,
@@ -983,17 +983,17 @@ mod tests {
         ];
         #[cfg(feature = "transcript-blake2b")]
         let expected = [
-            "40000000000000000000000000000000605bff92e0dbcd4cab2182400f50e348808cba8cdf936cb6df943f2c71c68cd34b4f928ecec782d02514eb30fb45b611",
-            "d1d6bf24f87633d36a8820d003d43812b5b7ced07b69018402a1ff629ac7c62bff410db2771f537d6dd2b2a6b0f8fb29709887bddaaa9d037675e44d6eb1151d",
-            "48000000000000000000000000000000185bf7391895c2dad6897823b98155c0",
-            "a8b72618b3bc5dae86cfa6c7ab1da4987e3598d106840640fe12e47881f1fc57",
+            "4000000000000000000000000000000073fd3f0431e1a1e4dfcf0fd462b735cd4c807d46cac22e5108c704a7abf7bd05bdef3ea0d185be60d2c5cff95445560c",
+            "11ff0f414c7828f9f7f303b5d86d4d73755f17718c74b717c6373f8ffec6c8c7a20b401f1bc9098e935893c95fd25d4228fed7e02254345bad141d7880ba01d3",
+            "48000000000000000000000000000000c159e9a70f010f94ed04cb84a21b80b8",
+            "f36874aa63ec4fd0afecfb589664a770420476de00a359be20572ca3a99876b3",
         ];
         #[cfg(feature = "transcript-keccak")]
         let expected = [
-            "400000000000000000000000000000009978507258f9c2f45d9de788cdf5fce664566f2d73f3dd410e98bc789e74b5c6938877081f963b44be11c23187df7885",
-            "511d941c56be307d57e73962733dbff9dbc511bdb11ddfd1573212ed6dbecdb48bf66f5c1927d3c86df158fd4d8987c8c2a17e7d8db3ae0c1ed5bf0a3619b4e1",
-            "48000000000000000000000000000000287efafe7bf5fa1284629c91c9648620",
-            "1bba759d443ad8280a6a330badcc6cc728db4d292898e002e81cf203242a8d23",
+            "4000000000000000000000000000000095239dbdbfc2fe50b9cd679ad1be29d548db75672ba9d78f54d2679cba1130341003bdf2ff0b78981df18b499e8ed962",
+            "104867efafb03f546ef39966b46f4af53ed229e2f211d6f9ddfacc7394cc66125c85c08fda0d23d4fc01d63e7061301271e7c031ed310d6c39ce8cbf3a25eac2",
+            "48000000000000000000000000000000491fb2ac189a272daed9650ea087ca85",
+            "1751e6e5018265c83473e04f0ce3fb1d12f4bce0f3a659a89900cde1d37f2e0a",
         ];
         assert_eq!(actual, expected);
     }

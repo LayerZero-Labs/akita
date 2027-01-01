@@ -62,38 +62,36 @@ impl OpeningMethod {
         }
     }
 
-    /// Check the A and D admission rules and return the physical partial width.
+    /// Validate the opening dimensions and return the committed partial width.
     pub fn physical_coefficient_width(
         self,
         extension_degree: usize,
         inner_ring_dimension: usize,
         opening_ring_dimension: usize,
     ) -> Result<usize, AkitaError> {
-        let (width, admitted_width) = match self {
-            Self::EvaluationTrace => (inner_ring_dimension, inner_ring_dimension),
-            Self::SubringCoefficientPacking {
-                challenge_subring_dimension,
-            } => {
-                let geometry = crate::SubringCoefficientPackingGeometry::try_new(
-                    extension_degree,
-                    inner_ring_dimension,
-                    challenge_subring_dimension,
-                )?;
-                (
-                    geometry.partial_base_field_width(),
-                    geometry.uncollapsed_width(),
-                )
-            }
-        };
-        // Packing retains d_D | k s even though D commits s coordinates per block.
-        if !opening_ring_dimension.is_power_of_two()
-            || !admitted_width.is_multiple_of(opening_ring_dimension)
-        {
+        if !opening_ring_dimension.is_power_of_two() {
             return Err(AkitaError::InvalidSetup(
-                "D dimension does not divide the admitted opening width".into(),
+                "D dimension must be a nonzero power of two".into(),
             ));
         }
-        Ok(width)
+        match self {
+            Self::EvaluationTrace => {
+                if !inner_ring_dimension.is_multiple_of(opening_ring_dimension) {
+                    return Err(AkitaError::InvalidSetup(
+                        "D dimension does not divide the evaluation trace width".into(),
+                    ));
+                }
+                Ok(inner_ring_dimension)
+            }
+            Self::SubringCoefficientPacking {
+                challenge_subring_dimension,
+            } => Ok(crate::SubringCoefficientPackingGeometry::try_new(
+                extension_degree,
+                inner_ring_dimension,
+                challenge_subring_dimension,
+            )?
+            .partial_base_field_width()),
+        }
     }
 }
 

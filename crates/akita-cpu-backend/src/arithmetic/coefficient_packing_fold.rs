@@ -54,7 +54,7 @@ where
 /// Apply the coefficient packing map to one A-ring coefficient vector.
 ///
 /// `a_ring_coefficients` uses physical A-ring order. `packing_weights[a]`
-/// contracts the low coefficient index `a < k h`. The output contains `s`
+/// contracts the low coefficient index `a < rho`. The output contains `s`
 /// extension-field coefficients in increasing subring coefficient order.
 ///
 /// # Errors
@@ -311,7 +311,7 @@ where
 }
 
 /// Embed challenge-subring coefficients into the A ring through
-/// `Y -> X^(k h)`.
+/// `Y -> X^rho`.
 ///
 /// # Errors
 ///
@@ -374,7 +374,7 @@ fn negacyclic_product_reference<T: Field>(
     Ok(product)
 }
 
-/// Multiply an A-ring vector by a challenge embedded through `Y -> X^(k h)`.
+/// Multiply an A-ring vector by a challenge embedded through `Y -> X^rho`.
 ///
 /// # Errors
 ///

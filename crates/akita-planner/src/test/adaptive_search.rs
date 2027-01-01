@@ -265,7 +265,7 @@ fn mixed_domain_search_beats_or_ties_singleton_d64() {
 
 #[cfg(feature = "catalog-gen")]
 #[test]
-fn statically_infeasible_multi_chunk_packing_domain_is_unsupported() {
+fn fp32_multi_chunk_packing_at_a128_matches_unpruned_search() {
     use akita_config::{policy_of, proof_optimized::fp32::OneHot, CommitmentConfig};
 
     let mut policy = policy_of::<OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
@@ -279,27 +279,31 @@ fn statically_infeasible_multi_chunk_packing_domain_is_unsupported() {
     };
     policy.selection_policy = crate::SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5;
     policy.selective_l2_response_model = crate::SelectiveL2ResponseModelId::Disabled;
-    let error = find_schedule(
+    let selected = find_schedule(
         onehot_group(14, 1),
         &policy,
         OneHot::committed_source_contract().unwrap(),
         OneHot::ring_challenge_config,
     )
-    .expect_err("an early fold without packing geometry must be unsupported");
-    assert!(matches!(error, AkitaError::UnsupportedSchedule(_)));
-    let error = unpruned_search::find_schedule(
+    .expect("fp32 admits packing at A128");
+    let unpruned = unpruned_search::find_schedule(
         onehot_group(14, 1),
         &policy,
         OneHot::committed_source_contract().unwrap(),
         OneHot::ring_challenge_config,
     )
-    .expect_err("the bounds-disabled oracle must use the same hard packing policy");
-    assert!(matches!(error, AkitaError::UnsupportedSchedule(_)));
+    .expect("the oracle must enumerate the wider packing domain");
+    assert_eq!(selected.schedule.root.params.d_a(), 128);
+    assert_eq!(selected.estimate, unpruned.planned.estimate);
+    assert_eq!(
+        selected.schedule.canonical_descriptor_bytes(),
+        unpruned.planned.schedule.canonical_descriptor_bytes()
+    );
 }
 
 #[cfg(feature = "catalog-gen")]
 #[test]
-fn feasible_packing_dimension_ignores_infeasible_smaller_dimensions() {
+fn fp32_mixed_packing_dimensions_match_unpruned_search() {
     use akita_config::{policy_of, proof_optimized::fp32::OneHot, CommitmentConfig};
 
     let dimensions = RingDimensionSearchDomain::new([

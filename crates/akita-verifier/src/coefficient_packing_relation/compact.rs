@@ -399,7 +399,7 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
 ) -> Result<CoefficientPackingCompactFactors<E>, AkitaError> {
     let s = group.geometry().challenge_subring_dimension();
     let k = group.geometry().extension_degree();
-    let kh = group.geometry().subring_embedding_stride();
+    let rho = group.geometry().subring_embedding_stride();
     let d_a = group.geometry().a_ring_dimension();
     let d = akita_params::OpeningDUnit::new(s, group.d_d())?;
     let semantic_stride = d
@@ -412,7 +412,9 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
     let claim_coefficients = shared_slice(group.group_claim_coefficients(), "packing claim axis")?;
     let coefficient_weights = shared_slice(group.alpha_powers(), "packing coefficient axis")?;
     let opening_gadget = shared_slice(group.opening_gadget(), "packing digit axis")?;
-    let packed_direct = (k > 1 || group.num_claims() > 1)
+    // The tensor block axis advances by a whole D unit. Blocks sharing
+    // that unit need a separate starting address for each slot.
+    let packed_direct = (k > 1 || group.num_claims() > 1 || d.slots > 1)
         .then(|| PackedDirect::new(group, Arc::clone(&opening_gadget)))
         .transpose()?;
     let mut affine_relation_families = Vec::new();
@@ -488,8 +490,8 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
         if packed_direct.is_some() {
             continue;
         }
-        // Degree-one single claims keep the tensor evaluation of the two
-        // original opening axes, including the role axis when s > d_D.
+        // A degree-one single claim with one block per unit keeps the
+        // tensor representation, including the role axis when s > d_D.
         let block_segments = dyadic_segments(unit.global_block_range())?;
         let role_stride = group
             .opening_gadget()
@@ -595,7 +597,7 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
         &witness_digit_segments,
     )?;
     let fold_digit_axes = geometric_axes(0, d_a, group.fold_gadget(), &fold_digit_segments)?;
-    let packing_alpha_axis = geometric_axis(0, kh, group.alpha_powers(), s)?;
+    let packing_alpha_axis = geometric_axis(0, rho, group.alpha_powers(), s)?;
     let unit_count = group
         .witness_layout()
         .units_for_group(group.group_index())?
@@ -640,13 +642,13 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
                     physical_start,
                     -(group.consistency_weight() * witness_weight * fold_weight),
                     vec![
-                        EqPairTensorAxis::unit(kh, 1, 1),
+                        EqPairTensorAxis::unit(rho, 1, 1),
                         packing_alpha_axis.clone(),
                         fold_axis.clone(),
                         witness_axis.clone(),
                         EqPairTensorAxis::unit(
                             group.prepared_point().num_positions_per_block(),
-                            kh,
+                            rho,
                             position_stride,
                         ),
                     ],

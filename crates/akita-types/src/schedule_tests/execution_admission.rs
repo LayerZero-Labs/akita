@@ -18,22 +18,11 @@ fn accepts_packing_prefix_then_evaluation_trace_prefix() {
         .own_group_mut()
         .opening
         .fold_challenge_config = production;
-    schedule
-        .root
-        .params
-        .own_group_mut()
-        .opening
-        .fold_challenge_config = production;
     schedule.recursive_folds[0]
         .params
         .own_group_mut()
         .opening
         .opening_method = packing;
-    schedule.recursive_folds[0]
-        .params
-        .own_group_mut()
-        .opening
-        .fold_challenge_config = production;
     schedule.recursive_folds[0]
         .params
         .own_group_mut()
@@ -54,7 +43,6 @@ fn accepts_packing_prefix_then_evaluation_trace_prefix() {
     let level2 = &mut schedule.recursive_folds[1];
     level2.params.witness_chunk = akita_params::ChunkedWitnessCfg::default_non_chunked();
     level2.params.own_group_mut().opening.opening_method = OpeningMethod::EvaluationTrace;
-    level2.params.own_group_mut().opening.fold_challenge_config = production;
     level2.params.own_group_mut().opening.fold_challenge_config = production;
     let natural_len = 64;
     provision_setup_prefix_capacity(&mut level2.params, natural_len);
@@ -135,16 +123,9 @@ fn use_multi_chunk_packing(schedule: &mut FoldSchedule, extension_degree: usize)
     root.witness_chunk = akita_params::MultiChunkProfileId::W2R2.cfg();
     root.own_group_mut().opening.opening_method = packing;
     root.own_group_mut().opening.fold_challenge_config = production;
-    schedule
-        .root
-        .params
-        .own_group_mut()
-        .opening
-        .fold_challenge_config = production;
     if let Some(first) = schedule.recursive_folds.first_mut() {
         first.params.witness_chunk = akita_params::MultiChunkProfileId::W2R2.cfg();
         first.params.own_group_mut().opening.opening_method = packing;
-        first.params.own_group_mut().opening.fold_challenge_config = production;
         first.params.own_group_mut().opening.fold_challenge_config = production;
     }
     use_expected_producer_encodings(schedule, extension_degree);
@@ -152,7 +133,7 @@ fn use_multi_chunk_packing(schedule: &mut FoldSchedule, extension_degree: usize)
 
 #[test]
 fn accepts_packing_geometry_for_every_extension_degree() {
-    for (extension_degree, d_a) in [(1, 64), (2, 128), (4, 256)] {
+    for (extension_degree, d_a) in [(1, 64), (2, 128), (4, 256), (4, 128), (1, 128)] {
         let mut schedule = recursive_schedule(d_a, d_a, false);
         use_multi_chunk_packing(&mut schedule, extension_degree);
         schedule
@@ -190,9 +171,14 @@ fn accepts_single_chunk_level_two_packing() {
 }
 
 #[test]
-fn rejects_subring_that_ignores_extension_degree() {
+fn rejects_registered_subring_that_does_not_divide_the_a_ring() {
     let mut schedule = recursive_schedule(128, 128, false);
     use_multi_chunk_packing(&mut schedule, 4);
+    let opening = &mut schedule.root.params.own_group_mut().opening;
+    opening.opening_method = OpeningMethod::SubringCoefficientPacking {
+        challenge_subring_dimension: 256,
+    };
+    opening.fold_challenge_config = SparseChallengeConfig::production_for_ring_dim(256).unwrap();
     assert!(schedule.validate_nonterminal_opening_execution(4).is_err());
 }
 

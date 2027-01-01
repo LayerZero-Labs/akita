@@ -62,7 +62,7 @@ fn subrings(products: Vec<Vec<PlannerOpeningCandidate>>) -> Vec<Vec<usize>> {
 
 #[test]
 fn exactly_256_assignments_keep_exhaustive_order() {
-    let (policy, key, contracts) = fixture(&[256; 8]);
+    let (policy, key, contracts) = fixture(&[128; 8]);
     let actual = subrings(
         packing_precommit_opening_products(
             &policy,
@@ -87,7 +87,7 @@ fn exactly_256_assignments_keep_exhaustive_order() {
 #[test]
 fn oversized_and_overflowing_products_defer_to_witness_sizing() {
     for count in [9, usize::BITS as usize + 1] {
-        let (policy, key, contracts) = fixture(&vec![256; count]);
+        let (policy, key, contracts) = fixture(&vec![128; count]);
         assert!(packing_precommit_opening_products(
             &policy,
             CommitmentRingDims::uniform(64),
@@ -106,7 +106,8 @@ fn empty_and_incompatible_domains_keep_their_meaning() {
         assert_eq!(
             packing_precommit_opening_products(
                 &policy,
-                CommitmentRingDims::uniform(64),
+                // Shared D128 exceeds the second precommit's A64.
+                CommitmentRingDims::uniform(128),
                 &key,
                 &contracts,
             )

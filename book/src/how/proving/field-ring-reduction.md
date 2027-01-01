@@ -24,19 +24,20 @@ $$
 The schedule chooses one of two opening methods. `EvaluationTrace` keeps one
 full element $E_b(X)\in R$ per live block and finishes the inner contraction
 with `TraceOpen`. `SubringCoefficientPacking` contracts part of the inner axis
-earlier and keeps a shorter polynomial $e_b(U)$ over the opening field. In
+earlier and keeps a polynomial $e_b(U)$ with $s$ coefficients in $F$. In
 both cases the result is a field-valued linear relation on the committed
 opening digits:
 
 | Opening method | Partial carried into the fold | Scalar target bound here |
 |---|---|---|
 | `EvaluationTrace` | full-ring $E_b(X)$ | the trace target; it equals $v$ in the base-field case |
-| `SubringCoefficientPacking` | shorter $e_b(U)$ | the original extension-valued $v$ |
+| `SubringCoefficientPacking` | $e_b(U)$ in the challenge subring | $v$ for $k=1$, the collapsed target $v^*$ for $k>1$ |
 
 For a proper extension-field point, `EvaluationTrace` first uses
 [extension-opening reduction](./extension-opening-reduction.md), or EOR, and
 the derivation below applies to the reduced trace target. Coefficient packing
-instead binds the original extension-valued opening directly. The
+uses the original point and collapses the batched claim before committing
+the partials. The
 [fold-path overview](./fold-path.md) states where the schedule uses each
 method.
 
@@ -471,23 +472,20 @@ $$
 k=[E:F].
 $$
 
-Choose a retained-axis dimension $s$—later also the challenge-subring
-dimension—and write
+Choose a registered challenge subring dimension $s$ that divides $D$.
+The embedding stride $\rho$ is independent of $k$.
 
 $$
-D=k\eta s.
+D=\rho s,\qquad \rho=D/s.
 \tag{22}
 $$
 
-Here $\eta$ is the packing factor. The implementation and specification call
-this value $h$; this page uses $\eta$ so that it cannot be confused with the
-opening-digit index already used in the evaluation-trace derivation. Every
-inner coefficient index has a unique form
+Every inner coefficient index has a unique form
 
 $$
-\ell=u+k\eta j,
+\ell=u+\rho j,
 \qquad
-u\in[k\eta],
+u\in[\rho],
 \qquad
 j\in[s].
 \tag{23}
@@ -504,7 +502,7 @@ $$
 The tensor-product interpolation weight therefore factors as
 
 $$
-I_{u+k\eta j}
+I_{u+\rho j}
 =
 I_u^{\mathrm{pack}}I_j^{\mathrm{tail}}.
 \tag{24}
@@ -517,44 +515,45 @@ block $b$, first apply the position weights and write
 $$
 \phi_{b,j,u}
 :=
-\sum_p Q_p f[u+k\eta j,p,b]
+\sum_p Q_p f[u+\rho j,p,b]
 \in E.
 $$
 
-The rows are indexed by the coefficient $j$ that will remain in the packed
-partial. The columns are indexed by $u$, which is consumed now:
+The rows correspond to the coefficients $j$ of the temporary partial.
+The prover sums over the columns $u$ first.
 
-| retained row | $u=0$ | $u=1$ | $\cdots$ | $u=k\eta-1$ | after contracting the row |
+| retained row | $u=0$ | $u=1$ | $\cdots$ | $u=\rho-1$ | after contracting the row |
 |---|---|---|---|---|---|
-| $j=0$ | $\phi_{b,0,0}$ | $\phi_{b,0,1}$ | $\cdots$ | $\phi_{b,0,k\eta-1}$ | $e_{b,0}$ |
-| $j=1$ | $\phi_{b,1,0}$ | $\phi_{b,1,1}$ | $\cdots$ | $\phi_{b,1,k\eta-1}$ | $e_{b,1}$ |
+| $j=0$ | $\phi_{b,0,0}$ | $\phi_{b,0,1}$ | $\cdots$ | $\phi_{b,0,\rho-1}$ | $p_{b,0}$ |
+| $j=1$ | $\phi_{b,1,0}$ | $\phi_{b,1,1}$ | $\cdots$ | $\phi_{b,1,\rho-1}$ | $p_{b,1}$ |
 | $\vdots$ | $\vdots$ | $\vdots$ | $\ddots$ | $\vdots$ | $\vdots$ |
-| $j=s-1$ | $\phi_{b,s-1,0}$ | $\phi_{b,s-1,1}$ | $\cdots$ | $\phi_{b,s-1,k\eta-1}$ | $e_{b,s-1}$ |
+| $j=s-1$ | $\phi_{b,s-1,0}$ | $\phi_{b,s-1,1}$ | $\cdots$ | $\phi_{b,s-1,\rho-1}$ | $p_{b,s-1}$ |
 
 The table is not a new witness. It is only a view of the position-folded
 source coefficients. Contracting one row gives
 
 $$
-e_{b,j}
+p_{b,j}
 =
 \sum_u I_u^{\mathrm{pack}}\phi_{b,j,u}
 =
 \sum_{p,u}
 Q_p I_u^{\mathrm{pack}}
-f[u+k\eta j,p,b]
+f[u+\rho j,p,b]
 \in E.
 \tag{25}
 $$
 
-For example, take $D=8$, $k=2$, $\eta=2$, and $s=2$. Then $k\eta=4$, so the
-flat inner coefficients become two rows:
+For a small illustration of the index split, take $D=8$, $k=2$, and $s=2$.
+The stride is $\rho=4$. Production challenge dimensions start at 64.
+The flat inner coefficients form two rows.
 
 ~~~text
-        j = 0:  ell = 0  1  2  3  -> e[b,0]
-        j = 1:  ell = 4  5  6  7  -> e[b,1]
+        j = 0:  ell = 0  1  2  3  -> p[b,0]
+        j = 1:  ell = 4  5  6  7  -> p[b,1]
 ~~~
 
-Each row is contracted to one element of the degree-two field $E$. The packed
+Each row is contracted to one element of the degree-two field $E$. The temporary
 partial therefore contains two elements of $E$, or four base-field
 coordinates, instead of all eight source coefficients.
 
@@ -567,9 +566,9 @@ v
 &=
 \sum_{u,j,p,b}
 I_u^{\mathrm{pack}}I_j^{\mathrm{tail}}
-Q_pB_bf[u+k\eta j,p,b]\\
+Q_pB_bf[u+\rho j,p,b]\\
 &=
-\sum_{b,j}B_bI_j^{\mathrm{tail}}e_{b,j}.
+\sum_{b,j}B_bI_j^{\mathrm{tail}}p_{b,j}.
 \end{aligned}
 \tag{26}
 $$
@@ -581,9 +580,9 @@ partial is formed, and $j$ is consumed in the final scalar relation.
 Package the retained coefficients as
 
 $$
-e_b(U)
+p_b(U)
 =
-\sum_{j=0}^{s-1}e_{b,j}U^j
+\sum_{j=0}^{s-1}p_{b,j}U^j
 \in
 C:=E[U]/(U^s+1).
 \tag{27}
@@ -593,54 +592,45 @@ The ring $C$ has $s$ coefficients in $E$. Fix the canonical $F$-basis
 $\beta_0,\ldots,\beta_{k-1}$ of $E$ and write
 
 $$
-e_{b,j}
+p_{b,j}
 =
-\sum_{t=0}^{k-1}\beta_t e_{b,t,j},
+\sum_{t=0}^{k-1}\beta_t p_{b,t,j},
 \qquad
-e_{b,t,j}\in F.
+p_{b,t,j}\in F.
 \tag{28}
 $$
 
-Consequently one packed partial has $ks=D/\eta$ base-field coordinates,
-rather than the $D$ coordinates of $E_b(X)$. The basis elements $\beta_t$ are
-fixed by the canonical extension-field representation; they are not transcript
-challenges or schedule choices.
+The temporary partial $p_b$ has $ks$ base-field coordinates. This width
+can exceed the A ring dimension $D$. For example, $k=4$, $D=128$ and
+$s=64$ give $256$ temporary coordinates.
 
-The next witness stores balanced digits of these base-field coordinates. Use
-$d$ for the opening-digit index:
+The [Galois collapse](./root-fold-ring-switch.md#one-packing-fold-in-transcript-order)
+reduces the batched claim to a scalar target $v^*$ with public weights
+$\Omega(b,j)$ on a partial $e_b$ in $S=F[U]/(U^s+1)$. For $k>1$ the prover
+maps each temporary coefficient through the challenge-dependent map
+$T_\tau:E\to E$ and the embedding $\iota:E\to S$.
 
 $$
-e_{b,t,j}
-=
-\sum_dG_d^{\mathrm{open}}\hat e_{b,d,t,j}.
+e_b(U)=\sum_j\iota(T_\tau(p_{b,j}))U^j
+      =\sum_{j=0}^{s-1}e_{b,j}U^j\quad\text{in }S.
 \tag{29}
 $$
 
-Substituting Equations (28) and (29) into Equation (26) gives the direct packed
-opening relation
+For $k=1$, the prover uses $e_b=p_b$ directly. In both cases it commits
+the digits of $s$ base-field coordinates. Write
+$e_{b,j}=\sum_d G_d^{\mathrm{open}}\hat e_{b,d,j}$. The scalar row is
 
 $$
 \boxed{
-v
-=
-\sum_bB_b
-\sum_jI_j^{\mathrm{tail}}
-\sum_t\beta_t
-\sum_dG_d^{\mathrm{open}}\hat e_{b,d,t,j}.
+v^* = \sum_{b,j}\Omega(b,j)\sum_d G_d^{\mathrm{open}}\hat e_{b,d,j}.
 }
 \tag{30}
 $$
 
-Read Equation (30) from the inside out. The opening gadget weights rebuild
-each base-field coordinate $e_{b,t,j}$ from its digits. The basis elements
-$\beta_t$ rebuild the extension-field coefficient $e_{b,j}$. The tail weights
-consume the retained $j$ rows, and the block weights combine the live blocks.
-The result is the original scalar opening $v$.
-
-This is an $E$-valued virtual row on the committed digit witness. It is not a
-ring-matrix row and has no cyclotomic quotient. Claim batching and Stage-2 row
-batching multiply the displayed weights by additional public scalars, without
-changing the single-claim identity.
+For a single claim with $k=1$, $v^*=v$ and
+$\Omega(b,j)=B_b I_j^{\mathrm{tail}}$, recovering Equation (26).
+For $k>1$, both the weights and the target depend on the collapse
+challenge. This scalar row has no cyclotomic quotient.
 
 At this scalar layer, the two methods have the same high-level output: a public
 linear map from the method-selected opening digits to the scalar target. They
@@ -803,26 +793,23 @@ The implementation follows the same derivation in three stages:
 
 1. **Prepare the point.**
    [`PreparedSubringCoefficientPackingPoint`](https://github.com/LayerZero-Labs/akita/blob/main/crates/akita-types/src/subring_coefficient_packing.rs)
-   checks $D=k\eta s$ and prepares the packing, tail, position, and block
-   weights.
+   uses the checked stride $D/s$ to split the point into packing, tail,
+   position, and block coordinates.
 2. **Pack and bind the partials.**
-   The prover contracts the $p$ and $u$ axes to obtain the coordinates
-   $e_{b,t,j}$ in `[block][extension coordinate][subring coefficient]` order.
-   It recombines those coordinates as in Equation (30), then binds their digit
-   decompositions before sampling the fold challenges.
+   The prover contracts the $p$ and $u$ axes. For $k>1$ it
+   [collapses the temporary partials](https://github.com/LayerZero-Labs/akita/blob/main/crates/akita-cpu-backend/src/arithmetic/galois_collapse.rs).
+   It binds the digits of $e_b$ before sampling the fold challenges.
 3. **Fold and verify.**
    [`fold_coefficient_packing_group`](https://github.com/LayerZero-Labs/akita/blob/main/crates/akita-cpu-backend/src/opaque/witness_build/coefficient_packing.rs)
-   folds the packed partials and produces $Q_{\mathrm{pack}}$. Stage 2 then
-   checks both the packing relation and the direct scalar opening, using
-   $\beta_t I_j^{\mathrm{tail}}$ to rebuild each extension-valued coefficient.
+   folds the committed partials. Stage 2 checks the packing relation and
+   the scalar opening in Equation (30).
 
 The reference tests in
 [`coefficient_packing_fold_tests.rs`](https://github.com/LayerZero-Labs/akita/blob/main/crates/akita-cpu-backend/src/arithmetic/coefficient_packing_fold_tests.rs)
 compare the direct partial and scalar formulas with the flat factorization.
 The Stage-2 tests in
 [`coefficient_packing_relation_tests.rs`](https://github.com/LayerZero-Labs/akita/blob/main/crates/akita-types/src/proof/coefficient_packing_relation_tests.rs)
-check the expanded prover terms and that every extension-coordinate plane is
-bound. The verifier tests in
+check the expanded prover terms for the collapsed relation. The verifier tests in
 [`coefficient_packing_relation/tests.rs`](https://github.com/LayerZero-Labs/akita/blob/main/crates/akita-verifier/src/coefficient_packing_relation/tests.rs)
 compare the compact evaluation with dense oracles built from those expanded
 terms.
@@ -844,7 +831,7 @@ with $[\mathbb E:\mathbb F]=1$ skip this reduction.
 
 With `SubringCoefficientPacking`, Akita keeps one coefficient axis in the
 challenge subring, contracts the other axes over the extension field, and
-binds the original scalar opening directly in Stage 2 without EOR. The
+checks the resulting scalar claim in Stage 2 without EOR. The
 derivation is in [Subring coefficient packing: shorter
 partials](#subring-coefficient-packing-shorter-partials); [Fold path and field
 geometry](./fold-path.md) states the schedule boundary.

@@ -662,7 +662,6 @@ impl FoldSchedule {
         validate_level_opening_execution(
             0,
             root_final.witness_chunk.num_chunks,
-            root_final.role_dims().d_d(),
             extension_degree,
             &root_groups,
         )?;
@@ -695,7 +694,6 @@ impl FoldSchedule {
             validate_level_opening_execution(
                 index + 1,
                 witness.witness_chunk.num_chunks,
-                witness.role_dims().d_d(),
                 extension_degree,
                 &groups,
             )?;
@@ -739,7 +737,6 @@ struct OpeningExecutionGroup<'a> {
 fn validate_level_opening_execution(
     absolute_level: usize,
     num_chunks: usize,
-    d_d: usize,
     extension_degree: usize,
     groups: &[OpeningExecutionGroup<'_>],
 ) -> Result<(), AkitaError> {
@@ -811,30 +808,22 @@ fn validate_level_opening_execution(
         else {
             continue;
         };
-        let expected = akita_challenges::SparseChallengeConfig::production_for_ring_dim(
-            challenge_subring_dimension,
-        )
-        .ok_or_else(|| {
-            AkitaError::InvalidSetup(
-                "coefficient-packing challenge subring is not in the production ladder".into(),
-            )
-        })?;
         let matrix = group.inner_commit_matrix;
+        let geometry = crate::SubringCoefficientPackingGeometry::try_new(
+            extension_degree,
+            matrix.ring_dimension(),
+            challenge_subring_dimension,
+        )?;
         if !matches!(matrix.security_route(), InnerCommitSecurityRoute::Linf(_)) {
             return Err(AkitaError::InvalidSetup(
                 "coefficient packing requires the L-infinity A security route".into(),
             ));
         }
-        if group.fold_challenge_config != expected {
+        if group.fold_challenge_config != geometry.fold_challenge_config() {
             return Err(AkitaError::InvalidSetup(
                 "coefficient packing requires its audited production challenge family".into(),
             ));
         }
-        opening_method.physical_coefficient_width(
-            extension_degree,
-            matrix.ring_dimension(),
-            d_d,
-        )?;
     }
     Ok(())
 }

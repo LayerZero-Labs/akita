@@ -121,8 +121,8 @@ fn decoder_rejects_format_policy_and_duplicate_row_tampering() {
     assert!(format!("{error}").contains("format"));
 
     let epoch = json_value_start(&bytes, b"\"protocol_epoch\"", 0);
-    assert_eq!(bytes[epoch], b'7');
-    for replacement in *b"68" {
+    assert_eq!(bytes[epoch], b'8');
+    for replacement in *b"79" {
         let mut wrong_epoch = bytes.clone();
         wrong_epoch[epoch] = replacement;
         let error = TrustedScheduleCatalog::<fp128::Dense>::from_artifact_bytes(

@@ -102,6 +102,8 @@ fn exact_inner_collision_bound(challenge_l1: u128, exponent: u32) -> Option<u128
     role_a_collision_inf_norm_for_response_difference(challenge_l1, response_difference)
 }
 
+// This describes the exact cells in the existing SIS table. Packing admission
+// also allows subrings whose targets need rounding to the next audited bound.
 fn inner_challenge_mass_supported(
     modulus_profile: SisModulusProfileId,
     ring_dimension: u32,

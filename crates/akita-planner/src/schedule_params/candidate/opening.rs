@@ -22,7 +22,6 @@ impl PlannerOpeningCandidate {
         extension_degree: usize,
         dimensions: CommitmentRingDims,
     ) -> Result<Vec<Self>, AkitaError> {
-        dimensions.validate_role_projection()?;
         let mut candidates = Vec::new();
         for &challenge_subring_dimension in akita_challenges::PRODUCTION_FOLD_CHALLENGE_RING_DIMS {
             if let Some(candidate) = Self::coefficient_packing(
@@ -43,25 +42,12 @@ impl PlannerOpeningCandidate {
         challenge_subring_dimension: usize,
     ) -> Result<Option<Self>, AkitaError> {
         dimensions.validate_role_projection()?;
-        if SparseChallengeConfig::production_for_ring_dim(challenge_subring_dimension).is_none() {
-            return Err(AkitaError::InvalidSetup(format!(
-                "challenge subring dimension {challenge_subring_dimension} has no production challenge family"
-            )));
-        }
-        let uncollapsed_width = extension_degree
-            .checked_mul(challenge_subring_dimension)
-            .ok_or_else(|| AkitaError::InvalidSetup("uncollapsed opening width overflow".into()))?;
-        if !dimensions.d_a().is_multiple_of(uncollapsed_width)
-            || !uncollapsed_width.is_multiple_of(dimensions.d_d())
-        {
-            return Ok(None);
-        }
-        let geometry = akita_params::SubringCoefficientPackingGeometry::try_new(
+        Ok(akita_params::SubringCoefficientPackingGeometry::try_admit(
             extension_degree,
             dimensions.d_a(),
             challenge_subring_dimension,
-        )?;
-        Ok(Some(Self::SubringCoefficientPacking { geometry }))
+        )?
+        .map(|geometry| Self::SubringCoefficientPacking { geometry }))
     }
 
     pub(crate) const fn method(self) -> akita_params::OpeningMethod {
@@ -165,6 +151,13 @@ mod tests {
             64
         )
         .unwrap()
+        .is_some());
+        assert!(PlannerOpeningCandidate::coefficient_packing(
+            4,
+            CommitmentRingDims::uniform(128),
+            256
+        )
+        .unwrap()
         .is_none());
         assert!(PlannerOpeningCandidate::coefficient_packing(
             2,
@@ -176,7 +169,7 @@ mod tests {
             64
         )
         .unwrap()
-        .is_none());
+        .is_some());
     }
 
     #[test]
@@ -186,9 +179,7 @@ mod tests {
             outer: 128,
             opening: 64,
         };
-        for (extension_degree, expected) in
-            [(1, vec![64, 128, 256]), (2, vec![64, 128]), (4, vec![64])]
-        {
+        for extension_degree in [1, 2, 4] {
             let actual =
                 PlannerOpeningCandidate::coefficient_packing_domain(extension_degree, dimensions)
                     .unwrap()
@@ -200,7 +191,7 @@ mod tests {
                         akita_params::OpeningMethod::EvaluationTrace => unreachable!(),
                     })
                     .collect::<Vec<_>>();
-            assert_eq!(actual, expected);
+            assert_eq!(actual, [64, 128, 256]);
         }
     }
 

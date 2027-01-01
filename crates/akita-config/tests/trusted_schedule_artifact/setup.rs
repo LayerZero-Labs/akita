@@ -53,7 +53,7 @@ fn recursive_prefix_slot_id_fixture() {
         onehot,
         (
             4,
-            "f7c8690cdfe14b2a76ada81c0162ac7149816633152c35ff35609197e754a92f".to_string(),
+            "381864c96a0f421afc9b21734b271de278369226c8231812e30654fe91041043".to_string(),
         )
     );
     assert_eq!(

@@ -346,18 +346,31 @@ Runtime expansion never reruns the model. It only checks the frozen schedule.
 
 ### Subring coefficient packing candidates
 
-Within the two-level adaptive dimension prefix, coefficient-packing candidates
-search the A ring dimension and the challenge subring dimension together. For
-each pair the planner derives the packing factor from `d_A = k h s`. It rejects unsupported challenge families and
-invalid D divisibility before it constructs matrices.
+At the first two levels, the planner searches pairs of A ring dimensions
+`d_A` and registered challenge subring dimensions `s`. For every extension
+degree `k`, the planner admits a pair when `s` divides `d_A`. It derives the
+embedding stride `rho = d_A / s`. Packing adds no condition on the D ring
+dimension. The [D layout](proving/root-fold-ring-switch.md#d-layout)
+allows several partials to share one D ring element.
 
-The planner does not minimize `s`, `h`, or `d_A` directly. It keeps the same
-complete-schedule objective as other candidates. Depending on the catalog
-policy, the numeric prefix is either proof payload then total setup, or first
-direct-setup capacity then proof payload then total setup. Exact numeric ties
-prefer the smaller root output witness before the canonical descriptor breaks
-the final tie. This allows a larger A ring to win when its lower module rank
-reduces the complete setup or proof suffix.
+The planner and schedule audit round the A collision target up to the
+smallest audited SIS bound that covers it for the modulus profile and
+`d_A`. If no bound covers the target, the planner drops the candidate
+and the audit rejects any schedule that uses it.
+
+The planner compares complete schedules. A larger A ring can win if its
+lower module rank reduces setup capacity, even when the proof grows.
+The catalog policy determines the comparison order.
+
+- Direct catalogs minimize first-direct setup capacity, then the combined
+  proof and work score, proof bytes, total setup field elements, and root
+  output witness length.
+- Recursive catalogs first minimize the power-of-two capacity for the
+  entire setup. They then minimize first-direct setup capacity, the combined
+  proof and work score, proof bytes, and the output witness length of the
+  first direct fold.
+
+Both policies use the canonical descriptor to break any remaining tie.
 
 The first two committed folds require coefficient packing and quotient lift,
 regardless of chunking. Every later multi-chunk fold has the same requirement.

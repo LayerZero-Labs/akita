@@ -5,7 +5,7 @@ use jolt_transcript::DigestHasher;
 use sha3::Digest;
 
 /// Descriptor schema version for the in-development transcript preamble.
-pub const AKITA_INSTANCE_DESCRIPTOR_VERSION: u32 = 7;
+pub const AKITA_INSTANCE_DESCRIPTOR_VERSION: u32 = 8;
 
 /// Fixed-size digest used inside the descriptor.
 pub type DescriptorDigest = [u8; 32];

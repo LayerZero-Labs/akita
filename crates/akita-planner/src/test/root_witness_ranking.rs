@@ -82,7 +82,8 @@ impl RootRankingFixture {
 
 #[test]
 fn exact_witness_ranking_matches_exhaustive_sort_without_shared_slots() {
-    let mut fixture = RootRankingFixture::new(9, 256);
+    // A128 admits exactly s = 64 and 128, so nine classes have 512 assignments.
+    let mut fixture = RootRankingFixture::new(9, 128);
     fixture.key.precommitteds.push(fixture.key.precommitteds[0]);
     fixture.contracts.push(fixture.contracts[0]);
     let main = fixture.main(None);
@@ -193,6 +194,11 @@ fn benchmark_exact_witness_ranking() {
         setup_prefix: None,
     };
     let main = fixture.main(Some(guide));
+    let domain = PlannerOpeningCandidate::coefficient_packing_domain(
+        fixture.policy.claim_ext_degree,
+        fixture.dimensions,
+    )
+    .unwrap();
     let started = Instant::now();
     let candidates = smallest_witness_root_candidates(
         &fixture.key,
@@ -205,7 +211,7 @@ fn benchmark_exact_witness_ranking() {
     .unwrap();
     eprintln!(
         "exact witness ranking: classes=10 raw_assignments={} candidates={} elapsed={:?}",
-        4usize.pow(10),
+        domain.len().pow(10),
         candidates.len(),
         started.elapsed()
     );

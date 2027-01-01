@@ -666,39 +666,41 @@ mod tests {
             akita_params::CommitmentPayloadMode::Compressed,
         ] {
             let mut params = coefficient_packing_params(payload);
-            // Use D64 to admit the same packing geometry at every degree.
             let open = params.open().matrix;
-            params.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
-                open.security_policy(),
-                open.sis_table_key().table_digest,
-                open.sis_modulus_profile(),
-                open.output_rank(),
-                open.input_width() * 2,
-                open.coeff_linf_bound(),
-                64,
-            );
-            for extension_degree in [1, 2, 4] {
-                let geometry =
-                    RelationWitnessGeometry::for_level(&params, &opening, extension_degree)
-                        .expect("packing geometry");
-                for chunks in [1, 2, 4] {
-                    let quotient = RelationQuotientPlan::quotient_lift(2).unwrap();
-                    let expected =
-                        WitnessLayout::new(&params, &opening, &geometry, chunks, quotient)
-                            .expect("materialized packing layout")
-                            .live_coeff_len();
-                    let actual = WitnessLayout::scalar_live_coeff_len(
-                        &params,
-                        &opening,
-                        extension_degree,
-                        chunks,
-                        quotient,
-                    )
-                    .expect("scalar packing length");
-                    assert_eq!(
-                        actual, expected,
-                        "degree={extension_degree}, chunks={chunks}"
-                    );
+            // Compare one partial per D ring with two partials per D ring.
+            for d_d in [64, 128] {
+                params.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
+                    open.security_policy(),
+                    open.sis_table_key().table_digest,
+                    open.sis_modulus_profile(),
+                    open.output_rank(),
+                    open.input_width() * (128 / d_d),
+                    open.coeff_linf_bound(),
+                    d_d,
+                );
+                for extension_degree in [1, 2, 4] {
+                    let geometry =
+                        RelationWitnessGeometry::for_level(&params, &opening, extension_degree)
+                            .expect("packing geometry");
+                    for chunks in [1, 2, 4] {
+                        let quotient = RelationQuotientPlan::quotient_lift(2).unwrap();
+                        let expected =
+                            WitnessLayout::new(&params, &opening, &geometry, chunks, quotient)
+                                .expect("materialized packing layout")
+                                .live_coeff_len();
+                        let actual = WitnessLayout::scalar_live_coeff_len(
+                            &params,
+                            &opening,
+                            extension_degree,
+                            chunks,
+                            quotient,
+                        )
+                        .expect("scalar packing length");
+                        assert_eq!(
+                            actual, expected,
+                            "degree={extension_degree}, chunks={chunks}, D={d_d}"
+                        );
+                    }
                 }
             }
         }
@@ -728,8 +730,12 @@ mod tests {
         for degree in [0, 3] {
             check(&params, degree, 1, quotient);
         }
-        // D128 cannot divide k s for degree one and s = 64.
-        check(&params, 1, 1, quotient);
+        let mut nondivisor = params.clone();
+        nondivisor.own_group_mut().opening.opening_method =
+            OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension: 512,
+            };
+        check(&nondivisor, 1, 1, quotient);
         for chunks in [0, 3, MAX_WITNESS_CHUNKS + 1] {
             check(&params, 2, chunks, quotient);
         }
