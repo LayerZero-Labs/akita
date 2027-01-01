@@ -21,14 +21,25 @@
 //!
 //! Every other field keeps [`Fold::fold_one`]. Every path returns the
 //! canonical element, so the result does not depend on the host.
+//!
+//! [`pair_product_sums`] gathers the product sums a round reads from the
+//! pairs of two bound tables `w` and `l`: `Σ l_even·w_even`, `Σ Δl·Δw` and,
+//! optionally, `Σ w_even²` and `Σ Δw²`. Over Fp128 and `Ext2<Fp64>` on
+//! AVX-512IFMA hosts it multiplies eight pairs at once in radix `2^52` and
+//! adds the products unreduced, reducing each sum once; slice tails, other
+//! hosts and other fields add [`Unreduced`] products. Every path returns the
+//! canonical sums.
 
 use core::any::TypeId;
 #[cfg(target_arch = "x86_64")]
 use jolt_field::Prime64Offset59;
 use jolt_field::{Fold, Prime128Offset6A23801F, Unreduced};
 
+mod sums;
 #[cfg(target_arch = "x86_64")]
 mod x86;
+
+pub use sums::{pair_product_sums, PairProductSums};
 
 type Fp128 = Prime128Offset6A23801F;
 #[cfg(target_arch = "x86_64")]
@@ -112,7 +123,7 @@ impl<E: Fold + 'static> PairFold<E> {
                 let (Some(&even), Some(&odd)) = (as_fp128(&even), as_fp128(&odd)) else {
                     unreachable!("the Fp128 kernel folds Fp128 pairs")
                 };
-                from_fp128(fp128_fold(low, high, even, odd))
+                downcast(fp128_fold(low, high, even, odd))
             }
         }
     }
@@ -204,14 +215,15 @@ fn as_fp128<E: 'static>(value: &E) -> Option<&Fp128> {
     (value as &dyn core::any::Any).downcast_ref()
 }
 
+/// `value` as an `E`, which is `T`.
 #[inline(always)]
-fn from_fp128<E: 'static>(value: Fp128) -> E {
+fn downcast<T: 'static, E: 'static>(value: T) -> E {
     let mut value = Some(value);
     let Some(value) = (&mut value as &mut dyn core::any::Any)
         .downcast_mut::<Option<E>>()
         .and_then(Option::take)
     else {
-        unreachable!("the Fp128 kernel returns Fp128")
+        unreachable!("a field kernel returns its own field")
     };
     value
 }

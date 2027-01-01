@@ -1,4 +1,4 @@
-use super::{Fp128, Kernel, PairFold};
+use super::{pair_product_sums, sums::scalar_sums, Fp128, Kernel, PairFold, PairProductSums};
 use jolt_field::{Field, Fold, One, Prime64Offset59, Ring, Zero};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
@@ -183,4 +183,131 @@ fn ext2_fp64_folds_match_the_field_operations() {
         }
         check(&fold, r, &input);
     }
+}
+
+/// The pair sums of `w` and `l` through the field's own operations.
+fn sums_oracle<E: Field>(w: &[E], l: &[E], squares: bool) -> PairProductSums<E> {
+    let mut sums = PairProductSums {
+        constant: E::zero(),
+        slope: E::zero(),
+        square: E::zero(),
+        slope_square: E::zero(),
+    };
+    for (w, l) in w.chunks_exact(2).zip(l.chunks_exact(2)) {
+        let dw = w[1] - w[0];
+        sums.constant += l[0] * w[0];
+        sums.slope += (l[1] - l[0]) * dw;
+        if squares {
+            sums.square += w[0] * w[0];
+            sums.slope_square += dw * dw;
+        }
+    }
+    sums
+}
+
+/// Checks [`pair_product_sums`] and the scalar sums against the oracle on
+/// every even prefix of `w` and `l` up to `short` cells, so that every tail
+/// length meets the vector body, and on the whole tables.
+fn check_sums<E: Field + jolt_field::Unreduced + 'static>(w: &[E], l: &[E], short: usize) {
+    let lengths = (0..=short.min(w.len())).step_by(2).chain([w.len()]);
+    for len in lengths {
+        let (w, l) = (&w[..len], &l[..len]);
+        for squares in [false, true] {
+            let expected = sums_oracle(w, l, squares);
+            assert_eq!(pair_product_sums(w, l, squares), expected, "length {len}");
+            assert_eq!(scalar_sums(w, l, squares), expected, "scalar, length {len}");
+        }
+    }
+}
+
+/// Blocks the vector sums accumulate between flushes of their columns.
+#[cfg(target_arch = "x86_64")]
+const FLUSH_BLOCKS: usize = super::x86::FLUSH_BLOCKS;
+#[cfg(not(target_arch = "x86_64"))]
+const FLUSH_BLOCKS: usize = 256;
+
+/// More than two flushes of the vector sums' columns: [`FLUSH_BLOCKS`]
+/// blocks of sixteen cells each, twice, and a tail.
+const FLUSHED_CELLS: usize = 2 * FLUSH_BLOCKS * 16 + 16 + 6;
+
+/// [`FLUSHED_CELLS`] cells of pairs `(x, x + x)`, whose `even` and `Δ` are
+/// both `x`, so every product the sums take of them is `x²`.
+fn doubled_pairs<E: Field>(x: E) -> Vec<E> {
+    [x, x + x].into_iter().cycle().take(FLUSHED_CELLS).collect()
+}
+
+#[test]
+fn fp128_pair_sums_match_the_field_operations() {
+    let mut rng = StdRng::seed_from_u64(0x5a5);
+    let mut w = fp128_edge_pairs(&mut rng);
+    w.extend(fp128_cells(&mut rng, FLUSHED_CELLS).split_off(8));
+    let mut l = fp128_cells(&mut rng, w.len());
+    l.rotate_left(3);
+    check_sums(&w, &l, 90);
+    check_sums(&l, &w, 90);
+}
+
+/// Every product one value squared, across flushes: `p − 1`, the largest
+/// product, and `2^128 − 2^104 − 1`, whose limbs `(2^52 − 1, 2^52 − 1,
+/// 2^24 − 2)` give column 2 its largest growth per block.
+#[test]
+fn fp128_pair_sums_hold_the_largest_columns() {
+    for x in [
+        Fp128::zero() - Fp128::one(),
+        Fp128::from_u128(u128::MAX - (1 << 104)),
+    ] {
+        let table = doubled_pairs(x);
+        check_sums(&table, &table, 40);
+    }
+}
+
+#[test]
+fn ext2_fp64_pair_sums_match_the_field_operations() {
+    let mut rng = StdRng::seed_from_u64(0xe25);
+    let edges = ext2_fp64_cells(&mut rng, 0);
+    let mut w: Vec<Ext2Fp64> = edges
+        .iter()
+        .flat_map(|&even| edges.iter().flat_map(move |&odd| [even, odd]))
+        .collect();
+    w.extend(ext2_fp64_cells(&mut rng, FLUSHED_CELLS).split_off(16));
+    let mut l = ext2_fp64_cells(&mut rng, w.len() - 16);
+    l.rotate_left(5);
+    check_sums(&w, &l, 90);
+    check_sums(&l, &w, 90);
+    // `even = Δ = (p − 1, p − 1)`: all twelve base products are `(p − 1)²`.
+    let minus_one = Prime64Offset59::zero() - Prime64Offset59::one();
+    let table = doubled_pairs(Ext2Fp64::new(minus_one, minus_one));
+    check_sums(&table, &table, 40);
+}
+
+#[test]
+fn other_fields_sum_through_unreduced_products() {
+    let mut rng = StdRng::seed_from_u64(0x64);
+    let w: Vec<Prime64Offset59> = (0..70)
+        .map(|_| Prime64Offset59::from_u64(rng.gen()))
+        .collect();
+    let l: Vec<Prime64Offset59> = w.iter().rev().copied().collect();
+    check_sums(&w, &l, 70);
+}
+
+/// The IFMA52 sums themselves, which the tests above run only on hosts that
+/// have them.
+#[test]
+#[ignore = "requires AVX-512F/DQ/IFMA hardware or emulation"]
+#[cfg(target_arch = "x86_64")]
+fn ifma_pair_sums_match_the_field_operations() {
+    use super::sums::vector_sums;
+    assert!(super::ifma_enabled(), "the IFMA52 kernel does not run");
+    // The kernel covers every whole block of sixteen cells in both fields,
+    // rather than falling back to the scalar sums.
+    let mut rng = StdRng::seed_from_u64(0x1f3a);
+    let fp128 = fp128_cells(&mut rng, 70);
+    let ext2 = ext2_fp64_cells(&mut rng, 54);
+    for squares in [false, true] {
+        assert_eq!(vector_sums(&fp128, &fp128, squares).1, 64);
+        assert_eq!(vector_sums(&ext2, &ext2, squares).1, 64);
+    }
+    fp128_pair_sums_match_the_field_operations();
+    fp128_pair_sums_hold_the_largest_columns();
+    ext2_fp64_pair_sums_match_the_field_operations();
 }

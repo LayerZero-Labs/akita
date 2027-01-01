@@ -13,9 +13,8 @@
 //! sums from them in the same pass, while they are in cache.
 
 use super::quadratic::{PairSegment, QuadraticPairs};
-use crate::opaque::sumcheck::relation_range_image::ProductSum;
 use crate::sources::witness_coeffs::CoeffView;
-use akita_algebra::PairFold;
+use akita_algebra::{pair_product_sums, PairFold};
 use akita_error::AkitaError;
 use akita_sumcheck::{fold_small_pair, CompactPairFoldLut};
 use jolt_field::solinas::parallel::*;
@@ -70,48 +69,33 @@ impl<E: Field> DenseSums<E> {
 
 /// [`DenseSums`] of the pairs `pairs` of bound field tables `w` and `l`,
 /// which hold the pairs' children from the first pair of `pairs` on.
-pub(super) fn field_pair_sums<E: Field + Unreduced>(
+pub(super) fn field_pair_sums<E: Field + Unreduced + 'static>(
     w: &[E],
     l: &[E],
     pairs: Range<usize>,
     quadratic: &QuadraticPairs<E>,
 ) -> DenseSums<E> {
     let first = pairs.start;
-    let (mut constant, mut slope) = (ProductSum::<E>::zero(), ProductSum::<E>::zero());
     let mut sums = DenseSums::zero();
     quadratic.for_each_segment(pairs, |segment, form| {
         let cells = 2 * (segment.start - first)..2 * (segment.end - first);
         let (w, l) = (&w[cells.clone()], &l[cells]);
+        let products = pair_product_sums(w, l, matches!(form, PairSegment::Uniform(_)));
+        sums.constant += products.constant;
+        sums.quadratic += products.slope;
         match form {
-            PairSegment::Zero => {
-                for (w, l) in w.chunks_exact(2).zip(l.chunks_exact(2)) {
-                    constant.add(l[0], w[0]);
-                    slope.add(l[1] - l[0], w[1] - w[0]);
-                }
-            }
+            PairSegment::Zero => {}
             PairSegment::Uniform(q) => {
-                let (mut square, mut slope_square) = (ProductSum::zero(), ProductSum::zero());
-                for (w, l) in w.chunks_exact(2).zip(l.chunks_exact(2)) {
-                    let dw = w[1] - w[0];
-                    constant.add(l[0], w[0]);
-                    slope.add(l[1] - l[0], dw);
-                    square.add(w[0], w[0]);
-                    slope_square.add(dw, dw);
-                }
-                sums.constant += q * square.finish();
-                sums.quadratic += q * slope_square.finish();
+                sums.constant += q * products.square;
+                sums.quadratic += q * products.slope_square;
             }
             PairSegment::Explicit(children) => {
-                for ((w, l), &q) in w.chunks_exact(2).zip(l.chunks_exact(2)).zip(children) {
-                    constant.add(l[0], w[0]);
-                    slope.add(l[1] - l[0], w[1] - w[0]);
+                for (w, &q) in w.chunks_exact(2).zip(children) {
                     sums.add_quadratic_pair(q, [w[0], w[1]]);
                 }
             }
         }
     });
-    sums.constant += constant.finish();
-    sums.quadratic += slope.finish();
     sums
 }
 
