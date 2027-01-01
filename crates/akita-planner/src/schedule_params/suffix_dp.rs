@@ -814,7 +814,13 @@ fn price_terminal_candidate(
         folds: super::CandidateFoldChain::default(),
         terminal: Arc::new(direct_step),
     };
-    if !query_search.admits_terminal(policy, ctx.challenge_order, &candidate)? {
+    // Setup is a maximum over all levels. An over-budget terminal cannot
+    // complete and must not displace an affordable one in the same class.
+    if ctx
+        .setup_field_budget
+        .is_some_and(|budget| !budget.admits(candidate.setup_field_elements))
+        || !query_search.admits_terminal(policy, ctx.challenge_order, &candidate)?
+    {
         return Ok(());
     }
     frontiers.projected.consider_candidate(
