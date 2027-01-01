@@ -365,6 +365,8 @@ impl ProjectedFrontier {
     ) -> ParentAdmissionClass {
         // Direct parents fix their own setup capacity. The parent key already
         // separates terminals from folds, even when a root requires a fold.
+        // Offloading also checks two folds and the child's first direct
+        // capacity, so keep both coordinates there.
         match self.parent {
             ParentEdge::Offloaded => ParentAdmissionClass::new(folds, metrics),
             ParentEdge::Direct => ParentAdmissionClass {

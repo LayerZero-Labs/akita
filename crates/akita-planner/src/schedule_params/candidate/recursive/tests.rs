@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn packing_split_bounds_preserve_the_exhaustive_candidate_frontier() {
+fn split_bounds_preserve_the_exhaustive_candidates() {
     use akita_config::{
         policy_of,
         proof_optimized::{fp128, fp32, fp64},
