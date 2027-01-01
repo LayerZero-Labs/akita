@@ -22,6 +22,7 @@
 
 use super::{Ext2Fp64, Fp128};
 use core::arch::x86_64::*;
+use jolt_field::Prime64Offset59;
 
 const M52: i64 = (1 << 52) - 1;
 const M24: i64 = (1 << 24) - 1;
@@ -145,12 +146,16 @@ pub(super) unsafe fn fold_pairs_ext2_fp64<'a>(
     fold_blocks!(input, out, |even, odd| ext2_fp64_fold8(matrix, even, odd))
 }
 
-/// `p = 2^64 − 59`, the prime of `Fp64`.
-const FP64_C: u64 = 59;
+/// `c` of the `Fp64` prime `p = 2^64 − c`.
+const FP64_C: u64 = Prime64Offset59::C;
+
+// The reduction's bounds need `c < 2^12`.
+const _: () = assert!(FP64_C < 1 << 12);
 
 /// Eight canonical `Ext2<Fp64>` folds `even + r·(odd − even)`, each operand
-/// as its two coordinates: with `d = odd − even` and `M` the fold matrix,
-/// output coordinate `k` is `even_k + M[k][0]·d_0 + M[k][1]·d_1 (mod p)`.
+/// as its two coordinates: with `d = odd − even` and `M` the
+/// [`Ext2Fp64Matrix`], output coordinate `k` is
+/// `even_k + M[k][0]·d_0 + M[k][1]·d_1 (mod p)`.
 #[inline]
 #[target_feature(enable = "avx512f,avx512dq,avx512ifma")]
 fn ext2_fp64_fold8(matrix: &Ext2Fp64Matrix, even: [__m512i; 2], odd: [__m512i; 2]) -> [__m512i; 2] {
@@ -227,27 +232,24 @@ fn fp64_sum_of_two_products(
     let l1 = _mm512_and_si512(col1, m52);
     // word = l0 + (l1 mod 2^12)·2^52, exactly 64 bits.
     let word = _mm512_or_si512(l0, _mm512_slli_epi64(l1, 52));
-    let middle = _mm512_mullo_epi64(c, _mm512_srli_epi64(l1, 12));
-    let top = _mm512_mullo_epi64(c, l2);
+    // Every product by `c` below stays under 2^52, so the low half of a
+    // 52-bit multiply-add from zero is the whole product.
+    let times_c = |x| lo(zero, c, x);
+    let middle = times_c(_mm512_srli_epi64(l1, 12));
+    let top = times_c(l2);
     let top_low = _mm512_slli_epi64(top, 40);
-    let top_high = _mm512_mullo_epi64(c, _mm512_srli_epi64(top, 24));
-    // Sum the four terms, counting the carries out of 64 bits.
-    let one = _mm512_set1_epi64(1);
+    let top_high = times_c(_mm512_srli_epi64(top, 24));
+    // Sum the four terms; each carry out of 64 bits is 2^64 ≡ c.
     let s1 = _mm512_add_epi64(word, middle);
     let k1 = _mm512_cmplt_epu64_mask(s1, word);
     let s2 = _mm512_add_epi64(s1, top_low);
     let k2 = _mm512_cmplt_epu64_mask(s2, s1);
     let s3 = _mm512_add_epi64(s2, top_high);
     let k3 = _mm512_cmplt_epu64_mask(s3, s2);
-    let carries = _mm512_add_epi64(
-        _mm512_add_epi64(
-            _mm512_maskz_mov_epi64(k1, one),
-            _mm512_maskz_mov_epi64(k2, one),
-        ),
-        _mm512_maskz_mov_epi64(k3, one),
-    );
-    // Each carry is 2^64 ≡ c; adding at most 3c can carry once more.
-    let folded = _mm512_mullo_epi64(c, carries);
+    let folded = [k1, k2, k3]
+        .into_iter()
+        .fold(zero, |sum, carry| _mm512_mask_add_epi64(sum, carry, sum, c));
+    // Adding at most 3c can carry once more.
     let s4 = _mm512_add_epi64(s3, folded);
     let k4 = _mm512_cmplt_epu64_mask(s4, s3);
     let s5 = _mm512_mask_add_epi64(s4, k4, s4, c);

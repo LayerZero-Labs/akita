@@ -70,7 +70,7 @@ impl<E: Fold + 'static> PairFold<E> {
                 #[cfg(target_arch = "x86_64")]
                 ifma: ifma_enabled().then(|| x86::Challenge::new(high)),
             },
-            None => Self::ext2_fp64_kernel(&challenge).unwrap_or(Kernel::Generic),
+            None => Self::ext2_fp64_kernel(&challenge),
         };
         Self {
             ctx: E::precompute(challenge),
@@ -78,11 +78,11 @@ impl<E: Fold + 'static> PairFold<E> {
         }
     }
 
-    /// The IFMA52 kernel of an `Ext2<Fp64>` challenge on hosts that run it:
-    /// its fold matrix `[[r0, NR·r1], [r1, r0]]`, with `NR·r1` the constant
-    /// coefficient of `r·u`.
-    #[allow(clippy::unnecessary_wraps)]
-    fn ext2_fp64_kernel(challenge: &E) -> Option<Kernel> {
+    /// The IFMA52 kernel of an `Ext2<Fp64>` challenge on hosts that run it,
+    /// with its [`x86::Ext2Fp64Matrix`], and [`Kernel::Generic`] otherwise.
+    /// jolt's `Fold::precompute` holds the same matrix (`FoldMatrixFp64`),
+    /// in a field this crate cannot read.
+    fn ext2_fp64_kernel(challenge: &E) -> Kernel {
         #[cfg(target_arch = "x86_64")]
         if let Some(&r) = (challenge as &dyn core::any::Any).downcast_ref::<Ext2Fp64>() {
             if ifma_enabled() {
@@ -90,15 +90,15 @@ impl<E: Fold + 'static> PairFold<E> {
                 let one = <Prime64Offset59 as jolt_field::One>::one();
                 let nr_r1 = (r * Ext2Fp64::new(zero, one)).coeffs[0];
                 let [r0, r1] = r.coeffs.map(|coeff| coeff.to_limbs());
-                return Some(Kernel::Ext2Fp64(x86::Ext2Fp64Matrix::new([
+                return Kernel::Ext2Fp64(x86::Ext2Fp64Matrix::new([
                     [r0, nr_r1.to_limbs()],
                     [r1, r0],
-                ])));
+                ]));
             }
         }
         #[cfg(not(target_arch = "x86_64"))]
         let _ = challenge;
-        None
+        Kernel::Generic
     }
 
     /// `even + r·(odd − even)`.
@@ -142,8 +142,8 @@ impl<E: Fold + 'static> PairFold<E> {
                 // SAFETY: the kernel exists only on hosts that run AVX-512F,
                 // AVX-512DQ and AVX-512IFMA ([`ifma_enabled`]), and the
                 // reslice above gives `input.len() == 2 * out.len()`.
-                let done = fp_out.len()
-                    - unsafe { x86::fold_pairs_ext2_fp64(&matrix, fp_input, fp_out) }.len();
+                let left = unsafe { x86::fold_pairs_ext2_fp64(&matrix, fp_input, fp_out) }.len();
+                let done = out.len() - left;
                 for (slot, pair) in out[done..]
                     .iter_mut()
                     .zip(input[2 * done..].chunks_exact(2))
@@ -163,15 +163,20 @@ impl<E: Fold + 'static> PairFold<E> {
                     unreachable!("the Fp128 kernel folds Fp128 pairs")
                 };
                 #[cfg(target_arch = "x86_64")]
-                let out = match ifma {
+                let left = match ifma {
                     // SAFETY: `ifma` exists only on hosts that run AVX-512F,
                     // AVX-512DQ and AVX-512IFMA ([`ifma_enabled`]), and the
                     // reslice above gives `input.len() == 2 * out.len()`.
-                    Some(challenge) => unsafe { x86::fold_pairs(&challenge, input, out) },
-                    None => out,
+                    Some(challenge) => unsafe { x86::fold_pairs(&challenge, input, out) }.len(),
+                    None => out.len(),
                 };
-                let input = &input[2 * (input.len() / 2 - out.len())..];
-                for (slot, pair) in out.iter_mut().zip(input.chunks_exact(2)) {
+                #[cfg(not(target_arch = "x86_64"))]
+                let left = out.len();
+                let done = out.len() - left;
+                for (slot, pair) in out[done..]
+                    .iter_mut()
+                    .zip(input[2 * done..].chunks_exact(2))
+                {
                     *slot = fp128_fold(low, high, pair[0], pair[1]);
                 }
             }
