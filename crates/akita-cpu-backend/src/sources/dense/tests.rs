@@ -460,6 +460,8 @@ fn single_digit_fold_validates_challenges_before_both_dense_row_loops() {
         let poly = DensePoly::<F>::from_field_evals(6, vec![F::from_u64(value); 64]).unwrap();
         // Fix the digit cache at another dimension to exercise the
         // single-digit fallback over live field rows.
+        // The first request decomposes live; the second builds the cache.
+        assert!(poly.digit_planes_for::<64>(1, 4).is_none());
         assert!(poly.digit_planes_for::<64>(1, 4).is_some());
         let challenges = [SparseChallenge {
             positions: vec![128].into(),
@@ -480,6 +482,8 @@ fn dense_single_digit_fold_preserves_unused_challenges_and_empty_positions() {
     use akita_challenges::SparseChallenge;
 
     let poly = DensePoly::<F>::from_field_evals(6, vec![F::from_u64(1); 64]).unwrap();
+    // The first request decomposes live; the second builds the cache.
+    assert!(poly.digit_planes_for::<64>(1, 4).is_none());
     assert!(poly.digit_planes_for::<64>(1, 4).is_some());
     let valid = SparseChallenge {
         positions: vec![0].into(),
