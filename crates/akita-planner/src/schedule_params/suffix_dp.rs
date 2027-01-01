@@ -589,11 +589,13 @@ fn child_choice(
 
 fn direct_edge_lower_bound(
     policy: &PlannerPolicy,
-    params: &CommittedGroupParams,
+    candidate: &PlannedFoldCandidate,
     opening_layout: &OpeningClaimsLayout,
-    output_witness_len: usize,
-    natural_setup_field_len: usize,
-) -> Result<CompleteObjectiveBound, AkitaError> {
+    ordered_root: bool,
+) -> Result<(CompleteObjectiveBound, usize), AkitaError> {
+    let params = &candidate.params;
+    let natural_setup_field_len = active_setup_field_len(params, opening_layout)?;
+    let output_witness_len = candidate.next_witness_len;
     // Before a child is selected, price the smallest valid power-of-two
     // successor relation and omit its next payload. Every concrete successor
     // is at least this expensive, so the guide remains a conservative bound.
@@ -611,15 +613,35 @@ fn direct_edge_lower_bound(
         None,
     )?
     .encoded_len()?;
-    let lower_bound_cost = ProofCost::new(proof_bytes, 0, 0, output_witness_len as u128)?;
-    Ok(CompleteObjectiveBound::for_direct_edge(
+    let lower_bound_cost = if ordered_root {
+        // Every direct successor pays this fold's nonce and opening reduction.
+        // The relation coefficient block comes from the producer's rows, so
+        // changing successor dimension cannot reduce the setup scan work.
+        let scan = super::direct_setup_scan_work_elements(
+            natural_setup_field_len,
+            relation_geometry.relation_coefficient_block_len(),
+        )?;
+        let payload = proof_bytes
+            .checked_add(candidate.opening_reduction_bytes)
+            .ok_or_else(|| AkitaError::InvalidSetup("level proof payload size overflow".into()))?;
+        ProofCost::new(
+            payload,
+            candidate.fold_cost.nonce_max_bytes(),
+            0,
+            output_witness_len as u128 + scan as u128,
+        )?
+    } else {
+        ProofCost::new(proof_bytes, 0, 0, output_witness_len as u128)?
+    };
+    let bound = CompleteObjectiveBound::for_direct_edge(
         policy,
         SetupPrefixCapacity::for_natural_len(natural_setup_field_len).field_elements(),
         output_witness_len,
         lower_bound_cost.exact_score(),
-        proof_bytes,
+        lower_bound_cost.proof_bytes(),
         level_setup_field_elements(params)?,
-    ))
+    );
+    Ok((bound, natural_setup_field_len))
 }
 
 fn complete_root_bound_is_strictly_worse(
@@ -630,7 +652,10 @@ fn complete_root_bound_is_strictly_worse(
         .by_parent_cost
         .values()
         .flat_map(frontier::ProjectedObjectiveChoices::setup_candidates)
-        .any(|candidate| lower_bound.is_strictly_worse_than(candidate.metrics()))
+        .any(|candidate| {
+            candidate.cost.fits_query_limit()
+                && lower_bound.is_strictly_worse_than(candidate.metrics())
+        })
 }
 
 fn complete_root_setup_bound_is_strictly_worse(
@@ -684,14 +709,8 @@ fn candidate_traversal(
     let mut guided = candidates
         .into_iter()
         .map(|candidate| {
-            let natural_len = active_setup_field_len(&candidate.params, opening_layout)?;
-            let lower_bound = direct_edge_lower_bound(
-                policy,
-                &candidate.params,
-                opening_layout,
-                candidate.next_witness_len,
-                natural_len,
-            )?;
+            let (lower_bound, natural_len) =
+                direct_edge_lower_bound(policy, &candidate, opening_layout, false)?;
             Ok(GuidedLevelCandidate {
                 lower_bound,
                 natural_len,

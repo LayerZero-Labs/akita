@@ -593,14 +593,17 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     super::search::process_candidate_batch(
         &ctx,
         &mut memo,
-        state,
-        1,
-        2,
-        &domain.opening_layout,
-        false,
+        super::search::OpeningSearch {
+            state,
+            depth: 1,
+            open_log_basis: 2,
+            opening_layout: &domain.opening_layout,
+            guide_scope: None,
+            query_search: &super::QuerySearch::Restricted(prefix.clone()),
+        },
+        None,
         generated,
         &mut frontier,
-        &super::QuerySearch::Restricted(prefix.clone()),
     )
     .unwrap();
     assert!(frontier
