@@ -166,13 +166,37 @@ fn dense_i8_exact_ifma52_requires_q128_tail_capacity() {
         64,
         true,
     ));
-    assert!(!dense_i8_exact_is_profitable(
-        SisModulusProfileId::Q64Offset59.modulus(),
+}
+
+/// A q64 dense row takes the exact path on IFMA52 hosts while two IFMA52
+/// primes cover it without a tail, and the chunked kernel past that width
+/// or without IFMA52.
+#[test]
+fn dense_i8_exact_ifma52_takes_covered_q64_rows() {
+    let q64 = SisModulusProfileId::Q64Offset59.modulus();
+    let two_prime_max =
+        CrtCapacity::from_prime_moduli([IFMA52_PRIMES[0], IFMA52_PRIMES[1]].map(u128::from))
+            .max_safe_width_for_modulus(512, q64, 64)
+            .expect("two-prime IFMA capacity");
+    assert!(dense_i8_exact_is_profitable(q64, 512, 1, 19_456, 64, true));
+    assert!(dense_i8_exact_is_profitable(
+        q64,
         512,
         1,
-        19_456,
+        two_prime_max,
         64,
-        true,
+        true
+    ));
+    assert!(!dense_i8_exact_is_profitable(
+        q64,
+        512,
+        1,
+        two_prime_max + 1,
+        64,
+        true
+    ));
+    assert!(!dense_i8_exact_is_profitable(
+        q64, 512, 1, 19_456, 64, false
     ));
 }
 
