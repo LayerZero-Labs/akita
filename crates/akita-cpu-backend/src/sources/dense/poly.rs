@@ -10,6 +10,7 @@ use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field};
 use std::borrow::Cow;
 use std::mem::size_of;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 const MAX_DENSE_DIGIT_CACHE_BYTES: usize = 512 * 1024 * 1024;
@@ -64,6 +65,9 @@ pub struct DensePoly<F: Field> {
     coeffs: DenseCoefficients<F>,
     nonzero_coeff_len: usize,
     digit_cache: OnceLock<DenseDigitCache>,
+    /// Whether a fold has asked for the digit planes before: the first
+    /// request decomposes live, and a repeat builds [`Self::digit_cache`].
+    digit_planes_requested: AtomicBool,
 }
 
 // Setup-prefix polynomials retain a bounded view of the backend's single setup.
@@ -84,6 +88,7 @@ impl<F: Field + Clone> Clone for DensePoly<F> {
             coeffs: self.coeffs.clone(),
             nonzero_coeff_len: self.nonzero_coeff_len,
             digit_cache: OnceLock::new(),
+            digit_planes_requested: AtomicBool::new(false),
         }
     }
 }
@@ -212,6 +217,7 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
             coeffs: DenseCoefficients::SetupPrefix { setup, len },
             nonzero_coeff_len: len,
             digit_cache: OnceLock::new(),
+            digit_planes_requested: AtomicBool::new(false),
         })
     }
 
@@ -256,6 +262,7 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
             coeffs: DenseCoefficients::Owned(RingVec::from_coeffs(coeffs)),
             nonzero_coeff_len,
             digit_cache: OnceLock::new(),
+            digit_planes_requested: AtomicBool::new(false),
         })
     }
 
@@ -288,6 +295,7 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
             coeffs: DenseCoefficients::Owned(RingVec::from_coeffs(values)),
             nonzero_coeff_len,
             digit_cache: OnceLock::new(),
+            digit_planes_requested: AtomicBool::new(false),
         })
     }
 
@@ -325,6 +333,7 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
             coeffs: DenseCoefficients::Owned(RingVec::from_coeffs(flat)),
             nonzero_coeff_len,
             digit_cache: OnceLock::new(),
+            digit_planes_requested: AtomicBool::new(false),
         })
     }
 
@@ -358,6 +367,13 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
             .checked_mul(num_digits)?
             .checked_mul(size_of::<[i8; D]>())?;
         if logical_cache_bytes > MAX_DENSE_DIGIT_CACHE_BYTES {
+            return None;
+        }
+        // A single fold decomposes faster live than through a cache it must
+        // first build, and without the cache's memory for the source's
+        // lifetime; a repeat (a grinding retry, another proof of the same
+        // source) builds it.
+        if !self.digit_planes_requested.swap(true, Ordering::Relaxed) {
             return None;
         }
         let num_rings = self.nonzero_coeff_len.div_ceil(D);
