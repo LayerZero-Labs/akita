@@ -48,7 +48,7 @@ impl<E: Field> DirectScan<E> {
         setup: &AkitaExpandedSetup<F>,
     ) -> Result<E, AkitaError>
     where
-        F: Field + CanonicalEncoding,
+        F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
         let DirectScanMode::Lifted { alpha, groups } = &self.mode else {
@@ -94,7 +94,7 @@ impl<E: Field> DirectScan<E> {
         setup: &AkitaExpandedSetup<F>,
     ) -> Result<E, AkitaError>
     where
-        F: Field + CanonicalEncoding,
+        F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
         if !self.has_small_modulus_group() {
@@ -190,7 +190,7 @@ struct SmallModulusWalks<'a, F: Field, E> {
 
 impl<'a, F, E> SmallModulusWalks<'a, F, E>
 where
-    F: Field + CanonicalEncoding,
+    F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     /// No group yet; every ring is evaluated at `alpha`.
@@ -369,7 +369,7 @@ where
 
 fn evaluate_streaming_walk<F, E>(walk: &MatrixWalk<'_, F, E>) -> Result<E, AkitaError>
 where
-    F: Field + CanonicalEncoding,
+    F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     let malformed =

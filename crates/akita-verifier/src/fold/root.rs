@@ -21,7 +21,7 @@ pub(super) fn verify_root<F, E>(
     setup_checks: &mut crate::stages::stage2::PendingSetupChecks<E>,
 ) -> Result<FoldVerifyOutput<F, E>, AkitaError>
 where
-    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
+    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring + MulBaseUnreduced<F>,
     E: FpExtEncoding<F>
         + ExtField<F>
         + Ring

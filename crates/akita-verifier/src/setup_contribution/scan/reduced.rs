@@ -1,5 +1,6 @@
 use super::*;
 use jolt_field::Unreduced;
+use kernels::{base_coordinates, coordinate_dot};
 
 /// One distinct coefficient functional over the shared setup base rings.
 ///
@@ -53,7 +54,7 @@ pub(super) fn prepare_reduced_scan<'a, F, E, const BASE_D: usize>(
     split: ScanSplit,
 ) -> Result<Box<dyn RingRangeScan<E> + 'a>, AkitaError>
 where
-    F: Field,
+    F: Field + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     let (functional_classes, scan_groups) = reduced_functional_classes::<_, BASE_D>(plan, weights)?;
@@ -95,8 +96,20 @@ where
         ));
     }
     super::ensure_partitions_fit_required(partitions, setup.len())?;
+    let class_coordinates = if E::DEGREE == 2 {
+        functional_classes
+            .iter()
+            .map(|class| {
+                let (chunks, _) = class.functional.as_chunks::<BASE_D>();
+                chunks.iter().filter_map(base_coordinates).collect()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     Ok(Box::new(ReducedScan {
         setup,
+        class_coordinates,
         functional_classes,
         scan_groups,
         partitions,
@@ -166,6 +179,9 @@ fn reduced_functional_classes<'a, E: Field, const BASE_D: usize>(
 struct ReducedScan<'a, F: Field, E: Field, const BASE_D: usize> {
     setup: &'a [CyclotomicRing<F, BASE_D>],
     functional_classes: Vec<ReducedFunctionalClass<'a, E>>,
+    /// Each class's functional by chunk and coordinate for a degree-2
+    /// extension ([`base_coordinates`]); empty otherwise.
+    class_coordinates: Vec<Vec<[[F; BASE_D]; 2]>>,
     scan_groups: Vec<ReducedScanGroup<'a, E>>,
     partitions: &'a [GroupScanPartition<E>],
     split: ScanSplit,
@@ -173,7 +189,7 @@ struct ReducedScan<'a, F: Field, E: Field, const BASE_D: usize> {
 
 impl<F, E, const BASE_D: usize> RingRangeScan<E> for ReducedScan<'_, F, E, BASE_D>
 where
-    F: Field,
+    F: Field + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     fn base_ring_dim(&self) -> usize {
@@ -195,7 +211,7 @@ where
 
 impl<F, E, const BASE_D: usize> ReducedScan<'_, F, E, BASE_D>
 where
-    F: Field,
+    F: Field + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     fn evaluate_rings_with<A: ProductSum<E>>(
@@ -274,8 +290,19 @@ where
                 if scalar.is_zero() && a_scalar.is_zero() {
                     continue;
                 }
-                let functional = class.chunk::<BASE_D>(base_idx)?;
-                let dot = MulBaseUnreduced::dot_base(functional, ring.coefficients());
+                // The degree is a constant, so every other field compiles to
+                // `dot_base` alone.
+                let dot = if E::DEGREE == 2 {
+                    let coordinates = self
+                        .class_coordinates
+                        .get(index)
+                        .and_then(|chunks| chunks.get(base_idx & (class.ratio - 1)))
+                        .ok_or(AkitaError::InvalidProof)?;
+                    coordinate_dot(coordinates, ring.coefficients())
+                } else {
+                    let functional = class.chunk::<BASE_D>(base_idx)?;
+                    MulBaseUnreduced::dot_base(functional, ring.coefficients())
+                };
                 if !scalar.is_zero() {
                     term.add_product(dot, scalar);
                 }

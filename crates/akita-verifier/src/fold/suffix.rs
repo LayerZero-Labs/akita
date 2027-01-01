@@ -343,7 +343,11 @@ pub(super) fn verify_suffix_level<F, E, G: ClaimReplay<F, E>>(
     setup_checks: &mut crate::stages::stage2::PendingSetupChecks<E>,
 ) -> Result<SuffixVerifierState<F, E, G::Claim>, AkitaError>
 where
-    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + PseudoMersenne,
+    F: Field
+        + CanonicalEncoding
+        + akita_serialization::AkitaSerialize
+        + PseudoMersenne
+        + MulBaseUnreduced<F>,
     E: FpExtEncoding<F>
         + ExtField<F>
         + Ring
@@ -389,7 +393,11 @@ pub(super) fn verify_suffix<F, E>(
     setup_checks: &mut crate::stages::stage2::PendingSetupChecks<E>,
 ) -> Result<(), AkitaError>
 where
-    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + PseudoMersenne,
+    F: Field
+        + CanonicalEncoding
+        + akita_serialization::AkitaSerialize
+        + PseudoMersenne
+        + MulBaseUnreduced<F>,
     E: FpExtEncoding<F>
         + ExtField<F>
         + Ring

@@ -262,6 +262,28 @@ fork-join per fold. The single-threaded gain is largest when other tenants
 contend for memory bandwidth: there the separate scans run at DRAM speed
 after the root's.
 
+### Quadratic functionals by coordinate
+
+In the fp64 profiles `E = Ext2<Fp64>`. jolt-field's `MulBaseUnreduced` for a
+quadratic extension keeps the default base product, which lifts the base
+scalar and takes a full extension product. A base scalar scales each
+coordinate, so `⟨π, c_b⟩ = (⟨π₀, c_b⟩, ⟨π₁, c_b⟩)` over the functional's two
+coordinate vectors, and two base-field `dot_base` calls give the same field
+element. The weighted and reduced scans keep a degree-2 functional's
+coordinates (`base_coordinates`, `coordinate_dot` in `kernels.rs`) and use
+them when `E::DEGREE == 2`, a constant, so every other field compiles to the
+unchanged `dot_base` path. The quartic fp32 extension keeps `dot_base`: its
+base product is dedicated, and by coordinates it measured 2.84 against
+3.20 ns per element at ring dimension 32.
+
+In isolation, at ring dimensions 32 to 256, an `Ext2<Fp64>` coefficient costs
+2.39–3.08 ns with `dot_base` and 1.56–1.97 ns by coordinates (in cache). On a
+4-core x86-64-v3 VM, seven alternated rounds of nine verifications against
+`dev` at `20d6515`, median paired difference, one thread / parallel: fp64
+dense projected L2 at nv 26 −4.7 / −2.5 ms (7 of 7 rounds faster single
+threaded), fp64 dense L∞ −2.9 / −1.0 ms (7 of 7). The fp128 rows, whose code
+is unchanged, were within an A/A control's ±0.3 ms.
+
 ## Results
 
 Every figure is the median of three interleaved runs of the base binary

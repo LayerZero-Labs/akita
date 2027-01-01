@@ -9,7 +9,10 @@ use akita_algebra::cfg_try_fold_reduce;
 use akita_algebra::ring::scalar_powers;
 use akita_algebra::row_batch::WeightedRowBatch;
 use akita_algebra::CyclotomicRing;
-use kernels::{add_segment_weights, CanonicalProductSum, DelayedProductSum, ProductSum};
+use kernels::{
+    add_segment_weights, base_coordinates, coordinate_dot, CanonicalProductSum, DelayedProductSum,
+    ProductSum,
+};
 use reduced::prepare_reduced_scan;
 
 /// Whether a setup scan keeps the `A` role's terms apart from the rest.
@@ -99,7 +102,7 @@ impl<E: Field> DirectScan<E> {
     /// scan's plan.
     pub fn evaluate_direct<F>(&self, setup: &AkitaExpandedSetup<F>) -> Result<E, AkitaError>
     where
-        F: Field + CanonicalEncoding,
+        F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
         self.evaluate_split::<F>(setup, ScanSplit::Total)
@@ -118,7 +121,7 @@ impl<E: Field> DirectScan<E> {
         split: ScanSplit,
     ) -> Result<ScanSums<E>, AkitaError>
     where
-        F: Field + CanonicalEncoding,
+        F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
         evaluate_scans(&[(self, split)], setup)?
@@ -148,7 +151,7 @@ impl<E: Field> DirectScan<E> {
         setup: &AkitaExpandedSetup<F>,
     ) -> Result<(E, E), AkitaError>
     where
-        F: Field + CanonicalEncoding,
+        F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
         let sums = self.evaluate_split::<F>(setup, ScanSplit::ARole)?;
@@ -161,7 +164,7 @@ impl<E: Field> DirectScan<E> {
         split: ScanSplit,
     ) -> Result<PreparedScan<'s, E>, AkitaError>
     where
-        F: Field + CanonicalEncoding,
+        F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
         if self.has_small_modulus_group() {
@@ -227,7 +230,7 @@ pub(crate) fn evaluate_scans<F, E>(
     setup: &AkitaExpandedSetup<F>,
 ) -> Result<Vec<ScanSums<E>>, AkitaError>
 where
-    F: Field + CanonicalEncoding,
+    F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     let prepared = scans
@@ -377,7 +380,7 @@ fn prepare_reduced_direct<'s, F, E>(
     split: ScanSplit,
 ) -> Result<PreparedScan<'s, E>, AkitaError>
 where
-    F: Field + CanonicalEncoding,
+    F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     let base_d = plan.projection_geometry().base_ring_dim();
@@ -482,7 +485,7 @@ fn prepare_role_dims_direct<'s, F, E>(
     split: ScanSplit,
 ) -> Result<PreparedScan<'s, E>, AkitaError>
 where
-    F: Field + CanonicalEncoding,
+    F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     let geometry = plan.projection_geometry();
@@ -645,7 +648,7 @@ pub(super) fn weighted_scan<'a, F, E, const BASE_D: usize>(
     split: ScanSplit,
 ) -> Result<Box<dyn RingRangeScan<E> + 'a>, AkitaError>
 where
-    F: Field,
+    F: Field + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     let pows: [E; BASE_D] = pows.try_into().map_err(|_| AkitaError::InvalidSize {
@@ -654,6 +657,7 @@ where
     })?;
     Ok(Box::new(WeightedScan {
         setup,
+        coordinates: base_coordinates(&pows).map(Box::new),
         pows,
         groups,
         split,
@@ -663,13 +667,15 @@ where
 struct WeightedScan<'a, F: Field, E: Field, const BASE_D: usize> {
     setup: &'a [CyclotomicRing<F, BASE_D>],
     pows: [E; BASE_D],
+    /// `pows` by coordinate for a degree-2 extension ([`base_coordinates`]).
+    coordinates: Option<Box<[[F; BASE_D]; 2]>>,
     groups: Vec<ScanGroup<'a, E>>,
     split: ScanSplit,
 }
 
 impl<F, E, const BASE_D: usize> RingRangeScan<E> for WeightedScan<'_, F, E, BASE_D>
 where
-    F: Field,
+    F: Field + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     fn base_ring_dim(&self) -> usize {
@@ -691,7 +697,7 @@ where
 
 impl<F, E, const BASE_D: usize> WeightedScan<'_, F, E, BASE_D>
 where
-    F: Field,
+    F: Field + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     fn evaluate_rings_with<A: ProductSum<E>>(
@@ -700,6 +706,12 @@ where
         hi: usize,
     ) -> Result<ScanSums<E>, AkitaError> {
         let (pows, groups, split) = (&self.pows, self.groups.as_slice(), self.split);
+        // The degree is a constant, so every other field compiles to
+        // `dot_base` alone.
+        let dot = |ring: &CyclotomicRing<F, BASE_D>| match &self.coordinates {
+            Some(coordinates) if E::DEGREE == 2 => coordinate_dot(coordinates, ring.coefficients()),
+            _ => E::dot_base(pows, ring.coefficients()),
+        };
         let setup = self.setup.get(lo..hi).ok_or(AkitaError::InvalidProof)?;
         let mut sum = A::zero();
         let mut a_sum = A::zero();
@@ -723,7 +735,7 @@ where
                     for (ring, slot) in block_setup.iter().zip(block_slots) {
                         let weight = std::mem::replace(slot, A::zero()).finish();
                         if !weight.is_zero() {
-                            sum.add_product(weight, E::dot_base(pows, ring.coefficients()));
+                            sum.add_product(weight, dot(ring));
                         }
                     }
                 }
@@ -747,7 +759,7 @@ where
                         if weight.is_zero() && a_weight.is_zero() {
                             continue;
                         }
-                        let dot = E::dot_base(pows, ring.coefficients());
+                        let dot = dot(ring);
                         if !weight.is_zero() {
                             sum.add_product(weight, dot);
                         }
@@ -910,7 +922,7 @@ fn evaluate_groups_fused_streaming<F, E, const BASE_D: usize>(
     split: ScanSplit,
 ) -> Result<ScanSums<E>, AkitaError>
 where
-    F: Field + CanonicalEncoding,
+    F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     if groups.len() != plan.groups().len() {
@@ -1039,7 +1051,7 @@ impl<E: Field> DirectScan<E> {
         setup: &AkitaExpandedSetup<F>,
     ) -> Result<E, AkitaError>
     where
-        F: Field + CanonicalEncoding,
+        F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
         if setup.is_streaming_shared() {
@@ -1165,7 +1177,7 @@ fn evaluate_stored_reference_typed<F, E, const BASE_D: usize>(
     partitions: &[GroupScanPartition<E>],
 ) -> Result<E, AkitaError>
 where
-    F: Field,
+    F: Field + MulBaseUnreduced<F>,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
     let required = plan.projection_geometry().required();

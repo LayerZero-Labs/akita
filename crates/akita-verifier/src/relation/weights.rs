@@ -54,7 +54,7 @@ pub trait Stage2RelationWeights<F: Field, E: Field>: Sync {
 
 impl<F, E> Stage2RelationWeights<F, E> for RelationMatrixEvaluator<E>
 where
-    F: Field + CanonicalEncoding,
+    F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
     E: FpExtEncoding<F> + ExtField<F> + MulBaseUnreduced<F>,
 {
     fn evaluate(

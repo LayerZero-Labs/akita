@@ -436,7 +436,7 @@ impl<E: Field, V: Sync> RelationSumcheckTerms<'_, E, V> {
         point: &[E],
     ) -> Result<(RelationSumcheckTermWeights<E>, Option<SetupScanTerm<E>>), AkitaError>
     where
-        F: Field + CanonicalEncoding,
+        F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
         E: ExtField<F> + FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
     {
         let relation_is_reduced =
@@ -606,7 +606,7 @@ impl<E: Field> PendingSetupChecks<E> {
     /// level whose output claim fails.
     pub(crate) fn check_all<F>(self, setup: &AkitaExpandedSetup<F>) -> Result<(), AkitaError>
     where
-        F: Field + CanonicalEncoding,
+        F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
         if self.checks.is_empty() {
@@ -694,7 +694,7 @@ pub(crate) fn validate_stage2_replay<F, E, G: ClaimReplay<F, E>>(
     setup_checks: &mut PendingSetupChecks<E>,
 ) -> Result<Stage2Output<E, G::Claim>, AkitaError>
 where
-    F: Field + CanonicalEncoding + AkitaSerialize,
+    F: Field + CanonicalEncoding + AkitaSerialize + MulBaseUnreduced<F>,
     E: FpExtEncoding<F>
         + ExtField<F>
         + Ring

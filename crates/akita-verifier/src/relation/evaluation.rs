@@ -41,7 +41,7 @@ impl<E: Field> RelationMatrixEvaluator<E> {
         alpha: E,
     ) -> Result<E, AkitaError>
     where
-        F: Field + CanonicalEncoding,
+        F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
         E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F>,
     {
         self.eval_flat_at_point_with_shifts::<F>(
@@ -74,7 +74,7 @@ impl<E: Field> RelationMatrixEvaluator<E> {
         scales: &SegmentShiftScales<E>,
     ) -> Result<(E, E), AkitaError>
     where
-        F: Field + CanonicalEncoding,
+        F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
         E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F>,
     {
         let parts = self.eval_flat_at_point_with_setup_term::<F>(point, alpha, scales)?;
