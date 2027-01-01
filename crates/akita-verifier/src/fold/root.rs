@@ -18,6 +18,7 @@ pub(super) fn verify_root<F, E>(
     basis: BasisMode,
     schedule: &FoldSchedule,
     setup_policy: &mut crate::SetupPolicy<'_, '_, E>,
+    setup_checks: &mut crate::stages::stage2::PendingSetupChecks<E>,
 ) -> Result<FoldVerifyOutput<F, E>, AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
@@ -48,6 +49,7 @@ where
                 schedule.recursive_folds.first(),
                 &schedule.terminal,
                 setup_policy,
+                setup_checks,
             )
         }
         // A dependency may expose another kind without enabling this crate's handler.

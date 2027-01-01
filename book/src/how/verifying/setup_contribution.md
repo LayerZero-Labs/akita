@@ -75,7 +75,14 @@ table by contiguous outer blocks to avoid repeated index division and repeated
 outer equality multiplications.
 
 Direct mode returns the setup contribution as part of
-`RelationMatrixEvaluator::eval_flat_at_point`.
+`RelationMatrixEvaluator::eval_flat_at_point`. Inside a whole verification, a
+fold without a Stage 3 setup claim instead records its Stage 2 output check
+with its setup term apart: the check is affine in the scan's value, so the
+verifier evaluates the recorded folds' scans in one pass over the setup after
+the last fold, and then checks each recorded fold's equation in fold order.
+The folds read prefixes of the same matrix, and the pass walks it in
+cache-sized windows in which each of those scans reads its rings, so a later
+fold reads the rings an earlier one shares with it from the cache.
 
 ## Deferred Stage 3 mode
 

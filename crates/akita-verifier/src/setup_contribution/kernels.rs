@@ -19,6 +19,7 @@ pub(crate) struct GroupSetupSegment<E> {
     pub(super) a_row_weight: E,
 }
 
+#[derive(Clone)]
 pub(super) enum RoleProjection<E> {
     Identity,
     Projected {

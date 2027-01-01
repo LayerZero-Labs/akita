@@ -313,6 +313,7 @@ mod tests {
             schedule.recursive_folds.first(),
             &schedule.terminal,
             &mut setup_policy,
+            &mut crate::stages::stage2::PendingSetupChecks::new(),
         );
         assert!(matches!(
             result,

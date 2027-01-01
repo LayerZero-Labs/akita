@@ -16,6 +16,7 @@ use akita_types::{
 use jolt_field::{CanonicalEncoding, One, Prime128Offset6A23801F, Zero};
 
 mod address_spans;
+pub(crate) mod batched_scan;
 mod delayed_scan;
 mod direct_evaluation_regressions;
 mod fused_scan;
@@ -58,7 +59,7 @@ impl TestSetupInputs {
         Ok(self.level_params.num_digits_fold())
     }
 }
-fn test_scalar(value: u128) -> F {
+pub(crate) fn test_scalar(value: u128) -> F {
     F::from_u128_checked(value).expect("test scalar must be canonical")
 }
 

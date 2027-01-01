@@ -44,8 +44,12 @@ carries coefficients `c_{b,0..d}`. The scan returns
   commitment slice that maps onto it.
 
 `DirectScan::new` (span `relation_setup_weights`) materializes `e`, `t`, `z`
-and the packed segment partition once per fold. `DirectScan::evaluate_direct`
-(span `relation_setup_scan`) is the scan.
+and the packed segment partition once per fold. Inside a verification the
+scans of every fold that records a check run in one pass after the last fold
+(span `setup_scan_batch`, phase `setup_scan_batch`; see
+[One pass for every fold](#one-pass-for-every-fold)). A scan evaluated on its
+own, as `RelationMatrixEvaluator::eval_flat_at_point` does, runs under span
+`relation_setup_scan`.
 
 ## Cost model
 
@@ -69,10 +73,14 @@ reduce the count below one wide product per coefficient.
 ## Measured profile
 
 The thirteen CI profiles run in seven shards. The `profile` example reports
-each verification's relation phases (`setup_scan`, `structured_groups`,
-`coefficient_functional_preparation`, `quotient_tail`) single- and
-multi-threaded; `AKITA_PROFILE_SPAN_CLOSES=1` adds one `relation_setup_scan`
-span per fold with its geometry.
+each verification's relation phases (`structured_groups`,
+`coefficient_functional_preparation`, `quotient_tail`, and the one-pass
+`setup_scan_batch`, which has no relation mode) single- and multi-threaded.
+Each scan of the pass logs its geometry as a `setup scan shape` event
+(`required`, `groups`, `base_d`, the role ratios); the pass's
+`setup_contribution_scan` span records `scans`, `fields` and `windows`. The
+figures below predate the one pass and come from the per-fold
+`relation_setup_scan` spans and `setup_scan` phase of that time.
 
 Local figures come from an Apple M4 Max (12 performance and 4 efficiency
 cores), shared; the one-minute load is recorded with every measurement.
@@ -189,7 +197,7 @@ regression.
 - **Zen 4, profile.** The `profile` example built with
   `-C target-cpu=x86-64-v3` on the same EPYC 9554P (a shared 4-vCPU virtual
   machine at load 7–12, so these are minima over five runs) gave these sums of
-  the single-threaded `relation_setup_scan` spans:
+  the single-threaded per-fold `relation_setup_scan` spans of that time:
 
   | Profile | Base (ms) | Column-first (ms) | Per-ring (ms) |
   | --- | ---: | ---: | ---: |
@@ -204,6 +212,55 @@ regression.
 `znver4` and `graniterapids`, so the x86 cost is not in the multiply chain;
 the cause was not isolated further. The Xeon 6 runner was not measured
 outside CI.
+
+### One pass for every fold
+
+The folds read prefixes of one matrix, so separate scans read the shared
+prefix once per fold. In the fp128 dense projected-L2 schedule at nv 26 the
+six folds read 4.68M elements over 2.10M distinct ones; the fold after the
+root alone rereads 1.57M of them.
+
+A fold that resolves its setup contribution in place (no Stage 3 claim, no
+offloaded or deferred policy) records its Stage 2 output check without the
+setup term. The relation weight enters `ω₁` and the shifted segments'
+public weight `ω₀`, so the check is affine in the scan's sums `S` and its `A`
+share `S_A`: `claim = expected + w·c·S + s_Z·c·S_A`, with `c` the common
+alpha factor (one on a reduced fold) and `s_Z` the response's shift scale
+(`PendingSetupChecks`, `stages/stage2.rs`). After the last fold the verifier
+evaluates every recorded scan in one pass (`evaluate_scans`) and checks each
+fold's equation in fold order. Each equation is the one the fold would have
+checked, so the verifier accepts and rejects the same proofs, with the same
+transcript; a failing fold is reported after the transcript is replayed.
+
+The pass walks the matrix in 256 KiB windows. Each scan is a ring-range
+kernel (`RingRangeScan`); a window calls every scan on its rings of the
+window, so every fold after the first reads its rings from the core's cache.
+Each scan sums the same products as alone, in ranges of at most
+`SETUP_SCAN_JOB_RINGS` rings, so the delayed-reduction headroom above holds.
+A scan alone is the batch of one. A small-modulus plan or a footprint past
+the materialized prefix still records its check; only its scan runs alone,
+streamed or derived, inside the pass.
+
+Two campaigns on a 4-core x86-64-v3 VM (Xeon, 2.1 GHz), alternated base and
+candidate runs of nine verifications each, median of the per-round paired
+differences against `dev` at `e097947`:
+
+| Row, nv | A: one pass alone, 15 rounds, ST / MT (ms) | B: final branch, 10 rounds, ST / MT (ms) |
+| --- | --- | --- |
+| fp128 dense projected L2, 26 | −3.2 (13/15) / −2.5 | −7.3 (10/10) / −2.1 |
+| fp128 dense L∞, 26 | +1.3 / −2.9 | −0.6 / −3.7 |
+| fp64 dense projected L2, 26 | −0.5 / −0.9 | −0.1 / −1.1 |
+| fp64 dense L∞, 26 | +1.1 / −2.8 | +0.8 / −2.3 |
+| fp128 one-hot projected L2, 30 | +1.1 / −1.6 | +0.2 / −1.6 |
+| fp128 one-hot L∞, 30 | +0.0 / −2.9 | −0.7 / −3.1 |
+
+Campaign B adds only trace spans to the change of campaign A; the two differ
+by when they ran. Single-threaded differences other than the fp128 dense
+projected-L2 row are within this machine's noise. Multi-threaded
+verification is faster on every row because one parallel pass replaces one
+fork-join per fold. The single-threaded gain is largest when other tenants
+contend for memory bandwidth: there the separate scans run at DRAM speed
+after the root's.
 
 ## Results
 
@@ -252,12 +309,6 @@ of 1.7–2.6 times slower.
   commitment slices every physical B ring sums one term per slice.
   Contracting those terms through the tensor structure of `t` would remove
   most of that weight work. It does not remove any coefficient product.
-- **Fusing the folds' scans.** The folds read overlapping prefixes of one
-  matrix: 110,592 ring reads over 65,536 distinct rings in `onehot_fp128` at
-  nv 33. One pass that serves every fold would save memory traffic and
-  scheduling but no multiplications. It needs every fold's weights and
-  functional before the first fold's check, which changes the verifier's
-  control flow.
 - **Parallel balance.** Folds run in sequence, and the smallest reduced
   folds have one job each, so they run serially. Smaller jobs did not give a
   parallel gain distinguishable from noise on the shared M4, and each job's

@@ -12,7 +12,7 @@
 
 use super::super::*;
 use super::SETUP_SCAN_JOB_RINGS;
-use super::{evaluate_role_dims_direct, ScanSplit};
+use super::{evaluate_alone, prepare_role_dims_direct, PreparedScan, ScanSplit};
 use akita_algebra::cfg_try_fold_reduce;
 use akita_algebra::ring::scalar_powers;
 use akita_algebra::row_batch::WeightedRowBatch;
@@ -59,7 +59,7 @@ impl<E: Field> DirectScan<E> {
         let alpha_pows_a = scalar_powers(*alpha, geometry.role_dims().d_a());
         let alpha_pows_b = scalar_powers(*alpha, geometry.role_dims().d_b());
         let alpha_pows_d = scalar_powers(*alpha, geometry.role_dims().d_d());
-        let shared = evaluate_role_dims_direct(
+        let shared = match prepare_role_dims_direct(
             plan,
             setup,
             &alpha_pows_a,
@@ -68,7 +68,10 @@ impl<E: Field> DirectScan<E> {
             groups,
             &self.partitions,
             ScanSplit::Total,
-        )?
+        )? {
+            PreparedScan::Rings(scan) => evaluate_alone::<F, E>(scan.as_ref())?,
+            PreparedScan::Evaluated(sums) => sums,
+        }
         .total();
         Ok(shared + self.evaluate_small_modulus::<F>(setup)?)
     }

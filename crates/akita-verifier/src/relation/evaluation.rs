@@ -14,7 +14,9 @@ use super::{
     PreparedRelationGroups, QuotientRelationMultipliers, ReducedRelationMultipliers,
     RelationMatrixEvaluator, RelationMatrixGroupEvaluator,
 };
-use crate::setup_contribution::{evaluate_structured_group, DirectScan, StructuredSegmentWeights};
+use crate::setup_contribution::{
+    evaluate_structured_group, DirectScan, ScanSplit, ScanSums, StructuredSegmentWeights,
+};
 use akita_algebra::offset_eq::OffsetEqWindow;
 use akita_error::AkitaError;
 use akita_params::{
@@ -42,12 +44,13 @@ impl<E: Field> RelationMatrixEvaluator<E> {
         F: Field + CanonicalEncoding,
         E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F>,
     {
-        let prepared = {
-            let _span =
-                tracing::info_span!("relation_coefficient_functional_preparation").entered();
-            PreparedDirectRelation::prepare::<F>(self, point, alpha)?
-        };
-        Ok(prepared.evaluate_relation_weight::<F>()? + prepared.evaluate_setup::<F>(setup)?)
+        self.eval_flat_at_point_with_shifts::<F>(
+            point,
+            setup,
+            alpha,
+            &SegmentShiftScales::default(),
+        )
+        .map(|(weight, _shifts)| weight)
     }
 
     /// [`Self::eval_flat_at_point`] with the public weight of a projected-L2
@@ -74,12 +77,42 @@ impl<E: Field> RelationMatrixEvaluator<E> {
         F: Field + CanonicalEncoding,
         E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F>,
     {
+        let parts = self.eval_flat_at_point_with_setup_term::<F>(point, alpha, scales)?;
+        let sums = {
+            let _span = tracing::info_span!("relation_setup_scan").entered();
+            parts
+                .setup
+                .scan
+                .evaluate_split::<F>(setup, parts.setup.split)?
+        };
+        Ok(parts.with_setup(sums))
+    }
+
+    /// [`Self::eval_flat_at_point_with_shifts`] with its setup contribution
+    /// left unevaluated, in the returned [`SetupScanTerm`]: the caller
+    /// evaluates the term's scan, with other levels' in one pass over the
+    /// setup, and completes the weights with
+    /// [`RelationWeightParts::with_setup`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::eval_flat_at_point`] but the setup scan's.
+    pub(crate) fn eval_flat_at_point_with_setup_term<F>(
+        &self,
+        point: &[E],
+        alpha: E,
+        scales: &SegmentShiftScales<E>,
+    ) -> Result<RelationWeightParts<E>, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F>,
+    {
         let prepared = {
             let _span =
                 tracing::info_span!("relation_coefficient_functional_preparation").entered();
             PreparedDirectRelation::prepare::<F>(self, point, alpha)?
         };
-        prepared.evaluate_with_shifts::<F>(setup, scales)
+        prepared.into_parts::<F>(scales)
     }
 
     /// Evaluate quotient-lift relation weights using an authenticated deferred
@@ -410,37 +443,6 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
         .natural_field_len()
     }
 
-    pub(crate) fn evaluate_setup<F>(&self, setup: &AkitaExpandedSetup<F>) -> Result<E, AkitaError>
-    where
-        F: Field + CanonicalEncoding,
-        E: ExtField<F> + MulBaseUnreduced<F>,
-    {
-        let _span = tracing::info_span!("relation_setup_scan").entered();
-        match self {
-            Self::Quotient { relation, scan } => {
-                Ok(relation.point.common_alpha_evaluation() * scan.evaluate_direct::<F>(setup)?)
-            }
-            Self::Reduced { scan, .. } => scan.evaluate_direct::<F>(setup),
-        }
-    }
-
-    pub(crate) fn evaluate_structured<F>(&self) -> Result<E, AkitaError>
-    where
-        F: Field + CanonicalEncoding,
-        E: FpExtEncoding<F> + Ring + ExtField<F>,
-    {
-        match self {
-            Self::Quotient { relation, scan } => {
-                Self::quotient_structured_segments::<F>(relation, scan)
-                    .map(StructuredSegmentWeights::total)
-            }
-            Self::Reduced { relation, scan } => {
-                Self::reduced_structured_segments::<F>(relation, scan)
-                    .map(StructuredSegmentWeights::total)
-            }
-        }
-    }
-
     pub(crate) fn evaluate_quotient_tail<F>(&self) -> Result<E, AkitaError>
     where
         F: Field + CanonicalEncoding,
@@ -502,60 +504,100 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
     }
 
     /// The relation weight and the public weight of the shifted segments
-    /// ([`RelationMatrixEvaluator::eval_flat_at_point_with_shifts`]).
-    fn evaluate_with_shifts<F>(
-        &self,
-        setup: &AkitaExpandedSetup<F>,
+    /// ([`RelationMatrixEvaluator::eval_flat_at_point_with_shifts`]), with
+    /// the setup contribution left to the scan term.
+    ///
+    /// The weight is `segments + tail + c·S` and the response's shift
+    /// `s_Z·(segments_Z + c·S_A)`, where `S` is the setup scan, `S_A` its `A`
+    /// share and `c` the common alpha factor (one on a reduced level), so the
+    /// term carries `c` and `s_Z·c`.
+    pub(crate) fn into_parts<F>(
+        self,
         scales: &SegmentShiftScales<E>,
-    ) -> Result<(E, E), AkitaError>
+    ) -> Result<RelationWeightParts<E>, AkitaError>
     where
         F: Field + CanonicalEncoding,
         E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F>,
     {
+        let tail = self.evaluate_quotient_tail::<F>()?;
         // The reduced setup scan carries no common alpha factor.
         let (segments, scan, setup_factor) = match self {
             Self::Quotient { relation, scan } => (
-                Self::quotient_structured_segments::<F>(relation, scan)?,
+                Self::quotient_structured_segments::<F>(&relation, &scan)?,
                 scan,
                 relation.point.common_alpha_evaluation(),
             ),
             Self::Reduced { relation, scan } => (
-                Self::reduced_structured_segments::<F>(relation, scan)?,
+                Self::reduced_structured_segments::<F>(&relation, &scan)?,
                 scan,
                 E::one(),
             ),
         };
         // A shifted response also needs the setup's `A` share, which the
         // same pass over the setup yields.
-        let (setup_weight, response) = match scales.response {
-            Some(scale) => {
-                let _span = tracing::info_span!("relation_setup_scan").entered();
-                let (total, a_role) = scan.evaluate_direct_with_a_role::<F>(setup)?;
-                (
-                    setup_factor * total,
-                    Some(scale * (segments.response + setup_factor * a_role)),
-                )
-            }
-            None => (self.evaluate_setup::<F>(setup)?, None),
+        let (split, a_role_scale) = match scales.response {
+            Some(scale) => (ScanSplit::ARole, scale * setup_factor),
+            None => (ScanSplit::Total, E::zero()),
         };
-        let weight = segments.total() + self.evaluate_quotient_tail::<F>()? + setup_weight;
         let shifts = [
-            response,
+            scales.response.map(|scale| scale * segments.response),
             scales.opening.map(|scale| scale * segments.opening),
             scales.inner_image.map(|scale| scale * segments.inner_image),
         ]
         .into_iter()
         .flatten()
         .fold(E::zero(), |sum, term| sum + term);
-        Ok((weight, shifts))
+        Ok(RelationWeightParts {
+            weight: segments.total() + tail,
+            shifts,
+            setup: SetupScanTerm {
+                scan,
+                split,
+                total_scale: setup_factor,
+                a_role_scale,
+            },
+        })
     }
+}
 
-    pub(crate) fn evaluate_relation_weight<F>(&self) -> Result<E, AkitaError>
-    where
-        F: Field + CanonicalEncoding,
-        E: FpExtEncoding<F> + Ring + ExtField<F>,
-    {
-        Ok(self.evaluate_structured::<F>()? + self.evaluate_quotient_tail::<F>()?)
+/// A relation weight at a point with its setup contribution apart.
+pub(crate) struct RelationWeightParts<E: Field> {
+    /// The relation weight without its setup contribution.
+    pub(crate) weight: E,
+    /// The shifted segments' public weight without the setup's `A` share.
+    pub(crate) shifts: E,
+    /// The setup contribution.
+    pub(crate) setup: SetupScanTerm<E>,
+}
+
+/// A level's setup contribution: its scan, and the scales its sums enter
+/// the relation weight and the shifts with.
+pub(crate) struct SetupScanTerm<E: Field> {
+    pub(crate) scan: DirectScan<E>,
+    pub(crate) split: ScanSplit,
+    /// The scale of the scan's total in the relation weight.
+    pub(crate) total_scale: E,
+    /// The scale of the scan's `A` share in the shifts; zero on a
+    /// [`ScanSplit::Total`] scan.
+    pub(crate) a_role_scale: E,
+}
+
+impl<E: Field> RelationWeightParts<E> {
+    /// The relation weight and the shifts with the scan's `sums` added.
+    pub(crate) fn with_setup(&self, sums: ScanSums<E>) -> (E, E) {
+        let (weight, shift) = self.setup.weight_and_shift(sums);
+        (self.weight + weight, self.shifts + shift)
+    }
+}
+
+impl<E: Field> SetupScanTerm<E> {
+    /// The scan's `sums` as their shares of the relation weight and of the
+    /// shifts.
+    pub(crate) fn weight_and_shift(&self, sums: ScanSums<E>) -> (E, E) {
+        (
+            self.total_scale * sums.total(),
+            self.a_role_scale * sums.a_role,
+        )
     }
 }
 

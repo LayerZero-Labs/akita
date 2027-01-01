@@ -1,4 +1,4 @@
-//! Mixed native root public weights consumed by the shared Stage 2.
+//! Native and mixed root public weights behind [`Stage2RelationWeights`].
 
 use super::Stage2RelationWeights;
 use akita_error::AkitaError;
@@ -26,7 +26,8 @@ impl<F: Field, E: Field> Stage2RelationWeights<F, E> for NativeRootWeights<E> {
     }
 }
 
-/// One fused relation oracle for ordinary rows and additional native root rows.
+/// One relation oracle for ordinary rows and additional native root rows,
+/// through [`Stage2RelationWeights`]; no verifier Stage 2 reads it.
 /// The native scalar claim must be added to the ordinary ring-switch claim.
 /// Both sides address the same successor witness and use the same Stage 2 point.
 pub struct MixedRootRelationWeights<'a, F: Field, E: Field> {

@@ -65,6 +65,7 @@ commit, prove, encode, and verify phases for protocol comparisons.
 | `AKITA_PROFILE_PROVE_THREADS` | Rayon default | Prover worker count |
 | `AKITA_PROFILE_VERIFY_THREADS` | Prover count | Verifier worker count |
 | `RAYON_NUM_THREADS` | Rayon default | Fallback worker count |
+| `AKITA_PROFILE_VERIFY_REPEATS` | `1` | Verify the one proof this many times per pool and log the median, minimum and maximum |
 
 The compiled binary accepts only modes enabled by its feature set. An unknown
 mode prints the available names.
