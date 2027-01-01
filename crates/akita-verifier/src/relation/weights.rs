@@ -12,7 +12,7 @@ use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
 /// No verifier Stage 2 dispatches through this trait. The ordinary Stage 2
 /// reads [`RelationMatrixEvaluator`] directly, so that it can leave a level's
 /// setup scan to the one pass after the last level, and a binary root
-/// checks its [`akita_types::native_root_relation::NativeRootWeights`] in its
+/// checks its `NativeRootWeights` in its
 /// own Stage 2. The trait gives those weights, and their mixed combination,
 /// one interface for code that checks an oracle against the verifier's.
 ///
