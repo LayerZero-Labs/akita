@@ -316,8 +316,8 @@ the resulting collision vector.
 ## Challenge subrings and coefficient packing
 
 Some folds use a challenge in a smaller ring while the committed data remains
-in a larger ring. Let the extension field have degree $K$, and suppose
-$D=Khs$. Akita uses
+in a larger ring. Suppose $s$ divides $D$, and let $\rho=D/s$. The extension
+degree of the field places no further condition on $s$. Akita uses
 
 $$
 S=\mathbb{F}_q[Y]/(Y^s+1)
@@ -326,10 +326,10 @@ $$
 as the challenge subring and embeds it into $R_q$ by
 
 $$
-Y \mapsto X^{Kh}.
+Y \mapsto X^{\rho}.
 $$
 
-This map is valid because $(X^{Kh})^s=X^D=-1$. It inserts the $s$ challenge
+This map is valid because $(X^{\rho})^s=X^D=-1$. It inserts the $s$ challenge
 coefficients at fixed positions in the $D$ coefficient ring. The other
 coefficient lanes remain explicit.
 

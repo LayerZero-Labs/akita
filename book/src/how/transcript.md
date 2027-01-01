@@ -548,10 +548,10 @@ accounting.
 
 ## Integration and regression checks
 
-`AKITA_INSTANCE_DESCRIPTOR_VERSION` is currently `6`. Validation rejects
-other versions. Pin an exact Akita revision and rerun prove and verify
-integration tests when upgrading; the repository does not promise
-compatibility across revisions.
+Validation rejects a descriptor whose version differs from
+`AKITA_INSTANCE_DESCRIPTOR_VERSION`. Pin an exact Akita revision and rerun
+prove and verify integration tests when upgrading; the repository does not
+promise compatibility across revisions.
 
 Binding an instance absorbs the protocol tag and the descriptor where Akita
 starts; it does not reset the state. On a standalone session it is the first

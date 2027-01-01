@@ -48,7 +48,9 @@ before comparing proof cost. The opening digits widened from 3 to 6 bits
 at levels 1–3 and from 5 to 6 bits at level 4. Across all levels, Stage 1
 grew by 6,672 bytes, Stage 2 shrank by 192 bytes, and the nonce budget
 grew by 284 bytes. The other components stayed constant. The estimate
-rose from 80,863 to 87,627 bytes.
+rose from 80,863 to 87,627 bytes. This per-stage split comes from repricing
+the base and head schedules of this row with a one-off diagnostic that is not
+in the repository. The commands below reproduce the totals only.
 
 Run these commands from the repository root to reproduce the comparison.
 

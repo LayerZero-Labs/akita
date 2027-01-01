@@ -147,9 +147,10 @@ and proof components. Multi group rows repeat these blocks for each group
 instead of joining unrelated values.
 
 The report also lists the opening method for each group. For coefficient
-packing, divide the A ring dimension by the challenge subring dimension
-`s` to get the embedding stride `rho`. Each partial and consistency quotient
-has `s` base-field coordinates before digit decomposition.
+packing, it lists the challenge subring dimension `s` and the embedding
+stride `rho`, which is the A ring dimension divided by `s`. Each partial and
+consistency quotient has `s` base-field coordinates before digit
+decomposition.
 
 ## Interpreting setup and cache numbers
 
