@@ -1,19 +1,21 @@
-//! Pair folds and pair product sums on AVX-512IFMA, eight pairs per step in
-//! radix `2^52`. The folds run over Fp128, below, and over `Ext2<Fp64>`
-//! ([`fold_pairs_ext2_fp64`]), whose coordinates reduce with `2^64 ≡ 59`.
-//! The sums ([`fp128_pair_sums`], [`ext2_fp64_pair_sums`]) add unreduced
-//! products in 64-bit columns and leave the reduction to the caller.
+//! Pair folds, scalings and pair product sums on AVX-512IFMA, eight cells
+//! per step in radix `2^52`. A fold `even + r·(odd − even)` and a scaling
+//! `r·x (+ out)` are one multiply-add `r·x + e` over Fp128
+//! ([`fp128_mul_add8`]) or over `Ext2<Fp64>` ([`ext2_fp64_mul_add8`]), whose
+//! coordinates reduce with `2^64 ≡ 59`. The sums ([`fp128_pair_sums`],
+//! [`ext2_fp64_pair_sums`]) add unreduced products in 64-bit columns and
+//! leave the reduction to the caller.
 //!
-//! The Fp128 fold:
+//! The Fp128 multiply-add:
 //!
-//! With `p = 2^128 − c` and every input canonical, one step computes
-//! `even + r·(odd − even)` for eight lanes:
+//! With `p = 2^128 − c` and `x` and `e` canonical, one step computes
+//! `r·x + e` for eight lanes (a fold takes `x = odd − even (mod p)`, on the
+//! 64-bit limbs, and `e = even`):
 //!
-//! 1. `d = odd − even (mod p)` on the 64-bit limbs, canonical.
-//! 2. `d` and `even` split into radix-`2^52` limbs `(52, 52, 24)` bits wide.
-//!    The schoolbook `r·d` adds `even` in its five columns: each column sums
+//! 1. `x` and `e` split into radix-`2^52` limbs `(52, 52, 24)` bits wide.
+//! 2. The schoolbook `r·x` adds `e` in its five columns: each column sums
 //!    at most six 52-bit halves, below `2^55`, and the value
-//!    `V = r·d + even < p² + p < 2^256`.
+//!    `V = r·x + e < p² + p < 2^256`.
 //! 3. Carries normalize the columns to 52-bit limbs `l0..l4`, `l4 < 2^48`.
 //!    With `2^128 ≡ c`, `V ≡ low + c·high`, where `low` is bits `0..128` and
 //!    `high < 2^128` bits `128..256`, regrouped into limbs `(52, 52, 24)`.
@@ -61,8 +63,6 @@ macro_rules! fold_blocks {
         let (input, out) = ($input, $out);
         debug_assert!(input.len() >= 2 * out.len());
         let blocks = out.len() / 8;
-        let first_half = _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11);
-        let second_half = _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15);
         let source = input.as_ptr().cast::<__m512i>();
         let target = out.as_mut_ptr().cast::<__m512i>();
         for block in 0..blocks {
@@ -73,20 +73,10 @@ macro_rules! fold_blocks {
             // is two consecutive `u64`.
             let [even, odd] = unsafe { load_pairs(source.add(4 * block)) };
             prefetch_ahead(source.wrapping_add(4 * block));
-            let [first, second] = $kernel(even, odd);
             // SAFETY: see the loads. Each stored cell is the canonical
             // residue the kernel's last step leaves, the invariant the cell
             // type holds.
-            unsafe {
-                _mm512_storeu_si512(
-                    target.add(2 * block),
-                    _mm512_permutex2var_epi64(first, first_half, second),
-                );
-                _mm512_storeu_si512(
-                    target.add(2 * block + 1),
-                    _mm512_permutex2var_epi64(first, second_half, second),
-                );
-            }
+            unsafe { store_cells(target.add(2 * block), $kernel(even, odd)) };
         }
         &mut out[8 * blocks..]
     }};
@@ -106,6 +96,105 @@ fn prefetch_ahead(block: *const __m512i) {
     for line in 0..4 {
         _mm_prefetch::<_MM_HINT_T0>(ahead.wrapping_add(64 * line));
     }
+}
+
+/// Eight cells of two `u64` coordinates from the 128 bytes at `source`, one
+/// vector per coordinate.
+///
+/// # Safety
+///
+/// `source` must point to eight readable cells.
+#[inline]
+#[target_feature(enable = "avx512f")]
+unsafe fn load_cells(source: *const __m512i) -> [__m512i; 2] {
+    let even_u64 = _mm512_setr_epi64(0, 2, 4, 6, 8, 10, 12, 14);
+    let odd_u64 = _mm512_setr_epi64(1, 3, 5, 7, 9, 11, 13, 15);
+    // SAFETY: the caller's contract.
+    let [low, high] = [0, 1].map(|row| unsafe { _mm512_loadu_si512(source.add(row)) });
+    [
+        _mm512_permutex2var_epi64(low, even_u64, high),
+        _mm512_permutex2var_epi64(low, odd_u64, high),
+    ]
+}
+
+/// Stores eight cells, one vector per coordinate, as the 128 bytes at
+/// `target`.
+///
+/// # Safety
+///
+/// `target` must point to eight writable cells.
+#[inline]
+#[target_feature(enable = "avx512f")]
+unsafe fn store_cells(target: *mut __m512i, [first, second]: [__m512i; 2]) {
+    let first_half = _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11);
+    let second_half = _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15);
+    // SAFETY: the caller's contract.
+    unsafe {
+        _mm512_storeu_si512(target, _mm512_permutex2var_epi64(first, first_half, second));
+        _mm512_storeu_si512(
+            target.add(1),
+            _mm512_permutex2var_epi64(first, second_half, second),
+        );
+    }
+}
+
+/// Multiplies the leading multiple of eight cells of `x` by the kernel's
+/// scalar through `$mul_add`, which maps eight cells `x` and eight addends
+/// `e` to `r·x + e`: into `$out`, or added to it with `$add`. Evaluates to
+/// the count of cells it writes.
+macro_rules! scale_blocks {
+    ($x:expr, $out:expr, $add:expr, $mul_add:expr) => {{
+        let (x, out) = ($x, $out);
+        let blocks = x.len().min(out.len()) / 8;
+        let source = x.as_ptr().cast::<__m512i>();
+        let target = out.as_mut_ptr().cast::<__m512i>();
+        let zero = _mm512_setzero_si512();
+        for block in 0..blocks {
+            // SAFETY: block `block` reads and writes cells `8 block .. 8 block
+            // + 8`, below both lengths; each cell is two `u64`, and each
+            // stored cell is the canonical residue the kernel leaves.
+            unsafe {
+                let e = if $add {
+                    load_cells(target.add(2 * block))
+                } else {
+                    [zero; 2]
+                };
+                let product = $mul_add(load_cells(source.add(2 * block)), e);
+                store_cells(target.add(2 * block), product);
+            }
+        }
+        8 * blocks
+    }};
+}
+
+/// `out[i] = r·x[i]`, or `out[i] += r·x[i]` with `ADD`, over the leading
+/// multiple of eight cells of `x` and `out`; returns the count of cells it
+/// writes.
+///
+/// # Safety
+///
+/// The host must run AVX-512F, AVX-512DQ and AVX-512IFMA.
+#[target_feature(enable = "avx512f,avx512dq,avx512ifma")]
+pub(super) unsafe fn fp128_scale<const ADD: bool>(
+    challenge: &Challenge,
+    x: &[Fp128],
+    out: &mut [Fp128],
+) -> usize {
+    scale_blocks!(x, out, ADD, |x, e| fp128_mul_add8(challenge, x, e))
+}
+
+/// [`fp128_scale`] over `Ext2<Fp64>` cells.
+///
+/// # Safety
+///
+/// As for [`fp128_scale`].
+#[target_feature(enable = "avx512f,avx512dq,avx512ifma")]
+pub(super) unsafe fn ext2_fp64_scale<const ADD: bool>(
+    matrix: &Ext2Fp64Matrix,
+    x: &[Ext2Fp64],
+    out: &mut [Ext2Fp64],
+) -> usize {
+    scale_blocks!(x, out, ADD, |x, e| ext2_fp64_mul_add8(matrix, x, e))
 }
 
 /// Eight pairs of cells of two `u64` coordinates from the sixteen cells at
@@ -151,7 +240,11 @@ pub(super) unsafe fn fold_pairs<'a>(
     input: &[Fp128],
     out: &'a mut [Fp128],
 ) -> &'a mut [Fp128] {
-    fold_blocks!(input, out, |even, odd| fold8(challenge, even, odd))
+    fold_blocks!(input, out, |even, odd| fp128_mul_add8(
+        challenge,
+        fp128_sub(odd, even),
+        even
+    ))
 }
 
 /// The fold matrix of an `Ext2<Fp64>` challenge `r = r0 + r1·u`:
@@ -177,7 +270,10 @@ pub(super) unsafe fn fold_pairs_ext2_fp64<'a>(
     input: &[Ext2Fp64],
     out: &'a mut [Ext2Fp64],
 ) -> &'a mut [Ext2Fp64] {
-    fold_blocks!(input, out, |even, odd| ext2_fp64_fold8(matrix, even, odd))
+    fold_blocks!(input, out, |even: [__m512i; 2], odd: [__m512i; 2]| {
+        let d = [0, 1].map(|k| fp64_sub(odd[k], even[k]));
+        ext2_fp64_mul_add8(matrix, d, even)
+    })
 }
 
 /// `c` of the `Fp64` prime `p = 2^64 − c`.
@@ -186,18 +282,18 @@ const FP64_C: u64 = Prime64Offset59::C;
 // The reduction's bounds need `c < 2^12`.
 const _: () = assert!(FP64_C < 1 << 12);
 
-/// Eight canonical `Ext2<Fp64>` folds `even + r·(odd − even)`, each operand
-/// as its two coordinates: with `d = odd − even` and `M` the
-/// [`Ext2Fp64Matrix`], output coordinate `k` is
-/// `even_k + M[k][0]·d_0 + M[k][1]·d_1 (mod p)`.
+/// Eight canonical `Ext2<Fp64>` multiply-adds `r·x + e`, each operand as its
+/// two coordinates, for canonical `x` and `e`: with `M` the
+/// [`Ext2Fp64Matrix`] of `r`, output coordinate `k` is
+/// `e_k + M[k][0]·x_0 + M[k][1]·x_1 (mod p)`.
 #[inline]
 #[target_feature(enable = "avx512f,avx512dq,avx512ifma")]
-fn ext2_fp64_fold8(matrix: &Ext2Fp64Matrix, even: [__m512i; 2], odd: [__m512i; 2]) -> [__m512i; 2] {
-    let [d0, d1] = [0, 1].map(|k| fp64_limbs(fp64_sub(odd[k], even[k])));
+fn ext2_fp64_mul_add8(matrix: &Ext2Fp64Matrix, x: [__m512i; 2], e: [__m512i; 2]) -> [__m512i; 2] {
+    let [x0, x1] = x.map(|coordinate| fp64_limbs(coordinate));
     [0, 1].map(|k| {
         let [a, b] = matrix.0[k].map(|entry| entry.map(|limb| _mm512_set1_epi64(limb as i64)));
-        let sum = fp64_sum_of_two_products(a, d0, b, d1);
-        fp64_add(even[k], sum)
+        let sum = fp64_sum_of_two_products(a, x0, b, x1);
+        fp64_add(e[k], sum)
     })
 }
 
@@ -327,11 +423,11 @@ fn fp64_add(x: __m512i, y: __m512i) -> __m512i {
     fp64_canonical(sum)
 }
 
-/// Eight canonical folds `even + r·(odd − even)`, each operand as its low
-/// and high `u64` limbs.
+/// Eight canonical multiply-adds `r·x + e`, for canonical `x` and `e`, each
+/// operand as its low and high `u64` limbs.
 #[inline]
 #[target_feature(enable = "avx512f,avx512dq,avx512ifma")]
-fn fold8(challenge: &Challenge, even: [__m512i; 2], odd: [__m512i; 2]) -> [__m512i; 2] {
+fn fp128_mul_add8(challenge: &Challenge, x: [__m512i; 2], e: [__m512i; 2]) -> [__m512i; 2] {
     let lo = |acc, a, b| _mm512_madd52lo_epu64(acc, a, b);
     let hi = |acc, a, b| _mm512_madd52hi_epu64(acc, a, b);
     let m52 = _mm512_set1_epi64(M52);
@@ -339,9 +435,9 @@ fn fold8(challenge: &Challenge, even: [__m512i; 2], odd: [__m512i; 2]) -> [__m51
     let zero = _mm512_setzero_si512();
     let c = _mm512_set1_epi64(C as i64);
 
-    // 1. d = odd − even. 2. Radix-2^52 limbs and the columns of r·d + even.
-    let [d0, d1, d2] = fp128_limbs(fp128_sub(odd, even));
-    let [e0, e1, e2] = fp128_limbs(even);
+    // 1. Radix-2^52 limbs. 2. The columns of r·x + e.
+    let [d0, d1, d2] = fp128_limbs(x);
+    let [e0, e1, e2] = fp128_limbs(e);
     let [r0, r1, r2] = challenge.0.map(|limb| _mm512_set1_epi64(limb as i64));
     let c0 = lo(e0, d0, r0);
     let c1 = lo(lo(hi(e1, d0, r0), d0, r1), d1, r0);

@@ -22,6 +22,10 @@
 //! Every other field keeps [`Fold::fold_one`]. Every path returns the
 //! canonical element, so the result does not depend on the host.
 //!
+//! [`scale`] and [`scale_add`] write or add `r·x` over a slice through the
+//! same IFMA52 multiply-add as the folds, eight cells at a time over Fp128
+//! and `Ext2<Fp64>`, and the field's product elsewhere.
+//!
 //! [`pair_product_sums`] gathers the product sums a round reads from the
 //! pairs of two bound tables `w` and `l`: `Σ l_even·w_even`, `Σ Δl·Δw` and,
 //! optionally, `Σ w_even²` and `Σ Δw²`. Over Fp128 and `Ext2<Fp64>` on
@@ -33,7 +37,7 @@
 use core::any::TypeId;
 #[cfg(target_arch = "x86_64")]
 use jolt_field::Prime64Offset59;
-use jolt_field::{Fold, Prime128Offset6A23801F, Unreduced};
+use jolt_field::{Field, Fold, Prime128Offset6A23801F, Unreduced};
 
 mod sums;
 #[cfg(target_arch = "x86_64")]
@@ -97,14 +101,7 @@ impl<E: Fold + 'static> PairFold<E> {
         #[cfg(target_arch = "x86_64")]
         if let Some(&r) = (challenge as &dyn core::any::Any).downcast_ref::<Ext2Fp64>() {
             if ifma_enabled() {
-                let zero = <Prime64Offset59 as jolt_field::Zero>::zero();
-                let one = <Prime64Offset59 as jolt_field::One>::one();
-                let nr_r1 = (r * Ext2Fp64::new(zero, one)).coeffs[0];
-                let [r0, r1] = r.coeffs.map(|coeff| coeff.to_limbs());
-                return Kernel::Ext2Fp64(x86::Ext2Fp64Matrix::new([
-                    [r0, nr_r1.to_limbs()],
-                    [r1, r0],
-                ]));
+                return Kernel::Ext2Fp64(ext2_fp64_matrix(r));
             }
         }
         #[cfg(not(target_arch = "x86_64"))]
@@ -193,6 +190,75 @@ impl<E: Fold + 'static> PairFold<E> {
             }
         }
     }
+}
+
+/// `out[i] = r·x[i]`.
+///
+/// # Panics
+///
+/// Panics when `x` and `out` differ in length.
+#[inline]
+pub fn scale<E: Field + 'static>(r: E, x: &[E], out: &mut [E]) {
+    scale_with::<E, false>(r, x, out);
+}
+
+/// `out[i] += r·x[i]`.
+///
+/// # Panics
+///
+/// Panics when `x` and `out` differ in length.
+#[inline]
+pub fn scale_add<E: Field + 'static>(r: E, x: &[E], out: &mut [E]) {
+    scale_with::<E, true>(r, x, out);
+}
+
+/// `out[i] = r·x[i]`, plus `out[i]` with `ADD`: eight cells at a time through
+/// the IFMA52 multiply-add over Fp128 and `Ext2<Fp64>` on hosts that run it,
+/// and the field's product for the tail and elsewhere.
+fn scale_with<E: Field + 'static, const ADD: bool>(r: E, x: &[E], out: &mut [E]) {
+    assert_eq!(x.len(), out.len(), "a scaling needs equal lengths");
+    let done = scaled_blocks::<E, ADD>(r, x, out);
+    for (slot, &x) in out[done..].iter_mut().zip(&x[done..]) {
+        *slot = if ADD { *slot + r * x } else { r * x };
+    }
+}
+
+/// The cells of `out` the IFMA52 scaling writes: the leading multiple of
+/// eight over Fp128 and `Ext2<Fp64>` on hosts that run it, else none.
+fn scaled_blocks<E: 'static, const ADD: bool>(r: E, x: &[E], out: &mut [E]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    if out.len() >= 8 && ifma_enabled() {
+        if let (Some(&r), Some(x), Some(out)) = (
+            as_fp128(&r),
+            as_slice::<E, Fp128>(x),
+            as_slice_mut::<E, Fp128>(out),
+        ) {
+            // SAFETY: `ifma_enabled` checked AVX-512F, AVX-512DQ and
+            // AVX-512IFMA.
+            return unsafe { x86::fp128_scale::<ADD>(&x86::Challenge::new(r), x, out) };
+        }
+        if let (Some(&r), Some(x), Some(out)) = (
+            (&r as &dyn core::any::Any).downcast_ref::<Ext2Fp64>(),
+            as_slice::<E, Ext2Fp64>(x),
+            as_slice_mut::<E, Ext2Fp64>(out),
+        ) {
+            // SAFETY: as above.
+            return unsafe { x86::ext2_fp64_scale::<ADD>(&ext2_fp64_matrix(r), x, out) };
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (r, x, out);
+    0
+}
+
+/// The [`x86::Ext2Fp64Matrix`] of `r = r0 + r1·u`: `[[r0, NR·r1], [r1, r0]]`.
+#[cfg(target_arch = "x86_64")]
+fn ext2_fp64_matrix(r: Ext2Fp64) -> x86::Ext2Fp64Matrix {
+    let zero = <Prime64Offset59 as jolt_field::Zero>::zero();
+    let one = <Prime64Offset59 as jolt_field::One>::one();
+    let nr_r1 = (r * Ext2Fp64::new(zero, one)).coeffs[0];
+    let [r0, r1] = r.coeffs.map(|coeff| coeff.to_limbs());
+    x86::Ext2Fp64Matrix::new([[r0, nr_r1.to_limbs()], [r1, r0]])
 }
 
 /// Whether [`PairFold`] runs the IFMA52 kernel: the host runs it and x86

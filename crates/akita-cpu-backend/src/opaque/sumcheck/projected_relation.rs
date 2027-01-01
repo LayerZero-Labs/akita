@@ -42,7 +42,7 @@ use crate::projected_l2::{
     add_projection_window, add_square_set_weights, PartCells, ProjectionBoundary, FILL_WINDOW,
 };
 use crate::sources::witness_coeffs::{CoeffKernel, CoeffView, WitnessCoeffs};
-use akita_algebra::PairFold;
+use akita_algebra::{scale, scale_add, PairFold};
 use akita_error::AkitaError;
 use akita_params::{ProjectedL2Shape, SquareSetCells};
 use akita_projection::transpose::{PreparedTranspose, TransposeEvaluator};
@@ -801,10 +801,8 @@ impl<'a, E: Field + Fold + 'static> Stage2Fill<'a, E> {
             let lanes = relation.relation_lane_weights();
             for (lane, run) in lane_runs(start..end, alpha.len()) {
                 let slots = &mut linear[run.start - start..run.end - start];
-                let alpha = &alpha[run.start % alpha.len()..];
-                for (slot, &alpha) in slots.iter_mut().zip(alpha) {
-                    *slot = lanes[lane] * alpha;
-                }
+                let first = run.start % alpha.len();
+                scale(lanes[lane], &alpha[first..first + slots.len()], slots);
             }
         }
         // The opening reads `ê` recomposed, and under coefficient packing its
@@ -817,9 +815,14 @@ impl<'a, E: Field + Fold + 'static> Stage2Fill<'a, E> {
             weights
         });
         if let Some(public) = public {
-            if let (Some((span, scale)), Some(weights)) = (&self.response_shift, &opening) {
-                for cell in within(span) {
-                    public[cell - start] = *scale * (linear[cell - start] + weights[cell - start]);
+            if let (Some((span, factor)), Some(weights)) = (&self.response_shift, &opening) {
+                // `within` is reversed, so empty, for a window past the span.
+                let cells = within(span);
+                if !cells.is_empty() {
+                    let cells = cells.start - start..cells.end - start;
+                    let public = &mut public[cells.clone()];
+                    scale(*factor, &linear[cells.clone()], public);
+                    scale_add(*factor, &weights[cells], public);
                 }
             }
             let recomposed = |public: &mut [E], (span, scale): &(Range<usize>, E)| {

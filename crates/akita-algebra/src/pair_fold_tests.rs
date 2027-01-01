@@ -1,4 +1,7 @@
-use super::{pair_product_sums, sums::scalar_sums, Fp128, Kernel, PairFold, PairProductSums};
+use super::{
+    pair_product_sums, scale, scale_add, sums::scalar_sums, Fp128, Kernel, PairFold,
+    PairProductSums,
+};
 use jolt_field::{Field, Fold, One, Prime64Offset59, Ring, Zero};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
@@ -290,12 +293,12 @@ fn other_fields_sum_through_unreduced_products() {
     check_sums(&w, &l, 70);
 }
 
-/// The IFMA52 sums themselves, which the tests above run only on hosts that
+/// The IFMA52 sums and scalings themselves, which the tests above run only on hosts that
 /// have them.
 #[test]
 #[ignore = "requires AVX-512F/DQ/IFMA hardware or emulation"]
 #[cfg(target_arch = "x86_64")]
-fn ifma_pair_sums_match_the_field_operations() {
+fn ifma_sums_and_scales_match_the_field_operations() {
     use super::sums::vector_sums;
     assert!(super::ifma_enabled(), "the IFMA52 kernel does not run");
     // The kernel covers every whole block of sixteen cells in both fields,
@@ -309,5 +312,63 @@ fn ifma_pair_sums_match_the_field_operations() {
     }
     fp128_pair_sums_match_the_field_operations();
     fp128_pair_sums_hold_the_largest_columns();
+    fp128_scales_match_the_field_operations();
+    ext2_fp64_scales_match_the_field_operations();
     ext2_fp64_pair_sums_match_the_field_operations();
+}
+
+/// Checks [`scale`] and [`scale_add`] against the field's product on every
+/// length up to `x.len()`, so that every tail length meets the vector body.
+fn check_scale<E: Field + 'static>(r: E, x: &[E], addend: &[E]) {
+    for len in 0..=x.len() {
+        let (x, addend) = (&x[..len], &addend[..len]);
+        let mut out = vec![E::zero(); len];
+        scale(r, x, &mut out);
+        let expected: Vec<E> = x.iter().map(|&x| r * x).collect();
+        assert_eq!(out, expected, "scale, length {len}");
+        let mut out = addend.to_vec();
+        scale_add(r, x, &mut out);
+        let expected: Vec<E> = x.iter().zip(addend).map(|(&x, &a)| a + r * x).collect();
+        assert_eq!(out, expected, "scale_add, length {len}");
+    }
+}
+
+#[test]
+fn fp128_scales_match_the_field_operations() {
+    let mut rng = StdRng::seed_from_u64(0x5ca1e);
+    let x = fp128_cells(&mut rng, 40);
+    let mut addend = fp128_cells(&mut rng, 40);
+    addend.rotate_left(2);
+    for r in fp128_challenges(&mut rng) {
+        check_scale(r, &x, &addend);
+        check_scale(r, &addend, &x);
+    }
+}
+
+#[test]
+fn ext2_fp64_scales_match_the_field_operations() {
+    let mut rng = StdRng::seed_from_u64(0xe25ca);
+    let x = ext2_fp64_cells(&mut rng, 24);
+    let mut addend = ext2_fp64_cells(&mut rng, 24);
+    addend.rotate_left(5);
+    let mut challenges = ext2_fp64_cells(&mut rng, 4);
+    challenges.push(Ext2Fp64::new(
+        Prime64Offset59::from_u64(1),
+        Prime64Offset59::from_u64(0xba93_86ff_ffff_fff0),
+    ));
+    for r in challenges {
+        check_scale(r, &x, &addend);
+        check_scale(r, &addend, &x);
+    }
+}
+
+#[test]
+fn other_fields_scale_through_the_field_product() {
+    let mut rng = StdRng::seed_from_u64(0x64);
+    let x: Vec<Prime64Offset59> = (0..21)
+        .map(|_| Prime64Offset59::from_u64(rng.gen()))
+        .collect();
+    let addend: Vec<Prime64Offset59> = x.iter().rev().copied().collect();
+    let r = Prime64Offset59::from_u64(rng.gen());
+    check_scale(r, &x, &addend);
 }
