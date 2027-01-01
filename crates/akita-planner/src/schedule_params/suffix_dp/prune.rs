@@ -7,16 +7,19 @@ use crate::schedule_params::{level_setup_field_elements, pareto};
 
 type LevelFrontierEntry = (
     [usize; 7],
-    Option<u128>,
+    Option<(u128, Option<usize>)>,
     OnceCell<Vec<u8>>,
     super::PlannedFoldCandidate,
 );
 
+/// `candidates` without those another dominates. `rounded` is the policy of
+/// the every-level search, whose projected-L2 forms are also compared by
+/// their child states ([`successor_dominates`]).
 pub(super) fn level_candidates(
     opening_layout: &OpeningClaimsLayout,
     incoming_chunk_padding: bool,
     candidates: Vec<super::PlannedFoldCandidate>,
-    rounded: bool,
+    rounded: Option<&crate::PlannerPolicy>,
 ) -> Result<Vec<super::PlannedFoldCandidate>, AkitaError> {
     let mut frontier: Vec<LevelFrontierEntry> = Vec::new();
     for candidate in candidates {
@@ -48,11 +51,18 @@ pub(super) fn level_candidates(
         // caps scale with the draw's `κ₂²`. Two projected-L2 forms are
         // compared only at the same per-attempt loss, which separates the
         // draws a level offers; their child states keep the loss only as its
-        // pool-exhaustion horizon (`ProjectedAncestor::horizon`).
+        // pool-exhaustion horizon (`ProjectedAncestor::horizon`). The
+        // every-level search, which also compares their child states, adds
+        // the messages' bytes ([`projected_level_bytes`]).
         let projected_loss = match params.projected_l2 {
-            Some(_) => Some(params.projected_attempt_loss()?.ok_or_else(|| {
-                AkitaError::Internal("a projected-L2 candidate without an attempt loss".into())
-            })?),
+            Some(_) => Some((
+                params.projected_attempt_loss()?.ok_or_else(|| {
+                    AkitaError::Internal("a projected-L2 candidate without an attempt loss".into())
+                })?,
+                rounded
+                    .map(|policy| projected_level_bytes(policy, &candidate))
+                    .transpose()?,
+            )),
             None => None,
         };
         let descriptor = OnceCell::new();
@@ -87,8 +97,11 @@ pub(super) fn level_candidates(
                             == candidate_entry.params.blocks().positions_per_block
                             && best_candidate.chunk_shape == candidate_entry.chunk_shape))
                     && best_candidate.next_source_moment == candidate_entry.next_source_moment
-                    && best_loss == candidate_loss
-                    && successor_dominates(best_candidate, candidate_entry, rounded)
+                    && best_loss.map(|(loss, _)| loss) == candidate_loss.map(|(loss, _)| loss)
+                    && successor_dominates(
+                        (best_candidate, best_loss.and_then(|(_, bytes)| bytes)),
+                        (candidate_entry, candidate_loss.and_then(|(_, bytes)| bytes)),
+                    )
                     && (best_candidate.next_projected != candidate_entry.next_projected
                         || best_candidate.next_witness_len != candidate_entry.next_witness_len
                         || {
@@ -127,25 +140,30 @@ pub(super) fn level_candidates(
 /// Extension seam: projected L2 norm check (#538). Whether `best`'s child
 /// state is at least as good as `candidate`'s for every suffix: the same
 /// witness length and projected-L2 ancestor, or, between two projected-L2
-/// forms of the every-level search (`rounded`), a witness no longer and no
-/// larger in bound or energy, with a pool-exhaustion horizon no shorter.
-/// The second is a heuristic of that search, which
+/// forms of the every-level search (each with its
+/// [`projected_level_bytes`]), a witness no longer and no larger in bound
+/// or energy, with a pool-exhaustion horizon no shorter, from a level whose
+/// own bytes are no more. The second is a heuristic of that search, which
 /// would otherwise keep a child state for nearly every form of a level: a
 /// shorter witness of smaller bounds is assumed to cost no more to fold or
-/// to end. The exact search of the shape it selects sizes every level again
-/// (`find_schedule_in_relation_order`).
+/// to end. Its bytes keep a form whose smaller witness costs a larger
+/// message, such as a wider response radix, from displacing one whose
+/// message is smaller. The exact search of the shape it selects sizes every
+/// level again (`find_schedule_in_relation_order`).
 fn successor_dominates(
-    best: &super::PlannedFoldCandidate,
-    candidate: &super::PlannedFoldCandidate,
-    rounded: bool,
+    (best, best_bytes): (&super::PlannedFoldCandidate, Option<usize>),
+    (candidate, candidate_bytes): (&super::PlannedFoldCandidate, Option<usize>),
 ) -> bool {
-    let (true, Some(best_ancestor), Some(candidate_ancestor)) =
-        (rounded, best.next_projected, candidate.next_projected)
-    else {
+    let (Some(best_bytes), Some(candidate_bytes), Some(best_ancestor), Some(candidate_ancestor)) = (
+        best_bytes,
+        candidate_bytes,
+        best.next_projected,
+        candidate.next_projected,
+    ) else {
         return best.next_projected == candidate.next_projected
             && best.next_witness_len == candidate.next_witness_len;
     };
-    if best_ancestor.horizon < candidate_ancestor.horizon {
+    if best_ancestor.horizon < candidate_ancestor.horizon || best_bytes > candidate_bytes {
         return false;
     }
     match (best_ancestor.source, candidate_ancestor.source) {
@@ -158,6 +176,32 @@ fn successor_dominates(
         (best_source, candidate_source) => {
             best_source == candidate_source && best.next_witness_len == candidate.next_witness_len
         }
+    }
+}
+
+/// Extension seam: projected L2 norm check (#538). A level's own proof bytes
+/// at its smallest successor, which the every-level search ranks its
+/// projected-L2 forms by. A form the projection has no plan for there takes
+/// no bytes, as in the guided search's bound.
+pub(super) fn projected_level_bytes(
+    policy: &crate::PlannerPolicy,
+    candidate: &super::PlannedFoldCandidate,
+) -> Result<usize, AkitaError> {
+    let params = &candidate.params;
+    let opening_layout = params.opening_layout_for_final_group(params.group())?;
+    let relation_geometry = params.relation_address_geometry(
+        &opening_layout,
+        policy.claim_ext_degree,
+        1,
+        candidate.next_witness_len,
+    )?;
+    match candidate.checked_level.proof_shape(relation_geometry, None) {
+        Ok(shape) => shape.encoded_len(
+            policy.decomposition.field_bits(),
+            policy.challenge_field_bits()?,
+        ),
+        Err(AkitaError::UnsupportedSchedule(_)) => Ok(0),
+        Err(error) => Err(error),
     }
 }
 
@@ -184,8 +228,6 @@ pub(super) fn projected_beam<T>(
     is_root_level: bool,
 ) -> Result<Vec<(T, super::PlannedFoldCandidate)>, AkitaError> {
     use std::collections::BTreeMap;
-    let field_bits = policy.decomposition.field_bits();
-    let challenge_bits = policy.challenge_field_bits()?;
     let mut kept = Vec::new();
     type Ranked<T> = (usize, u128, u128, Vec<u8>, T, super::PlannedFoldCandidate);
     let mut groups: BTreeMap<(bool, bool, usize), Vec<Ranked<T>>> = BTreeMap::new();
@@ -199,19 +241,7 @@ pub(super) fn projected_beam<T>(
         };
         let params = &candidate.params;
         let opening_layout = params.opening_layout_for_final_group(params.group())?;
-        let relation_geometry = params.relation_address_geometry(
-            &opening_layout,
-            policy.claim_ext_degree,
-            1,
-            candidate.next_witness_len,
-        )?;
-        // A form the projection has no plan for at the smallest successor
-        // takes no bytes, as in the guided search's bound.
-        let level_bytes = match candidate.checked_level.proof_shape(relation_geometry, None) {
-            Ok(shape) => shape.encoded_len(field_bits, challenge_bits)?,
-            Err(AkitaError::UnsupportedSchedule(_)) => 0,
-            Err(error) => return Err(error),
-        };
+        let level_bytes = projected_level_bytes(policy, &candidate)?;
         let cell_bits = u128::from(u64::BITS - source.abs.leading_zeros() + 1);
         let witness_bits = (candidate.next_witness_len as u128).saturating_mul(cell_bits);
         let group = (

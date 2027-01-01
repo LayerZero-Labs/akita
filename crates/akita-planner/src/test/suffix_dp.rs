@@ -1307,7 +1307,7 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
         &super::suffix_opening_layout(current_witness_len, None).unwrap(),
         false,
         planned,
-        false,
+        None,
     )
     .unwrap()
     .iter()
@@ -1353,4 +1353,76 @@ fn the_level_prune_drops_a_form_only_for_a_cheaper_edge() {
             "a dropped form costs {cost} B"
         );
     }
+}
+
+/// The every-level search's level prune compares two projected-L2 forms by
+/// their child states only when the one kept takes no more level bytes: a
+/// form whose smaller next witness costs a larger message, such as a wider
+/// response radix, does not displace a smaller message. So at a compressed
+/// fold 3 reading a projected-L2 witness of 487,424 cells bounded by 1,408,
+/// where such a form would otherwise displace every form of the fewest level
+/// bytes, one of them survives the prune.
+#[test]
+fn the_rounded_level_prune_keeps_a_form_of_the_fewest_level_bytes() {
+    let placement = akita_params::ProjectedL2Placement {
+        levels: akita_params::ProjectedL2Levels::Every,
+        outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 8),
+    };
+    let Some(policy) = dense_projected_policy(Some(placement)) else {
+        return;
+    };
+    let key =
+        akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(26));
+    let offer = crate::schedule_params::ProjectedL2Offer::Every { rounded: true };
+    let ctx = super::SuffixCtx {
+        projected_l2_offer: Some(offer),
+        ..dense_ctx(&policy, &key)
+    };
+    let (len, abs, lb) = (487_424, 1_408, 4);
+    let ancestor = reaching_ancestor(len, abs);
+    let state = direct_state(3, len, lb, Some(ancestor), None);
+    let source = ancestor.source.unwrap();
+    let mut forms = Vec::new();
+    for log_basis_open in 3..=8 {
+        let request = super::RecursiveCandidateRequest {
+            source: crate::InnerBasisSource::ProjectedCells {
+                log_basis: lb,
+                coeff_abs: source.abs,
+                honest_energy: source.honest_energy,
+            },
+            projected_ancestor: Some(ancestor),
+            projected_l2_offer: Some(offer),
+            payload_mode: akita_params::CommitmentPayloadMode::Compressed,
+            ..raw_request(&policy, 3, len, lb, log_basis_open)
+        };
+        forms.extend(
+            super::ProjectedFormsCache::default()
+                .forms(
+                    &request,
+                    &super::RecursiveFoldWork::direct(
+                        super::RelationSearchDomain::QuotientAndReduced,
+                    ),
+                )
+                .unwrap(),
+        );
+    }
+    let planned = super::attach_source_moments(&ctx, state, false, forms).unwrap();
+    let bytes = |candidate: &super::PlannedFoldCandidate| {
+        super::prune::projected_level_bytes(&policy, candidate).unwrap()
+    };
+    let fewest = planned.iter().map(bytes).min().expect("projected-L2 forms");
+    let retained = super::prune::level_candidates(
+        &super::suffix_opening_layout(len, None).unwrap(),
+        false,
+        planned,
+        Some(&policy),
+    )
+    .unwrap();
+    eprintln!(
+        "fewest={fewest} retained_min={:?} n={}",
+        retained.iter().map(bytes).min(),
+        retained.len()
+    );
+    assert!(retained.iter().any(|candidate| bytes(candidate) == fewest));
 }

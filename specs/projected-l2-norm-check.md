@@ -304,7 +304,7 @@ Modelled proof bytes and setup as the snapshot records them:
 |---|---|---|---|---|
 | `fp128_dense_projected_l2`, `2^26` | projected L2 | 60,592 (77,707) | 2,097,152 (2,097,152) | passes |
 | `fp128_onehot_projected_l2`, `2^30` | projected L2 | 59,603 (76,321) | 2,097,152 (2,097,152) | passes |
-| `fp64_dense_projected_l2`, `2^26` | projected L2 | 62,300 (75,062) | 2,097,152 (2,097,152) | passes |
+| `fp64_dense_projected_l2`, `2^26` | projected L2 | 60,513 (75,062) | 2,097,152 (2,097,152) | passes |
 
 The trusted-artifact guard accepts every row.
 
@@ -1848,9 +1848,8 @@ never reads `dev-protocol` (Invariant 2).
   or D ring is in neither the placement nor the policy's domains. One
   command regenerates the set and its snapshot:
   `scripts/generate-schedule-artifacts.sh --projected-l2 --catalog-snapshot artifacts/schedule-catalog-projected-l2.tsv`.
-  Most of its time is the 64-bit row's search: 917 s on one thread of a
-  four-core machine running two other planner jobs, and 534 s on the CI
-  runner, measured by
+  Most of its time is the 64-bit row's search: 1,073 s on one thread of a
+  four-core machine running three other planner jobs, measured by
   `cargo run --release -p akita-planner --features catalog-gen,projected-l2 --example projected_l2_replay -- --search fp64-dense 26`.
 - The CI job `test-projected-l2-drift`, beside `test-dev-protocol-drift`, runs
   the generator's tests and the planner's set-family tests; runs the trusted-artifact guard on the set (`trusted_schedule_artifact`
@@ -2154,17 +2153,15 @@ cases within ±2%.
   byte-identical.
 - **Every-level search.** The every-level search (Parameters: offered
   levels) is heuristic, and plans the 128-bit rows larger than their
-  replayed shapes. It plans `fp128_dense_projected_l2` at 61,665 B against
-  the replayed 60,592 B, `fp128_onehot_projected_l2` at 61,036 B against the
-  replayed 59,603 B, and `fp64_dense_projected_l2` at 62,300 B, every level
-  projected L2. Its times, from
-  `cargo run --release -p akita-planner --features catalog-gen,projected-l2 --example projected_l2_replay -- --search <shape> <num_vars>`
-  or the same `find_schedule` call, each search on one thread of a four-core
-  machine:
-  - three searches at once: `--search fp128-dense 26` 2,130 s,
-    `--search fp128-onehot 30` 651 s, `--search fp64-dense 26` 1,375 s;
-  - `--search fp64-dense 26` and `--search fp128-onehot 30` at once, beside
-    one other planner job: 917 s and 481 s.
+  replayed shapes. Three searches at once, each on one thread of a
+  four-core machine running one other planner job, from
+  `cargo run --release -p akita-planner --features catalog-gen,projected-l2 --example projected_l2_replay -- --search <shape> <num_vars>`:
+  - `--search fp128-dense 26`: 61,584 B against the replayed 60,592 B, in
+    1,478 s;
+  - `--search fp128-onehot 30`: 61,167 B against the replayed 59,603 B, in
+    439 s;
+  - `--search fp64-dense 26`: 60,513 B, every level projected L2, in
+    1,073 s.
 
   A wider front
   (`suffix_dp::prune::PROJECTED_BEAM_WIDTH`) or exact witness bounds in
