@@ -1,8 +1,4 @@
-use super::{
-    pair_product_sums,
-    sums::{scalar_sums, vector_sums},
-    Fp128, Kernel, PairFold, PairProductSums,
-};
+use super::{pair_product_sums, sums::scalar_sums, Fp128, Kernel, PairFold, PairProductSums};
 use jolt_field::{Field, Fold, One, Prime64Offset59, Ring, Zero};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
@@ -300,6 +296,7 @@ fn other_fields_sum_through_unreduced_products() {
 #[ignore = "requires AVX-512F/DQ/IFMA hardware or emulation"]
 #[cfg(target_arch = "x86_64")]
 fn ifma_pair_sums_match_the_field_operations() {
+    use super::sums::vector_sums;
     assert!(super::ifma_enabled(), "the IFMA52 kernel does not run");
     // The kernel covers every whole block of sixteen cells in both fields,
     // rather than falling back to the scalar sums.
