@@ -591,7 +591,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         terminal: Vec::new(),
         folds: pair(),
     };
-    let mut frontiers = super::StateFrontiers::new();
+    let mut frontier = super::ProjectedFrontier::new(&ctx, state);
     super::search::process_candidate_batch(
         &ctx,
         &mut memo,
@@ -600,14 +600,12 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         2,
         &domain.opening_layout,
         false,
-        false,
         generated,
-        &mut frontiers,
+        &mut frontier,
         &super::QuerySearch::Restricted(prefix.clone()),
     )
     .unwrap();
-    assert!(frontiers
-        .projected
+    assert!(frontier
         .by_parent_cost
         .values()
         .flat_map(super::frontier::ProjectedObjectiveChoices::payload_candidates)

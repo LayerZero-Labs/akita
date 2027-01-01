@@ -346,28 +346,11 @@ struct PendingScheduleCandidate {
     terminal: Arc<CandidateTerminalResponse>,
 }
 
-struct StateFrontiers {
-    projected: ProjectedFrontier,
-}
-
-impl StateFrontiers {
-    fn new() -> Self {
-        Self {
-            projected: ProjectedFrontier::default(),
-        }
-    }
-
-    fn candidate_count(&self) -> usize {
-        self.projected.candidate_count()
-    }
-}
-
 struct LevelCandidateEdge {
     params: CommittedGroupParams,
     fold_cost: akita_params::FoldChallengeCost,
     natural_setup_field_len: usize,
     offloaded_setup_field_len: usize,
-    require_child_fold: bool,
 }
 
 struct CandidateChildren<'a> {
@@ -514,7 +497,7 @@ fn child_choice(
     edge_grinding_cost: akita_params::TranscriptGrindingCost,
     suffix: &ScheduleCandidate,
 ) -> Result<Option<PendingScheduleCandidate>, AkitaError> {
-    if !frontier::ParentAdmissionClass::for_candidate(suffix).is_admitted_by(
+    if !frontier::ParentAdmissionClass::new(suffix.folds.len(), suffix.metrics()).is_admitted_by(
         edge.require_child_fold,
         edge.offloaded,
         edge.natural_setup_field_len,
@@ -729,7 +712,7 @@ fn price_terminal_candidate(
     query_search: &QuerySearch,
     candidate_params: &CommittedGroupParams,
     natural_len: usize,
-    frontiers: &mut StateFrontiers,
+    frontier: &mut ProjectedFrontier,
 ) -> Result<(), AkitaError> {
     let policy = ctx.policy;
     let direct_projections = if state.topology.incoming_setup_prefix().is_some()
@@ -823,13 +806,7 @@ fn price_terminal_candidate(
     {
         return Ok(());
     }
-    frontiers.projected.consider_candidate(
-        policy,
-        ctx.diagnostics,
-        candidate.clone(),
-        direct_projections,
-    )?;
-    Ok(())
+    frontier.consider_candidate(policy, ctx.diagnostics, candidate, direct_projections)
 }
 
 fn price_level_candidate_with_children(
@@ -838,7 +815,7 @@ fn price_level_candidate_with_children(
     opening_layout: &OpeningClaimsLayout,
     candidate: LevelCandidateEdge,
     children: CandidateChildren<'_>,
-    frontiers: &mut StateFrontiers,
+    frontier: &mut ProjectedFrontier,
 ) -> Result<(), AkitaError> {
     let policy = ctx.policy;
     let LevelCandidateEdge {
@@ -846,7 +823,6 @@ fn price_level_candidate_with_children(
         fold_cost,
         natural_setup_field_len: natural_len,
         offloaded_setup_field_len,
-        require_child_fold,
     } = candidate;
     // Only a prefix-consuming state is read through the setup projection by
     // an offloaded parent. The top-level setup-first objective also reads the
@@ -884,7 +860,7 @@ fn price_level_candidate_with_children(
         natural_setup_field_len: natural_len,
         level_setup_field_elements,
         offloaded: false,
-        require_child_fold,
+        require_child_fold: ctx.requires_fold_at(state.level + 1),
         setup_field_budget: ctx.setup_field_budget,
     };
     if let Some(direct_child) = children.direct {
@@ -900,7 +876,7 @@ fn price_level_candidate_with_children(
                 &parent_cost,
                 state.topology.incoming_setup_prefix(),
                 direct_projections,
-                &mut frontiers.projected,
+                frontier,
             )?;
         }
         for (successor_class, choices) in &direct_child.setup_and_payload {
@@ -919,7 +895,7 @@ fn price_level_candidate_with_children(
                 &parent_cost,
                 state.topology.incoming_setup_prefix(),
                 direct_projections,
-                &mut frontiers.projected,
+                frontier,
             )?;
         }
     }
@@ -945,7 +921,7 @@ fn price_level_candidate_with_children(
                 &parent_cost,
                 state.topology.incoming_setup_prefix(),
                 SETUP_PROJECTION,
-                &mut frontiers.projected,
+                frontier,
             )?;
             consider_child_suffixes(
                 &offloaded_edge,
@@ -954,7 +930,7 @@ fn price_level_candidate_with_children(
                 &parent_cost,
                 state.topology.incoming_setup_prefix(),
                 PAYLOAD_PROJECTION,
-                &mut frontiers.projected,
+                frontier,
             )?;
         }
     }

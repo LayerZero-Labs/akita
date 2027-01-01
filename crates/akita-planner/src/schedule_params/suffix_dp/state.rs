@@ -405,6 +405,15 @@ pub(crate) struct SuffixCtx<'a> {
     pub(crate) relation_mode_filter: RelationModeFilter,
 }
 
+impl SuffixCtx<'_> {
+    pub(super) fn requires_fold_at(&self, level: usize) -> bool {
+        level == 1
+            && self
+                .root_lookup_key
+                .is_some_and(|key| !key.precommitteds.is_empty())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct SuffixState<'a> {
     pub(crate) level: usize,

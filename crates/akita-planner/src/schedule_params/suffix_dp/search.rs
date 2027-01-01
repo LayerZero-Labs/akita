@@ -6,7 +6,6 @@ struct OpeningSearch<'a> {
     depth: usize,
     open_log_basis: u32,
     opening_layout: &'a OpeningClaimsLayout,
-    require_child_fold: bool,
     guide_scope: Option<GuideScope>,
     query_search: QuerySearch,
 }
@@ -148,7 +147,7 @@ fn price_planned_fold_candidate(
     search: &OpeningSearch<'_>,
     guide: Option<(CompleteObjectiveBound, usize)>,
     candidate: PlannedFoldCandidate,
-    frontiers: &mut StateFrontiers,
+    frontier: &mut ProjectedFrontier,
 ) -> Result<(), AkitaError> {
     let state = search.state;
     let PlannedFoldCandidate {
@@ -195,7 +194,7 @@ fn price_planned_fold_candidate(
         crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
     ) && matches!(search.guide_scope, Some(GuideScope::CompleteRoot))
         && guide.is_some_and(|(lower_bound, _)| {
-            complete_root_setup_bound_is_strictly_worse(lower_bound, &frontiers.projected)
+            complete_root_setup_bound_is_strictly_worse(lower_bound, frontier)
         })
     {
         if let Some(diagnostics) = ctx.diagnostics {
@@ -213,7 +212,7 @@ fn price_planned_fold_candidate(
                     &params,
                     natural_len,
                     lower_bound,
-                    &frontiers.projected,
+                    frontier,
                 )
             })
             .transpose()?
@@ -254,20 +253,19 @@ fn price_planned_fold_candidate(
             fold_cost,
             natural_setup_field_len: natural_len,
             offloaded_setup_field_len,
-            require_child_fold: search.require_child_fold,
         },
         CandidateChildren {
             direct: children.direct.as_deref(),
             offloaded: children.offloaded.as_deref(),
         },
-        frontiers,
+        frontier,
     )
 }
 
-fn finish_state(retains_setup_projection: bool, frontiers: StateFrontiers) -> SuffixResult {
+fn finish_state(retains_setup_projection: bool, frontier: ProjectedFrontier) -> SuffixResult {
     let mut payload_only = BTreeMap::new();
     let mut setup_and_payload = BTreeMap::new();
-    for (key, choices) in frontiers.projected.by_parent_cost {
+    for (key, choices) in frontier.by_parent_cost {
         if retains_setup_projection {
             setup_and_payload.insert(key, choices.into_objective_choices());
         } else {
@@ -292,9 +290,8 @@ pub(super) fn process_candidate_batch(
     open_log_basis: u32,
     opening_layout: &OpeningClaimsLayout,
     is_root_level: bool,
-    require_child_fold: bool,
     generated: candidates::GeneratedCandidates,
-    frontiers: &mut StateFrontiers,
+    frontier: &mut ProjectedFrontier,
     query_search: &QuerySearch,
 ) -> Result<(), AkitaError> {
     let generated_candidate_count = generated
@@ -304,7 +301,7 @@ pub(super) fn process_candidate_batch(
     let terminal_candidate_count = generated.terminal.len();
     for candidate in generated.terminal {
         let natural_len = active_setup_field_len(&candidate, opening_layout)?;
-        price_terminal_candidate(ctx, state, query_search, &candidate, natural_len, frontiers)?;
+        price_terminal_candidate(ctx, state, query_search, &candidate, natural_len, frontier)?;
     }
     let folds = match ctx.setup_field_budget {
         // A fold whose own level setup exceeds the budget fits no schedule.
@@ -353,11 +350,10 @@ pub(super) fn process_candidate_batch(
             depth,
             open_log_basis,
             opening_layout: &opening_layout,
-            require_child_fold,
             guide_scope,
             query_search: query_search.clone(),
         };
-        price_planned_fold_candidate(ctx, memo, &search, guide, candidate, frontiers)?;
+        price_planned_fold_candidate(ctx, memo, &search, guide, candidate, frontier)?;
     }
     Ok(())
 }
@@ -426,7 +422,7 @@ pub(crate) fn derive_selected_suffix_schedule(
     let candidate_domain = candidates::CandidateDomain::prepare(ctx, state)?;
     let root_level_key = candidate_domain.root_level_key;
     let opening_layout = &candidate_domain.opening_layout;
-    let mut frontiers = StateFrontiers::new();
+    let mut frontier = ProjectedFrontier::new(ctx, state);
     for open_log_basis in candidate_domain.opening_basis_range.clone() {
         if root_level_key.is_some() {
             candidate_domain.visit_root_batches(ctx, open_log_basis, |generated| {
@@ -438,9 +434,8 @@ pub(crate) fn derive_selected_suffix_schedule(
                     open_log_basis,
                     opening_layout,
                     true,
-                    candidate_domain.require_child_fold,
                     generated,
-                    &mut frontiers,
+                    &mut frontier,
                     &query_search,
                 )
             })?;
@@ -459,17 +454,16 @@ pub(crate) fn derive_selected_suffix_schedule(
                 open_log_basis,
                 opening_layout,
                 false,
-                candidate_domain.require_child_fold,
                 generated,
-                &mut frontiers,
+                &mut frontier,
                 &query_search,
             )?;
         }
     }
     if let Some(diagnostics) = ctx.diagnostics {
-        diagnostics.record_completed_state(frontiers.candidate_count());
+        diagnostics.record_completed_state(frontier.candidate_count());
     }
-    let result = Arc::new(finish_state(retains_setup_projection, frontiers));
+    let result = Arc::new(finish_state(retains_setup_projection, frontier));
     if matches!(query_search, QuerySearch::Unconstrained) {
         memo.insert(memo_key, Arc::clone(&result), ctx.diagnostics);
     }

@@ -234,17 +234,10 @@ pub(super) struct ParentAdmissionClass {
 }
 
 impl ParentAdmissionClass {
-    pub(super) fn for_candidate(candidate: &ScheduleCandidate) -> Self {
+    pub(super) fn new(folds: usize, metrics: super::super::CandidateMetrics) -> Self {
         Self {
-            fold_depth: candidate.folds.len().min(2) as u8,
-            first_direct_setup_capacity: candidate.metrics().first_direct_setup_capacity,
-        }
-    }
-
-    fn for_pending(candidate: &PendingScheduleCandidate) -> Self {
-        Self {
-            fold_depth: (candidate.suffix_folds.len() + 1).min(2) as u8,
-            first_direct_setup_capacity: candidate.metrics().first_direct_setup_capacity,
+            fold_depth: folds.min(2) as u8,
+            first_direct_setup_capacity: metrics.first_direct_setup_capacity,
         }
     }
 
@@ -346,11 +339,53 @@ impl ProjectedObjectiveChoices {
 }
 
 #[derive(Default)]
+enum ParentEdge {
+    #[default]
+    Direct,
+    PrecommittedRoot,
+    Offloaded,
+}
+
+#[derive(Default)]
 pub(super) struct ProjectedFrontier {
+    parent: ParentEdge,
     pub(super) by_parent_cost: BTreeMap<ParentObservableKey, ProjectedObjectiveChoices>,
 }
 
 impl ProjectedFrontier {
+    pub(super) fn new(ctx: &super::SuffixCtx<'_>, state: super::SuffixState<'_>) -> Self {
+        let parent = match state.topology {
+            super::SuffixTopology::SetupPrefixed { .. } => ParentEdge::Offloaded,
+            super::SuffixTopology::Direct { .. } if ctx.requires_fold_at(state.level) => {
+                ParentEdge::PrecommittedRoot
+            }
+            super::SuffixTopology::Direct { .. } => ParentEdge::Direct,
+        };
+        Self {
+            parent,
+            by_parent_cost: BTreeMap::new(),
+        }
+    }
+
+    fn admission(
+        &self,
+        folds: usize,
+        metrics: super::super::CandidateMetrics,
+    ) -> ParentAdmissionClass {
+        // A direct edge fixes its own setup capacity. Only a precommitted
+        // root requires a child fold. Offloading also checks two folds and
+        // the child's first direct capacity, so keep both coordinates there.
+        let fold_depth = match self.parent {
+            ParentEdge::Offloaded => return ParentAdmissionClass::new(folds, metrics),
+            ParentEdge::PrecommittedRoot => folds.min(1) as u8,
+            ParentEdge::Direct => 0,
+        };
+        ParentAdmissionClass {
+            fold_depth,
+            first_direct_setup_capacity: crate::schedule_params::SetupPrefixCapacity::MAX,
+        }
+    }
+
     pub(super) fn candidate_count(&self) -> usize {
         self.by_parent_cost
             .values()
@@ -382,8 +417,8 @@ impl ProjectedFrontier {
         candidate: ScheduleCandidate,
         projections: &[Projection],
     ) -> Result<(), AkitaError> {
-        let admission = ParentAdmissionClass::for_candidate(&candidate);
         let metrics = candidate.metrics();
+        let admission = self.admission(candidate.folds.len(), metrics);
         let retained_projections = self.retained_primary_projections(
             policy,
             &parent_cost,
@@ -485,8 +520,8 @@ impl ProjectedFrontier {
         pending: PendingScheduleCandidate,
         projections: &[Projection],
     ) -> Result<(), AkitaError> {
-        let admission = ParentAdmissionClass::for_pending(&pending);
         let metrics = pending.metrics();
+        let admission = self.admission(pending.suffix_folds.len() + 1, metrics);
         let mut retained_projections =
             self.retained_primary_projections(policy, parent_cost, metrics, admission, projections);
         if retained_projections.is_empty() {
