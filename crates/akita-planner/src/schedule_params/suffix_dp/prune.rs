@@ -12,14 +12,14 @@ type LevelFrontierEntry = (
     super::PlannedFoldCandidate,
 );
 
-/// `candidates` without those another dominates. `rounded` is the policy of
-/// the every-level search, whose projected-L2 forms are also compared by
+/// `candidates` without those another dominates. `every_level_policy` is the
+/// policy of the every-level search, whose projected-L2 forms are also compared by
 /// their child states ([`successor_dominates`]).
 pub(super) fn level_candidates(
     opening_layout: &OpeningClaimsLayout,
     incoming_chunk_padding: bool,
     candidates: Vec<super::PlannedFoldCandidate>,
-    rounded: Option<&crate::PlannerPolicy>,
+    every_level_policy: Option<&crate::PlannerPolicy>,
 ) -> Result<Vec<super::PlannedFoldCandidate>, AkitaError> {
     let mut frontier: Vec<LevelFrontierEntry> = Vec::new();
     for candidate in candidates {
@@ -59,7 +59,7 @@ pub(super) fn level_candidates(
                 params.projected_attempt_loss()?.ok_or_else(|| {
                     AkitaError::Internal("a projected-L2 candidate without an attempt loss".into())
                 })?,
-                rounded
+                every_level_policy
                     .map(|policy| projected_level_bytes(policy, &candidate))
                     .transpose()?,
             )),

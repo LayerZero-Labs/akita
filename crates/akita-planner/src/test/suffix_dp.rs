@@ -1419,10 +1419,5 @@ fn the_rounded_level_prune_keeps_a_form_of_the_fewest_level_bytes() {
         Some(&policy),
     )
     .unwrap();
-    eprintln!(
-        "fewest={fewest} retained_min={:?} n={}",
-        retained.iter().map(bytes).min(),
-        retained.len()
-    );
     assert!(retained.iter().any(|candidate| bytes(candidate) == fewest));
 }
