@@ -7,10 +7,15 @@ use tracing::{field::Visit, span::Attributes, span::Id, Subscriber};
 use tracing_subscriber::{layer::Context, prelude::*, registry::LookupSpan, Layer};
 
 const PHASE_COUNT: usize = TimedRelationPhase::ALL.len();
-static ELAPSED_NANOS: [[AtomicU64; PHASE_COUNT]; 2] =
-    [const { [const { AtomicU64::new(0) }; PHASE_COUNT] }; 2];
-static CALLS: [[AtomicU64; PHASE_COUNT]; 2] =
-    [const { [const { AtomicU64::new(0) }; PHASE_COUNT] }; 2];
+const MODE_COUNT: usize = TimedRelationMode::ALL.len();
+static ELAPSED_NANOS: [[AtomicU64; PHASE_COUNT]; MODE_COUNT] =
+    [const { [const { AtomicU64::new(0) }; PHASE_COUNT] }; MODE_COUNT];
+static CALLS: [[AtomicU64; PHASE_COUNT]; MODE_COUNT] =
+    [const { [const { AtomicU64::new(0) }; PHASE_COUNT] }; MODE_COUNT];
+/// The one setup-scan pass after the last level, which spans levels of both
+/// relation modes and so has no mode slot.
+static BATCH_ELAPSED_NANOS: AtomicU64 = AtomicU64::new(0);
+static BATCH_CALLS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +26,10 @@ enum TimedRelationPhase {
     QuotientTail,
     CompleteStage2,
 }
+
+/// Span of the one pass that evaluates every recorded level's setup scan
+/// after the last level, outside every Stage-2 span.
+const SETUP_SCAN_BATCH_SPAN: &str = "setup_scan_batch";
 
 impl TimedRelationPhase {
     const ALL: [Self; 5] = [
@@ -112,6 +121,9 @@ impl Visit for RelationModeVisitor {
     fn record_debug(&mut self, _field: &tracing::field::Field, _value: &dyn std::fmt::Debug) {}
 }
 
+/// When the setup-scan pass's span was entered.
+struct BatchStart(Instant);
+
 struct PhaseStart {
     started: Instant,
     mode: TimedRelationMode,
@@ -142,6 +154,10 @@ where
         let Some(span) = context.span(id) else {
             return;
         };
+        if span.metadata().name() == SETUP_SCAN_BATCH_SPAN {
+            span.extensions_mut().insert(BatchStart(Instant::now()));
+            return;
+        }
         let Some(phase) = TimedRelationPhase::from_span_name(span.metadata().name()) else {
             return;
         };
@@ -165,6 +181,12 @@ where
         let Some(span) = context.span(id) else {
             return;
         };
+        if let Some(BatchStart(started)) = span.extensions_mut().remove::<BatchStart>() {
+            let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            BATCH_ELAPSED_NANOS.fetch_add(elapsed, Ordering::Relaxed);
+            BATCH_CALLS.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let start = span.extensions_mut().remove::<PhaseStart>();
         if let Some(PhaseStart {
             started,
@@ -196,6 +218,8 @@ impl Drop for ActiveCapture {
 }
 
 fn reset() {
+    BATCH_ELAPSED_NANOS.store(0, Ordering::Relaxed);
+    BATCH_CALLS.store(0, Ordering::Relaxed);
     for counters in [&ELAPSED_NANOS, &CALLS] {
         for mode in counters {
             for counter in mode {
@@ -228,6 +252,15 @@ fn measurements() -> Vec<PhaseMeasurement> {
                 elapsed_nanos: ELAPSED_NANOS[mode.index()][phase.index()].load(Ordering::Relaxed),
             });
         }
+    }
+    let batch_calls = BATCH_CALLS.load(Ordering::Relaxed);
+    if batch_calls != 0 {
+        measurements.push(PhaseMeasurement {
+            relation_mode: "all_levels",
+            phase: SETUP_SCAN_BATCH_SPAN,
+            calls: batch_calls,
+            elapsed_nanos: BATCH_ELAPSED_NANOS.load(Ordering::Relaxed),
+        });
     }
     measurements
 }
@@ -311,7 +344,8 @@ pub(crate) fn report(label: &str, num_vars: usize, iterations: u64, mut operatio
     }
 }
 
-/// Measure only complete Stage-2 spans while replaying the public verifier.
+/// Measure the complete Stage-2 spans, and the one pass after the last level
+/// that evaluates their setup scans, while replaying the public verifier.
 #[allow(dead_code)] // Bench-only API; the profile binary consumes `capture` directly.
 pub(crate) fn measure_complete_stage2(iterations: u64, mut operation: impl FnMut()) -> Duration {
     let ((), measurements) = capture(|| {
@@ -330,7 +364,7 @@ pub(crate) fn measure_complete_stage2(iterations: u64, mut operation: impl FnMut
     );
     let nanos = measurements
         .iter()
-        .filter(|measurement| measurement.phase == "complete_stage2")
+        .filter(|measurement| matches!(measurement.phase, "complete_stage2" | "setup_scan_batch"))
         .map(|measurement| measurement.elapsed_nanos)
         .sum();
     Duration::from_nanos(nanos)

@@ -1,13 +1,20 @@
-//! Public-weight boundary consumed by the ordinary fused Stage 2.
+//! A common public interface to the relation weights of every root kind.
 
 use super::{PreparedRelationGroups, RelationMatrixEvaluator};
 use akita_error::AkitaError;
 use akita_types::{AkitaExpandedSetup, FpExtEncoding, SegmentShiftScales};
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
 
-/// Extension seam: relation weights for the shared Stage 2, including groups
+/// Extension seam: relation weights at a Stage 2 point, including groups
 /// with different native polynomial identities.
 /// <https://github.com/LayerZero-Labs/akita/issues/285>
+///
+/// No verifier Stage 2 dispatches through this trait. The ordinary Stage 2
+/// reads [`RelationMatrixEvaluator`] directly, so that it can leave a level's
+/// setup scan to the one pass after the last level, and a binary root
+/// checks its `NativeRootWeights` in its
+/// own Stage 2. The trait gives those weights, and their mixed combination,
+/// one interface for code that checks an oracle against the verifier's.
 ///
 /// Implementations derive weights from the fixed statement and public
 /// challenges. `setup_claim`, when present, is authenticated by Stage 3.

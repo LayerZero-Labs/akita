@@ -201,7 +201,8 @@ fn mixed_q24_and_ordinary_root_share_all_stage2_rounds_and_verifier_weights() {
     assert_eq!(terminal.final_claim(), verifier_expected);
     assert_eq!(claim, verifier_expected);
 
-    // The shared verifier consumes this same public oracle through its trait.
+    // The verifier's common relation-weight interface returns this same
+    // public oracle.
     let setup = crate::AkitaProverSetup::<E>::generate_with_capacity(
         8,
         1,

@@ -70,10 +70,11 @@ fn delayed_scan_matches_row_oracle_across_jobs_with_projected_roles() {
     assert_eq!(geometry.base_ring_dim(), D_B);
     assert_eq!(geometry.a_ratio(), 2);
     let required = geometry.required();
-    let job_rings = super::super::scan::SETUP_SCAN_JOB_RINGS;
-    // Several jobs, a partial last job, and blocks that cut through segments.
-    assert!(required > job_rings);
-    assert_ne!(required % job_rings, 0);
+    let window_rings = super::super::scan::scan_window_fields::<F>() / D_B;
+    // Several windows, a partial last window, and blocks that cut through
+    // segments.
+    assert!(required > window_rings);
+    assert_ne!(required % window_rings, 0);
 
     let setup_elements = required.div_ceil(2) * D_A;
     let setup = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(

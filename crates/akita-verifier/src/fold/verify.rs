@@ -1,5 +1,6 @@
 use super::root::verify_root;
 use super::suffix::{verify_suffix, SuffixVerifierState};
+use crate::stages::stage2::PendingSetupChecks;
 // Top-level batched verifier orchestration once a schedule is selected.
 
 use akita_config::{transcript_instance_descriptor, CommitmentConfig};
@@ -136,7 +137,10 @@ where
                 .accumulator()
                 .and_then(|a| a.batch.as_ref())
                 .map(|(level, _)| *level);
-            let opening = self.plan_opening(selection, &claims, basis, batch_level)?;
+            let opening = {
+                let _span = tracing::info_span!("plan_opening").entered();
+                self.plan_opening(selection, &claims, basis, batch_level)?
+            };
             let schedule = opening.schedule;
             // A shifted level's `ω₀` reads its segments' shares of the relation
             // weight, which a deferred setup contribution leaves to an external
@@ -160,6 +164,9 @@ where
                 )?;
             }
             let raw_claims = opening.raw_claims(&claims)?;
+            // The levels that record a check leave their setup scans here; one
+            // pass over the setup after the last level checks them all.
+            let mut setup_checks = PendingSetupChecks::new();
             let root = verify_root::<Cfg::Field, Cfg::ExtField>(
                 setup,
                 &mut grinding,
@@ -168,6 +175,7 @@ where
                 basis,
                 schedule,
                 setup_policy,
+                &mut setup_checks,
             )?;
             verify_suffix::<Cfg::Field, Cfg::ExtField>(
                 setup,
@@ -176,7 +184,9 @@ where
                 schedule,
                 SuffixVerifierState::from_fold(root, schedule.root_fold().output_witness_len),
                 setup_policy,
+                &mut setup_checks,
             )?;
+            setup_checks.check_all(setup.expanded())?;
             let pending = grinding.finish()?;
             Ok((pending, output(&raw_claims)?))
         })();
