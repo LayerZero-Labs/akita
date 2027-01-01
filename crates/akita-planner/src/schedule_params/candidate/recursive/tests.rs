@@ -47,25 +47,24 @@ fn combined_terminal_and_fold_views_match_independent_searches() {
             FoldCandidatePolicy::Best
         };
         let expected_terminal = derive_terminal_candidates(request).expect("terminal search");
-        let expected_folds = derive_fold_candidates(
-            request,
-            RecursiveFoldWork::direct(RelationSearchDomain::QuotientOnly),
-            fold_policy,
-        )
-        .expect("fold search");
-        let actual = derive_recursive_candidate_views(
-            request,
-            fold_policy,
+        for domain in [
             RelationSearchDomain::QuotientOnly,
-        )
-        .expect("combined search");
+            RelationSearchDomain::QuotientAndReduced,
+            RelationSearchDomain::ReducedOnly,
+        ] {
+            let expected_folds =
+                derive_fold_candidates(request, RecursiveFoldWork::direct(domain), fold_policy)
+                    .expect("fold search");
+            let actual = derive_recursive_candidate_views(request, fold_policy, domain)
+                .expect("combined search");
 
-        assert_eq!(actual.terminal, expected_terminal);
-        assert_eq!(actual.folds, expected_folds);
-        assert!(actual.folds.iter().any(|(candidate, _)| matches!(
-            candidate.inner().matrix.security_route(),
-            InnerCommitSecurityRoute::L2 { .. }
-        )));
+            assert_eq!(actual.terminal, expected_terminal);
+            assert_eq!(actual.folds, expected_folds);
+            assert!(actual.folds.iter().any(|(candidate, _)| matches!(
+                candidate.inner().matrix.security_route(),
+                InnerCommitSecurityRoute::L2 { .. }
+            )));
+        }
     }
 }
 

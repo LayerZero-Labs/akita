@@ -54,6 +54,7 @@ pub(super) struct InnerCommitmentCandidateRequest<'a> {
 }
 
 pub(super) struct InnerCommitmentCandidate {
+    universal_digits: usize,
     pub(super) num_digits_fold: usize,
     pub(super) inner_commit_matrix: InnerCommitMatrixParams,
 }
@@ -198,6 +199,7 @@ pub(super) fn derive_inner_commitment_candidate(
         return Ok(None);
     };
     Ok(Some(InnerCommitmentCandidate {
+        universal_digits,
         num_digits_fold,
         inner_commit_matrix,
     }))
