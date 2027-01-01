@@ -1,4 +1,4 @@
-use super::{Fp128, Kernel, PairFold};
+use super::{pair_product_sums, sums::scalar_sums, Fp128, Kernel, PairFold, PairProductSums};
 use jolt_field::{Field, Fold, One, Prime64Offset59, Ring, Zero};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
@@ -183,4 +183,112 @@ fn ext2_fp64_folds_match_the_field_operations() {
         }
         check(&fold, r, &input);
     }
+}
+
+/// The pair sums of `w` and `l` through the field's own operations.
+fn sums_oracle<E: Field>(w: &[E], l: &[E], squares: bool) -> PairProductSums<E> {
+    let mut sums = PairProductSums {
+        constant: E::zero(),
+        slope: E::zero(),
+        square: E::zero(),
+        slope_square: E::zero(),
+    };
+    for (w, l) in w.chunks_exact(2).zip(l.chunks_exact(2)) {
+        let dw = w[1] - w[0];
+        sums.constant += l[0] * w[0];
+        sums.slope += (l[1] - l[0]) * dw;
+        if squares {
+            sums.square += w[0] * w[0];
+            sums.slope_square += dw * dw;
+        }
+    }
+    sums
+}
+
+/// Checks [`pair_product_sums`] and the scalar sums against the oracle on
+/// every even prefix of `w` and `l` up to `short` cells, so that every tail
+/// length meets the vector body, and on the whole tables.
+fn check_sums<E: Field + jolt_field::Unreduced + 'static>(w: &[E], l: &[E], short: usize) {
+    let lengths = (0..=short.min(w.len())).step_by(2).chain([w.len()]);
+    for len in lengths {
+        let (w, l) = (&w[..len], &l[..len]);
+        for squares in [false, true] {
+            let expected = sums_oracle(w, l, squares);
+            assert_eq!(pair_product_sums(w, l, squares), expected, "length {len}");
+            assert_eq!(scalar_sums(w, l, squares), expected, "scalar, length {len}");
+        }
+    }
+}
+
+/// More than two flushes of the vector sums' columns: 256 blocks of sixteen
+/// cells each, twice, and a tail.
+const FLUSHED_CELLS: usize = 2 * 256 * 16 + 16 + 6;
+
+#[test]
+fn fp128_pair_sums_match_the_field_operations() {
+    let mut rng = StdRng::seed_from_u64(0x5a5);
+    let mut w = fp128_edge_pairs(&mut rng);
+    w.extend(fp128_cells(&mut rng, FLUSHED_CELLS).split_off(8));
+    let mut l = fp128_cells(&mut rng, w.len());
+    l.rotate_left(3);
+    check_sums(&w, &l, 90);
+    check_sums(&l, &w, 90);
+}
+
+/// Every product `(p − 1)²`, the largest column sums, across flushes:
+/// pairs `(p − 1, p − 2)` have `even = Δ = p − 1`.
+#[test]
+fn fp128_pair_sums_hold_the_largest_products() {
+    let minus_one = Fp128::zero() - Fp128::one();
+    let table: Vec<Fp128> = [minus_one, minus_one - Fp128::one()]
+        .into_iter()
+        .cycle()
+        .take(FLUSHED_CELLS)
+        .collect();
+    check_sums(&table, &table, 40);
+}
+
+#[test]
+fn ext2_fp64_pair_sums_match_the_field_operations() {
+    let mut rng = StdRng::seed_from_u64(0xe25);
+    let edges = ext2_fp64_cells(&mut rng, 0);
+    let mut w: Vec<Ext2Fp64> = edges
+        .iter()
+        .flat_map(|&even| edges.iter().flat_map(move |&odd| [even, odd]))
+        .collect();
+    w.extend(ext2_fp64_cells(&mut rng, FLUSHED_CELLS).split_off(16));
+    let mut l = ext2_fp64_cells(&mut rng, w.len() - 16);
+    l.rotate_left(5);
+    check_sums(&w, &l, 90);
+    check_sums(&l, &w, 90);
+    let minus_one = Prime64Offset59::zero() - Prime64Offset59::one();
+    let top = Ext2Fp64::new(minus_one, minus_one);
+    let table: Vec<Ext2Fp64> = [top, top - Ext2Fp64::one()]
+        .into_iter()
+        .cycle()
+        .take(FLUSHED_CELLS)
+        .collect();
+    check_sums(&table, &table, 40);
+}
+
+#[test]
+fn other_fields_sum_through_unreduced_products() {
+    let mut rng = StdRng::seed_from_u64(0x64);
+    let w: Vec<Prime64Offset59> = (0..70)
+        .map(|_| Prime64Offset59::from_u64(rng.gen()))
+        .collect();
+    let l: Vec<Prime64Offset59> = w.iter().rev().copied().collect();
+    check_sums(&w, &l, 70);
+}
+
+/// The IFMA52 sums themselves, which the tests above run only on hosts that
+/// have them.
+#[test]
+#[ignore = "requires AVX-512F/DQ/IFMA hardware or emulation"]
+#[cfg(target_arch = "x86_64")]
+fn ifma_pair_sums_match_the_field_operations() {
+    assert!(super::ifma_enabled(), "the IFMA52 kernel does not run");
+    fp128_pair_sums_match_the_field_operations();
+    fp128_pair_sums_hold_the_largest_products();
+    ext2_fp64_pair_sums_match_the_field_operations();
 }
