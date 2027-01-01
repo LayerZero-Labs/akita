@@ -14,6 +14,7 @@ use super::super::{
 };
 use akita_algebra::ntt::tables::{Q128_RAW_PRIMES, Q32_PRIMES, Q64_PRIMES};
 use akita_algebra::CrtCapacity;
+use std::sync::OnceLock;
 
 /// Digest of the generated scalar table and its coverage certificate.
 ///
@@ -218,7 +219,6 @@ impl SisModulusProfileId {
     /// Capacity of the protocol CRT primes that reconstruct exact products
     /// over this modulus.
     pub fn protocol_crt_capacity(self) -> &'static CrtCapacity {
-        use std::sync::OnceLock;
         static Q32: OnceLock<CrtCapacity> = OnceLock::new();
         static Q64: OnceLock<CrtCapacity> = OnceLock::new();
         static Q128: OnceLock<CrtCapacity> = OnceLock::new();

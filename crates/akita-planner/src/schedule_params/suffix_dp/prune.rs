@@ -22,9 +22,18 @@ pub(super) fn level_candidates(
     every_level_policy: Option<&crate::PlannerPolicy>,
 ) -> Result<Vec<super::PlannedFoldCandidate>, AkitaError> {
     let mut frontier: Vec<LevelFrontierEntry> = Vec::new();
+    // The dominance closure cannot return an error; the first one a form's
+    // level bytes raise is kept and returned once its insertion ends.
+    let first_error: std::cell::RefCell<Option<AkitaError>> = std::cell::RefCell::new(None);
     let level_bytes = |loss: &Option<u128>, candidate: &super::PlannedFoldCandidate| {
         let policy = every_level_policy.filter(|_| loss.is_some())?;
-        projected_level_bytes(policy, candidate).ok()
+        match projected_level_bytes(policy, candidate) {
+            Ok(bytes) => Some(bytes),
+            Err(error) => {
+                first_error.borrow_mut().get_or_insert(error);
+                None
+            }
+        }
     };
     for candidate in candidates {
         let params = &candidate.params;
@@ -58,9 +67,8 @@ pub(super) fn level_candidates(
         // pool-exhaustion horizon (`ProjectedAncestor::horizon`). The
         // every-level search, which also compares their child states, adds
         // the messages' bytes ([`projected_level_bytes`]), derived only for a
-        // pair whose other coordinates already dominate. A form whose bytes
-        // cannot be derived is compared as outside that search; the beam
-        // derives them again for the forms kept, and reports the error.
+        // pair whose other coordinates already dominate; an error deriving
+        // them fails the prune.
         let projected_loss = match params.projected_l2 {
             Some(_) => Some(params.projected_attempt_loss()?.ok_or_else(|| {
                 AkitaError::Internal("a projected-L2 candidate without an attempt loss".into())
@@ -132,6 +140,9 @@ pub(super) fn level_candidates(
                     })
             },
         );
+        if let Some(error) = first_error.borrow_mut().take() {
+            return Err(error);
+        }
     }
     Ok(frontier
         .into_iter()
@@ -186,8 +197,10 @@ fn successor_dominates(
 
 /// Extension seam: projected L2 norm check (#538). A level's own proof bytes
 /// at its smallest successor, which the every-level search ranks its
-/// projected-L2 forms by, derived once per candidate. A form the projection
-/// has no plan for there takes no bytes, as in the guided search's bound.
+/// projected-L2 forms by. A form the projection has no plan for there takes
+/// no bytes, as in the guided search's bound. The bytes are derived once per
+/// candidate and kept with it, so every call for one candidate passes the
+/// policy of the search that planned it.
 pub(super) fn projected_level_bytes(
     policy: &crate::PlannerPolicy,
     candidate: &super::PlannedFoldCandidate,

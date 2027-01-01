@@ -39,7 +39,7 @@ pub(crate) use views::derive_recursive_candidate_views;
 pub(crate) struct FoldCandidate {
     pub(crate) params: CommittedGroupParams,
     pub(crate) next_witness_len: usize,
-    pub(crate) checked_level: Option<std::sync::Arc<akita_params::CheckedFoldLevel>>,
+    pub(crate) checked_level: Option<Arc<akita_params::CheckedFoldLevel>>,
 }
 
 impl FoldCandidate {
@@ -1027,7 +1027,7 @@ fn derive_best_fold_candidates(
 fn derive_projected_forms(
     request: &RecursiveCandidateRequest<'_>,
     level: &projected::EligibleLevel,
-) -> Result<Vec<FoldCandidate>, AkitaError> {
+) -> Result<Vec<projected::ProjectedForm>, AkitaError> {
     let Some(search) = prepare_recursive_level_search(request, RecursiveSetupPrefix::None)? else {
         return Ok(Vec::new());
     };

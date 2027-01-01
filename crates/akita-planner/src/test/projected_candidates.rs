@@ -495,6 +495,7 @@ fn the_contraction_refusals_drop_only_forms_that_do_not_contract() {
         let admitted = non_contracting_level_candidates(&request, &search, &level).unwrap();
         let contracting: Vec<_> = admitted
             .iter()
+            .map(|projected| &projected.form)
             .filter(|fold| fold.next_witness_len < request.current_witness_len)
             .cloned()
             .collect();
@@ -748,9 +749,9 @@ fn a_compressed_fp64_level_at_ring_32_has_no_projected_forms() {
 }
 
 /// Levels past 2 share the forms derived at level 2 (`derivation_level`):
-/// one cache serving fold levels 2 to 6 of a request that reads a
-/// projected-L2 witness returns, at each level, exactly the forms derived at
-/// that level.
+/// one cache, filled at the deepest level it serves, returns at each fold
+/// level of a request that reads a projected-L2 witness exactly the forms
+/// derived at that level, and drops those that do not reach its terminal.
 #[test]
 fn levels_past_two_share_their_forms_exactly() {
     if !crate::projected_l2_build() {
@@ -793,16 +794,28 @@ fn levels_past_two_share_their_forms_exactly() {
         ..level_request(&policy, fold_level, LEN, None)
     };
     let work = RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced);
-    let mut cache = ProjectedFormsCache::default();
-    let mut planned = 0;
-    for fold_level in 2..=6 {
+    let derived = |fold_level| {
         let request = request(fold_level);
-        let cached = cache.forms(&request, &work).unwrap();
         let level = eligibility(&request, &work).unwrap();
-        let derived = super::super::derive_projected_forms(&request, &level).unwrap();
-        assert_eq!(cached, derived, "fold level {fold_level}");
-        planned += derived.len();
+        super::super::derive_projected_forms(&request, &level).unwrap()
+    };
+    // Every form here has the pool-exhaustion horizon 16, which reaches the
+    // terminal of levels up to 14 ([`reaches_terminal`]) and not of level
+    // 15. The cache is filled by the first read, at level 15, and every
+    // later read takes its forms from that one entry.
+    let mut cache = ProjectedFormsCache::default();
+    let mut counts = Vec::new();
+    for fold_level in [15, 14, 6, 5, 4, 3, 2] {
+        let cached = cache.forms(&request(fold_level), &work).unwrap();
+        let oracle: Vec<_> = derived(fold_level)
+            .into_iter()
+            .map(|projected| projected.form)
+            .collect();
+        assert_eq!(cached, oracle, "fold level {fold_level}");
+        counts.push((fold_level, cached.len()));
     }
-    assert!(planned > 0);
     assert_eq!(cache.len(), 1);
+    assert!(derived(2).iter().all(|form| form.horizon == 16));
+    assert_eq!(counts.first(), Some(&(15, 0)));
+    assert!(counts.iter().skip(1).all(|&(_, count)| count > 0));
 }

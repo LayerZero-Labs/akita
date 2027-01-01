@@ -1,4 +1,5 @@
 use std::{
+    cell::OnceCell,
     collections::{hash_map::Entry, BTreeMap, HashMap, VecDeque},
     num::NonZeroUsize,
     sync::Arc,
@@ -411,7 +412,7 @@ struct PlannedFoldCandidate {
     /// Extension seam: projected L2 norm check (#538). The level's own proof
     /// bytes at its smallest successor, once derived
     /// ([`prune::projected_level_bytes`]).
-    projected_level_bytes: std::cell::OnceCell<usize>,
+    projected_level_bytes: OnceCell<usize>,
 }
 
 struct GuidedLevelCandidate {

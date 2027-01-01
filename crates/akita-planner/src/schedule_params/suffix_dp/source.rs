@@ -135,7 +135,7 @@ pub(super) fn attach_source_moments(
             opening_reduction_bytes,
             next_source_moment,
             next_projected,
-            projected_level_bytes: std::cell::OnceCell::new(),
+            projected_level_bytes: OnceCell::new(),
         });
     }
     Ok(candidates_with_source)

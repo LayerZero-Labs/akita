@@ -74,8 +74,7 @@ impl ChallengeFilter {
         match self {
             Self::Unfiltered => Ok(None),
             #[cfg(feature = "projected-l2")]
-            Self::Certified => config
-                .projected_l2_operator_norm_rejection(ring_d)
+            Self::Certified => certified_rejection(config, ring_d)
                 .map(Some)
                 .ok_or_else(|| {
                     AkitaError::InvalidSetup(format!(
@@ -166,13 +165,28 @@ impl ChallengeFilter {
     pub fn draws(self, config: &FoldChallengeDistribution, draw_dimension: usize) -> bool {
         match self {
             Self::Unfiltered => config.is_production_for_ring_dim(draw_dimension),
-            #[cfg(feature = "projected-l2")]
-            Self::Certified => config
-                .projected_l2_operator_norm_rejection(draw_dimension)
-                .is_some(),
-            #[cfg(not(feature = "projected-l2"))]
-            Self::Certified => false,
+            Self::Certified => certified_rejection(config, draw_dimension).is_some(),
         }
+    }
+}
+
+/// The certificate row a certified draw of `config` at `ring_d` filters by;
+/// `None` without one, and in a build without the `projected-l2` feature.
+#[cfg_attr(
+    not(feature = "projected-l2"),
+    expect(unused_variables, reason = "only the certificate lookup reads them")
+)]
+fn certified_rejection(
+    config: &FoldChallengeDistribution,
+    ring_d: usize,
+) -> Option<OperatorNormRejection> {
+    #[cfg(feature = "projected-l2")]
+    {
+        config.projected_l2_operator_norm_rejection(ring_d)
+    }
+    #[cfg(not(feature = "projected-l2"))]
+    {
+        None
     }
 }
 

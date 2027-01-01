@@ -398,44 +398,73 @@ impl ProjectedLevel<'_> {
 
     /// Admit a re-keyed level ([`Self::rekey`]) against the level checks that
     /// do not read its successor, the prover's capacity and the
-    /// pool-exhaustion limit, which leave `params` as they are. Returns the
-    /// level with its check; `None` when the level fails one.
+    /// pool-exhaustion limit ([`reaches_terminal`]), which leave `params` as
+    /// they are. Returns the level with its check and the pool-exhaustion
+    /// horizon of its per-attempt loss; `None` when the level fails one.
     fn check(
         &self,
         params: CommittedGroupParams,
-    ) -> Result<Option<(CommittedGroupParams, CheckedFoldLevel)>, AkitaError> {
-        let predecessor = self.predecessor;
-        // The prover's capacity and the pool-exhaustion limit refuse most of
-        // the levels refused here, and cost far less than the level checks,
-        // so they run first.
-        let level = self.fold_level;
-        if !prover_admits_fold_reading(level, &params, predecessor, self.policy.claim_ext_degree)? {
-            return Ok(None);
-        }
-        let Some(loss) = params.projected_attempt_loss()? else {
-            return Ok(None);
-        };
-        // The terminal reads the level's witness at the earliest, so its
-        // schedule has at least `level + 2` fold levels.
-        if AttemptMargin::horizon(loss) < level + 2 {
-            return Ok(None);
-        }
+    ) -> Result<Option<(CommittedGroupParams, CheckedFoldLevel, usize)>, AkitaError> {
         // The checks on the round count `ν` run at each successor
         // (`suffix_dp::edge_payload_bytes`).
-        let checked_level = match CheckedFoldLevel::new(
-            &params,
+        let level_checks = |params: &CommittedGroupParams| match CheckedFoldLevel::new(
+            params,
             &params.opening_layout_for_final_group(params.group())?,
             self.policy.claim_ext_degree,
-            predecessor,
+            self.predecessor,
         ) {
-            Ok(checked_level) => checked_level,
-            Err(AkitaError::InvalidSetup(_) | AkitaError::UnsupportedSchedule(_)) => {
+            Ok(checked_level) => Ok(Some(checked_level)),
+            Err(AkitaError::InvalidSetup(_) | AkitaError::UnsupportedSchedule(_)) => Ok(None),
+            Err(error) => Err(error),
+        };
+        // The prover's capacity and the pool-exhaustion limit refuse most of
+        // the levels refused here, and cost far less than the level checks,
+        // so they run first. Where one of them errors, the level checks run
+        // first as they would have: a level they refuse is refused, and
+        // their error comes before it.
+        let capacity_and_horizon = || -> Result<Option<usize>, AkitaError> {
+            if !prover_admits_fold_reading(
+                self.fold_level,
+                &params,
+                self.predecessor,
+                self.policy.claim_ext_degree,
+            )? {
                 return Ok(None);
             }
-            Err(error) => return Err(error),
+            Ok(params
+                .projected_attempt_loss()?
+                .map(AttemptMargin::horizon)
+                .filter(|&horizon| reaches_terminal(horizon, self.fold_level)))
         };
-        Ok(Some((params, checked_level)))
+        let horizon = match capacity_and_horizon() {
+            Ok(Some(horizon)) => horizon,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                return match level_checks(&params)? {
+                    Some(_) => Err(error),
+                    None => Ok(None),
+                }
+            }
+        };
+        Ok(level_checks(&params)?.map(|checked_level| (params, checked_level, horizon)))
     }
+}
+
+/// Whether a projected-L2 level at `fold_level`, whose per-attempt loss has
+/// the pool-exhaustion horizon `horizon` ([`AttemptMargin::horizon`]),
+/// leaves room for the terminal: the terminal reads the level's witness at
+/// the earliest, so its schedule has at least `fold_level + 2` fold levels.
+pub(super) const fn reaches_terminal(horizon: usize, fold_level: usize) -> bool {
+    horizon >= fold_level.saturating_add(2)
+}
+
+/// Extension seam: projected L2 norm check (#538). A projected-L2 form with
+/// the pool-exhaustion horizon of its per-attempt loss, which
+/// [`reaches_terminal`] reads at each fold level the form may serve.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProjectedForm {
+    pub(crate) form: FoldCandidate,
+    pub(crate) horizon: usize,
 }
 
 impl RecursiveCandidateContext<'_, '_> {
@@ -448,7 +477,7 @@ impl RecursiveCandidateContext<'_, '_> {
         level: &ProjectedLevel<'_>,
         geometry: &RecursiveSplitGeometry,
         relation_domain: RelationSearchDomain,
-    ) -> Result<Vec<FoldCandidate>, AkitaError> {
+    ) -> Result<Vec<ProjectedForm>, AkitaError> {
         // A compressed level's B and D images feed the compression ladder,
         // which some moduli refuse at a narrow ring (Fp64 at 32). The stored
         // form's relation layout reads the ladder, so such a level has no
@@ -482,25 +511,28 @@ impl RecursiveCandidateContext<'_, '_> {
                 continue;
             };
             let probe_core = geometry.clone().into_core(fold_digits, probe_inner);
-            let probes = self.candidates_from_core(&probe_core, relation_domain)?;
-            // The probe's A takes the least Euclidean rank over its width,
-            // and each draw's A a rank no less, so a form's witness body is
-            // no shorter than that of the probe of its slices and relation
-            // mode. Where no probe's body passes the successor policy, no
-            // form's does, and the draws are not derived.
-            let mut probe_admitted = false;
-            for probe in &probes {
-                if self.admits_witness_body(probe)? {
-                    probe_admitted = true;
-                    break;
-                }
-            }
-            if !probe_admitted {
-                continue;
-            }
-            let Some(probe) = probes.into_iter().next() else {
+            let Some(probe) = self
+                .candidates_from_core(&probe_core, relation_domain)?
+                .into_iter()
+                .next()
+            else {
                 continue;
             };
+            // The probe's A takes the least Euclidean rank over its width,
+            // and each draw's A a rank no less: a Euclidean key's widths
+            // narrow as its collision bucket grows
+            // (`akita_params::sis::l2_table`'s
+            // `every_rank_narrows_as_the_collision_bucket_grows` enforces
+            // it), and a draw prices A at a `Γ` and a cap no smaller. A
+            // witness body reads the split, digits, A's rank, opening and
+            // rings, which every slice count and relation mode of the core
+            // shares, so each form's body is no shorter than the probe's.
+            // Where the probe's fails the successor policy, every form's
+            // does, and the draws are not derived; so neither are their
+            // errors, which only a form the policy refuses would raise.
+            if !self.admits_witness_body(&probe)? {
+                continue;
+            }
             for route in level.inner_routes(&probe, self.request.opening, shifts)? {
                 let core = geometry.clone().into_core(fold_digits, route.inner);
                 for mut params in self.candidates_from_core(&core, relation_domain)? {
@@ -519,11 +551,14 @@ impl RecursiveCandidateContext<'_, '_> {
                     let Some(next_witness_len) = self.admitted_next_witness_len(&params)? else {
                         continue;
                     };
-                    if let Some((params, checked_level)) = level.check(params)? {
-                        projected.push(FoldCandidate {
-                            params,
-                            next_witness_len,
-                            checked_level: Some(std::sync::Arc::new(checked_level)),
+                    if let Some((params, checked_level, horizon)) = level.check(params)? {
+                        projected.push(ProjectedForm {
+                            form: FoldCandidate {
+                                params,
+                                next_witness_len,
+                                checked_level: Some(Arc::new(checked_level)),
+                            },
+                            horizon,
                         });
                     }
                 }
@@ -657,8 +692,8 @@ pub(crate) fn projected_root_forms(
                 let Some(params) = level.rekey(params)? else {
                     continue;
                 };
-                if let Some(checked) = level.check(params)? {
-                    forms.push(checked);
+                if let Some((params, checked_level, _)) = level.check(params)? {
+                    forms.push((params, checked_level));
                 }
             }
         }
@@ -805,7 +840,7 @@ pub(super) fn projected_level_candidates(
     request: &RecursiveCandidateRequest<'_>,
     search: &RecursiveLevelSearch,
     level: &EligibleLevel,
-) -> Result<Vec<FoldCandidate>, AkitaError> {
+) -> Result<Vec<ProjectedForm>, AkitaError> {
     let successor_policy = if request
         .projected_l2_offer
         .is_some_and(crate::schedule_params::ProjectedL2Offer::rounded)
@@ -824,7 +859,7 @@ fn non_contracting_level_candidates(
     request: &RecursiveCandidateRequest<'_>,
     search: &RecursiveLevelSearch,
     level: &EligibleLevel,
-) -> Result<Vec<FoldCandidate>, AkitaError> {
+) -> Result<Vec<ProjectedForm>, AkitaError> {
     level_candidates(request, search, level, SuccessorPolicy::AllowNonContracting)
 }
 
@@ -833,7 +868,7 @@ fn level_candidates(
     search: &RecursiveLevelSearch,
     level: &EligibleLevel,
     successor_policy: SuccessorPolicy,
-) -> Result<Vec<FoldCandidate>, AkitaError> {
+) -> Result<Vec<ProjectedForm>, AkitaError> {
     let context = RecursiveCandidateContext {
         request,
         search,
@@ -876,7 +911,7 @@ fn level_candidates(
             for candidate in
                 context.projected_l2_candidates(&projected, &geometry, level.relation_domain)?
             {
-                if witness_body.is_some_and(|bound| bound > candidate.next_witness_len) {
+                if witness_body.is_some_and(|bound| bound > candidate.form.next_witness_len) {
                     return Err(AkitaError::Internal(
                         "recursive split lower bound exceeds a projected-L2 form".into(),
                     ));
