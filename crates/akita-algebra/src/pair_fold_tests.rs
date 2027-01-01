@@ -119,3 +119,53 @@ fn fp128_ifma_folds_match_the_field_operations() {
     );
     fp128_folds_match_the_field_operations();
 }
+
+type Ext2Fp64 = jolt_field::Ext2<Prime64Offset59>;
+
+/// `Ext2<Fp64>` cells whose coordinates take every pairing of `0`, `1`,
+/// `p − 1` and `p − 2`, then random cells.
+fn ext2_fp64_cells(rng: &mut StdRng, random: usize) -> Vec<Ext2Fp64> {
+    let minus_one = Prime64Offset59::zero() - Prime64Offset59::one();
+    let edges = [
+        Prime64Offset59::zero(),
+        Prime64Offset59::one(),
+        minus_one,
+        minus_one - Prime64Offset59::one(),
+    ];
+    let mut cells: Vec<Ext2Fp64> = edges
+        .iter()
+        .flat_map(|&c0| edges.iter().map(move |&c1| Ext2Fp64::new(c0, c1)))
+        .collect();
+    cells.extend((0..random).map(|_| {
+        Ext2Fp64::new(
+            Prime64Offset59::from_u64(rng.gen()),
+            Prime64Offset59::from_u64(rng.gen()),
+        )
+    }));
+    cells
+}
+
+#[test]
+fn ext2_fp64_folds_match_the_field_operations() {
+    let mut rng = StdRng::seed_from_u64(0xe2f6);
+    let edges = ext2_fp64_cells(&mut rng, 0);
+    // Every edge cell against every edge cell, as consecutive pairs, then
+    // random cells.
+    let mut input: Vec<Ext2Fp64> = edges
+        .iter()
+        .flat_map(|&even| edges.iter().flat_map(move |&odd| [even, odd]))
+        .collect();
+    input.extend(ext2_fp64_cells(&mut rng, 70).split_off(16));
+    let challenges = ext2_fp64_cells(&mut rng, 4);
+    for r in challenges {
+        let fold = PairFold::new(r);
+        #[cfg(target_arch = "x86_64")]
+        if crate::ntt::ifma52::ifma52_enabled() {
+            assert!(
+                matches!(fold.kernel, Kernel::Ext2Fp64(_)),
+                "the IFMA52 kernel was not selected"
+            );
+        }
+        check(&fold, r, &input);
+    }
+}
