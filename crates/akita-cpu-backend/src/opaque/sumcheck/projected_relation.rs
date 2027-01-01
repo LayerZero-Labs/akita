@@ -42,7 +42,7 @@ use crate::projected_l2::{
     add_projection_window, add_square_set_weights, PartCells, ProjectionBoundary, FILL_WINDOW,
 };
 use crate::sources::witness_coeffs::{CoeffKernel, CoeffView, WitnessCoeffs};
-use akita_algebra::{scale, scale_add, PairFold};
+use akita_algebra::{scale, PairFold};
 use akita_error::AkitaError;
 use akita_params::{ProjectedL2Shape, SquareSetCells};
 use akita_projection::transpose::{PreparedTranspose, TransposeEvaluator};
@@ -784,9 +784,10 @@ impl<'a, E: Field + Fold + 'static> Stage2Fill<'a, E> {
     /// Write `L` on the cells `start..start + linear.len()` into `linear`,
     /// which holds the reduced relation table or zero there, and with
     /// `public` write `ω₀` on the same cells into that zeroed window. `ω₀`
-    /// reads the relation and opening weights on the response cells
-    /// before the other terms of `L` are added: the compression weights read
-    /// other cells, and the norm-check terms read the digits.
+    /// reads `L` on the response cells once it holds the relation and
+    /// opening weights, before the other terms of `L` are added: the
+    /// compression weights read other cells, and the norm-check terms read
+    /// the digits.
     fn window(
         &self,
         start: usize,
@@ -814,18 +815,25 @@ impl<'a, E: Field + Fold + 'static> Stage2Fill<'a, E> {
             self.opening.add_window(start, &mut weights);
             weights
         });
+        match &opening {
+            Some(weights) => {
+                for (slot, weight) in linear.iter_mut().zip(weights) {
+                    *slot += *weight;
+                }
+            }
+            None => self.opening.add_window(start, linear),
+        }
         if let Some(public) = public {
-            if let (Some((span, factor)), Some(weights)) = (&self.response_shift, &opening) {
-                // `within` is reversed, so empty, for a window past the span.
+            if let (Some((span, factor)), Some(_)) = (&self.response_shift, &opening) {
+                // `within` is reversed, so empty, for a window outside the
+                // span.
                 let cells = within(span);
                 if !cells.is_empty() {
                     let cells = cells.start - start..cells.end - start;
-                    let public = &mut public[cells.clone()];
-                    scale(*factor, &linear[cells.clone()], public);
-                    scale_add(*factor, &weights[cells], public);
+                    scale(*factor, &linear[cells.clone()], &mut public[cells]);
                 }
             }
-            let recomposed = |public: &mut [E], (span, scale): &(Range<usize>, E)| {
+            let recomposed = |public: &mut [E], (span, factor): &(Range<usize>, E)| {
                 let Some(segments) = &self.recomposed_et else {
                     return Ok(());
                 };
@@ -834,7 +842,7 @@ impl<'a, E: Field + Fold + 'static> Stage2Fill<'a, E> {
                         AkitaError::Internal("a shifted cell has no recomposed weight".into())
                     })?;
                     let (weight, slots) = (
-                        *scale * lane,
+                        *factor * lane,
                         &mut public[run.start - start..run.end - start],
                     );
                     match &self.relation {
@@ -858,21 +866,13 @@ impl<'a, E: Field + Fold + 'static> Stage2Fill<'a, E> {
             if let Some(shift) = &self.inner_image_shift {
                 recomposed(public, shift)?;
             }
-            if let (Some(shift @ (span, scale)), Some(weights)) = (&self.opening_shift, &opening) {
+            if let (Some(shift @ (span, factor)), Some(weights)) = (&self.opening_shift, &opening) {
                 recomposed(public, shift)?;
                 for cell in within(span) {
-                    public[cell - start] += *scale * weights[cell - start];
+                    public[cell - start] += *factor * weights[cell - start];
                 }
             }
             add_sparse(&self.sparse_public, start, public);
-        }
-        match opening {
-            Some(weights) => {
-                for (slot, weight) in linear.iter_mut().zip(weights) {
-                    *slot += weight;
-                }
-            }
-            None => self.opening.add_window(start, linear),
         }
         add_sparse(&self.sparse_linear, start, linear);
         add_sparse(&self.binary, start, linear);

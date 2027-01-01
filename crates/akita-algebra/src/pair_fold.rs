@@ -225,7 +225,7 @@ fn scale_with<E: Field + 'static, const ADD: bool>(r: E, x: &[E], out: &mut [E])
 
 /// The cells of `out` the IFMA52 scaling writes: the leading multiple of
 /// eight over Fp128 and `Ext2<Fp64>` on hosts that run it, else none.
-fn scaled_blocks<E: 'static, const ADD: bool>(r: E, x: &[E], out: &mut [E]) -> usize {
+pub(super) fn scaled_blocks<E: 'static, const ADD: bool>(r: E, x: &[E], out: &mut [E]) -> usize {
     #[cfg(target_arch = "x86_64")]
     if out.len() >= 8 && ifma_enabled() {
         if let (Some(&r), Some(x), Some(out)) = (

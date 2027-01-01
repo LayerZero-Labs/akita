@@ -1,5 +1,6 @@
-//! Pair folds, scalings and pair product sums on AVX-512IFMA, eight cells
-//! per step in radix `2^52`. A fold `even + r·(odd − even)` and a scaling
+//! Pair folds, scalings and pair product sums on AVX-512IFMA in radix
+//! `2^52`, eight pairs per step for the folds and sums and eight cells for
+//! the scalings. A fold `even + r·(odd − even)` and a scaling
 //! `r·x (+ out)` are one multiply-add `r·x + e` over Fp128
 //! ([`fp128_mul_add8`]) or over `Ext2<Fp64>` ([`ext2_fp64_mul_add8`]), whose
 //! coordinates reduce with `2^64 ≡ 59`. The sums ([`fp128_pair_sums`],
@@ -73,10 +74,11 @@ macro_rules! fold_blocks {
             // is two consecutive `u64`.
             let [even, odd] = unsafe { load_pairs(source.add(4 * block)) };
             prefetch_ahead(source.wrapping_add(4 * block));
+            let folded = $kernel(even, odd);
             // SAFETY: see the loads. Each stored cell is the canonical
             // residue the kernel's last step leaves, the invariant the cell
             // type holds.
-            unsafe { store_cells(target.add(2 * block), $kernel(even, odd)) };
+            unsafe { store_cells(target.add(2 * block), folded) };
         }
         &mut out[8 * blocks..]
     }};
@@ -151,17 +153,19 @@ macro_rules! scale_blocks {
         let zero = _mm512_setzero_si512();
         for block in 0..blocks {
             // SAFETY: block `block` reads and writes cells `8 block .. 8 block
-            // + 8`, below both lengths; each cell is two `u64`, and each
-            // stored cell is the canonical residue the kernel leaves.
-            unsafe {
+            // + 8`, below both lengths; each cell is two `u64`.
+            let (x, e) = unsafe {
                 let e = if $add {
                     load_cells(target.add(2 * block))
                 } else {
                     [zero; 2]
                 };
-                let product = $mul_add(load_cells(source.add(2 * block)), e);
-                store_cells(target.add(2 * block), product);
-            }
+                (load_cells(source.add(2 * block)), e)
+            };
+            let product = $mul_add(x, e);
+            // SAFETY: as above; each stored cell is the canonical residue
+            // the kernel leaves.
+            unsafe { store_cells(target.add(2 * block), product) };
         }
         8 * blocks
     }};
