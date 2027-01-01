@@ -306,8 +306,18 @@ fn dense_i8_exact_is_profitable(
     rhs_abs_bound: u64,
     ifma52_cache_enabled: bool,
 ) -> bool {
-    if field_modulus <= Q64_MODULUS as u128 {
+    if field_modulus <= Q32_MODULUS as u128 {
         return false;
+    }
+    if field_modulus <= Q64_MODULUS as u128 {
+        // The two-prime IFMA52 accumulation needs no tail wherever it covers
+        // the row, and transforms each digit ring under two primes instead of
+        // the chunked kernel's three and its tail.
+        return ifma52_cache_enabled
+            && CrtCapacity::from_prime_moduli(
+                [IFMA52_PRIMES[0], IFMA52_PRIMES[1]].map(u128::from),
+            )
+            .supports_modulus(width, ring_dimension, field_modulus, rhs_abs_bound);
     }
     if ifma52_cache_enabled {
         let capacity = CrtCapacity::from_prime_moduli(IFMA52_PRIMES.map(u128::from));
@@ -325,8 +335,9 @@ fn dense_i8_exact_is_profitable(
 /// Whether a dense signed-i8 commitment of `rows` output rows should take
 /// the exact signed-i16 accumulation instead of bounded CRT chunks.
 ///
-/// With AVX-512 IFMA52 this selects the q128 rows that need an exactness
-/// tail for a complete IFMA52 accumulation. Elsewhere it selects the q128
+/// With AVX-512 IFMA52 this selects the q64 rows that two IFMA52 primes
+/// cover without a tail, and the q128 rows that need an exactness tail for a
+/// complete IFMA52 accumulation. Elsewhere it selects the q128
 /// rows whose exact limb split costs less than the q128 base, by the exact
 /// cache planner's per-column cost. Every other row keeps the chunked i8
 /// kernel.
