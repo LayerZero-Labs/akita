@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use akita_error::AkitaError;
 use akita_params::ScheduleLookupKey;
 use akita_params::{
@@ -995,7 +997,7 @@ impl<'a> CandidateDomain<'a> {
                             folds.push(FoldCandidate {
                                 params,
                                 next_witness_len,
-                                checked_level: Some(checked_level),
+                                checked_level: Some(Arc::new(checked_level)),
                             });
                         }
                     }

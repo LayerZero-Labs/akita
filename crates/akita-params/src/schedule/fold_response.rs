@@ -214,12 +214,34 @@ pub const PROVER_CAPACITY: ProverCapacity = ProverCapacity {
     exact_product_fits: portable_exact_product_fits,
 };
 
-/// `root fold` or `recursive fold {index}` for nonterminal fold `level`, the
-/// root at level 0.
-pub(super) fn nonterminal_fold_label(level: usize) -> String {
-    match level.checked_sub(1) {
-        None => "root fold".to_string(),
-        Some(index) => format!("recursive fold {index}"),
+/// `root fold` or `recursive fold {index}` for nonterminal fold `.0`, the
+/// root at level 0, formatted only when a refusal names it.
+#[derive(Clone, Copy)]
+pub(super) struct NonterminalFold(pub(super) usize);
+
+impl core::fmt::Display for NonterminalFold {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.0.checked_sub(1) {
+            None => f.write_str("root fold"),
+            Some(index) => write!(f, "recursive fold {index}"),
+        }
+    }
+}
+
+/// The fold that commits a witness: `recursive fold {.0}` or the terminal,
+/// formatted only when a refusal names it.
+#[derive(Clone, Copy)]
+enum Committer {
+    Recursive(usize),
+    Terminal,
+}
+
+impl core::fmt::Display for Committer {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Recursive(level) => write!(f, "recursive fold {level}"),
+            Self::Terminal => f.write_str("terminal fold"),
+        }
     }
 }
 
@@ -244,7 +266,7 @@ impl ProverCapacity {
         params: &CommittedGroupParams,
         predecessor: FoldPredecessor,
     ) -> Result<WitnessCoeffBound, AkitaError> {
-        let fold = nonterminal_fold_label(level);
+        let fold = NonterminalFold(level);
         let predecessor_coeff_abs = predecessor.witness_coeff_abs()?;
         let response = params.fold_response_abs(predecessor_coeff_abs)?;
         if response > self.response_abs {
@@ -319,13 +341,13 @@ impl ProverCapacity {
         extension_degree: usize,
     ) -> Result<(), AkitaError> {
         if !witness.fits_packed() {
-            self.refuse_packed_only_consumer(&nonterminal_fold_label(level), |consumer| {
+            self.refuse_packed_only_consumer(&NonterminalFold(level), |consumer| {
                 consumer.reads_in_successor(successor, extension_degree)
             })?;
         }
         let (committer, inner) = match successor {
-            FoldSuccessor::Recursive(next) => (format!("recursive fold {level}"), next.inner()),
-            FoldSuccessor::Terminal(terminal) => ("terminal fold".to_string(), &terminal.inner),
+            FoldSuccessor::Recursive(next) => (Committer::Recursive(level), next.inner()),
+            FoldSuccessor::Terminal(terminal) => (Committer::Terminal, &terminal.inner),
         };
         let committed =
             witness.committed_source(successor.committed_source_encoding(extension_degree))?;
@@ -381,12 +403,12 @@ impl ProverCapacity {
             terminal.committed_source_abs(extension_degree, witness_abs)?,
         )?;
         if response > self.response_abs {
-            return Err(self.over_accumulator("terminal fold", response));
+            return Err(self.over_accumulator(&Committer::Terminal, response));
         }
         Ok(())
     }
 
-    fn over_accumulator(&self, fold: &str, abs: u128) -> AkitaError {
+    fn over_accumulator(&self, fold: &dyn core::fmt::Display, abs: u128) -> AkitaError {
         AkitaError::UnsupportedSchedule(format!(
             "{fold}: an honest fold response can reach {abs} in absolute value, above the \
              prover backend's response accumulator {}",
@@ -396,7 +418,7 @@ impl ProverCapacity {
 
     fn refuse_packed_only_consumer(
         &self,
-        fold: &str,
+        fold: &dyn core::fmt::Display,
         reads: impl Fn(WitnessConsumer) -> bool,
     ) -> Result<(), AkitaError> {
         match self
@@ -414,7 +436,7 @@ impl ProverCapacity {
 
     fn exact_commit(
         &self,
-        fold: &str,
+        fold: &dyn core::fmt::Display,
         inner: &InnerRoleParams,
         cells: Option<WitnessCoeffBound>,
     ) -> Result<(), AkitaError> {
@@ -438,7 +460,7 @@ impl ProverCapacity {
 fn portable_exact_product_fits(matrix: &InnerCommitMatrixParams, rhs_abs_bound: u64) -> bool {
     let profile = matrix.sis_modulus_profile();
     exact_product_fits_portably(
-        &profile.protocol_crt_capacity(),
+        profile.protocol_crt_capacity(),
         matrix.input_width(),
         matrix.ring_dimension(),
         profile.modulus(),

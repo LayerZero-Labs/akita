@@ -7,7 +7,7 @@ use std::sync::Arc;
 use akita_error::AkitaError;
 use akita_params::{CommitmentPayloadMode, CommitmentRingDims, WitnessChunkShape};
 
-use super::projected::eligibility;
+use super::projected::{eligibility, reaches_terminal, ProjectedForm};
 use super::{
     derive_projected_forms, FoldCandidate, PlannerOpeningCandidate, RecursiveCandidateRequest,
     RecursiveFoldWork, RelationSearchDomain, RelationTraversalOrder,
@@ -15,10 +15,11 @@ use super::{
 use crate::InnerBasisSource;
 
 /// The most the cache holds, counting each request once and each of its
-/// forms once; past it, the earliest requests' forms are dropped first. A
-/// full cache's keys take about 140 MiB on x86-64, and the chunk shapes they
-/// keep alive after the suffix memo evicts their states at most 400 MiB.
-const MAX_CACHED_WEIGHT: usize = 1 << 19;
+/// forms once; past it, the earliest requests' forms are dropped first. The
+/// every-level search of `fp128_onehot_projected_l2` at `2^30`, which fills
+/// it, peaks at 2,351,848 KiB (about 2.2 GiB) resident on x86-64; half the
+/// weight takes it about 10% longer.
+const MAX_CACHED_WEIGHT: usize = 1 << 20;
 
 /// What the projected-L2 forms of an eligible level read of its request, and
 /// the relation modes searched. No form reads the request's source moment
@@ -26,7 +27,8 @@ const MAX_CACHED_WEIGHT: usize = 1 << 19;
 /// [`eligibility`], which the cache runs first, reads whether a projected-L2
 /// level precedes the level, and an eligible level has no layout guide. The
 /// policy and the offer are the search's own, fixed for one cache. The chunk
-/// shape is the suffix memo's own.
+/// shape is the suffix memo's own. The fold level is the level the forms are
+/// derived at ([`derivation_level`]), which levels past the first two share.
 #[derive(PartialEq, Eq, Hash)]
 struct ProjectedFormsKey {
     payload_mode: CommitmentPayloadMode,
@@ -88,7 +90,7 @@ impl ProjectedFormsKey {
 /// the eviction order.
 #[derive(Default)]
 pub(crate) struct ProjectedFormsCache {
-    entries: HashMap<Arc<ProjectedFormsKey>, Vec<FoldCandidate>>,
+    entries: HashMap<Arc<ProjectedFormsKey>, Vec<ProjectedForm>>,
     insertion_order: VecDeque<Arc<ProjectedFormsKey>>,
     weight: usize,
 }
@@ -113,14 +115,30 @@ impl ProjectedFormsCache {
         let Ok(level) = eligibility(request, work) else {
             return Ok(Vec::new());
         };
-        let key = ProjectedFormsKey::of(request, level.relation_domain);
-        if let Some(forms) = self.entries.get(&key) {
-            return Ok(forms.clone());
+        let derivation_request = RecursiveCandidateRequest {
+            fold_level: derivation_level(request.policy, request.fold_level),
+            ..*request
+        };
+        // A form derived at an earlier level left room for the terminal
+        // there; this level's terminal reads its witness later.
+        let reaching = |forms: &[ProjectedForm]| -> Vec<FoldCandidate> {
+            forms
+                .iter()
+                .filter(|form| reaches_terminal(form.horizon, request.fold_level))
+                .map(|form| form.form.clone())
+                .collect()
+        };
+        let key = Arc::new(ProjectedFormsKey::of(
+            &derivation_request,
+            level.relation_domain,
+        ));
+        if let Some(forms) = self.entries.get(&*key) {
+            return Ok(reaching(forms));
         }
-        let forms = derive_projected_forms(request, &level)?;
+        let forms = derive_projected_forms(&derivation_request, &level)?;
+        let reached = reaching(&forms);
         self.weight += 1 + forms.len();
-        let key = Arc::new(key);
-        self.entries.insert(Arc::clone(&key), forms.clone());
+        self.entries.insert(Arc::clone(&key), forms);
         self.insertion_order.push_back(key);
         while self.weight > MAX_CACHED_WEIGHT {
             let Some(oldest) = self.insertion_order.pop_front() else {
@@ -130,6 +148,25 @@ impl ProjectedFormsCache {
                 self.weight -= 1 + evicted.len();
             }
         }
-        Ok(forms)
+        Ok(reached)
+    }
+}
+
+/// The fold level the projected-L2 forms of a level at `fold_level` are
+/// derived at: the forms read the level only through whether it is the root,
+/// whether it may slice B (below level 2,
+/// `CommitmentSliceCount::admits_commitment`), its witness chunking, the
+/// labels of the prover's capacity and the pool-exhaustion limit
+/// ([`reaches_terminal`]). So a level past 2 with level 2's chunking takes
+/// level 2's forms, those that reach its own terminal
+/// ([`ProjectedFormsCache::forms`]).
+fn derivation_level(policy: &crate::PlannerPolicy, fold_level: usize) -> usize {
+    let shared = fold_level.min(2);
+    if policy.chunks_at_level(shared) == policy.chunks_at_level(fold_level)
+        && policy.witness_chunk_at_level(shared) == policy.witness_chunk_at_level(fold_level)
+    {
+        shared
+    } else {
+        fold_level
     }
 }

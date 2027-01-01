@@ -110,3 +110,38 @@ pub fn min_secure_l2_rank(key: SisL2TableKey, width: u64) -> Option<usize> {
         .position(|&max_width| width <= max_width)
         .map(|index| index + 1)
 }
+
+/// A larger collision bucket never admits a wider key at any rank: each
+/// rank's maximum secure width is non-increasing along the bucket axis of
+/// every generated row. The planner's projected-L2 search reads this
+/// (`candidate::recursive::projected`): an A priced at a larger cap takes a
+/// rank no smaller than the least one.
+#[cfg(test)]
+#[test]
+fn every_rank_narrows_as_the_collision_bucket_grows() {
+    for family in [
+        SisModulusProfileId::Q32Offset99,
+        SisModulusProfileId::Q64Offset59,
+        SisModulusProfileId::Q128Offset6A23801F,
+    ] {
+        for d in [32, 64, 128, 256, 512] {
+            let mut previous: Option<(u128, &[u64])> = None;
+            let mut bucket = MIN_COLLISION_SQ_BUCKET;
+            while bucket <= MAX_COLLISION_SQ_BUCKET {
+                if let Some(widths) = generated_l2_sis_max_widths(family, d, bucket) {
+                    if let Some((smaller, wider)) = previous {
+                        for (rank, (&wide, &width)) in wider.iter().zip(widths).enumerate() {
+                            assert!(
+                                width <= wide,
+                                "{family:?} d={d}: rank {} widens from bucket {smaller} to {bucket}",
+                                rank + 1
+                            );
+                        }
+                    }
+                    previous = Some((bucket, widths));
+                }
+                bucket <<= 1;
+            }
+        }
+    }
+}

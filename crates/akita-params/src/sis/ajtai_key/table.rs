@@ -14,6 +14,7 @@ use super::super::{
 };
 use akita_algebra::ntt::tables::{Q128_RAW_PRIMES, Q32_PRIMES, Q64_PRIMES};
 use akita_algebra::CrtCapacity;
+use std::sync::OnceLock;
 
 /// Digest of the generated scalar table and its coverage certificate.
 ///
@@ -217,17 +218,20 @@ impl SisModulusProfileId {
 
     /// Capacity of the protocol CRT primes that reconstruct exact products
     /// over this modulus.
-    pub fn protocol_crt_capacity(self) -> CrtCapacity {
+    pub fn protocol_crt_capacity(self) -> &'static CrtCapacity {
+        static Q32: OnceLock<CrtCapacity> = OnceLock::new();
+        static Q64: OnceLock<CrtCapacity> = OnceLock::new();
+        static Q128: OnceLock<CrtCapacity> = OnceLock::new();
         match self {
-            Self::Q32Offset99 => {
+            Self::Q32Offset99 => Q32.get_or_init(|| {
                 CrtCapacity::from_prime_moduli(Q32_PRIMES.map(|prime| prime.p as u128))
-            }
-            Self::Q64Offset59 => {
+            }),
+            Self::Q64Offset59 => Q64.get_or_init(|| {
                 CrtCapacity::from_prime_moduli(Q64_PRIMES.map(|prime| prime.p as u128))
-            }
-            Self::Q128Offset6A23801F | Self::Q128Offset275 => {
+            }),
+            Self::Q128Offset6A23801F | Self::Q128Offset275 => Q128.get_or_init(|| {
                 CrtCapacity::from_prime_moduli(Q128_RAW_PRIMES.map(|prime| prime as u128))
-            }
+            }),
         }
     }
 

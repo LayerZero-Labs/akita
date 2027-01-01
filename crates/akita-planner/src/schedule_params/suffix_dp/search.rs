@@ -172,6 +172,7 @@ fn price_planned_fold_candidate(
         opening_reduction_bytes: _,
         next_source_moment,
         next_projected,
+        projected_level_bytes: _,
     } = candidate;
     if let Some(natural_prefix_len) = state.topology.incoming_setup_prefix() {
         let padded_prefix_len = akita_params::padded_setup_prefix_len(natural_prefix_len);

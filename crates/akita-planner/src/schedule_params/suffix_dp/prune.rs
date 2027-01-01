@@ -7,7 +7,7 @@ use crate::schedule_params::{level_setup_field_elements, pareto};
 
 type LevelFrontierEntry = (
     [usize; 7],
-    Option<(u128, Option<usize>)>,
+    Option<u128>,
     OnceCell<Vec<u8>>,
     super::PlannedFoldCandidate,
 );
@@ -22,6 +22,19 @@ pub(super) fn level_candidates(
     every_level_policy: Option<&crate::PlannerPolicy>,
 ) -> Result<Vec<super::PlannedFoldCandidate>, AkitaError> {
     let mut frontier: Vec<LevelFrontierEntry> = Vec::new();
+    // The dominance closure cannot return an error; the first one a form's
+    // level bytes raise is kept and returned once its insertion ends.
+    let first_error: std::cell::RefCell<Option<AkitaError>> = std::cell::RefCell::new(None);
+    let level_bytes = |loss: &Option<u128>, candidate: &super::PlannedFoldCandidate| {
+        let policy = every_level_policy.filter(|_| loss.is_some())?;
+        match projected_level_bytes(policy, candidate) {
+            Ok(bytes) => Some(bytes),
+            Err(error) => {
+                first_error.borrow_mut().get_or_insert(error);
+                None
+            }
+        }
+    };
     for candidate in candidates {
         let params = &candidate.params;
         let outer_payload_coeffs = params.outer_payload_geometry()?.transmitted_coefficients();
@@ -53,16 +66,13 @@ pub(super) fn level_candidates(
         // draws a level offers; their child states keep the loss only as its
         // pool-exhaustion horizon (`ProjectedAncestor::horizon`). The
         // every-level search, which also compares their child states, adds
-        // the messages' bytes ([`projected_level_bytes`]).
+        // the messages' bytes ([`projected_level_bytes`]), derived only for a
+        // pair whose other coordinates already dominate; an error deriving
+        // them fails the prune.
         let projected_loss = match params.projected_l2 {
-            Some(_) => Some((
-                params.projected_attempt_loss()?.ok_or_else(|| {
-                    AkitaError::Internal("a projected-L2 candidate without an attempt loss".into())
-                })?,
-                every_level_policy
-                    .map(|policy| projected_level_bytes(policy, &candidate))
-                    .transpose()?,
-            )),
+            Some(_) => Some(params.projected_attempt_loss()?.ok_or_else(|| {
+                AkitaError::Internal("a projected-L2 candidate without an attempt loss".into())
+            })?),
             None => None,
         };
         let descriptor = OnceCell::new();
@@ -97,10 +107,11 @@ pub(super) fn level_candidates(
                             == candidate_entry.params.blocks().positions_per_block
                             && best_candidate.chunk_shape == candidate_entry.chunk_shape))
                     && best_candidate.next_source_moment == candidate_entry.next_source_moment
-                    && best_loss.map(|(loss, _)| loss) == candidate_loss.map(|(loss, _)| loss)
+                    && best_loss == candidate_loss
+                    && pareto::canonical_dominates(best, &(), candidate, &())
                     && successor_dominates(
-                        (best_candidate, best_loss.and_then(|(_, bytes)| bytes)),
-                        (candidate_entry, candidate_loss.and_then(|(_, bytes)| bytes)),
+                        (best_candidate, &|| level_bytes(best_loss, best_candidate)),
+                        (candidate_entry, &|| level_bytes(candidate_loss, candidate_entry)),
                     )
                     && (best_candidate.next_projected != candidate_entry.next_projected
                         || best_candidate.next_witness_len != candidate_entry.next_witness_len
@@ -127,9 +138,11 @@ pub(super) fn level_candidates(
                             candidate_descriptor,
                         )
                     })
-                    && pareto::canonical_dominates(best, &(), candidate, &())
             },
         );
+        if let Some(error) = first_error.borrow_mut().take() {
+            return Err(error);
+        }
     }
     Ok(frontier
         .into_iter()
@@ -151,17 +164,20 @@ pub(super) fn level_candidates(
 /// message is smaller. The exact search of the shape it selects sizes every
 /// level again (`find_schedule_in_relation_order`).
 fn successor_dominates(
-    (best, best_bytes): (&super::PlannedFoldCandidate, Option<usize>),
-    (candidate, candidate_bytes): (&super::PlannedFoldCandidate, Option<usize>),
+    (best, best_bytes): (&super::PlannedFoldCandidate, &dyn Fn() -> Option<usize>),
+    (candidate, candidate_bytes): (&super::PlannedFoldCandidate, &dyn Fn() -> Option<usize>),
 ) -> bool {
-    let (Some(best_bytes), Some(candidate_bytes), Some(best_ancestor), Some(candidate_ancestor)) = (
-        best_bytes,
-        candidate_bytes,
-        best.next_projected,
-        candidate.next_projected,
-    ) else {
-        return best.next_projected == candidate.next_projected
-            && best.next_witness_len == candidate.next_witness_len;
+    let exact = || {
+        best.next_projected == candidate.next_projected
+            && best.next_witness_len == candidate.next_witness_len
+    };
+    let (Some(best_ancestor), Some(candidate_ancestor)) =
+        (best.next_projected, candidate.next_projected)
+    else {
+        return exact();
+    };
+    let (Some(best_bytes), Some(candidate_bytes)) = (best_bytes(), candidate_bytes()) else {
+        return exact();
     };
     if best_ancestor.horizon < candidate_ancestor.horizon || best_bytes > candidate_bytes {
         return false;
@@ -182,8 +198,22 @@ fn successor_dominates(
 /// Extension seam: projected L2 norm check (#538). A level's own proof bytes
 /// at its smallest successor, which the every-level search ranks its
 /// projected-L2 forms by. A form the projection has no plan for there takes
-/// no bytes, as in the guided search's bound.
+/// no bytes, as in the guided search's bound. The bytes are derived once per
+/// candidate and kept with it, so every call for one candidate passes the
+/// policy of the search that planned it.
 pub(super) fn projected_level_bytes(
+    policy: &crate::PlannerPolicy,
+    candidate: &super::PlannedFoldCandidate,
+) -> Result<usize, AkitaError> {
+    if let Some(&bytes) = candidate.projected_level_bytes.get() {
+        return Ok(bytes);
+    }
+    let bytes = derive_projected_level_bytes(policy, candidate)?;
+    let _ = candidate.projected_level_bytes.set(bytes);
+    Ok(bytes)
+}
+
+fn derive_projected_level_bytes(
     policy: &crate::PlannerPolicy,
     candidate: &super::PlannedFoldCandidate,
 ) -> Result<usize, AkitaError> {
@@ -229,7 +259,15 @@ pub(super) fn projected_beam<T>(
 ) -> Result<Vec<(T, super::PlannedFoldCandidate)>, AkitaError> {
     use std::collections::BTreeMap;
     let mut kept = Vec::new();
-    type Ranked<T> = (usize, u128, u128, Vec<u8>, T, super::PlannedFoldCandidate);
+    // The descriptor breaks exact ties alone, so it is serialized on demand.
+    type Ranked<T> = (
+        usize,
+        u128,
+        u128,
+        OnceCell<Vec<u8>>,
+        T,
+        super::PlannedFoldCandidate,
+    );
     let mut groups: BTreeMap<(bool, bool, usize), Vec<Ranked<T>>> = BTreeMap::new();
     for (tag, candidate) in candidates {
         let Some(source) = candidate
@@ -240,7 +278,6 @@ pub(super) fn projected_beam<T>(
             continue;
         };
         let params = &candidate.params;
-        let opening_layout = params.opening_layout_for_final_group(params.group())?;
         let level_bytes = projected_level_bytes(policy, &candidate)?;
         let cell_bits = u128::from(u64::BITS - source.abs.leading_zeros() + 1);
         let witness_bits = (candidate.next_witness_len as u128).saturating_mul(cell_bits);
@@ -250,25 +287,34 @@ pub(super) fn projected_beam<T>(
             if is_root_level {
                 akita_params::padded_setup_prefix_len(active_setup_field_len(
                     params,
-                    &opening_layout,
+                    &params.opening_layout_for_final_group(params.group())?,
                 )?)
             } else {
                 0
             },
         );
-        let descriptor = params.canonical_descriptor_bytes();
         groups.entry(group).or_default().push((
             level_bytes,
             witness_bits,
             source.honest_energy,
-            descriptor,
+            OnceCell::new(),
             tag,
             candidate,
         ));
     }
     for (_, mut group) in groups {
         group.sort_by(|left, right| {
-            (left.0, left.1, left.2, &left.3).cmp(&(right.0, right.1, right.2, &right.3))
+            (left.0, left.1, left.2)
+                .cmp(&(right.0, right.1, right.2))
+                .then_with(|| {
+                    left.3
+                        .get_or_init(|| left.5.params.canonical_descriptor_bytes())
+                        .cmp(
+                            right
+                                .3
+                                .get_or_init(|| right.5.params.canonical_descriptor_bytes()),
+                        )
+                })
         });
         // Sorted by bytes, a form is on the front when no form before it
         // has a witness no larger in bits and in honest energy.

@@ -221,7 +221,7 @@ fn derive_shapes_after(
             let checked_level =
                 CheckedFoldLevel::new(params, &opening_layout, extension_degree, predecessor)
                     .unwrap();
-            assert_eq!(fold.checked_level.as_ref(), Some(&checked_level));
+            assert_eq!(fold.checked_level.as_deref(), Some(&checked_level));
             let shape = FoldProofShape::derive(
                 params,
                 &opening_layout,
@@ -426,7 +426,7 @@ fn an_every_level_placement_chains_projected_levels() {
         .unwrap();
     let energies = producer
         .checked_level
-        .as_ref()
+        .as_deref()
         .unwrap()
         .projected_witness_energies()
         .unwrap();
@@ -495,6 +495,7 @@ fn the_contraction_refusals_drop_only_forms_that_do_not_contract() {
         let admitted = non_contracting_level_candidates(&request, &search, &level).unwrap();
         let contracting: Vec<_> = admitted
             .iter()
+            .map(|projected| &projected.form)
             .filter(|fold| fold.next_witness_len < request.current_witness_len)
             .cloned()
             .collect();
@@ -745,4 +746,76 @@ fn a_compressed_fp64_level_at_ring_32_has_no_projected_forms() {
     };
     assert!(planned_forms(request(CommitmentPayloadMode::Compressed)).is_empty());
     assert!(!planned_forms(request(CommitmentPayloadMode::Raw)).is_empty());
+}
+
+/// Levels past 2 share the forms derived at level 2 (`derivation_level`):
+/// one cache, filled at the deepest level it serves, returns at each fold
+/// level of a request that reads a projected-L2 witness exactly the forms
+/// derived at that level, and drops those that do not reach its terminal.
+#[test]
+fn levels_past_two_share_their_forms_exactly() {
+    if !crate::projected_l2_build() {
+        return;
+    }
+    let placement = ProjectedL2Placement {
+        levels: ProjectedL2Levels::Every,
+        outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 8),
+    };
+    let mut policy = policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked());
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
+    policy.projected_l2 = Some(placement);
+    // A compressed level reading a projected-L2 witness of 487,424 cells
+    // bounded by 1,408.
+    const LEN: usize = 487_424;
+    let abs = 1_408;
+    let energy = LEN as u128 * u128::from(abs).pow(2);
+    let ancestor = crate::schedule_params::ProjectedAncestor {
+        source: Some(crate::schedule_params::ProjectedSource {
+            abs,
+            energy,
+            honest_energy: energy,
+        }),
+        horizon: akita_params::AttemptMargin::horizon(0),
+    };
+    let request = |fold_level| RecursiveCandidateRequest {
+        payload_mode: CommitmentPayloadMode::Compressed,
+        source: crate::InnerBasisSource::ProjectedCells {
+            log_basis: 4,
+            coeff_abs: abs,
+            honest_energy: energy,
+        },
+        log_basis_inner: 4,
+        log_basis_open: 5,
+        projected_ancestor: Some(ancestor),
+        projected_l2_offer: Some(crate::schedule_params::ProjectedL2Offer::EVERY_LEVEL),
+        ..level_request(&policy, fold_level, LEN, None)
+    };
+    let work = RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced);
+    let derived = |fold_level| {
+        let request = request(fold_level);
+        let level = eligibility(&request, &work).unwrap();
+        super::super::derive_projected_forms(&request, &level).unwrap()
+    };
+    // Every form here has the pool-exhaustion horizon 16, which reaches the
+    // terminal of levels up to 14 ([`reaches_terminal`]) and not of level
+    // 15. The cache is filled by the first read, at level 15, and every
+    // later read takes its forms from that one entry.
+    let mut cache = ProjectedFormsCache::default();
+    let mut counts = Vec::new();
+    for fold_level in [15, 14, 6, 5, 4, 3, 2] {
+        let cached = cache.forms(&request(fold_level), &work).unwrap();
+        let oracle: Vec<_> = derived(fold_level)
+            .into_iter()
+            .map(|projected| projected.form)
+            .collect();
+        assert_eq!(cached, oracle, "fold level {fold_level}");
+        counts.push((fold_level, cached.len()));
+    }
+    assert_eq!(cache.len(), 1);
+    assert!(derived(2).iter().all(|form| form.horizon == 16));
+    assert_eq!(counts.first(), Some(&(15, 0)));
+    assert!(counts.iter().skip(1).all(|&(_, count)| count > 0));
 }
