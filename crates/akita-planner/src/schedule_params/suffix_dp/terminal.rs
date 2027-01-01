@@ -13,7 +13,7 @@ pub(crate) fn try_terminal_direct_suffix_cost(
     terminal_fold_level: usize,
     opening_layout: Option<&OpeningClaimsLayout>,
     source_moment: Option<crate::response_model::SourceMomentEstimate>,
-    route_guide: Option<CandidateInnerRoute>,
+    route_guide: Option<PackingChallengeRoute>,
 ) -> Result<Option<(CandidateTerminalResponse, usize)>, AkitaError> {
     if terminal_lp.witness_chunk.num_chunks > 1 {
         return Ok(None);
@@ -49,7 +49,7 @@ pub(crate) fn terminal_direct_suffix_cost(
     terminal_fold_level: usize,
     opening_layout: Option<&OpeningClaimsLayout>,
     source_moment: Option<crate::response_model::SourceMomentEstimate>,
-    route_guide: Option<CandidateInnerRoute>,
+    route_guide: Option<PackingChallengeRoute>,
 ) -> Result<(CandidateTerminalResponse, usize), AkitaError> {
     // Scalar same-point root fold: polynomial count at the root, 1 recursively.
     let num_polynomials = if terminal_fold_level == 0 {
@@ -82,7 +82,7 @@ pub(crate) fn terminal_direct_suffix_cost(
     let source_moment = source_moment
         .map(|moment| moment.for_consumer(terminal_lp.opening_method(), policy.claim_ext_degree))
         .transpose()?;
-    if route_guide != Some(CandidateInnerRoute::Linf) {
+    if route_guide != Some(PackingChallengeRoute::Linf) {
         if let Some(l2_challenge) =
             akita_challenges::selective_l2_challenge_config(terminal_params.d_a())
         {
@@ -95,6 +95,9 @@ pub(crate) fn terminal_direct_suffix_cost(
                 policy,
                 akita_schedules::planner_support::SelectiveL2CandidateGeometry {
                     fold_level: terminal_fold_level,
+                    num_groups: 1,
+                    has_setup_prefix: false,
+                    challenge_subring_dimension: None,
                     num_claims: 1,
                     num_chunks: 1,
                     inner_width: terminal_params.inner_width(),
@@ -115,7 +118,7 @@ pub(crate) fn terminal_direct_suffix_cost(
                     }),
                 },
             )? {
-                if route_guide == Some(CandidateInnerRoute::L2)
+                if route_guide == Some(PackingChallengeRoute::L2)
                     || l2_matrix.output_rank() < terminal_params.inner.matrix.output_rank()
                 {
                     terminal_params.inner.matrix = l2_matrix;
@@ -263,7 +266,7 @@ mod tests {
             request.fold_level,
             None,
             source_moment,
-            Some(CandidateInnerRoute::Linf),
+            Some(PackingChallengeRoute::Linf),
         )
         .expect("the frozen Linf terminal remains feasible");
         assert!(matches!(
@@ -300,7 +303,7 @@ mod tests {
                     request.fold_level,
                     None,
                     source_moment,
-                    Some(CandidateInnerRoute::L2),
+                    Some(PackingChallengeRoute::L2),
                 )
                 .ok()?;
                 (matches!(

@@ -1,4 +1,5 @@
 use super::*;
+use akita_challenges::{FoldChallengeFamily, PackingChallengeRoute};
 
 /// Checked opening geometry considered by one planner candidate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -8,6 +9,7 @@ pub(crate) enum PlannerOpeningCandidate {
     },
     SubringCoefficientPacking {
         geometry: akita_params::SubringCoefficientPackingGeometry,
+        challenge_config: SparseChallengeConfig,
     },
 }
 
@@ -42,18 +44,28 @@ impl PlannerOpeningCandidate {
         challenge_subring_dimension: usize,
     ) -> Result<Option<Self>, AkitaError> {
         dimensions.validate_role_projection()?;
-        Ok(akita_params::SubringCoefficientPackingGeometry::try_admit(
+        let Some(geometry) = akita_params::SubringCoefficientPackingGeometry::try_admit(
             extension_degree,
             dimensions.d_a(),
             challenge_subring_dimension,
         )?
-        .map(|geometry| Self::SubringCoefficientPacking { geometry }))
+        else {
+            return Ok(None);
+        };
+        let family = FoldChallengeFamily::for_packing_route(
+            challenge_subring_dimension,
+            PackingChallengeRoute::Linf,
+        )?;
+        Ok(Some(Self::SubringCoefficientPacking {
+            geometry,
+            challenge_config: family.config(),
+        }))
     }
 
     pub(crate) const fn method(self) -> akita_params::OpeningMethod {
         match self {
             Self::EvaluationTrace { .. } => akita_params::OpeningMethod::EvaluationTrace,
-            Self::SubringCoefficientPacking { geometry } => {
+            Self::SubringCoefficientPacking { geometry, .. } => {
                 akita_params::OpeningMethod::SubringCoefficientPacking {
                     challenge_subring_dimension: geometry.challenge_subring_dimension(),
                 }
@@ -63,15 +75,42 @@ impl PlannerOpeningCandidate {
 
     pub(crate) const fn challenge_config(self) -> SparseChallengeConfig {
         match self {
-            Self::EvaluationTrace { challenge_config } => challenge_config,
-            Self::SubringCoefficientPacking { geometry } => geometry.fold_challenge_config(),
+            Self::EvaluationTrace { challenge_config }
+            | Self::SubringCoefficientPacking {
+                challenge_config, ..
+            } => challenge_config,
         }
     }
 
     pub(crate) const fn challenge_dimension(self, ambient_dimension: usize) -> usize {
         match self {
             Self::EvaluationTrace { .. } => ambient_dimension,
-            Self::SubringCoefficientPacking { geometry } => geometry.challenge_subring_dimension(),
+            Self::SubringCoefficientPacking { geometry, .. } => {
+                geometry.challenge_subring_dimension()
+            }
+        }
+    }
+
+    /// Keep the seed geometry while pricing the comparator and L2 matrix
+    /// with the certified challenge at the opening's native dimension.
+    pub(super) fn selective_l2(self, d_a: usize) -> Option<(Self, Option<usize>)> {
+        match self {
+            Self::EvaluationTrace { .. } => Some((
+                Self::evaluation_trace(akita_challenges::selective_l2_challenge_config(d_a)?),
+                None,
+            )),
+            Self::SubringCoefficientPacking { geometry, .. } => {
+                let s = geometry.challenge_subring_dimension();
+                let family =
+                    FoldChallengeFamily::for_packing_route(s, PackingChallengeRoute::L2).ok()?;
+                Some((
+                    Self::SubringCoefficientPacking {
+                        geometry,
+                        challenge_config: family.config(),
+                    },
+                    Some(s),
+                ))
+            }
         }
     }
 
@@ -84,7 +123,7 @@ impl PlannerOpeningCandidate {
         extension_degree: usize,
         dimensions: CommitmentRingDims,
     ) -> Result<(), AkitaError> {
-        let Self::SubringCoefficientPacking { geometry } = self else {
+        let Self::SubringCoefficientPacking { geometry, .. } = self else {
             self.challenge_config()
                 .validate_for_ring_dim(dimensions.d_a())
                 .map_err(|reason| AkitaError::InvalidSetup(reason.to_string()))?;

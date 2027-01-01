@@ -1,6 +1,43 @@
 use super::*;
 
 impl CommittedGroupParams {
+    /// Check the challenge family and L2 eligibility before executing a fold.
+    pub fn validate_selective_l2_occurrence(&self, level: usize) -> Result<(), AkitaError> {
+        self.validate_group_topology()?;
+        for group in self.groups() {
+            let l2 = matches!(
+                group.inner_commit_matrix_params().security_route(),
+                crate::InnerCommitSecurityRoute::L2 { .. }
+            );
+            if l2
+                || matches!(
+                    group.opening_method(),
+                    OpeningMethod::SubringCoefficientPacking { .. }
+                )
+            {
+                group.fold_challenge_family()?;
+            }
+            if l2 {
+                let basis = 1usize
+                    .checked_shl(group.log_basis_open())
+                    .ok_or_else(|| AkitaError::InvalidSetup("L2 fold basis overflow".into()))?;
+                if !crate::selective_l2_eligible(
+                    level,
+                    self.groups().len(),
+                    self.opening_polynomial_count()?,
+                    self.witness_chunk.num_chunks,
+                    self.setup_prefix().is_some(),
+                    basis,
+                ) {
+                    return Err(AkitaError::InvalidSetup(
+                        "opening occurrence is ineligible for a selective L2 fold".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Reject multi-group-root params at scalar-only call sites.
     pub fn require_scalar_level(&self, context: &str) -> Result<(), AkitaError> {
         if self.has_preceding_groups() {
@@ -115,6 +152,16 @@ impl CommittedGroupParams {
             ));
         }
         Ok(geometry)
+    }
+
+    /// Polynomial count across the entire opening, including frozen groups.
+    pub fn opening_polynomial_count(&self) -> Result<usize, AkitaError> {
+        akita_error::checked::sum(
+            self.groups()
+                .iter()
+                .map(|g| g.profile.group.num_polynomials()),
+        )
+        .ok_or_else(|| AkitaError::InvalidSetup("opening polynomial count overflow".into()))
     }
 
     /// Polynomial arity encoded by the exact physical B width.

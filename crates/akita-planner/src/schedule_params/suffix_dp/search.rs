@@ -297,6 +297,27 @@ pub(super) fn process_candidate_batch(
     frontiers: &mut StateFrontiers,
     query_search: &QuerySearch,
 ) -> Result<(), AkitaError> {
+    #[cfg(feature = "test-support")]
+    let generated = {
+        let mut generated = generated;
+        if let RelationModeFilter::ForceFold {
+            level,
+            ring_relation_mode,
+            route,
+            ..
+        } = ctx.relation_mode_filter
+        {
+            if state.level == level {
+                generated.folds.retain(|candidate| {
+                    candidate.params.ring_relation_mode == ring_relation_mode
+                        && PackingChallengeRoute::from(
+                            candidate.params.inner().matrix.security_route(),
+                        ) == route
+                });
+            }
+        }
+        generated
+    };
     let generated_candidate_count = generated
         .terminal
         .len()

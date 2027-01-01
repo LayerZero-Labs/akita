@@ -60,14 +60,22 @@ fn relation_transition_authority_is_monotone_and_part_of_the_memo_identity() {
         ),
         &[QuotientLift]
     );
-    assert_eq!(
-        prefix.candidate_modes(
+    let (domain, diagnostics) = crate::diagnostics::capture(true, || {
+        crate::schedule_params::RelationSearchDomain::for_topology(
+            prefix,
             2,
             single_chunk,
             super::RelationCandidateTopology::DirectCoefficientPacking,
-        ),
-        &[QuotientLift]
-    );
+            crate::diagnostics::active().as_deref(),
+        )
+        .unwrap()
+    });
+    assert_eq!(domain.transitions(), &[QuotientLift, ReducedEvaluation]);
+    assert!(diagnostics
+        .unwrap()
+        .reduced_transition_rejections
+        .iter()
+        .all(|&count| count == 0));
     assert_eq!(
         reduced.candidate_modes(2, single_chunk, direct_trace),
         &[ReducedEvaluation]
@@ -238,7 +246,7 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
             .unwrap();
         akita_params::transcript_grinding_cost_for_planner_edge(
             &evaluation_trace,
-            akita_params::FoldChallengeCost::new(&evaluation_trace, &layout).unwrap(),
+            akita_params::FoldChallengeCost::new(1, &evaluation_trace, &layout).unwrap(),
             relation_geometry,
             &layout,
             successor,
@@ -375,7 +383,8 @@ fn query_prefix_checks_cached_suffix_against_the_complete_root_path() {
         state,
         &opening_layout,
         &params,
-        akita_params::FoldChallengeCost::new(&params, &opening_layout).expect("fold cost"),
+        akita_params::FoldChallengeCost::new(state.level, &params, &opening_layout)
+            .expect("fold cost"),
     )
     .expect("incoming edge");
     let challenge_order = policy.transcript_grinding_order().unwrap();
@@ -537,8 +546,12 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
             state,
             &domain.opening_layout,
             &candidate.params,
-            akita_params::FoldChallengeCost::new(&candidate.params, &domain.opening_layout)
-                .unwrap(),
+            akita_params::FoldChallengeCost::new(
+                state.level,
+                &candidate.params,
+                &domain.opening_layout,
+            )
+            .unwrap(),
         )
         .unwrap()
         .candidate_grinding_cost(&policy, ctx.challenge_order, child_candidate)
@@ -551,7 +564,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         super::SuffixState { level: 0, ..state },
         &root_layout,
         &root.params,
-        akita_params::FoldChallengeCost::new(&root.params, &root_layout).unwrap(),
+        akita_params::FoldChallengeCost::new(0, &root.params, &root_layout).unwrap(),
     )
     .unwrap();
     let parent_queries = incoming

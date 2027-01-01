@@ -84,7 +84,7 @@ fn rejects_quotient_lift_after_reduced_evaluation_cutover() {
 }
 
 #[test]
-fn rejects_reduced_evaluation_without_trace_opening() {
+fn reduced_packing_requires_a_single_chunk_and_no_prefix() {
     let mut schedule = recursive_schedule(64, 64, false);
     append_recursive_fold(&mut schedule);
     let reduced = &mut schedule.recursive_folds[1].params;
@@ -93,14 +93,22 @@ fn rejects_reduced_evaluation_without_trace_opening() {
         challenge_subring_dimension: 64,
     };
 
-    let validation = schedule.validate_structure();
-    assert!(
-        matches!(
-            validation,
-            Err(AkitaError::InvalidSetup(ref message)) if message.contains("ring relation mode disagrees with the reduced-evaluation suffix policy")
-        ),
-        "unexpected opening validation result: {validation:?}"
-    );
+    schedule
+        .validate_structure()
+        .expect("level two admits reduced packing");
+    for prefix in [false, true] {
+        let mut malformed = schedule.clone();
+        let params = &mut malformed.recursive_folds[1].params;
+        if prefix {
+            set_valid_setup_prefix(params, 64);
+        } else {
+            params.witness_chunk = akita_params::MultiChunkProfileId::W2R2.cfg();
+        }
+        let error = malformed
+            .validate_structure()
+            .expect_err("ineligible reduced packing");
+        assert!(error.to_string().contains("ring relation mode"), "{error}");
+    }
 }
 
 #[test]

@@ -57,12 +57,15 @@ thread_local! {
 
 /// Records the width events into the reporting thread's active capture.
 ///
-/// It is interested only in those two events, so every other callsite, and
-/// every `tracing::enabled!` diagnostics guard, stays disabled as it would be
-/// with no subscriber.
+/// With response diagnostics enabled, also print the accepted fold samples
+/// alongside the test witness seeds. Other diagnostics stay disabled.
 struct CaptureLayer;
 
 fn captures(metadata: &Metadata<'_>) -> bool {
+    #[cfg(feature = "response-model-diagnostics")]
+    if metadata.target() == "akita_prover::protocol::fold_response_model" {
+        return true;
+    }
     metadata.is_event()
         && CAPTURED_FIELDS
             .iter()
@@ -83,6 +86,18 @@ impl<S: Subscriber> Layer<S> for CaptureLayer {
     }
 
     fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
+        #[cfg(feature = "response-model-diagnostics")]
+        if event.metadata().target() == "akita_prover::protocol::fold_response_model" {
+            if event
+                .metadata()
+                .fields()
+                .field("challenge_subring_dimension")
+                .is_some()
+            {
+                eprintln!("{event:?}");
+            }
+            return;
+        }
         CAPTURE.with(|capture| {
             if let Some(bytes) = capture.borrow_mut().as_mut() {
                 event.record(bytes);

@@ -282,7 +282,7 @@ where
                 None,
             )
         }
-        OpeningFamily::SubringCoefficientPacking(product)
+        OpeningFamily::SubringCoefficientPacking(Some(product))
             if Some(product.geometry()) == group_opening.coefficient_packing_geometry() =>
         {
             (None, None, Some(product))
@@ -545,7 +545,7 @@ where
             {
                 e_folded.coeff_len() == expected_e_coeffs
             }
-            OpeningFamily::SubringCoefficientPacking(product) => {
+            OpeningFamily::SubringCoefficientPacking(Some(product)) => {
                 Some(product.geometry()) == group_opening.coefficient_packing_geometry()
                     && product.reduced_base_field_coordinates().len() == opening_width
                     && product.quotient_high_half_base_field_coordinates().len() == opening_width

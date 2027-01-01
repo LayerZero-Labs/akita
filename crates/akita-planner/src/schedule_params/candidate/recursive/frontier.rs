@@ -98,22 +98,20 @@ pub(super) fn derive_fold_candidate_frontier(
         .into_values()
         .map(|(_, r, candidate, next)| (r, candidate, next))
         .collect::<Vec<_>>();
-    if !request.opening.is_coefficient_packing() {
-        let l2_seeds = if matches!(
-            request.policy.selection_policy,
-            crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
-        ) {
-            &all_modeled
-        } else {
-            &best_modeled
-        };
-        append_selective_l2_candidates(
-            &mut candidates,
-            l2_seeds,
-            &request,
-            &search,
-            SuccessorPolicy::RequireContraction,
-        )?;
-    }
+    let l2_seeds = if matches!(
+        request.policy.selection_policy,
+        crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
+    ) {
+        &all_modeled
+    } else {
+        &best_modeled
+    };
+    append_selective_l2_candidates(
+        &mut candidates,
+        l2_seeds,
+        &request,
+        &search,
+        SuccessorPolicy::RequireContraction,
+    )?;
     Ok(candidates)
 }

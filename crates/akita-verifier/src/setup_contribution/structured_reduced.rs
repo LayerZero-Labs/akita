@@ -1,6 +1,7 @@
 use super::*;
 use akita_algebra::ring::terminal_residue_kernel;
 use akita_challenges::{Challenges, SparseChallenge};
+use akita_types::{OpeningFamily, PreparedRingMultiplier};
 
 struct ValidatedSparseChallenge<'a> {
     challenge: &'a SparseChallenge,
@@ -61,13 +62,13 @@ impl<E: Field> DirectScan<E> {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] if this is not a reduced scan or
-    /// the group is not evaluation-trace, and
+    /// the opening family disagrees with the group, and
     /// [`AkitaError::InvalidProof`] if the challenges do not match the group.
     pub fn evaluate_reduced_structured_group<F>(
         &self,
         group_id: usize,
         challenges: &Challenges,
-        opening_multiplier: &akita_types::PreparedRingMultiplier<E>,
+        opening: &OpeningFamily<PreparedRingMultiplier<E>, Challenges>,
     ) -> Result<E, AkitaError>
     where
         F: Field + CanonicalEncoding,
@@ -96,13 +97,7 @@ impl<E: Field> DirectScan<E> {
         let weights = scan_groups.get(group_index).ok_or_else(|| {
             AkitaError::InvalidSetup("reduced direct-scan group is missing".into())
         })?;
-        evaluate_reduced_structured_group::<F, E>(
-            group,
-            weights,
-            alpha,
-            challenges,
-            opening_multiplier,
-        )
+        evaluate_reduced_structured_group::<F, E>(group, weights, alpha, challenges, opening)
     }
 }
 
@@ -112,28 +107,38 @@ pub(crate) fn evaluate_reduced_structured_group<F, E>(
     weights: &ReducedDirectScanWeights<E>,
     alpha: E,
     challenges: &Challenges,
-    opening_multiplier: &akita_types::PreparedRingMultiplier<E>,
+    opening: &OpeningFamily<PreparedRingMultiplier<E>, Challenges>,
 ) -> Result<E, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: Field + ExtField<F>,
 {
-    if !matches!(
-        group.opening_method(),
-        akita_params::OpeningMethod::EvaluationTrace
-    ) {
-        return Err(AkitaError::InvalidSetup(
-            "reduced structured contraction disagrees with its prepared mode".into(),
-        ));
-    }
+    let d_a = group.role_dims().d_a();
+    let (s, canonical) = match (group.opening_method(), opening) {
+        (akita_params::OpeningMethod::EvaluationTrace, OpeningFamily::EvaluationTrace(_)) => {
+            (d_a, challenges)
+        }
+        (
+            akita_params::OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension,
+            },
+            OpeningFamily::SubringCoefficientPacking(canonical),
+        ) => (challenge_subring_dimension, canonical),
+        _ => {
+            return Err(AkitaError::InvalidSetup(
+                "reduced structured contraction disagrees with its prepared mode".into(),
+            ))
+        }
+    };
     let block_claims = group
         .num_claims()
         .checked_mul(group.num_live_blocks())
         .ok_or_else(|| AkitaError::InvalidSetup("structured block count overflow".into()))?;
-    if challenges.len() != block_claims
-        || challenges.num_claims() != group.num_claims()
-        || challenges.num_live_blocks_per_claim() != group.num_live_blocks()
-    {
+    if [canonical, challenges].into_iter().any(|batch| {
+        batch.len() != block_claims
+            || batch.num_claims() != group.num_claims()
+            || batch.num_live_blocks_per_claim() != group.num_live_blocks()
+    }) {
         return Err(AkitaError::InvalidProof);
     }
     let [a_role, b_role, d_role] = &weights.roles;
@@ -141,7 +146,6 @@ where
     let (a_functional, a_equality) = (&a_role.functional, &a_role.equality);
     let (b_functional, b_equality) = (&b_role.functional, &b_role.equality);
     let (d_functional, d_equality) = (&d_role.functional, &d_role.equality);
-    let d_a = group.role_dims().d_a();
     if a_functional.len() != d_a
         || a_equality.len() != d_a
         || b_functional.len() != group.role_dims().d_b()
@@ -156,12 +160,23 @@ where
 
     let opening_gadget = extension_gadget::<F, E>(group.depth_open(), group.log_basis_open());
     let commitment_gadget = extension_gadget::<F, E>(group.depth_commit(), group.log_basis_outer());
-    let witness_gadget = extension_gadget::<F, E>(group.depth_witness(), group.log_basis_inner());
     let (outer_subcolumns, _) =
         SetupProjectionGeometry::native_role_subcolumn_counts(group.role_dims())?;
     let opening_subcolumns = group.opening_subcolumns();
-    let opening_functionals =
-        embedded_terminal_functionals(d_equality, d_a, opening_subcolumns, alpha)?;
+    let unit = akita_params::OpeningDUnit::new(s, d_equality.len())?;
+    if unit.ring_elements != opening_subcolumns || group.num_live_blocks() == 0 {
+        return Err(AkitaError::InvalidProof);
+    }
+    // A D unit either spreads one partial over several D subcolumns or
+    // holds several s-wide partials. Each block has its own kernel in S.
+    let opening_functionals = if unit.slots == 1 {
+        embedded_terminal_functionals(d_equality, s, opening_subcolumns, alpha)?
+    } else {
+        d_equality
+            .chunks_exact(s)
+            .map(|slot| terminal_residue_kernel(slot, alpha))
+            .collect::<Result<_, _>>()?
+    };
     let commitment_functionals =
         embedded_terminal_functionals(b_equality, d_a, outer_subcolumns, alpha)?;
     let e_stride = checked::product([opening_subcolumns, group.depth_open()])
@@ -172,8 +187,8 @@ where
         .n_a()
         .checked_mul(t_row_stride)
         .ok_or_else(|| AkitaError::InvalidSetup("structured T stride overflow".into()))?;
-    let expected_e = block_claims
-        .checked_mul(e_stride)
+    let units_per_claim = unit.chunk_units(group.num_live_blocks());
+    let expected_e = checked::product([group.num_claims(), units_per_claim, e_stride])
         .ok_or(AkitaError::InvalidProof)?;
     let expected_t = block_claims
         .checked_mul(t_stride)
@@ -184,10 +199,10 @@ where
         .ok_or(AkitaError::InvalidProof)?;
     // The column tables end with any hiding-randomness columns, which
     // carry only setup terms and no structured term.
-    let e_randomness = group.d_column_len() - group.d_col_range().len();
-    let t_randomness = group.physical_b().column_len()? - group.physical_b().logical_input_width();
-    if weights.e.len() != expected_e + e_randomness
-        || weights.t.len() != expected_t + t_randomness
+    if expected_e != group.d_col_range().len()
+        || expected_t != group.physical_b().logical_input_width()
+        || weights.e.len() != group.d_column_len()
+        || weights.t.len() != group.physical_b().column_len()?
         || weights.z.len() != expected_z
         || group.a_row_weights().len() != group.n_a()
     {
@@ -196,15 +211,36 @@ where
 
     let mut commitment_multipliers = vec![E::zero(); commitment_functionals.len()];
     let mut et = E::zero();
-    for (block_claim, challenge) in challenges.as_slice().iter().enumerate() {
-        let challenge = ValidatedSparseChallenge::new(challenge, d_a)?;
-        let e_start = block_claim
-            .checked_mul(e_stride)
+    for (block_claim, (ambient, native)) in challenges
+        .as_slice()
+        .iter()
+        .zip(canonical.as_slice())
+        .enumerate()
+    {
+        let challenge = ValidatedSparseChallenge::new(ambient, d_a)?;
+        let subring;
+        let e_challenge = match opening {
+            OpeningFamily::EvaluationTrace(_) => &challenge,
+            OpeningFamily::SubringCoefficientPacking(_) => {
+                subring = ValidatedSparseChallenge::new(native, s)?;
+                &subring
+            }
+        };
+        let claim = block_claim / group.num_live_blocks();
+        let block = block_claim % group.num_live_blocks();
+        let e_start = checked::mul_add(claim, units_per_claim, block / unit.slots)
+            .and_then(|index| index.checked_mul(e_stride))
             .ok_or(AkitaError::InvalidProof)?;
         let e_weights = checked_slice(&weights.e, e_start, e_stride, "reduced structured E")?;
         let mut e = E::zero();
-        for (subcolumn, functional) in opening_functionals.iter().enumerate() {
-            let multiplier = challenge.evaluate(functional)?;
+        let functionals = checked_slice(
+            &opening_functionals,
+            block % unit.slots,
+            opening_subcolumns,
+            "reduced opening functionals",
+        )?;
+        for (subcolumn, functional) in functionals.iter().enumerate() {
+            let multiplier = e_challenge.evaluate(functional)?;
             let digit_start = subcolumn
                 .checked_mul(group.depth_open())
                 .ok_or(AkitaError::InvalidProof)?;
@@ -258,6 +294,11 @@ where
         et += group.consistency_weight() * e + t;
     }
 
+    // Packing Z uses the collapsed Stage 2 tensor at the opening point.
+    let OpeningFamily::EvaluationTrace(opening_multiplier) = opening else {
+        return Ok(et);
+    };
+    let witness_gadget = extension_gadget::<F, E>(group.depth_witness(), group.log_basis_inner());
     let mut z = E::zero();
     for position in 0..group.num_positions_per_block() {
         let start = position

@@ -59,12 +59,6 @@ where
                 params.inner_commit_matrix_params().ring_dimension(),
                 challenge_subring_dimension,
             )?;
-            if family.config() != geometry.fold_challenge_config() {
-                return Err(AkitaError::InvalidSetup(
-                    "coefficient-packing challenge config is not the audited production family"
-                        .into(),
-                ));
-            }
             Some(geometry)
         }
     };
@@ -75,8 +69,12 @@ where
     };
     Ok(Some(match packing {
         None => OpeningFamily::EvaluationTrace(challenges),
-        Some(geometry) => OpeningFamily::SubringCoefficientPacking(
-            CoefficientPackingChallenges::new(geometry, challenges)?,
-        ),
+        Some(geometry) => {
+            OpeningFamily::SubringCoefficientPacking(CoefficientPackingChallenges::new(
+                params.inner_commit_matrix_params().security_route().into(),
+                geometry,
+                challenges,
+            )?)
+        }
     }))
 }

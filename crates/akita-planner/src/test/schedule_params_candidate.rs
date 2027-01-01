@@ -268,7 +268,7 @@ fn response_model_keeps_one_split_per_fold_work_size() {
                 let layout = candidate
                     .opening_layout_for_final_group(candidate.group())
                     .unwrap();
-                akita_params::fold_challenge_runs(0, candidate, &layout)
+                akita_params::fold_challenge_runs(3, candidate, &layout)
                     .unwrap()
                     .0
                     .nonce_bits()
@@ -792,7 +792,7 @@ fn root_packing_candidates_use_adversarial_linf_and_exact_d_width() {
     assert!(mixed_products.iter().all(|product| product.len() == 2));
 
     let packing_method = |opening: PlannerOpeningCandidate| match opening {
-        PlannerOpeningCandidate::SubringCoefficientPacking { geometry } => {
+        PlannerOpeningCandidate::SubringCoefficientPacking { geometry, .. } => {
             OpeningMethod::SubringCoefficientPacking {
                 challenge_subring_dimension: geometry.challenge_subring_dimension(),
             }
@@ -979,9 +979,8 @@ fn guided_root_slice_survives_grouped_local_pruning() {
     for position_index_bits in 1..reduced_vars {
         for outer_slice_count in akita_params::CommitmentSliceCount::ALL {
             let guide = CandidateLayoutGuide {
-                position_index_bits,
-                outer_slice_count,
-                inner_route: CandidateInnerRoute::Linf,
+                split: Some((position_index_bits, outer_slice_count)),
+                inner_route: PackingChallengeRoute::Linf,
                 setup_prefix: None,
             };
             let guided = derive(Some(guide)).expect("guided grouped root candidate");

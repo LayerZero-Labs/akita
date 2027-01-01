@@ -540,10 +540,9 @@ fn compact_affine_e_relation_handles_the_production_fp128_root_stride() {
         physical_field_len: 1usize << point.len(),
         coefficient_weights: coefficient_weights.clone().into(),
         direct_opening_point: Arc::from([]),
-        packing_z_points: Vec::new(),
+        packing_z_branches: Vec::new(),
         affine_relation_families: vec![family],
         quotient_families: Vec::new(),
-        packing_z_families: Vec::new(),
     };
 
     let coefficient_evaluation = coefficient_weights.iter().enumerate().fold(
@@ -604,10 +603,9 @@ fn affine_coefficient_length_is_checked_before_the_contraction_cache() {
         physical_field_len: 1usize << point.len(),
         coefficient_weights: scalar_powers(Extension::from_u64(5), 8).into(),
         direct_opening_point: Arc::from([]),
-        packing_z_points: Vec::new(),
+        packing_z_branches: Vec::new(),
         affine_relation_families: families,
         quotient_families: Vec::new(),
-        packing_z_families: Vec::new(),
     };
     compact(vec![family(2)])
         .evaluate_relation_at_point(&point)
@@ -615,4 +613,54 @@ fn affine_coefficient_length_is_checked_before_the_contraction_cache() {
     assert!(compact(vec![family(2), family(6)])
         .evaluate_relation_at_point(&point)
         .is_err());
+}
+
+#[test]
+fn reduced_packing_verifier_matches_dense_consistency_row() {
+    use crate::relation::{prepare_relation_matrix_evaluator, RingSwitchReplay};
+    use jolt_field::MulBaseUnreduced;
+    fn check<B: Field + CanonicalEncoding, X: FpExtEncoding<B> + MulBaseUnreduced<B>>(
+        profile: SisModulusProfileId,
+    ) {
+        for (case, setup, alpha) in CoefficientPackingFixture::<B, X>::reduced_cases(profile) {
+            let points = [(0, &case.prepared_point)];
+            let compact = prepare_coefficient_packing_verifier_batch_semantics(batch_inputs(
+                &case, &points, alpha,
+            ))
+            .unwrap();
+            let factors = compact.groups()[0].compact_factors();
+            let batch =
+                prepare_coefficient_packing_batch_semantics(batch_inputs(&case, &points, alpha))
+                    .unwrap();
+            let group = &batch.groups()[0];
+            let padded_len = case.relation_plan.digit_witness_domain().domain_len();
+            let replay = RingSwitchReplay {
+                setup: &setup,
+                relation: &case.relation,
+                row_coefficients: &case.claim_coefficients,
+                lp: &case.params,
+                opening_source_len: padded_len / group.d_d(),
+                opening_ring_dim: group.d_d(),
+            };
+            let evaluator =
+                prepare_relation_matrix_evaluator(&replay, alpha, &case.tau1, None).unwrap();
+            let point: Vec<_> = (0..padded_len.trailing_zeros())
+                .map(|i| genuine_extension::<B, X>(100 + u64::from(i)))
+                .collect();
+            let mut e = group.dense_reduced_e::<B>(alpha);
+            e.resize(padded_len, X::zero());
+            let stage2 = materialize_stage2::<B, X>(group, alpha, padded_len);
+            assert_eq!(
+                evaluator.eval_flat_at_point(&point, &setup, alpha).unwrap()
+                    + factors.evaluate_relation_at_point(&point).unwrap(),
+                multilinear_eval(&e, &point).unwrap()
+            );
+            assert_eq!(
+                factors.evaluate_stage2_at_point(&point).unwrap(),
+                multilinear_eval(&stage2, &point).unwrap()
+            );
+        }
+    }
+    check::<Prime32Offset99, FpExt4<Prime32Offset99>>(SisModulusProfileId::Q32Offset99);
+    check::<F, E>(SisModulusProfileId::Q64Offset59);
 }

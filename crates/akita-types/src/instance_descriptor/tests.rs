@@ -268,7 +268,7 @@ fn grinding_binding_has_the_exact_dedicated_descriptor_position() {
         .grinding
         .serialize_uncompressed(&mut grinding_bytes)
         .expect("serialize grinding binding");
-    assert_eq!(descriptor.version, 8);
+    assert_eq!(descriptor.version, 9);
     assert_eq!(
         &bytes[offset..offset + grinding_bytes.len()],
         grinding_bytes
@@ -318,7 +318,7 @@ fn call_section_rejects_mismatched_polynomial_count_before_allocation() {
     ));
 }
 
-/// Version 8 is word aligned: every scalar is one `u64` word, so the whole
+/// Version 9 is word aligned: every scalar is one `u64` word, so the whole
 /// descriptor and each section are whole words, and a word that its field
 /// cannot hold is rejected rather than truncated.
 #[test]
@@ -327,7 +327,7 @@ fn descriptor_is_word_aligned_and_rejects_noncanonical_words() {
     let bytes = descriptor.canonical_bytes().expect("serialize descriptor");
     assert_eq!(bytes.len() % WORD_BYTES, 0);
     assert_eq!(bytes.len(), descriptor.uncompressed_size());
-    assert_eq!(bytes[..WORD_BYTES], 8u64.to_le_bytes());
+    assert_eq!(bytes[..WORD_BYTES], 9u64.to_le_bytes());
     for size in [
         descriptor.algebra.uncompressed_size(),
         descriptor.setup.uncompressed_size(),

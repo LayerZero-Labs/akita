@@ -297,12 +297,31 @@ each compression map. Fixed coefficient-recomposition terms keep the source
 positions defined by the payload relation. They do not change into ring
 embeddings between these dimensions.
 
-`SubringCoefficientPacking` has a separate consistency geometry. Its logical
-relation is in $S=F[U]/(U^s+1)$ for every extension degree. Quotient
-lifting uses the factor $\alpha^s+1$ and one plane of $s$ base-field
-coefficients. The [packing derivation](./root-fold-ring-switch.md#the-packing-consistency-quotient)
-explains how its E/Q terms and folded-source term jointly realize that one
-claim.
+For `SubringCoefficientPacking`, the consistency row lives in the subring
+$S=F[Y]/(Y^s+1)$. The [packing derivation](./root-fold-ring-switch.md#the-packing-consistency-quotient)
+gives the identity between the folded partial openings and the partial
+opening of the folded source. Write $c_i$ for the challenge of block and
+claim $i$, $e_i$ for its collapsed partial opening, $Z_{x,a}$ for a slice
+of the folded source, and $L_{x,a}$ for its public opening weight in $S$.
+The residual is
+
+$$
+R = \sum_i c_i e_i - \sum_{x,a} L_{x,a} Z_{x,a} \quad\text{in } S.
+$$
+
+Quotient lifting checks the ordinary products with a quotient for $Y^s+1$.
+Reduced evaluation checks $R(\alpha)=0$ directly. It weights coefficient
+$j$ of $e_i$ by $(c_iY^j \bmod (Y^s+1))(\alpha)$, and coefficient $j$ of
+$Z_{x,a}$ by the negative of the same kernel with multiplier $L_{x,a}$.
+Each digit also receives its recomposition weight. The scalar opening row
+and the consistency row's batching coefficient stay the same.
+
+The same challenge acts in two rings. For $s=64$ and $d_A=128$, the
+consistency kernel wraps at 64 and the A kernel uses $c_i(X^2)$ and wraps
+at 128. The next witness binding fixes all digits before $\alpha$. A nonzero
+reduced consistency residual has degree at most $s-1$, so its chance of
+vanishing is at most $(s-1)/|E|$. The existing `RingSwitchAlpha` grinding
+entry covers degree $2d_{\max}-1$ and $s\le d_A\le d_{\max}$.
 
 ### Batch the rows and hand them to Stage 2
 
@@ -452,9 +471,9 @@ allows in-range filler, subject to all later response checks, as described in
 [alignment coordinates](../security.md#alignment-coordinates).
 Single-chunk folds keep the contiguous, unpadded Z/E/T body.
 
-For coefficient packing, the shared ordinary quotient segment includes the
-consistency-row slot for the digit-decomposed coefficients of
-$Q_{\mathrm{pack}}$. It has no separate method-specific quotient span.
+For packing in quotient-lift mode, the shared quotient segment includes
+one width-$s$ consistency quotient per group and chunk. Reduced packing
+commits only the Z, E, and T digits for each group and chunk.
 The [witness-order page](./opening-points-layout.md#witness-order) gives the
 group, chunk, and coefficient order used by both sides.
 
@@ -491,15 +510,11 @@ The [offloading chapter](../setup-offloading.md) explains that handoff.
 The current schedule permits `ReducedEvaluation` only at single-chunk folds
 at level 2 or later. The first two folds and every multi-chunk fold require
 coefficient packing and quotient lift.
-The selected fold and every later nonterminal fold must use `EvaluationTrace`,
-consume no incoming setup prefix, and perform setup evaluation directly.
-Once the schedule switches, it cannot return to quotient lifting. The suffix
-can use raw or compressed payloads, subject to the separate payload rules.
-Coefficient-packing folds remain quotient-lift-only.
-
-These are implementation restrictions. They do not show that other algebraic
-combinations are impossible. The schedule binds the mode before the
-next-witness binding and $\alpha$; the proof carries no extra mode tag or challenge.
+From the cutover on, each nonterminal fold may use either opening method.
+It must consume no incoming setup prefix and evaluate setup directly.
+The suffix cannot return to quotient lifting. It can use raw or compressed
+payloads, subject to the separate payload rules. The schedule binds the
+mode before the next witness commitment and $\alpha$.
 The terminal fold has no ring-relation mode. It checks its clear response
 directly instead of producing another committed witness.
 

@@ -95,6 +95,66 @@ where
     .collect()
 }
 
+/// Force one reduced fold while retaining the config's production candidate
+/// construction and validating the complete schedule before use.
+pub(super) fn forced_reduced_catalog<C: CommitmentConfig>(
+    nv: usize,
+    level: usize,
+    route: akita_challenges::PackingChallengeRoute,
+    opening_method: akita_params::OpeningMethod,
+    d_a: usize,
+) -> TrustedScheduleCatalog<C> {
+    use akita_challenges::PackingChallengeRoute;
+    use akita_config::{policy_of, ValidatedScheduleCatalog};
+    use akita_params::{ChunkedWitnessCfg, GroupCommitPhaseParams, RingRelationMode};
+    use akita_planner::{find_schedule_for_test_relation_mode, TestRelationModeFilter};
+
+    let chunks = ChunkedWitnessCfg::default_non_chunked();
+    let policy = policy_of::<C>(chunks);
+    let group = PolynomialGroupLayout::singleton(nv);
+    let schedule = find_schedule_for_test_relation_mode(
+        &ScheduleLookupKey::single(group),
+        C::committed_source_contract().unwrap(),
+        &[],
+        &policy,
+        C::ring_challenge_config,
+        TestRelationModeFilter::ForceFold {
+            level,
+            opening_method,
+            ring_relation_mode: RingRelationMode::ReducedEvaluation,
+            route,
+            d_a,
+        },
+    )
+    .unwrap_or_else(|error| {
+        panic!(
+            "{} {opening_method:?} d_A={d_a}: {error}",
+            C::schedule_family_name()
+        )
+    })
+    .schedule;
+    let fold = &schedule.recursive_folds[level - 1].params;
+    assert_eq!(fold.opening_method(), opening_method);
+    assert_eq!(fold.d_a(), d_a);
+    assert_eq!(fold.ring_relation_mode, RingRelationMode::ReducedEvaluation);
+    assert_eq!(
+        PackingChallengeRoute::from(fold.inner().matrix.security_route()),
+        route
+    );
+    let profiles = CommittedGroupBatchProfile {
+        final_group: GroupCommitPhaseParams::try_from_params(group, &schedule.root.params).unwrap(),
+        precommitteds: Vec::new(),
+    };
+    let catalog = ValidatedScheduleCatalog::try_new(
+        C::schedule_family_name(),
+        [(profiles, schedule)],
+        &policy,
+        C::ring_challenge_config,
+    )
+    .unwrap();
+    TrustedScheduleCatalog::new(catalog, chunks).unwrap()
+}
+
 #[allow(clippy::type_complexity)]
 pub(super) fn prove_input<'a, Cfg>(
     point: &'a [Cfg::ExtField],

@@ -371,6 +371,18 @@ impl CommittedGroupParams {
                 "opening group count does not match level params".to_string(),
             ));
         }
+        if matches!(
+            self.inner().matrix.security_route(),
+            crate::InnerCommitSecurityRoute::L2 { .. }
+        ) && opening_batch
+            .group_layout(opening_batch.root_final_group_index()?)?
+            .num_polynomials()
+            != self.group().num_polynomials()
+        {
+            return Err(AkitaError::InvalidSetup(
+                "L2 opening arity disagrees with the schedule".into(),
+            ));
+        }
         // The catalog-validation path may carry a placeholder final-group
         // layout. The stored own profile remains authoritative and is validated
         // above; exact layout equality is enforced wherever the batch has a

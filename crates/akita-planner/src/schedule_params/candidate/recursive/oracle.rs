@@ -55,25 +55,24 @@ fn independently_enumerated_l2_candidates(
     relation_domain: RelationSearchDomain,
 ) -> Result<Vec<CommittedGroupParams>, AkitaError> {
     let request = context.request;
-    if request.opening.is_coefficient_packing()
-        || !request.policy.selective_l2_response_model_enabled()
-    {
+    if !request.policy.selective_l2_response_model_enabled() {
         return Ok(Vec::new());
     }
     let Some(source_moment) = context.source_moment else {
         return Ok(Vec::new());
     };
-    let Some(l2_challenge) =
-        akita_challenges::selective_l2_challenge_config(request.dimensions.d_a())
+    let Some((opening, challenge_subring_dimension)) =
+        request.opening.selective_l2(request.dimensions.d_a())
     else {
         return Ok(Vec::new());
     };
+    let l2_challenge = opening.challenge_config();
     let fold_basis = 1usize
         .checked_shl(request.log_basis_open)
         .ok_or_else(|| AkitaError::InvalidSetup("reference L2 fold basis overflow".into()))?;
     let response_l2_sq_cap = source_moment.response_l2_sq_cap(l2_challenge.challenge_l2_sq_max());
     let l2_request = RecursiveCandidateRequest {
-        opening: PlannerOpeningCandidate::evaluation_trace(l2_challenge),
+        opening,
         ..*request
     };
     let l2_context = RecursiveCandidateContext {
@@ -103,7 +102,10 @@ fn independently_enumerated_l2_candidates(
         request.policy,
         SelectiveL2CandidateGeometry {
             fold_level: request.fold_level,
+            num_groups: 1,
             num_claims: 1,
+            has_setup_prefix: false,
+            challenge_subring_dimension,
             num_chunks: context.search.num_chunks,
             inner_width: l2_core.inner_commit_matrix.input_width(),
             ring_dimension: request.dimensions.d_a(),

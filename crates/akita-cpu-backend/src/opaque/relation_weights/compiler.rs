@@ -21,7 +21,8 @@ pub(super) struct RelationWeightCompilation<'a, F: Field, E: Field> {
 pub(super) struct RelationWeightGroupSources<'a, F: Field> {
     group_index: usize,
     pub(super) challenges: &'a akita_challenges::Challenges,
-    pub(super) opening: OpeningFamily<&'a RingMultiplierOpeningPoint<F>, ()>,
+    pub(super) opening:
+        OpeningFamily<&'a RingMultiplierOpeningPoint<F>, &'a akita_challenges::Challenges>,
 }
 
 impl<'a, F, E> RelationWeightCompilation<'a, F, E>
@@ -76,15 +77,9 @@ where
                     witness_layout.relation_quotient_layout(),
                     RelationQuotientLayout::ReducedEvaluation
                 ) || !witness_layout.r_rows().is_empty()
-                    || (0..opening_batch.num_groups()).any(|group| {
-                        !matches!(
-                            relation_geometry.group_opening_method(group),
-                            Ok(OpeningMethod::EvaluationTrace)
-                        )
-                    })
                 {
                     return Err(AkitaError::Internal(
-                        "reduced relation requires a quotient-free evaluation-trace layout".into(),
+                        "reduced relation requires a quotient-free layout".into(),
                     ));
                 }
             }
@@ -146,6 +141,7 @@ where
                     ),
                     RingRelationGroupOpeningView::SubringCoefficientPacking {
                         ambient_a_challenges,
+                        canonical_subring_challenges,
                         ..
                     } if matches!(
                         group.opening_method,
@@ -154,7 +150,7 @@ where
                     {
                         (
                             ambient_a_challenges,
-                            OpeningFamily::SubringCoefficientPacking(()),
+                            OpeningFamily::SubringCoefficientPacking(canonical_subring_challenges),
                         )
                     }
                     _ => {

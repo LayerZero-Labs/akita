@@ -111,14 +111,14 @@ fn tags_are_the_padded_protocol_names() {
         assert_eq!(&tag[..name.len()], name.as_bytes());
         assert!(tag[name.len()..].iter().all(|&byte| byte == 0));
     };
-    assert_eq!(PROTOCOL_VERSION, 10);
+    assert_eq!(PROTOCOL_VERSION, 11);
     padded(
         &PROTOCOL_TAG,
         &format!("akita-pcs/transcript/v{PROTOCOL_VERSION}/{digest}"),
     );
-    padded(&STANDALONE_SESSION_TAG, "akita-pcs/standalone-session/v10");
-    padded(&COMMITMENT_DIGEST_TAG, "akita-pcs/commitment-digest/v10");
-    padded(&CONTEXT_DOMAIN, "akita-pcs/native-context/v10");
+    padded(&STANDALONE_SESSION_TAG, "akita-pcs/standalone-session/v11");
+    padded(&COMMITMENT_DIGEST_TAG, "akita-pcs/commitment-digest/v11");
+    padded(&CONTEXT_DOMAIN, "akita-pcs/native-context/v11");
 }
 
 /// The standalone session and an embedding caller's session reach different
@@ -479,13 +479,13 @@ fn transcript_has_a_known_answer() {
     // The protocol tag names the digest hash, so it changes every output.
     #[cfg(feature = "transcript-blake2b")]
     let expected = match DIGEST_HASH {
-        DigestHash::Sha3_256 => "[FpExt4 { coeffs: [Fp32(631817099), Fp32(3695698433), Fp32(2686799905), Fp32(1813672709)] }, FpExt4 { coeffs: [Fp32(3233161886), Fp32(2341454666), Fp32(1826314142), Fp32(554834321)] }] [239, 114, 129, 60, 19, 88, 122, 18, 156, 39, 49, 99, 228, 198, 179, 5, 57, 245, 98, 193, 235, 62, 185, 93, 45, 166, 74, 56, 225, 165, 134, 37]",
-        DigestHash::Keccak256 => "[FpExt4 { coeffs: [Fp32(1822223097), Fp32(1643160332), Fp32(2036411596), Fp32(1983704009)] }, FpExt4 { coeffs: [Fp32(3839447157), Fp32(408171810), Fp32(2922736946), Fp32(2960235533)] }] [229, 246, 236, 37, 111, 253, 81, 213, 196, 113, 184, 117, 36, 154, 152, 192, 125, 248, 180, 33, 38, 49, 52, 132, 151, 119, 62, 70, 37, 78, 33, 255]",
+        DigestHash::Sha3_256 => "[FpExt4 { coeffs: [Fp32(1415818142), Fp32(893264656), Fp32(2402812391), Fp32(3189755555)] }, FpExt4 { coeffs: [Fp32(2661720413), Fp32(2194228101), Fp32(1266709038), Fp32(2124489801)] }] [225, 201, 128, 137, 38, 39, 22, 66, 61, 163, 220, 225, 47, 242, 123, 144, 225, 113, 0, 78, 158, 65, 134, 92, 43, 52, 94, 64, 145, 155, 48, 254]",
+        DigestHash::Keccak256 => "[FpExt4 { coeffs: [Fp32(1673652496), Fp32(1584935854), Fp32(1601698583), Fp32(116194643)] }, FpExt4 { coeffs: [Fp32(4289915273), Fp32(672438590), Fp32(371321402), Fp32(1404827333)] }] [180, 141, 207, 158, 69, 220, 77, 187, 243, 2, 139, 48, 157, 251, 211, 98, 203, 99, 45, 80, 46, 132, 132, 252, 236, 158, 12, 227, 200, 209, 20, 255]",
     };
     #[cfg(feature = "transcript-keccak")]
     let expected = match DIGEST_HASH {
-        DigestHash::Sha3_256 => "[FpExt4 { coeffs: [Fp32(3474100038), Fp32(3545083920), Fp32(3354676806), Fp32(1979818813)] }, FpExt4 { coeffs: [Fp32(4129424577), Fp32(2255676453), Fp32(1094375674), Fp32(2663765737)] }] [145, 215, 38, 131, 80, 177, 116, 50, 211, 142, 83, 242, 230, 77, 41, 161, 166, 254, 180, 11, 61, 141, 179, 159, 233, 109, 130, 148, 20, 231, 121, 153]",
-        DigestHash::Keccak256 => "[FpExt4 { coeffs: [Fp32(4198753424), Fp32(1066241358), Fp32(2738774158), Fp32(561231771)] }, FpExt4 { coeffs: [Fp32(1916915089), Fp32(627924675), Fp32(2239269057), Fp32(4193155884)] }] [88, 105, 132, 224, 149, 162, 163, 254, 177, 6, 192, 77, 20, 109, 230, 39, 148, 176, 71, 138, 35, 112, 36, 232, 5, 209, 97, 200, 201, 241, 134, 210]",
+        DigestHash::Sha3_256 => "[FpExt4 { coeffs: [Fp32(1244338634), Fp32(408331849), Fp32(4119731578), Fp32(2014506836)] }, FpExt4 { coeffs: [Fp32(2250868741), Fp32(4213925539), Fp32(2308841604), Fp32(3530263199)] }] [96, 215, 251, 173, 125, 39, 237, 65, 191, 91, 100, 181, 50, 224, 109, 34, 10, 78, 47, 152, 68, 17, 237, 236, 58, 10, 143, 4, 88, 228, 59, 145]",
+        DigestHash::Keccak256 => "[FpExt4 { coeffs: [Fp32(3718600090), Fp32(264908752), Fp32(388201809), Fp32(1467081986)] }, FpExt4 { coeffs: [Fp32(328360175), Fp32(2997266786), Fp32(1682136271), Fp32(2141874222)] }] [221, 47, 250, 56, 14, 58, 56, 166, 87, 158, 115, 122, 72, 6, 24, 7, 160, 29, 196, 239, 200, 188, 27, 69, 194, 245, 31, 141, 93, 116, 63, 64]",
     };
     assert_eq!(rendered, expected);
 }
@@ -495,9 +495,9 @@ fn commitment_digest_has_a_known_answer() {
     let digest = CommitmentDigest::of_canonical_bytes(b"kat/commitment");
     let rendered = format!("{:?}", digest.as_bytes());
     #[cfg(not(feature = "keccak256-digests"))]
-    let expected = "[253, 121, 87, 75, 81, 213, 84, 46, 185, 235, 248, 169, 139, 92, 232, 218, 123, 34, 211, 242, 145, 245, 161, 35, 7, 166, 11, 118, 241, 160, 31, 74]";
+    let expected = "[222, 80, 43, 60, 240, 52, 16, 245, 142, 137, 133, 71, 222, 129, 38, 218, 50, 28, 247, 80, 184, 137, 70, 206, 123, 72, 50, 220, 14, 252, 147, 161]";
     #[cfg(feature = "keccak256-digests")]
-    let expected = "[225, 169, 188, 139, 206, 93, 8, 26, 85, 90, 64, 69, 17, 236, 231, 19, 213, 238, 36, 5, 21, 8, 28, 154, 6, 206, 7, 142, 4, 252, 49, 18]";
+    let expected = "[37, 220, 131, 106, 88, 59, 116, 218, 156, 249, 134, 235, 189, 247, 128, 34, 67, 183, 71, 247, 68, 71, 37, 218, 207, 171, 249, 60, 42, 207, 194, 104]";
     assert_eq!(rendered, expected);
     assert_ne!(
         digest,

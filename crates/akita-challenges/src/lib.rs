@@ -40,7 +40,8 @@ pub use config::{
 #[cfg(feature = "prover")]
 pub use fold_draw::PreviewFoldDraw;
 pub use fold_draw::{
-    FoldChallengeDrawDomain, FoldChallengeFamily, FoldDraw, ProverFoldDraw, VerifierFoldDraw,
+    FoldChallengeDrawDomain, FoldChallengeFamily, FoldDraw, PackingChallengeRoute, ProverFoldDraw,
+    VerifierFoldDraw,
 };
 pub use sampler::{
     sample_challenge_ct, sample_challenge_ct_counted, sample_indexed_challenges_from_seed,

@@ -248,9 +248,10 @@ fn audit_committed_params(
         ));
     }
     validate_role_dims(params.role_dims())?;
-    params
-        .fold_challenge_config()
-        .validate_for_ring_dim(params.d_a())
+    let family = params.own_group().fold_challenge_family()?;
+    family
+        .config()
+        .validate_for_ring_dim(family.ring_d())
         .map_err(|message| invalid(label, message))?;
     audit_inner_matrix(label, &params.inner().matrix, policy)?;
     audit_outer_matrix(label, &params.outer().matrix, policy)?;
@@ -340,7 +341,15 @@ fn audit_committed_params(
                 policy,
                 SelectiveL2CandidateGeometry {
                     fold_level,
-                    num_claims,
+                    num_groups: params.groups().len(),
+                    has_setup_prefix: params.setup_prefix().is_some(),
+                    challenge_subring_dimension: match family.domain() {
+                        akita_challenges::FoldChallengeDrawDomain::EvaluationTrace => None,
+                        akita_challenges::FoldChallengeDrawDomain::SubringCoefficientPacking {
+                            challenge_subring_dimension,
+                        } => Some(challenge_subring_dimension),
+                    },
+                    num_claims: params.opening_polynomial_count()?,
                     num_chunks: params.witness_chunk.num_chunks,
                     inner_width: expected_a_width,
                     ring_dimension: dims.d_a(),
@@ -488,6 +497,9 @@ fn audit_terminal(
             policy,
             SelectiveL2CandidateGeometry {
                 fold_level: model_state.fold_level,
+                num_groups: 1,
+                has_setup_prefix: false,
+                challenge_subring_dimension: None,
                 num_claims: 1,
                 num_chunks: 1,
                 inner_width: expected_width,
@@ -663,6 +675,9 @@ mod tests {
             policy,
             SelectiveL2CandidateGeometry {
                 fold_level: 3,
+                num_groups: 1,
+                has_setup_prefix: false,
+                challenge_subring_dimension: None,
                 num_claims: 1,
                 num_chunks: 1,
                 inner_width: INNER_WIDTH,

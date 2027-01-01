@@ -14,7 +14,12 @@ use akita_params::{InnerCommitMatrixParams, PhysicalL2NormProofShape, SisMatrixR
 #[derive(Clone, Copy, Debug)]
 pub struct SelectiveL2CandidateGeometry<'a> {
     pub fold_level: usize,
+    pub num_groups: usize,
+    /// Total polynomial count across this occurrence.
     pub num_claims: usize,
+    pub has_setup_prefix: bool,
+    /// Packing draws in this subring. Evaluation trace draws at ring_dimension.
+    pub challenge_subring_dimension: Option<usize>,
     pub num_chunks: usize,
     pub inner_width: usize,
     pub ring_dimension: usize,
@@ -35,15 +40,43 @@ pub fn selective_l2_inner_matrix(
     policy: &PlannerPolicy,
     geometry: SelectiveL2CandidateGeometry<'_>,
 ) -> Result<Option<InnerCommitMatrixParams>, AkitaError> {
-    // Basis 8 and above use the same L2 collision and norm-proof contract.
-    // Smaller response bases are outside the generated schedule domain.
-    if geometry.fold_level < 3
-        || geometry.num_claims != 1
-        || geometry.num_chunks != 1
-        || geometry.fold_basis < 8
-    {
+    if !akita_params::selective_l2_eligible(
+        geometry.fold_level,
+        geometry.num_groups,
+        geometry.num_claims,
+        geometry.num_chunks,
+        geometry.has_setup_prefix,
+        geometry.fold_basis,
+    ) {
         return Ok(None);
     }
+    let challenge_mass = match geometry.challenge_subring_dimension {
+        Some(s) => {
+            let Ok(family) = akita_challenges::FoldChallengeFamily::for_packing_route(
+                s,
+                akita_challenges::PackingChallengeRoute::L2,
+            ) else {
+                return Ok(None);
+            };
+            if !geometry.ring_dimension.is_multiple_of(s)
+                || family.config() != *geometry.fold_challenge_config
+            {
+                return Ok(None);
+            }
+            let Some(filter) = family.rejection() else {
+                return Ok(None);
+            };
+            u128::from(filter.threshold)
+        }
+        None => akita_challenges::selective_l2_operator_norm_rejection(
+            geometry.ring_dimension,
+            geometry.fold_challenge_config,
+        )
+        .map_or_else(
+            || FoldChallengeNorms::new(geometry.fold_challenge_config).l1_norm,
+            |rejection| u128::from(rejection.threshold),
+        ),
+    };
     let physical_response_len = geometry
         .inner_width
         .checked_mul(geometry.ring_dimension)
@@ -60,14 +93,6 @@ pub fn selective_l2_inner_matrix(
             geometry.fold_digit_count,
         )?,
     };
-    let challenge_mass = akita_challenges::selective_l2_operator_norm_rejection(
-        geometry.ring_dimension,
-        geometry.fold_challenge_config,
-    )
-    .map_or_else(
-        || FoldChallengeNorms::new(geometry.fold_challenge_config).l1_norm,
-        |rejection| u128::from(rejection.threshold),
-    );
     let collision_l2_sq =
         role_a_collision_l2_sq_for_response_bound(challenge_mass, response_l2_sq_cap)
             .ok_or_else(|| AkitaError::InvalidSetup("L2 collision bound overflow".into()))?;
@@ -191,6 +216,9 @@ mod tests {
             &policy,
             SelectiveL2CandidateGeometry {
                 fold_level: 3,
+                num_groups: 1,
+                has_setup_prefix: false,
+                challenge_subring_dimension: None,
                 num_claims: 1,
                 num_chunks: 1,
                 inner_width: INNER_WIDTH,
@@ -244,23 +272,24 @@ mod tests {
             recursive_setup_planning: false,
         };
         let challenge = akita_challenges::D128_SELECTIVE_L2_CHALLENGE_CONFIG;
-        let basis_eight = selective_l2_inner_matrix(
-            &policy,
-            SelectiveL2CandidateGeometry {
-                fold_level: 3,
-                num_claims: 1,
-                num_chunks: 1,
-                inner_width: INNER_WIDTH,
-                ring_dimension: RING_DIMENSION,
-                fold_basis: 8,
-                fold_digit_count: 4,
-                fold_challenge_config: &challenge,
-                response_l2_sq_cap: Some(RESPONSE_CAP),
-                norm_proof_shape: None,
-            },
-        )
-        .expect("basis-eight eligibility check")
-        .expect("basis-eight L2 table coverage");
+        let geometry = SelectiveL2CandidateGeometry {
+            fold_level: 3,
+            num_groups: 1,
+            has_setup_prefix: false,
+            challenge_subring_dimension: None,
+            num_claims: 1,
+            num_chunks: 1,
+            inner_width: INNER_WIDTH,
+            ring_dimension: RING_DIMENSION,
+            fold_basis: 8,
+            fold_digit_count: 4,
+            fold_challenge_config: &challenge,
+            response_l2_sq_cap: Some(RESPONSE_CAP),
+            norm_proof_shape: None,
+        };
+        let basis_eight = selective_l2_inner_matrix(&policy, geometry)
+            .expect("basis-eight eligibility check")
+            .expect("basis-eight L2 table coverage");
         assert!(matches!(
             basis_eight.security_route(),
             akita_params::InnerCommitSecurityRoute::L2 { .. }
@@ -269,6 +298,9 @@ mod tests {
             &policy,
             SelectiveL2CandidateGeometry {
                 fold_level: 3,
+                num_groups: 1,
+                has_setup_prefix: false,
+                challenge_subring_dimension: None,
                 num_claims: 1,
                 num_chunks: 1,
                 inner_width: INNER_WIDTH,
@@ -303,5 +335,72 @@ mod tests {
         )
         .expect("L1 collision bound");
         assert!(table_key.collision_l2_sq < l1_collision.next_power_of_two());
+
+        // The same A matrix dimension with a smaller challenge subring
+        // must use the D64 filter, even though D128 is also certified.
+        let packing = SelectiveL2CandidateGeometry {
+            challenge_subring_dimension: Some(64),
+            fold_challenge_config: &akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG,
+            ..geometry
+        };
+        let matrix = selective_l2_inner_matrix(&policy, packing)
+            .unwrap()
+            .unwrap();
+        let akita_params::InnerCommitSecurityRoute::L2 {
+            table_key,
+            norm_proof_shape,
+            ..
+        } = matrix.security_route()
+        else {
+            panic!("expected packing L2 route")
+        };
+        assert_eq!(table_key.ring_dimension, 128);
+        assert_eq!(
+            table_key.collision_l2_sq,
+            role_a_collision_l2_sq_for_response_bound(18, RESPONSE_CAP)
+                .unwrap()
+                .next_power_of_two()
+        );
+        assert_eq!(
+            norm_proof_shape.physical_response_len(),
+            INNER_WIDTH * RING_DIMENSION
+        );
+        for invalid in [
+            SelectiveL2CandidateGeometry {
+                fold_challenge_config: &challenge,
+                ..packing
+            },
+            SelectiveL2CandidateGeometry {
+                fold_level: 2,
+                ..packing
+            },
+            SelectiveL2CandidateGeometry {
+                num_groups: 2,
+                ..packing
+            },
+            SelectiveL2CandidateGeometry {
+                num_claims: 2,
+                ..packing
+            },
+            SelectiveL2CandidateGeometry {
+                num_chunks: 2,
+                ..packing
+            },
+            SelectiveL2CandidateGeometry {
+                has_setup_prefix: true,
+                ..packing
+            },
+            SelectiveL2CandidateGeometry {
+                fold_basis: 4,
+                ..packing
+            },
+        ] {
+            assert!(
+                selective_l2_inner_matrix(&policy, invalid)
+                    .unwrap()
+                    .is_none(),
+                "{invalid:?}"
+            );
+        }
     }
 }

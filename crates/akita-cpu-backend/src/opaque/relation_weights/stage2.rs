@@ -235,27 +235,16 @@ where
             })?;
             RelationWeightDescription::QuotientFactored(weights.into_factorization()?)
         }
-        akita_params::RingRelationMode::ReducedEvaluation => {
-            if request
-                .groups
-                .iter()
-                .any(|group| matches!(group.kind(), OpeningFamily::SubringCoefficientPacking(_)))
-            {
-                return Err(AkitaError::Internal(
-                    "reduced relation mode contains packing opening points".into(),
-                ));
-            }
-            build_reduced_dense_relation_weights(
-                setup,
-                instance,
-                request.alpha,
-                parameters,
-                request.tau1,
-                request.opening_source_len,
-                request.opening_ring_dimension,
-                request.relation_plan,
-            )?
-        }
+        akita_params::RingRelationMode::ReducedEvaluation => build_reduced_dense_relation_weights(
+            setup,
+            instance,
+            request.alpha,
+            parameters,
+            request.tau1,
+            request.opening_source_len,
+            request.opening_ring_dimension,
+            request.relation_plan,
+        )?,
     };
     let linear = if parameters.payload_mode.is_compressed()
         && parameters.ring_relation_mode == akita_params::RingRelationMode::QuotientLift

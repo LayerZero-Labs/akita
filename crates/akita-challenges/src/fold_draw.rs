@@ -22,6 +22,13 @@ pub enum FoldChallengeDrawDomain {
     SubringCoefficientPacking { challenge_subring_dimension: usize },
 }
 
+/// Security route of the A matrix that consumes a packing challenge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PackingChallengeRoute {
+    Linf,
+    L2,
+}
+
 /// The sparse challenge family one fold group draws from: its algebraic
 /// domain, ring dimension, shell and operator-norm policy.
 ///
@@ -34,14 +41,37 @@ pub struct FoldChallengeFamily {
 }
 
 impl FoldChallengeFamily {
-    /// Validate one family.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AkitaError::InvalidInput`] when a coefficient-packing family
-    /// disagrees with its subring dimension or carries an operator-norm
-    /// policy, and [`AkitaError::InvalidSetup`] for an unsupported shell or
-    /// policy.
+    /// Resolve the shell and filter together at the native subring dimension.
+    pub fn for_packing_route(s: usize, route: PackingChallengeRoute) -> Result<Self, AkitaError> {
+        let unsupported = || {
+            AkitaError::InvalidSetup(format!(
+                "no certified {route:?} packing challenge family at dimension {s}"
+            ))
+        };
+        let (config, rejection) = match route {
+            PackingChallengeRoute::Linf => (
+                SparseChallengeConfig::production_for_ring_dim(s).ok_or_else(unsupported)?,
+                None,
+            ),
+            PackingChallengeRoute::L2 => {
+                let config = crate::selective_l2_challenge_config(s).ok_or_else(unsupported)?;
+                let filter = crate::selective_l2_operator_norm_rejection(s, &config)
+                    .ok_or_else(unsupported)?;
+                (config, Some(filter))
+            }
+        };
+        config
+            .validate_for_ring_dim(s)
+            .map_err(|msg| AkitaError::InvalidSetup(msg.into()))?;
+        Ok(Self {
+            domain: FoldChallengeDrawDomain::SubringCoefficientPacking {
+                challenge_subring_dimension: s,
+            },
+            shell: SparseChallengeShell::new(s, &config, rejection)?,
+        })
+    }
+
+    /// Validate an explicit shell and policy against the draw domain.
     pub fn new(
         domain: FoldChallengeDrawDomain,
         ring_d: usize,
@@ -57,11 +87,18 @@ impl FoldChallengeFamily {
                     "coefficient-packing draw dimension mismatch".into(),
                 ));
             }
-            if rejection.is_some() {
+            let route = if rejection.is_some() {
+                PackingChallengeRoute::L2
+            } else {
+                PackingChallengeRoute::Linf
+            };
+            let expected = Self::for_packing_route(ring_d, route)?;
+            if expected.config() != config || expected.rejection() != rejection {
                 return Err(AkitaError::InvalidInput(
-                    "coefficient-packing draws require the L-infinity security route".into(),
+                    "coefficient-packing draw disagrees with the certified family".into(),
                 ));
             }
+            return Ok(expected);
         }
         Ok(Self {
             domain,
@@ -189,6 +226,7 @@ pub trait FoldDraw {
                     num_claims,
                     family.ring_d(),
                     family.config(),
+                    family.rejection(),
                 )
             })
             .transpose()
@@ -370,12 +408,34 @@ mod tests {
         assert_eq!(draw_64.message_lens.len(), 1);
         assert_eq!(draw_128.message_lens.len(), 1);
         assert!(family(packing(64), 128, config_128).is_err());
-        assert!(FoldChallengeFamily::new(
-            packing(64),
-            64,
-            crate::D64_SELECTIVE_L2_CHALLENGE_CONFIG,
-            Some(OperatorNormRejection::D64_SELECTIVE_L2),
-        )
-        .is_err());
+        for s in [64, 128] {
+            let l2 = FoldChallengeFamily::for_packing_route(s, PackingChallengeRoute::L2).unwrap();
+            let linf =
+                FoldChallengeFamily::for_packing_route(s, PackingChallengeRoute::Linf).unwrap();
+            assert_eq!(family(packing(s), s, linf.config()).unwrap(), linf);
+            assert_eq!(
+                FoldChallengeFamily::new(packing(s), s, l2.config(), l2.rejection()).unwrap(),
+                l2
+            );
+            assert_ne!(linf, l2);
+            assert!(linf.rejection().is_none());
+            assert_eq!(
+                l2.rejection().unwrap().threshold,
+                if s == 64 { 18 } else { 13 }
+            );
+            assert!(FoldChallengeFamily::new(
+                packing(s),
+                s,
+                l2.config(),
+                Some(if s == 64 {
+                    OperatorNormRejection::D128_SELECTIVE_L2
+                } else {
+                    OperatorNormRejection::D64_SELECTIVE_L2
+                })
+            )
+            .is_err());
+        }
+        assert!(family(packing(64), 64, crate::D64_SELECTIVE_L2_CHALLENGE_CONFIG).is_err());
+        assert!(FoldChallengeFamily::for_packing_route(256, PackingChallengeRoute::L2).is_err());
     }
 }

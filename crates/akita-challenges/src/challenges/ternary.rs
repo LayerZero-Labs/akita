@@ -46,6 +46,7 @@ impl Challenges {
                     count_pm2: 0,
                 },
             )),
+            sampled_rejection: None,
             embedding_stride: 1,
             materialized: Arc::new(OnceLock::new()),
         })

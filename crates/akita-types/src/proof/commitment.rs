@@ -610,8 +610,8 @@ mod committed_group_tests {
         let rendered = format!("{:?}", group().digest().as_bytes());
         // The digest hash is Jolt's DigestHasher, independent of the sponge.
         let expected = match jolt_transcript::DIGEST_HASH {
-            jolt_transcript::DigestHash::Sha3_256 => "[79, 178, 3, 65, 129, 70, 39, 88, 184, 240, 176, 104, 33, 169, 139, 132, 95, 23, 136, 247, 96, 109, 122, 237, 173, 191, 201, 43, 22, 188, 111, 198]",
-            jolt_transcript::DigestHash::Keccak256 => "[145, 136, 222, 96, 192, 185, 149, 71, 193, 116, 60, 91, 113, 226, 234, 96, 251, 123, 255, 85, 81, 132, 242, 29, 17, 164, 67, 53, 98, 46, 47, 220]",
+            jolt_transcript::DigestHash::Sha3_256 => "[91, 237, 11, 126, 72, 226, 203, 73, 3, 172, 170, 195, 161, 31, 124, 128, 106, 114, 183, 114, 134, 219, 102, 194, 81, 177, 203, 254, 210, 117, 254, 172]",
+            jolt_transcript::DigestHash::Keccak256 => "[182, 55, 22, 125, 38, 156, 184, 158, 36, 177, 247, 216, 185, 124, 204, 196, 2, 118, 62, 33, 224, 112, 228, 42, 71, 185, 82, 139, 143, 197, 44, 28]",
         };
         assert_eq!(rendered, expected);
     }

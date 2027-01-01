@@ -39,32 +39,17 @@ pub(crate) struct RecursiveCandidateRequest<'a> {
     pub(crate) fold_level: usize,
     pub(crate) source_moment: Option<crate::response_model::SourceMomentEstimate>,
     pub(crate) relation_traversal_order: RelationTraversalOrder,
-    /// Optional structural replay constraint. Current lengths and security
-    /// ranks are still derived; only the approved split and slicing remain.
+    /// Replay the approved route and any specified split or slicing.
+    /// Candidate construction still derives current lengths and security ranks.
     pub(crate) guide: Option<CandidateLayoutGuide>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct CandidateLayoutGuide {
-    pub(crate) position_index_bits: usize,
-    pub(crate) outer_slice_count: akita_params::CommitmentSliceCount,
-    pub(crate) inner_route: CandidateInnerRoute,
+    /// A route-only guide leaves split and slicing to the ordinary search.
+    pub(crate) split: Option<(usize, akita_params::CommitmentSliceCount)>,
+    pub(crate) inner_route: PackingChallengeRoute,
     pub(crate) setup_prefix: Option<SetupPrefixLayoutGuide>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CandidateInnerRoute {
-    Linf,
-    L2,
-}
-
-impl CandidateInnerRoute {
-    pub(crate) const fn of(route: akita_params::InnerCommitSecurityRoute) -> Self {
-        match route {
-            akita_params::InnerCommitSecurityRoute::Linf(_) => Self::Linf,
-            akita_params::InnerCommitSecurityRoute::L2 { .. } => Self::L2,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -317,7 +302,8 @@ impl RecursiveCandidateContext<'_, '_> {
         for outer_slice_count in akita_params::CommitmentSliceCount::ALL {
             if request
                 .guide
-                .is_some_and(|guide| outer_slice_count != guide.outer_slice_count)
+                .and_then(|guide| guide.split)
+                .is_some_and(|(_, slices)| outer_slice_count != slices)
             {
                 continue;
             }
@@ -449,10 +435,10 @@ impl RecursiveCandidateContext<'_, '_> {
             request.dimensions.d_a(),
             request.dimensions.d_d(),
         )?;
-        let splits = if let Some(guide) = request.guide {
+        let splits = if let Some((position_bits, _)) = request.guide.and_then(|guide| guide.split) {
             search
                 .reduced_vars
-                .checked_sub(guide.position_index_bits)
+                .checked_sub(position_bits)
                 .filter(|&split| split > 0 && split < search.reduced_vars)
                 .into_iter()
                 .collect()
@@ -559,7 +545,8 @@ fn best_linf_candidates_for(
             {
                 return Ok(());
             }
-            let Some(nonce_bytes) = fold_nonce_bytes(&candidate)? else {
+            let Some(nonce_bytes) = fold_nonce_bytes(context.request.fold_level, &candidate)?
+            else {
                 return Ok(());
             };
             best.borrow_mut()
@@ -621,23 +608,39 @@ fn append_selective_l2_candidates(
     }
     if request
         .guide
-        .is_some_and(|guide| guide.inner_route == CandidateInnerRoute::Linf)
+        .is_some_and(|guide| guide.inner_route == PackingChallengeRoute::Linf)
     {
         return Ok(());
     }
-    let (false, Some(source_moment)) = (seeds.is_empty(), search.source_moment) else {
-        return Ok(());
-    };
-    let Some(l2_challenge) = akita_challenges::selective_l2_challenge_config(dimensions.d_a())
-    else {
+    let (Some((_, seed, _)), Some(source_moment)) = (seeds.first(), search.source_moment) else {
         return Ok(());
     };
     let fold_basis = 1usize
         .checked_shl(log_basis_open)
         .ok_or_else(|| AkitaError::InvalidSetup("L2 fold basis overflow".into()))?;
+    // All seeds come from one request and share its opening occurrence.
+    let num_groups = seed.groups().len();
+    let num_claims = seed.opening_polynomial_count()?;
+    let has_setup_prefix = seed.setup_prefix().is_some();
+    if !akita_params::selective_l2_eligible(
+        fold_level,
+        num_groups,
+        num_claims,
+        search.num_chunks,
+        has_setup_prefix,
+        fold_basis,
+    ) {
+        return Ok(());
+    }
+    let Some((opening, challenge_subring_dimension)) =
+        request.opening.selective_l2(dimensions.d_a())
+    else {
+        return Ok(());
+    };
+    let l2_challenge = opening.challenge_config();
     let response_l2_sq_cap = source_moment.response_l2_sq_cap(l2_challenge.challenge_l2_sq_max());
     let l2_request = RecursiveCandidateRequest {
-        opening: PlannerOpeningCandidate::evaluation_trace(l2_challenge),
+        opening,
         ..*request
     };
     let l2_context = RecursiveCandidateContext {
@@ -681,7 +684,10 @@ fn append_selective_l2_candidates(
             policy,
             SelectiveL2CandidateGeometry {
                 fold_level,
-                num_claims: 1,
+                num_groups,
+                num_claims,
+                has_setup_prefix,
+                challenge_subring_dimension,
                 num_chunks: search.num_chunks,
                 inner_width: l2_core.inner_commit_matrix.input_width(),
                 ring_dimension: dimensions.d_a(),
@@ -705,24 +711,17 @@ fn append_selective_l2_candidates(
                 .iter()
                 .any(|linf| linf.outer_slice_count() == candidate.outer_slice_count())
         });
-        for setup_prefix in &search.setup_prefixes {
-            for base_candidate in &base_slices {
-                let params = attach_recursive_setup_prefix(
-                    setup_prefix.as_ref(),
-                    policy.claim_ext_degree,
-                    base_candidate.clone(),
-                )?;
-                if !params.compression_sources_supported()? {
-                    continue;
-                }
-                let Some((_, params, next_witness_len)) =
-                    finalize_recursive_level_candidate(policy, search, params)?
-                else {
-                    continue;
-                };
-                if successor_policy.admits(search.current_witness_len, next_witness_len) {
-                    candidates.push((params, next_witness_len));
-                }
+        for params in base_slices {
+            if !params.compression_sources_supported()? {
+                continue;
+            }
+            let Some((_, params, next_witness_len)) =
+                finalize_recursive_level_candidate(policy, search, params)?
+            else {
+                continue;
+            };
+            if successor_policy.admits(search.current_witness_len, next_witness_len) {
+                candidates.push((params, next_witness_len));
             }
         }
     }
@@ -760,15 +759,13 @@ fn derive_best_fold_candidates(
             }
         }
     }
-    if !request.opening.is_coefficient_packing() {
-        append_selective_l2_candidates(
-            &mut candidates,
-            &best_modeled,
-            &request,
-            &search,
-            SuccessorPolicy::RequireContraction,
-        )?;
-    }
+    append_selective_l2_candidates(
+        &mut candidates,
+        &best_modeled,
+        &request,
+        &search,
+        SuccessorPolicy::RequireContraction,
+    )?;
     Ok(candidates)
 }
 

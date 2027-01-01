@@ -91,11 +91,6 @@ impl RelationCandidateTopology {
         }
     }
 
-    /// Whether this topology admits reduced evaluation.
-    pub const fn is_direct_evaluation_trace(self) -> bool {
-        matches!(self, Self::DirectEvaluationTrace)
-    }
-
     /// Whether this fold consumes a setup prefix.
     pub const fn consumes_setup_prefix(self) -> bool {
         matches!(
@@ -125,7 +120,7 @@ impl RingRelationPhase {
     ) -> &'static [RingRelationMode] {
         let eligible =
             !crate::fold_requires_coefficient_packing(witness_chunk.num_chunks, absolute_level)
-                && topology.is_direct_evaluation_trace();
+                && !topology.consumes_setup_prefix();
         match (self, eligible) {
             (Self::QuotientPrefix, true) => &[
                 RingRelationMode::QuotientLift,
@@ -171,27 +166,32 @@ mod tests {
 
     #[test]
     fn single_chunk_folds_allow_reduced_evaluation_after_the_first_two_folds() {
-        for level in [0, 1] {
+        for topology in [
+            RelationCandidateTopology::DirectEvaluationTrace,
+            RelationCandidateTopology::DirectCoefficientPacking,
+        ] {
+            for level in [0, 1] {
+                assert_eq!(
+                    RingRelationPhase::QuotientPrefix.candidate_modes(
+                        level,
+                        crate::ChunkedWitnessCfg::default_non_chunked(),
+                        topology,
+                    ),
+                    &[RingRelationMode::QuotientLift]
+                );
+            }
             assert_eq!(
                 RingRelationPhase::QuotientPrefix.candidate_modes(
-                    level,
+                    2,
                     crate::ChunkedWitnessCfg::default_non_chunked(),
-                    RelationCandidateTopology::DirectEvaluationTrace,
+                    topology,
                 ),
-                &[RingRelationMode::QuotientLift]
+                &[
+                    RingRelationMode::QuotientLift,
+                    RingRelationMode::ReducedEvaluation
+                ],
             );
         }
-        assert_eq!(
-            RingRelationPhase::QuotientPrefix.candidate_modes(
-                2,
-                crate::ChunkedWitnessCfg::default_non_chunked(),
-                RelationCandidateTopology::DirectEvaluationTrace,
-            ),
-            &[
-                RingRelationMode::QuotientLift,
-                RingRelationMode::ReducedEvaluation
-            ],
-        );
     }
 
     #[test]

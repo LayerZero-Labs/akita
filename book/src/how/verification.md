@@ -157,15 +157,18 @@ quotient spans. Both paths close the same schedule-bound native-ring statement
 and feed the same next-witness opening into the successor. There is no
 proof-controlled mode bit or fallback path.
 
-Schedule validation admits reduced evaluation only as a monotone single-chunk
-suffix after the first two folds and all multi-chunk folds, with
-evaluation-trace openings and direct setup contribution. Folds 0 and 1 require
-coefficient packing and quotient lift even when single-chunk. The reduced suffix rejects packing, incoming setup
-prefixes, deferred Stage 3, and any later return to quotient lifting before
-transcript replay. Raw versus compressed payload and `L∞` versus `L2` response security
-remain independent choices within that admitted suffix.
+Schedule validation admits reduced evaluation only as a single-chunk
+suffix from level 2 or later. Both opening methods support this suffix.
+Each fold evaluates setup directly and consumes no incoming setup prefix.
+The verifier rejects any return to quotient lifting. A reduced packing fold
+checks the consistency kernel at the subring dimension and the A kernel
+at the A-ring dimension.
 
-An L2 fold at D64 or D128 also replays operator norm rejection from the
+For an L2 packing fold, the verifier checks the entire opening occurrence
+before drawing challenges. It requires level 3 or later, one group, one
+polynomial, one chunk, no setup prefix, and a fold basis of at least 8.
+It checks the stored challenge family at subring dimension 64 or 128
+and replays the corresponding operator-norm rejection from the
 transcript. The schedule fixes the sparse challenge family and both the true
 subset threshold and strict integer threshold. A challenge is accepted only
 when the integer interval calculation proves that every spectral magnitude is

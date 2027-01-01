@@ -519,7 +519,7 @@ pub fn find_schedule_for_test_relation_mode(
         policy,
         ring_challenge_config,
         ScheduleSearchOptions {
-            relation_mode_filter: relation_mode_filter.into(),
+            relation_mode_filter,
             ..ScheduleSearchOptions::canonical()
         },
     )

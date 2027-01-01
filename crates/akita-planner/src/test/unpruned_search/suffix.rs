@@ -111,11 +111,6 @@ fn visit_fold_opening(
             state.level,
             policy.witness_chunk_at_level(state.level),
         ) {
-            if fold_opening.opening.is_coefficient_packing()
-                && relation_transition.mode.is_reduced_evaluation()
-            {
-                continue;
-            }
             let request = RecursiveCandidateRequest {
                 input_chunks: Some(state.input_chunks),
                 policy,
@@ -209,9 +204,6 @@ pub(super) fn visit_suffixes(
         return Ok(());
     }
     work.visit_suffix_state()?;
-    if state.level > MAX_ORACLE_RECURSION_DEPTH {
-        return Ok(());
-    }
     let mut frontier = OracleFrontier::default();
     let (min_log_basis, max_log_basis) =
         crate::policy::log_basis_search_range_at_level(ctx.policy, state.level);
@@ -227,6 +219,11 @@ pub(super) fn visit_suffixes(
                 work,
                 &mut frontier,
             )?;
+            // At the depth limit only a terminal can complete a schedule.
+            // A further fold would build a child outside the oracle domain.
+            if state.level == MAX_ORACLE_RECURSION_DEPTH {
+                continue;
+            }
             let mut fold_work = Vec::new();
             if !akita_params::fold_requires_coefficient_packing(
                 ctx.policy.chunks_at_level(state.level),
@@ -234,16 +231,14 @@ pub(super) fn visit_suffixes(
             ) {
                 fold_work.extend(trace_work);
             }
-            if state.relation_state == OracleRelationState::QuotientPrefix {
-                fold_work.extend(
-                    crate::schedule_params::PlannerOpeningCandidate::coefficient_packing_domain(
-                        ctx.policy.claim_ext_degree,
-                        dimensions,
-                    )?
-                    .into_iter()
-                    .map(|opening| (opening, 0)),
-                );
-            }
+            fold_work.extend(
+                crate::schedule_params::PlannerOpeningCandidate::coefficient_packing_domain(
+                    ctx.policy.claim_ext_degree,
+                    dimensions,
+                )?
+                .into_iter()
+                .map(|opening| (opening, 0)),
+            );
             for (opening, _) in fold_work {
                 visit_fold_opening(
                     ctx,

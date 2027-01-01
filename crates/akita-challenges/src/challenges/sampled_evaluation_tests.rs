@@ -22,6 +22,7 @@ fn bounded_sampled_accumulators_match_naive_at_extreme_and_embedded_points() {
                 count_pm1: ones,
                 count_pm2: twos,
             },
+            None,
         )
         .unwrap();
         for alpha in [F::zero(), F::one(), -F::one(), F::from_u64(0xdeadbeef)] {

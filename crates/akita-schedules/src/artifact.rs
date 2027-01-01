@@ -829,27 +829,28 @@ fn validate_schedule_challenge_hooks(
     let validate = |actual: SparseChallengeConfig,
                     method: akita_params::OpeningMethod,
                     ring_dimension: usize,
-                    uses_l2: bool,
+                    route: akita_params::InnerCommitSecurityRoute,
                     position: ScheduleGroupPosition| {
         let expected = match method {
             akita_params::OpeningMethod::SubringCoefficientPacking {
                 challenge_subring_dimension,
-            } => SparseChallengeConfig::production_for_ring_dim(challenge_subring_dimension)
-                .ok_or_else(|| {
-                    AkitaError::InvalidSetup(format!(
-                        "{position} uses unsupported challenge subring D={challenge_subring_dimension}"
-                    ))
-                })?,
-            akita_params::OpeningMethod::EvaluationTrace if uses_l2 => {
-                akita_challenges::selective_l2_challenge_config(ring_dimension).ok_or_else(|| {
-                    AkitaError::InvalidSetup(format!(
+            } => akita_challenges::FoldChallengeFamily::for_packing_route(
+                challenge_subring_dimension,
+                route.into(),
+            )?
+            .config(),
+            akita_params::OpeningMethod::EvaluationTrace
+                if matches!(route, akita_params::InnerCommitSecurityRoute::L2 { .. }) =>
+            {
+                akita_challenges::selective_l2_challenge_config(ring_dimension).ok_or_else(
+                    || {
+                        AkitaError::InvalidSetup(format!(
                         "{position} has no selective L2 challenge config for D={ring_dimension}"
                     ))
-                })?
+                    },
+                )?
             }
-            akita_params::OpeningMethod::EvaluationTrace => {
-                ring_challenge_config(ring_dimension)?
-            }
+            akita_params::OpeningMethod::EvaluationTrace => ring_challenge_config(ring_dimension)?,
         };
         if actual != expected {
             return Err(AkitaError::InvalidSetup(format!(
@@ -866,10 +867,7 @@ fn validate_schedule_challenge_hooks(
             params.fold_challenge_config(),
             params.opening_method(),
             params.inner_commit_matrix_params().ring_dimension(),
-            matches!(
-                params.inner_commit_matrix_params().security_route(),
-                akita_params::InnerCommitSecurityRoute::L2 { .. }
-            ),
+            params.inner_commit_matrix_params().security_route(),
             position,
         ),
         ScheduleGroup::Final {
@@ -878,10 +876,7 @@ fn validate_schedule_challenge_hooks(
             params.fold_challenge_config(),
             params.opening_method(),
             params.d_a(),
-            matches!(
-                params.inner().matrix.security_route(),
-                akita_params::InnerCommitSecurityRoute::L2 { .. }
-            ),
+            params.inner().matrix.security_route(),
             position,
         ),
         ScheduleGroup::Terminal {
@@ -890,10 +885,7 @@ fn validate_schedule_challenge_hooks(
             params.fold_challenge_config,
             akita_params::OpeningMethod::EvaluationTrace,
             params.d_a(),
-            matches!(
-                params.inner.matrix.security_route(),
-                akita_params::InnerCommitSecurityRoute::L2 { .. }
-            ),
+            params.inner.matrix.security_route(),
             position,
         ),
     })

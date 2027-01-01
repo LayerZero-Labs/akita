@@ -721,10 +721,13 @@ impl FoldChallengeCost {
     /// layout, a group's challenge family is invalid, or a group's challenge
     /// message exceeds the message limit.
     pub fn new(
+        level: usize,
         params: &crate::CommittedGroupParams,
         layout: &crate::OpeningClaimsLayout,
     ) -> Result<Self, AkitaError> {
-        let (work, groups) = crate::fold_challenge_runs(0, params, layout)?;
+        let level = u32::try_from(level)
+            .map_err(|_| AkitaError::InvalidSetup("fold level exceeds u32".into()))?;
+        let (work, groups) = crate::fold_challenge_runs(level, params, layout)?;
         Self::from_runs(work, groups)
     }
 

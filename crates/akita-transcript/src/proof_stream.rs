@@ -33,8 +33,8 @@ pub use private::{
 
 /// Proof channel and proof-stream format version, named by [`PROTOCOL_TAG`].
 ///
-/// Version 10 admits every registered packing subring whose dimension
-/// divides the A ring dimension, for every extension degree.
+/// Version 11 admits reduced evaluation and selective L2 challenges for
+/// packing folds at registered subring dimensions that divide the A dimension.
 /// It preserves the following encoding rules.
 ///
 /// - **The challenge codec.** Jolt's pooled rejection codec, within total
@@ -59,12 +59,12 @@ pub use private::{
 /// version and change it when they change: the `OperatorNormRejection`
 /// constants, the pool rates that set a sparse message's length, and the
 /// meaning of the coefficient-packing draw domain.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// Akita protocol tag, absorbed first in every Akita sub-transcript: the
 /// protocol name, [`PROTOCOL_VERSION`] and the digest hash
 /// ([`jolt_transcript::DIGEST_HASH`]), zero-padded to 32 bytes:
-/// `akita-pcs/transcript/v10/sha3`, or `akita-pcs/transcript/v10/keccak` under
+/// `akita-pcs/transcript/v11/sha3`, or `akita-pcs/transcript/v11/keccak` under
 /// `keccak256-digests`.
 ///
 /// Akita absorbs it whether it runs in its own session or inside a caller's.
@@ -72,22 +72,22 @@ pub const PROTOCOL_VERSION: u32 = 10;
 /// verifying under the other. The tag does not name the sponge: a different
 /// sponge is a different hash function and already changes every output.
 pub const PROTOCOL_TAG: [u8; TAG_BYTES] = protocol_tag(match DIGEST_HASH {
-    DigestHash::Sha3_256 => b"akita-pcs/transcript/v10/sha3".as_slice(),
-    DigestHash::Keccak256 => b"akita-pcs/transcript/v10/keccak".as_slice(),
+    DigestHash::Sha3_256 => b"akita-pcs/transcript/v11/sha3".as_slice(),
+    DigestHash::Keccak256 => b"akita-pcs/transcript/v11/keccak".as_slice(),
 });
 
 /// Spongefish session tag of a standalone Akita proof.
 pub const STANDALONE_SESSION_TAG: [u8; TAG_BYTES] =
-    protocol_tag(b"akita-pcs/standalone-session/v10");
+    protocol_tag(b"akita-pcs/standalone-session/v11");
 
 /// Domain tag hashed ahead of a root commitment's canonical bytes.
-pub const COMMITMENT_DIGEST_TAG: [u8; TAG_BYTES] = protocol_tag(b"akita-pcs/commitment-digest/v10");
+pub const COMMITMENT_DIGEST_TAG: [u8; TAG_BYTES] = protocol_tag(b"akita-pcs/commitment-digest/v11");
 
 /// Byte length of a root-commitment digest.
 pub const COMMITMENT_DIGEST_LEN: usize = 32;
 
 /// Domain tag stored in every diagnostic context record.
-pub const CONTEXT_DOMAIN: [u8; 32] = *b"akita-pcs/native-context/v10\0\0\0\0";
+pub const CONTEXT_DOMAIN: [u8; 32] = *b"akita-pcs/native-context/v11\0\0\0\0";
 
 /// Bytes in one transcript word. Every absorb and every squeeze covers whole
 /// words, so a sponge over `u64` lanes reproduces the byte sponge exactly.

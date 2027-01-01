@@ -193,16 +193,11 @@ the transcript challenge, using signed-wrap residue kernels instead of quotient
 witnesses. The choice is independent of raw versus compressed payload and of
 the `L∞` versus `L2` response-security route.
 
-The currently admitted reduced mode is deliberately narrower than its
-algebraic definition. The first two folds and every multi-chunk fold require
-subring packing and quotient lift. At later single-chunk folds, the planner may choose one monotone
-reduced-evaluation suffix, but only for `EvaluationTrace` openings with direct setup contribution. Extension-field roots
-retain packing because their commitments bind canonical coefficients. A reduced
-fold cannot consume an incoming setup prefix, defer the A/B/D setup product to Stage
-3, or switch back to quotient lifting later. These are product-scope admission
-rules, not claims that the excluded combinations are mathematically
-impossible. Runtime schedule validation checks them before proving or
-transcript replay.
+The first two folds and every multi-chunk fold require subring packing
+and quotient lift. At a later single-chunk fold, the planner can start a
+reduced-evaluation suffix with either opening method. Every fold in that
+suffix evaluates setup directly, consumes no setup prefix, and omits the
+quotient. Runtime validation rejects a return to quotient lifting.
 
 The suffix search prices both realizations using their exact witness layouts,
 proof sizes, setup requirements, response models, and successor states. An
@@ -274,13 +269,20 @@ preset may also enable the typed `L2` response model. Every shipped
 fp32, fp64, and fp128 dense and one-hot family enables it. This includes each
 generated multi-chunk and recursive companion.
 
-The planner always retains the universal L infinity candidate. When typed
-moments are available, it also evaluates the modeled L infinity depth. From
-level 3 onward, an enabled family evaluates the same canonical block split with
-an L2 A matrix for response bases 8 and above. The planner keeps an eligible L2
-alternative only when it lowers the A rank. Basis 8 uses the same fused norm and
-range-image leaf as larger bases, with its class-indexed source prepared lazily
-because it has no product-stage prefix.
+The planner retains the universal Linf candidate. From level 3 onward,
+it can propose an L2 A matrix for a single group with one polynomial,
+one chunk, no incoming setup prefix, and a fold basis of at least 8.
+For each selected Linf split and relation mode, it compares the L2 rank
+with the Linf rank computed using the L2 challenge configuration. Only
+a strict improvement qualifies. A guide that specifies L2 can waive this
+rank comparison. All other checks still apply.
+
+For packing, the planner resolves the challenge at the subring dimension
+`s`. Multiplication by the embedded challenge acts separately on each
+coefficient class modulo `d_A / s`, with the same operator norm on each.
+At `s = 64` and `d_A = 128`, the planner therefore uses squared challenge
+mass 75 and threshold 18, while it computes response length, proof shape,
+and SIS rank at dimension 128.
 
 The planner estimates the squared norm of the actual recursive witness. It
 applies the following rules.

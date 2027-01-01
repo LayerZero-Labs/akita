@@ -13,7 +13,7 @@ enum ConsumerOpeningKind<F: Field> {
         e_folded: RingVec<F>,
     },
     CoefficientPacking {
-        partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+        quotient_partials: Option<Vec<crate::opaque::SubringCoefficientPackingPartials<F>>>,
     },
 }
 
@@ -87,18 +87,24 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
         opening_batch: &akita_params::OpeningClaimsLayout,
         geometry: &akita_params::RelationWitnessGeometry,
         group_index: usize,
-        partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+        partials_by_claim: &[crate::opaque::SubringCoefficientPackingPartials<F>],
     ) -> Result<Self, AkitaError> {
         let e_hat = coefficient_packing::materialize_coefficient_packing_d_input::<F, D>(
             level,
             opening_batch,
             geometry,
             group_index,
-            &partials_by_claim,
+            partials_by_claim,
         )?;
         Ok(Self {
             e_hat,
-            kind: ConsumerOpeningKind::CoefficientPacking { partials_by_claim },
+            // Reduced packing binds only the digits. The quotient path alone
+            // needs the partials again after the fold challenges are drawn.
+            kind: ConsumerOpeningKind::CoefficientPacking {
+                quotient_partials: (level.ring_relation_mode
+                    == akita_params::RingRelationMode::QuotientLift)
+                    .then(|| partials_by_claim.to_vec()),
+            },
         })
     }
 
@@ -125,14 +131,18 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
                 role_dims,
             )),
             (
-                ConsumerOpeningKind::CoefficientPacking { partials_by_claim },
+                ConsumerOpeningKind::CoefficientPacking { quotient_partials },
                 akita_types::OpeningFamily::SubringCoefficientPacking(challenges),
             ) => {
-                let product = coefficient_packing::fold_coefficient_packing_group::<F, E>(
-                    challenges.geometry(),
-                    &partials_by_claim,
-                    challenges.canonical(),
-                )?;
+                let product = quotient_partials
+                    .map(|partials| {
+                        coefficient_packing::fold_coefficient_packing_group::<F, E>(
+                            challenges.geometry(),
+                            &partials,
+                            challenges.canonical(),
+                        )
+                    })
+                    .transpose()?;
                 Ok(RingRelationGroupWitness::from_coefficient_packing_parts(
                     fold,
                     self.e_hat,

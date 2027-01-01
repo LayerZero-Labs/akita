@@ -145,6 +145,13 @@ fn accepted_fold_and_terminal_events_preserve_calibration_fields() {
         assert!(event.fields.contains_key("attempts"));
         assert!(event.fields.contains_key("ring_dimension"));
         assert!(event.fields.contains_key("response_coeffs"));
+        let s = required_u128(event, "challenge_subring_dimension");
+        let d = required_u128(event, "ring_dimension");
+        match event.fields["opening_method"].as_str() {
+            "EvaluationTrace" => assert_eq!(s, d),
+            "SubringCoefficientPacking" => assert!(d.is_multiple_of(s)),
+            other => panic!("unknown opening method {other}"),
+        }
     }
     assert!(
         exact_ordinary_source_samples > 0,

@@ -50,6 +50,7 @@ fn removed_quotient_coefficients(
 
 fn opening_policy_signature(
     opening_method: akita_params::OpeningMethod,
+    relation_mode: akita_params::RingRelationMode,
     source_encoding: akita_params::CommittedSourceEncoding,
     extension_degree: usize,
     d_a: usize,
@@ -73,7 +74,11 @@ fn opening_policy_signature(
                 geometry.challenge_subring_dimension(),
                 geometry.subring_embedding_stride(),
                 geometry.partial_base_field_width(),
-                geometry.partial_base_field_width(),
+                if relation_mode.is_reduced_evaluation() {
+                    0
+                } else {
+                    geometry.partial_base_field_width()
+                },
             )
         }
     };
@@ -157,6 +162,7 @@ pub(super) fn catalog_policy_signature(
             relation_mode_signature(params.ring_relation_mode),
             opening_policy_signature(
                 params.opening_method(),
+                params.ring_relation_mode,
                 params.source_encoding,
                 spec.policy.claim_ext_degree,
                 params.d_a(),
@@ -177,6 +183,7 @@ pub(super) fn catalog_policy_signature(
                     ";pre{index}={}",
                     opening_policy_signature(
                         group.opening.opening_method,
+                        params.ring_relation_mode,
                         akita_params::CommittedSourceEncoding::CanonicalCoefficientTable,
                         spec.policy.claim_ext_degree,
                         group.profile.inner.matrix.ring_dimension(),
@@ -195,6 +202,7 @@ pub(super) fn catalog_policy_signature(
                 ";prefix={}",
                 opening_policy_signature(
                     prefix.opening.opening_method,
+                    params.ring_relation_mode,
                     akita_params::CommittedSourceEncoding::CanonicalCoefficientTable,
                     spec.policy.claim_ext_degree,
                     prefix.profile.inner.matrix.ring_dimension(),

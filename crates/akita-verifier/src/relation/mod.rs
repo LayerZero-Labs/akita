@@ -76,7 +76,7 @@ pub(crate) struct QuotientRelationMultipliers<E: Field> {
 #[derive(Clone)]
 pub(crate) struct ReducedRelationMultipliers<E: Field> {
     pub(crate) challenges: Challenges,
-    pub(crate) opening: PreparedRingMultiplier<E>,
+    pub(crate) opening: OpeningFamily<PreparedRingMultiplier<E>, Challenges>,
 }
 
 #[derive(Clone)]
@@ -187,7 +187,7 @@ where
         a_row_start: usize,
         b_row_start: usize,
         challenges: Challenges,
-        opening: OpeningFamily<RingMultiplierOpeningPoint<F>, ()>,
+        opening: OpeningFamily<RingMultiplierOpeningPoint<F>, Challenges>,
     }
 
     let group_inputs = order
@@ -226,9 +226,10 @@ where
                     ring_multiplier_point,
                     ..
                 } => OpeningFamily::EvaluationTrace(ring_multiplier_point.clone()),
-                RingRelationGroupOpeningView::SubringCoefficientPacking { .. } => {
-                    OpeningFamily::SubringCoefficientPacking(())
-                }
+                RingRelationGroupOpeningView::SubringCoefficientPacking {
+                    canonical_subring_challenges,
+                    ..
+                } => OpeningFamily::SubringCoefficientPacking(canonical_subring_challenges.clone()),
             };
             if let OpeningFamily::EvaluationTrace(ring_multiplier_point) = &opening {
                 if ring_multiplier_point.position_len() != num_positions_per_block
@@ -292,7 +293,7 @@ where
                                 OpeningFamily::EvaluationTrace(point) => (0..group.num_positions)
                                     .map(|index| point.eval_position_at::<E>(index, &alpha_pows))
                                     .collect::<Result<Vec<_>, _>>()?,
-                                OpeningFamily::SubringCoefficientPacking(()) => {
+                                OpeningFamily::SubringCoefficientPacking(_) => {
                                     vec![E::zero(); group.num_positions]
                                 }
                             };
@@ -319,13 +320,11 @@ where
                 .into_iter()
                 .map(|group| {
                     let opening = match group.opening {
-                        OpeningFamily::EvaluationTrace(point) => {
-                            point.prepare_functional_multiplier::<E>()
-                        }
-                        OpeningFamily::SubringCoefficientPacking(()) => {
-                            return Err(AkitaError::InvalidSetup(
-                                "reduced relation requires ring-multiplier openings".into(),
-                            ));
+                        OpeningFamily::EvaluationTrace(point) => OpeningFamily::EvaluationTrace(
+                            point.prepare_functional_multiplier::<E>(),
+                        ),
+                        OpeningFamily::SubringCoefficientPacking(canonical) => {
+                            OpeningFamily::SubringCoefficientPacking(canonical)
                         }
                     };
                     Ok(RelationMatrixGroupEvaluator {

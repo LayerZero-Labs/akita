@@ -609,13 +609,13 @@ feature is accepted.
       and at every later multi-chunk fold.
 - [x] Reduced evaluation is accepted at single-chunk folds at level 2 or later,
       when the complete suffix has no setup prefix or outgoing Stage-3 edge and
-      uses direct evaluation trace.
+      uses either opening method.
 - [x] A reduced-evaluation fold with an incoming setup prefix is rejected.
 - [x] A schedule that returns from reduced evaluation to quotient lifting is
       rejected.
 - [x] A schedule that adds an offloaded setup edge after the cutover is
       rejected.
-- [x] A reduced-evaluation coefficient-packing fold is rejected.
+- [x] A reduced packing fold uses the subring consistency kernel without a quotient.
 - [x] Changing only the relation mode changes the effective schedule digest
       and transcript preamble.
 - [x] Prover and verifier reject a proof replayed under the other mode’s
@@ -653,7 +653,7 @@ feature is accepted.
 #### Planner
 
 - [x] The planner may choose no cutover or any eligible single-chunk,
-      direct-evaluation-trace cutover at level 2 or later from the same exact search engine.
+      setup-direct cutover at level 2 or later from the same exact search engine.
 - [x] Every complete candidate contains at most one quotient-to-reduced-evaluation
       transition.
 - [x] A small exhaustive oracle enumerates all `m + 1` monotone cutovers and
@@ -743,7 +743,7 @@ access errors.
 Focused fixtures SHOULD expose both modes under the same public relation even
 when production eligibility would reject the early level. Algebra equivalence
 belongs in the relation engine; schedule eligibility belongs in separate
-tests. End-to-end PCS tests MUST use only single-chunk, direct-evaluation-trace
+tests. End-to-end PCS tests MUST use only single-chunk, setup-direct
 reduced-evaluation suffixes with no incoming setup prefix or outgoing Stage-3
 edge. Folds 0 and 1 and every multi-chunk fold are excluded.
 
@@ -815,7 +815,7 @@ the generic prover loses the current compact rank-one relation table. Early
 folds also contain more lanes and challenges while quotient rows are a smaller
 fraction of the recursive witness. The planner therefore prices each eligible
 single-chunk fold at level 2 or later and may start a setup-direct
-evaluation-trace suffix there. Folds 0 and 1 and every multi-chunk fold remain
+suffix there. Folds 0 and 1 and every multi-chunk fold remain
 ineligible.
 
 ### Independent per-level mode bits
@@ -831,7 +831,7 @@ A fixed threshold is useful for diagnostics and produced the initial
 proof-size preview. It is not a durable planner policy: witness geometry,
 payload compression, L2 availability, and fold count vary by family and row.
 The production planner searches the one cutover under its complete objective,
-while eligibility requires a single-chunk, direct-evaluation-trace suffix at
+while eligibility requires a single-chunk, setup-direct suffix at
 level 2 or later with no incoming setup prefix or outgoing Stage-3 edge.
 
 ### Treat reduced evaluation as a Boolean sizing toggle only
@@ -847,14 +847,12 @@ payload mode and leaves a material quotient tail precisely when commitment
 compression is selected. Compression relations are public-linear ring
 relations too. The implementation therefore covers them.
 
-### Add packing-specific reduced evaluation now
+### Packing consistency
 
-The mathematics applies to the packing consistency relation over its smaller
-modulus and coordinate planes. Current schedules require coefficient packing
-at folds 0 and 1 and every multi-chunk fold, and allow it at later single-chunk
-folds; reduced evaluation
-requires direct evaluation trace. Implementing the combination would expand
-that opening-method boundary. It is deferred.
+A reduced packing fold evaluates the consistency residual in its native
+subring. The public weights apply the signed wrap to both products before
+evaluation. The fold keeps the scalar opening row and omits the consistency
+quotient.
 
 ### Force setup offloading and use rank-two Stage 3
 

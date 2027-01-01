@@ -161,7 +161,7 @@ pub struct CoefficientPackingGroupSemantics<'a, E: Field> {
     // Challenges share their immutable storage with the relation. Keep only
     // compact inputs here; CPU consumers evaluate and expand them on demand.
     pub(super) canonical_challenges: Challenges,
-    pub(super) quotient_row: akita_params::witness::WitnessQuotientRowLayout,
+    pub(super) quotient_row: Option<akita_params::witness::WitnessQuotientRowLayout>,
     pub(super) quotient_gadget: Vec<E>,
     pub(super) denominator: E,
     pub(super) group_index: usize,

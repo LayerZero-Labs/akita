@@ -819,7 +819,7 @@ orchestration cannot inspect or transport it. In the basic setting, its private
 | Field | Mathematical meaning |
 |---|---|
 | `fold` | accepted CPU fold handle retaining the centered response coefficients and its challenges |
-| `folded_opening` | method-selected opening state: the $E_b$ rings for evaluation trace, or the packed fold product for coefficient packing |
+| `folded_opening` | method-selected opening state: the $E_b$ rings for evaluation trace, or the packed fold product for quotient lifting. Reduced packing omits this product |
 | `e_hat` | opening digits $\hat{\mathbf e}$ |
 | `inner_relation` | retained semantic inner rows used to reconstruct $\hat{\mathbf t}$ |
 | `role_dims` | native A, B, and D dimensions for the group |

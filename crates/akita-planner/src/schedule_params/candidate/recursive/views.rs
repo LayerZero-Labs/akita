@@ -103,7 +103,7 @@ pub(crate) fn derive_recursive_candidate_views(
                 if !is_terminal && !is_fold {
                     return Ok(());
                 }
-                let nonce_bytes = fold_nonce_bytes(&candidate)?;
+                let nonce_bytes = fold_nonce_bytes(request.fold_level, &candidate)?;
                 if let (true, Some(nonce_bytes)) = (is_terminal, nonce_bytes) {
                     terminal_best.borrow_mut().offer(
                         score,

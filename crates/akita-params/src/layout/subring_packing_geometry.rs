@@ -1,6 +1,5 @@
 //! Checked subring coefficient packing geometry.
 
-use akita_challenges::SparseChallengeConfig;
 use akita_error::{checked, AkitaError};
 
 /// Canonical geometry for one subring coefficient packing opening.
@@ -15,7 +14,6 @@ pub struct SubringCoefficientPackingGeometry {
     challenge_subring_dimension: usize,
     subring_embedding_stride: usize,
     uncollapsed_width: usize,
-    fold_challenge_config: SparseChallengeConfig,
 }
 
 impl SubringCoefficientPackingGeometry {
@@ -24,8 +22,7 @@ impl SubringCoefficientPackingGeometry {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] unless all dimensions are powers of
-    /// two, `s` divides `d_a`, and `s` has a production sparse challenge
-    /// family that passes the existing entropy audit.
+    /// two, `s` divides `d_a`, and `s` is a registered challenge dimension.
     pub fn try_new(
         extension_degree: usize,
         a_ring_dimension: usize,
@@ -57,26 +54,18 @@ impl SubringCoefficientPackingGeometry {
             ));
         }
 
-        let fold_challenge_config = SparseChallengeConfig::production_for_ring_dim(
-            challenge_subring_dimension,
-        )
-        .ok_or_else(|| {
-            AkitaError::InvalidSetup(format!(
-                "challenge subring dimension {challenge_subring_dimension} has no production challenge family"
-            ))
-        })?;
+        if !akita_challenges::PRODUCTION_FOLD_CHALLENGE_RING_DIMS
+            .contains(&challenge_subring_dimension)
+        {
+            return Err(AkitaError::InvalidSetup(
+                "unregistered challenge subring dimension".into(),
+            ));
+        }
         let Some(subring_embedding_stride) =
             checked::exact_div(a_ring_dimension, challenge_subring_dimension)
         else {
             return Ok(None);
         };
-        fold_challenge_config
-            .validate_for_ring_dim(challenge_subring_dimension)
-            .map_err(|reason| {
-                AkitaError::InvalidSetup(format!(
-                    "subring challenge family fails its entropy audit: {reason}"
-                ))
-            })?;
 
         let uncollapsed_width =
             checked::product([extension_degree, challenge_subring_dimension])
@@ -87,7 +76,6 @@ impl SubringCoefficientPackingGeometry {
             challenge_subring_dimension,
             subring_embedding_stride,
             uncollapsed_width,
-            fold_challenge_config,
         }))
     }
 
@@ -125,12 +113,6 @@ impl SubringCoefficientPackingGeometry {
     #[must_use]
     pub const fn uncollapsed_width(self) -> usize {
         self.uncollapsed_width
-    }
-
-    /// Production sparse challenge family fixed by `s`.
-    #[must_use]
-    pub const fn fold_challenge_config(self) -> SparseChallengeConfig {
-        self.fold_challenge_config
     }
 
     /// Flatten `(low_coefficient_index, subring_coefficient_index)` into one A
@@ -251,10 +233,6 @@ mod tests {
                     assert_eq!(geometry.subring_embedding_stride(), rho);
                     assert_eq!(geometry.uncollapsed_width(), k * s);
                     assert_eq!(geometry.partial_base_field_width(), s);
-                    assert_eq!(
-                        Some(geometry.fold_challenge_config()),
-                        SparseChallengeConfig::production_for_ring_dim(s)
-                    );
                 }
             }
         }

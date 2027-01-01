@@ -18,16 +18,12 @@ fn accepts_group_local_packing_subring_dimensions() {
     let s128 = packing_group(128);
     let groups = [
         OpeningExecutionGroup {
-            opening_method: s64.opening_method(),
-            inner_commit_matrix: &s64.inner().matrix,
-            fold_challenge_config: s64.fold_challenge_config(),
+            params: s64.own_group(),
             source_encoding: s64.source_encoding,
             expected_source_encoding: None,
         },
         OpeningExecutionGroup {
-            opening_method: s128.opening_method(),
-            inner_commit_matrix: &s128.inner().matrix,
-            fold_challenge_config: s128.fold_challenge_config(),
+            params: s128.own_group(),
             source_encoding: s128.source_encoding,
             expected_source_encoding: None,
         },
@@ -49,9 +45,7 @@ fn rejects_evaluation_trace_at_the_third_multi_chunk_fold() {
     let params = committed_params(128);
     assert_eq!(params.opening_method(), OpeningMethod::EvaluationTrace);
     let groups = [OpeningExecutionGroup {
-        opening_method: params.opening_method(),
-        inner_commit_matrix: &params.inner().matrix,
-        fold_challenge_config: params.fold_challenge_config(),
+        params: params.own_group(),
         source_encoding: params.source_encoding,
         expected_source_encoding: None,
     }];

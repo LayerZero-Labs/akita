@@ -93,6 +93,36 @@ pub(super) fn eval<F: Field, E: ExtField<F>>(p: &[F], alpha: E) -> E {
         .fold(E::zero(), |y, &x| y * alpha + E::lift_base(x))
 }
 
+/// Dense reduced consistency weights on e_i or Z_(x,a). Explicitly
+/// shift the multiplier by each monomial and negate every wrapped term.
+pub(crate) fn reduced_kernel<F: Field, E: ExtField<F>>(multiplier: &[F], alpha: E) -> Vec<E> {
+    let s = multiplier.len();
+    (0..s)
+        .map(|j| {
+            let (head, wrap) = multiplier.split_at(s - j);
+            let shifted: Vec<_> = wrap
+                .iter()
+                .map(|&x| -x)
+                .chain(head.iter().copied())
+                .collect();
+            eval(&shifted, alpha)
+        })
+        .collect()
+}
+
+impl<F: Field, E: FpExtEncoding<F>> GroupResult<F, E> {
+    /// The negative side of the reduced row, before the sign and digit gadget.
+    pub(crate) fn reduced_z_kernels(&self, alpha: E) -> Result<Vec<Vec<E>>, AkitaError> {
+        let s = self.quotient.len();
+        let ring = Ring::<F, E>::new(s)?;
+        Ok(self
+            .lambda_star
+            .iter()
+            .map(|&weight| reduced_kernel(&ring.iota(weight), alpha))
+            .collect())
+    }
+}
+
 /// Dense theta images in S and trace-dual basis in E.
 pub(super) struct Ring<F, E> {
     s: usize,

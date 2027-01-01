@@ -172,8 +172,13 @@ impl<E: Field> CpuCoefficientPackingTerms<E> {
                     position_weights.as_slice(),
                 )
             };
-            for &power in semantics.alpha_powers() {
-                packing_z_source.extend(packing.iter().map(|&weight| power * weight));
+            let low_count =
+                checked::exact_div(s, branch.z_gamma.len()).ok_or(AkitaError::InvalidProof)?;
+            for &gamma in &branch.z_gamma {
+                for &power in semantics.alpha_powers().iter().take(low_count) {
+                    let coefficient = gamma * power;
+                    packing_z_source.extend(packing.iter().map(|&weight| coefficient * weight));
+                }
             }
             let z_end = packing_z_source.len();
 
@@ -364,7 +369,6 @@ impl<E: Field> CpuCoefficientPackingTerms<E> {
                                 task_terms.push(CpuCoefficientPackingTerm {
                                     source: CpuCoefficientPackingSource::PackingZ,
                                     factor: -(semantics.consistency_weight()
-                                        * branch.z_coefficient
                                         * position_weight
                                         * witness_weight
                                         * fold_weight),

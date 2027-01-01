@@ -526,19 +526,16 @@ impl GroupOpenPhaseParams {
             OpeningMethod::SubringCoefficientPacking {
                 challenge_subring_dimension,
             } => {
-                if !matches!(matrix.security_route(), InnerCommitSecurityRoute::Linf(_)) {
+                let family = FoldChallengeFamily::for_packing_route(
+                    challenge_subring_dimension,
+                    matrix.security_route().into(),
+                )?;
+                if config != family.config() {
                     return Err(AkitaError::InvalidSetup(
-                        "coefficient packing requires an L-infinity A security route".into(),
+                        "coefficient packing challenge config disagrees with its A route".into(),
                     ));
                 }
-                FoldChallengeFamily::new(
-                    FoldChallengeDrawDomain::SubringCoefficientPacking {
-                        challenge_subring_dimension,
-                    },
-                    challenge_subring_dimension,
-                    config,
-                    None,
-                )
+                Ok(family)
             }
         }
     }

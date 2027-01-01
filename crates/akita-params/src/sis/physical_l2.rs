@@ -162,6 +162,15 @@ pub enum InnerCommitSecurityRoute {
     },
 }
 
+impl From<InnerCommitSecurityRoute> for akita_challenges::PackingChallengeRoute {
+    fn from(route: InnerCommitSecurityRoute) -> Self {
+        match route {
+            InnerCommitSecurityRoute::Linf(_) => Self::Linf,
+            InnerCommitSecurityRoute::L2 { .. } => Self::L2,
+        }
+    }
+}
+
 impl InnerCommitSecurityRoute {
     #[must_use]
     pub const fn modulus_profile(self) -> SisModulusProfileId {
