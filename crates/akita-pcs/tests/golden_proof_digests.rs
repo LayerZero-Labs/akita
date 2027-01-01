@@ -29,13 +29,13 @@ use akita_cpu_backend::{CommitOutput, CpuBackend, CpuSource, GroupContext};
 use akita_serialization::AkitaSerialize;
 use jolt_field::{ExtField, Ring};
 
-/// Digests under the current protocol (v11).
+/// Digests under the current protocol (v9).
 const CURRENT_PROTOCOL: &[&str] = &[
-    "fp128_onehot final=12:1 commitments=585a7fa528f7cdc42bbfee9ad971b2bee0acb2a1f6714f486de340ae06d16a2c proof_len=42707 proof=b75b2c887e992f48944f6a5b5708af1b6a82a5662755ea80aa29bc05e3f4a1b9",
-    "fp128_dense final=14:1 commitments=e31d644f319cc37df129d0cb1ba9bc191e657b7913595c27dfb4788c036713b2 proof_len=68821 proof=98f44cd3bc838cba4055d7e513f837b4611eac0b2bf6848fbd6534d567fe8d86",
-    "fp128_onehot final=18:1 commitments=fa674c084bc34e59763b2526da5c12c4266b8d6376a528fa2b46b76682ca3981 proof_len=66269 proof=0bb159e525489f641de07d8747b6c6560e535f268252f2f3b7a35d820e24c00d",
-    "fp128_onehot final=16:1;precommitted=14:1 commitments=152c73e0607a7d106c5abc1726adac8ac7b5058f849c514c1073bb44b71a8c0a proof_len=65536 proof=49b2b8b767eda5de59308129a9393c8f3a28c32e89d213adfc7e1bf9c855b248",
-    "fp64_dense final=14:1 commitments=a6cbf724dbd14bde989450eb680f8304e4c9bcab94f43139897624048c41d464 proof_len=60693 proof=ab751e64766e2f368b483e356a6a0274650605ce5b6dbd3bdd706f84fd833102",
+    "fp128_onehot final=12:1 commitments=585a7fa528f7cdc42bbfee9ad971b2bee0acb2a1f6714f486de340ae06d16a2c proof_len=42610 proof=e4b6c668d4d5c7ab9bbbc573ff90f516d638ac6d39e225129f14e472c089863c",
+    "fp128_dense final=14:1 commitments=e31d644f319cc37df129d0cb1ba9bc191e657b7913595c27dfb4788c036713b2 proof_len=68821 proof=68ea05b47aec6a7f539db4bdb428b79157eed67925a5bd2cb689f71441a2f127",
+    "fp128_onehot final=18:1 commitments=fa674c084bc34e59763b2526da5c12c4266b8d6376a528fa2b46b76682ca3981 proof_len=66233 proof=de7debf7384ab9c100b697b150e61b05997a01f8ca6fe18428197ee807cc930f",
+    "fp128_onehot final=16:1;precommitted=14:1 commitments=152c73e0607a7d106c5abc1726adac8ac7b5058f849c514c1073bb44b71a8c0a proof_len=65520 proof=fdd3fbecacaf4ae885f203bc6acb899c0ff575801b05a0bb5652cba0b8b7f867",
+    "fp64_dense final=14:1 commitments=a6cbf724dbd14bde989450eb680f8304e4c9bcab94f43139897624048c41d464 proof_len=60689 proof=50809df131bf171229681f1adff7f83ad295bdd9cedb1adecd1d4fb57d9a8d1f",
 ];
 
 const SESSION: &[u8] = b"golden_proof_digests";

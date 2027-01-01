@@ -17,7 +17,7 @@ in all capitals.
 
 ## Review status
 
-Protocol v9 introduced the Galois collapse. Protocol v10 admits every
+Protocol v9 introduces the Galois collapse and admits every
 registered subring dimension that divides the A ring dimension, regardless
 of the extension degree. Maintainer review of the new
 soundness argument is pending. In particular, review must cover source
@@ -721,7 +721,7 @@ The batching count and loss stay fixed. The collapse polynomial has degree
 at most `2k - 2`. One proof of work per extension packing fold uses
 `polynomial_identity_loss_factor(2k - 2)`, discriminator 17 and site
 family 117. This local bound leaves the complete-tree accounting subject
-to review. Protocol v11 uses descriptor and schedule epoch 9 and grinding
+to review. Protocol v9 uses descriptor and schedule epoch 7 and grinding
 query policy revision 6. The schedule schema and verifier-view layout stay
 fixed. Earlier proofs, descriptors and schedules fail validation.
 

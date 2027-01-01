@@ -13,7 +13,7 @@
 //!
 //! ## Word-aligned layout
 //!
-//! Version 9 encodes every scalar field, including flags and small tags, as
+//! Version 7 encodes every scalar field, including flags and small tags, as
 //! one `u64` little-endian word, and every 32-byte digest or modulus as its
 //! bare bytes. A variable-length vector is a length word followed by one word
 //! per element. The descriptor is therefore a whole number of words.
