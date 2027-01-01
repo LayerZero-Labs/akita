@@ -116,6 +116,24 @@ impl ChildEdge<'_> {
     }
 }
 
+/// Only a multi-chunk witness needs padding to the successor's block width.
+/// Sibling suffixes can otherwise share the producer's entire group list.
+fn aligned_producer(
+    params: &Arc<CommittedGroupParams>,
+    successor: akita_params::FoldSuccessor<'_>,
+) -> Result<Arc<CommittedGroupParams>, AkitaError> {
+    let mut producer = Arc::clone(params);
+    let alignment = if params.witness_chunk.num_chunks > 1 {
+        Some(successor.source_block_len()?)
+    } else {
+        None
+    };
+    if producer.successor_block_len != alignment {
+        Arc::make_mut(&mut producer).successor_block_len = alignment;
+    }
+    Ok(producer)
+}
+
 /// A nonterminal edge whose grinding cost becomes exact only after its
 /// successor fold (or terminal) has been selected.
 #[derive(Clone)]
@@ -149,9 +167,7 @@ impl PendingQueryEdge {
         successor: akita_params::FoldSuccessor<'_>,
         terminal_fold: Option<akita_params::FoldChallengeCost>,
     ) -> Result<akita_params::TranscriptGrindingCost, AkitaError> {
-        let mut producer = (*self.params).clone();
-        producer.successor_block_len =
-            (producer.witness_chunk.num_chunks > 1).then_some(successor.source_block_len()?);
+        let producer = aligned_producer(&self.params, successor)?;
         let output_len = producer.output_witness_len_for_field_bits(
             policy.decomposition.field_bits(),
             policy.claim_ext_degree,
@@ -346,8 +362,8 @@ impl StateFrontiers {
     }
 }
 
-struct LevelCandidateEdge<'a> {
-    params: &'a CommittedGroupParams,
+struct LevelCandidateEdge {
+    params: CommittedGroupParams,
     fold_cost: akita_params::FoldChallengeCost,
     natural_setup_field_len: usize,
     offloaded_setup_field_len: usize,
@@ -539,19 +555,15 @@ fn child_choice(
     } else {
         output_witness_len
     };
-    let mut producer = (*edge.candidate_params).clone();
-    producer.successor_block_len = (producer.witness_chunk.num_chunks > 1).then_some(
-        suffix
-            .folds
-            .first()
-            .map_or(
-                akita_params::FoldSuccessor::Terminal(&suffix.terminal.params),
-                |fold| akita_params::FoldSuccessor::Recursive(&fold.params),
-            )
-            .source_block_len()?,
-    );
+    let producer = aligned_producer(
+        &edge.candidate_params,
+        suffix.folds.first().map_or(
+            akita_params::FoldSuccessor::Terminal(&suffix.terminal.params),
+            |fold| akita_params::FoldSuccessor::Recursive(&fold.params),
+        ),
+    )?;
     let first_fold = CandidateFoldStep {
-        params: Arc::new(producer),
+        params: producer,
         input_witness_len: edge.current_witness_len,
         output_witness_len,
         estimated_direct_payload_bytes: edge_price.direct_payload_bytes,
@@ -818,7 +830,7 @@ fn price_level_candidate_with_children(
     ctx: &SuffixCtx<'_>,
     state: SuffixState<'_>,
     opening_layout: &OpeningClaimsLayout,
-    candidate: LevelCandidateEdge<'_>,
+    candidate: LevelCandidateEdge,
     children: CandidateChildren<'_>,
     frontiers: &mut StateFrontiers,
 ) -> Result<(), AkitaError> {
@@ -842,7 +854,8 @@ fn price_level_candidate_with_children(
     } else {
         PAYLOAD_PROJECTION
     };
-    let level_setup_field_elements = level_setup_field_elements(candidate_params)?;
+    let level_setup_field_elements = level_setup_field_elements(&candidate_params)?;
+    let parent_cost = ParentObservableKey::new(policy, Some(&candidate_params), None)?;
     let direct_edge = ChildEdge {
         policy,
         challenge_order: ctx.challenge_order,
@@ -850,25 +863,24 @@ fn price_level_candidate_with_children(
         opening_layout,
         level: u32::try_from(state.level)
             .map_err(|_| AkitaError::InvalidSetup("grinding level exceeds u32".into()))?,
-        candidate_params: Arc::new(candidate_params.clone()),
         fold_cost,
         current_witness_len: state
             .input_chunks
             .map(|chunks| {
                 chunks.align(
-                    akita_params::FoldSuccessor::Recursive(candidate_params).source_block_len()?,
+                    akita_params::FoldSuccessor::Recursive(&candidate_params).source_block_len()?,
                     candidate_params.witness_chunk.num_chunks,
                 )
             })
             .transpose()?
             .map_or(state.current_witness_len, |(len, _)| len),
+        candidate_params: Arc::new(candidate_params),
         natural_setup_field_len: natural_len,
         level_setup_field_elements,
         offloaded: false,
         require_child_fold,
         setup_field_budget: ctx.setup_field_budget,
     };
-    let parent_cost = ParentObservableKey::new(policy, Some(candidate_params), None)?;
     if let Some(direct_child) = children.direct {
         for (successor_class, candidates) in &direct_child.payload_only {
             let Some(representative) = candidates.first() else {

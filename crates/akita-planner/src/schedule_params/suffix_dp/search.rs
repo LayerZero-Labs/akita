@@ -250,7 +250,7 @@ fn price_planned_fold_candidate(
         state,
         search.opening_layout,
         LevelCandidateEdge {
-            params: &params,
+            params,
             fold_cost,
             natural_setup_field_len: natural_len,
             offloaded_setup_field_len,
