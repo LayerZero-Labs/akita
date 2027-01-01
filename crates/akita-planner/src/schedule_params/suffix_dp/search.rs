@@ -416,7 +416,7 @@ pub(super) fn process_candidate_batch(
             opening_layout,
             state.input_chunks.is_some(),
             candidates_with_source,
-            ctx.rounds_projected_sources(),
+            ctx.rounds_projected_sources().then_some(ctx.policy),
         )?
     };
     if let Some(diagnostics) = ctx.diagnostics {
