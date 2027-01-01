@@ -39,8 +39,6 @@ use jolt_field::solinas::parallel::*;
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Largest ring dimension the decoder supports.
-const MAX_RING_DIM: usize = 2048;
 /// Pool failure target: running out has probability at most `2^-161`.
 const POOL_FAILURE_BITS: u128 = 161;
 /// `224 >= 2 * 161 * ln 2`, the Chernoff exponent constant for `2^-161`.
@@ -134,6 +132,9 @@ pub(crate) struct SparseChallengeShell {
 }
 
 impl SparseChallengeShell {
+    /// Largest ring dimension the decoder supports.
+    pub(crate) const MAX_RING_DIM: usize = 2048;
+
     /// Validate one family.
     ///
     /// # Errors
@@ -187,9 +188,10 @@ impl SparseChallengeShell {
         config: &SparseChallengeConfig,
         rejection: Option<OperatorNormRejection>,
     ) -> Result<Self, AkitaError> {
-        if ring_d == 0 || ring_d > MAX_RING_DIM {
+        if ring_d == 0 || ring_d > Self::MAX_RING_DIM {
             return Err(AkitaError::InvalidSetup(format!(
-                "ring dimension {ring_d} is outside the sparse decoder range 1..={MAX_RING_DIM}"
+                "ring dimension {ring_d} is outside the sparse decoder range 1..={}",
+                Self::MAX_RING_DIM
             )));
         }
         config

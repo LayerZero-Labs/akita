@@ -834,23 +834,20 @@ A binary CWSS extractor uses one central accepting vector and one
 coordinatewise accepting fork for every claim and block position. Its
 whole-fold error ledger includes every coordinate and group. The fold proof of
 work prices each fold message at the 128-bit per-call rate, including fresh
-messages induced by shared fold-response nonce trials. Sum-check errors, the
-`(2s - 1)/|E|` ring-switch error, and A/B/D/F/H MSIS terms also belong in the
-composition. The [fold message bound](transcript-grinding.md#fold-message-bound)
+messages induced by shared fold-response nonce trials. The composition also
+includes sum-check errors, the [ring-switch error](#ring-switch-polynomial-check)
+for the evaluation mode, and A/B/D/F/H MSIS terms. The [fold message bound](transcript-grinding.md#fold-message-bound)
 gives the adaptive query accounting.
 
 ### Ring-switch polynomial check
 
-For an honest witness, the packing consistency numerator is identically zero
-after the quotient is included. For a false witness, it is one nonzero polynomial over
-`E` of degree at most `2s-1`. Sampling `alpha` after the quotient is bound
-detects it except with probability at most
-
-```text
-(2s - 1) / |E|,
-```
-
-before accounting for the existing row batching and other sum-check errors.
+For an honest witness, the packing consistency numerator is identically zero.
+For a false witness, it is one nonzero polynomial over `E`. Its degree is at
+most `2s-1` with quotient lifting and `s-1` with reduced evaluation. With
+quotient lifting, the prover binds the quotient before the verifier samples
+`alpha`. The probability that the check misses a nonzero polynomial is at
+most `(2s - 1)/|E|` with quotient lifting and `(s - 1)/|E|` with reduced
+evaluation, before accounting for row batching and other sum-check errors.
 The residual has base-field coefficients and the verifier evaluates it in `E`.
 
 The final theorem statement for `SubringCoefficientPacking` MUST include:

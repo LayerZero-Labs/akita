@@ -425,8 +425,9 @@ the fold proof of work prices the whole fold at the 128-bit per-call rate; see
 the [fold argument](../../../specs/transcript-grinding.md#fold-message-bound).
 
 The packed consistency equation still gives one polynomial identity in `E[Y]`.
-After including the `(Y^s + 1)Q_pack` term, its degree is at most `2s-1`, so the
-conditional polynomial-check error is `(2s-1)/|E|`. This term must be composed
+Its degree is at most $2s-1$ with quotient lifting and $s-1$ with reduced
+evaluation. The conditional polynomial-check error is at most `(2s-1)/|E|`
+and `(s-1)/|E|`, respectively. This term must be composed
 with the CWSS, random-oracle, sum-check, collision, terminal-digest collision,
 and MSIS terms. The active
 [subring coefficient packing design record](../../../specs/subring-coefficient-packing.md)

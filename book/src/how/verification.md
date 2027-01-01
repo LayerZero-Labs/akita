@@ -170,8 +170,14 @@ one group, one polynomial, one chunk, no setup prefix, and a fold basis
 of at least 8. The challenge dimension $s$ is the subring dimension for
 packing and $d_A$ for evaluation trace.
 
-The verifier checks the stored family at $s=64$ or $128$ and replays the
-corresponding operator-norm filter from the transcript. The schedule fixes
+For L2 packing, the verifier checks the stored family at $s=64$ or $128$
+and replays the corresponding operator-norm filter from the transcript.
+For L2 evaluation trace, the verifier applies a filter only when
+`selective_l2_operator_norm_rejection(d_A, config)` returns `Some`.
+Otherwise, the verifier draws from the unfiltered family and L2 sizing
+uses the challenge L1 norm.
+
+When a filter applies, the schedule fixes
 the sparse family, the certified subset threshold, and the strict integer
 threshold. The verifier accepts a challenge only when the integer interval
 calculation proves that every spectral magnitude is within the strict

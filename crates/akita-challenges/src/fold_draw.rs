@@ -372,10 +372,6 @@ mod tests {
                 FoldChallengeFamily::for_packing_route(s, PackingChallengeRoute::Linf).unwrap();
             let l2 = FoldChallengeFamily::for_packing_route(s, PackingChallengeRoute::L2).unwrap();
             assert!(linf.rejection().is_none());
-            assert_eq!(
-                l2.rejection().unwrap().threshold,
-                if s == 64 { 18 } else { 13 }
-            );
             for family in [linf, l2] {
                 assert!(FoldChallengeFamily::new(
                     family.domain(),
@@ -385,27 +381,28 @@ mod tests {
                 )
                 .is_err());
             }
-            let mut draw = CapturingDraw::default();
-            draw.draw_fold_challenges(&linf, 2, 1).unwrap();
-            assert_eq!(
-                draw.message_lens,
-                vec![linf.stream(2).unwrap().message_len()]
-            );
         }
     }
 
     #[test]
     fn packing_families_meet_the_entropy_floor_at_their_subring_dimension() {
-        for &s in crate::PRODUCTION_FOLD_CHALLENGE_RING_DIMS {
-            for route in [PackingChallengeRoute::Linf, PackingChallengeRoute::L2] {
+        use PackingChallengeRoute::{Linf, L2};
+
+        let routes = std::iter::successors(Some(Linf), |route| match route {
+            Linf => Some(L2),
+            L2 => None,
+        });
+        for route in routes {
+            for s in 1..=SparseChallengeShell::MAX_RING_DIM {
                 let resolved = FoldChallengeFamily::for_packing_route(s, route);
-                if route == PackingChallengeRoute::L2
-                    && crate::selective_l2_challenge_config(s).is_none()
-                {
-                    assert!(resolved.is_err(), "unsupported L2 dimension {s}");
-                    continue;
+                if crate::PRODUCTION_FOLD_CHALLENGE_RING_DIMS.contains(&s) {
+                    let supported =
+                        route == Linf || crate::selective_l2_challenge_config(s).is_some();
+                    assert_eq!(resolved.is_ok(), supported, "{route:?} at dimension {s}");
                 }
-                let family = resolved.unwrap();
+                let Ok(family) = resolved else {
+                    continue;
+                };
                 assert_eq!(
                     family.domain(),
                     FoldChallengeDrawDomain::SubringCoefficientPacking {

@@ -475,10 +475,10 @@ The constructor, schedule validation, prover, verifier, and proof-size code use
 the same equality. A layout cannot change the A width while retaining an old
 norm-proof length.
 
-For both opening methods, a recursive L2 fold must satisfy the
-[L2 eligibility conditions](#l2-eligibility). From level 3 onward, the
-entire fold must open one group with one polynomial in one chunk, consume
-no setup prefix, and use a fold basis of at least 8.
+Under the [L2 eligibility conditions](#l2-eligibility), a recursive L2 fold
+of either opening method must be at level 3 or later, open one group with
+one polynomial in one chunk, consume no setup prefix, and use a fold basis
+of at least 8.
 
 ### Direct shape
 
