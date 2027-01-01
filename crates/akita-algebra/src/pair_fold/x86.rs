@@ -70,6 +70,7 @@ macro_rules! fold_blocks {
             // `#[repr(transparent)]` over two `u64` coordinates, so each cell
             // is two consecutive `u64`.
             let [even, odd] = unsafe { load_pairs(source.add(4 * block)) };
+            prefetch_ahead(source.wrapping_add(4 * block));
             let [first, second] = $kernel(even, odd);
             // SAFETY: see the loads. Each stored cell is the canonical
             // residue the kernel's last step leaves, the invariant the cell
@@ -87,6 +88,22 @@ macro_rules! fold_blocks {
         }
         &mut out[8 * blocks..]
     }};
+}
+
+/// How far ahead of a block a fold asks for its input: the hardware
+/// prefetcher alone keeps too few lines in flight to stream a table from
+/// memory while the kernel computes.
+const PREFETCH_BYTES: usize = 4096;
+
+/// Asks for the 256 bytes of input [`PREFETCH_BYTES`] past `block`. A hint
+/// past the table's end reads nothing and cannot fault.
+#[inline]
+#[target_feature(enable = "avx512f")]
+fn prefetch_ahead(block: *const __m512i) {
+    let ahead = block.cast::<i8>().wrapping_add(PREFETCH_BYTES);
+    for line in 0..4 {
+        _mm_prefetch::<_MM_HINT_T0>(ahead.wrapping_add(64 * line));
+    }
 }
 
 /// Eight pairs of cells of two `u64` coordinates from the sixteen cells at
