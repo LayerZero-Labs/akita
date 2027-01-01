@@ -4,6 +4,8 @@ use super::evaluation_trace::{
     PreparedLaneTerm, PreparedLaneWeights, PreparedPackingLaneMap, PreparedPackingSegment,
     PreparedProverLinearTerms, PreparedTraceSource,
 };
+#[cfg(feature = "projected-l2")]
+use akita_algebra::scale_add;
 use jolt_field::Field;
 #[cfg(feature = "projected-l2")]
 use std::ops::Range;
@@ -89,7 +91,10 @@ impl<E: Field> PreparedLinearLane<'_, E> {
 
     /// Add the lane's values at `coefficients` to `out`, one per slot.
     #[cfg(feature = "projected-l2")]
-    fn add_values(&self, coefficients: Range<usize>, out: &mut [E]) {
+    fn add_values(&self, coefficients: Range<usize>, out: &mut [E])
+    where
+        E: 'static,
+    {
         match &self.kind {
             PreparedLinearLaneKind::Dense(value) => {
                 for slot in out.iter_mut() {
@@ -97,9 +102,7 @@ impl<E: Field> PreparedLinearLane<'_, E> {
                 }
             }
             PreparedLinearLaneKind::Packing { factor, values } => {
-                for (slot, &value) in out.iter_mut().zip(&values[coefficients]) {
-                    *slot += *factor * value;
-                }
+                scale_add(*factor, &values[coefficients], out);
             }
             PreparedLinearLaneKind::Sparse {
                 terms,
@@ -115,9 +118,8 @@ impl<E: Field> PreparedLinearLane<'_, E> {
                         .values
                         .get(start + coefficients.start..)
                         .unwrap_or_default();
-                    for (slot, &value) in out.iter_mut().zip(values) {
-                        *slot += term.factor * value;
-                    }
+                    let len = values.len().min(out.len());
+                    scale_add(term.factor, &values[..len], &mut out[..len]);
                 }
             }
             PreparedLinearLaneKind::Zero => {}
@@ -129,7 +131,10 @@ impl<E: Field> PreparedProverLinearTerms<E> {
     /// Add the terms' values on the flat cells `start..start + out.len()` to
     /// `out`.
     #[cfg(feature = "projected-l2")]
-    pub(crate) fn add_window(&self, start: usize, out: &mut [E]) {
+    pub(crate) fn add_window(&self, start: usize, out: &mut [E])
+    where
+        E: 'static,
+    {
         let coeff_count = self.coeff_count;
         let (mut cell, mut rest) = (start, out);
         while !rest.is_empty() {

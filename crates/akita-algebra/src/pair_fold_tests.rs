@@ -1,4 +1,7 @@
-use super::{pair_product_sums, sums::scalar_sums, Fp128, Kernel, PairFold, PairProductSums};
+use super::{
+    pair_product_sums, scale, scale_add, sums::scalar_sums, Fp128, Kernel, PairFold,
+    PairProductSums,
+};
 use jolt_field::{Field, Fold, One, Prime64Offset59, Ring, Zero};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
@@ -290,13 +293,13 @@ fn other_fields_sum_through_unreduced_products() {
     check_sums(&w, &l, 70);
 }
 
-/// The IFMA52 sums themselves, which the tests above run only on hosts that
-/// have them.
+/// The IFMA52 sums and scalings themselves, which the tests below run only
+/// on hosts that have them.
 #[test]
 #[ignore = "requires AVX-512F/DQ/IFMA hardware or emulation"]
 #[cfg(target_arch = "x86_64")]
-fn ifma_pair_sums_match_the_field_operations() {
-    use super::sums::vector_sums;
+fn ifma_sums_and_scales_match_the_field_operations() {
+    use super::{scaled_blocks, sums::vector_sums};
     assert!(super::ifma_enabled(), "the IFMA52 kernel does not run");
     // The kernel covers every whole block of sixteen cells in both fields,
     // rather than falling back to the scalar sums.
@@ -307,7 +310,73 @@ fn ifma_pair_sums_match_the_field_operations() {
         assert_eq!(vector_sums(&fp128, &fp128, squares).1, 64);
         assert_eq!(vector_sums(&ext2, &ext2, squares).1, 64);
     }
+    // The scalings cover every whole block of eight cells in both fields.
+    for len in [8, 21, 40] {
+        let (x, mut out) = (&fp128[..len], fp128[30..30 + len].to_vec());
+        assert_eq!(
+            scaled_blocks::<_, false>(fp128[3], x, &mut out),
+            len / 8 * 8
+        );
+        assert_eq!(scaled_blocks::<_, true>(fp128[3], x, &mut out), len / 8 * 8);
+        let (x, mut out) = (&ext2[..len], ext2[20..20 + len].to_vec());
+        assert_eq!(scaled_blocks::<_, false>(ext2[3], x, &mut out), len / 8 * 8);
+        assert_eq!(scaled_blocks::<_, true>(ext2[3], x, &mut out), len / 8 * 8);
+    }
     fp128_pair_sums_match_the_field_operations();
     fp128_pair_sums_hold_the_largest_columns();
+    fp128_scales_match_the_field_operations();
+    ext2_fp64_scales_match_the_field_operations();
     ext2_fp64_pair_sums_match_the_field_operations();
+}
+
+/// Checks [`scale`] and [`scale_add`] against the field's product on every
+/// length up to `x.len()`, so that every tail length meets the vector body.
+fn check_scale<E: Field + 'static>(r: E, x: &[E], addend: &[E]) {
+    for len in 0..=x.len() {
+        let (x, addend) = (&x[..len], &addend[..len]);
+        let mut out = vec![E::zero(); len];
+        scale(r, x, &mut out);
+        let expected: Vec<E> = x.iter().map(|&x| r * x).collect();
+        assert_eq!(out, expected, "scale, length {len}");
+        let mut out = addend.to_vec();
+        scale_add(r, x, &mut out);
+        let expected: Vec<E> = x.iter().zip(addend).map(|(&x, &a)| a + r * x).collect();
+        assert_eq!(out, expected, "scale_add, length {len}");
+    }
+}
+
+#[test]
+fn fp128_scales_match_the_field_operations() {
+    let mut rng = StdRng::seed_from_u64(0x5ca1e);
+    let x = fp128_cells(&mut rng, 40);
+    let mut addend = fp128_cells(&mut rng, 40);
+    addend.rotate_left(2);
+    for r in fp128_challenges(&mut rng) {
+        check_scale(r, &x, &addend);
+        check_scale(r, &addend, &x);
+    }
+}
+
+#[test]
+fn ext2_fp64_scales_match_the_field_operations() {
+    let mut rng = StdRng::seed_from_u64(0xe25ca);
+    let cell = |c0: u64, c1: u64| {
+        Ext2Fp64::new(Prime64Offset59::from_u64(c0), Prime64Offset59::from_u64(c1))
+    };
+    // First, in the first vector block, the fold test's directed cells: at
+    // the directed challenge, coordinate 0 of their products takes two
+    // carries out of its four-term sum, and the carry of folding those back.
+    let mut x = vec![
+        cell(0x7527_0e00_0000_0090, 0xffff_ffff_ffff_ffc4),
+        cell(0x7527_4800_0000_0653, 0xffff_ffff_ffff_ffc4),
+    ];
+    x.extend(ext2_fp64_cells(&mut rng, 24));
+    let mut addend = ext2_fp64_cells(&mut rng, 26);
+    addend.rotate_left(5);
+    let mut challenges = ext2_fp64_cells(&mut rng, 4);
+    challenges.push(cell(1, 0xba93_86ff_ffff_fff0));
+    for r in challenges {
+        check_scale(r, &x, &addend);
+        check_scale(r, &addend, &x);
+    }
 }
