@@ -3,8 +3,7 @@ use std::sync::Arc;
 use super::{
     payload_primary_strictly_dominates, payload_projection_dominates,
     projection_bound_is_dominated, setup_primary_strictly_dominates, setup_projection_dominates,
-    DescriptorOrderContext, ParentAdmissionClass, PayloadScore, Projection, ProjectionOrder,
-    SetupScore,
+    DescriptorOrderContext, ParentAdmissionClass, PayloadScore, Projection, SetupScore,
 };
 use crate::schedule_params::{
     objective::CompleteObjectiveBound, CandidateMetrics, ProofCost, SetupPrefixCapacity,
@@ -29,18 +28,53 @@ fn admission(fold_depth: u8, natural_len: usize) -> ParentAdmissionClass {
     }
 }
 
+#[derive(Clone, Copy)]
+struct TestOrder<'a, Score> {
+    score: Score,
+    descriptor: &'a [u8],
+    context: &'a DescriptorOrderContext,
+    admission: ParentAdmissionClass,
+}
+
 fn order<'a, Score>(
     score: Score,
     descriptor: &'a [u8],
     context: &'a DescriptorOrderContext,
     admission: ParentAdmissionClass,
-) -> ProjectionOrder<'a, Score> {
-    ProjectionOrder {
+) -> TestOrder<'a, Score> {
+    TestOrder {
         score,
         descriptor,
         context,
         admission,
     }
+}
+
+fn dominates<Score>(
+    rule: impl FnOnce(
+        crate::SelectionPolicyId,
+        Score,
+        ParentAdmissionClass,
+        Score,
+        ParentAdmissionClass,
+        &dyn Fn() -> Result<bool, akita_error::AkitaError>,
+    ) -> Result<bool, akita_error::AkitaError>,
+    policy: crate::SelectionPolicyId,
+    left: TestOrder<'_, Score>,
+    right: TestOrder<'_, Score>,
+) -> bool {
+    rule(
+        policy,
+        left.score,
+        left.admission,
+        right.score,
+        right.admission,
+        &|| {
+            left.context
+                .canonical_before(right.context, || Ok((left.descriptor, right.descriptor)))
+        },
+    )
+    .unwrap()
 }
 
 fn setup_score(
@@ -98,18 +132,21 @@ fn payload_score_with_queries(
 fn setup_projection_keeps_setup_descriptor_tradeoffs_that_a_parent_can_mask() {
     let smaller_setup = setup_score(SetupPrefixCapacity::for_natural_len(8), 100, 0, 64);
     let smaller_descriptor = setup_score(SetupPrefixCapacity::for_natural_len(8), 100, 0, 128);
-    assert!(!setup_projection_dominates(
+    assert!(!dominates(
+        setup_projection_dominates,
         SETUP_FIRST,
         order(smaller_setup, &[2], &context(2, 7), admission(2, 8)),
         order(smaller_descriptor, &[1], &context(2, 7), admission(2, 8),),
     ));
-    assert!(!setup_projection_dominates(
+    assert!(!dominates(
+        setup_projection_dominates,
         SETUP_FIRST,
         order(smaller_descriptor, &[1], &context(2, 7), admission(2, 8),),
         order(smaller_setup, &[2], &context(2, 7), admission(2, 8)),
     ));
 
-    assert!(setup_projection_dominates(
+    assert!(dominates(
+        setup_projection_dominates,
         SETUP_FIRST,
         order(
             setup_score(SetupPrefixCapacity::for_natural_len(4), 100, 0, 256),
@@ -119,7 +156,8 @@ fn setup_projection_keeps_setup_descriptor_tradeoffs_that_a_parent_can_mask() {
         ),
         order(smaller_setup, &[2], &context(3, 7), admission(2, 8)),
     ));
-    assert!(setup_projection_dominates(
+    assert!(dominates(
+        setup_projection_dominates,
         SETUP_FIRST,
         order(
             setup_score(SetupPrefixCapacity::for_natural_len(8), 99, 0, 256),
@@ -133,7 +171,8 @@ fn setup_projection_keeps_setup_descriptor_tradeoffs_that_a_parent_can_mask() {
 
 #[test]
 fn payload_projection_keeps_setup_descriptor_tradeoffs_that_a_parent_can_mask() {
-    assert!(!payload_projection_dominates(
+    assert!(!dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         order(
             payload_score(100, 0, 64),
@@ -148,7 +187,8 @@ fn payload_projection_keeps_setup_descriptor_tradeoffs_that_a_parent_can_mask() 
             admission(2, 8)
         ),
     ));
-    assert!(!payload_projection_dominates(
+    assert!(!dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         order(
             payload_score(100, 0, 128),
@@ -163,7 +203,8 @@ fn payload_projection_keeps_setup_descriptor_tradeoffs_that_a_parent_can_mask() 
             admission(2, 8)
         ),
     ));
-    assert!(payload_projection_dominates(
+    assert!(dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         order(
             payload_score(99, 0, 256),
@@ -178,7 +219,8 @@ fn payload_projection_keeps_setup_descriptor_tradeoffs_that_a_parent_can_mask() 
             admission(2, 8)
         ),
     ));
-    assert!(payload_projection_dominates(
+    assert!(dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         order(
             payload_score(100, 0, 64),
@@ -200,18 +242,21 @@ fn envelope_first_projection_preserves_maskable_setup_tradeoffs() {
     let context = context(2, 7);
     let compatible = admission(2, 8);
 
-    assert!(!payload_projection_dominates(
+    assert!(!dominates(
+        payload_projection_dominates,
         PADDED_ENVELOPE_FIRST,
         order(payload_score(99, 0, 128), &[1], &context, compatible),
         order(payload_score(100, 0, 64), &[2], &context, compatible),
     ));
-    assert!(payload_projection_dominates(
+    assert!(dominates(
+        payload_projection_dominates,
         PADDED_ENVELOPE_FIRST,
         order(payload_score(99, 0, 64), &[2], &context, compatible),
         order(payload_score(100, 0, 128), &[1], &context, compatible),
     ));
 
-    assert!(!setup_projection_dominates(
+    assert!(!dominates(
+        setup_projection_dominates,
         PADDED_ENVELOPE_FIRST,
         order(
             setup_score(SetupPrefixCapacity::for_natural_len(16), 99, 0, 64),
@@ -226,7 +271,8 @@ fn envelope_first_projection_preserves_maskable_setup_tradeoffs() {
             compatible,
         ),
     ));
-    assert!(setup_projection_dominates(
+    assert!(dominates(
+        setup_projection_dominates,
         PADDED_ENVELOPE_FIRST,
         order(
             setup_score(SetupPrefixCapacity::for_natural_len(4), 101, 0, 64),
@@ -250,12 +296,14 @@ fn payload_projection_adds_nonce_bytes_directly() {
     let smaller_payload = order(payload_score(100, 8, 64), &[1], &context, admission);
     let smaller_nonce = order(payload_score(101, 0, 64), &[2], &context, admission);
 
-    assert!(!payload_projection_dominates(
+    assert!(!dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         smaller_payload,
         smaller_nonce
     ));
-    assert!(payload_projection_dominates(
+    assert!(dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         smaller_nonce,
         smaller_payload,
@@ -267,7 +315,8 @@ fn projection_dominance_preserves_parent_admission_and_descriptor_order() {
     let score = payload_score(100, 0, 64);
     let two_fold = admission(2, 8);
 
-    assert!(!payload_projection_dominates(
+    assert!(!dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         order(
             payload_score(99, 0, 32),
@@ -277,7 +326,8 @@ fn projection_dominance_preserves_parent_admission_and_descriptor_order() {
         ),
         order(score, &[2], &context(2, 7), two_fold),
     ));
-    assert!(!payload_projection_dominates(
+    assert!(!dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         order(
             payload_score(99, 0, 32),
@@ -287,12 +337,14 @@ fn projection_dominance_preserves_parent_admission_and_descriptor_order() {
         ),
         order(score, &[2], &context(2, 7), two_fold),
     ));
-    assert!(!payload_projection_dominates(
+    assert!(!dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         order(score, &[1], &context(2, 8), two_fold),
         order(score, &[2], &context(2, 7), two_fold),
     ));
-    assert!(!payload_projection_dominates(
+    assert!(!dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         order(score, &[1], &context(3, 7), two_fold),
         order(score, &[2], &context(2, 7), two_fold),
@@ -363,12 +415,14 @@ fn unconstrained_payload_frontier_uses_proof_objective() {
         admission,
     );
 
-    assert!(payload_projection_dominates(
+    assert!(dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         smaller_proof,
         fewer_queries,
     ));
-    assert!(!payload_projection_dominates(
+    assert!(!dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         fewer_queries,
         smaller_proof,
@@ -392,12 +446,14 @@ fn unconstrained_setup_frontier_uses_setup_objective() {
         admission,
     );
 
-    assert!(setup_projection_dominates(
+    assert!(dominates(
+        setup_projection_dominates,
         SETUP_FIRST,
         smaller_setup_more_queries,
         larger_setup_fewer_queries,
     ));
-    assert!(!setup_projection_dominates(
+    assert!(!dominates(
+        setup_projection_dominates,
         SETUP_FIRST,
         larger_setup_fewer_queries,
         smaller_setup_more_queries,
@@ -409,7 +465,8 @@ fn fewer_queries_do_not_override_objective_or_descriptor_order() {
     let context = context(2, 7);
     let admission = admission(2, 8);
 
-    assert!(!payload_projection_dominates(
+    assert!(!dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         order(
             payload_score_with_queries(101, 0, 1, 0),
@@ -424,7 +481,8 @@ fn fewer_queries_do_not_override_objective_or_descriptor_order() {
             admission,
         ),
     ));
-    assert!(!payload_projection_dominates(
+    assert!(!dominates(
+        payload_projection_dominates,
         SETUP_FIRST,
         order(
             payload_score_with_queries(100, 0, 1, 0),

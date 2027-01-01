@@ -264,28 +264,6 @@ struct CandidateFoldIter<'a> {
     remaining: usize,
 }
 
-struct CandidateFoldPartsIter<'a> {
-    first: Option<&'a CandidateFoldStep>,
-    suffix: CandidateFoldIter<'a>,
-    remaining: usize,
-}
-
-impl<'a> Iterator for CandidateFoldPartsIter<'a> {
-    type Item = &'a CandidateFoldStep;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let step = self.first.take().or_else(|| self.suffix.next())?;
-        self.remaining -= 1;
-        Some(step)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.remaining, Some(self.remaining))
-    }
-}
-
-impl ExactSizeIterator for CandidateFoldPartsIter<'_> {}
-
 impl<'a> Iterator for CandidateFoldIter<'a> {
     type Item = &'a CandidateFoldStep;
 
@@ -316,25 +294,10 @@ impl CandidateFoldChain {
         self.head.as_deref().map(|node| &node.step)
     }
 
-    #[cfg(all(test, feature = "catalog-gen"))]
     fn iter(&self) -> impl ExactSizeIterator<Item = &CandidateFoldStep> {
         CandidateFoldIter {
             next: self.head.as_deref(),
             remaining: self.len,
-        }
-    }
-
-    fn iter_with_prefix<'a>(
-        &'a self,
-        first: Option<&'a CandidateFoldStep>,
-    ) -> impl ExactSizeIterator<Item = &'a CandidateFoldStep> {
-        CandidateFoldPartsIter {
-            first,
-            suffix: CandidateFoldIter {
-                next: self.head.as_deref(),
-                remaining: self.len,
-            },
-            remaining: self.len + usize::from(first.is_some()),
         }
     }
 
@@ -349,13 +312,7 @@ impl CandidateFoldChain {
     }
 
     pub(crate) fn to_vec(&self) -> Vec<CandidateFoldStep> {
-        let mut folds = Vec::with_capacity(self.len);
-        let mut node = self.head.as_deref();
-        while let Some(current) = node {
-            folds.push(current.step.clone());
-            node = current.tail.as_deref();
-        }
-        folds
+        self.iter().cloned().collect()
     }
 }
 
@@ -515,6 +472,13 @@ impl CandidateMetrics {
 }
 
 impl ScheduleCandidate {
+    fn successor(&self) -> akita_params::FoldSuccessor<'_> {
+        self.first_fold_params().map_or(
+            akita_params::FoldSuccessor::Terminal(&self.terminal.params),
+            akita_params::FoldSuccessor::Recursive,
+        )
+    }
+
     pub(crate) fn first_fold_params(&self) -> Option<&CommittedGroupParams> {
         self.folds.first().map(|fold| fold.params.as_ref())
     }
@@ -531,33 +495,29 @@ impl ScheduleCandidate {
             setup_field_elements: self.setup_field_elements,
         }
     }
-}
 
-pub(crate) fn candidate_schedule_descriptor_bytes(
-    first_fold: Option<&CandidateFoldStep>,
-    suffix_folds: &CandidateFoldChain,
-    terminal: &akita_params::TerminalFoldParams,
-    diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
-) -> Result<Vec<u8>, AkitaError> {
-    let started = diagnostics.map(|_| std::time::Instant::now());
-    let result = (|| {
-        let fold_count = suffix_folds.len() + usize::from(first_fold.is_some());
-        if fold_count == 0 {
-            return Ok(terminal.canonical_descriptor_bytes());
-        }
-        let folds = || suffix_folds.iter_with_prefix(first_fold);
-        let carrier_prefix_len = fold_count.min(2);
-        let mut bytes = Vec::new();
-        bytes.push(carrier_prefix_len as u8);
-        bytes.extend(
-            folds()
-                .take(carrier_prefix_len)
-                .map(|fold| fold.params.payload_mode.tag()),
-        );
-        let descriptor_steps =
-            folds()
-                .enumerate()
-                .map(|(index, fold)| akita_params::FoldScheduleDescriptorStep {
+    fn descriptor_bytes(
+        &self,
+        diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
+    ) -> Result<Vec<u8>, AkitaError> {
+        let started = diagnostics.map(|_| std::time::Instant::now());
+        let result = (|| {
+            let fold_count = self.folds.len();
+            let terminal = &self.terminal.params;
+            if fold_count == 0 {
+                return Ok(terminal.canonical_descriptor_bytes());
+            }
+            let carrier_prefix_len = fold_count.min(2);
+            let mut bytes = Vec::new();
+            bytes.push(carrier_prefix_len as u8);
+            bytes.extend(
+                self.folds
+                    .iter()
+                    .take(carrier_prefix_len)
+                    .map(|fold| fold.params.payload_mode.tag()),
+            );
+            let descriptor_steps = self.folds.iter().enumerate().map(|(index, fold)| {
+                akita_params::FoldScheduleDescriptorStep {
                     params: &fold.params,
                     payload_mode: if index < carrier_prefix_len {
                         akita_params::CommitmentPayloadMode::Compressed
@@ -566,18 +526,20 @@ pub(crate) fn candidate_schedule_descriptor_bytes(
                     },
                     input_witness_len: fold.input_witness_len,
                     output_witness_len: fold.output_witness_len,
-                });
-        akita_params::FoldSchedule::append_descriptor_bytes_from_steps(
-            &mut bytes,
-            descriptor_steps,
-            terminal,
-        )?;
-        Ok(bytes)
-    })();
-    if let (Some(diagnostics), Some(started)) = (diagnostics, started) {
-        diagnostics.record_descriptor(started.elapsed());
+                }
+            });
+            akita_params::FoldSchedule::append_descriptor_bytes_from_steps(
+                &mut bytes,
+                descriptor_steps,
+                terminal,
+            )?;
+            Ok(bytes)
+        })();
+        if let (Some(diagnostics), Some(started)) = (diagnostics, started) {
+            diagnostics.record_descriptor(started.elapsed());
+        }
+        result
     }
-    result
 }
 
 /// Stage-1 sparse-challenge closure shared by the planner entry points.
