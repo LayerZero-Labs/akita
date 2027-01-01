@@ -14,7 +14,7 @@ mod attempt_margin_table;
 use akita_error::AkitaError;
 
 #[cfg(feature = "projected-l2")]
-use super::fold_response::nonterminal_fold_label;
+use super::fold_response::NonterminalFold;
 #[cfg(feature = "projected-l2")]
 use super::FoldSchedule;
 use crate::{CommittedGroupParams, TerminalFoldParams};
@@ -170,7 +170,7 @@ impl FoldSchedule {
                 self.num_fold_levels()
             ))
         })?;
-        let check = |fold: &str, loss: Option<u128>| {
+        let check = |fold: &dyn core::fmt::Display, loss: Option<u128>| {
             let loss = loss.ok_or_else(|| {
                 AkitaError::UnsupportedSchedule(format!(
                     "{fold}: a draw has no exhaustion bound within the completeness margin or \
@@ -191,14 +191,11 @@ impl FoldSchedule {
             .chain(self.recursive_folds.iter().map(|fold| &fold.params));
         for (level, params) in folds.enumerate() {
             if params.projected_l2.is_some() {
-                check(
-                    &nonterminal_fold_label(level),
-                    params.projected_attempt_loss()?,
-                )?;
+                check(&NonterminalFold(level), params.projected_attempt_loss()?)?;
             }
         }
         check(
-            "terminal fold",
+            &"terminal fold",
             self.terminal
                 .attempt_loss(self.terminal_fold_challenge_rule())?,
         )

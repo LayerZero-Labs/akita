@@ -221,7 +221,7 @@ fn derive_shapes_after(
             let checked_level =
                 CheckedFoldLevel::new(params, &opening_layout, extension_degree, predecessor)
                     .unwrap();
-            assert_eq!(fold.checked_level.as_ref(), Some(&checked_level));
+            assert_eq!(fold.checked_level.as_deref(), Some(&checked_level));
             let shape = FoldProofShape::derive(
                 params,
                 &opening_layout,
@@ -426,7 +426,7 @@ fn an_every_level_placement_chains_projected_levels() {
         .unwrap();
     let energies = producer
         .checked_level
-        .as_ref()
+        .as_deref()
         .unwrap()
         .projected_witness_energies()
         .unwrap();
@@ -745,4 +745,64 @@ fn a_compressed_fp64_level_at_ring_32_has_no_projected_forms() {
     };
     assert!(planned_forms(request(CommitmentPayloadMode::Compressed)).is_empty());
     assert!(!planned_forms(request(CommitmentPayloadMode::Raw)).is_empty());
+}
+
+/// Levels past 2 share the forms derived at level 2 (`derivation_level`):
+/// one cache serving fold levels 2 to 6 of a request that reads a
+/// projected-L2 witness returns, at each level, exactly the forms derived at
+/// that level.
+#[test]
+fn levels_past_two_share_their_forms_exactly() {
+    if !crate::projected_l2_build() {
+        return;
+    }
+    let placement = ProjectedL2Placement {
+        levels: ProjectedL2Levels::Every,
+        outer_opening_ring_dims: &[64],
+        opening_basis_range: (3, 8),
+    };
+    let mut policy = policy_of::<Dense>(ChunkedWitnessCfg::default_non_chunked());
+    placement
+        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+        .unwrap();
+    policy.projected_l2 = Some(placement);
+    // A compressed level reading a projected-L2 witness of 487,424 cells
+    // bounded by 1,408.
+    const LEN: usize = 487_424;
+    let abs = 1_408;
+    let energy = LEN as u128 * u128::from(abs).pow(2);
+    let ancestor = crate::schedule_params::ProjectedAncestor {
+        source: Some(crate::schedule_params::ProjectedSource {
+            abs,
+            energy,
+            honest_energy: energy,
+        }),
+        horizon: akita_params::AttemptMargin::horizon(0),
+    };
+    let request = |fold_level| RecursiveCandidateRequest {
+        payload_mode: CommitmentPayloadMode::Compressed,
+        source: crate::InnerBasisSource::ProjectedCells {
+            log_basis: 4,
+            coeff_abs: abs,
+            honest_energy: energy,
+        },
+        log_basis_inner: 4,
+        log_basis_open: 5,
+        projected_ancestor: Some(ancestor),
+        projected_l2_offer: Some(crate::schedule_params::ProjectedL2Offer::EVERY_LEVEL),
+        ..level_request(&policy, fold_level, LEN, None)
+    };
+    let work = RecursiveFoldWork::direct(RelationSearchDomain::QuotientAndReduced);
+    let mut cache = ProjectedFormsCache::default();
+    let mut planned = 0;
+    for fold_level in 2..=6 {
+        let request = request(fold_level);
+        let cached = cache.forms(&request, &work).unwrap();
+        let level = eligibility(&request, &work).unwrap();
+        let derived = super::super::derive_projected_forms(&request, &level).unwrap();
+        assert_eq!(cached, derived, "fold level {fold_level}");
+        planned += derived.len();
+    }
+    assert!(planned > 0);
+    assert_eq!(cache.len(), 1);
 }

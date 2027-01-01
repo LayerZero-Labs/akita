@@ -408,6 +408,10 @@ struct PlannedFoldCandidate {
     /// Extension seam: projected L2 norm check (#538). The child states'
     /// projected-L2 ancestor ([`SuffixState::successor_projected`]).
     next_projected: Option<ProjectedAncestor>,
+    /// Extension seam: projected L2 norm check (#538). The level's own proof
+    /// bytes at its smallest successor, once derived
+    /// ([`prune::projected_level_bytes`]).
+    projected_level_bytes: std::cell::OnceCell<usize>,
 }
 
 struct GuidedLevelCandidate {

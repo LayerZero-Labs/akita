@@ -134,7 +134,7 @@ impl ProjectedLevel<'_> {
         shifts: FormShifts,
     ) -> Result<Option<()>, AkitaError> {
         params.own_group_mut().opening.fold_challenge_config = config;
-        if filter.check_config(params.own_group()).is_err() {
+        if !filter.admits_config(params.own_group()) {
             return Ok(None);
         }
         let Some(energy) = params.honest_source_energy(self.source)? else {
@@ -405,6 +405,21 @@ impl ProjectedLevel<'_> {
         params: CommittedGroupParams,
     ) -> Result<Option<(CommittedGroupParams, CheckedFoldLevel)>, AkitaError> {
         let predecessor = self.predecessor;
+        // The prover's capacity and the pool-exhaustion limit refuse most of
+        // the levels refused here, and cost far less than the level checks,
+        // so they run first.
+        let level = self.fold_level;
+        if !prover_admits_fold_reading(level, &params, predecessor, self.policy.claim_ext_degree)? {
+            return Ok(None);
+        }
+        let Some(loss) = params.projected_attempt_loss()? else {
+            return Ok(None);
+        };
+        // The terminal reads the level's witness at the earliest, so its
+        // schedule has at least `level + 2` fold levels.
+        if AttemptMargin::horizon(loss) < level + 2 {
+            return Ok(None);
+        }
         // The checks on the round count `ν` run at each successor
         // (`suffix_dp::edge_payload_bytes`).
         let checked_level = match CheckedFoldLevel::new(
@@ -419,20 +434,6 @@ impl ProjectedLevel<'_> {
             }
             Err(error) => return Err(error),
         };
-        // The fold reading this level's witness is admitted with the
-        // successor's candidates (`suffix_dp::search`).
-        let level = self.fold_level;
-        if !prover_admits_fold_reading(level, &params, predecessor, self.policy.claim_ext_degree)? {
-            return Ok(None);
-        }
-        let Some(loss) = params.projected_attempt_loss()? else {
-            return Ok(None);
-        };
-        // The terminal reads the level's witness at the earliest, so its
-        // schedule has at least `level + 2` fold levels.
-        if AttemptMargin::horizon(loss) < level + 2 {
-            return Ok(None);
-        }
         Ok(Some((params, checked_level)))
     }
 }
@@ -481,11 +482,23 @@ impl RecursiveCandidateContext<'_, '_> {
                 continue;
             };
             let probe_core = geometry.clone().into_core(fold_digits, probe_inner);
-            let Some(probe) = self
-                .candidates_from_core(&probe_core, relation_domain)?
-                .into_iter()
-                .next()
-            else {
+            let probes = self.candidates_from_core(&probe_core, relation_domain)?;
+            // The probe's A takes the least Euclidean rank over its width,
+            // and each draw's A a rank no less, so a form's witness body is
+            // no shorter than that of the probe of its slices and relation
+            // mode. Where no probe's body passes the successor policy, no
+            // form's does, and the draws are not derived.
+            let mut probe_admitted = false;
+            for probe in &probes {
+                if self.admits_witness_body(probe)? {
+                    probe_admitted = true;
+                    break;
+                }
+            }
+            if !probe_admitted {
+                continue;
+            }
+            let Some(probe) = probes.into_iter().next() else {
                 continue;
             };
             for route in level.inner_routes(&probe, self.request.opening, shifts)? {
@@ -510,7 +523,7 @@ impl RecursiveCandidateContext<'_, '_> {
                         projected.push(FoldCandidate {
                             params,
                             next_witness_len,
-                            checked_level: Some(checked_level),
+                            checked_level: Some(std::sync::Arc::new(checked_level)),
                         });
                     }
                 }

@@ -252,7 +252,7 @@ fn projected_terminal_draw_cost(
     ),
 ) -> Result<Option<(CandidateTerminalResponse, usize)>, AkitaError> {
     terminal_params.fold_challenge_config = config;
-    if filter.check_draw(&config, terminal_params.d_a()).is_err() {
+    if !filter.draws(&config, terminal_params.d_a()) {
         return Ok(None);
     }
     let rule = akita_params::FoldChallengeRule::ProjectedL2(filter);

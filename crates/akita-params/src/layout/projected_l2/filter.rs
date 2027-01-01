@@ -127,13 +127,14 @@ impl ChallengeFilter {
     ///
     /// Returns [`AkitaError::InvalidSetup`] for any other config.
     pub fn check_config(self, group: &GroupOpenPhaseParams) -> Result<(), AkitaError> {
-        let draw_dimension = match group.opening_method() {
-            OpeningMethod::EvaluationTrace => group.inner_commit_matrix_params().ring_dimension(),
-            OpeningMethod::SubringCoefficientPacking {
-                challenge_subring_dimension,
-            } => challenge_subring_dimension,
-        };
-        self.check_draw(&group.fold_challenge_config(), draw_dimension)
+        self.check_draw(&group.fold_challenge_config(), draw_dimension(group))
+    }
+
+    /// Whether [`Self::check_config`] admits `group`, without building its
+    /// refusal.
+    #[must_use]
+    pub fn admits_config(self, group: &GroupOpenPhaseParams) -> bool {
+        self.draws(&group.fold_challenge_config(), draw_dimension(group))
     }
 
     /// Check that `config` is the shell this choice draws at
@@ -147,13 +148,42 @@ impl ChallengeFilter {
         config: &FoldChallengeDistribution,
         draw_dimension: usize,
     ) -> Result<(), AkitaError> {
-        if self == Self::Unfiltered && !config.is_production_for_ring_dim(draw_dimension) {
+        if self.draws(config, draw_dimension) {
+            return Ok(());
+        }
+        if self == Self::Unfiltered {
             return Err(AkitaError::InvalidSetup(format!(
                 "an unfiltered draw of {config:?}, not the production family at ring \
                  dimension {draw_dimension}"
             )));
         }
         self.rejection(config, draw_dimension).map(|_| ())
+    }
+
+    /// Whether this choice draws `config` at `draw_dimension`, the condition
+    /// [`Self::check_draw`] checks, without building its refusal.
+    #[must_use]
+    pub fn draws(self, config: &FoldChallengeDistribution, draw_dimension: usize) -> bool {
+        match self {
+            Self::Unfiltered => config.is_production_for_ring_dim(draw_dimension),
+            #[cfg(feature = "projected-l2")]
+            Self::Certified => config
+                .projected_l2_operator_norm_rejection(draw_dimension)
+                .is_some(),
+            #[cfg(not(feature = "projected-l2"))]
+            Self::Certified => false,
+        }
+    }
+}
+
+/// The dimension `group`'s fold challenges are drawn at: `d_A`, or the
+/// packing subring's `s`.
+fn draw_dimension(group: &GroupOpenPhaseParams) -> usize {
+    match group.opening_method() {
+        OpeningMethod::EvaluationTrace => group.inner_commit_matrix_params().ring_dimension(),
+        OpeningMethod::SubringCoefficientPacking {
+            challenge_subring_dimension,
+        } => challenge_subring_dimension,
     }
 }
 

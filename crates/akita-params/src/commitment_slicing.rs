@@ -74,23 +74,37 @@ impl CommitmentSliceCount {
         payload_mode: CommitmentPayloadMode,
         num_live_blocks: usize,
     ) -> Result<(), AkitaError> {
+        if self.admits_commitment(absolute_commitment_level, payload_mode, num_live_blocks) {
+            return Ok(());
+        }
         if self.get() > num_live_blocks {
             return Err(AkitaError::InvalidSetup(format!(
                 "B commitment slice count {} exceeds {num_live_blocks} live blocks",
                 self.get()
             )));
         }
-        if self.is_sliced() && absolute_commitment_level >= 2 {
+        if absolute_commitment_level >= 2 {
             return Err(AkitaError::InvalidSetup(format!(
                 "B commitment slicing is not supported at absolute level {absolute_commitment_level}"
             )));
         }
-        if self.is_sliced() && !payload_mode.is_compressed() {
-            return Err(AkitaError::InvalidSetup(
-                "B commitment slicing requires compressed payload mode".into(),
-            ));
-        }
-        Ok(())
+        Err(AkitaError::InvalidSetup(
+            "B commitment slicing requires compressed payload mode".into(),
+        ))
+    }
+
+    /// Whether [`Self::validate_for_commitment`] admits this slice count,
+    /// without building its refusal.
+    #[must_use]
+    pub const fn admits_commitment(
+        self,
+        absolute_commitment_level: usize,
+        payload_mode: CommitmentPayloadMode,
+        num_live_blocks: usize,
+    ) -> bool {
+        self.get() <= num_live_blocks
+            && (!self.is_sliced()
+                || (absolute_commitment_level < 2 && payload_mode.is_compressed()))
     }
 
     /// Derive canonical nonempty B slice ranges over the live block prefix.

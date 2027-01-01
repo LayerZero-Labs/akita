@@ -39,7 +39,7 @@ pub(crate) use views::derive_recursive_candidate_views;
 pub(crate) struct FoldCandidate {
     pub(crate) params: CommittedGroupParams,
     pub(crate) next_witness_len: usize,
-    pub(crate) checked_level: Option<akita_params::CheckedFoldLevel>,
+    pub(crate) checked_level: Option<std::sync::Arc<akita_params::CheckedFoldLevel>>,
 }
 
 impl FoldCandidate {
@@ -519,14 +519,11 @@ impl RecursiveCandidateContext<'_, '_> {
             {
                 continue;
             }
-            if outer_slice_count
-                .validate_for_commitment(
-                    request.fold_level,
-                    request.payload_mode,
-                    core.num_live_blocks,
-                )
-                .is_err()
-            {
+            if !outer_slice_count.admits_commitment(
+                request.fold_level,
+                request.payload_mode,
+                core.num_live_blocks,
+            ) {
                 continue;
             }
             let Some(outer_commit_matrix) =

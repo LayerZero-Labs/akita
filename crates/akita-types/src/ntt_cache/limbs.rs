@@ -488,7 +488,7 @@ mod tests {
             );
             assert_eq!(
                 exact_product_fits_portably(
-                    &profile.protocol_crt_capacity(),
+                    profile.protocol_crt_capacity(),
                     width,
                     D,
                     profile.modulus(),

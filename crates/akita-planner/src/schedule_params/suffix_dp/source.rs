@@ -115,10 +115,10 @@ pub(super) fn attach_source_moments(
             // The generator checked the level at the balanced-digit bound of
             // the request's source, which is this state's predecessor.
             Some(checked_level) => {
-                debug_assert_eq!(check().as_ref(), Ok(&checked_level));
+                debug_assert_eq!(check().as_ref(), Ok(&*checked_level));
                 checked_level
             }
-            None => check()?,
+            None => Arc::new(check()?),
         };
         let next_projected = state.successor_projected(
             ctx.level_zero_is_root,
@@ -129,12 +129,13 @@ pub(super) fn attach_source_moments(
         candidates_with_source.push(PlannedFoldCandidate {
             chunk_shape,
             params,
-            checked_level: Arc::new(checked_level),
+            checked_level,
             fold_cost,
             next_witness_len,
             opening_reduction_bytes,
             next_source_moment,
             next_projected,
+            projected_level_bytes: std::cell::OnceCell::new(),
         });
     }
     Ok(candidates_with_source)
