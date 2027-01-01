@@ -1,12 +1,10 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{cell::OnceCell, collections::BTreeMap, sync::Arc};
 
 use akita_error::AkitaError;
 
 use crate::{schedule_params::CompleteObjectiveBound, PlannerPolicy};
 
-use super::{
-    child_choice, ChildEdgePrice, ParentObservableKey, PendingScheduleCandidate, ScheduleCandidate,
-};
+use super::{child_choice, ChildEdgePrice, ParentObservableKey, ScheduleCandidate};
 
 #[derive(Clone, Copy)]
 pub(super) enum Projection {
@@ -31,10 +29,6 @@ struct ProjectionMask(u8);
 impl ProjectionMask {
     fn insert(&mut self, projection: Projection) {
         self.0 |= projection.bit();
-    }
-
-    fn remove(&mut self, projection: Projection) {
-        self.0 &= !projection.bit();
     }
 
     const fn contains(self, projection: Projection) -> bool {
@@ -72,11 +66,13 @@ pub(super) fn consider_child_suffixes<'a>(
         }) {
             continue;
         }
-        frontier.consider_pending(
+        frontier.consider(
             edge.policy,
             edge.diagnostics,
             parent_cost,
-            candidate,
+            candidate.metrics(),
+            candidate.suffix_folds.len() + 1,
+            || candidate.into_candidate(),
             projections,
         )?;
     }
@@ -134,8 +130,8 @@ fn payload_score(
 
 #[derive(Clone)]
 struct ProjectedCandidate {
-    descriptor: Arc<[u8]>,
-    descriptor_context: DescriptorOrderContext,
+    descriptor: OnceCell<Arc<[u8]>>,
+    descriptor_context: OnceCell<DescriptorOrderContext>,
     admission: ParentAdmissionClass,
     schedule: ScheduleCandidate,
 }
@@ -147,25 +143,79 @@ struct DescriptorOrderContext {
 }
 
 impl DescriptorOrderContext {
-    fn for_candidate(candidate: &ScheduleCandidate) -> Self {
-        Self {
-            fold_count: candidate.folds.len(),
-            first_fold_descriptor: candidate
-                .first_fold_params()
-                .map(akita_params::CommittedGroupParams::canonical_descriptor_bytes)
-                .map(Arc::from),
+    fn canonical_before<'a>(
+        &self,
+        other: &Self,
+        descriptors: impl FnOnce() -> Result<(&'a [u8], &'a [u8]), AkitaError>,
+    ) -> Result<bool, AkitaError> {
+        if self != other {
+            return Ok(false);
         }
+        let (left, right) = descriptors()?;
+        Ok(left <= right)
+    }
+}
+
+impl ProjectedCandidate {
+    fn context(&self) -> &DescriptorOrderContext {
+        self.descriptor_context
+            .get_or_init(|| DescriptorOrderContext {
+                fold_count: self.schedule.folds.len(),
+                first_fold_descriptor: self
+                    .schedule
+                    .first_fold_params()
+                    .map(akita_params::CommittedGroupParams::canonical_descriptor_bytes)
+                    .map(Arc::from),
+            })
     }
 
-    fn for_pending(candidate: &PendingScheduleCandidate) -> Self {
-        Self {
-            fold_count: candidate.suffix_folds.len() + 1,
-            first_fold_descriptor: Some(
-                candidate
-                    .first_fold
-                    .params
-                    .canonical_descriptor_bytes()
-                    .into(),
+    fn descriptor(
+        &self,
+        diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
+    ) -> Result<&[u8], AkitaError> {
+        if let Some(bytes) = self.descriptor.get() {
+            return Ok(bytes);
+        }
+        let bytes = self.schedule.descriptor_bytes(diagnostics)?;
+        Ok(self.descriptor.get_or_init(|| bytes.into()))
+    }
+
+    fn dominates(
+        &self,
+        other: &Self,
+        projection: Projection,
+        policy: crate::SelectionPolicyId,
+        diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
+    ) -> Result<bool, AkitaError> {
+        let left = self.schedule.metrics();
+        let right = other.schedule.metrics();
+        // Only numeric ties reach this closure. A common parent preserves
+        // descriptor order only for equal fold counts and first folds.
+        let canonical = || {
+            Ok(self.schedule.folds.len() == other.schedule.folds.len()
+                && self.context().canonical_before(other.context(), || {
+                    Ok((
+                        self.descriptor(diagnostics)?,
+                        other.descriptor(diagnostics)?,
+                    ))
+                })?)
+        };
+        match projection {
+            Projection::FirstDirectSetup => setup_projection_dominates(
+                policy,
+                setup_score(policy, left),
+                self.admission,
+                setup_score(policy, right),
+                other.admission,
+                &canonical,
+            ),
+            Projection::Payload => payload_projection_dominates(
+                policy,
+                payload_score(policy, left),
+                self.admission,
+                payload_score(policy, right),
+                other.admission,
+                &canonical,
             ),
         }
     }
@@ -362,44 +412,64 @@ impl ProjectedFrontier {
         projections: &[Projection],
     ) -> Result<(), AkitaError> {
         let parent_cost = ParentObservableKey::new(policy, level, candidate.successor())?;
-        let metrics = candidate.metrics();
-        let admission = self.admission(candidate.folds.len(), metrics);
-        let retained_projections = self.retained_primary_projections(
+        self.consider(
             policy,
+            diagnostics,
             &parent_cost,
-            metrics,
-            admission,
+            candidate.metrics(),
+            candidate.folds.len(),
+            || candidate,
             projections,
-        );
-        if retained_projections.is_empty() {
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn consider(
+        &mut self,
+        policy: &PlannerPolicy,
+        diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
+        parent_cost: &ParentObservableKey,
+        metrics: super::super::CandidateMetrics,
+        fold_count: usize,
+        materialize: impl FnOnce() -> ScheduleCandidate,
+        projections: &[Projection],
+    ) -> Result<(), AkitaError> {
+        let admission = self.admission(fold_count, metrics);
+        let retained =
+            self.retained_primary_projections(policy, parent_cost, metrics, admission, projections);
+        if retained.is_empty() {
             return Ok(());
         }
-        let projected = ProjectedCandidate {
-            descriptor: super::super::candidate_schedule_descriptor_bytes(
-                None,
-                &candidate.folds,
-                &candidate.terminal.params,
-                diagnostics,
-            )?
-            .into(),
-            descriptor_context: DescriptorOrderContext::for_candidate(&candidate),
+        let candidate = ProjectedCandidate {
+            descriptor: OnceCell::new(),
+            descriptor_context: OnceCell::new(),
             admission,
-            schedule: candidate,
+            schedule: materialize(),
         };
-        let choices = self.by_parent_cost.entry(parent_cost).or_default();
-        for projection in retained_projections.iter() {
-            insert_projected(
-                choices.projected_mut(projection),
-                projected.clone(),
-                |left, right| match projection {
-                    Projection::FirstDirectSetup => {
-                        setup_dominates_for_policy(policy.selection_policy, left, right)
-                    }
-                    Projection::Payload => {
-                        payload_dominates_for_policy(policy.selection_policy, left, right)
-                    }
-                },
-            );
+        let choices = self.by_parent_cost.entry(parent_cost.clone()).or_default();
+        'projection: for projection in retained.iter() {
+            let frontier = choices.projected_mut(projection);
+            for existing in frontier.iter() {
+                if existing.dominates(
+                    &candidate,
+                    projection,
+                    policy.selection_policy,
+                    diagnostics,
+                )? {
+                    continue 'projection;
+                }
+            }
+            for index in (0..frontier.len()).rev() {
+                if candidate.dominates(
+                    &frontier[index],
+                    projection,
+                    policy.selection_policy,
+                    diagnostics,
+                )? {
+                    frontier.remove(index);
+                }
+            }
+            frontier.push(candidate.clone());
         }
         Ok(())
     }
@@ -445,89 +515,6 @@ impl ProjectedFrontier {
         }
         retained
     }
-
-    fn consider_pending(
-        &mut self,
-        policy: &PlannerPolicy,
-        diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
-        parent_cost: &ParentObservableKey,
-        pending: PendingScheduleCandidate,
-        projections: &[Projection],
-    ) -> Result<(), AkitaError> {
-        let metrics = pending.metrics();
-        let admission = self.admission(pending.suffix_folds.len() + 1, metrics);
-        let mut retained_projections =
-            self.retained_primary_projections(policy, parent_cost, metrics, admission, projections);
-        if retained_projections.is_empty() {
-            return Ok(());
-        }
-
-        // A candidate needs its canonical descriptor to resolve equal numeric
-        // frontiers, but it does not need a newly allocated fold-chain node
-        // until at least one projection actually retains it.
-        let descriptor: Arc<[u8]> = pending.descriptor_bytes(diagnostics)?.into();
-        let descriptor_context = DescriptorOrderContext::for_pending(&pending);
-        if let Some(choices) = self.by_parent_cost.get(parent_cost) {
-            for projection in retained_projections.iter() {
-                if choices
-                    .projected(projection)
-                    .iter()
-                    .any(|existing| match projection {
-                        Projection::FirstDirectSetup => setup_projection_dominates(
-                            policy.selection_policy,
-                            projected_setup_order(policy.selection_policy, existing),
-                            ProjectionOrder {
-                                score: setup_score(policy.selection_policy, metrics),
-                                descriptor: descriptor.as_ref(),
-                                context: &descriptor_context,
-                                admission,
-                            },
-                        ),
-                        Projection::Payload => payload_projection_dominates(
-                            policy.selection_policy,
-                            projected_payload_order(policy.selection_policy, existing),
-                            ProjectionOrder {
-                                score: payload_score(policy.selection_policy, metrics),
-                                descriptor: descriptor.as_ref(),
-                                context: &descriptor_context,
-                                admission,
-                            },
-                        ),
-                    })
-                {
-                    retained_projections.remove(projection);
-                }
-            }
-        }
-        if retained_projections.is_empty() {
-            return Ok(());
-        }
-
-        let projected = ProjectedCandidate {
-            descriptor,
-            descriptor_context,
-            admission,
-            schedule: pending.into_candidate(),
-        };
-        let choices = self.by_parent_cost.entry(parent_cost.clone()).or_default();
-        for projection in retained_projections.iter() {
-            let frontier = choices.projected_mut(projection);
-            frontier.retain(|existing| match projection {
-                Projection::FirstDirectSetup => !setup_projection_dominates(
-                    policy.selection_policy,
-                    projected_setup_order(policy.selection_policy, &projected),
-                    projected_setup_order(policy.selection_policy, existing),
-                ),
-                Projection::Payload => !payload_projection_dominates(
-                    policy.selection_policy,
-                    projected_payload_order(policy.selection_policy, &projected),
-                    projected_payload_order(policy.selection_policy, existing),
-                ),
-            });
-            frontier.push(projected.clone());
-        }
-        Ok(())
-    }
 }
 
 fn recursive_direct_bound_is_dominated(
@@ -565,30 +552,6 @@ fn projection_bound_is_dominated(
     })
 }
 
-fn setup_dominates_for_policy(
-    selection_policy: crate::SelectionPolicyId,
-    left: &ProjectedCandidate,
-    right: &ProjectedCandidate,
-) -> bool {
-    setup_projection_dominates(
-        selection_policy,
-        projected_setup_order(selection_policy, left),
-        projected_setup_order(selection_policy, right),
-    )
-}
-
-fn projected_setup_order(
-    selection_policy: crate::SelectionPolicyId,
-    candidate: &ProjectedCandidate,
-) -> ProjectionOrder<'_, SetupScore> {
-    ProjectionOrder {
-        score: setup_score(selection_policy, candidate.schedule.metrics()),
-        descriptor: candidate.descriptor.as_ref(),
-        context: &candidate.descriptor_context,
-        admission: candidate.admission,
-    }
-}
-
 fn setup_primary_strictly_dominates(
     selection_policy: crate::SelectionPolicyId,
     left_score: SetupScore,
@@ -617,73 +580,27 @@ fn setup_primary_strictly_dominates(
             && left_score.cost.strictly_better(right_score.cost))
 }
 
-#[derive(Clone, Copy)]
-struct ProjectionOrder<'a, Score> {
-    score: Score,
-    descriptor: &'a [u8],
-    context: &'a DescriptorOrderContext,
-    admission: ParentAdmissionClass,
-}
-
 fn setup_projection_dominates(
-    selection_policy: crate::SelectionPolicyId,
-    left: ProjectionOrder<'_, SetupScore>,
-    right: ProjectionOrder<'_, SetupScore>,
-) -> bool {
-    if !left.admission.admits_every_parent_of(right.admission) {
-        return false;
-    }
-    let cost_never_worse = left.score.cost.never_worse(right.score.cost);
-    let equal_output_is_canonical = cost_never_worse
-        && left.score.first_direct_output_witness_len
-            == right.score.first_direct_output_witness_len
-        && left.context == right.context
-        && left.descriptor <= right.descriptor;
-    let equal_later_coordinates_are_canonical =
-        cost_never_worse && left.context == right.context && left.descriptor <= right.descriptor;
-    if matches!(
-        selection_policy,
-        crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
-    ) {
-        return left.score.setup_field_elements <= right.score.setup_field_elements
-            && (left.score.first_direct_setup_capacity < right.score.first_direct_setup_capacity
-                || (left.score.first_direct_setup_capacity
-                    == right.score.first_direct_setup_capacity
-                    && (left.score.cost.strictly_better(right.score.cost)
-                        || (cost_never_worse
-                            && left.score.first_direct_output_witness_len
-                                < right.score.first_direct_output_witness_len)
-                        || equal_output_is_canonical)));
-    }
-    left.score.first_direct_setup_capacity < right.score.first_direct_setup_capacity
-        || (left.score.first_direct_setup_capacity == right.score.first_direct_setup_capacity
-            && (left.score.cost.strictly_better(right.score.cost)
-                || (equal_later_coordinates_are_canonical
-                    && left.score.setup_field_elements <= right.score.setup_field_elements)))
-}
-
-fn payload_dominates_for_policy(
-    selection_policy: crate::SelectionPolicyId,
-    left: &ProjectedCandidate,
-    right: &ProjectedCandidate,
-) -> bool {
-    payload_projection_dominates(
-        selection_policy,
-        projected_payload_order(selection_policy, left),
-        projected_payload_order(selection_policy, right),
+    policy: crate::SelectionPolicyId,
+    left: SetupScore,
+    left_admission: ParentAdmissionClass,
+    right: SetupScore,
+    right_admission: ParentAdmissionClass,
+    canonical: &dyn Fn() -> Result<bool, AkitaError>,
+) -> Result<bool, AkitaError> {
+    let envelope_first = policy
+        == crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6;
+    Ok(
+        setup_primary_strictly_dominates(policy, left, left_admission, right, right_admission)
+            || (left_admission.admits_every_parent_of(right_admission)
+                && left.first_direct_setup_capacity == right.first_direct_setup_capacity
+                && (!envelope_first
+                    || left.first_direct_output_witness_len
+                        == right.first_direct_output_witness_len)
+                && left.cost.never_worse(right.cost)
+                && left.setup_field_elements <= right.setup_field_elements
+                && canonical()?),
     )
-}
-
-fn projected_payload_order(
-    selection_policy: crate::SelectionPolicyId,
-    candidate: &ProjectedCandidate,
-) -> ProjectionOrder<'_, PayloadScore> {
-    ProjectionOrder {
-        score: payload_score(selection_policy, candidate.schedule.metrics()),
-        descriptor: candidate.descriptor.as_ref(),
-        context: &candidate.descriptor_context,
-        admission: candidate.admission,
-    }
 }
 
 fn payload_primary_strictly_dominates(
@@ -701,34 +618,20 @@ fn payload_primary_strictly_dominates(
 }
 
 fn payload_projection_dominates(
-    selection_policy: crate::SelectionPolicyId,
-    left: ProjectionOrder<'_, PayloadScore>,
-    right: ProjectionOrder<'_, PayloadScore>,
-) -> bool {
-    left.admission.admits_every_parent_of(right.admission)
-        && (selection_policy
-            != crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
-            || left.score.setup_field_elements <= right.score.setup_field_elements)
-        && (left.score.cost.strictly_better(right.score.cost)
-            || (left.score.cost.never_worse(right.score.cost)
-                && left.score.setup_field_elements <= right.score.setup_field_elements
-                && left.context == right.context
-                && left.descriptor <= right.descriptor))
-}
-
-fn insert_projected(
-    frontier: &mut Vec<ProjectedCandidate>,
-    candidate: ProjectedCandidate,
-    dominates: impl Fn(&ProjectedCandidate, &ProjectedCandidate) -> bool,
-) {
-    if frontier
-        .iter()
-        .any(|existing| dominates(existing, &candidate))
-    {
-        return;
-    }
-    frontier.retain(|existing| !dominates(&candidate, existing));
-    frontier.push(candidate);
+    policy: crate::SelectionPolicyId,
+    left: PayloadScore,
+    left_admission: ParentAdmissionClass,
+    right: PayloadScore,
+    right_admission: ParentAdmissionClass,
+    canonical: &dyn Fn() -> Result<bool, AkitaError>,
+) -> Result<bool, AkitaError> {
+    Ok(
+        payload_primary_strictly_dominates(policy, left, left_admission, right, right_admission)
+            || (left_admission.admits_every_parent_of(right_admission)
+                && left.cost.never_worse(right.cost)
+                && left.setup_field_elements <= right.setup_field_elements
+                && canonical()?),
+    )
 }
 
 #[cfg(test)]

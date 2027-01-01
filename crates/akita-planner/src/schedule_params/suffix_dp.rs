@@ -438,18 +438,6 @@ impl PendingScheduleCandidate {
             terminal: self.terminal,
         }
     }
-
-    fn descriptor_bytes(
-        &self,
-        diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
-    ) -> Result<Vec<u8>, AkitaError> {
-        super::candidate_schedule_descriptor_bytes(
-            Some(&self.first_fold),
-            &self.suffix_folds,
-            &self.terminal.params,
-            diagnostics,
-        )
-    }
 }
 
 fn price_child_edge(
