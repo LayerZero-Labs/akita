@@ -4,8 +4,8 @@
 //! Over Fp128 and `Ext2<Fp64>` on AVX-512IFMA hosts, [`pair_product_sums`]
 //! multiplies eight pairs at once in radix `2^52` and adds the products
 //! without reducing them: each sum keeps one 64-bit column per limb weight
-//! and lane, moves its columns to `u128` totals every few hundred pairs, and
-//! reduces once. Slice tails and other hosts and fields add
+//! and lane, moves its columns to `u128` totals every 256 blocks (2048
+//! pairs), and reduces once. Slice tails and other hosts and fields add
 //! [`Unreduced`] products and reduce each sum once. Every path returns the
 //! canonical sums, so the result does not depend on the host.
 
@@ -44,6 +44,9 @@ pub fn pair_product_sums<E: Field + Unreduced + 'static>(
         "pair sums need two tables of the same even length"
     );
     let (vector, done) = vector_sums(w, l, squares);
+    if done == w.len() {
+        return vector;
+    }
     let tail = scalar_sums(&w[done..], &l[done..], squares);
     PairProductSums {
         constant: vector.constant + tail.constant,
@@ -55,7 +58,11 @@ pub fn pair_product_sums<E: Field + Unreduced + 'static>(
 
 /// The sums of the cells the IFMA52 kernel covers, and their count: zero
 /// cells where it does not run.
-fn vector_sums<E: Field + 'static>(w: &[E], l: &[E], squares: bool) -> (PairProductSums<E>, usize) {
+pub(super) fn vector_sums<E: Field + 'static>(
+    w: &[E],
+    l: &[E],
+    squares: bool,
+) -> (PairProductSums<E>, usize) {
     let none = (zero_sums(), 0);
     let done = w.len() / 16 * 16;
     #[cfg(target_arch = "x86_64")]
@@ -70,7 +77,7 @@ fn vector_sums<E: Field + 'static>(w: &[E], l: &[E], squares: bool) -> (PairProd
                     x86::fp128_pair_sums::<false>(w, l)
                 }
             };
-            return (from_array(totals.map(fp128_from_columns)), done);
+            return (from_totals(totals, squares, fp128_from_columns), done);
         }
         if let (Some(w), Some(l)) = (as_slice::<E, Ext2Fp64>(w), as_slice::<E, Ext2Fp64>(l)) {
             // SAFETY: as above.
@@ -81,7 +88,7 @@ fn vector_sums<E: Field + 'static>(w: &[E], l: &[E], squares: bool) -> (PairProd
                     x86::ext2_fp64_pair_sums::<false>(w, l)
                 }
             };
-            return (from_array(totals.map(ext2_fp64_from_columns)), done);
+            return (from_totals(totals, squares, ext2_fp64_from_columns), done);
         }
     }
     #[cfg(not(target_arch = "x86_64"))]
@@ -98,14 +105,25 @@ fn zero_sums<E: Field>() -> PairProductSums<E> {
     }
 }
 
-/// `[constant, slope, square, slope_square]` of field `T` as sums over `E`,
-/// which is `T`.
+/// The sums over `E`, which is field `T`, of the column totals
+/// `[constant, slope, square, slope_square]`, each reduced by `finish`; the
+/// squares only with `squares`.
 #[cfg(target_arch = "x86_64")]
-fn from_array<T: 'static, E: 'static>(sums: [T; 4]) -> PairProductSums<E> {
-    let [constant, slope, square, slope_square] = sums.map(downcast::<T, E>);
+fn from_totals<C, T: 'static, E: Field + 'static>(
+    totals: [C; 4],
+    squares: bool,
+    finish: impl Fn(C) -> T,
+) -> PairProductSums<E> {
+    let [constant, slope, square, slope_square] = totals;
+    let sum = |totals| downcast::<T, E>(finish(totals));
+    let (square, slope_square) = if squares {
+        (sum(square), sum(slope_square))
+    } else {
+        (E::zero(), E::zero())
+    };
     PairProductSums {
-        constant,
-        slope,
+        constant: sum(constant),
+        slope: sum(slope),
         square,
         slope_square,
     }
@@ -128,7 +146,13 @@ pub(super) fn scalar_sums<E: Field + Unreduced>(
             sums[3] += dw.mul_unreduced(dw);
         }
     }
-    let [constant, slope, square, slope_square] = sums.map(E::reduce_product);
+    let [constant, slope, square, slope_square] = sums;
+    let (square, slope_square) = if squares {
+        (E::reduce_product(square), E::reduce_product(slope_square))
+    } else {
+        (E::zero(), E::zero())
+    };
+    let (constant, slope) = (E::reduce_product(constant), E::reduce_product(slope));
     PairProductSums {
         constant,
         slope,
@@ -175,6 +199,8 @@ fn from_radix52<const N: usize, const L: usize>(columns: [u128; N]) -> [u64; L] 
 #[cfg(target_arch = "x86_64")]
 fn fp128_from_columns(columns: [u128; 5]) -> Fp128 {
     let [l0, l1, l2, l3, l4, l5] = from_radix52::<5, 6>(columns);
+    // A sum of `n < 2^64` products below `2^256`, which any slice holds, is
+    // below `2^320`.
     debug_assert_eq!(l5, 0);
     Fp128::reduce_product(jolt_field::Fp128ProductAccum([
         l0.into(),
@@ -191,6 +217,8 @@ fn ext2_fp64_from_columns(products: [[u128; 3]; 3]) -> Ext2Fp64 {
     use jolt_field::{One, Prime64Offset59};
     let [real, nr, cross] = products.map(|columns| {
         let [l0, l1, l2, l3] = from_radix52::<3, 4>(columns);
+        // A sum of at most `2n < 2^64` products below `2^128` (the cross
+        // sum adds two per pair), which any slice holds, is below `2^192`.
         debug_assert_eq!(l3, 0);
         Prime64Offset59::reduce_product(jolt_field::Fp64ProductAccum([
             l0.into(),

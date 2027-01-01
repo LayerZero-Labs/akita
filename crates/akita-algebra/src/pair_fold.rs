@@ -21,6 +21,14 @@
 //!
 //! Every other field keeps [`Fold::fold_one`]. Every path returns the
 //! canonical element, so the result does not depend on the host.
+//!
+//! [`pair_product_sums`] gathers the product sums a round reads from the
+//! pairs of two bound tables `w` and `l`: `Σ l_even·w_even`, `Σ Δl·Δw` and,
+//! optionally, `Σ w_even²` and `Σ Δw²`. Over Fp128 and `Ext2<Fp64>` on
+//! AVX-512IFMA hosts it multiplies eight pairs at once in radix `2^52` and
+//! adds the products unreduced, reducing each sum once; slice tails, other
+//! hosts and other fields add [`Unreduced`] products. Every path returns the
+//! canonical sums.
 
 use core::any::TypeId;
 #[cfg(target_arch = "x86_64")]

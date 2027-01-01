@@ -1,6 +1,8 @@
-//! Pair folds on AVX-512IFMA, eight pairs per step in radix `2^52`: over
-//! Fp128, below, and over `Ext2<Fp64>` ([`fold_pairs_ext2_fp64`]), whose
-//! coordinates reduce with `2^64 ≡ 59`.
+//! Pair folds and pair product sums on AVX-512IFMA, eight pairs per step in
+//! radix `2^52`. The folds run over Fp128, below, and over `Ext2<Fp64>`
+//! ([`fold_pairs_ext2_fp64`]), whose coordinates reduce with `2^64 ≡ 59`.
+//! The sums ([`fp128_pair_sums`], [`ext2_fp64_pair_sums`]) add unreduced
+//! products in 64-bit columns and leave the reduction to the caller.
 //!
 //! The Fp128 fold:
 //!
@@ -95,8 +97,8 @@ macro_rules! fold_blocks {
 /// memory while the kernel computes.
 const PREFETCH_BYTES: usize = 4096;
 
-/// Asks for the 256 bytes of input [`PREFETCH_BYTES`] past `block`. A hint
-/// past the table's end reads nothing and cannot fault.
+/// Asks for the 256 bytes of input [`PREFETCH_BYTES`] past `block`. A
+/// prefetch hint cannot fault, so a hint past the table's end is harmless.
 #[inline]
 #[target_feature(enable = "avx512f")]
 fn prefetch_ahead(block: *const __m512i) {
@@ -115,7 +117,7 @@ fn prefetch_ahead(block: *const __m512i) {
 /// `source` must point to sixteen readable cells, 256 bytes.
 #[inline]
 #[target_feature(enable = "avx512f")]
-pub(super) unsafe fn load_pairs(source: *const __m512i) -> [[__m512i; 2]; 2] {
+unsafe fn load_pairs(source: *const __m512i) -> [[__m512i; 2]; 2] {
     let even_u64 = _mm512_setr_epi64(0, 2, 4, 6, 8, 10, 12, 14);
     let odd_u64 = _mm512_setr_epi64(1, 3, 5, 7, 9, 11, 13, 15);
     // SAFETY: the caller's contract.
@@ -283,7 +285,7 @@ fn fp64_sum_of_two_products(
 /// borrows, adding `p` is subtracting `c` modulo `2^64`.
 #[inline]
 #[target_feature(enable = "avx512f,avx512dq,avx512ifma")]
-pub(super) fn fp64_sub(x: __m512i, y: __m512i) -> __m512i {
+fn fp64_sub(x: __m512i, y: __m512i) -> __m512i {
     let difference = _mm512_sub_epi64(x, y);
     let borrow = _mm512_cmplt_epu64_mask(x, y);
     _mm512_mask_sub_epi64(
@@ -297,7 +299,7 @@ pub(super) fn fp64_sub(x: __m512i, y: __m512i) -> __m512i {
 /// A 64-bit `x` as its low 52 and high 12 bits.
 #[inline]
 #[target_feature(enable = "avx512f,avx512dq,avx512ifma")]
-pub(super) fn fp64_limbs(x: __m512i) -> [__m512i; 2] {
+fn fp64_limbs(x: __m512i) -> [__m512i; 2] {
     [
         _mm512_and_si512(x, _mm512_set1_epi64(M52)),
         _mm512_srli_epi64(x, 52),
@@ -403,7 +405,7 @@ fn fold8(challenge: &Challenge, even: [__m512i; 2], odd: [__m512i; 2]) -> [__m51
 /// high `u64` limbs: plus `p` (minus `c` modulo `2^128`) where it borrows.
 #[inline]
 #[target_feature(enable = "avx512f,avx512dq,avx512ifma")]
-pub(super) fn fp128_sub(x: [__m512i; 2], y: [__m512i; 2]) -> [__m512i; 2] {
+fn fp128_sub(x: [__m512i; 2], y: [__m512i; 2]) -> [__m512i; 2] {
     let one = _mm512_set1_epi64(1);
     let c = _mm512_set1_epi64(C as i64);
     let low = _mm512_sub_epi64(x[0], y[0]);
@@ -425,7 +427,7 @@ pub(super) fn fp128_sub(x: [__m512i; 2], y: [__m512i; 2]) -> [__m512i; 2] {
 /// `(52, 52, 24)` bits wide.
 #[inline]
 #[target_feature(enable = "avx512f,avx512dq,avx512ifma")]
-pub(super) fn fp128_limbs([low, high]: [__m512i; 2]) -> [__m512i; 3] {
+fn fp128_limbs([low, high]: [__m512i; 2]) -> [__m512i; 3] {
     let m52 = _mm512_set1_epi64(M52);
     [
         _mm512_and_si512(low, m52),
@@ -438,9 +440,12 @@ pub(super) fn fp128_limbs([low, high]: [__m512i; 2]) -> [__m512i; 3] {
 }
 
 /// Blocks of eight pairs a sum accumulates in its 64-bit columns before it
-/// moves them to its `u128` totals: each column of a product grows by less
-/// than `6·2^52` per block, so 256 blocks stay below `2^63`.
-const FLUSH_BLOCKS: usize = 256;
+/// moves them to its `u128` totals: each column grows by less than `6·2^52`
+/// per block, so 256 blocks stay below `2^63`.
+pub(super) const FLUSH_BLOCKS: usize = 256;
+
+// `FLUSH_BLOCKS · 6·2^52 < 2^63`.
+const _: () = assert!(FLUSH_BLOCKS * 6 < 1 << 11);
 
 /// Adds each lane of `columns` to `totals`.
 #[inline]
@@ -455,8 +460,8 @@ fn flush<const N: usize>(columns: &[__m512i; N], totals: &mut [u128; N]) {
 }
 
 /// Adds `a·b` to the radix-`2^52` columns `acc`, for `a` and `b` in limbs
-/// `(52, 52, 24)` bits wide: column `k` weighs `2^(52 k)`, and grows by
-/// fewer than five 52-bit halves.
+/// `(52, 52, 24)` bits wide: column `k` weighs `2^(52 k)`, and grows by at
+/// most five halves, each below `2^52`.
 #[inline]
 #[target_feature(enable = "avx512f,avx512dq,avx512ifma")]
 fn fp128_mac(acc: &mut [__m512i; 5], a: [__m512i; 3], b: [__m512i; 3]) {
@@ -528,7 +533,8 @@ pub(super) unsafe fn fp128_pair_sums<const SQUARES: bool>(
 
 /// Adds `x·y` to the radix-`2^52` columns `acc`, for 64-bit `x` and `y` as
 /// their low 52 and high 12 bits: column `k` weighs `2^(52 k)`, and grows by
-/// fewer than three 52-bit halves.
+/// at most three halves, each below `2^52`; the cross products of
+/// [`ext2_fp64_mac`] add two such products, at most six halves.
 #[inline]
 #[target_feature(enable = "avx512f,avx512dq,avx512ifma")]
 fn fp64_mac(acc: &mut [__m512i; 3], x: [__m512i; 2], y: [__m512i; 2]) {
