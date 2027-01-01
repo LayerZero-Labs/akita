@@ -30,9 +30,8 @@ pub(super) fn derive_fold_candidate_frontier(
         };
         let needs_universal_pass = context.walk_splits(
             relation_domain,
-            |_, bounds| {
-                !split_bounds.is_enabled() || bounds.can_contract(request.current_witness_len)
-            },
+            split_bounds,
+            |_, bounds| bounds.can_contract(request.current_witness_len),
             |score, r, candidate, next_witness_len| {
                 let mode = candidate.ring_relation_mode;
                 if source_index == 0

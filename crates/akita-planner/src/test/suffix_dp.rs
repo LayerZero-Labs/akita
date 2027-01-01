@@ -589,7 +589,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         terminal: Vec::new(),
         folds: pair(),
     };
-    let mut frontier = super::ProjectedFrontier::new(&ctx, state);
+    let mut frontier = super::ProjectedFrontier::new(state.topology);
     super::search::process_candidate_batch(
         &ctx,
         &mut memo,
@@ -705,4 +705,81 @@ fn offloaded_contraction_prices_changed_digit_basis() {
 fn offloaded_contraction_includes_full_field_setup_prefix() {
     assert!(offloaded_witness_contracts(100, 2, 100, 128, 1000, 4, 3).unwrap());
     assert!(!offloaded_witness_contracts(100, 2, 90, 128, 1000, 4, 3).unwrap());
+}
+
+#[cfg(feature = "catalog-gen")]
+#[test]
+fn terminal_budget_preserves_the_affordable_candidate() {
+    use super::*;
+    use akita_config::{policy_of, proof_optimized::fp128::OneHot, CommitmentConfig};
+
+    // At level one, opening basis 5 yields two terminals in the same
+    // padded setup bucket. Only the more expensive proof fits the budget.
+    let state = SuffixState {
+        input_chunks: None,
+        level: 1,
+        current_witness_len: 34_816,
+        current_lb: 4,
+        source_moment: crate::response_model::SourceMomentEstimate::new(1_000),
+        dimension_ceiling: CommitmentRingDims::uniform(64),
+        topology: SuffixTopology::Direct {
+            payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
+            relation_phase: RingRelationPhase::QuotientPrefix,
+        },
+    };
+    let terminal = |limit| {
+        let mut policy =
+            policy_of::<OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
+        policy.selection_policy =
+            crate::SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5;
+        policy.opening_basis_range = (4, 5);
+        policy.setup_field_budget = limit;
+        let budget = limit.map(SetupFieldBudget::new);
+        let ctx = SuffixCtx {
+            policy: &policy,
+            challenge_order: policy.transcript_grinding_order().unwrap(),
+            diagnostics: None,
+            ring_challenge_config: &OneHot::ring_challenge_config,
+            key: PolynomialGroupLayout::singleton(16),
+            setup_field_budget: budget.as_ref(),
+            root_lookup_key: None,
+            root_main_constraint: None,
+            adaptation_guide: None,
+            root_source_contract: None,
+            precommitted_source_contracts: &[],
+            level_zero_is_root: true,
+            relation_traversal_order: RelationTraversalOrder::Canonical,
+            relation_mode_filter: RelationModeFilter::All,
+        };
+        let suffix = derive_selected_suffix_schedule(
+            &ctx,
+            &mut ScheduleMemo::new(),
+            state,
+            state.level,
+            QuerySearch::Unconstrained,
+        )
+        .unwrap();
+        let mut terminals = suffix
+            .payload_candidates()
+            .filter(|candidate| candidate.folds.is_empty());
+        let winner = terminals
+            .next()
+            .expect("an affordable terminal must survive");
+        assert!(terminals.next().is_none());
+        (
+            ParentObservableKey::new(&policy, state.level, winner.successor()).unwrap(),
+            winner.metrics(),
+        )
+    };
+
+    let (cheap_key, cheap) = terminal(None);
+    let (affordable_key, affordable) = terminal(Some(49_152));
+    assert_eq!(affordable.setup_field_elements, 49_152);
+    assert_eq!(cheap.setup_field_elements, 65_536);
+    assert_eq!(cheap_key, affordable_key);
+    assert_eq!(
+        cheap.first_direct_setup_capacity,
+        affordable.first_direct_setup_capacity
+    );
+    assert!(cheap.cost.strictly_better(affordable.cost));
 }

@@ -441,18 +441,19 @@ impl RecursiveSplitBounds {
     }
 
     fn can_contract(self, current_witness_len: usize) -> bool {
-        // Even one fold digit and one A row must fit. A full frontier keeps
-        // every contracting split, regardless of its score.
+        // A fold must shrink the witness. Skip a split whose smallest possible
+        // body already reaches the current length.
         self.witness_body
             .is_none_or(|body| body < current_witness_len)
     }
 }
 
 impl RecursiveCandidateContext<'_, '_> {
-    /// Returns whether the universal pass can produce different candidates.
+    /// Returns whether to run the universal pass.
     fn walk_splits(
         &self,
         relation_domain: RelationSearchDomain,
+        split_bounds: SplitBoundPolicy,
         mut admit_split: impl FnMut(usize, RecursiveSplitBounds) -> bool,
         mut visit: impl FnMut(
             LayoutCandidateScore,
@@ -493,7 +494,9 @@ impl RecursiveCandidateContext<'_, '_> {
                 search.num_chunks,
             )
         };
-        let mut needs_universal_pass = false;
+        // The oracle visits every split in both passes, even when the
+        // modeled and universal digit counts agree.
+        let mut needs_universal_pass = !split_bounds.is_enabled();
         for r in splits {
             let lower_bound_input = RecursiveSplitLowerBoundInput {
                 num_ring_elems: search.num_ring_elems,
@@ -511,7 +514,7 @@ impl RecursiveCandidateContext<'_, '_> {
                 live_blocks: checked::pow2(search.reduced_vars - r)
                     .map_or(0, |positions| search.num_ring_elems.div_ceil(positions)),
             };
-            if !admit_split(r, bounds) {
+            if split_bounds.is_enabled() && !admit_split(r, bounds) {
                 continue;
             }
             let Some(core) = self.candidate_core(r, search.num_chunks, delta_commit, delta_open)?
@@ -575,6 +578,7 @@ struct LinfSearchResult {
 fn best_linf_candidates_for(
     context: &RecursiveCandidateContext<'_, '_>,
     relation_domain: RelationSearchDomain,
+    split_bounds: SplitBoundPolicy,
 ) -> Result<LinfSearchResult, AkitaError> {
     // Larger `r` wins exact score ties independently for each relation mode.
     let best = std::cell::RefCell::new(std::collections::BTreeMap::<
@@ -583,6 +587,7 @@ fn best_linf_candidates_for(
     >::new());
     let needs_universal_pass = context.walk_splits(
         relation_domain,
+        split_bounds,
         |_, bounds| {
             (context.successor_policy == SuccessorPolicy::AllowNonContracting
                 || bounds.can_contract(context.search.current_witness_len))
@@ -622,6 +627,7 @@ fn all_linf_candidates_for(
     let mut candidates = Vec::new();
     let needs_universal_pass = context.walk_splits(
         relation_domain,
+        SplitBoundPolicy::Enabled,
         |_, _| true,
         |_, split, candidate, next_witness_len| {
             if context
@@ -775,6 +781,7 @@ fn derive_best_fold_candidates(
     request: RecursiveCandidateRequest<'_>,
     setup_prefix: RecursiveSetupPrefix<'_>,
     relation_domain: RelationSearchDomain,
+    split_bounds: SplitBoundPolicy,
 ) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
     let Some(search) = prepare_recursive_level_search(&request, setup_prefix)? else {
         return Ok(Vec::new());
@@ -788,7 +795,7 @@ fn derive_best_fold_candidates(
     let LinfSearchResult {
         candidates: best_modeled,
         needs_universal_pass,
-    } = best_linf_candidates_for(&modeled_context, relation_domain)?;
+    } = best_linf_candidates_for(&modeled_context, relation_domain, split_bounds)?;
     let mut candidates: Vec<_> = best_modeled
         .iter()
         .map(|(_, candidate, next)| (candidate.clone(), *next))
@@ -799,7 +806,7 @@ fn derive_best_fold_candidates(
             ..modeled_context
         };
         for (_, candidate, next) in
-            best_linf_candidates_for(&universal_context, relation_domain)?.candidates
+            best_linf_candidates_for(&universal_context, relation_domain, split_bounds)?.candidates
         {
             let universal = (candidate, next);
             if !candidates.contains(&universal) {
@@ -843,15 +850,21 @@ pub(crate) fn derive_terminal_candidates(
         request.policy.selection_policy,
         crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
     );
-    let search_linf = if retain_setup_frontier {
-        all_linf_candidates_for
-    } else {
-        best_linf_candidates_for
+    let search_linf = |context: &RecursiveCandidateContext<'_, '_>| {
+        if retain_setup_frontier {
+            all_linf_candidates_for(context, RelationSearchDomain::QuotientOnly)
+        } else {
+            best_linf_candidates_for(
+                context,
+                RelationSearchDomain::QuotientOnly,
+                SplitBoundPolicy::Enabled,
+            )
+        }
     };
     let LinfSearchResult {
         candidates: modeled,
         needs_universal_pass,
-    } = search_linf(&modeled_context, RelationSearchDomain::QuotientOnly)?;
+    } = search_linf(&modeled_context)?;
     let mut candidates = modeled
         .iter()
         .map(|(_, candidate, next)| (candidate.clone(), *next))
@@ -861,7 +874,7 @@ pub(crate) fn derive_terminal_candidates(
             source_moment: None,
             ..modeled_context
         };
-        let universal = search_linf(&universal_context, RelationSearchDomain::QuotientOnly)?;
+        let universal = search_linf(&universal_context)?;
         for (_, candidate, next) in universal.candidates {
             let universal = (candidate, next);
             if !candidates.contains(&universal) {
@@ -890,9 +903,12 @@ pub(crate) fn derive_fold_candidates(
 ) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
     let (setup_prefix, relation_domain) = work.into_search_parts();
     match policy {
-        FoldCandidatePolicy::Best => {
-            derive_best_fold_candidates(request, setup_prefix, relation_domain)
-        }
+        FoldCandidatePolicy::Best => derive_best_fold_candidates(
+            request,
+            setup_prefix,
+            relation_domain,
+            SplitBoundPolicy::Enabled,
+        ),
         FoldCandidatePolicy::Frontier(bounds) => {
             derive_fold_candidate_frontier(request, setup_prefix, bounds, relation_domain)
         }

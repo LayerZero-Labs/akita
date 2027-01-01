@@ -69,10 +69,8 @@ pub(crate) fn derive_recursive_candidate_views(
         >::new());
         let needs_universal_pass = context.walk_splits(
             search_domain,
+            split_bounds,
             |_, bounds| {
-                if !split_bounds.is_enabled() {
-                    return true;
-                }
                 // A terminal need not contract. It gets its own chance to
                 // admit the split even if every fold would reject it.
                 terminal_best.borrow().admits(bounds)

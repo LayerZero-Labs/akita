@@ -295,6 +295,10 @@ fn finish_state(retains_setup_projection: bool, frontier: ProjectedFrontier) -> 
 // The ordinal splits equal bounds without ever dropping a descriptor tie.
 type RootKey = (CompleteObjectiveBound, usize);
 
+// Limit temporary storage only. Later windows revisit deferred candidates
+// unless the incumbent excludes them.
+const WINDOW_SIZE: usize = 8192;
+
 pub(super) struct RootWindow<T> {
     start: Option<RootKey>,
     deferred: Option<RootKey>,
@@ -381,7 +385,11 @@ pub(super) fn process_candidate_batch(
             candidates_with_source,
         )?
     };
-    if let Some(diagnostics) = ctx.diagnostics {
+    // Later windows replay the same root batches.
+    if let Some(diagnostics) = ctx
+        .diagnostics
+        .filter(|_| window.as_ref().is_none_or(|w| w.start.is_none()))
+    {
         diagnostics.record_candidates(
             generated_candidate_count,
             terminal_candidate_count.saturating_add(candidates.len()),
@@ -394,9 +402,6 @@ pub(super) fn process_candidate_batch(
         for candidate in candidates {
             let (bound, natural_len) =
                 direct_edge_lower_bound(ctx.policy, &candidate, opening_layout, true)?;
-            // Bound temporary storage only. Later windows revisit every
-            // deferred candidate unless the incumbent excludes all of them.
-            const WINDOW_SIZE: usize = 8192;
             window.offer(
                 bound,
                 (search.open_log_basis, natural_len, candidate),
@@ -476,7 +481,7 @@ pub(crate) fn derive_selected_suffix_schedule(
     let candidate_domain = candidates::CandidateDomain::prepare(ctx, state)?;
     let root_level_key = candidate_domain.root_level_key;
     let opening_layout = &candidate_domain.opening_layout;
-    let mut frontier = ProjectedFrontier::new(ctx, state);
+    let mut frontier = ProjectedFrontier::new(state.topology);
     let guide_scope = GuideScope::for_state(root_level_key.is_some(), incoming_setup_prefix);
     let search = |open_log_basis| OpeningSearch {
         state,

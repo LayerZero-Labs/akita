@@ -192,6 +192,7 @@ impl ProjectedCandidate {
         // Only numeric ties reach this closure. A common parent preserves
         // descriptor order only for equal fold counts and first folds.
         let canonical = || {
+            // Check the context's fold count first to avoid building first-fold descriptors.
             Ok(self.schedule.folds.len() == other.schedule.folds.len()
                 && self.context().canonical_before(other.context(), || {
                     Ok((
@@ -336,7 +337,6 @@ impl ProjectedObjectiveChoices {
 enum ParentEdge {
     #[default]
     Direct,
-    PrecommittedRoot,
     Offloaded,
 }
 
@@ -347,12 +347,9 @@ pub(super) struct ProjectedFrontier {
 }
 
 impl ProjectedFrontier {
-    pub(super) fn new(ctx: &super::SuffixCtx<'_>, state: super::SuffixState<'_>) -> Self {
-        let parent = match state.topology {
+    pub(super) fn new(topology: super::SuffixTopology) -> Self {
+        let parent = match topology {
             super::SuffixTopology::SetupPrefixed { .. } => ParentEdge::Offloaded,
-            super::SuffixTopology::Direct { .. } if ctx.requires_fold_at(state.level) => {
-                ParentEdge::PrecommittedRoot
-            }
             super::SuffixTopology::Direct { .. } => ParentEdge::Direct,
         };
         Self {
@@ -366,17 +363,14 @@ impl ProjectedFrontier {
         folds: usize,
         metrics: super::super::CandidateMetrics,
     ) -> ParentAdmissionClass {
-        // A direct edge fixes its own setup capacity. Only a precommitted
-        // root requires a child fold. Offloading also checks two folds and
-        // the child's first direct capacity, so keep both coordinates there.
-        let fold_depth = match self.parent {
-            ParentEdge::Offloaded => return ParentAdmissionClass::new(folds, metrics),
-            ParentEdge::PrecommittedRoot => folds.min(1) as u8,
-            ParentEdge::Direct => 0,
-        };
-        ParentAdmissionClass {
-            fold_depth,
-            first_direct_setup_capacity: crate::schedule_params::SetupPrefixCapacity::MAX,
+        // Direct parents fix their own setup capacity. The parent key already
+        // separates terminals from folds, even when a root requires a fold.
+        match self.parent {
+            ParentEdge::Offloaded => ParentAdmissionClass::new(folds, metrics),
+            ParentEdge::Direct => ParentAdmissionClass {
+                fold_depth: 0,
+                first_direct_setup_capacity: crate::schedule_params::SetupPrefixCapacity::MAX,
+            },
         }
     }
 

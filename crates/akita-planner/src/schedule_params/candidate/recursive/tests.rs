@@ -1,6 +1,145 @@
 use super::*;
 
 #[test]
+fn packing_split_bounds_preserve_the_exhaustive_candidate_frontier() {
+    use akita_config::{
+        policy_of,
+        proof_optimized::{fp128, fp32, fp64},
+        CommitmentConfig,
+    };
+
+    let compare = |request: RecursiveCandidateRequest<'_>, domain: RelationSearchDomain| {
+        for policy in [
+            FoldCandidatePolicy::Frontier(SplitBoundPolicy::Enabled),
+            FoldCandidatePolicy::Best,
+        ] {
+            let exhaustive = match policy {
+                FoldCandidatePolicy::Frontier(_) => derive_fold_candidates(
+                    request,
+                    RecursiveFoldWork::direct(domain),
+                    FoldCandidatePolicy::Frontier(SplitBoundPolicy::DisabledForOracle),
+                ),
+                FoldCandidatePolicy::Best => derive_best_fold_candidates(
+                    request,
+                    RecursiveSetupPrefix::None,
+                    domain,
+                    SplitBoundPolicy::DisabledForOracle,
+                ),
+            }
+            .expect("bounds-disabled search");
+            for mode in domain.transitions() {
+                assert!(
+                    exhaustive
+                        .iter()
+                        .any(|(params, _)| params.ring_relation_mode == *mode),
+                    "missing {mode:?} for {policy:?}"
+                );
+            }
+            let actual = derive_fold_candidates(request, RecursiveFoldWork::direct(domain), policy)
+                .expect("bounded search");
+            assert_eq!(
+                actual, exhaustive,
+                "split bounds changed {policy:?} for {domain:?} at {:?}",
+                request.dimensions
+            );
+        }
+    };
+    let cases = [
+        (
+            policy_of::<fp128::Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked()),
+            CommitmentRingDims {
+                inner: 128,
+                outer: 128,
+                opening: 64,
+            },
+            4,
+        ),
+        (
+            policy_of::<fp64::Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked()),
+            CommitmentRingDims {
+                inner: 256,
+                outer: 128,
+                opening: 64,
+            },
+            3,
+        ),
+        (
+            policy_of::<fp32::Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked()),
+            // q32 compression starts at D=128, so a compressed D image needs D=128.
+            CommitmentRingDims {
+                inner: 1024,
+                outer: 128,
+                opening: 128,
+            },
+            3,
+        ),
+    ];
+    for (policy, dimensions, log_basis) in cases {
+        let opening =
+            PlannerOpeningCandidate::coefficient_packing(policy.claim_ext_degree, dimensions, 64)
+                .expect("valid packing request")
+                .expect("production packing geometry");
+        let request = RecursiveCandidateRequest {
+            input_chunks: None,
+            policy: &policy,
+            payload_mode: akita_params::CommitmentPayloadMode::Compressed,
+            opening,
+            dimensions,
+            current_witness_len: 948_672,
+            source: crate::InnerBasisSource::BalancedDigits { log_basis },
+            log_basis_inner: log_basis,
+            log_basis_open: log_basis,
+            fold_level: 1,
+            source_moment: Some(
+                crate::response_model::SourceMomentEstimate::new(1_000_000).unwrap(),
+            ),
+            relation_traversal_order: RelationTraversalOrder::Canonical,
+            guide: None,
+        };
+        compare(request, RelationSearchDomain::QuotientOnly);
+    }
+
+    // Only a direct trace fold after the packing prefix admits both modes.
+    let policy = policy_of::<fp128::OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
+    let domain = RelationSearchDomain::QuotientAndReduced;
+    let request = RecursiveCandidateRequest {
+        input_chunks: None,
+        policy: &policy,
+        payload_mode: akita_params::CommitmentPayloadMode::Compressed,
+        opening: PlannerOpeningCandidate::evaluation_trace(
+            fp128::OneHot::ring_challenge_config(64).unwrap(),
+        ),
+        dimensions: CommitmentRingDims::uniform(64),
+        current_witness_len: 948_672,
+        source: crate::InnerBasisSource::BalancedDigits { log_basis: 4 },
+        log_basis_inner: 4,
+        log_basis_open: 4,
+        fold_level: 3,
+        source_moment: crate::response_model::SourceMomentEstimate::new(1_000_000),
+        relation_traversal_order: RelationTraversalOrder::Canonical,
+        guide: None,
+    };
+    compare(request, domain);
+    // A large modeled cap leaves the universal digit count unchanged.
+    let request = RecursiveCandidateRequest {
+        source_moment: Some(crate::response_model::SourceMomentEstimate::new(1 << 60).unwrap()),
+        ..request
+    };
+    let search = prepare_recursive_level_search(&request, RecursiveSetupPrefix::None)
+        .unwrap()
+        .unwrap();
+    let context = RecursiveCandidateContext {
+        request: &request,
+        search: &search,
+        source_moment: search.source_moment,
+        successor_policy: SuccessorPolicy::RequireContraction,
+    };
+    let modeled = best_linf_candidates_for(&context, domain, SplitBoundPolicy::Enabled).unwrap();
+    assert!(!modeled.needs_universal_pass);
+    compare(request, domain);
+}
+
+#[test]
 fn combined_terminal_and_fold_views_match_independent_searches() {
     use akita_config::{
         policy_of, proof_optimized::fp128::OneHot, CommitmentConfig, RecursiveCommitmentConfig,
@@ -134,6 +273,7 @@ fn guided_search_forces_a_split_outside_the_bounded_domain() {
     context
         .walk_splits(
             RelationSearchDomain::QuotientOnly,
+            SplitBoundPolicy::Enabled,
             |split, _| {
                 admitted.push(split);
                 false
