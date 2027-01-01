@@ -515,6 +515,13 @@ impl CandidateMetrics {
 }
 
 impl ScheduleCandidate {
+    fn successor(&self) -> akita_params::FoldSuccessor<'_> {
+        self.first_fold_params().map_or(
+            akita_params::FoldSuccessor::Terminal(&self.terminal.params),
+            akita_params::FoldSuccessor::Recursive,
+        )
+    }
+
     pub(crate) fn first_fold_params(&self) -> Option<&CommittedGroupParams> {
         self.folds.first().map(|fold| fold.params.as_ref())
     }

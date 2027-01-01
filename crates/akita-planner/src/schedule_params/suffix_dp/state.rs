@@ -31,109 +31,71 @@ impl SuffixResult {
     }
 }
 
-/// Exact successor geometry visible to a parent fold.
-///
-/// The parent prices the child's commitment and optional Stage-3 setup-prefix
-/// payloads, and uses its grinding geometry and source-block width to price
-/// the parent fold. Keep consumer methods distinct because the source
-/// moments depend on the representation that each consumer selects.
+/// The parent prices its own opening method. The consumer's method and
+/// source moments have already contributed to the suffix cost.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ParentObservableKey {
-    outer_payload_bytes: usize,
-    setup_prefix_payload_bytes: usize,
-    grinding_successor: GrindingSuccessorKey,
-    /// Successor source-block coefficient width used to align multi-chunk
-    /// predecessor bodies. Retained policy-wide whenever multi-chunk folds
-    /// are enabled, including states whose predecessor has already contracted.
+    d_a: usize,
+    opening_vars: usize,
     source_block_len: Option<usize>,
+    recursive: Option<RecursiveSuccessorKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum GrindingSuccessorKey {
-    Recursive {
-        opening_method: akita_params::OpeningMethod,
-        d_a: usize,
-        opening_vars: usize,
-        stage3_rounds: usize,
-    },
-    Terminal {
-        d_a: usize,
-        opening_vars: usize,
-        live_blocks: u64,
-        /// `log2` size of the terminal challenge set that prices the
-        /// terminal fold proof of work.
-        challenge_set_bits: u32,
-    },
+struct RecursiveSuccessorKey {
+    outer_payload_bytes: usize,
+    setup_prefix_payload_bytes: usize,
+    stage3_rounds: usize,
 }
 
 impl ParentObservableKey {
     pub(super) fn new(
         policy: &PlannerPolicy,
-        recursive: Option<&akita_params::CommittedGroupParams>,
-        terminal: Option<&CandidateTerminalResponse>,
+        level: usize,
+        successor: akita_params::FoldSuccessor<'_>,
     ) -> Result<Self, AkitaError> {
-        if recursive.is_some() == terminal.is_some() {
-            return Err(AkitaError::InvalidSetup(
-                "parent key requires exactly one successor".into(),
-            ));
-        }
-        let Some(first) = recursive else {
-            let CandidateTerminalResponse {
-                params: terminal,
-                fold_cost,
-                ..
-            } = terminal.ok_or_else(|| {
-                AkitaError::InvalidSetup("parent key is missing its terminal successor".into())
-            })?;
-            return Ok(Self {
-                source_block_len: (policy.chunks_at_level(0) > 1)
-                    .then(|| akita_params::FoldSuccessor::Terminal(terminal).source_block_len())
-                    .transpose()?,
-                outer_payload_bytes: 0,
-                setup_prefix_payload_bytes: 0,
-                grinding_successor: GrindingSuccessorKey::Terminal {
-                    d_a: terminal.d_a(),
-                    opening_vars: terminal.recursive_opening_num_vars()?,
-                    live_blocks: u64::try_from(terminal.blocks.live_blocks).map_err(|_| {
-                        AkitaError::InvalidSetup(
-                            "terminal live-block count exceeds grinding query width".into(),
-                        )
-                    })?,
-                    challenge_set_bits: fold_cost.challenge_set_bits(),
-                },
-            });
+        // Only a multi-chunk predecessor pads its bodies to this width.
+        // The first single-chunk consumer still follows a multi-chunk fold.
+        let source_block_len = level
+            .checked_sub(1)
+            .is_some_and(|parent| policy.chunks_at_level(parent) > 1)
+            .then(|| successor.source_block_len())
+            .transpose()?;
+        let recursive = match successor {
+            akita_params::FoldSuccessor::Terminal(_) => None,
+            akita_params::FoldSuccessor::Recursive(first) => {
+                let outer_payload_bytes = first
+                    .outer_payload_geometry()?
+                    .transmitted_coefficients()
+                    .checked_mul(akita_params::layout::proof_size::field_bytes(
+                        policy.decomposition.field_bits(),
+                    ))
+                    .ok_or_else(|| {
+                        AkitaError::InvalidSetup("outer payload byte count overflow".into())
+                    })?;
+                Some(RecursiveSuccessorKey {
+                    outer_payload_bytes,
+                    setup_prefix_payload_bytes:
+                        akita_schedules::planner_support::stage3_payload_bytes_for_successor(
+                            policy, successor,
+                        )?,
+                    stage3_rounds: first
+                        .setup_prefix()
+                        .map_or(0, |prefix| prefix.profile.group.num_vars()),
+                })
+            }
         };
-        let payload = first.outer_payload_geometry()?;
-        let outer_payload_bytes = payload
-            .transmitted_coefficients()
-            .checked_mul(akita_params::layout::proof_size::field_bytes(
-                policy.decomposition.field_bits(),
-            ))
-            .ok_or_else(|| AkitaError::InvalidSetup("outer payload byte count overflow".into()))?;
         Ok(Self {
-            source_block_len: (policy.chunks_at_level(0) > 1)
-                .then(|| akita_params::FoldSuccessor::Recursive(first).source_block_len())
-                .transpose()?,
-            outer_payload_bytes,
-            setup_prefix_payload_bytes:
-                akita_schedules::planner_support::stage3_payload_bytes_for_successor(
-                    policy,
-                    akita_params::FoldSuccessor::Recursive(first),
-                )?,
-            grinding_successor: GrindingSuccessorKey::Recursive {
-                opening_method: first.opening_method(),
-                d_a: first.d_a(),
-                opening_vars: first.recursive_opening_num_vars()?,
-                stage3_rounds: first
-                    .setup_prefix()
-                    .map_or(0, |prefix| prefix.profile.group.num_vars()),
-            },
+            d_a: successor.ring_dimension(),
+            opening_vars: successor.recursive_opening_num_vars()?,
+            source_block_len,
+            recursive,
         })
     }
 }
 
 /// Inputs shared by all consumers. Each memo entry stores a frontier keyed
-/// by `ParentObservableKey`, including the consumer's opening method.
+/// by the successor geometry visible to the parent.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ScheduleMemoKey {
     pub(super) level: usize,

@@ -5,8 +5,7 @@ use akita_error::AkitaError;
 use crate::{schedule_params::CompleteObjectiveBound, PlannerPolicy};
 
 use super::{
-    child_choice, child_edge_price, ParentObservableKey, PendingScheduleCandidate,
-    ScheduleCandidate,
+    child_choice, ChildEdgePrice, ParentObservableKey, PendingScheduleCandidate, ScheduleCandidate,
 };
 
 #[derive(Clone, Copy)]
@@ -53,50 +52,17 @@ impl ProjectionMask {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct PricedChildEdge {
-    edge_price: super::ChildEdgePrice,
-    edge_grinding_cost: akita_params::TranscriptGrindingCost,
-}
-
-pub(super) fn price_child_edge(
-    edge: &super::ChildEdge<'_>,
-    successor_class: &ParentObservableKey,
-    representative: &ScheduleCandidate,
-) -> Result<PricedChildEdge, AkitaError> {
-    if first_parent_visible_cost(edge.policy, representative)? != *successor_class {
-        return Err(AkitaError::InvalidSetup(
-            "suffix frontier candidate disagrees with its parent-observable class".into(),
-        ));
-    }
-    let edge_price = child_edge_price(edge, representative)?;
-    let edge_grinding_cost = edge.grinding_cost(representative, edge_price.relation_geometry)?;
-    Ok(PricedChildEdge {
-        edge_price,
-        edge_grinding_cost,
-    })
-}
-
 pub(super) fn consider_child_suffixes<'a>(
     edge: &super::ChildEdge<'_>,
     child_candidates: impl IntoIterator<Item = &'a ScheduleCandidate>,
-    priced_edge: PricedChildEdge,
+    priced_edge: ChildEdgePrice,
     parent_cost: &ParentObservableKey,
     incoming_setup_prefix: Option<usize>,
     projections: &[Projection],
     frontier: &mut ProjectedFrontier,
 ) -> Result<(), AkitaError> {
-    // `SuffixResult` partitions candidates by every successor coordinate a
-    // parent can observe. Price the edge and grinding plan once for that class;
-    // rebuilding them for descriptor-distinct members is redundant.
     for suffix in child_candidates {
-        let Some(candidate) = child_choice(
-            edge,
-            priced_edge.edge_price,
-            priced_edge.edge_grinding_cost,
-            suffix,
-        )?
-        else {
+        let Some(candidate) = child_choice(edge, priced_edge, suffix)? else {
             continue;
         };
         if incoming_setup_prefix.is_some_and(|natural_len| {
@@ -115,28 +81,6 @@ pub(super) fn consider_child_suffixes<'a>(
         )?;
     }
     Ok(())
-}
-
-fn parent_visible_cost(
-    policy: &PlannerPolicy,
-    first: Option<&akita_params::CommittedGroupParams>,
-    terminal: Option<&super::CandidateTerminalResponse>,
-) -> Result<ParentObservableKey, AkitaError> {
-    ParentObservableKey::new(policy, first, terminal)
-}
-
-fn first_parent_visible_cost(
-    policy: &PlannerPolicy,
-    candidate: &ScheduleCandidate,
-) -> Result<ParentObservableKey, AkitaError> {
-    parent_visible_cost(
-        policy,
-        candidate.first_fold_params(),
-        candidate
-            .folds
-            .is_empty()
-            .then_some(candidate.terminal.as_ref()),
-    )
 }
 
 #[derive(Clone, Copy)]
@@ -409,14 +353,15 @@ impl ProjectedFrontier {
         recursive_direct_bound_is_dominated(candidate_admission, lower_bound, choices)
     }
 
-    fn consider(
+    pub(super) fn consider_candidate(
         &mut self,
         policy: &PlannerPolicy,
+        level: usize,
         diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
-        parent_cost: ParentObservableKey,
         candidate: ScheduleCandidate,
         projections: &[Projection],
     ) -> Result<(), AkitaError> {
+        let parent_cost = ParentObservableKey::new(policy, level, candidate.successor())?;
         let metrics = candidate.metrics();
         let admission = self.admission(candidate.folds.len(), metrics);
         let retained_projections = self.retained_primary_projections(
@@ -499,17 +444,6 @@ impl ProjectedFrontier {
             }
         }
         retained
-    }
-
-    pub(super) fn consider_candidate(
-        &mut self,
-        policy: &PlannerPolicy,
-        diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
-        candidate: ScheduleCandidate,
-        projections: &[Projection],
-    ) -> Result<(), AkitaError> {
-        let parent_cost = first_parent_visible_cost(policy, &candidate)?;
-        self.consider(policy, diagnostics, parent_cost, candidate, projections)
     }
 
     fn consider_pending(

@@ -208,6 +208,7 @@ fn price_planned_fold_candidate(
             .map(|((lower_bound, _), guide_scope)| {
                 direct_edge_bound_is_strictly_worse(
                     ctx.policy,
+                    state.level,
                     guide_scope,
                     &params,
                     natural_len,

@@ -136,6 +136,10 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         challenge,
     );
     shell.payload_mode = akita_params::CommitmentPayloadMode::Raw;
+    let key = |params: &akita_params::CommittedGroupParams| {
+        super::ParentObservableKey::new(&policy, 2, akita_params::FoldSuccessor::Recursive(params))
+            .unwrap()
+    };
     let evaluation_trace = shell.with_decomp(8, 64, 2, 2, 2).unwrap();
     let mut wider_opening = shell.with_decomp(8, 128, 2, 2, 2).unwrap();
     assert_ne!(
@@ -147,30 +151,22 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         wider_opening.recursive_opening_num_vars().unwrap()
     );
     assert_ne!(
-        super::ParentObservableKey::new(&policy, Some(&evaluation_trace), None).unwrap(),
-        super::ParentObservableKey::new(&policy, Some(&wider_opening), None).unwrap(),
+        key(&evaluation_trace),
+        key(&wider_opening),
         "a parent grinding edge prices the successor opening width"
     );
     let opening_layout = super::suffix_opening_layout(1024, None).unwrap();
-    assert_eq!(
+    let payload = |params| {
         akita_schedules::planner_support::nonterminal_level_payload_bytes(
             &policy,
             &evaluation_trace,
             &opening_layout,
-            akita_params::FoldSuccessor::Recursive(&evaluation_trace),
+            akita_params::FoldSuccessor::Recursive(params),
             512,
         )
-        .unwrap(),
-        akita_schedules::planner_support::nonterminal_level_payload_bytes(
-            &policy,
-            &evaluation_trace,
-            &opening_layout,
-            akita_params::FoldSuccessor::Recursive(&wider_opening),
-            512,
-        )
-        .unwrap(),
-        "successors in one parent-observable bucket must price identically"
-    );
+        .unwrap()
+    };
+    assert_eq!(payload(&evaluation_trace), payload(&wider_opening));
 
     let mut packing = evaluation_trace.clone();
     packing.own_group_mut().opening.opening_method =
@@ -178,10 +174,11 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
             challenge_subring_dimension: 256,
         };
     assert_ne!(
-        super::ParentObservableKey::new(&policy, Some(&evaluation_trace), None).unwrap(),
-        super::ParentObservableKey::new(&policy, Some(&packing), None).unwrap(),
-        "memoized consumers keep their opening methods distinct"
+        evaluation_trace.canonical_descriptor_bytes(),
+        packing.canonical_descriptor_bytes()
     );
+    assert_eq!(key(&evaluation_trace), key(&packing));
+    assert_eq!(payload(&evaluation_trace), payload(&packing));
     let mut reduced_successor = evaluation_trace.clone();
     reduced_successor.ring_relation_mode = akita_params::RingRelationMode::ReducedEvaluation;
     assert_ne!(
@@ -193,8 +190,8 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         reduced_successor.recursive_opening_num_vars().unwrap()
     );
     assert_eq!(
-        super::ParentObservableKey::new(&policy, Some(&evaluation_trace), None).unwrap(),
-        super::ParentObservableKey::new(&policy, Some(&reduced_successor), None).unwrap(),
+        key(&evaluation_trace),
+        key(&reduced_successor),
         "relation details invisible to the parent must share one successor class"
     );
 
@@ -221,8 +218,8 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         "the test requires descriptor-distinct successors"
     );
     assert_eq!(
-        super::ParentObservableKey::new(&policy, Some(&evaluation_trace), None).unwrap(),
-        super::ParentObservableKey::new(&policy, Some(&descriptor_distinct), None).unwrap(),
+        key(&evaluation_trace),
+        key(&descriptor_distinct),
         "successor details invisible to the parent must share one class"
     );
     let layout = akita_params::OpeningClaimsLayout::new(10, 1).unwrap();
@@ -249,6 +246,7 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         )
         .unwrap()
     };
+    assert_eq!(grinding_cost(&evaluation_trace), grinding_cost(&packing));
     assert_eq!(
         grinding_cost(&evaluation_trace),
         grinding_cost(&descriptor_distinct),
@@ -272,8 +270,8 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
             outer.ring_dimension(),
         );
     assert_ne!(
-        super::ParentObservableKey::new(&policy, Some(&evaluation_trace), None).unwrap(),
-        super::ParentObservableKey::new(&policy, Some(&wider_opening), None).unwrap(),
+        key(&evaluation_trace),
+        key(&wider_opening),
         "changing the transmitted successor payload must change the parent key"
     );
 }
