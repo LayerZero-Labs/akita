@@ -40,8 +40,8 @@ and have the verifier recover and check both blocks.
   `(C(Q,2) + 2Q) / 2^256` for `Q` digest queries, in the classical
   random-oracle model. For the Fiat-Shamir protocol, the digest adds a
   collision term over all digest queries to the extraction-tree bound. The
-  Book gives both in `how/verifying/terminal.md` ("Why omitting the block is
-  sound"), and `how/security.md` lists the term.
+  Book gives both in `how/verifying/terminal.md` ("Soundness of the digest
+  checks"), and `how/security.md` lists the term.
 - **Transcript order.** The `t` digest is absorbed by the predecessor fold
   directly after the sent `t` fields, before its ring-switch and sumcheck
   challenges. The `e` digest is absorbed directly after the sent `e` fields,
@@ -106,6 +106,28 @@ comparison. The verifier adds one ring inversion and `1 + n_A` dense ring
 products at the terminal. The prover hashes two blocks.
 
 ## Design
+
+### Recovery by opening method
+
+With `EvaluationTrace` both relations use the A ring. With
+`SubringCoefficientPacking`, let `S = F[Y]/(Y^s + 1)` and
+`rho = d_A / s`. The terminal samples `c_i` in `S` and embeds it as
+`a_i = c_i(X^rho)` in the A ring. For last block index `l`, the verifier
+requires both `a_l` and `c_l` to be units before solving either relation.
+
+1. In the A ring it computes `t_l = (A z - sum_{i<l} a_i t_i) / a_l`
+   from the raw digit response. It checks the product and the predecessor's
+   inner-state digest.
+2. In `S` it computes `e_l = (C(G z) - sum_{i<l} c_i e_i) / c_l`, where
+   `C` applies the collapsed position and component weights. It checks the
+   product and the terminal partial-opening digest.
+3. It checks the scalar opening with all partials, including `e_l`.
+
+Only the consistency equation uses the recomposed response `G z`.
+The prover sends `l s` partial-opening coordinates and the predecessor sends
+`l n_A d_A` inner-image coordinates. Each segment ends with its own digest,
+even when `l = 0`. The digest count and collision term remain unchanged.
+The protocol specifies no retry for a non-unit last challenge.
 
 ### Architecture
 

@@ -116,7 +116,7 @@ pub(super) fn terminal(
     state: UnprunedState,
     params: &CommittedGroupParams,
 ) -> Result<Option<ScheduleCandidate>, AkitaError> {
-    let opening_reduction_bytes = akita_params::extension_opening_reduction_level_bytes(
+    let preparation_bytes = params.opening_method().terminal_preparation_bytes(
         ctx.policy.challenge_field_bits()?,
         ctx.policy.claim_ext_degree,
         params.group(),
@@ -144,8 +144,11 @@ pub(super) fn terminal(
         .source_moment
         .map(|moment| moment.for_consumer(params.opening_method(), ctx.policy.claim_ext_degree))
         .transpose()?;
-    if let Some(l2_challenge) =
-        akita_challenges::selective_l2_challenge_config(terminal_params.d_a())
+    if let Some((l2_challenge, challenge_subring_dimension)) =
+        crate::schedule_params::PlannerOpeningCandidate::selective_l2_config(
+            terminal_params.opening_method,
+            terminal_params.d_a(),
+        )
     {
         let fold_basis = 1usize
             .checked_shl(params.open().digits.log_basis)
@@ -166,7 +169,7 @@ pub(super) fn terminal(
                 fold_level: state.level,
                 num_groups: 1,
                 has_setup_prefix: false,
-                challenge_subring_dimension: None,
+                challenge_subring_dimension,
                 num_claims: 1,
                 num_chunks: 1,
                 inner_width: terminal_params.inner_width(),
@@ -217,7 +220,7 @@ pub(super) fn terminal(
         &response_shape,
         terminal_params.response_l2_sq_cap(),
     )?;
-    let payload_bytes = opening_reduction_bytes
+    let payload_bytes = preparation_bytes
         .checked_add(terminal_bytes)
         .ok_or_else(|| {
             AkitaError::InvalidSetup("unpruned traversal terminal proof size overflow".into())
@@ -237,7 +240,7 @@ pub(super) fn terminal(
             fold_cost: akita_params::FoldChallengeCost::terminal(&terminal_params)?,
             params: terminal_params,
             input_witness_len,
-            estimated_direct_payload_bytes: opening_reduction_bytes,
+            estimated_direct_payload_bytes: preparation_bytes,
             response_shape,
             estimated_payload_bytes: terminal_bytes,
         }),

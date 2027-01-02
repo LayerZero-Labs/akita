@@ -75,6 +75,48 @@ fn assert_digit_range_rejection<Cfg: CommitmentConfig>(
 }
 
 #[test]
+fn terminal_admission_requires_the_method_and_rejects_independent_overrides() {
+    type Cfg = fp128::Dense;
+    for (field, expected) in [
+        ("opening_method", "missing field `opening_method`"),
+        ("source_encoding", "unknown field `source_encoding`"),
+        ("grinding_plan", "unknown field `grinding_plan`"),
+        (
+            "fold_challenge_config",
+            "packing challenge config disagrees",
+        ),
+        ("e_field_elems", "terminal response shape disagrees"),
+    ] {
+        let bytes = edited_artifact::<Cfg>(|value| {
+            let terminal = &mut value["rows"][0]["schedule"]["terminal"];
+            match field {
+                "opening_method" => {
+                    terminal.as_object_mut().unwrap().remove(field);
+                }
+                "source_encoding" => {
+                    terminal[field] =
+                        serde_json::json!({"TensorSubfieldProjection": {"extension_degree": 4}});
+                }
+                "grinding_plan" => {
+                    terminal[field] = serde_json::json!(["ExtensionOpeningPoint"]);
+                }
+                "fold_challenge_config" => {
+                    terminal["opening_method"] = serde_json::json!({"SubringCoefficientPacking": {"challenge_subring_dimension": 64}});
+                    terminal[field]["count_pm1"] = 1.into();
+                }
+                "e_field_elems" => {
+                    let count = &mut terminal["response_shape"]["layout"]["groups"][0][field];
+                    *count = (count.as_u64().unwrap() + 1).into();
+                }
+                _ => unreachable!(),
+            }
+        });
+        let message = rejection_message::<Cfg>(&bytes);
+        assert!(message.contains(expected), "{field}: {message}");
+    }
+}
+
+#[test]
 fn unsupported_terminal_inner_log_basis_is_rejected_not_panicking() {
     for log_basis in [0, 17, 128] {
         let bytes = edited_artifact::<fp128::Dense>(|value| {

@@ -23,6 +23,42 @@ pub enum OpeningFamily<Trace, Packing> {
 pub type GroupFoldChallenges = OpeningFamily<Challenges, CoefficientPackingChallenges>;
 
 impl OpeningFamily<Challenges, CoefficientPackingChallenges> {
+    /// Bind a draw to the scheduled matrix, embedding a packing draw once.
+    pub fn from_sample(
+        family: akita_challenges::FoldChallengeFamily,
+        matrix: &akita_params::InnerCommitMatrixParams,
+        degree: usize,
+        sample: Challenges,
+    ) -> Result<Self, AkitaError> {
+        match family.domain() {
+            FoldChallengeDrawDomain::EvaluationTrace => Ok(Self::EvaluationTrace(sample)),
+            FoldChallengeDrawDomain::SubringCoefficientPacking {
+                challenge_subring_dimension,
+            } => {
+                let geometry = SubringCoefficientPackingGeometry::try_new(
+                    degree,
+                    matrix.ring_dimension(),
+                    challenge_subring_dimension,
+                )?;
+                Ok(Self::SubringCoefficientPacking(
+                    CoefficientPackingChallenges::new(
+                        matrix.security_route().into(),
+                        geometry,
+                        sample,
+                    )?,
+                ))
+            }
+        }
+    }
+
+    /// The original transcript draw, before any subring embedding.
+    pub const fn canonical(&self) -> &Challenges {
+        match self {
+            Self::EvaluationTrace(challenges) => challenges,
+            Self::SubringCoefficientPacking(challenges) => challenges.canonical(),
+        }
+    }
+
     /// Challenges acting in the committed group's ambient A ring.
     #[must_use]
     pub const fn ambient_a(&self) -> &Challenges {
@@ -49,32 +85,14 @@ where
     D: FoldDraw,
 {
     let family = params.fold_challenge_family()?;
-    let packing = match family.domain() {
-        FoldChallengeDrawDomain::EvaluationTrace => None,
-        FoldChallengeDrawDomain::SubringCoefficientPacking {
-            challenge_subring_dimension,
-        } => {
-            let geometry = SubringCoefficientPackingGeometry::try_new(
+    draw.draw_fold_challenges(&family, params.num_live_blocks(), num_claims)?
+        .map(|sample| {
+            GroupFoldChallenges::from_sample(
+                family,
+                params.inner_commit_matrix_params(),
                 E::DEGREE,
-                params.inner_commit_matrix_params().ring_dimension(),
-                challenge_subring_dimension,
-            )?;
-            Some(geometry)
-        }
-    };
-    let Some(challenges) =
-        draw.draw_fold_challenges(&family, params.num_live_blocks(), num_claims)?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(match packing {
-        None => OpeningFamily::EvaluationTrace(challenges),
-        Some(geometry) => {
-            OpeningFamily::SubringCoefficientPacking(CoefficientPackingChallenges::new(
-                params.inner_commit_matrix_params().security_route().into(),
-                geometry,
-                challenges,
-            )?)
-        }
-    }))
+                sample,
+            )
+        })
+        .transpose()
 }

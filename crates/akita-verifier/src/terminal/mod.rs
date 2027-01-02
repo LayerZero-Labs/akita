@@ -2,3 +2,4 @@
 
 pub(crate) mod direct;
 mod ntt;
+mod packing;

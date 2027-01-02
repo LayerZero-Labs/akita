@@ -187,6 +187,21 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
     );
     assert_eq!(key(&evaluation_trace), key(&packing));
     assert_eq!(payload(&evaluation_trace), payload(&packing));
+
+    let terminal_key = |group| {
+        let terminal = akita_params::TerminalFoldParams::from_expanded_group(group);
+        super::ParentObservableKey::new(
+            &policy,
+            2,
+            akita_params::FoldSuccessor::Terminal(&terminal),
+        )
+        .unwrap()
+    };
+    assert_ne!(
+        terminal_key(evaluation_trace.clone()),
+        terminal_key(packing.clone()),
+        "terminal methods must remain distinct even when their challenge set and widths agree"
+    );
     let mut reduced_successor = evaluation_trace.clone();
     reduced_successor.ring_relation_mode = akita_params::RingRelationMode::ReducedEvaluation;
     assert_ne!(
@@ -538,25 +553,29 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         super::QuerySearch::Unconstrained,
     )
     .unwrap();
-    let child_candidate = child.payload_candidates().next().unwrap();
-    let edge_queries = |candidate: &super::PlannedFoldCandidate| {
-        super::PendingQueryEdge::new(
+    // Packing and trace terminals can have different grinding costs. Give
+    // the low-query fold just enough room for its least expensive completion.
+    let min_queries = |candidate: &super::PlannedFoldCandidate| {
+        let edge = super::PendingQueryEdge::new(
             state,
             &domain.opening_layout,
             &candidate.params,
-            akita_params::FoldChallengeCost::new(
-                state.level,
-                &candidate.params,
-                &domain.opening_layout,
-            )
-            .unwrap(),
+            candidate.fold_cost,
         )
-        .unwrap()
-        .candidate_grinding_cost(&policy, ctx.challenge_order, child_candidate)
-        .unwrap()
-        .expanded_query_count
+        .unwrap();
+        child
+            .payload_candidates()
+            .map(|suffix| {
+                edge.candidate_grinding_cost(&policy, ctx.challenge_order, suffix)
+                    .unwrap()
+                    .expanded_query_count
+                    + suffix.cost.expanded_query_count()
+            })
+            .min()
+            .unwrap()
     };
-    assert!(edge_queries(high_query) > edge_queries(low_query));
+    let low_queries = min_queries(low_query);
+    assert!(min_queries(high_query) > low_queries);
     let root_layout = key.opening_layout().unwrap();
     let incoming = super::PendingQueryEdge::new(
         super::SuffixState { level: 0, ..state },
@@ -577,8 +596,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     let prefix = super::QueryPrefix {
         finalized_query_count: akita_params::TRANSCRIPT_GRINDING_QUERY_LIMIT
             - parent_queries
-            - edge_queries(low_query)
-            - child_candidate.cost.expanded_query_count()
+            - low_queries
             - 1,
         incoming,
     };
@@ -726,8 +744,8 @@ fn terminal_budget_preserves_the_affordable_candidate() {
     use super::*;
     use akita_config::{policy_of, proof_optimized::fp128::OneHot, CommitmentConfig};
 
-    // At level one, opening basis 5 yields two terminals in the same
-    // padded setup bucket. Only the more expensive proof fits the budget.
+    // At level one, each method has two terminals with the same padded
+    // setup capacity. Only the more expensive proof fits the budget.
     let state = SuffixState {
         input_chunks: None,
         level: 1,
@@ -740,7 +758,7 @@ fn terminal_budget_preserves_the_affordable_candidate() {
             relation_phase: RingRelationPhase::QuotientPrefix,
         },
     };
-    let terminal = |limit| {
+    let terminal_winners = |limit| {
         let mut policy =
             policy_of::<OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
         policy.selection_policy =
@@ -772,27 +790,38 @@ fn terminal_budget_preserves_the_affordable_candidate() {
             QuerySearch::Unconstrained,
         )
         .unwrap();
-        let mut terminals = suffix
-            .payload_candidates()
-            .filter(|candidate| candidate.folds.is_empty());
-        let winner = terminals
-            .next()
-            .expect("an affordable terminal must survive");
-        assert!(terminals.next().is_none());
-        (
-            ParentObservableKey::new(&policy, state.level, winner.successor()).unwrap(),
-            winner.metrics(),
-        )
+        // Trace and packing terminals compete in separate parent buckets.
+        [
+            akita_params::OpeningMethod::EvaluationTrace,
+            akita_params::OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension: 64,
+            },
+        ]
+        .map(|method| {
+            let mut terminals = suffix.payload_candidates().filter(|candidate| {
+                candidate.folds.is_empty() && candidate.terminal.params.opening_method == method
+            });
+            let winner = terminals
+                .next()
+                .expect("an affordable terminal must survive");
+            assert!(terminals.next().is_none());
+            (
+                ParentObservableKey::new(&policy, state.level, winner.successor()).unwrap(),
+                winner.metrics(),
+            )
+        })
     };
 
-    let (cheap_key, cheap) = terminal(None);
-    let (affordable_key, affordable) = terminal(Some(49_152));
-    assert_eq!(affordable.setup_field_elements, 49_152);
-    assert_eq!(cheap.setup_field_elements, 65_536);
-    assert_eq!(cheap_key, affordable_key);
-    assert_eq!(
-        cheap.first_direct_setup_capacity,
-        affordable.first_direct_setup_capacity
-    );
-    assert!(cheap.cost.strictly_better(affordable.cost));
+    let unbounded = terminal_winners(None);
+    let bounded = terminal_winners(Some(49_152));
+    for ((cheap_key, cheap), (affordable_key, affordable)) in unbounded.into_iter().zip(bounded) {
+        assert_eq!(cheap_key, affordable_key);
+        assert_eq!(affordable.setup_field_elements, 49_152);
+        assert_eq!(cheap.setup_field_elements, 65_536);
+        assert_eq!(
+            cheap.first_direct_setup_capacity,
+            affordable.first_direct_setup_capacity
+        );
+        assert!(cheap.cost.strictly_better(affordable.cost));
+    }
 }

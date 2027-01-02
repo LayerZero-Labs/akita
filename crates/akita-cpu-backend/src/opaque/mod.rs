@@ -699,7 +699,7 @@ where
             || plan.ring_dimension() != terminal.d_a()
             || plan.positions_per_block() != terminal.blocks.positions_per_block
             || plan.live_blocks() != terminal.blocks.live_blocks
-            || plan.opening_method() != akita_params::OpeningMethod::EvaluationTrace
+            || plan.opening_method() != terminal.opening_method
         {
             return Err(AkitaError::InvalidInput(
                 "native terminal opening differs from the admitted terminal fold".into(),

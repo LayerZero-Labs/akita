@@ -177,3 +177,128 @@ for row in sorted(rows, key=lambda r: (int(r[0][2:]), *r[2:5])):
     print(*row, sep="\t")
 PY
 ```
+
+## Step 5 catalog comparison
+
+The base is `3f8c27bcc`. The head is the step 5 commit that adds this section.
+The [comparison](step5-catalog-comparison.tsv) lists changes to policy or
+estimated proof bytes. For comparison only, the command below inserts
+`s=-` into the old evaluation-trace terminal records. This excludes changes
+to the record format alone.
+
+| Profile | Changed / total | Median change, all rows (bytes) | Range, all rows (bytes) |
+| --- | ---: | ---: | ---: |
+| fp32 | 20 / 20 | -1168 | -2674 to -596 |
+| fp64 | 18 / 18 | -858 | -1695 to -600 |
+| fp128 | 3 / 88 | 0 | 0 to 0 |
+
+All 38 extension-field rows use packing throughout. Each estimate fell.
+Three fp128 one-hot rows switched to packing terminals because the planner
+could reduce the number of setup field elements at equal estimated proof
+size. The other 85 fp128 rows still use evaluation trace. No estimate grew.
+
+| Final group | Step 4 setup fields | Step 5 setup fields | Proof bytes in both steps |
+| --- | ---: | ---: | ---: |
+| `14:1` | 65,536 | 16,384 | 51,497 |
+| `15:1` | 65,536 | 32,768 | 53,545 |
+| `16:2` | 131,072 | 32,768 | 64,929 |
+
+The planner built more descriptors on every profile. The table sums each
+counter in `artifacts/schedule-planner-cost.tsv` by profile and shows the
+change from step 4 to step 5. These counts measure work, not elapsed time.
+
+| Profile | Suffix calls | Completed states | Generated candidates | Descriptor builds |
+| --- | ---: | ---: | ---: | ---: |
+| fp32 | -117,430 | -827 | +10,248,985 | +67,804,322 |
+| fp64 | 0 | 0 | +3,281,954 | +49,634,118 |
+| fp128 | 0 | 0 | -4,170,476 | +17,102,989 |
+
+Run these commands at the repository root to regenerate and compare the catalogs.
+
+```sh
+AKITA_SCHEDULE_GEN_JOBS=8 scripts/generate-schedule-artifacts.sh \
+  --catalog-snapshot artifacts/schedule-catalog.tsv \
+  --planner-cost-snapshot artifacts/schedule-planner-cost.tsv
+git show 3f8c27bcc:artifacts/schedule-catalog.tsv |
+awk -F '\t' '
+  BEGIN { OFS = FS
+    print "family", "logical_key", "base_proof_bytes", "head_proof_bytes", "delta_bytes", "cause" }
+  FNR == 1 { next }
+  NR == FNR {
+    sub(/method=ET,src=/, "method=ET,s=-,src=", $9)
+    base[$1,$2] = $6; policy[$1,$2] = $9; next
+  }
+  {
+    if (!(($1,$2) in base)) exit 1
+    delta = $6 - base[$1,$2]
+    if (delta > 0) exit 1
+    if (delta || $9 != policy[$1,$2]) print $1, $2, base[$1,$2], $6, delta, "-"
+    delete base[$1,$2]
+  }
+  END { for (key in base) exit 1 }
+' - artifacts/schedule-catalog.tsv > specs/evidence/galois-collapsed-packing/step5-catalog-comparison.tsv
+```
+
+## Step 5 response diagnostics
+
+The [measurements](step5-response-diagnostics.tsv) use the same base and
+head as the comparison. The tests force a level-3 L2 packing fold or terminal
+and draw three independent dense witnesses with 16 variables for each group.
+All 72 observations are inside the step 4 envelope. The table gives the
+largest observed ratio `S/M` per group, rounded to four decimal places.
+Columns identify the pair `(s, d_A)`.
+
+| Profile | Kind | (64, 64) | (64, 128) | (128, 128) | (128, 256) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| fp32 | Fold | 0.9950 | 0.9966 | 0.9929 | 0.9985 |
+| fp32 | Terminal | 0.9970 | 0.9948 | 0.9927 | 0.9968 |
+| fp64 | Fold | 0.9893 | 0.9993 | 0.9991 | 1.0013 |
+| fp64 | Terminal | 0.9990 | 0.9998 | 0.9982 | 0.9978 |
+| fp128 | Fold | 0.9967 | 0.9959 | 0.9922 | 1.0016 |
+| fp128 | Terminal | 0.9960 | 1.0059 | 0.9957 | 1.0000 |
+
+Run the tests serially to match each seed to its level-3 event. Only the
+L2 proofs enter the report.
+
+```sh
+cargo test --release -p akita-pcs --test integration --no-default-features \
+  --features parallel,response-model-diagnostics,logging-transcript,transcript-keccak \
+  -- packing_folds:: --nocapture --test-threads=1 >target/step5-samples.log 2>&1
+python3 - target/step5-samples.log >specs/evidence/galois-collapsed-packing/step5-response-diagnostics.tsv <<'PY'
+import re, sys
+from collections import defaultdict
+
+groups = defaultdict(set)
+rows = []
+sample = None
+for line in open(sys.argv[1]):
+    match = re.search(r"(terminal )?packing proof profile=(fp\d+) s=(\d+) d_A=(\d+) seed=(\d+) route=L2", line)
+    if match:
+        assert sample is None
+        terminal, profile, s, d, seed = match.groups()
+        sample = profile, "terminal" if terminal else "fold", int(s), int(d), int(seed)
+    if sample is None or "fold response model sample, level: 3," not in line:
+        continue
+    profile, kind, s, d, seed = sample
+    sample = None
+    assert ("terminal fold response model sample" in line) == (kind == "terminal")
+    assert 'opening_method: "SubringCoefficientPacking"' in line
+    values = dict(re.findall(r"(\w+): (?:Some\()?(\d+)", line))
+    assert int(values["challenge_subring_dimension"]) == s and int(values["ring_dimension"]) == d
+    c = int(values["challenge_l2_sq"])
+    cap = int(values["response_l2_sq_cap"])
+    S = int(values["source_l2_sq"])
+    M = 195 * cap // (206 * c)
+    groups[profile, kind, s, d].add(seed)
+    rows.append((profile, kind, s, d, seed, S, c, cap, M, int(100 * S > 103 * M)))
+
+assert sample is None and len(rows) == 72
+for profile in ("fp32", "fp64", "fp128"):
+    for kind in ("fold", "terminal"):
+        for s, d in ((64, 64), (128, 128), (64, 128), (128, 256)):
+            assert len(groups[profile, kind, s, d]) == 3
+print("profile", "kind", "s", "d_A", "seed", "S", "c", "cap", "M", "outside", sep="\t")
+for row in sorted(rows, key=lambda r: (int(r[0][2:]), *r[1:5])):
+    print(*row, sep="\t")
+PY
+```

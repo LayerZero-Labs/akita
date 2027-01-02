@@ -5,7 +5,7 @@ pub(crate) struct RecursiveCandidateViews {
     pub(crate) folds: Vec<(CommittedGroupParams, usize)>,
 }
 
-/// Derive the terminal and fold views of one EvaluationTrace search together.
+/// Derive the terminal and fold views of one opening search together.
 ///
 /// Both views use the same split candidates and materialized matrices, but
 /// retain their distinct admission rules: terminal construction may use a
@@ -15,24 +15,10 @@ pub(crate) fn derive_recursive_candidate_views(
     fold_policy: FoldCandidatePolicy,
     relation_domain: RelationSearchDomain,
 ) -> Result<RecursiveCandidateViews, AkitaError> {
-    if request.opening.is_coefficient_packing() {
-        return Err(AkitaError::InvalidSetup(
-            "combined terminal/fold search requires EvaluationTrace".into(),
-        ));
-    }
-    if matches!(
+    let retain_setup_frontier = matches!(
         request.policy.selection_policy,
         crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
-    ) {
-        return Ok(RecursiveCandidateViews {
-            terminal: derive_terminal_candidates(request)?,
-            folds: derive_fold_candidates(
-                request,
-                RecursiveFoldWork::direct(relation_domain),
-                fold_policy,
-            )?,
-        });
-    }
+    );
     let (retain_split_frontier, split_bounds) = match fold_policy {
         FoldCandidatePolicy::Best => (false, SplitBoundPolicy::Enabled),
         FoldCandidatePolicy::Frontier(bounds) => (true, bounds),
@@ -51,7 +37,6 @@ pub(crate) fn derive_recursive_candidate_views(
     };
     let mut terminal_pairs = Vec::new();
     let mut folds = Vec::new();
-    let mut terminal_best_modeled = Vec::new();
     let mut fold_best_modeled = Vec::new();
     let search_domain = relation_domain.including_terminal_quotient();
 
@@ -73,7 +58,8 @@ pub(crate) fn derive_recursive_candidate_views(
             |_, bounds| {
                 // A terminal need not contract. It gets its own chance to
                 // admit the split even if every fold would reject it.
-                terminal_best.borrow().admits(bounds)
+                retain_setup_frontier
+                    || terminal_best.borrow().admits(bounds)
                     || (bounds.can_contract(request.current_witness_len)
                         && (retain_split_frontier
                             || bounds.can_enter(relation_domain, &fold_best.borrow())))
@@ -83,11 +69,37 @@ pub(crate) fn derive_recursive_candidate_views(
                 let is_terminal = mode == akita_params::RingRelationMode::QuotientLift;
                 let is_fold = relation_domain.admits(candidate.ring_relation_mode)
                     && next_witness_len < request.current_witness_len;
-                if !is_terminal && !is_fold {
+                // Setup-first search keeps every terminal split. At levels
+                // with a fold frontier it also seeds L2 from every modeled
+                // contracting split. Other views use the nonce frontier.
+                if is_terminal
+                    && retain_setup_frontier
+                    && !terminal_pairs
+                        .iter()
+                        .any(|(seed, next)| seed == &candidate && *next == next_witness_len)
+                {
+                    terminal_pairs.push((candidate.clone(), next_witness_len));
+                }
+                if is_fold
+                    && retain_split_frontier
+                    && !folds
+                        .iter()
+                        .any(|(fold, next)| fold == &candidate && *next == next_witness_len)
+                {
+                    if retain_setup_frontier && source_index == 0 {
+                        fold_best_modeled.push((split, candidate.clone(), next_witness_len));
+                    }
+                    folds.push((candidate.clone(), next_witness_len));
+                }
+                let rank_terminal = is_terminal && !retain_setup_frontier;
+                let rank_fold = is_fold && !(retain_setup_frontier && retain_split_frontier);
+                if !rank_terminal && !rank_fold {
                     return Ok(());
                 }
-                let nonce_bytes = fold_nonce_bytes(request.fold_level, &candidate)?;
-                if let (true, Some(nonce_bytes)) = (is_terminal, nonce_bytes) {
+                let Some(nonce_bytes) = fold_nonce_bytes(request.fold_level, &candidate)? else {
+                    return Ok(());
+                };
+                if rank_terminal {
                     terminal_best.borrow_mut().offer(
                         score,
                         split,
@@ -96,19 +108,9 @@ pub(crate) fn derive_recursive_candidate_views(
                         nonce_bytes,
                     )?;
                 }
-                if !is_fold {
+                if !rank_fold {
                     return Ok(());
                 }
-                if retain_split_frontier
-                    && !folds
-                        .iter()
-                        .any(|(existing, next)| existing == &candidate && *next == next_witness_len)
-                {
-                    folds.push((candidate.clone(), next_witness_len));
-                }
-                let Some(nonce_bytes) = nonce_bytes else {
-                    return Ok(());
-                };
                 fold_best.borrow_mut().entry(mode).or_default().offer(
                     score,
                     split,
@@ -119,13 +121,10 @@ pub(crate) fn derive_recursive_candidate_views(
             },
         )?;
 
-        for (split, relation_candidate, next) in terminal_best.into_inner().into_candidates() {
+        for (_, relation_candidate, next) in terminal_best.into_inner().into_candidates() {
             let candidate = (relation_candidate, next);
             if !terminal_pairs.contains(&candidate) {
-                terminal_pairs.push(candidate.clone());
-            }
-            if source_index == 0 {
-                terminal_best_modeled.push((split, candidate.0, candidate.1));
+                terminal_pairs.push(candidate);
             }
         }
         for (split, candidate, next) in fold_best
@@ -149,13 +148,6 @@ pub(crate) fn derive_recursive_candidate_views(
         }
     }
 
-    append_selective_l2_candidates(
-        &mut terminal_pairs,
-        &terminal_best_modeled,
-        &request,
-        &search,
-        SuccessorPolicy::AllowNonContracting,
-    )?;
     append_selective_l2_candidates(
         &mut folds,
         &fold_best_modeled,

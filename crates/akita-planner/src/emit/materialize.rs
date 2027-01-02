@@ -253,12 +253,13 @@ fn materialized_entry(
     let reused_preplan = preplanned.is_some();
     let result = match preplanned {
         Some(preplanned) => Ok(preplanned.schedule.clone()),
-        None => crate::find_schedule(
+        None => crate::planner::find_schedule_in_relation_order(
             &key,
             spec.source_contract,
             &contracts,
             &spec.policy,
             spec.ring_challenge_config,
+            crate::planner::ScheduleSearchOptions::for_generation(spec.packing_only),
         )
         .map(|planned| planned.schedule),
     };

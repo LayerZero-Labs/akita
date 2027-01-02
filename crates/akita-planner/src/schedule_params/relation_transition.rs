@@ -26,12 +26,22 @@ pub(crate) enum RelationTraversalOrder {
     Reversed,
 }
 
-/// Test-only restrictions on the production candidate search.
+/// Restrictions on the production candidate search.
 #[cfg_attr(not(feature = "test-support"), allow(unreachable_pub))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RelationModeFilter {
     #[default]
     All,
+    /// Exclude evaluation trace from every fold and the terminal.
+    PackingOnly,
+    /// Require a terminal at a particular depth, still subject to admission.
+    #[cfg(feature = "test-support")]
+    ForceTerminal {
+        level: usize,
+        opening_method: akita_params::OpeningMethod,
+        route: akita_challenges::PackingChallengeRoute,
+        d_a: usize,
+    },
     #[cfg(feature = "test-support")]
     QuotientOnly,
     /// Require an emitted fold at this absolute level. An L2 guide waives
@@ -49,9 +59,12 @@ pub enum RelationModeFilter {
 impl RelationSearchDomain {
     pub(crate) fn filtered(self, filter: RelationModeFilter) -> Result<Self, AkitaError> {
         match (self, filter) {
-            (domain, RelationModeFilter::All) => Ok(domain),
+            (domain, RelationModeFilter::All | RelationModeFilter::PackingOnly) => Ok(domain),
             #[cfg(feature = "test-support")]
-            (domain, RelationModeFilter::ForceFold { .. }) => Ok(domain),
+            (
+                domain,
+                RelationModeFilter::ForceFold { .. } | RelationModeFilter::ForceTerminal { .. },
+            ) => Ok(domain),
             #[cfg(feature = "test-support")]
             (Self::QuotientOnly | Self::QuotientAndReduced, RelationModeFilter::QuotientOnly) => {
                 Ok(Self::QuotientOnly)

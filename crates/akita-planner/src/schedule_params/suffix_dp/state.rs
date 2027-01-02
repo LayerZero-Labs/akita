@@ -31,21 +31,24 @@ impl SuffixResult {
     }
 }
 
-/// The parent prices its own opening method. The consumer's method and
-/// source moments have already contributed to the suffix cost.
+/// The parent prices its own opening and the terminal's reduction or collapse.
+/// A recursive successor prices its own opening in its suffix.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ParentObservableKey {
     d_a: usize,
     opening_vars: usize,
     source_block_len: Option<usize>,
-    recursive: Option<RecursiveSuccessorKey>,
+    successor: GrindingSuccessorKey,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct RecursiveSuccessorKey {
-    outer_payload_bytes: usize,
-    setup_prefix_payload_bytes: usize,
-    stage3_rounds: usize,
+enum GrindingSuccessorKey {
+    Terminal(akita_params::OpeningMethod),
+    Recursive {
+        outer_payload_bytes: usize,
+        setup_prefix_payload_bytes: usize,
+        stage3_rounds: usize,
+    },
 }
 
 impl ParentObservableKey {
@@ -61,8 +64,10 @@ impl ParentObservableKey {
             .is_some_and(|parent| policy.chunks_at_level(parent) > 1)
             .then(|| successor.source_block_len())
             .transpose()?;
-        let recursive = match successor {
-            akita_params::FoldSuccessor::Terminal(_) => None,
+        let grinding = match successor {
+            akita_params::FoldSuccessor::Terminal(terminal) => {
+                GrindingSuccessorKey::Terminal(terminal.opening_method)
+            }
             akita_params::FoldSuccessor::Recursive(first) => {
                 let outer_payload_bytes = first
                     .outer_payload_geometry()?
@@ -73,7 +78,7 @@ impl ParentObservableKey {
                     .ok_or_else(|| {
                         AkitaError::InvalidSetup("outer payload byte count overflow".into())
                     })?;
-                Some(RecursiveSuccessorKey {
+                GrindingSuccessorKey::Recursive {
                     outer_payload_bytes,
                     setup_prefix_payload_bytes:
                         akita_schedules::planner_support::stage3_payload_bytes_for_successor(
@@ -82,14 +87,14 @@ impl ParentObservableKey {
                     stage3_rounds: first
                         .setup_prefix()
                         .map_or(0, |prefix| prefix.profile.group.num_vars()),
-                })
+                }
             }
         };
         Ok(Self {
             d_a: successor.ring_dimension(),
             opening_vars: successor.recursive_opening_num_vars()?,
             source_block_len,
-            recursive,
+            successor: grinding,
         })
     }
 }

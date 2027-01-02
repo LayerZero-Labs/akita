@@ -5,12 +5,16 @@ use super::suffix::SuffixVerifierState;
 use super::NextWitness;
 use crate::prepared_cache::TerminalNttCache;
 use crate::stages::opening_claims::verify_extension_claim_terminal_suffix;
+use crate::terminal::direct::{verify_terminal_ring_relations, TerminalClaim, TerminalFields};
 use akita_challenges::FoldDraw;
 use akita_error::AkitaError;
-use akita_params::{OpeningClaimsLayout, TerminalFoldParams};
+use akita_params::{OpeningClaimsLayout, OpeningMethod, TerminalFoldParams};
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
-use akita_types::{prepare_opening_point, FpExtEncoding, RingVec};
+use akita_types::{
+    prepare_opening_point, FpExtEncoding, GroupFoldChallenges,
+    PreparedSubringCoefficientPackingPoint, RingVec, SubringCoefficientPackingTables,
+};
 use akita_types::{FoldResponseReplay, GrindingReplay};
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, PseudoMersenne, Ring};
 
@@ -62,29 +66,14 @@ where
     if current_state.opening_point.len() > recursive_num_vars {
         return Err(AkitaError::InvalidProof);
     }
-    let opening_batch = OpeningClaimsLayout::new(current_state.opening_point.len(), 1)?;
-    let (prepared_point, protocol_point, final_relation) = if const { <E as ExtField<F>>::DEGREE == 1 }
-    {
-        let prepared = akita_params::dispatch_for_field!(
-            ProtocolDispatchSlot::Role(RingRole::Inner),
-            F,
-            scheduled.d_a(),
-            |D| {
-                prepare_opening_point::<F, E, D>(
-                    &current_state.opening_point,
-                    current_state.basis,
-                    scheduled.blocks.positions_per_block,
-                    scheduled.blocks.live_blocks,
-                    scheduled.d_a().trailing_zeros() as usize,
-                )
-            }
-        )?;
-        (prepared, current_state.opening_point.clone(), None)
-    } else {
+    let point = &current_state.opening_point;
+    let opening = current_state.opening;
+    let method = scheduled.opening_method;
+    let reduction = if method.requires_extension_opening_reduction(E::DEGREE) {
         let replay = verify_extension_claim_terminal_suffix::<F, E>(
-            &current_state.opening_point,
-            current_state.opening,
-            &opening_batch,
+            point,
+            opening,
+            &OpeningClaimsLayout::new(point.len(), 1)?,
             current_state.basis,
             scheduled,
             grinding,
@@ -95,28 +84,81 @@ where
             .into_iter()
             .next()
             .ok_or(AkitaError::InvalidProof)?;
-        (group.prepared, group.protocol, replay.final_relation)
+        let (claims, factors) = replay.final_relation.ok_or(AkitaError::InvalidProof)?;
+        Some((
+            group,
+            *claims.first().ok_or(AkitaError::InvalidProof)?,
+            *factors.first().ok_or(AkitaError::InvalidProof)?,
+        ))
+    } else {
+        None
     };
     akita_transcript::public_extensions::<F, E, _>(
         grinding.state_mut(),
         akita_types::FoldSite::TerminalPoint { level }.id()?,
-        &protocol_point,
+        reduction
+            .as_ref()
+            .map_or(point.as_slice(), |(group, _, _)| group.protocol.as_slice()),
     )?;
-    if final_relation.is_none() {
-        akita_transcript::public_extensions::<F, E, _>(
-            grinding.state_mut(),
-            akita_types::FoldSite::TerminalOpening { level }.id()?,
-            std::slice::from_ref(&current_state.opening),
-        )?;
-    }
-    let row_coefficients = akita_types::row_coefficients::<F, E, _>(
-        &opening_batch,
-        akita_params::GrindingSite::EvaluationBatch { level },
-        grinding,
+    akita_transcript::public_extensions::<F, E, _>(
+        grinding.state_mut(),
+        akita_types::FoldSite::TerminalOpening { level }.id()?,
+        std::slice::from_ref(&opening),
     )?;
-    if row_coefficients.as_slice() != [E::one()] {
-        return Err(AkitaError::InvalidProof);
-    }
+    let claim = match method {
+        OpeningMethod::EvaluationTrace => {
+            let (prepared, target, scale) = if let Some((group, target, scale)) = reduction {
+                (group.prepared, target, scale)
+            } else {
+                let prepared = akita_params::dispatch_for_field!(
+                    ProtocolDispatchSlot::Role(RingRole::Inner),
+                    F,
+                    scheduled.d_a(),
+                    |D| prepare_opening_point::<F, E, D>(
+                        point,
+                        current_state.basis,
+                        scheduled.blocks.positions_per_block,
+                        scheduled.blocks.live_blocks,
+                        scheduled.d_a().trailing_zeros() as usize,
+                    )
+                )?;
+                (prepared, opening, E::one())
+            };
+            TerminalClaim::Trace {
+                prepared,
+                target,
+                scale,
+            }
+        }
+        OpeningMethod::SubringCoefficientPacking {
+            challenge_subring_dimension,
+        } => {
+            let geometry = akita_params::SubringCoefficientPackingGeometry::try_new(
+                E::DEGREE,
+                scheduled.d_a(),
+                challenge_subring_dimension,
+            )?;
+            let tables =
+                SubringCoefficientPackingTables::new(PreparedSubringCoefficientPackingPoint::new(
+                    geometry,
+                    current_state.basis,
+                    scheduled.blocks.live_ring_elements_per_claim,
+                    scheduled.blocks.positions_per_block,
+                    point.len(),
+                    point,
+                )?)?;
+            let (kappa, target) = if method.requires_collapse(E::DEGREE) {
+                akita_types::collapse_claim::<F, E, _>(grinding, level, method, opening, None)?
+            } else {
+                (Vec::new(), opening)
+            };
+            TerminalClaim::Packing {
+                tables,
+                kappa,
+                target,
+            }
+        }
+    };
     let e_fields = akita_transcript::receive_field_group::<F>(
         grinding.state_mut(),
         akita_types::FoldSite::TerminalEFields { level }.id()?,
@@ -147,35 +189,18 @@ where
         group.z_payload_bytes,
     )?;
     scheduled.validate_terminal_linf_cap(group.z_linf_cap)?;
-    let terminal_response = akita_types::TerminalResponse {
-        layout: scheduled.response_shape.layout.clone(),
-        z_payloads: vec![z_payload],
-        e_fields,
-        t_fields: t_sent.clone(),
-    };
-    let e_fields = crate::terminal::direct::verify_terminal_ring_relations(
+    let challenges =
+        GroupFoldChallenges::from_sample(family, &scheduled.inner.matrix, E::DEGREE, challenges)?;
+    verify_terminal_ring_relations(
         terminal_ntt,
         &challenges,
-        &prepared_point.ring_multiplier_point,
+        &claim,
         scheduled,
-        &terminal_response,
+        TerminalFields {
+            e: &e_fields,
+            t: t_sent,
+            z_payload: &z_payload,
+        },
         &last_block_digests,
-    )?;
-    let (target, scale) = match final_relation {
-        Some((claims, factors)) => (
-            *claims.first().ok_or(AkitaError::InvalidProof)?,
-            *factors.first().ok_or(AkitaError::InvalidProof)?,
-        ),
-        None => (current_state.opening, E::one()),
-    };
-    crate::terminal::direct::verify_terminal_trace(
-        &prepared_point.ring_multiplier_point,
-        scheduled,
-        &e_fields,
-        &prepared_point,
-        &[E::one()],
-        None,
-        scale,
-        target,
     )
 }

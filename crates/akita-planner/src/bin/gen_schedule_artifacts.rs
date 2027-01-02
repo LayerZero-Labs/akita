@@ -37,6 +37,7 @@ struct ExplicitRows {
 struct ParsedArgs {
     base_dir: PathBuf,
     check_catalog: bool,
+    packing_only: bool,
     catalog_report: Option<PathBuf>,
     catalog_snapshot: Option<PathBuf>,
     catalog_baseline: Option<PathBuf>,
@@ -63,7 +64,7 @@ struct ExplicitRange {
 
 fn usage() -> &'static str {
     "usage: cargo run --release -p akita-planner --features catalog-gen \
-     --bin gen_schedule_artifacts -- <output-dir> [--check-catalog] \
+     --bin gen_schedule_artifacts -- <output-dir> [--packing-only] [--check-catalog] \
      [--catalog-report <path>] [--catalog-snapshot <path>] \
      [--catalog-baseline <snapshot>] [--require-catalog-baseline-match] \
      [--planner-cost-snapshot <path>] [--planner-cost-baseline <snapshot>] \
@@ -135,6 +136,7 @@ fn parse_args_from(raw_args: Vec<String>) -> Result<ParsedArgs, String> {
         return Err(usage().to_string());
     }
     let base_dir = PathBuf::from(&raw_args[0]);
+    let mut packing_only = false;
     let mut check_catalog = false;
     let mut catalog_report = None;
     let mut catalog_snapshot = None;
@@ -148,6 +150,10 @@ fn parse_args_from(raw_args: Vec<String>) -> Result<ParsedArgs, String> {
     let mut i = 1;
     while i < raw_args.len() {
         match raw_args[i].as_str() {
+            "--packing-only" => {
+                packing_only = true;
+                i += 1;
+            }
             "--check-catalog" => {
                 check_catalog = true;
                 i += 1;
@@ -289,6 +295,7 @@ fn parse_args_from(raw_args: Vec<String>) -> Result<ParsedArgs, String> {
     Ok(ParsedArgs {
         base_dir,
         check_catalog,
+        packing_only,
         catalog_report,
         catalog_snapshot,
         catalog_baseline,
@@ -692,7 +699,7 @@ fn main() -> Result<(), String> {
         .map_err(|e| format!("create {}: {e}", args.base_dir.display()))?;
     let families_to_write = selected_families(args.family_filter.as_deref());
 
-    let preplans = GenerationPreplans::default();
+    let preplans = GenerationPreplans::new(args.packing_only);
     let indexed_families = families_to_write
         .iter()
         .enumerate()

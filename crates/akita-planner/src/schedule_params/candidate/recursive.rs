@@ -823,17 +823,12 @@ fn derive_best_fold_candidates(
     Ok(candidates)
 }
 
-/// Derive EvaluationTrace parameters used only to certify a direct terminal
-/// response. Unlike an emitted recursive fold, this boundary does not require
-/// the unused successor witness layout to contract.
+/// Derive Linf seeds for a direct terminal response. The terminal has no
+/// successor, so the witness layout need not contract. Terminal pricing
+/// considers L2 after it has certified the Linf matrix.
 pub(crate) fn derive_terminal_candidates(
     request: RecursiveCandidateRequest<'_>,
 ) -> Result<Vec<CommittedGroupParams>, AkitaError> {
-    if request.opening.is_coefficient_packing() {
-        return Err(AkitaError::InvalidSetup(
-            "terminal candidates require EvaluationTrace opening parameters".into(),
-        ));
-    }
     let Some(search) = prepare_recursive_level_search(&request, RecursiveSetupPrefix::None)? else {
         return Ok(Vec::new());
     };
@@ -879,13 +874,6 @@ pub(crate) fn derive_terminal_candidates(
             }
         }
     }
-    append_selective_l2_candidates(
-        &mut candidates,
-        &modeled,
-        &request,
-        &search,
-        SuccessorPolicy::AllowNonContracting,
-    )?;
     Ok(candidates
         .into_iter()
         .map(|(candidate, _)| candidate)

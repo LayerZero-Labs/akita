@@ -14,7 +14,8 @@
 //!   relation mode, whether it commits a multi-chunk witness, whether its own
 //!   group opens by subring coefficient packing, its norm route (L-infinity
 //!   digit range, direct L2, or limb-Gram L2), and whether it consumes a setup
-//!   prefix, which makes its predecessor run Stage 3.
+//!   prefix, which makes its predecessor run Stage 3,
+//! - whether the terminal uses packing.
 //!
 //! These are the schedule facts that choose which proof-stream sites a proof
 //! emits. Rows of one shape differ only in sizes, digit counts, and matrix
@@ -94,6 +95,7 @@ struct ScheduleShape {
     groups: usize,
     batched_group: bool,
     levels: Vec<LevelShape>,
+    terminal_packing: bool,
 }
 
 fn schedule_shape(row: &ResolvedScheduleRow) -> ScheduleShape {
@@ -123,6 +125,10 @@ fn schedule_shape(row: &ResolvedScheduleRow) -> ScheduleShape {
         groups,
         batched_group,
         levels,
+        terminal_packing: matches!(
+            schedule.terminal.opening_method,
+            OpeningMethod::SubringCoefficientPacking { .. }
+        ),
     }
 }
 
@@ -221,6 +227,7 @@ where
 fn row_event_streams<Cfg, S>(
     scheme: &akita_pcs::AkitaCommitmentScheme<Cfg>,
     row: &ResolvedScheduleRow,
+    mutate: &[akita_types::FoldSite],
 ) -> (
     Vec<akita_transcript::TranscriptEvent>,
     Vec<akita_transcript::TranscriptEvent>,
@@ -342,6 +349,7 @@ where
         .batched_prove(&setup, prover_data, &backend, LABEL, BasisMode::Lagrange)
         .expect("prove");
     let prover_events = akita_transcript::thread_events();
+    let ranges = (!mutate.is_empty()).then(akita_transcript::thread_proof_ranges);
 
     let verifier_claims = OpeningClaims::from_groups(
         commitments
@@ -359,21 +367,133 @@ where
             .collect(),
     )
     .expect("verifier claims");
+    let verify = |candidate: &[u8]| {
+        scheme
+            .verifier(verifier_setup.clone())
+            .and_then(|verifier| {
+                verifier.batched_verify(
+                    candidate,
+                    LABEL,
+                    GroupBatchStatement::new(selection, verifier_claims.clone())
+                        .expect("statement"),
+                    BasisMode::Lagrange,
+                    akita_verifier::SetupPolicy::Check(None),
+                )
+            })
+    };
     akita_transcript::clear_thread_events();
-    scheme
-        .verifier(verifier_setup)
-        .and_then(|verifier| {
-            verifier.batched_verify(
-                &proof,
-                LABEL,
-                GroupBatchStatement::new(selection, verifier_claims).expect("statement"),
-                BasisMode::Lagrange,
-                akita_verifier::SetupPolicy::Check(None),
-            )
-        })
-        .expect("honest proof verifies");
+    verify(&proof).expect("honest proof verifies");
     let verifier_events = akita_transcript::thread_events();
+    if let Some(ranges) = ranges {
+        for &site in mutate {
+            let id = site.id().unwrap().to_bytes();
+            let range = ranges
+                .iter()
+                .find(|r| r.context.site_id == id && r.len > 0)
+                .unwrap_or_else(|| panic!("missing proof bytes for {site:?}"));
+            let mut changed = proof.clone();
+            changed[range.start] ^= 1;
+            assert!(verify(&changed).is_err(), "mutated {site:?}");
+            if matches!(site, akita_types::FoldSite::TerminalEFields { .. }) {
+                assert!(
+                    verify(&proof[..range.start + range.len - 1]).is_err(),
+                    "short e"
+                );
+            }
+        }
+    }
     (prover_events, verifier_events)
+}
+
+// The catalog may choose packing everywhere. Force the trace as well so
+// that skipping TerminalOpening after the extension reduction fails here.
+#[test]
+fn terminal_methods_bind_the_opening_before_the_payload() {
+    use akita_params::{FoldChallengeCost, GrindingSite};
+    use akita_transcript::{
+        ProtocolMessageKind, ProtocolSiteId, TranscriptEvent, SITE_FAMILY_FOLD_CHALLENGE,
+    };
+    use akita_types::FoldSite;
+
+    crate::common::init_rayon_pool();
+    crate::common::run_on_large_stack(|| {
+        let level = 3;
+        for opening_method in [
+            OpeningMethod::EvaluationTrace,
+            OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension: 64,
+            },
+        ] {
+            let catalog = crate::common::forced_catalog::<fp32::Dense>(
+                16,
+                akita_planner::TestRelationModeFilter::ForceTerminal {
+                    level: level as usize,
+                    opening_method,
+                    route: akita_challenges::PackingChallengeRoute::L2,
+                    d_a: 128,
+                },
+            );
+            let scheme = akita_pcs::AkitaCommitmentScheme::new(catalog);
+            let row = scheme.schedules().rows().next().unwrap();
+            let mut expected = vec![
+                FoldSite::TerminalPoint { level }.id().unwrap(),
+                FoldSite::TerminalOpening { level }.id().unwrap(),
+            ];
+            let mut mutations = Vec::new();
+            let collapse = GrindingSite::CollapseChallenge { level }.site_id(0);
+            if opening_method.requires_collapse(fp32::Dense::EXT_DEGREE) {
+                let message = FoldSite::CollapseMessage { level };
+                expected.extend([message.id().unwrap(), collapse]);
+                mutations.extend([
+                    message,
+                    FoldSite::TerminalEFields { level },
+                    FoldSite::TerminalEDigest { level },
+                    FoldSite::NextWitnessInnerStateDigest { level: level - 1 },
+                ]);
+            }
+            expected.extend([
+                FoldSite::TerminalEFields { level }.id().unwrap(),
+                FoldSite::TerminalEDigest { level }.id().unwrap(),
+                GrindingSite::FoldResponse { level }.site_id(0),
+            ]);
+            if FoldChallengeCost::terminal(&row.schedule().terminal)
+                .unwrap()
+                .nonce_max_bytes()
+                > 0
+            {
+                expected.push(GrindingSite::FoldChallengeWork { level }.site_id(0));
+            }
+            expected.extend([
+                ProtocolSiteId {
+                    family: SITE_FAMILY_FOLD_CHALLENGE,
+                    level,
+                    ..Default::default()
+                },
+                FoldSite::TerminalZPayload { level }.id().unwrap(),
+            ]);
+            let (prover, verifier) =
+                row_event_streams::<fp32::Dense, DenseSource>(&scheme, row, &mutations);
+            assert_eq!(prover, verifier);
+            // Keep each challenge draw, the response nonce and any fold work.
+            // The collapse nonce and grinding checks share their draw's site.
+            let sites: Vec<_> = prover
+                .iter()
+                .filter_map(|TranscriptEvent::Context(record)| {
+                    let site = ProtocolSiteId {
+                        detail: 0,
+                        ..ProtocolSiteId::from_bytes(record.site_id)
+                    };
+                    (record.kind != ProtocolMessageKind::GrindingCheck as u32
+                        && (site != collapse
+                            || record.kind == ProtocolMessageKind::Challenge as u32))
+                        .then_some(site)
+                })
+                .skip_while(|site| *site != expected[0])
+                .take(expected.len())
+                .collect();
+            assert_eq!(sites, expected);
+        }
+    });
 }
 
 /// Index and both sides of the first differing event, or the length mismatch.
@@ -447,7 +567,7 @@ where
             continue;
         }
         let started = Instant::now();
-        let (prover, verifier) = row_event_streams::<Cfg, S>(&scheme, row);
+        let (prover, verifier) = row_event_streams::<Cfg, S>(&scheme, row, &[]);
         assert!(!prover.is_empty(), "{label}: prover recorded no events");
         assert!(
             prover == verifier,

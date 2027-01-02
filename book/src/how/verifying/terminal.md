@@ -10,7 +10,26 @@ images. It does not send the complete original application table. These are
 still witness-derived values, so this path provides no zero-knowledge
 guarantee.
 
-## The terminal input and response
+## Opening method and wire layout
+
+The instance descriptor binds the terminal's `opening_method`. The method
+determines how the predecessor encodes the witness, how the verifier
+prepares its single opening claim, and how many coordinates the prover
+sends per partial opening. Let $D=d_A$ be the A-ring dimension and $k$
+the degree of the claim field over the base field.
+
+| Method | Source at $k>1$ | Preparation at $k>1$ | Partial width |
+| --- | --- | --- | --- |
+| `EvaluationTrace` | Tensor | Extension-opening reduction | $D$ |
+| `SubringCoefficientPacking` | Canonical coefficients | Galois collapse | $s$ |
+
+For $k=1$ both methods use canonical coefficients and skip preparation.
+For example, with three live blocks, $D=128$ and $s=64$, the packing
+terminal sends 128 base-field coordinates for the first two partials
+and a 32-byte digest of the third. Evaluation trace sends 256 coordinates
+and a digest. Both methods use the same layout for the inner images.
+
+## Evaluation trace
 
 Start with one polynomial in one source group, one response chunk, and a
 base-field opening over $R=F[X]/(X^D+1)$. Block $b$ has digit vector
@@ -26,7 +45,7 @@ $$
 
 The predecessor binds the canonical coefficients of every $\mathbf t_b$
 but the last, and a digest of the last, before its ring-switch and sumcheck
-challenges. The terminal response must contain exactly those bytes. Thus the
+challenges. The verifier retains that binding for the terminal. Thus the
 prover cannot choose a new collection of inner images after seeing the
 opening point handed to the terminal.
 
@@ -59,7 +78,7 @@ The response uses recomposed ring values for $E_b$ and $\mathbf t_b$.
 There is no need to commit their digits through another B or D matrix,
 because the verifier reads them here.
 
-## The two ring checks
+### The two ring checks
 
 The terminal physical relation contains
 
@@ -99,7 +118,7 @@ The verifier checks (4) and (5) in the native ring. There is no outer
 commitment value, B block, D block, polynomial-modulus quotient sumcheck, or
 Stage 1, Stage 2, or Stage 3 at this level.
 
-## Recover the scalar opening
+### Scalar opening
 
 The ring checks connect the response to the opening partials, but they have
 not yet compared those partials with the incoming scalar claim. Let $B_b$
@@ -142,15 +161,48 @@ inverse subfield map checks the complete canonical image, so malformed
 coordinates cannot be silently projected into a valid value. The preparation
 also supports the scheduled opening basis.
 
-Extension-opening reduction has its own sumcheck. Therefore, eliminating the
-terminal's ring-switch and range sumchecks does not mean that every terminal
-proof is entirely sumcheck-free.
+## Subring coefficient packing
+
+Write $S=F[Y]/(Y^s+1)$ and $\rho=D/s$. A coefficient at index
+$u+\rho j$ in an A-ring element becomes coefficient $j$ in component
+$u$ over $S$. Let $G$ recompose the inner digits at each position.
+The prover and verifier derive each sparse challenge $c_b$ in $S$ from
+the transcript. Both embed it as $\widehat c_b=c_b(X^\rho)$ in $R$.
+The prover folds the raw digit vectors $\mathbf s_b$ into
+$\mathbf z=\sum_b\widehat c_b\mathbf s_b$.
+
+For $k>1$ the prover sends $2(k-1)$ extension elements. The verifier
+uses the claimed value to complete the interpolation and samples one
+collapse challenge. The [Galois collapse](../proving/root-fold-ring-switch.md)
+gives a target $v^*$, position and component weights $\lambda^*_{p,u}$,
+and scalar weights $\Omega(b,j)$. There is one claim, with coefficient
+one and no batching challenge. The map $\iota$ embeds an extension
+element into $S$.
+
+The verifier checks three identities directly, using the same response
+in the first two.
+
+$$
+\begin{aligned}
+\mathbf A\mathbf z &= \sum_b \widehat c_b\mathbf t_b &&\text{in }R^{n_A},\\
+\sum_{p,u}\iota(\lambda^*_{p,u})(G\mathbf z)_{p,u}
+  &= \sum_b c_b E_b &&\text{in }S,\\
+v^* &= \sum_b\sum_{j=0}^{s-1}\Omega(b,j)E_{b,j} &&\text{in the claim field}.
+\end{aligned}
+$$
+
+Only the consistency check uses $G\mathbf z$. With two inner digits
+per position, A takes $2L$ ring elements and $G\mathbf z$ has just $L$.
+For $k=1$ the target is the original value, the position and component
+weights are ordinary basis weights, and $\Omega(b,j)$ is the product of
+the block and tail weights. The verifier includes the recovered partial
+in the scalar sum. This method requires no ring switch, quotient,
+sumcheck, or commitment to the partials.
 
 ## Response bounds and canonical decoding
 
-Equations (4) and (5) are linear. Their binding argument also needs the
-response to be short. The schedule selects one of two mutually exclusive
-admission routes:
+Both opening methods require a short raw digit response. The schedule
+selects one of two mutually exclusive admission routes:
 
 - A Linf route carries a coefficient cap $B_z$. The verifier checks integer
   representatives with $\lVert\mathbf z\rVert_\infty\le B_z$.
@@ -189,11 +241,13 @@ The verifier performs the terminal handoff in this order:
 2. Absorb the incoming inner-image binding and check that the response's
    $\mathbf t_b$ coefficients match it exactly. The last block's digest was
    already absorbed by the predecessor.
-3. Prepare the incoming point and claim. Replay extension-opening reduction
-   when required.
-4. Absorb every $E_b$ but the last and the digest of the last, consume the
-   terminal fold-response nonce, and derive the sparse $c_b$. The L2 route also uses its scheduled challenge
-   admission rule.
+3. Replay extension-opening reduction if required. Always absorb
+   `TerminalPoint` and `TerminalOpening`. For packing at $k>1$, read
+   `CollapseMessage` and derive `CollapseChallenge`.
+4. Absorb `TerminalEFields` and `TerminalEDigest`, consume the
+   fold-response nonce, and derive the sparse challenges. If the L2
+   filter runs out of candidates, the prover counts a failed nonce attempt
+   and the verifier rejects. Neither uses an unfiltered draw.
 5. Absorb the remaining response bytes, decode $\mathbf z$, and check
    its bounds.
 6. Recover the last $E_b$ and $\mathbf t_b$ from the ring relations,
@@ -227,29 +281,26 @@ serialized. These execution choices compute the same relation (5).
 
 ## Recompute the last block
 
-Checks (4) and (5) are linear in the last block, and its coefficient is the
-last fold challenge $c_{m-1}$. That challenge is a short nonzero ring
-element, so it is invertible for Akita's fields, as
-[rings and fields](../../foundations/rings-and-fields.md) explains. Each
-relation therefore has exactly one solution for the last block:
+The verifier first checks that the last challenge is a unit in each
+required ring. Let $C$ denote the consistency target computed from
+$G\mathbf z$. For packing it solves
 
 $$
 E_{m-1}
-=c_{m-1}^{-1}\Bigl(
-\sum_{p,a}Q_pG_a^{\mathrm{in}}z_{p,a}-\sum_{b<m-1}c_bE_b
-\Bigr),
+=c_{m-1}^{-1}\Bigl(C-\sum_{b<m-1}c_bE_b\Bigr)\quad\text{in }S,
 \qquad
 \mathbf t_{m-1}
-=c_{m-1}^{-1}\Bigl(
-\mathbf A\mathbf z-\sum_{b<m-1}c_b\mathbf t_b
-\Bigr).
+=\widehat c_{m-1}^{-1}\Bigl(
+\mathbf A\mathbf z-\sum_{b<m-1}\widehat c_b\mathbf t_b
+\Bigr)\quad\text{in }R^{n_A}.
 \tag{10}
 $$
 
-Once (4) and (5) hold, the last block carries no further information, so the
-response omits it. For $m$ live blocks the response carries $m-1$ opening
-rings and $(m-1)n_A$ inner-image rings. This removes $(1+n_A)D$ field
-elements from the proof at the cost of two 32-byte digests.
+For evaluation trace both equations use $R$, the same challenge, and
+the consistency target from (4). Omitting the last blocks replaces
+$s+n_A D$ base-field elements for packing, or $(1+n_A)D$ for evaluation
+trace, with two 32-byte digests. With one live block both sums over
+earlier blocks are empty. Both digests are still required.
 
 The omitted values still have to be fixed before the challenges that test
 them. An honest prover knows $\mathbf t_{m-1}$ before the predecessor's
@@ -260,15 +311,17 @@ challenges and $E_{m-1}$ before the $c_b$. The digests enforce this order:
 - The terminal prover sends every $E_b$ but the last, followed by a digest
   of the last, before the $c_b$ are sampled.
 
-The verifier computes the last block from (10), hashes its canonical
-coefficients, and compares the result with the digest it received earlier.
-The scalar opening check (7) or (8) then runs over all $E_b$, including the
-recovered one.
+The verifier multiplies each candidate by its sparse challenge to recheck
+the corresponding equation. It hashes each block's canonical coefficients
+and compares the result with that block's own digest. It then checks the
+scalar opening over all partials.
 
-### Why omitting the block is sound
+<a id="why-omitting-the-block-is-sound"></a>
 
-Computing (10) alone proves nothing, because it makes (4) and (5) true by
-construction. The digest comparison carries the argument. It reduces
+### Soundness of the digest checks
+
+Solving (10) alone would satisfy the two relations by construction.
+The digest comparison carries the argument. It reduces
 soundness to that of the *full-response protocol*, which sends the last
 block as fields in place of each digest, in the classical random-oracle
 model.
@@ -281,10 +334,9 @@ one of two cases holds.
 
 - It has already queried some block $x$ with $H(x)=d$. A reduction sends
   $x$ as the full message of the full-response protocol, at the same
-  position. If
-  the verifier later recovers $x'$ and accepts, then $H(x')=d=H(x)$, so
-  $x'=x$ unless $H$ collides. The recovered block satisfies (4), (5), and
-  the opening check, so the block sent earlier does too.
+  position. If the verifier later recovers $x'$ and accepts, then
+  $H(x')=d=H(x)$. Thus $x'=x$ unless $H$ collides. The earlier block
+  then satisfies the same checks as the recovered one.
 - It has queried no preimage of $d$. To be accepted, a later query must
   hit $d$, and each fresh query does so with probability $2^{-256}$. This
   case covers a prover that sends a digest without knowing any opening.
@@ -300,8 +352,8 @@ $$
 $$
 
 where $\epsilon$ is the soundness error of the full-response protocol with
-the same parameters. Outside the bad event the reduction supplies the same blocks at
-the same positions and sees the same challenge distribution.
+the same parameters. Outside the bad event the reduction supplies the
+same blocks at the same positions and sees the same challenge distribution.
 
 Three points keep the argument exact:
 
@@ -330,22 +382,58 @@ digest in every prefix it queries, so the hit term grows with the number of
 $H$ queries times the number of digests exposed, not with $2Q$. Both terms
 remain negligible at 256 bits.
 
-The last fold challenge is always a unit, so an honest proof is never
-rejected for a missing inverse. For Akita's fields $X^D+1$ splits into
-$k\in\{2,4\}$ irreducible factors $X^{D/k}-\omega$. A nonzero challenge
-with coefficients bounded by $B$ that vanished modulo one factor would give
-a nonzero integer resultant with $T^k+1$ that $q$ divides and whose size is
-at most $(kB^2)^{k/2}$. Hence every such challenge is a unit once
-$q>(kB^2)^{k/2}$. For $B=2$ this needs only $q>256$.
+### Invertibility of the last challenge
 
-The verifier does not trust its own division either. It inverts $c_{m-1}$
-by multiplying with the conjugate $c_{m-1}(-X)$, whose product with
-$c_{m-1}$ lies in a ring of half the degree, and repeats until one field
-inversion remains. It then multiplies each candidate from (10) back by the
-sparse challenge and checks (4) and (5) as written. A wrong inverse can
-therefore only cause a rejection. A challenge with no inverse is rejected.
-Recovery adds the inversion and $1+n_A$ dense multiplications by
-$c_{m-1}^{-1}$ to the existing NTT product $A\cdot z$.
+Every permitted terminal challenge is a unit. Recovery needs this fact
+for a single challenge. The fold argument separately requires differences
+of challenges to be units.
+
+Let $n=s$ for packing and $n=D$ for evaluation trace. Every challenge
+in the production Linf families and both filtered L2 families is a
+nonzero polynomial $c$ of degree below $n$ with integer coefficients
+of magnitude at most 2.
+
+Write $h=2^{v_2(q-1)-1}$, where $v_2(q-1)$ counts the factors of two
+in $q-1$. Each supported $n$ is a power of two divisible by $h$.
+
+| Field | Modulus $q$ | $v_2(q-1)$ | $h$ | $(4h)^{h/2}$ |
+| --- | --- | ---: | ---: | ---: |
+| `fp32` | $2^{32}-99$ | 2 | 2 | $8$ |
+| `fp64` | $2^{64}-59$ | 2 | 2 | $8$ |
+| `fp128` | $2^{128}-1780711455$ | 5 | 16 | $2^{48}$ |
+| test field | $2^{128}-275$ | 2 | 2 | $8$ |
+
+Since $q\equiv 2h+1\pmod{4h}$, the
+[ring factorization](../../foundations/rings-and-fields.md)
+gives $h$ irreducible factors $Y^{n/h}-\omega$ of $Y^n+1$, one for
+each root $\omega$ of $T^h+1$ in the base field. Write
+
+$$
+c(Y)=\sum_{j=0}^{n/h-1}Y^j p_j(Y^{n/h}),\qquad \deg p_j<h.
+$$
+
+If one factor divided $c$, every $p_j$ would vanish at its $\omega$.
+Choose $p_j\ne 0$. Its integer resultant with $T^h+1$ is nonzero because
+$\deg p_j<h$ and $T^h+1$ is irreducible over the rationals. The common
+root modulo $q$ would make the resultant divisible by $q$.
+
+Up to sign, the resultant is the determinant of multiplication by $p_j$
+modulo $T^h+1$ in the power basis. Each column is a signed permutation
+of its coefficient vector, with norm at most $2\sqrt h$. Hadamard's
+inequality bounds the absolute determinant by $(4h)^{h/2}$. The table
+shows that $(4h)^{h/2}<q$ for all four moduli. This rules out a common
+factor.
+
+For packing, $R$ is free over $S$ with basis $1,X,\ldots,X^{\rho-1}$.
+An inverse in $S$ embeds into $R$. Conversely, if $c(X^\rho)$ has an
+inverse in $R$, the coefficient of $1$ in that basis gives an inverse
+of $c$ in $S$. Thus both recoveries have a unit challenge.
+
+The verifier checks invertibility before either recovery and rejects a
+missing inverse without retry. It computes the inverse recursively using
+the product with the conjugate at $-X$, halving the degree at each step.
+The sparse product check prevents a wrong inverse from justifying an
+incorrect block.
 
 In the code, `terminal_sent_blocks` in
 `crates/akita-params/src/layout/tail_segments.rs` sets the layout,
@@ -363,6 +451,8 @@ prepared state. Malformed terminal bytes return `AkitaError` or
   binding and replays the terminal transcript.
 - `crates/akita-verifier/src/terminal/direct.rs` checks the
   decoded response norm, ring relations, and opening trace.
+- `crates/akita-verifier/src/terminal/packing.rs` evaluates the packing
+  consistency target and the scalar opening.
 - `crates/akita-verifier/src/terminal/ntt.rs` evaluates the
   exact A product.
 - `crates/akita-params/src/golomb_rice.rs` implements the codec and its

@@ -213,32 +213,39 @@ pub(super) fn catalog_policy_signature(
         }
         signature.push(']');
     }
-    let terminal_eor = akita_params::extension_opening_reduction_level_bytes(
-        spec.policy
-            .challenge_field_bits()
-            .map_err(|error| format!("derive challenge width: {error}"))?,
-        spec.policy.claim_ext_degree,
-        akita_params::PolynomialGroupLayout::singleton(
-            akita_params::padded_boolean_opening_vars(schedule.terminal.input_witness_len)
-                .map_err(|error| format!("derive terminal opening arity: {error}"))?,
-        ),
-    )
-    .map_err(|error| format!("derive terminal EOR bytes: {error}"))?;
+    let terminal = &schedule.terminal;
+    let opening_vars = akita_params::padded_boolean_opening_vars(terminal.input_witness_len)
+        .map_err(|error| format!("derive terminal opening arity: {error}"))?;
+    let (method, terminal_eor) = match terminal.opening_method {
+        akita_params::OpeningMethod::EvaluationTrace => {
+            let bytes = akita_params::extension_opening_reduction_level_bytes(
+                spec.policy
+                    .challenge_field_bits()
+                    .map_err(|error| format!("derive challenge width: {error}"))?,
+                spec.policy.claim_ext_degree,
+                akita_params::PolynomialGroupLayout::singleton(opening_vars),
+            )
+            .map_err(|error| format!("derive terminal EOR bytes: {error}"))?;
+            ("ET,s=-".to_string(), bytes)
+        }
+        akita_params::OpeningMethod::SubringCoefficientPacking {
+            challenge_subring_dimension,
+        } => (format!("PACK,s={challenge_subring_dimension}"), 0),
+    };
     let terminal_source = akita_params::CommittedSourceEncoding::for_producer(
-        akita_params::OpeningMethod::EvaluationTrace,
+        terminal.opening_method,
         spec.policy.claim_ext_degree,
-        schedule.terminal.d_a(),
-        akita_params::padded_boolean_opening_vars(schedule.terminal.input_witness_len)
-            .map_err(|error| format!("derive terminal source arity: {error}"))?,
+        terminal.d_a(),
+        opening_vars,
         false,
     );
     write!(
         signature,
-        "/T[method=ET,src={},eor={terminal_eor},input={},dA={},sec={}]",
+        "/T[method={method},src={},eor={terminal_eor},input={},dA={},sec={}]",
         source_encoding_signature(terminal_source),
-        schedule.terminal.input_witness_len,
-        schedule.terminal.d_a(),
-        security_route_signature(schedule.terminal.inner.matrix.security_route(),),
+        terminal.input_witness_len,
+        terminal.d_a(),
+        security_route_signature(terminal.inner.matrix.security_route()),
     )
     .map_err(|error| format!("write catalog policy signature: {error}"))?;
     Ok(signature)

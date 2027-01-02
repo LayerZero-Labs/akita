@@ -31,11 +31,11 @@ use jolt_field::{ExtField, Ring};
 
 /// Digests under the current protocol (v9).
 const CURRENT_PROTOCOL: &[&str] = &[
-    "fp128_onehot final=12:1 commitments=585a7fa528f7cdc42bbfee9ad971b2bee0acb2a1f6714f486de340ae06d16a2c proof_len=42610 proof=e4b6c668d4d5c7ab9bbbc573ff90f516d638ac6d39e225129f14e472c089863c",
-    "fp128_dense final=14:1 commitments=e31d644f319cc37df129d0cb1ba9bc191e657b7913595c27dfb4788c036713b2 proof_len=68821 proof=68ea05b47aec6a7f539db4bdb428b79157eed67925a5bd2cb689f71441a2f127",
-    "fp128_onehot final=18:1 commitments=fa674c084bc34e59763b2526da5c12c4266b8d6376a528fa2b46b76682ca3981 proof_len=66233 proof=de7debf7384ab9c100b697b150e61b05997a01f8ca6fe18428197ee807cc930f",
-    "fp128_onehot final=16:1;precommitted=14:1 commitments=152c73e0607a7d106c5abc1726adac8ac7b5058f849c514c1073bb44b71a8c0a proof_len=65520 proof=fdd3fbecacaf4ae885f203bc6acb899c0ff575801b05a0bb5652cba0b8b7f867",
-    "fp64_dense final=14:1 commitments=a6cbf724dbd14bde989450eb680f8304e4c9bcab94f43139897624048c41d464 proof_len=60689 proof=50809df131bf171229681f1adff7f83ad295bdd9cedb1adecd1d4fb57d9a8d1f",
+    "fp128_onehot final=12:1 commitments=585a7fa528f7cdc42bbfee9ad971b2bee0acb2a1f6714f486de340ae06d16a2c proof_len=42824 proof=6661d25a4afddfe4974d24e7b6549fa266f6626c3287b508cfb076dcff53e5b8",
+    "fp128_dense final=14:1 commitments=e31d644f319cc37df129d0cb1ba9bc191e657b7913595c27dfb4788c036713b2 proof_len=68810 proof=1e4966ec8dadc4b0472e7a9ac84a2c04b3a357ff4c4f52a89630fb2e06060be9",
+    "fp128_onehot final=18:1 commitments=fa674c084bc34e59763b2526da5c12c4266b8d6376a528fa2b46b76682ca3981 proof_len=66243 proof=f3ab043826721b29ab66e098c927db7716164efd9d1925cba89d00650fb7c890",
+    "fp128_onehot final=16:1;precommitted=14:1 commitments=152c73e0607a7d106c5abc1726adac8ac7b5058f849c514c1073bb44b71a8c0a proof_len=65553 proof=7adc107c9632f7925bc7c26e6b91ef42fb6e7f4c825d01c25727c1a169da25af",
+    "fp64_dense final=14:1 commitments=a6cbf724dbd14bde989450eb680f8304e4c9bcab94f43139897624048c41d464 proof_len=59254 proof=49df8c9ed269a6d25fda0cf2f08e37461ea9375f2e0db77b7f84b92505dac722",
 ];
 
 const SESSION: &[u8] = b"golden_proof_digests";

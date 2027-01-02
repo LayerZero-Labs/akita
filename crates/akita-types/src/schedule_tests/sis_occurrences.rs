@@ -27,6 +27,12 @@ fn covers_prefix_compressed_raw_terminal_and_l2_routes() {
         )
         .expect("audited terminal L2 matrix");
 
+    assert!(matches!(
+        schedule.validate_structure(),
+        Err(AkitaError::InvalidSetup(message)) if message == "unsupported terminal L2 challenge policy"
+    ));
+    schedule.terminal.fold_challenge_config =
+        akita_challenges::selective_l2_challenge_config(terminal_matrix.ring_dimension()).unwrap();
     let occurrences = schedule
         .sis_occurrences()
         .expect("valid mixed-topology schedule");

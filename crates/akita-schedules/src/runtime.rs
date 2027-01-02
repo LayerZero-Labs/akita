@@ -636,11 +636,14 @@ fn expanded_schedule_proof_components(
     let terminal_predecessor_rounds = predecessor_rounds.ok_or_else(|| {
         AkitaError::InvalidSetup("terminal proof is missing predecessor relation geometry".into())
     })?;
-    let terminal_eor = akita_params::extension_opening_reduction_level_bytes(
-        policy.challenge_field_bits()?,
-        policy.claim_ext_degree,
-        PolynomialGroupLayout::singleton(terminal_predecessor_rounds),
-    )?;
+    let terminal_preparation = schedule
+        .terminal
+        .opening_method
+        .terminal_preparation_bytes(
+            policy.challenge_field_bits()?,
+            policy.claim_ext_degree,
+            PolynomialGroupLayout::singleton(terminal_predecessor_rounds),
+        )?;
     let terminal_planner_bytes = akita_params::terminal_response_planner_bytes(
         field_bits,
         &schedule.terminal.response_shape,
@@ -656,7 +659,7 @@ fn expanded_schedule_proof_components(
         None,
     )?;
     let fixed_bytes = total
-        .checked_add(terminal_eor)
+        .checked_add(terminal_preparation)
         .ok_or_else(|| AkitaError::InvalidSetup("proof payload size overflow".into()))?;
     Ok(ExpandedScheduleProofComponents {
         fixed_bytes,

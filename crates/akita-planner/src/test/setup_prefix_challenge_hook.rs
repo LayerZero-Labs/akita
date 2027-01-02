@@ -60,7 +60,8 @@ fn replace_schedule_evaluation_trace_challenges(
         );
     }
 
-    if schedule.terminal.d_a() == ring_dimension
+    if schedule.terminal.opening_method == OpeningMethod::EvaluationTrace
+        && schedule.terminal.d_a() == ring_dimension
         && matches!(
             schedule.terminal.inner.matrix.security_route(),
             InnerCommitSecurityRoute::Linf(_)

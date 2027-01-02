@@ -285,7 +285,7 @@ where
     let terminal_response = {
         let witness_source = &witness_handle;
         let logical_source = &witness_handle;
-        let params = &scheduled;
+        let params = scheduled;
         let alpha_bits = params.d_a().trailing_zeros() as usize;
         let recursive_num_vars = params.recursive_opening_num_vars()?;
         if sumcheck_challenges.len() > recursive_num_vars {
@@ -295,7 +295,9 @@ where
             )));
         }
         let opening_batch = OpeningClaimsLayout::new(sumcheck_challenges.len(), 1)?;
-        let needs_reduction = E::DEGREE > 1;
+        let needs_reduction = params
+            .opening_method
+            .requires_extension_opening_reduction(E::DEGREE);
         let (protocol_point, reduction) = if needs_reduction {
             let eor_inputs = vec![crate::backend::EorGroupRequest {
                 source: OpeningSource::Witness(logical_source),
@@ -326,106 +328,105 @@ where
             akita_types::FoldSite::TerminalPoint { level: fold_level }.id()?,
             &protocol_point,
         )?;
-        dispatch_for_field!(
+        akita_transcript::public_extensions::<F, E, _>(
+            grinding.state_mut(),
+            akita_types::FoldSite::TerminalOpening { level: fold_level }.id()?,
+            std::slice::from_ref(&opening),
+        )?;
+        let opening_plan = crate::backend::ValidatedRecursiveGroupOpeningPlan::new(
+            &protocol_point,
+            BasisMode::Lagrange,
+            params.d_a(),
+            params.blocks.positions_per_block,
+            params.blocks.live_blocks,
+            alpha_bits,
+            params.opening_method,
+            witness_source.manifest().logical_len(),
+        );
+        let prepared = crate::backend::OpaqueWitnessOpeningKernel::prepare_native_witness_opening(
+            consumer,
+            witness_source,
+            &opening_plan,
+        )?;
+        let (scalar_openings, mut opening_handle) = prepared.into_parts();
+        if reduction.is_some() {
+            // The final reduction claim must equal the backend opening times the final factor.
+            prepare_evaluation_trace_claim::<F, E, _>(
+                &reduction,
+                &scalar_openings,
+                &opening_batch,
+                grinding,
+                fold_level,
+            )?;
+        } else if scalar_openings.as_slice() != [opening] {
+            return Err(AkitaError::Internal(
+                "terminal folded opening does not match the carried claim".into(),
+            ));
+        }
+        if params.opening_method.requires_collapse(E::DEGREE) {
+            let message =
+                backend.collapse_message(std::slice::from_ref(&opening_handle), &[E::one()])?;
+            let (kappa, _) = akita_types::collapse_claim::<F, E, _>(
+                grinding,
+                fold_level,
+                params.opening_method,
+                opening,
+                Some(message),
+            )?;
+            backend.collapse_partials(std::slice::from_mut(&mut opening_handle), &kappa)?;
+        }
+        let folded_by_claim =
+            crate::backend::OpaqueWitnessOpeningKernel::terminal_native_witness_opening(
+                consumer,
+                opening_handle,
+            )?;
+        if folded_by_claim.len() != 1 {
+            return Err(AkitaError::Internal(
+                "terminal backend folded opening count differs from one".into(),
+            ));
+        }
+        let e_folded = folded_by_claim.into_iter().next().ok_or_else(|| {
+            AkitaError::Internal("terminal backend returned no folded opening".into())
+        })?;
+        let (e_sent, e_last_block) = params.split_last_e_block(e_folded.coeffs())?;
+        let e_sent_len = e_sent.len();
+        akita_transcript::send_field_group(
+            grinding.state_mut(),
+            akita_types::FoldSite::TerminalEFields { level: fold_level }.id()?,
+            e_sent,
+        )?;
+        akita_transcript::send_field_digest(
+            grinding.state_mut(),
+            akita_types::FoldSite::TerminalEDigest { level: fold_level }.id()?,
+            e_last_block,
+        )?;
+        let output = dispatch_for_field!(
             ProtocolDispatchSlot::Role(RingRole::Inner),
             F,
             params.d_a(),
-            |D| {
-                let opening_plan = crate::backend::ValidatedRecursiveGroupOpeningPlan::new(
-                    &protocol_point,
-                    BasisMode::Lagrange,
-                    D,
-                    params.blocks.positions_per_block,
-                    params.blocks.live_blocks,
-                    alpha_bits,
-                    akita_params::OpeningMethod::EvaluationTrace,
-                    witness_source.manifest().logical_len(),
-                );
-                let prepared =
-                    crate::backend::OpaqueWitnessOpeningKernel::prepare_native_witness_opening(
-                        consumer,
-                        witness_source,
-                        &opening_plan,
-                    )?;
-                let (scalar_openings, opening_handle) = prepared.into_parts();
-                if scalar_openings.len() != 1 {
-                    return Err(AkitaError::Internal(
-                        "terminal backend scalar opening count differs from one".into(),
-                    ));
-                }
-                let folded_by_claim =
-                    crate::backend::OpaqueWitnessOpeningKernel::terminal_native_witness_opening(
-                        consumer,
-                        opening_handle,
-                    )?;
-                if reduction.is_none() {
-                    akita_transcript::public_extensions::<F, E, _>(
-                        grinding.state_mut(),
-                        akita_types::FoldSite::TerminalOpening { level: fold_level }.id()?,
-                        &scalar_openings,
-                    )?;
-                }
-                let trace = crate::protocol::prove::prepare_evaluation_trace_claim::<F, E, _>(
-                    &reduction,
-                    &scalar_openings,
-                    &opening_batch,
-                    grinding,
-                    fold_level,
-                )?
-                .0;
-                // The EOR proof binds the carried extension-field opening to its
-                // reduced final claim. Only a degree-one opening can be compared
-                // here verbatim.
-                if reduction.is_none() && trace.claimed_evaluation != opening {
-                    return Err(AkitaError::Internal(
-                        "terminal folded opening does not match the carried claim".into(),
-                    ));
-                }
-                if folded_by_claim.len() != 1 {
-                    return Err(AkitaError::Internal(
-                        "terminal backend folded opening count differs from one".into(),
-                    ));
-                }
-                let e_folded = folded_by_claim.into_iter().next().ok_or_else(|| {
-                    AkitaError::Internal("terminal backend returned no folded opening".into())
-                })?;
-                let (e_sent, e_last_block) = params.split_last_e_block(e_folded.coeffs())?;
-                let e_sent_len = e_sent.len();
-                akita_transcript::send_field_group(
-                    grinding.state_mut(),
-                    akita_types::FoldSite::TerminalEFields { level: fold_level }.id()?,
-                    e_sent,
-                )?;
-                akita_transcript::send_field_digest(
-                    grinding.state_mut(),
-                    akita_types::FoldSite::TerminalEDigest { level: fold_level }.id()?,
-                    e_last_block,
-                )?;
-                let output = crate::protocol::fold_grind::sample_terminal_fold_response::<
-                    F,
-                    E,
-                    B::WitnessHandle,
-                    _,
-                    D,
-                >(
-                    consumer,
-                    grinding,
-                    fold_level,
-                    params,
-                    witness_source,
-                    &scheduled.response_shape,
-                )?;
-                let mut e_sent = e_folded.into_coeffs();
-                e_sent.truncate(e_sent_len);
-                let terminal_response = akita_types::build_terminal_response_from_payload::<F>(
-                    params,
-                    &scheduled.response_shape,
-                    akita_types::RingVec::from_coeffs(e_sent),
-                    t_sent,
-                    output.encoded_payload,
-                )?;
-                Ok::<_, AkitaError>(terminal_response)
-            }
+            |D| crate::protocol::fold_grind::sample_terminal_fold_response::<
+                F,
+                E,
+                B::WitnessHandle,
+                _,
+                D,
+            >(
+                consumer,
+                grinding,
+                fold_level,
+                params,
+                witness_source,
+                &scheduled.response_shape,
+            )
+        )?;
+        let mut e_sent = e_folded.into_coeffs();
+        e_sent.truncate(e_sent_len);
+        akita_types::build_terminal_response_from_payload::<F>(
+            params,
+            &scheduled.response_shape,
+            akita_types::RingVec::from_coeffs(e_sent),
+            t_sent,
+            output.encoded_payload,
         )?
     };
     crate::backend::OpaqueResourceReleaseKernel::release_witness_handle(consumer, witness_handle)?;

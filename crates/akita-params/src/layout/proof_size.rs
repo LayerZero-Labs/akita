@@ -160,6 +160,28 @@ pub fn padded_boolean_opening_vars(len: usize) -> Result<usize, AkitaError> {
     Ok(padded.trailing_zeros() as usize)
 }
 
+impl crate::OpeningMethod {
+    /// Fixed bytes before the terminal partial openings. Grinding accounts for nonces.
+    pub fn terminal_preparation_bytes(
+        self,
+        challenge_field_bits: u32,
+        extension_degree: usize,
+        opening_shape: PolynomialGroupLayout,
+    ) -> Result<usize, AkitaError> {
+        match self {
+            Self::EvaluationTrace => extension_opening_reduction_level_bytes(
+                challenge_field_bits,
+                extension_degree,
+                opening_shape,
+            ),
+            Self::SubringCoefficientPacking { .. } => self
+                .collapse_message_len(extension_degree)?
+                .checked_mul(field_bytes(challenge_field_bits))
+                .ok_or_else(|| AkitaError::InvalidSetup("terminal collapse size overflow".into())),
+        }
+    }
+}
+
 /// Extension-opening reduction proof bytes for one fold level in a schedule.
 ///
 /// `extension_opening_width` is the claim-vs-coefficient field degree: `1`

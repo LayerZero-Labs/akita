@@ -91,27 +91,35 @@ impl PlannerOpeningCandidate {
         }
     }
 
-    /// Keep the seed geometry while pricing the comparator and L2 matrix
-    /// with the certified challenge at the opening's native dimension.
-    pub(super) fn selective_l2(self, d_a: usize) -> Option<(Self, Option<usize>)> {
-        match self {
-            Self::EvaluationTrace { .. } => Some((
-                Self::evaluation_trace(akita_challenges::selective_l2_challenge_config(d_a)?),
-                None,
-            )),
-            Self::SubringCoefficientPacking { geometry, .. } => {
-                let s = geometry.challenge_subring_dimension();
+    /// Resolve the L2 shell at the native challenge dimension for folds and terminals.
+    pub(crate) fn selective_l2_config(
+        method: akita_params::OpeningMethod,
+        d_a: usize,
+    ) -> Option<(SparseChallengeConfig, Option<usize>)> {
+        match method {
+            akita_params::OpeningMethod::EvaluationTrace => {
+                Some((akita_challenges::selective_l2_challenge_config(d_a)?, None))
+            }
+            akita_params::OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension: s,
+            } => {
                 let family =
                     FoldChallengeFamily::for_packing_route(s, PackingChallengeRoute::L2).ok()?;
-                Some((
-                    Self::SubringCoefficientPacking {
-                        geometry,
-                        challenge_config: family.config(),
-                    },
-                    Some(s),
-                ))
+                Some((family.config(), Some(s)))
             }
         }
+    }
+
+    /// Keep the seed geometry when pricing the fold comparator and L2 matrix.
+    pub(super) fn selective_l2(mut self, d_a: usize) -> Option<(Self, Option<usize>)> {
+        let (config, s) = Self::selective_l2_config(self.method(), d_a)?;
+        match &mut self {
+            Self::EvaluationTrace { challenge_config }
+            | Self::SubringCoefficientPacking {
+                challenge_config, ..
+            } => *challenge_config = config,
+        }
+        Some((self, s))
     }
 
     pub(crate) const fn is_coefficient_packing(self) -> bool {

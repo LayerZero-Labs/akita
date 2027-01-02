@@ -103,9 +103,19 @@ where
             OpaquePreparedGroupOpeningKind::EvaluationTrace {
                 folded_by_claim, ..
             } => Ok(folded_by_claim),
-            OpaquePreparedGroupOpeningKind::CoefficientPacking { .. } => Err(AkitaError::Internal(
-                "terminal-native opening unexpectedly uses coefficient packing".into(),
-            )),
+            OpaquePreparedGroupOpeningKind::CoefficientPacking {
+                partials_by_claim, ..
+            } => partials_by_claim
+                .into_iter()
+                .map(|partial| {
+                    if partial.geometry().extension_degree() > 1 && partial.transformed.is_none() {
+                        return Err(AkitaError::Internal(
+                            "terminal packing partials were not collapsed".into(),
+                        ));
+                    }
+                    Ok(akita_types::RingVec::from_coeffs(partial.coordinates))
+                })
+                .collect(),
         }
     }
 

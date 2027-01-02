@@ -34,10 +34,7 @@ impl CommittedSourceEncoding {
         _source_num_vars: usize,
         is_root: bool,
     ) -> Self {
-        if !is_root
-            && matches!(opening_method, crate::OpeningMethod::EvaluationTrace)
-            && extension_degree > 1
-        {
+        if !is_root && opening_method.requires_extension_opening_reduction(extension_degree) {
             Self::TensorSubfieldProjection { extension_degree }
         } else {
             Self::CanonicalCoefficientTable

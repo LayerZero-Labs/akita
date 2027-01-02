@@ -95,18 +95,15 @@ where
     .collect()
 }
 
-/// Force one reduced fold while retaining the config's production candidate
-/// construction and validating the complete schedule before use.
-pub(super) fn forced_reduced_catalog<C: CommitmentConfig>(
+/// Force one opening while keeping the planner's production candidate
+/// construction. Check that the planner met the constraint before proving.
+pub(super) fn forced_catalog<C: CommitmentConfig>(
     nv: usize,
-    level: usize,
-    route: akita_challenges::PackingChallengeRoute,
-    opening_method: akita_params::OpeningMethod,
-    d_a: usize,
+    filter: akita_planner::TestRelationModeFilter,
 ) -> TrustedScheduleCatalog<C> {
     use akita_challenges::PackingChallengeRoute;
     use akita_config::{policy_of, ValidatedScheduleCatalog};
-    use akita_params::{ChunkedWitnessCfg, GroupCommitPhaseParams, RingRelationMode};
+    use akita_params::{ChunkedWitnessCfg, GroupCommitPhaseParams};
     use akita_planner::{find_schedule_for_test_relation_mode, TestRelationModeFilter};
 
     let chunks = ChunkedWitnessCfg::default_non_chunked();
@@ -118,29 +115,44 @@ pub(super) fn forced_reduced_catalog<C: CommitmentConfig>(
         &[],
         &policy,
         C::ring_challenge_config,
+        filter,
+    )
+    .unwrap_or_else(|error| panic!("{} {filter:?}: {error}", C::schedule_family_name()))
+    .schedule;
+    match filter {
         TestRelationModeFilter::ForceFold {
             level,
             opening_method,
-            ring_relation_mode: RingRelationMode::ReducedEvaluation,
+            ring_relation_mode,
             route,
             d_a,
-        },
-    )
-    .unwrap_or_else(|error| {
-        panic!(
-            "{} {opening_method:?} d_A={d_a}: {error}",
-            C::schedule_family_name()
-        )
-    })
-    .schedule;
-    let fold = &schedule.recursive_folds[level - 1].params;
-    assert_eq!(fold.opening_method(), opening_method);
-    assert_eq!(fold.d_a(), d_a);
-    assert_eq!(fold.ring_relation_mode, RingRelationMode::ReducedEvaluation);
-    assert_eq!(
-        PackingChallengeRoute::from(fold.inner().matrix.security_route()),
-        route
-    );
+        } => {
+            let fold = &schedule.recursive_folds[level - 1].params;
+            assert_eq!(fold.opening_method(), opening_method);
+            assert_eq!(fold.d_a(), d_a);
+            assert_eq!(fold.ring_relation_mode, ring_relation_mode);
+            assert_eq!(
+                PackingChallengeRoute::from(fold.inner().matrix.security_route()),
+                route
+            );
+        }
+        TestRelationModeFilter::ForceTerminal {
+            level,
+            opening_method,
+            route,
+            d_a,
+        } => {
+            let terminal = &schedule.terminal;
+            assert_eq!(schedule.num_fold_levels() - 1, level);
+            assert_eq!(terminal.opening_method, opening_method);
+            assert_eq!(terminal.d_a(), d_a);
+            assert_eq!(
+                PackingChallengeRoute::from(terminal.inner.matrix.security_route()),
+                route
+            );
+        }
+        _ => panic!("expected a forced opening"),
+    }
     let profiles = CommittedGroupBatchProfile {
         final_group: GroupCommitPhaseParams::try_from_params(group, &schedule.root.params).unwrap(),
         precommitteds: Vec::new(),

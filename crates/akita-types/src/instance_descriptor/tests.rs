@@ -351,7 +351,9 @@ fn descriptor_is_word_aligned_and_rejects_noncanonical_words() {
     let presence = setup + 2 * WORD_BYTES;
     let mut bad_flag = bytes.clone();
     bad_flag[presence] = 2;
-    for changed in [wide_degree, bad_flag] {
+    let mut previous = bytes.clone();
+    previous[..WORD_BYTES].copy_from_slice(&6u64.to_le_bytes());
+    for changed in [previous, wide_degree, bad_flag] {
         assert!(matches!(
             AkitaInstanceDescriptor::deserialize_uncompressed_exact(
                 &changed,
@@ -392,6 +394,22 @@ fn terminal_topology_changes_plan_binding() {
         PlanSection::from_schedule(sample_selection(), &first),
         PlanSection::from_schedule(sample_selection(), &second)
     );
+}
+
+#[test]
+fn terminal_method_changes_instance_digest_even_at_full_width() {
+    let mut schedule = sample_schedule();
+    let mut descriptor = sample_descriptor();
+    let original = digest_serializable(&descriptor).unwrap();
+    assert_eq!(
+        schedule.terminal.opening_method,
+        akita_params::OpeningMethod::EvaluationTrace
+    );
+    schedule.terminal.opening_method = akita_params::OpeningMethod::SubringCoefficientPacking {
+        challenge_subring_dimension: schedule.terminal.d_a(),
+    };
+    descriptor.plan = PlanSection::from_schedule(sample_selection(), &schedule);
+    assert_ne!(original, digest_serializable(&descriptor).unwrap());
 }
 
 #[test]

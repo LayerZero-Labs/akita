@@ -1,29 +1,29 @@
 use super::*;
 
-type OpeningWork = (crate::schedule_params::PlannerOpeningCandidate, usize);
+use crate::schedule_params::PlannerOpeningCandidate;
 
 fn evaluation_trace_work(
     ctx: &UnprunedCtx<'_>,
     state: UnprunedState,
     dimensions: CommitmentRingDims,
-) -> Result<Option<OpeningWork>, AkitaError> {
+) -> Result<Option<PlannerOpeningCandidate>, AkitaError> {
     let opening_shape = akita_params::PolynomialGroupLayout::singleton(
         akita_params::padded_boolean_opening_vars(state.input_witness_len)?,
     );
     let Ok(ring_challenge) = (ctx.ring_challenge_config)(dimensions.d_a()) else {
         return Ok(None);
     };
-    let Some(bytes) = try_extension_opening_reduction_level_bytes(
+    if try_extension_opening_reduction_level_bytes(
         ctx.policy.challenge_field_bits()?,
         ctx.policy.claim_ext_degree,
         opening_shape,
     )?
-    else {
+    .is_none()
+    {
         return Ok(None);
-    };
-    Ok(Some((
-        crate::schedule_params::PlannerOpeningCandidate::evaluation_trace(ring_challenge),
-        bytes,
+    }
+    Ok(Some(PlannerOpeningCandidate::evaluation_trace(
+        ring_challenge,
     )))
 }
 
@@ -32,13 +32,10 @@ fn retain_terminal_candidates(
     state: UnprunedState,
     log_basis: u32,
     dimensions: CommitmentRingDims,
-    trace_work: Option<OpeningWork>,
+    opening: PlannerOpeningCandidate,
     work: &mut OracleWork,
     frontier: &mut OracleFrontier,
 ) -> Result<(), AkitaError> {
-    let Some((opening, _)) = trace_work else {
-        return Ok(());
-    };
     for &payload_mode in state.payload_phase.candidate_modes(state.level, false) {
         let request = RecursiveCandidateRequest {
             input_chunks: Some(state.input_chunks),
@@ -58,8 +55,10 @@ fn retain_terminal_candidates(
             guide: None,
         };
         for params in derive_unpruned_terminal_candidates_for_oracle(request)? {
-            work.record_candidate_route(&params)?;
             if let Some(candidate) = terminal(ctx, state, &params)? {
+                work.record_candidate_route(
+                    candidate.terminal.params.inner.matrix.security_route(),
+                )?;
                 retain_frontier_candidate(frontier, candidate)?;
             }
         }
@@ -93,7 +92,7 @@ fn next_source_moment(
 struct FoldOpening {
     log_basis: u32,
     dimensions: CommitmentRingDims,
-    opening: crate::schedule_params::PlannerOpeningCandidate,
+    opening: PlannerOpeningCandidate,
 }
 
 fn visit_fold_opening(
@@ -143,7 +142,7 @@ fn visit_fold_opening(
                     ));
                 }
                 let params = candidate;
-                work.record_candidate_route(&params)?;
+                work.record_candidate_route(params.inner().matrix.security_route())?;
                 let opening_layout = params.opening_layout_for_final_group(params.group())?;
                 let input_len = state
                     .input_chunks
@@ -210,36 +209,30 @@ pub(super) fn visit_suffixes(
     for log_basis in min_log_basis.max(state.current_log_basis)..=max_log_basis {
         for dimensions in dimension_candidates(ctx.policy, state.level, state.dimension_ceiling)? {
             let trace_work = evaluation_trace_work(ctx, state, dimensions)?;
-            retain_terminal_candidates(
-                ctx,
-                state,
-                log_basis,
+            let packing = PlannerOpeningCandidate::coefficient_packing_domain(
+                ctx.policy.claim_ext_degree,
                 dimensions,
-                trace_work,
-                work,
-                &mut frontier,
             )?;
-            // At the depth limit only a terminal can complete a schedule.
-            // A further fold would build a child outside the oracle domain.
-            if state.level == MAX_ORACLE_RECURSION_DEPTH {
-                continue;
-            }
-            let mut fold_work = Vec::new();
-            if !akita_params::fold_requires_coefficient_packing(
-                ctx.policy.chunks_at_level(state.level),
-                state.level,
-            ) {
-                fold_work.extend(trace_work);
-            }
-            fold_work.extend(
-                crate::schedule_params::PlannerOpeningCandidate::coefficient_packing_domain(
-                    ctx.policy.claim_ext_degree,
+            for opening in trace_work.into_iter().chain(packing) {
+                retain_terminal_candidates(
+                    ctx,
+                    state,
+                    log_basis,
                     dimensions,
-                )?
-                .into_iter()
-                .map(|opening| (opening, 0)),
-            );
-            for (opening, _) in fold_work {
+                    opening,
+                    work,
+                    &mut frontier,
+                )?;
+                // Only a terminal can complete a schedule at the depth limit.
+                if state.level == MAX_ORACLE_RECURSION_DEPTH
+                    || (!opening.is_coefficient_packing()
+                        && akita_params::fold_requires_coefficient_packing(
+                            ctx.policy.chunks_at_level(state.level),
+                            state.level,
+                        ))
+                {
+                    continue;
+                }
                 visit_fold_opening(
                     ctx,
                     state,

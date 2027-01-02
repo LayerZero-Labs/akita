@@ -82,22 +82,29 @@ pub(crate) fn terminal_direct_suffix_cost(
     let source_moment = source_moment
         .map(|moment| moment.for_consumer(terminal_lp.opening_method(), policy.claim_ext_degree))
         .transpose()?;
-    if route_guide != Some(PackingChallengeRoute::Linf) {
-        if let Some(l2_challenge) =
-            akita_challenges::selective_l2_challenge_config(terminal_params.d_a())
+    let num_fold_coeffs = terminal_params
+        .inner_width()
+        .checked_mul(terminal_params.d_a())
+        .ok_or_else(|| AkitaError::InvalidSetup("terminal response length overflow".into()))?;
+    if let Some(moment) = source_moment.filter(|_| route_guide != Some(PackingChallengeRoute::Linf))
+    {
+        if let Some((l2_challenge, challenge_subring_dimension)) =
+            crate::schedule_params::PlannerOpeningCandidate::selective_l2_config(
+                terminal_params.opening_method,
+                terminal_params.d_a(),
+            )
         {
             let fold_basis = 1usize
                 .checked_shl(terminal_lp.open().digits.log_basis)
                 .ok_or_else(|| AkitaError::InvalidSetup("terminal L2 basis overflow".into()))?;
-            let response_l2_sq_cap = source_moment
-                .and_then(|moment| moment.response_l2_sq_cap(l2_challenge.challenge_l2_sq_max()));
+            let response_l2_sq_cap = moment.response_l2_sq_cap(l2_challenge.challenge_l2_sq_max());
             if let Some(l2_matrix) = akita_schedules::planner_support::selective_l2_inner_matrix(
                 policy,
                 akita_schedules::planner_support::SelectiveL2CandidateGeometry {
                     fold_level: terminal_fold_level,
                     num_groups: 1,
                     has_setup_prefix: false,
-                    challenge_subring_dimension: None,
+                    challenge_subring_dimension,
                     num_claims: 1,
                     num_chunks: 1,
                     inner_width: terminal_params.inner_width(),
@@ -107,14 +114,7 @@ pub(crate) fn terminal_direct_suffix_cost(
                     fold_challenge_config: &l2_challenge,
                     response_l2_sq_cap,
                     norm_proof_shape: Some(akita_params::PhysicalL2NormProofShape::Direct {
-                        physical_response_len: terminal_params
-                            .inner_width()
-                            .checked_mul(terminal_params.d_a())
-                            .ok_or_else(|| {
-                                AkitaError::InvalidSetup(
-                                    "terminal L2 response length overflow".into(),
-                                )
-                            })?,
+                        physical_response_len: num_fold_coeffs,
                     }),
                 },
             )? {
@@ -127,10 +127,6 @@ pub(crate) fn terminal_direct_suffix_cost(
             }
         }
     }
-    let num_fold_coeffs = terminal_params
-        .inner_width()
-        .checked_mul(terminal_params.d_a())
-        .ok_or_else(|| AkitaError::InvalidSetup("terminal response length overflow".into()))?;
     let modeled_encoding_scale = source_moment.and_then(|moment| {
         moment.response_linf_cap(
             terminal_params.fold_challenge_config.challenge_l2_sq_max(),
