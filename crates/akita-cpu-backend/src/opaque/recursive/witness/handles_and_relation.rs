@@ -203,7 +203,7 @@ where
                     opening_batch,
                     geometry,
                     group_index,
-                    partials_by_claim.clone(),
+                    partials_by_claim,
                 )?;
                 Ok((
                     opening,

@@ -77,9 +77,9 @@ two method families within one fold. For extension fields, EOR is not available
 at packing levels. For degree one fields, the same method may reduce the partial
 opening and D or H source even though there is no EOR payload to remove.
 
-Every subring coefficient packing fold MUST use the Linf A security route. This keeps PR 369's rule that physical L2 admission starts at
-fold level 3. The planner
-MUST derive the Linf response bound through the same policy as PR 369. At the
+Packing folds can use the selective L2 route from level 3 under the
+[whole-occurrence eligibility rules](selective-l2-fold-security-sizing.md#l2-eligibility).
+The Linf route retains its existing bounds. At the
 root, this includes the unconditional adversarial bound for caller controlled
 dense inputs. At level 1, it uses the propagated typed response model when the
 selected profile provides one. This feature does not add another response
@@ -789,9 +789,8 @@ It follows that
 ```
 
 Tests MUST compare this block reduction with direct A ring multiplication and
-MUST cover the sign on negacyclic wraparound. The operator norm equality is
-retained as an algebraic fact for later work. It does not admit an L2 subring
-packing candidate in this feature.
+MUST cover the sign on negacyclic wraparound. This equality permits the certified operator
+norm at `s` to bound multiplication in the A ring.
 
 ### Forking extraction
 
@@ -835,23 +834,20 @@ A binary CWSS extractor uses one central accepting vector and one
 coordinatewise accepting fork for every claim and block position. Its
 whole-fold error ledger includes every coordinate and group. The fold proof of
 work prices each fold message at the 128-bit per-call rate, including fresh
-messages induced by shared fold-response nonce trials. Sum-check errors, the
-`(2s - 1)/|E|` ring-switch error, and A/B/D/F/H MSIS terms also belong in the
-composition. The [fold message bound](transcript-grinding.md#fold-message-bound)
+messages induced by shared fold-response nonce trials. The composition also
+includes sum-check errors, the [ring-switch error](#ring-switch-polynomial-check)
+for the evaluation mode, and A/B/D/F/H MSIS terms. The [fold message bound](transcript-grinding.md#fold-message-bound)
 gives the adaptive query accounting.
 
 ### Ring-switch polynomial check
 
-For an honest witness, the packing consistency numerator is identically zero
-after the quotient is included. For a false witness, it is one nonzero polynomial over
-`E` of degree at most `2s-1`. Sampling `alpha` after the quotient is bound
-detects it except with probability at most
-
-```text
-(2s - 1) / |E|,
-```
-
-before accounting for the existing row batching and other sum-check errors.
+For an honest witness, the packing consistency numerator is identically zero.
+For a false witness, it is one nonzero polynomial over `E`. Its degree is at
+most `2s-1` with quotient lifting and `s-1` with reduced evaluation. With
+quotient lifting, the prover binds the quotient before the verifier samples
+`alpha`. The probability that the check misses a nonzero polynomial is at
+most `(2s - 1)/|E|` with quotient lifting and `(s - 1)/|E|` with reduced
+evaluation, before accounting for row batching and other sum-check errors.
 The residual has base-field coefficients and the verifier evaluates it in `E`.
 
 The final theorem statement for `SubringCoefficientPacking` MUST include:
@@ -1101,10 +1097,8 @@ recursive suffix term. This is not a limit on the number of setup-offloading
 levels. A later fold may create another prefix when the complete schedule and
 setup objective select that edge.
 
-The selective L2 branch currently rejects setup prefix derivation from an A
-commitment that has no SIS table key. Subring packing folds use Linf, so they do not
-enter that L2 path. The existing restriction remains unchanged for later
-evaluation trace folds that consider L2.
+A fold consuming a setup prefix uses Linf. Both opening methods enforce
+this rule.
 
 ### Candidate admission
 
@@ -1142,9 +1136,9 @@ at every multi-chunk fold. It may choose `s < d_A` to reduce partial and quotien
 coordinates. The overlap with `EvaluationTrace` is `s = d_A` and `rho = 1` when
 that `s` exists in the audited registry.
 
-### Linf security route and the preserved L2 identity
+### Security routes for packing
 
-Every subring packing candidate uses the Linf A security route. The planner applies PR 369's current Linf derivation to the exact
+For the Linf route, the planner applies the Linf derivation to the exact
 subring coefficient packing geometry. The root uses the current root policy. A
 recursive subring packing fold uses the typed response model when its profile
 provides one. Otherwise it uses the current universal Linf bound. The resulting
@@ -1158,9 +1152,11 @@ subring operator norm at dimension `s`. Physical response length, SIS rank,
 and A geometry still depend on `d_A` and the complete response shape.
 
 The implementation MUST encode this reduction and compare it with a direct
-A ring multiplication reference for every admitted geometry. The identity is
-useful for later work, but this feature MUST NOT use it to select an L2 route
-for a coefficient-packing fold.
+A ring multiplication reference for every admitted geometry. The planner,
+audit, grinding plan and both draws use `FoldChallengeFamily::for_packing_route`.
+Linf uses the production family without rejection. L2 requires the certified
+family and operator-norm filter at `s`. Both routes reject a mismatch with
+the stored configuration.
 
 ### Level policy
 
@@ -1172,8 +1168,7 @@ packing and quotient lift.
    subring packing assignments across every group and admissible dimension.
 2. Single-chunk nonterminal folds at level 2 or later may choose either opening
    method where the source encoding supports it. The planner may select reduced
-   evaluation at a direct single-chunk fold in that suffix with `EvaluationTrace`;
-   packing requires quotient lift.
+   evaluation for either method in a setup-direct suffix without a setup prefix.
 3. The terminal uses `EvaluationTrace` and Hachi, with EOR where it applies.
 4. The planner does not add a fold to reach a minimum packing depth.
 5. If a multi-chunk level has no statically feasible packing assignment, the
@@ -1371,7 +1366,7 @@ The planner MUST keep the search bounded in the following ways.
 
 - Reuse the signed-sparse sampler at dimension `s`.
 - Reuse the existing challenge entropy audit. Do not add a separate unit
-  difference certificate or subring embedding L2 admission path.
+  difference certificate. Use the certified L2 filter at the subring dimension.
 - Keep the LS18 prime congruence and shortness condition with the fixed
   production field profiles rather than making it planner state.
 - Bind the challenge subring dimension and opening method in the draw domain.

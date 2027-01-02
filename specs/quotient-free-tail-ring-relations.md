@@ -77,7 +77,7 @@ This scope has four consequences.
 
 1. Folds 0 and 1 and every multi-chunk fold never use reduced evaluation.
    Later single-chunk folds may begin the reduced-evaluation suffix.
-2. Reduced evaluation composes with evaluation trace, raw or compressed
+2. Reduced evaluation supports both opening methods, raw or compressed
    commitment payloads, Linf or selective L2 security, mixed role dimensions,
    witness chunking, and extension-opening reduction (EOR).
 3. It does not compose with an incoming setup prefix or Stage 3 in this
@@ -85,8 +85,8 @@ This scope has four consequences.
    valid future work, but is outside this tail scope.
 4. Subring coefficient packing is required at folds 0 and 1 and every
    multi-chunk fold.
-   Reduced evaluation starts only in the single-chunk evaluation-trace suffix
-   and needs no packing-specific implementation.
+   A later reduced packing fold uses the residue kernel at dimension `s`
+   for the consistency row and at `d_A` for the A rows.
 
 ## Decision at a glance
 
@@ -99,10 +99,10 @@ This scope has four consequences.
 | Search shape | At most one monotone cutover per complete schedule |
 | Earliest cutover | First eligible single-chunk fold at level 2 or later |
 | Setup-prefix eligibility | No incoming prefix at the cutover or later; no later offload edge |
-| Opening method in the supported suffix | `OpeningMethod::EvaluationTrace` |
+| Opening method in the supported suffix | `EvaluationTrace` or `SubringCoefficientPacking` |
 | Ordinary quotient rows | Omitted in `ReducedEvaluation` |
 | Compression F/H quotient rows | Omitted in `ReducedEvaluation` |
-| Packing consistency quotient | Out of scope because reduced evaluation requires evaluation trace |
+| Packing consistency quotient | Omitted in `ReducedEvaluation` |
 | Proof fields and challenges | Unchanged |
 | Direct setup contribution | One public setup scan with reduced-evaluation coefficient weights |
 | Stage 3 | Forbidden after the cutover in this scope |
@@ -117,7 +117,7 @@ This scope has four consequences.
 
 Add a descriptor-bound reduced-evaluation relation mode that lets the offline
 planner remove all polynomial-modulus quotient digits from a setup-direct,
-single-chunk evaluation-trace suffix beginning at any eligible fold, while keeping one clean
+single-chunk suffix beginning at any eligible fold, while keeping one clean
 verifier equation, one canonical witness layout, and a bounded exact planner
 search.
 
@@ -158,10 +158,9 @@ search.
   Stage-3 edge.
 - The terminal fold MUST remain outside `RingRelationMode`. Its existing
   clear-response relation is not encoded as a fake reduced-evaluation fold.
-- The feature MUST accept only `EvaluationTrace` in a
-  reduced-evaluation fold. Multi-chunk folds require coefficient packing and
-  therefore cannot enter this suffix; runtime validation MUST repeat the
-  opening-method restriction.
+- Either opening method may appear in the reduced suffix. For packing,
+  the prover and verifier reduce both sides of the consistency row modulo
+  `Y^s + 1` before evaluating at `alpha`. The witness has no packing quotient.
 - These checks MUST be schedule-validation rules, not planner conventions.
   Hand-built or malformed rows MUST be rejected before proving or verification.
 
@@ -631,8 +630,8 @@ replacement for the planner’s other choices.
 
 | Existing axis | Reduced-evaluation suffix | Rule |
 |---|---|---|
-| `EvaluationTrace` | Supported | Required in this feature |
-| `SubringCoefficientPacking` | Forbidden | Reduced evaluation requires evaluation trace; packing is required at folds 0 and 1 and every multi-chunk fold |
+| `EvaluationTrace` | Supported | Consistency uses the A-ring kernel |
+| `SubringCoefficientPacking` | Supported | Consistency uses the subring kernel |
 | Linf A security | Supported | Relation mode does not change the SIS security route |
 | Selective L2 A security | Supported | The physical Z norm proof is unchanged; source moments omit R |
 | Compressed payload | Supported | F/H digits remain; all ordinary and compression quotient digits disappear |
@@ -700,7 +699,7 @@ T  = FoldSchedule::terminal
 ```
 
 `ReducedEvaluation` is valid only at single-chunk folds at level 2 or later,
-using direct `EvaluationTrace` with no incoming setup prefix or outgoing Stage-3
+using either opening method with no incoming setup prefix or outgoing Stage-3
 edge. Folds 0 and 1 require coefficient packing and quotient lift even when
 single-chunk; every later multi-chunk fold has the same requirement.
 
@@ -743,13 +742,11 @@ QuotientPrefix --QuotientLift--> QuotientPrefix
 QuotientPrefix --ReducedEvaluation--> ReducedEvaluationSuffix
     only if level >= 2 and the current fold is single-chunk
     and incoming_setup_prefix is None
-    and opening method is EvaluationTrace
     and a setup-direct child edge is selected
 
 ReducedEvaluationSuffix --ReducedEvaluation--> ReducedEvaluationSuffix
     only if level >= 2 and the current fold is single-chunk
     and incoming_setup_prefix is None
-    and opening method is EvaluationTrace
     only through setup-direct child edges
 ```
 

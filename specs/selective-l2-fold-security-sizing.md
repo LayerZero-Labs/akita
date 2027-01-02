@@ -48,13 +48,13 @@ the full planner and proof implementation first.
 Akita keeps the Linf route at every committed fold. It may add an L2 candidate
 at fold level 3 or later when all of these conditions hold:
 
-* The fold has one opening claim.
+* The fold has one group with one polynomial and no incoming setup prefix.
 * The response has one physical chunk.
 * The response basis is at least 8.
 * The typed response model produces a finite public cap.
 * The physical norm proof shape is valid.
 * The Euclidean SIS table contains the required cell.
-* The L2 route lowers the A matrix rank.
+* The L2 route lowers the A matrix rank unless a guide explicitly selects L2.
 
 The terminal response may also use L2. Its coefficients are already public, so
 the verifier computes their exact integer squared norm directly. No recursive
@@ -436,8 +436,11 @@ Each challenge draw has at least 128 bits of accepted support. The schedule and
 transcript bind the sparse shell and both thresholds. D64 and D128 have
 separate certificate checkers under `scripts/operator_norm/`.
 
-Other ring dimensions use their production sparse shell without operator norm
-rejection. For those dimensions, L2 security sets `gamma` to the shell L1 norm.
+For packing, the certified dimension is `s`. The L2 route requires a
+certificate at that dimension. The L1 fallback never applies to packing.
+The response length, proof shape, matrix rank and SIS key use `d_A`.
+For example, `s = 64` and `d_A = 128` use squared challenge mass 75 and
+threshold 18 with an A matrix at 128.
 
 ### Measured challenge covariance
 
@@ -472,9 +475,10 @@ The constructor, schedule validation, prover, verifier, and proof-size code use
 the same equality. A layout cannot change the A width while retaining an old
 norm-proof length.
 
-The recursive L2 path currently applies to one scalar opening claim, one chunk,
-one committed group, and no precommitted group at that fold. These restrictions
-match the candidate eligibility rule.
+Under the [L2 eligibility conditions](#l2-eligibility), a recursive L2 fold
+of either opening method must be at level 3 or later, open one group with
+one polynomial in one chunk, consume no setup prefix, and use a fold basis
+of at least 8.
 
 ### Direct shape
 
@@ -945,7 +949,10 @@ conditions hold:
 
 ```text
 fold_level >= 3
-num_claims == 1
+num_groups == 1
+num_claims == 1 across the occurrence
+no incoming setup prefix
+for packing, a certified L2 shell and rejection filter at s
 num_chunks == 1
 fold_basis >= 8
 response_l2_sq_cap is present
@@ -956,12 +963,11 @@ secure L2 rank exists
 ```
 
 The recursive planner also requires the L2 rank to be strictly smaller than the
-corresponding Linf A rank. This avoids paying a norm proof without an immediate
-A rank reduction.
+Linf A rank computed with the L2 configuration. A guide that names L2 waives
+only this rank comparison. The planner takes each distinct block split and
+relation mode from the Linf seeds under the production configuration.
 
-For each basis and dimension state, the planner first finds the best modeled
-Linf split. It evaluates at most one L2 version of that split. It does not run a
-second exhaustive split search for L2. This bound keeps catalog generation
+The planner does not run a second exhaustive split search for L2. This bound keeps catalog generation
 tractable, but it can miss an L2 split that is worse under Linf and better after
 the Euclidean rank change. The complete-suffix comparison is exhaustive only
 over the candidates that this bounded geometry search emits.
@@ -1007,7 +1013,7 @@ parent can still distinguish.
 The planner keeps Linf when any L2 prerequisite is absent. Common reasons are:
 
 * The fold is too early.
-* The fold has more than one claim or chunk.
+* The fold has multiple groups, polynomials or chunks, or an incoming setup prefix.
 * The response basis is below 8.
 * The model cannot produce a finite cap.
 * The proof shape cannot certify integer equality.

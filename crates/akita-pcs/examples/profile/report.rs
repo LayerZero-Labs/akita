@@ -1,12 +1,10 @@
-use akita_challenges::SparseChallengeConfig;
 use akita_cpu_backend::{PreparedCrtNttProfile, PreparedNttCacheMetric};
 use akita_error::{checked, AkitaError};
 use akita_params::{
     sis::compute_num_digits_field_width, CommitmentPayloadMode, CommitmentSliceCount,
     CommittedGroupParams, CommittedSourceEncoding, FoldSchedule, GrindingPlan,
-    GroupOpenPhaseParams, InnerCommitSecurityRoute, OpenCommitMatrixParams, OpeningMethod,
-    PolynomialGroupLayout, RingRelationMode, SisModulusProfileId,
-    SubringCoefficientPackingGeometry,
+    GroupOpenPhaseParams, OpenCommitMatrixParams, OpeningMethod, PolynomialGroupLayout,
+    RingRelationMode, SisModulusProfileId, SubringCoefficientPackingGeometry,
 };
 use akita_types::NttTransformDomain;
 
@@ -277,6 +275,7 @@ struct OpeningReportGeometry {
 
 fn opening_report_geometry(
     opening_method: OpeningMethod,
+    mode: akita_params::RingRelationMode,
     extension_degree: usize,
     a_ring_dimension: usize,
 ) -> Result<OpeningReportGeometry, AkitaError> {
@@ -301,7 +300,11 @@ fn opening_report_geometry(
                 challenge_subring_dimension: Some(geometry.challenge_subring_dimension()),
                 rho: Some(geometry.subring_embedding_stride()),
                 partial_width: Some(geometry.partial_base_field_width()),
-                quotient_width: Some(geometry.challenge_subring_dimension()),
+                quotient_width: Some(if mode.is_reduced_evaluation() {
+                    0
+                } else {
+                    geometry.challenge_subring_dimension()
+                }),
             })
         }
     }
@@ -344,20 +347,6 @@ fn b_slice_report_geometry(
     })
 }
 
-fn reported_operator_norm_threshold(
-    security_route: InnerCommitSecurityRoute,
-    ring_dimension: usize,
-    challenge: &SparseChallengeConfig,
-) -> Option<u32> {
-    match security_route {
-        InnerCommitSecurityRoute::Linf(_) => None,
-        InnerCommitSecurityRoute::L2 { .. } => {
-            akita_challenges::selective_l2_operator_norm_rejection(ring_dimension, challenge)
-                .map(|policy| policy.threshold)
-        }
-    }
-}
-
 impl PlannedGroupReport {
     fn committed(
         group: String,
@@ -369,8 +358,12 @@ impl PlannedGroupReport {
         extension_degree: usize,
     ) -> Result<Self, AkitaError> {
         let role_dims = params.role_dims();
-        let opening =
-            opening_report_geometry(params.opening_method(), extension_degree, role_dims.d_a())?;
+        let opening = opening_report_geometry(
+            params.opening_method(),
+            params.ring_relation_mode,
+            extension_degree,
+            role_dims.d_a(),
+        )?;
         let security_route = params.inner().matrix.security_route();
         let (response_l2_sq_cap, norm_proof_shape) = match security_route {
             akita_params::InnerCommitSecurityRoute::Linf(_) => (None, None),
@@ -380,11 +373,11 @@ impl PlannedGroupReport {
                 ..
             } => (Some(response_l2_sq_cap), Some(norm_proof_shape)),
         };
-        let challenge_operator_norm_threshold = reported_operator_norm_threshold(
-            security_route,
-            role_dims.d_a(),
-            &params.fold_challenge_config(),
-        );
+        let challenge_operator_norm_threshold = params
+            .own_group()
+            .fold_challenge_family()?
+            .rejection()
+            .map(|filter| filter.threshold);
         let (public_num_vars, public_num_polynomials) = public_group
             .map(|layout| (layout.num_vars(), layout.num_polynomials()))
             .unwrap_or((0, 0));
@@ -462,6 +455,7 @@ impl PlannedGroupReport {
         let role_dims = params.role_dims(shared_open.ring_dimension());
         let opening = opening_report_geometry(
             params.opening.opening_method,
+            akita_params::RingRelationMode::QuotientLift,
             extension_degree,
             role_dims.d_a(),
         )?;
@@ -481,11 +475,10 @@ impl PlannedGroupReport {
                 ..
             } => (Some(response_l2_sq_cap), Some(norm_proof_shape)),
         };
-        let challenge_operator_norm_threshold = reported_operator_norm_threshold(
-            security_route,
-            role_dims.d_a(),
-            &params.opening.fold_challenge_config,
-        );
+        let challenge_operator_norm_threshold = params
+            .fold_challenge_family()?
+            .rejection()
+            .map(|filter| filter.threshold);
         let n_b = layout.outer.matrix.output_rank();
         let b_geometry = b_slice_report_geometry(
             CommitmentPayloadMode::Compressed,
@@ -746,8 +739,12 @@ pub(crate) fn emit_runtime_schedule_summary(
     );
     for (level_idx, lp, input_witness_len, output_witness_len, current_w_groups) in nonterminal {
         let role_dims = lp.role_dims();
-        let opening =
-            opening_report_geometry(lp.opening_method(), extension_degree, role_dims.d_a())?;
+        let opening = opening_report_geometry(
+            lp.opening_method(),
+            lp.ring_relation_mode,
+            extension_degree,
+            role_dims.d_a(),
+        )?;
         let extension_opening_reduction_bytes =
             if matches!(lp.opening_method(), OpeningMethod::EvaluationTrace) {
                 let final_group = akita_params::PolynomialGroupLayout::singleton(
@@ -790,11 +787,11 @@ pub(crate) fn emit_runtime_schedule_summary(
                 ..
             } => (Some(response_l2_sq_cap), Some(norm_proof_shape)),
         };
-        let challenge_operator_norm_threshold = reported_operator_norm_threshold(
-            security_route,
-            role_dims.d_a(),
-            &lp.fold_challenge_config(),
-        );
+        let challenge_operator_norm_threshold = lp
+            .own_group()
+            .fold_challenge_family()?
+            .rejection()
+            .map(|filter| filter.threshold);
         let b_geometry = b_slice_report_geometry(
             lp.payload_mode,
             lp.outer_slice_count(),
@@ -889,8 +886,10 @@ pub(crate) fn emit_runtime_schedule_summary(
         .groups
         .first()
         .and_then(|group| group.z_linf_cap);
-    let challenge_operator_norm_threshold =
-        reported_operator_norm_threshold(security_route, witness.d_a(), challenge);
+    let challenge_operator_norm_threshold = terminal
+        .fold_challenge_family()?
+        .rejection()
+        .map(|filter| filter.threshold);
     tracing::info!(
         label,
         level = terminal_level,

@@ -124,7 +124,12 @@ fn fixture_for_basis(basis: BasisMode) -> Fixture {
     .unwrap();
     let relation = RingRelationInstance::new(
         vec![RingRelationGroupOpening::coefficient_packing(
-            CoefficientPackingChallenges::new(geometry, challenges).unwrap(),
+            CoefficientPackingChallenges::new(
+                akita_challenges::PackingChallengeRoute::Linf,
+                geometry,
+                challenges,
+            )
+            .unwrap(),
         )],
         2,
         opening_batch.clone(),
@@ -806,4 +811,60 @@ fn relation_builder_rejects_alpha_that_differs_from_packing_batch() {
         }),
         Err(AkitaError::Internal(_))
     ));
+}
+
+#[test]
+fn reduced_packing_compiler_matches_dense_consistency_row() {
+    use crate::opaque::relation_weights::build_reduced_dense_relation_weights;
+    use akita_types::{CoefficientPackingFixture, FpExtEncoding};
+    use jolt_field::{CanonicalEncoding, FpExt4, MulBaseUnreduced, Prime32Offset99};
+
+    fn check<B: Field + CanonicalEncoding, X: FpExtEncoding<B> + MulBaseUnreduced<B>>(
+        profile: SisModulusProfileId,
+    ) {
+        for (case, setup, alpha) in CoefficientPackingFixture::<B, X>::reduced_cases(profile) {
+            let tables = SubringCoefficientPackingTables::new(case.prepared_point.clone()).unwrap();
+            let batch = prepare_coefficient_packing_batch_semantics(
+                CoefficientPackingBatchSemanticInputs {
+                    level_params: &case.params,
+                    opening_batch: &case.opening_batch,
+                    relation_plan: &case.relation_plan,
+                    relation: &case.relation,
+                    prepared_points: &[(0, tables.point())],
+                    alpha,
+                    tau1: &case.tau1,
+                    claim_coefficients: &case.claim_coefficients,
+                    kappa: &case.kappa,
+                },
+            )
+            .unwrap();
+            let group = &batch.groups()[0];
+            assert_eq!(group.consistency_weight(), X::one());
+            let domain = case.relation_plan.digit_witness_domain();
+            let d_d = group.d_d();
+            let crate::opaque::RelationWeightDescription::ReducedEvaluations {
+                evaluations,
+                live_len,
+            } = build_reduced_dense_relation_weights(
+                &setup,
+                &case.relation,
+                alpha,
+                &case.params,
+                &case.tau1,
+                domain.domain_len() / d_d,
+                d_d,
+                &case.relation_plan,
+            )
+            .unwrap()
+            else {
+                panic!("expected a reduced relation")
+            };
+            assert_eq!(evaluations[..live_len], group.dense_reduced_e::<B>(alpha));
+            let (_, expected_z) = group.dense_stage2_weights::<B>(alpha);
+            let terms = prepare_coefficient_packing_linear_terms(group.clone(), &tables).unwrap();
+            assert_eq!(terms.materialize_dense(), expected_z);
+        }
+    }
+    check::<Prime32Offset99, FpExt4<Prime32Offset99>>(SisModulusProfileId::Q32Offset99);
+    check::<F, E>(SisModulusProfileId::Q64Offset59);
 }

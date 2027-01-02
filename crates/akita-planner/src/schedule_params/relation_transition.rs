@@ -6,7 +6,6 @@ use akita_params::{RelationCandidateTopology, RingRelationMode, RingRelationPhas
 pub(crate) enum ReducedTransitionRejection {
     MultiChunkFold,
     IncomingSetupPrefix,
-    CoefficientPacking,
     OutgoingSetupOffload,
 }
 
@@ -27,37 +26,32 @@ pub(crate) enum RelationTraversalOrder {
     Reversed,
 }
 
-/// Test-only restriction on the legal relation-mode search domain.
-#[cfg(feature = "test-support")]
+/// Test-only restrictions on the production candidate search.
+#[cfg_attr(not(feature = "test-support"), allow(unreachable_pub))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TestRelationModeFilter {
-    #[default]
-    All,
-    QuotientOnly,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum RelationModeFilter {
+pub enum RelationModeFilter {
     #[default]
     All,
     #[cfg(feature = "test-support")]
     QuotientOnly,
-}
-
-#[cfg(feature = "test-support")]
-impl From<TestRelationModeFilter> for RelationModeFilter {
-    fn from(value: TestRelationModeFilter) -> Self {
-        match value {
-            TestRelationModeFilter::All => Self::All,
-            TestRelationModeFilter::QuotientOnly => Self::QuotientOnly,
-        }
-    }
+    /// Require an emitted fold at this absolute level. An L2 guide waives
+    /// only the rank comparison. The planner still derives every matrix.
+    #[cfg(feature = "test-support")]
+    ForceFold {
+        level: usize,
+        opening_method: akita_params::OpeningMethod,
+        ring_relation_mode: RingRelationMode,
+        route: akita_challenges::PackingChallengeRoute,
+        d_a: usize,
+    },
 }
 
 impl RelationSearchDomain {
     pub(crate) fn filtered(self, filter: RelationModeFilter) -> Result<Self, AkitaError> {
         match (self, filter) {
             (domain, RelationModeFilter::All) => Ok(domain),
+            #[cfg(feature = "test-support")]
+            (domain, RelationModeFilter::ForceFold { .. }) => Ok(domain),
             #[cfg(feature = "test-support")]
             (Self::QuotientOnly | Self::QuotientAndReduced, RelationModeFilter::QuotientOnly) => {
                 Ok(Self::QuotientOnly)
@@ -142,18 +136,12 @@ impl RelationSearchDomain {
                         .record_reduced_rejection(ReducedTransitionRejection::IncomingSetupPrefix);
                 }
             }
-            if topology.uses_coefficient_packing() {
-                if let Some(diagnostics) = diagnostics {
-                    diagnostics
-                        .record_reduced_rejection(ReducedTransitionRejection::CoefficientPacking);
-                }
-            }
         }
         let domain = match phase.candidate_modes(absolute_level, witness_chunk, topology) {
             [RingRelationMode::QuotientLift, RingRelationMode::ReducedEvaluation] => Self::QuotientAndReduced,
             [RingRelationMode::QuotientLift] => Self::QuotientOnly,
             [RingRelationMode::ReducedEvaluation] => Self::ReducedOnly,
-            _ => return Err(AkitaError::InvalidSetup("reduced-evaluation suffix requires a single-chunk direct EvaluationTrace fold after the required packing prefix".into())),
+            _ => return Err(AkitaError::InvalidSetup("reduced-evaluation suffix requires a single-chunk setup-direct fold after the required packing prefix".into())),
         };
         if let Some(diagnostics) = diagnostics {
             diagnostics.record_relation_domain(domain);

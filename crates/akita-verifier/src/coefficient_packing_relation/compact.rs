@@ -33,11 +33,16 @@ pub(crate) struct CoefficientPackingCompactFactors<E: Field> {
     /// length alone.
     pub(super) coefficient_weights: Arc<[E]>,
     pub(super) direct_opening_point: Arc<[E]>,
-    pub(super) packing_z_points: Vec<(E, Vec<E>)>,
+    pub(super) packing_z_branches: Vec<PackingZBranch<E>>,
     pub(super) affine_relation_families: Vec<CoefficientPackingAffineRelationFamily<E>>,
     pub(super) quotient_families: Vec<EqPairTensorFamily<E>>,
     pub(super) direct_opening: DirectOpening<E>,
-    pub(super) packing_z_families: Vec<EqPairTensorFamily<E>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PackingZBranch<E: Field> {
+    point: Vec<E>,
+    families: Vec<EqPairTensorFamily<E>>,
 }
 
 /// Exactly one direct-opening representation, selected from the fixed geometry.
@@ -265,10 +270,10 @@ impl<E: Field> CoefficientPackingCompactFactors<E> {
             DirectOpening::Packed(packed) => packed.evaluate(point)?,
             DirectOpening::Families(families) => evaluate(&self.direct_opening_point, families)?,
         };
-        self.packing_z_points
+        self.packing_z_branches
             .iter()
-            .try_fold(direct, |sum, (scale, point)| {
-                Ok(sum + *scale * evaluate(point, &self.packing_z_families)?)
+            .try_fold(direct, |sum, branch| {
+                Ok(sum + evaluate(&branch.point, &branch.families)?)
             })
     }
 }
@@ -420,7 +425,13 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
     let mut affine_relation_families = Vec::new();
     let mut quotient_families = Vec::new();
     let mut direct_opening_families = Vec::new();
-    let challenge_alpha_values = group.challenge_alpha_values()?;
+    // In reduced mode the structured direct scan contracts the E kernels
+    // at s alongside the T kernels at d_A. No lifted E or Q terms remain.
+    let challenge_alpha_values = group
+        .witness_layout()
+        .quotient_depth()
+        .map(|_| group.challenge_alpha_values())
+        .transpose()?;
     for unit in group
         .witness_layout()
         .units_for_group(group.group_index())?
@@ -433,60 +444,61 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
             .checked_mul(unit.d_unit_range().len())
             .ok_or(AkitaError::InvalidProof)?;
         let coefficient_count = s.min(group.d_d());
-        for (slot, first) in unit.global_block_range().take(d.slots).enumerate() {
-            let mut challenge_weights = Vec::new();
-            challenge_weights
-                .try_reserve_exact(semantic_count)
-                .map_err(|_| AkitaError::InvalidProof)?;
-            for claim in 0..group.num_claims() {
-                let claim_start = claim
-                    .checked_mul(group.num_live_blocks())
-                    .ok_or(AkitaError::InvalidProof)?;
-                for blocks in unit.global_block_range().step_by(d.slots) {
-                    let block = blocks.checked_add(slot).ok_or(AkitaError::InvalidProof)?;
-                    let challenge = if block < unit.global_block_range().end {
-                        claim_start
-                            .checked_add(block)
-                            .and_then(|i| challenge_alpha_values.get(i).copied())
-                            .ok_or(AkitaError::InvalidProof)?
-                    } else {
-                        E::zero()
-                    };
-                    challenge_weights.push(challenge);
+        if let Some(challenge_alpha_values) = &challenge_alpha_values {
+            for (slot, first) in unit.global_block_range().take(d.slots).enumerate() {
+                let mut challenge_weights = Vec::new();
+                challenge_weights
+                    .try_reserve_exact(semantic_count)
+                    .map_err(|_| AkitaError::InvalidProof)?;
+                for claim in 0..group.num_claims() {
+                    let claim_start = claim
+                        .checked_mul(group.num_live_blocks())
+                        .ok_or(AkitaError::InvalidProof)?;
+                    for blocks in unit.global_block_range().step_by(d.slots) {
+                        let block = blocks.checked_add(slot).ok_or(AkitaError::InvalidProof)?;
+                        let challenge = if block < unit.global_block_range().end {
+                            claim_start
+                                .checked_add(block)
+                                .and_then(|i| challenge_alpha_values.get(i).copied())
+                                .ok_or(AkitaError::InvalidProof)?
+                        } else {
+                            E::zero()
+                        };
+                        challenge_weights.push(challenge);
+                    }
+                }
+                let challenge_weights: Arc<[E]> = challenge_weights.into();
+                reserve_families(&mut affine_relation_families, d.ring_elements)?;
+                for (role, offset) in (0..s).step_by(group.d_d()).enumerate() {
+                    let alpha_offset = *group
+                        .alpha_powers()
+                        .get(offset)
+                        .ok_or(AkitaError::InvalidProof)?;
+                    let start = unit.e_coefficient_index(
+                        group.d_d(),
+                        group.num_claims(),
+                        group.opening_gadget().len(),
+                        0,
+                        first,
+                        role,
+                        0,
+                        0,
+                    )?;
+                    let base_offset = akita_error::checked::exact_div(start, coefficient_count)
+                        .ok_or(AkitaError::InvalidProof)?;
+                    affine_relation_families.push(CoefficientPackingAffineRelationFamily {
+                        scalar: group.consistency_weight() * alpha_offset,
+                        coefficient_len: coefficient_count,
+                        base_offset,
+                        outer_len: semantic_count,
+                        outer_stride: semantic_stride / coefficient_count,
+                        digit_stride: group.d_d() / coefficient_count,
+                        digit_weights: Arc::clone(&opening_gadget),
+                        outer_weights: Arc::clone(&challenge_weights),
+                    });
                 }
             }
-            let challenge_weights: Arc<[E]> = challenge_weights.into();
-            reserve_families(&mut affine_relation_families, d.ring_elements)?;
-            for (role, offset) in (0..s).step_by(group.d_d()).enumerate() {
-                let alpha_offset = *group
-                    .alpha_powers()
-                    .get(offset)
-                    .ok_or(AkitaError::InvalidProof)?;
-                let start = unit.e_coefficient_index(
-                    group.d_d(),
-                    group.num_claims(),
-                    group.opening_gadget().len(),
-                    0,
-                    first,
-                    role,
-                    0,
-                    0,
-                )?;
-                let base_offset = akita_error::checked::exact_div(start, coefficient_count)
-                    .ok_or(AkitaError::InvalidProof)?;
-                affine_relation_families.push(CoefficientPackingAffineRelationFamily {
-                    scalar: group.consistency_weight() * alpha_offset,
-                    coefficient_len: coefficient_count,
-                    base_offset,
-                    outer_len: semantic_count,
-                    outer_stride: semantic_stride / coefficient_count,
-                    digit_stride: group.d_d() / coefficient_count,
-                    digit_weights: Arc::clone(&opening_gadget),
-                    outer_weights: Arc::clone(&challenge_weights),
-                });
-            }
         }
-
         if packed_direct.is_some() {
             continue;
         }
@@ -578,7 +590,7 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
 
     let witness_digit_segments = dyadic_segments(0..group.witness_gadget().len())?;
     let fold_digit_segments = dyadic_segments(0..group.fold_gadget().len())?;
-    let mut packing_z_families = Vec::new();
+    let mut packing_z_branches = Vec::new();
     let position_stride = group
         .witness_gadget()
         .len()
@@ -597,64 +609,83 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
         &witness_digit_segments,
     )?;
     let fold_digit_axes = geometric_axes(0, d_a, group.fold_gadget(), &fold_digit_segments)?;
-    let packing_alpha_axis = geometric_axis(0, rho, group.alpha_powers(), s)?;
+
     let unit_count = group
         .witness_layout()
         .units_for_group(group.group_index())?
         .count();
-    reserve_families(
-        &mut packing_z_families,
-        unit_count
-            .checked_mul(witness_digit_segments.len())
-            .and_then(|count| count.checked_mul(fold_digit_segments.len()))
-            .ok_or_else(|| AkitaError::InvalidInput("packing-Z family count overflow".into()))?,
-    )?;
-    for unit in group
-        .witness_layout()
-        .units_for_group(group.group_index())?
-    {
-        for (witness_segment, witness_axis) in
-            witness_digit_segments.iter().zip(&witness_digit_axes)
+    for branch in group.branches() {
+        let low_count = akita_error::checked::exact_div(s, branch.z_gamma.len())
+            .ok_or(AkitaError::InvalidProof)?;
+        let packing_alpha_axis = geometric_axis(0, rho, group.alpha_powers(), low_count)?;
+        let gamma_axis = EqPairTensorAxis::dense(
+            0,
+            rho.checked_mul(low_count).ok_or(AkitaError::InvalidProof)?,
+            shared_slice(&branch.z_gamma, "packing-Z high coefficients")?,
+        );
+        let mut families = Vec::new();
+        reserve_families(
+            &mut families,
+            unit_count
+                .checked_mul(witness_digit_segments.len())
+                .and_then(|count| count.checked_mul(fold_digit_segments.len()))
+                .ok_or_else(|| {
+                    AkitaError::InvalidInput("packing-Z family count overflow".into())
+                })?,
+        )?;
+        for unit in group
+            .witness_layout()
+            .units_for_group(group.group_index())?
         {
-            for (fold_segment, fold_axis) in fold_digit_segments.iter().zip(&fold_digit_axes) {
-                let physical_start = unit.z_coefficient_index(
-                    d_a,
-                    group.prepared_point().num_positions_per_block(),
-                    group.witness_gadget().len(),
-                    group.fold_gadget().len(),
-                    0,
-                    witness_segment.start,
-                    fold_segment.start,
-                    0,
-                )?;
-                let witness_weight = group
-                    .witness_gadget()
-                    .get(witness_segment.start)
-                    .copied()
-                    .ok_or(AkitaError::InvalidProof)?;
-                let fold_weight = group
-                    .fold_gadget()
-                    .get(fold_segment.start)
-                    .copied()
-                    .ok_or(AkitaError::InvalidProof)?;
-                packing_z_families.push(EqPairTensorFamily::new(
-                    0,
-                    physical_start,
-                    -(group.consistency_weight() * witness_weight * fold_weight),
-                    vec![
-                        EqPairTensorAxis::unit(rho, 1, 1),
-                        packing_alpha_axis.clone(),
-                        fold_axis.clone(),
-                        witness_axis.clone(),
-                        EqPairTensorAxis::unit(
-                            group.prepared_point().num_positions_per_block(),
-                            rho,
-                            position_stride,
-                        ),
-                    ],
-                )?);
+            for (witness_segment, witness_axis) in
+                witness_digit_segments.iter().zip(&witness_digit_axes)
+            {
+                for (fold_segment, fold_axis) in fold_digit_segments.iter().zip(&fold_digit_axes) {
+                    let physical_start = unit.z_coefficient_index(
+                        d_a,
+                        group.prepared_point().num_positions_per_block(),
+                        group.witness_gadget().len(),
+                        group.fold_gadget().len(),
+                        0,
+                        witness_segment.start,
+                        fold_segment.start,
+                        0,
+                    )?;
+                    let witness_weight = group
+                        .witness_gadget()
+                        .get(witness_segment.start)
+                        .copied()
+                        .ok_or(AkitaError::InvalidProof)?;
+                    let fold_weight = group
+                        .fold_gadget()
+                        .get(fold_segment.start)
+                        .copied()
+                        .ok_or(AkitaError::InvalidProof)?;
+                    families.push(EqPairTensorFamily::new(
+                        0,
+                        physical_start,
+                        -(group.consistency_weight() * witness_weight * fold_weight),
+                        vec![
+                            EqPairTensorAxis::unit(rho, 1, 1),
+                            packing_alpha_axis.clone(),
+                            gamma_axis.clone(),
+                            fold_axis.clone(),
+                            witness_axis.clone(),
+                            EqPairTensorAxis::unit(
+                                group.prepared_point().num_positions_per_block(),
+                                rho,
+                                position_stride,
+                            ),
+                        ],
+                    )?);
+                }
             }
         }
+
+        let mut point = Vec::new();
+        extend_point(&mut point, &branch.packing_point)?;
+        extend_point(&mut point, &branch.position_point)?;
+        packing_z_branches.push(PackingZBranch { point, families });
     }
 
     let mut direct_opening_point = Vec::new();
@@ -666,13 +697,6 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
         &mut direct_opening_point,
         group.prepared_point().block_point(),
     )?;
-    let mut packing_z_points = Vec::new();
-    for branch in group.branches() {
-        let mut point = Vec::new();
-        extend_point(&mut point, &branch.packing_point)?;
-        extend_point(&mut point, &branch.position_point)?;
-        packing_z_points.push((branch.z_coefficient, point));
-    }
     let direct_opening = match packed_direct {
         Some(packed) => DirectOpening::Packed(packed),
         None => DirectOpening::Families(direct_opening_families),
@@ -683,9 +707,8 @@ pub(super) fn prepare_compact_factors<F: Field + CanonicalEncoding, E: Field + E
         physical_field_len: group.physical_field_len(),
         coefficient_weights,
         direct_opening_point: direct_opening_point.into(),
-        packing_z_points,
+        packing_z_branches,
         affine_relation_families,
         quotient_families,
-        packing_z_families,
     })
 }

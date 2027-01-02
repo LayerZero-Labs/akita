@@ -67,9 +67,12 @@ fn successor_key(candidate: &ScheduleCandidate) -> SuccessorKey {
 fn candidate_dominates(left: &FrontierCandidate, right: &FrontierCandidate) -> bool {
     if left.schedule.cost == right.schedule.cost
         && left.schedule.setup_field_elements == right.schedule.setup_field_elements
-        && left.descriptor == right.descriptor
     {
-        return true;
+        // The bucket fixes the first fold and the fold count. Any common
+        // prefix therefore changes the same descriptor bytes on both sides.
+        // With equal setup, cost and query count, the smaller tail wins for
+        // every prefix, including when trace and packing price identically.
+        return left.descriptor <= right.descriptor;
     }
     left.schedule.setup_field_elements <= right.schedule.setup_field_elements
         && left.schedule.cost.expanded_query_count() <= right.schedule.cost.expanded_query_count()

@@ -236,10 +236,11 @@ impl SplitFrontier {
 /// layout, or `None` when its fold cannot be priced, such as when a challenge
 /// message exceeds the message limit. Such a split can never be planned.
 pub(super) fn fold_nonce_bytes(
+    level: usize,
     candidate: &CommittedGroupParams,
 ) -> Result<Option<usize>, AkitaError> {
     let layout = candidate.opening_layout_for_final_group(candidate.group())?;
-    match akita_params::FoldChallengeCost::new(candidate, &layout) {
+    match akita_params::FoldChallengeCost::new(level, candidate, &layout) {
         Ok(cost) => Ok(Some(cost.nonce_max_bytes())),
         Err(AkitaError::InvalidSetup(_)) => Ok(None),
         Err(error) => Err(error),

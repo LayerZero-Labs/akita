@@ -41,40 +41,57 @@ impl<F: Field, E: FpExtEncoding<F>> GaloisCollapse<F, E> {
         Ok(branches)
     }
 
-    /// Coefficients C_d of the Frobenius terms in iota(T_kappa(x))(alpha).
-    pub(crate) fn z_coefficients(&self, kappa: &[E], powers: &[E]) -> Result<Vec<E>, AkitaError> {
+    /// High-index factors of C_d(j) for the packing Z terms. For lifted
+    /// products j has one high slot. In the reduced ring every theta shift
+    /// is a multiple of m, so C_d(m h + l) = Gamma_d[h] alpha^l.
+    pub(crate) fn z_coefficients(
+        &self,
+        kappa: &[E],
+        powers: &[E],
+        reduced: bool,
+    ) -> Result<Vec<Vec<E>>, AkitaError> {
         let k = E::DEGREE;
         check_len(kappa.len(), k)?;
         check_len(powers.len(), self.s)?;
+        let high_count = if reduced { 2 * k } else { 1 };
+        let mut gamma: Vec<_> = (0..k).map(|_| Vec::with_capacity(high_count)).collect();
         let mut psi = vec![E::zero(); k];
-        for b in 0..k {
-            let theta = E::from_base_fn(|i| F::from_bool(i == b));
-            let dual = theta.mul_base(if b == 0 {
-                self.inv_two_k + self.inv_two_k
-            } else {
-                self.inv_two_k
-            });
-            let mut image = E::zero();
-            for (j, coordinate) in self.iota(theta) {
-                image += powers
-                    .get(j)
-                    .ok_or(AkitaError::InvalidProof)?
-                    .mul_base(coordinate);
+        for h in 0..high_count {
+            psi.fill(E::zero());
+            for b in 0..k {
+                let theta = E::from_base_fn(|i| F::from_bool(i == b));
+                let dual = theta.mul_base(if b == 0 {
+                    self.inv_two_k + self.inv_two_k
+                } else {
+                    self.inv_two_k
+                });
+                let mut image = E::zero();
+                for (j, coordinate) in self.iota(theta) {
+                    let degree = j + h * self.m;
+                    let term = powers
+                        .get(degree % self.s)
+                        .ok_or(AkitaError::InvalidProof)?
+                        .mul_base(coordinate);
+                    image += if degree < self.s { term } else { -term };
+                }
+                for (d, coefficient) in psi.iter_mut().enumerate() {
+                    *coefficient += image * self.frobenius(dual, d);
+                }
             }
-            for (d, coefficient) in psi.iter_mut().enumerate() {
-                *coefficient += image * self.frobenius(dual, d);
+            for (d, branch) in gamma.iter_mut().enumerate() {
+                branch.push(
+                    psi.iter()
+                        .cycle()
+                        .skip(d)
+                        .zip(kappa)
+                        .enumerate()
+                        .map(|(r, (&weight, &coefficient))| {
+                            weight * self.frobenius(coefficient, d + r)
+                        })
+                        .sum(),
+                );
             }
         }
-        Ok((0..k)
-            .map(|d| {
-                psi.iter()
-                    .cycle()
-                    .skip(d)
-                    .zip(kappa)
-                    .enumerate()
-                    .map(|(r, (&weight, &branch))| weight * self.frobenius(branch, d + r))
-                    .sum()
-            })
-            .collect())
+        Ok(gamma)
     }
 }

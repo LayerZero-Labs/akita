@@ -14,7 +14,7 @@ use crate::{
 
 const RELATION_PHASE_COUNT: usize = 2;
 const RELATION_MODE_COUNT: usize = 2;
-const REDUCED_REJECTION_COUNT: usize = 4;
+const REDUCED_REJECTION_COUNT: usize = 3;
 
 const fn relation_phase_index(phase: RingRelationPhase) -> usize {
     match phase {
@@ -34,8 +34,7 @@ const fn reduced_rejection_index(reason: ReducedTransitionRejection) -> usize {
     match reason {
         ReducedTransitionRejection::MultiChunkFold => 0,
         ReducedTransitionRejection::IncomingSetupPrefix => 1,
-        ReducedTransitionRejection::CoefficientPacking => 2,
-        ReducedTransitionRejection::OutgoingSetupOffload => 3,
+        ReducedTransitionRejection::OutgoingSetupOffload => 2,
     }
 }
 
@@ -129,7 +128,7 @@ impl fmt::Display for PlannerDiagnosticsSnapshot {
         };
         write!(
             formatter,
-            "dp={:.2?} final_materialize={:.2?} suffix_calls={} suffix_calls_by_relation_phase={{quotient_prefix:{},reduced_suffix:{}}} completed_states={} memo_hits={}/{} ({memo_hit_percent:.1}%) memo_by_relation_phase={{quotient_prefix:{}/{},reduced_suffix:{}/{}}} relation_transitions={{quotient:{},reduced:{}}} reduced_rejections={{multi_chunk_fold:{},incoming_setup_prefix:{},coefficient_packing:{},outgoing_setup_offload:{}}} peak_memo={{total:{},direct:{},prefixed:{}}} candidates_generated={} candidates_after_local_prune={} guided_direct_edge_prunes={} frontier_candidates_retained={} peak_state_frontier={} descriptors_built={} descriptor_time={:.2?} setup_prefix_cache_hits={}/{}",
+            "dp={:.2?} final_materialize={:.2?} suffix_calls={} suffix_calls_by_relation_phase={{quotient_prefix:{},reduced_suffix:{}}} completed_states={} memo_hits={}/{} ({memo_hit_percent:.1}%) memo_by_relation_phase={{quotient_prefix:{}/{},reduced_suffix:{}/{}}} relation_transitions={{quotient:{},reduced:{}}} reduced_rejections={{multi_chunk_fold:{},incoming_setup_prefix:{},outgoing_setup_offload:{}}} peak_memo={{total:{},direct:{},prefixed:{}}} candidates_generated={} candidates_after_local_prune={} guided_direct_edge_prunes={} frontier_candidates_retained={} peak_state_frontier={} descriptors_built={} descriptor_time={:.2?} setup_prefix_cache_hits={}/{}",
             self.suffix_dp_time,
             self.final_materialization_time,
             self.suffix_calls,
@@ -149,7 +148,6 @@ impl fmt::Display for PlannerDiagnosticsSnapshot {
             self.reduced_transition_rejections[0],
             self.reduced_transition_rejections[1],
             self.reduced_transition_rejections[2],
-            self.reduced_transition_rejections[3],
             self.peak_memo_entries,
             self.peak_direct_memo_entries,
             self.peak_prefixed_memo_entries,

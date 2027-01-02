@@ -18,18 +18,17 @@ on a state it borrows, so it can run either on its own session or inside a
 caller's transcript.
 
 A standalone proof builds its own state. The session identifier is derived
-with SHAKE128 from `STANDALONE_SESSION_TAG`, `akita-pcs/standalone-session/v9`
-zero-padded to 32 bytes. The Spongefish instance is the caller's session
-bytes, as a `u64` little-endian length word, the bytes, and zero padding to
-the next 8-byte word.
+with SHAKE128 from `STANDALONE_SESSION_TAG`, zero-padded to 32 bytes.
+The Spongefish instance encodes the caller's session bytes as a `u64`
+little-endian length word, the bytes, and zero padding to the next 8-byte
+word.
 
 In both modes, Akita's first absorbs are its binding of the instance, made by
 `bind_instance` as one public message:
 
-1. Akita's protocol tag, `akita-pcs/transcript/v9/sha3` zero-padded to 32
-   bytes (`akita-pcs/transcript/v9/keccak` when the application selects
-   Keccak-256 digests). The tag names the protocol, its version and the digest
-   hash. The version fixes the field challenge codec, the proof-of-work
+1. Akita's `PROTOCOL_TAG`, zero-padded to 32 bytes. The tag names the
+   protocol, its version and the digest hash (SHA3-256 or Keccak-256).
+   The version fixes the field challenge codec, the proof-of-work
    layout, the absorb layout and the sparse message codec, so changing any of
    them means a new version and changes every challenge. The tag does not name
    the sponge: a different sponge is a different hash, so it already changes
@@ -67,12 +66,11 @@ therefore does not depend on what the caller absorbed. The caller must:
 
 The root binds each commitment group by a 32-byte `CommitmentDigest`, not by
 its rows. The digest is the selected digest hash (SHA3-256, or Keccak-256
-under `keccak256-digests`) of `COMMITMENT_DIGEST_TAG`,
-`akita-pcs/commitment-digest/v9` zero-padded to 32 bytes, followed by the
-uncompressed serialization of the group: its profile, then its rows in
-canonical form. `CommittedGroup` computes the digest when it is built or
-decoded, and no path accepts a digest from outside. The verifier therefore
-hashes the same rows it later uses.
+under `keccak256-digests`) of `COMMITMENT_DIGEST_TAG` zero-padded to 32
+bytes, followed by the uncompressed serialization of the group. The profile
+comes first, then the rows in canonical form. `CommittedGroup` computes the
+digest when it is built or decoded. No path accepts a digest from outside.
+The verifier therefore hashes the same rows it later uses.
 
 Changing a bound commitment means finding two groups with the same digest.
 For a 256-bit digest that costs about $2^{128}$ hash calls, which is the
@@ -250,8 +248,12 @@ verifier rejects and the honest prover tries the next fold-response nonce.
 Running out depends only on which candidates pass, never on the values of the
 accepted ones, so conditioned on not running out the challenges are
 independent and exactly uniform on the accepted set. The pool size therefore
-affects only completeness. Coefficient-packing folds use the L-infinity
-security route and reject an operator-norm policy.
+affects only completeness. For packing, `FoldChallengeFamily::for_packing_route`
+resolves both the shell and the filter at the subring dimension. At 64 the
+Linf shell has counts (31, 10), while L2 uses (31, 11) with threshold 18.
+At 128 both routes use (31, 0), but only L2 applies the filter with
+threshold 13. Other subring dimensions admit only Linf. Grinding uses the
+certified set size for filtered draws and the shell entropy for Linf.
 
 ### Why the fold has a proof of work
 
@@ -294,7 +296,7 @@ The descriptor records the following identities:
 | Grinding | The ordered grinding plan and its wire contract |
 | Call | Commitment-group counts, polynomial counts, variable counts, opening-layout digest, and basis |
 
-Version 7 of the descriptor is word aligned. Every scalar field, including
+The descriptor is word aligned. Every scalar field, including
 flags and small tags, is one `u64` little-endian word; each 32-byte digest or
 modulus is its bare bytes; and each vector is a length word followed by one
 word per element. A word that its field cannot hold, or a flag word other

@@ -256,6 +256,58 @@ fn append_nonterminal(
     )?)?;
 
     let rounds = tau0_width;
+    append_stage1(sink, challenge_order, level, params, rounds)?;
+    if params.payload_mode.is_compressed() {
+        sink.push(GrindingRun::proof_of_work(
+            GrindingSite::CompressionBinary { level },
+            1,
+            challenge_order,
+        )?)?;
+    }
+    sink.push(GrindingRun::proof_of_work(
+        GrindingSite::Stage2Batch { level },
+        1,
+        challenge_order,
+    )?)?;
+    sink.sumcheck_rounds(SumcheckRoundBatch {
+        challenge_order,
+        protocol: SumcheckProtocol::Stage2,
+        level,
+        stage: 0,
+        rounds,
+        degree: 3,
+    })?;
+    // A setup batch draws its coefficients after Stage 2: Stage 3 then reduces
+    // the batch, or, without Stage 3, the verifier decides it directly.
+    if setup_batch {
+        sink.push(GrindingRun::proof_of_work(
+            GrindingSite::SetupBatch { level },
+            independent_batch_loss_factor(MAX_SETUP_BATCH_CLAIMS)?,
+            challenge_order,
+        )?)?;
+    }
+    if let FoldSuccessor::Recursive(successor) = successor {
+        if let Some(prefix) = successor.setup_prefix() {
+            sink.sumcheck_rounds(SumcheckRoundBatch {
+                challenge_order,
+                protocol: SumcheckProtocol::Stage3,
+                level,
+                stage: 0,
+                rounds: prefix.profile.group.num_vars(),
+                degree: crate::SETUP_SUMCHECK_DEGREE,
+            })?;
+        }
+    }
+    Ok(rounds)
+}
+
+fn append_stage1(
+    sink: &mut impl GrindingPlanSink,
+    challenge_order: ChallengeFieldOrder,
+    level: u32,
+    params: &CommittedGroupParams,
+    rounds: usize,
+) -> Result<(), AkitaError> {
     let basis = 1usize
         .checked_shl(params.open().digits.log_basis)
         .ok_or_else(|| AkitaError::InvalidSetup("digit-range basis exceeds usize".into()))?;
@@ -310,48 +362,7 @@ fn append_nonterminal(
             challenge_order,
         )?)?;
     }
-    if params.payload_mode.is_compressed() {
-        sink.push(GrindingRun::proof_of_work(
-            GrindingSite::CompressionBinary { level },
-            1,
-            challenge_order,
-        )?)?;
-    }
-    sink.push(GrindingRun::proof_of_work(
-        GrindingSite::Stage2Batch { level },
-        1,
-        challenge_order,
-    )?)?;
-    sink.sumcheck_rounds(SumcheckRoundBatch {
-        challenge_order,
-        protocol: SumcheckProtocol::Stage2,
-        level,
-        stage: 0,
-        rounds,
-        degree: 3,
-    })?;
-    // A setup batch draws its coefficients after Stage 2: Stage 3 then reduces
-    // the batch, or, without Stage 3, the verifier decides it directly.
-    if setup_batch {
-        sink.push(GrindingRun::proof_of_work(
-            GrindingSite::SetupBatch { level },
-            independent_batch_loss_factor(MAX_SETUP_BATCH_CLAIMS)?,
-            challenge_order,
-        )?)?;
-    }
-    if let FoldSuccessor::Recursive(successor) = successor {
-        if let Some(prefix) = successor.setup_prefix() {
-            sink.sumcheck_rounds(SumcheckRoundBatch {
-                challenge_order,
-                protocol: SumcheckProtocol::Stage3,
-                level,
-                stage: 0,
-                rounds: prefix.profile.group.num_vars(),
-                degree: crate::SETUP_SUMCHECK_DEGREE,
-            })?;
-        }
-    }
-    Ok(rounds)
+    Ok(())
 }
 
 /// Derive the plan of one standalone setup-batch reduction: its coefficient
@@ -440,7 +451,7 @@ pub fn fold_challenge_runs(
             .num_polynomials()
             .checked_mul(group_params.num_live_blocks())
             .ok_or_else(|| AkitaError::InvalidSetup("fold coordinate count overflow".into()))?;
-        let family = group_params.fold_challenge_family()?;
+        let family = params.checked_fold_family(level as usize, group_params)?;
         // The set size does not depend on the count, but the message must fit.
         family.stream(count)?;
         set_bits = set_bits.min(family.set_bits());
@@ -743,6 +754,8 @@ mod tests {
                         current.own_group_mut().profile.outer.digits.log_basis =
                             basis.trailing_zeros();
                         if let Some(norm_shape) = norm_shape {
+                            current.own_group_mut().opening.fold_challenge_config =
+                                akita_challenges::selective_l2_challenge_config(64).unwrap();
                             current.own_group_mut().profile.inner.matrix =
                                 InnerCommitMatrixParams::try_new_l2_with_min_rank(
                                     key,
@@ -752,35 +765,50 @@ mod tests {
                                 )
                                 .unwrap();
                         }
+                        let level = if norm_shape.is_some() { 3 } else { 2 };
+                        if norm_shape.is_some() {
+                            assert!(fold_challenge_runs(2, &current, &layout).is_err());
+                        }
                         let mut actual = Vec::new();
-                        append_nonterminal(
-                            &mut |run| {
-                                actual.push(run);
-                                Ok(())
-                            },
-                            challenge_order,
-                            1,
-                            2,
-                            &current,
-                            rounds,
-                            &layout,
-                            FoldSuccessor::Recursive(&successor),
-                            false,
-                        )
-                        .unwrap();
+                        let mut collect = |run| {
+                            actual.push(run);
+                            Ok(())
+                        };
                         let mut priced = GrindingPlanAccumulator::new(challenge_order);
-                        append_nonterminal(
-                            &mut priced,
-                            challenge_order,
-                            1,
-                            2,
-                            &current,
-                            rounds,
-                            &layout,
-                            FoldSuccessor::Recursive(&successor),
-                            false,
-                        )
-                        .unwrap();
+                        if norm_shape.is_some() && basis == 4 {
+                            // The wire shape exists even though a complete L2
+                            // fold cannot use this basis. Check both properties.
+                            assert!(fold_challenge_runs(level, &current, &layout).is_err());
+                            append_stage1(&mut collect, challenge_order, level, &current, rounds)
+                                .unwrap();
+                            append_stage1(&mut priced, challenge_order, level, &current, rounds)
+                                .unwrap();
+                        } else {
+                            append_nonterminal(
+                                &mut collect,
+                                challenge_order,
+                                1,
+                                level,
+                                &current,
+                                rounds,
+                                &layout,
+                                FoldSuccessor::Recursive(&successor),
+                                false,
+                            )
+                            .unwrap();
+                            append_nonterminal(
+                                &mut priced,
+                                challenge_order,
+                                1,
+                                level,
+                                &current,
+                                rounds,
+                                &layout,
+                                FoldSuccessor::Recursive(&successor),
+                                false,
+                            )
+                            .unwrap();
+                        }
                         let materialized =
                             GrindingPlan::new(actual.clone(), challenge_order).unwrap();
                         assert_eq!(
@@ -819,7 +847,7 @@ mod tests {
                                     &mut push,
                                     challenge_order,
                                     SumcheckProtocol::Stage1,
-                                    2,
+                                    level,
                                     stage as u32,
                                     round,
                                     shape.sumcheck_proof.1 + 1,
@@ -830,7 +858,7 @@ mod tests {
                                 push.push(
                                     GrindingRun::proof_of_work(
                                         GrindingSite::Stage1InterstageBatch {
-                                            level: 2,
+                                            level,
                                             stage: stage as u32,
                                         },
                                         powers_batch_loss_factor(shape.child_claims).unwrap(),
@@ -845,7 +873,7 @@ mod tests {
                             if norm.subclaims > 0 {
                                 push.push(
                                     GrindingRun::proof_of_work(
-                                        GrindingSite::L2SubclaimBatch { level: 2 },
+                                        GrindingSite::L2SubclaimBatch { level },
                                         powers_batch_loss_factor(norm.subclaims).unwrap(),
                                         challenge_order,
                                     )
@@ -855,7 +883,7 @@ mod tests {
                             }
                             push.push(
                                 GrindingRun::proof_of_work(
-                                    GrindingSite::L2NormMerge { level: 2 },
+                                    GrindingSite::L2NormMerge { level },
                                     1,
                                     challenge_order,
                                 )
@@ -867,7 +895,7 @@ mod tests {
                                     &mut push,
                                     challenge_order,
                                     SumcheckProtocol::PhysicalL2,
-                                    2,
+                                    level,
                                     0,
                                     round,
                                     degree,
@@ -876,7 +904,7 @@ mod tests {
                             }
                             push.push(
                                 GrindingRun::proof_of_work(
-                                    GrindingSite::L2VirtualBatch { level: 2 },
+                                    GrindingSite::L2VirtualBatch { level },
                                     polynomial_identity_loss_factor(norm.virtual_evaluations)
                                         .unwrap(),
                                     challenge_order,

@@ -157,19 +157,31 @@ quotient spans. Both paths close the same schedule-bound native-ring statement
 and feed the same next-witness opening into the successor. There is no
 proof-controlled mode bit or fallback path.
 
-Schedule validation admits reduced evaluation only as a monotone single-chunk
-suffix after the first two folds and all multi-chunk folds, with
-evaluation-trace openings and direct setup contribution. Folds 0 and 1 require
-coefficient packing and quotient lift even when single-chunk. The reduced suffix rejects packing, incoming setup
-prefixes, deferred Stage 3, and any later return to quotient lifting before
-transcript replay. Raw versus compressed payload and `L∞` versus `L2` response security
-remain independent choices within that admitted suffix.
+Schedule validation admits reduced evaluation only as a single-chunk
+suffix from level 2 or later. Both opening methods support this suffix.
+Each fold evaluates setup directly and consumes no incoming setup prefix.
+The verifier rejects any return to quotient lifting. A reduced packing fold
+checks the consistency kernel at the subring dimension and the A kernel
+at the A-ring dimension.
 
-An L2 fold at D64 or D128 also replays operator norm rejection from the
-transcript. The schedule fixes the sparse challenge family and both the true
-subset threshold and strict integer threshold. A challenge is accepted only
-when the integer interval calculation proves that every spectral magnitude is
-within the strict threshold.
+For an L2 fold of either opening method, the verifier checks the entire
+opening occurrence before drawing challenges. It requires level 3 or later,
+one group, one polynomial, one chunk, no setup prefix, and a fold basis
+of at least 8. The challenge dimension $s$ is the subring dimension for
+packing and $d_A$ for evaluation trace.
+
+For L2 packing, the verifier checks the stored family at $s=64$ or $128$
+and replays the corresponding operator-norm filter from the transcript.
+For L2 evaluation trace, the verifier applies a filter only when
+`selective_l2_operator_norm_rejection(d_A, config)` returns `Some`.
+Otherwise, the verifier draws from the unfiltered family and L2 sizing
+uses the challenge L1 norm.
+
+When a filter applies, the schedule fixes
+the sparse family, the certified subset threshold, and the strict integer
+threshold. The verifier accepts a challenge only when the integer interval
+calculation proves that every spectral magnitude is within the strict
+threshold.
 
 Root replay reads each commitment group's point directly from
 `PolynomialGroupClaims`.

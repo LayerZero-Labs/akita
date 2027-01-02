@@ -56,9 +56,10 @@ impl PreparedRootFinalGroup {
             log_basis: candidate_log_basis_open,
             ..policy.decomposition
         });
-        let mut split_domain = if let Some(guide) = guide {
+        let guided_split = guide.and_then(|guide| guide.split);
+        let mut split_domain = if let Some((position_bits, _)) = guided_split {
             reduced_vars
-                .checked_sub(guide.position_index_bits)
+                .checked_sub(position_bits)
                 .into_iter()
                 .collect()
         } else {
@@ -71,7 +72,7 @@ impl PreparedRootFinalGroup {
                 policy.chunks_at_level(0),
             )
         };
-        if guide.is_none() && min_block_index_bits == 0 {
+        if guided_split.is_none() && min_block_index_bits == 0 {
             split_domain.push(0);
         }
         split_domain
@@ -86,7 +87,7 @@ impl PreparedRootFinalGroup {
             let num_live_blocks = 1usize << block_index_bits;
             let mut slice_candidates = Vec::new();
             for outer_slice_count in akita_params::CommitmentSliceCount::ALL {
-                if guide.is_some_and(|guide| outer_slice_count != guide.outer_slice_count) {
+                if guided_split.is_some_and(|(_, slices)| outer_slice_count != slices) {
                     continue;
                 }
                 if outer_slice_count

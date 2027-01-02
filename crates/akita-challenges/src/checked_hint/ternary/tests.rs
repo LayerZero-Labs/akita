@@ -1,7 +1,5 @@
 use super::*;
-use crate::{
-    FoldChallengeDrawDomain, FoldChallengeFamily, FoldDraw, SparseChallenge, SparseChallengeConfig,
-};
+use crate::{FoldChallengeFamily, FoldDraw, PackingChallengeRoute, SparseChallenge};
 use jolt_field::{One, Prime128Offset6A23801F as F, Ring, Zero};
 
 struct Message(Vec<u8>);
@@ -14,20 +12,6 @@ impl FoldDraw for Message {
         assert_eq!(len, self.0.len());
         decode(&self.0)
     }
-}
-fn family(n: usize, a: usize, b: usize) -> FoldChallengeFamily {
-    FoldChallengeFamily::new(
-        FoldChallengeDrawDomain::SubringCoefficientPacking {
-            challenge_subring_dimension: n,
-        },
-        n,
-        SparseChallengeConfig {
-            count_pm1: a,
-            count_pm2: b,
-        },
-        None,
-    )
-    .unwrap()
 }
 fn message(family: &FoldChallengeFamily, count: usize) -> Message {
     let mut state = 0x123456789abcdefu64;
@@ -85,7 +69,7 @@ fn combined_rank_tables_match_independent_binomial_sums() {
 
 #[test]
 fn packed_advice_matches_transcript_and_sparse_evaluation_after_embedding() {
-    let family = family(128, 31, 0);
+    let family = FoldChallengeFamily::for_packing_route(128, PackingChallengeRoute::Linf).unwrap();
     let mut source = message(&family, 1024);
     let expected = source
         .draw_fold_challenges(&family, 1024, 1)
@@ -150,7 +134,7 @@ fn packed_advice_matches_transcript_and_sparse_evaluation_after_embedding() {
 
 #[test]
 fn tape_rejects_missing_excess_and_reordered_advice() {
-    let f = family(128, 31, 0);
+    let f = FoldChallengeFamily::for_packing_route(128, PackingChallengeRoute::Linf).unwrap();
     let mut source = message(&f, 1024);
     let reference = source.draw_fold_challenges(&f, 1024, 1).unwrap().unwrap();
     let mut tape = reference
@@ -180,7 +164,7 @@ fn tape_rejects_missing_excess_and_reordered_advice() {
 
 #[test]
 fn tape_reads_all_three_record_types_in_draw_order() {
-    let f = family(128, 31, 0);
+    let f = FoldChallengeFamily::for_packing_route(128, PackingChallengeRoute::Linf).unwrap();
     let mut source = message(&f, 1024);
     let expected = source.draw_fold_challenges(&f, 1024, 1).unwrap().unwrap();
     let ternary = expected
@@ -226,7 +210,8 @@ fn tape_reads_all_three_record_types_in_draw_order() {
     );
     let mut quartet =
         Message(include_bytes!("../../../testdata/checked_hint_message.bin").to_vec());
-    let quartet_family = family(64, 31, 10);
+    let quartet_family =
+        FoldChallengeFamily::for_packing_route(64, PackingChallengeRoute::Linf).unwrap();
     quartet
         .draw_fold_challenges(&quartet_family, 1024, 1)
         .unwrap()

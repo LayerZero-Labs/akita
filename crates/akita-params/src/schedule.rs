@@ -1,8 +1,8 @@
 //! Runtime schedule shapes shared by configs, prover, verifier, and planner.
 
 use crate::{
-    CommittedGroupParams, InnerCommitSecurityRoute, OpeningMethod, RelationAddressGeometry,
-    SetupContributionMode, TerminalResponseShape,
+    CommittedGroupParams, OpeningMethod, RelationAddressGeometry, SetupContributionMode,
+    TerminalResponseShape,
 };
 use akita_error::AkitaError;
 
@@ -21,6 +21,23 @@ pub use sizing::{detect_field_modulus, r_decomp_levels};
 /// Whether the mandatory two-fold prefix or chunking requires packing.
 pub const fn fold_requires_coefficient_packing(num_chunks: usize, absolute_level: usize) -> bool {
     absolute_level < 2 || num_chunks > 1
+}
+
+/// Eligibility of the whole opening occurrence, before pricing the A matrix.
+pub const fn selective_l2_eligible(
+    fold_level: usize,
+    num_groups: usize,
+    num_claims: usize,
+    num_chunks: usize,
+    has_setup_prefix: bool,
+    fold_basis: usize,
+) -> bool {
+    fold_level >= 3
+        && num_groups == 1
+        && num_claims == 1
+        && num_chunks == 1
+        && !has_setup_prefix
+        && fold_basis >= 8
 }
 
 /// Transcript binding used for one fold's outgoing witness state.
@@ -440,7 +457,7 @@ impl FoldSchedule {
             )?;
         }
         let root_commitment = &self.root.params;
-        root_commitment.validate_group_topology()?;
+        root_commitment.validate_selective_l2_occurrence(0)?;
         if root_commitment.setup_prefix().is_some() {
             return Err(AkitaError::InvalidSetup(
                 "root fold cannot consume a setup prefix".into(),
@@ -472,7 +489,7 @@ impl FoldSchedule {
         let mut relation_phase =
             crate::RingRelationPhase::QuotientPrefix.after(root_commitment.ring_relation_mode);
         for (index, step) in self.recursive_folds.iter().enumerate() {
-            step.params.validate_group_topology()?;
+            step.params.validate_selective_l2_occurrence(index + 1)?;
             if !step.params.precommitted_groups().is_empty() {
                 return Err(AkitaError::InvalidSetup(format!(
                     "recursive fold {index} cannot consume precommitted groups"
@@ -602,8 +619,8 @@ impl FoldSchedule {
     ///
     /// Subring coefficient packing is required at folds 0 and 1 and every
     /// multi-chunk fold. Later single-chunk folds admit either method. Every group
-    /// consumed by one fold uses the same method family. Packing requires the
-    /// audited production challenge family under the L-infinity A route.
+    /// consumed by one fold uses the same method family. Each packing group
+    /// draws from the certified family for its subring dimension and A route.
     pub fn validate_nonterminal_opening_execution(
         &self,
         extension_degree: usize,
@@ -631,9 +648,7 @@ impl FoldSchedule {
             .map(|group| {
                 let commitment = group;
                 OpeningExecutionGroup {
-                    opening_method: commitment.opening.opening_method,
-                    inner_commit_matrix: &commitment.profile.inner.matrix,
-                    fold_challenge_config: commitment.opening.fold_challenge_config,
+                    params: commitment,
                     // Precommitted groups are canonical by admission.
                     source_encoding: crate::CommittedSourceEncoding::CanonicalCoefficientTable,
                     expected_source_encoding: Some(crate::CommittedSourceEncoding::for_producer(
@@ -647,9 +662,7 @@ impl FoldSchedule {
             })
             .collect();
         root_groups.push(OpeningExecutionGroup {
-            opening_method: root_final.opening_method(),
-            inner_commit_matrix: &root_final.inner().matrix,
-            fold_challenge_config: root_final.fold_challenge_config(),
+            params: root_final.own_group(),
             source_encoding: root_final.source_encoding,
             expected_source_encoding: Some(crate::CommittedSourceEncoding::for_producer(
                 root_final.opening_method(),
@@ -671,17 +684,13 @@ impl FoldSchedule {
             // An incoming setup prefix is group 0 in canonical order.
             if let Some(prefix) = &step.params.setup_prefix() {
                 groups.push(OpeningExecutionGroup {
-                    opening_method: prefix.opening.opening_method,
-                    inner_commit_matrix: &prefix.profile.inner.matrix,
-                    fold_challenge_config: prefix.opening.fold_challenge_config,
+                    params: prefix,
                     source_encoding: crate::CommittedSourceEncoding::CanonicalCoefficientTable,
                     expected_source_encoding: None,
                 });
             }
             groups.push(OpeningExecutionGroup {
-                opening_method: witness.opening_method(),
-                inner_commit_matrix: &witness.inner().matrix,
-                fold_challenge_config: witness.fold_challenge_config(),
+                params: witness.own_group(),
                 source_encoding: witness.source_encoding,
                 expected_source_encoding: Some(crate::CommittedSourceEncoding::for_producer(
                     witness.opening_method(),
@@ -704,26 +713,9 @@ impl FoldSchedule {
 
 /// One group admitted by a fold, paired with the source encoding its producer
 /// must have used.
-///
-/// Formerly a borrowed view over `&dyn LevelParamsLike`, needed because a fold's
-/// final group and a precommitted group had different types. Rather than replace
-/// the trait object with a group, this names the three things admission actually
-/// reads, so a fold and a standalone group can each supply them from what they
-/// already hold.
 #[derive(Clone, Copy)]
 struct OpeningExecutionGroup<'a> {
-    /// What admission reads off the group itself.
-    ///
-    /// Carried directly rather than as a whole group, for the same reason
-    /// `source_encoding` is: a fold's own new witness has no
-    /// `PolynomialGroupLayout` of its own, so handing this check a group would
-    /// mean inventing one. `final_group_scalar` is the natural way to invent it
-    /// and it rejects any fold whose live-ring-element count times `d_a` is not
-    /// a power of two — true of every multi-chunk fold, and never a condition
-    /// this admission check meant to impose.
-    opening_method: OpeningMethod,
-    inner_commit_matrix: &'a crate::InnerCommitMatrixParams,
-    fold_challenge_config: akita_challenges::SparseChallengeConfig,
+    params: &'a crate::GroupOpenPhaseParams,
     /// Encoding the committing fold actually used for this group.
     ///
     /// Carried explicitly rather than read from `params`: a group's own
@@ -751,7 +743,7 @@ fn validate_level_opening_execution(
         .first()
         .ok_or_else(|| AkitaError::InvalidSetup("nonterminal fold has no opening groups".into()))?;
     let packing_family = matches!(
-        first.opening_method,
+        first.params.opening_method(),
         OpeningMethod::SubringCoefficientPacking { .. }
     );
     let packing_required = fold_requires_coefficient_packing(num_chunks, absolute_level);
@@ -762,7 +754,7 @@ fn validate_level_opening_execution(
     }
     if groups.iter().any(|group| {
         matches!(
-            group.opening_method,
+            group.params.opening_method(),
             OpeningMethod::SubringCoefficientPacking { .. }
         ) != packing_family
     }) {
@@ -771,7 +763,7 @@ fn validate_level_opening_execution(
         ));
     }
     for group in groups {
-        let opening_method = group.opening_method;
+        let opening_method = group.params.opening_method();
         match (opening_method, group.source_encoding) {
             (
                 OpeningMethod::EvaluationTrace,
@@ -802,27 +794,16 @@ fn validate_level_opening_execution(
                     .into(),
             ));
         }
-        let OpeningMethod::SubringCoefficientPacking {
+        if let OpeningMethod::SubringCoefficientPacking {
             challenge_subring_dimension,
         } = opening_method
-        else {
-            continue;
-        };
-        let matrix = group.inner_commit_matrix;
-        let geometry = crate::SubringCoefficientPackingGeometry::try_new(
-            extension_degree,
-            matrix.ring_dimension(),
-            challenge_subring_dimension,
-        )?;
-        if !matches!(matrix.security_route(), InnerCommitSecurityRoute::Linf(_)) {
-            return Err(AkitaError::InvalidSetup(
-                "coefficient packing requires the L-infinity A security route".into(),
-            ));
-        }
-        if group.fold_challenge_config != geometry.fold_challenge_config() {
-            return Err(AkitaError::InvalidSetup(
-                "coefficient packing requires its audited production challenge family".into(),
-            ));
+        {
+            crate::SubringCoefficientPackingGeometry::try_new(
+                extension_degree,
+                group.params.inner_commit_matrix_params().ring_dimension(),
+                challenge_subring_dimension,
+            )?;
+            group.params.fold_challenge_family()?;
         }
     }
     Ok(())

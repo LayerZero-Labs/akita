@@ -256,9 +256,11 @@ fn guided_search_forces_a_split_outside_the_bounded_domain() {
         .expect("bounded domain must omit a split");
     let request = RecursiveCandidateRequest {
         guide: Some(CandidateLayoutGuide {
-            position_index_bits: search.reduced_vars - guided_split,
-            outer_slice_count: akita_params::CommitmentSliceCount::ONE,
-            inner_route: CandidateInnerRoute::Linf,
+            split: Some((
+                search.reduced_vars - guided_split,
+                akita_params::CommitmentSliceCount::ONE,
+            )),
+            inner_route: PackingChallengeRoute::Linf,
             setup_prefix: None,
         }),
         ..base_request
@@ -337,9 +339,11 @@ fn guided_recursive_l2_survives_the_profitability_filter() {
             }) {
                 let guided_request = RecursiveCandidateRequest {
                     guide: Some(CandidateLayoutGuide {
-                        position_index_bits: linf.blocks().position_index_bits(),
-                        outer_slice_count: linf.outer_slice_count(),
-                        inner_route: CandidateInnerRoute::L2,
+                        split: Some((
+                            linf.blocks().position_index_bits(),
+                            linf.outer_slice_count(),
+                        )),
+                        inner_route: PackingChallengeRoute::L2,
                         setup_prefix: None,
                     }),
                     ..request

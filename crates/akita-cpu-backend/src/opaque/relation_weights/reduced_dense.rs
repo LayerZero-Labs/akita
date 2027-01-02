@@ -159,6 +159,7 @@ struct ReducedEtSink<'w, 'a, E> {
     t_weights: LaneWindow<'w, E>,
     plan: &'a compiler::RelationWeightGroupPlan<E>,
     challenge_kernels: &'a [Vec<E>],
+    e_kernels: &'a [Vec<E>],
     d_setup_kernels: &'a SetupColumnValues<E>,
     b_setup_kernels: &'a SetupColumnValues<E>,
 }
@@ -172,22 +173,35 @@ impl<E: Field> EtWeightSink<E> for ReducedEtSink<'_, '_, E> {
         setup_column: usize,
         constraint_scale: E,
     ) -> Result<(), AkitaError> {
-        let kernel = self.challenge_kernels.get(challenge_index).ok_or_else(|| {
-            AkitaError::Internal("reduced opening scatter has no challenge kernel".into())
-        })?;
-        let kernel_start = role_subcolumn * self.plan.roles.d_d;
-        add_scaled_kernel(
-            &mut self.e_weights,
-            physical_start,
-            kernel
-                .get(kernel_start..kernel_start + self.plan.roles.d_d)
-                .ok_or_else(|| {
-                    AkitaError::Internal(
-                        "reduced opening challenge kernel does not cover the subcolumn".into(),
-                    )
-                })?,
-            constraint_scale,
-        )?;
+        // A D ring holds one subcolumn or several successive blocks
+        // of this claim. Leave the unused slots of its final unit zero.
+        let d_d = self.plan.roles.d_d;
+        let blocks = self.plan.witness.num_live_blocks;
+        let slots = self
+            .plan
+            .roles
+            .d_unit
+            .slots
+            .min(blocks - challenge_index % blocks);
+        let kernel_start = role_subcolumn * d_d;
+        for slot in 0..slots {
+            let kernel = self.e_kernels.get(challenge_index + slot).ok_or_else(|| {
+                AkitaError::Internal("reduced opening scatter has no challenge kernel".into())
+            })?;
+            let span = d_d.min(kernel.len());
+            add_scaled_kernel(
+                &mut self.e_weights,
+                physical_start + slot * span,
+                kernel
+                    .get(kernel_start..kernel_start + span)
+                    .ok_or_else(|| {
+                        AkitaError::Internal(
+                            "reduced opening challenge kernel does not cover the subcolumn".into(),
+                        )
+                    })?,
+                constraint_scale,
+            )?;
+        }
         add_scaled_kernel(
             &mut self.e_weights,
             physical_start,
@@ -232,7 +246,7 @@ impl<E: Field> EtWeightSink<E> for ReducedEtSink<'_, '_, E> {
 
 struct ReducedZSink<'w, 'a, F, E> {
     weights: LaneWindow<'w, E>,
-    opening_kernels: &'a PositionMultiplierKernels<'a, F, E>,
+    opening_kernels: Option<&'a PositionMultiplierKernels<'a, F, E>>,
     a_setup_kernels: &'a SetupColumnValues<E>,
 }
 
@@ -249,12 +263,15 @@ where
         constraint_scale: E,
         setup_scale: E,
     ) -> Result<(), AkitaError> {
-        self.opening_kernels.add_scaled(
-            &mut self.weights,
-            physical_start,
-            position,
-            constraint_scale,
-        )?;
+        // The packing Stage 2 tensor terms already include the Z multiplier.
+        if let Some(kernels) = self.opening_kernels {
+            kernels.add_scaled(
+                &mut self.weights,
+                physical_start,
+                position,
+                constraint_scale,
+            )?;
+        }
         add_scaled_kernel(
             &mut self.weights,
             physical_start,
@@ -309,17 +326,25 @@ where
         let a_residue_point = ResidueKernelPoint::new(alpha, group_d_a)?;
         let b_residue_point = ResidueKernelPoint::new(alpha, group_plan.roles.d_b)?;
         let d_residue_point = ResidueKernelPoint::new(alpha, group_plan.roles.d_d)?;
-        let OpeningFamily::EvaluationTrace(ring_multiplier_point) = group_source.opening else {
-            return Err(AkitaError::Internal(
-                "reduced relation requires evaluation-trace openings".into(),
-            ));
+        let kernels = |batch: &Challenges, point: &ResidueKernelPoint<E>| {
+            (0..batch.len())
+                .map(|index| sparse_challenge_kernel::<F, E>(batch, index, point))
+                .collect::<Result<Vec<_>, _>>()
         };
-        let total_blocks = challenges.len();
-        let challenge_kernels = {
+        let (challenge_kernels, subring_kernels) = {
             let _span = tracing::info_span!("reduced_challenge_kernels").entered();
-            (0..total_blocks)
-                .map(|index| sparse_challenge_kernel::<F, E>(challenges, index, &a_residue_point))
-                .collect::<Result<Vec<_>, _>>()?
+            let subring = match (group_source.opening, group_plan.opening_method) {
+                (
+                    OpeningFamily::SubringCoefficientPacking(canonical),
+                    OpeningMethod::SubringCoefficientPacking {
+                        challenge_subring_dimension: s,
+                    },
+                ) if s != group_d_a => {
+                    Some(kernels(canonical, &ResidueKernelPoint::new(alpha, s)?)?)
+                }
+                _ => None,
+            };
+            (kernels(challenges, &a_residue_point)?, subring)
         };
         let d_setup_kernels = {
             let _span = tracing::info_span!("reduced_d_setup_kernels").entered();
@@ -356,6 +381,7 @@ where
                         t_weights,
                         plan: group_plan,
                         challenge_kernels: &challenge_kernels,
+                        e_kernels: subring_kernels.as_deref().unwrap_or(&challenge_kernels),
                         d_setup_kernels: &d_setup_kernels,
                         b_setup_kernels: &b_setup_kernels,
                     };
@@ -380,16 +406,20 @@ where
             )?;
         }
         drop(challenge_kernels);
+        drop(subring_kernels);
         drop(d_setup_kernels);
         drop(b_setup_kernels);
 
         let opening_kernels = {
             let _span = tracing::info_span!("reduced_opening_kernels").entered();
-            position_multiplier_kernels::<F, E>(
-                ring_multiplier_point,
-                group_plan.witness.num_positions,
-                &a_residue_point,
-            )?
+            match group_source.opening {
+                OpeningFamily::EvaluationTrace(point) => Some(position_multiplier_kernels::<F, E>(
+                    point,
+                    group_plan.witness.num_positions,
+                    &a_residue_point,
+                )?),
+                OpeningFamily::SubringCoefficientPacking(_) => None,
+            }
         };
         let a_setup_kernels = {
             let _span = tracing::info_span!("reduced_a_setup_kernels").entered();
@@ -408,7 +438,7 @@ where
                 |schedule::ZScatterTask { range, z: weights }| {
                     let mut sink = ReducedZSink {
                         weights,
-                        opening_kernels: &opening_kernels,
+                        opening_kernels: opening_kernels.as_ref(),
                         a_setup_kernels: &a_setup_kernels,
                     };
                     compile_z_position_range(group_plan, &range, &mut sink)

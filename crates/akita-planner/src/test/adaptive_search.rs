@@ -33,6 +33,25 @@ fn materialized_first_direct_setup_capacity(
 }
 
 #[cfg(feature = "catalog-gen")]
+fn assert_reduced_suffix(schedule: &akita_params::FoldSchedule) {
+    let mut reduced = false;
+    for (level, fold) in std::iter::once(&schedule.root)
+        .chain(&schedule.recursive_folds)
+        .enumerate()
+    {
+        let params = &fold.params;
+        reduced |= params.ring_relation_mode.is_reduced_evaluation();
+        if reduced {
+            assert!(params.ring_relation_mode.is_reduced_evaluation());
+            assert!(level >= 2);
+            assert_eq!(params.witness_chunk.num_chunks, 1);
+            assert!(params.setup_prefix().is_none());
+            params.validate_selective_l2_occurrence(level).unwrap();
+        }
+    }
+}
+
+#[cfg(feature = "catalog-gen")]
 fn assert_selected_grinding_edge_parity(
     planned: &PlannedFoldSchedule,
     key: &akita_params::ScheduleLookupKey,
@@ -86,7 +105,7 @@ fn assert_selected_grinding_edge_parity(
             .expect("selected relation geometry");
         let edge = akita_params::transcript_grinding_cost_for_planner_edge(
             &fold.params,
-            akita_params::FoldChallengeCost::new(&fold.params, &layout)
+            akita_params::FoldChallengeCost::new(index, &fold.params, &layout)
                 .expect("selected fold challenge cost"),
             geometry,
             &layout,
@@ -371,11 +390,7 @@ fn fp32_mixed_packing_dimensions_match_unpruned_search() {
         selected.schedule.canonical_descriptor_bytes(),
         unpruned.schedule.canonical_descriptor_bytes(),
     );
-    assert!(selected.schedule.recursive_folds.iter().all(|fold| !fold
-        .params
-        .ring_relation_mode
-        .is_reduced_evaluation()
-        || fold.params.opening_method() == akita_params::OpeningMethod::EvaluationTrace));
+    assert_reduced_suffix(&selected.schedule);
 }
 
 #[test]
@@ -688,20 +703,7 @@ fn adaptive_nv36_minimizes_setup_envelope_before_first_direct_setup() {
     .expect("rank-one-capped nv36 planner");
     let selected_root = &selected.schedule.root.params;
     assert!(domain.candidates().contains(&selected_root.role_dims()));
-    for params in std::iter::once(selected_root).chain(
-        selected
-            .schedule
-            .recursive_folds
-            .iter()
-            .map(|fold| &fold.params),
-    ) {
-        if params.ring_relation_mode.is_reduced_evaluation() {
-            assert_eq!(
-                params.opening_method(),
-                akita_params::OpeningMethod::EvaluationTrace
-            );
-        }
-    }
+    assert_reduced_suffix(&selected.schedule);
     let score = |schedule: &akita_params::PlannedFoldSchedule| {
         let proof_bytes = schedule.estimate.estimated_proof_payload_bytes().unwrap();
         let root_layout = akita_params::ScheduleLookupKey::single(onehot_group(36, 1))
@@ -852,14 +854,8 @@ fn adaptive_search_supports_direct_multi_chunk_policy() {
                     "{profile:?} fold {level} must use subring coefficient packing"
                 );
             }
-            if params.ring_relation_mode.is_reduced_evaluation() {
-                assert_eq!(params.witness_chunk.num_chunks, 1);
-                assert_eq!(
-                    params.opening_method(),
-                    akita_params::OpeningMethod::EvaluationTrace
-                );
-            }
         }
+        assert_reduced_suffix(&schedule.schedule);
         schedule
             .schedule
             .validate_nonterminal_opening_execution(policy.claim_ext_degree)

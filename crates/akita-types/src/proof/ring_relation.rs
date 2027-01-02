@@ -2,7 +2,7 @@
 
 use crate::FpExtEncoding;
 use crate::{embed_ring_subfield_scalar, OpeningFamily, RingMultiplierOpeningPoint, RingVec};
-use akita_challenges::Challenges;
+use akita_challenges::{Challenges, FoldChallengeFamily, PackingChallengeRoute};
 use akita_error::AkitaError;
 use akita_params::layout::opening_layout::OpeningClaimsLayout;
 use akita_params::layout::CommitmentRingDims;
@@ -53,11 +53,20 @@ pub struct CoefficientPackingChallenges {
 impl CoefficientPackingChallenges {
     /// Validate canonical subring challenges and derive their ambient-A embedding once.
     pub fn new(
+        route: PackingChallengeRoute,
         geometry: SubringCoefficientPackingGeometry,
         subring_challenges: Challenges,
     ) -> Result<Self, AkitaError> {
-        let config = geometry.fold_challenge_config();
-        if !subring_challenges.is_sampled_family(geometry.challenge_subring_dimension(), &config) {
+        // At s = 128 a weight check alone cannot distinguish the two routes.
+        let s = geometry.challenge_subring_dimension();
+        let family = FoldChallengeFamily::for_packing_route(s, route)?;
+        if subring_challenges.sampled_rejection() != family.rejection() {
+            return Err(AkitaError::InvalidInput(
+                "packing challenges disagree with their subring or rejection policy".into(),
+            ));
+        }
+        let config = family.config();
+        if !subring_challenges.is_sampled_family(s, &config) {
             validate_packing_challenge_weights(&subring_challenges, &config)?;
         }
         let embedded_a_challenges = subring_challenges.embed_subring_positions(
@@ -453,7 +462,10 @@ impl<F: Field + CanonicalEncoding> RingRelationInstance<F> {
                         group_params.inner_commit_matrix_params().ring_dimension(),
                         challenge_subring_dimension,
                     )?;
-                    if actual != expected {
+                    if actual != expected
+                        || opening.canonical_challenges().sampled_rejection()
+                            != group_params.fold_challenge_family()?.rejection()
+                    {
                         return Err(AkitaError::InvalidSetup(
                             "relation opening geometry disagrees with the schedule".into(),
                         ));

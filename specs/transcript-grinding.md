@@ -221,23 +221,30 @@ group layout determine these counts; neither one group nor one challenge per
 fold can be assumed. The current terminal has one evaluation-trace group and
 one claim, so its challenge count is its number of live blocks.
 
-The two current opening methods are `EvaluationTrace` and
-`SubringCoefficientPacking`. Evaluation trace uses the scheduled challenge
-ring and can use coefficient-Linf or selective-L2 response security. Packing
-samples in its bound challenge subring and requires the Linf route. It also
-has a separate packed consistency polynomial check, with degree at most
-`2s - 1` for challenge-subring dimension `s`. That field-check loss is not a
-sparse-challenge loss.
+Both opening methods support coefficient-Linf and selective-L2 response
+security. For `EvaluationTrace`, the challenge dimension is `s = d_A`. For
+`SubringCoefficientPacking`, `FoldChallengeFamily::for_packing_route` uses
+the bound subring dimension `s` and the A route. Linf selects the production
+family without rejection. L2 selects the certified family and operator-norm
+filter at `s = 64` or `128`. A packing group with an unsupported pair or
+a different stored configuration is invalid.
+
+The packing consistency polynomial has degree at most `2s - 1` with
+quotient lifting and `s - 1` with reduced evaluation. The `RingSwitchAlpha`
+field check covers this loss. It does not change the sparse set size.
 
 The nonterminal prover admits a response only when its coefficients fit the
 balanced interval represented by the scheduled response digit count and base.
-Selective L2 additionally checks the scheduled squared norm and currently
-requires one scalar group. The verifier authenticates these predicates through
-the range and physical-L2 relation checks; it does not trust the prover's
-search. The terminal uses centered response coefficients with a scheduled
-Linf cap, optional L2 cap, and bounded Golomb-Rice encoding, then checks the
-direct A and consistency relations. These bounds constrain accepted responses,
-not the norm of an extracted source after division by a challenge difference.
+For either opening method, selective L2 requires level 3 or later, one group,
+one polynomial across the entire fold, one chunk, no setup prefix, and a fold
+basis of at least 8. The prover also checks the scheduled squared-norm cap.
+The verifier enforces the digit range and, for L2, the physical norm through
+the corresponding relations.
+
+The terminal uses bounded Golomb-Rice encoding for centered coefficients.
+The verifier checks the scheduled Linf or L2 cap and the direct A and
+consistency relations. These bounds constrain accepted responses, not the
+norm of an extracted source after division by a challenge difference.
 
 Let `C[j,g]` be the accepted challenge set. A signed shell in dimension `d`
 with `a` magnitude-one and `b` magnitude-two coefficients has cardinality
@@ -424,7 +431,7 @@ freedom.
 | Source | What it establishes |
 |---|---|
 | `crates/akita-params/src/descriptor_bytes.rs` and `crates/akita-params/src/schedule/descriptor.rs` | Method, group, dimensions, family, and counts bound through the instance descriptor before any group message |
-| `crates/akita-challenges/src/fold_draw.rs` | One fixed-length squeezed message per group, with nothing absorbed; packing rejects operator filtering |
+| `crates/akita-challenges/src/fold_draw.rs` | One fixed-length squeezed message per group, with nothing absorbed. Packing resolves its shell and filter from `(s, route)` through `for_packing_route`. |
 | `crates/akita-challenges/src/sampler/stream.rs` | Slot width, pool size, message length, and the bijective colex decoder |
 | `crates/akita-challenges/src/config.rs` and `sampler/mod.rs` in that crate | Production support ladder, fixed operator policies, runtime certificate containment |
 | `crates/akita-params/src/transcript_grinding/plan.rs` and `crates/akita-params/src/transcript_grinding.rs` | Geometry-derived runs, the per-fold `FoldChallengeWork` price, structural count, response nonce width |

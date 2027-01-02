@@ -19,14 +19,15 @@ where
     F: Field + CanonicalEncoding + AkitaSerialize,
     E: ExtField<F>,
 {
-    let mut group_challenges = Vec::with_capacity(opening_batch.num_groups());
-    for group_index in 0..opening_batch.num_groups() {
-        let group_lp = lp.group_params_geometry(opening_batch, group_index)?;
+    lp.validate_selective_l2_occurrence(level as usize)?;
+    let groups = lp.validated_groups(opening_batch)?;
+    let mut group_challenges = Vec::with_capacity(groups.len());
+    for (group_index, group_lp) in groups.iter().enumerate() {
         let k_g = opening_batch.group_layout(group_index)?.num_polynomials();
         let group = u32::try_from(group_index).map_err(|_| AkitaError::InvalidProof)?;
         let drawn = {
             let mut live = VerifierFoldDraw::new(grinding.state_mut(), level, group);
-            draw_group_fold_challenges::<F, E, _>(&mut live, &group_lp, k_g)?
+            draw_group_fold_challenges::<F, E, _>(&mut live, group_lp, k_g)?
                 .ok_or(AkitaError::InvalidProof)?
         };
         let coordinate_count = group_lp

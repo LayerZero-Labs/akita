@@ -35,7 +35,7 @@ const CURRENT_PROTOCOL: &[&str] = &[
     "fp128_dense final=14:1 commitments=e31d644f319cc37df129d0cb1ba9bc191e657b7913595c27dfb4788c036713b2 proof_len=68821 proof=68ea05b47aec6a7f539db4bdb428b79157eed67925a5bd2cb689f71441a2f127",
     "fp128_onehot final=18:1 commitments=fa674c084bc34e59763b2526da5c12c4266b8d6376a528fa2b46b76682ca3981 proof_len=66233 proof=de7debf7384ab9c100b697b150e61b05997a01f8ca6fe18428197ee807cc930f",
     "fp128_onehot final=16:1;precommitted=14:1 commitments=152c73e0607a7d106c5abc1726adac8ac7b5058f849c514c1073bb44b71a8c0a proof_len=65520 proof=fdd3fbecacaf4ae885f203bc6acb899c0ff575801b05a0bb5652cba0b8b7f867",
-    "fp64_dense final=14:1 commitments=a6cbf724dbd14bde989450eb680f8304e4c9bcab94f43139897624048c41d464 proof_len=61799 proof=247df062d999d5d2dea950737558d6f395137d5bdd97958a4c04c710ea3b67a1",
+    "fp64_dense final=14:1 commitments=a6cbf724dbd14bde989450eb680f8304e4c9bcab94f43139897624048c41d464 proof_len=60689 proof=50809df131bf171229681f1adff7f83ad295bdd9cedb1adecd1d4fb57d9a8d1f",
 ];
 
 const SESSION: &[u8] = b"golden_proof_digests";

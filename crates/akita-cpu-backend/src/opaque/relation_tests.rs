@@ -325,10 +325,12 @@ fn structured_reduced_evaluation(
             instance
                 .group_ambient_a_challenges(0)
                 .expect("ambient challenges"),
-            &instance
-                .group_ring_multiplier_point(0)
-                .expect("ring multiplier")
-                .prepare_functional_multiplier(),
+            &akita_types::OpeningFamily::EvaluationTrace(
+                instance
+                    .group_ring_multiplier_point(0)
+                    .expect("ring multiplier")
+                    .prepare_functional_multiplier(),
+            ),
         )
         .expect("structured reduced evaluation");
     let compression = if params.payload_mode.is_compressed() {

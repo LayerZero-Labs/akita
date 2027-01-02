@@ -186,9 +186,11 @@ fn benchmark_exact_witness_ranking() {
     // parameter-sizing benchmark. Production ranks all allowed layouts.
     let prototype = main.candidates_by_split.iter().flatten().next().unwrap();
     let guide = crate::schedule_params::CandidateLayoutGuide {
-        position_index_bits: prototype.blocks().position_index_bits(),
-        outer_slice_count: prototype.outer_slice_count(),
-        inner_route: crate::schedule_params::CandidateInnerRoute::of(
+        split: Some((
+            prototype.blocks().position_index_bits(),
+            prototype.outer_slice_count(),
+        )),
+        inner_route: akita_challenges::PackingChallengeRoute::from(
             prototype.inner().matrix.security_route(),
         ),
         setup_prefix: None,

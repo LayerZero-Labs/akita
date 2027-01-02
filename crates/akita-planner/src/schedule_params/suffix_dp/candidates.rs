@@ -16,7 +16,7 @@ use crate::{
 use super::{
     derive_fold_candidates, derive_recursive_candidate_views, derive_terminal_candidates,
     dimension_candidates, precommit_openings::packing_precommit_opening_products,
-    suffix_opening_layout, CandidateInnerRoute, CandidateLayoutGuide, FoldCandidatePolicy,
+    suffix_opening_layout, CandidateLayoutGuide, FoldCandidatePolicy, PackingChallengeRoute,
     RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
     SplitBoundPolicy, SuffixCtx, SuffixState,
 };
@@ -133,7 +133,7 @@ fn opening_work_domain(
             continue;
         }
         let constrained_opening = fold_constraint
-            .map(|constraint| guided_opening(policy, constraint))
+            .map(|constraint| guided_opening(policy, state.level, constraint))
             .transpose()?
             .or_else(|| {
                 guide_terminal.and_then(|terminal| {
@@ -142,11 +142,7 @@ fn opening_work_domain(
                         .map(crate::schedule_params::PlannerOpeningCandidate::evaluation_trace)
                 })
             });
-        let packing_domain = if state.topology.relation_phase()
-            == super::RingRelationPhase::ReducedEvaluationSuffix
-        {
-            Vec::new()
-        } else if let Some(opening) = constrained_opening {
+        let packing_domain = if let Some(opening) = constrained_opening {
             opening
                 .is_coefficient_packing()
                 .then_some(opening)
@@ -249,13 +245,42 @@ fn opening_work_domain(
     }
 
     trace_work.extend(packing_work);
+    #[cfg(feature = "test-support")]
+    if let super::RelationModeFilter::ForceFold {
+        level,
+        opening_method,
+        d_a,
+        ..
+    } = ctx.relation_mode_filter
+    {
+        // Every child dimension is bounded by its parent's. Stop before
+        // generating splits that can never reach the requested fold.
+        if state.level <= level {
+            trace_work.retain_mut(|work| {
+                let allowed = if state.level == level {
+                    work.dimensions.d_a() == d_a && work.opening.method() == opening_method
+                } else {
+                    work.dimensions.d_a() >= d_a
+                };
+                if !allowed || !work.purpose.allows_fold() {
+                    return false;
+                }
+                work.purpose = OpeningPurpose::FoldOnly;
+                true
+            });
+        }
+    }
     Ok(trace_work)
 }
 
 fn guided_opening(
     policy: &PlannerPolicy,
+    level: usize,
     constraint: &CommittedGroupParams,
 ) -> Result<crate::schedule_params::PlannerOpeningCandidate, AkitaError> {
+    constraint.validate_selective_l2_occurrence(level)?;
+    // A guided L2 packing fold starts with the same production Linf seed
+    // as an unguided fold. Only the emitted L2 candidate uses the guide's shell.
     let opening = match constraint.opening_method() {
         akita_params::OpeningMethod::EvaluationTrace => {
             crate::schedule_params::PlannerOpeningCandidate::evaluation_trace(
@@ -273,11 +298,6 @@ fn guided_opening(
             AkitaError::InvalidSetup("adapted opening is outside the current packing domain".into())
         })?,
     };
-    if opening.challenge_config() != constraint.fold_challenge_config() {
-        return Err(AkitaError::InvalidSetup(
-            "adapted opening challenge does not match its main-row guide".into(),
-        ));
-    }
     opening.validate_for(policy.claim_ext_degree, constraint.role_dims())?;
     Ok(opening)
 }
@@ -295,18 +315,13 @@ fn root_candidate_matches_constraint(
         && candidate.open_matrix.sis_table_key() == constraint.open_matrix.sis_table_key()
 }
 
-fn inner_route_kind_matches(
-    candidate: akita_params::InnerCommitSecurityRoute,
-    guide: akita_params::InnerCommitSecurityRoute,
-) -> bool {
-    CandidateInnerRoute::of(candidate) == CandidateInnerRoute::of(guide)
-}
-
 fn candidate_layout_guide(guide: &CommittedGroupParams) -> CandidateLayoutGuide {
     CandidateLayoutGuide {
-        position_index_bits: guide.blocks().position_index_bits(),
-        outer_slice_count: guide.outer_slice_count(),
-        inner_route: CandidateInnerRoute::of(guide.inner().matrix.security_route()),
+        split: Some((
+            guide.blocks().position_index_bits(),
+            guide.outer_slice_count(),
+        )),
+        inner_route: PackingChallengeRoute::from(guide.inner().matrix.security_route()),
         setup_prefix: guide.setup_prefix().map(|prefix| SetupPrefixLayoutGuide {
             log_basis_inner: prefix.profile.inner.digits.log_basis,
             position_index_bits: prefix.profile.blocks.position_index_bits(),
@@ -355,10 +370,8 @@ fn recursive_candidate_matches_guide(
         && candidate.open().digits.log_basis == guide.open().digits.log_basis
         && candidate.blocks().positions_per_block == guide.blocks().positions_per_block
         && candidate.outer_slice_count() == guide.outer_slice_count()
-        && inner_route_kind_matches(
-            candidate.inner().matrix.security_route(),
-            guide.inner().matrix.security_route(),
-        )
+        && PackingChallengeRoute::from(candidate.inner().matrix.security_route())
+            == PackingChallengeRoute::from(guide.inner().matrix.security_route())
         && setup_prefix_structure_matches(candidate.setup_prefix(), guide.setup_prefix())
 }
 
@@ -477,7 +490,7 @@ impl<'a> CandidateDomain<'a> {
                     allowed_max_open_basis,
                 )
             };
-        let opening_work = opening_work_domain(
+        let mut opening_work = opening_work_domain(
             ctx,
             state,
             root_level_key,
@@ -493,6 +506,33 @@ impl<'a> CandidateDomain<'a> {
         } else {
             FoldCandidatePolicy::Best
         };
+
+        // After the adaptive prefix both methods use the same fold search
+        // for each topology, including the same selective L2 seeds.
+        if policy.claim_ext_degree == 1
+            && state.level >= policy.ring_dimension_schedule.num_search_levels
+        {
+            let traces =
+                opening_work.partition_point(|work| !work.opening.is_coefficient_packing());
+            for index in (traces..opening_work.len()).rev() {
+                let packing = &opening_work[index];
+                let d_a = packing.dimensions.d_a();
+                // Full-ring packing over the base field has the same source,
+                // widths, grinding costs and child state as a matching trace.
+                // Trace wins the descriptor tie. Check actual fold admission
+                // after guides and forced openings have restricted the domain.
+                if packing.opening.challenge_dimension(d_a) == d_a
+                    && opening_work[..traces].iter().any(|trace| {
+                        trace.purpose.allows_fold()
+                            && trace.dimensions == packing.dimensions
+                            && trace.opening.challenge_config()
+                                == packing.opening.challenge_config()
+                    })
+                {
+                    opening_work.remove(index);
+                }
+            }
+        }
 
         Ok(Self {
             root_level_key,
@@ -536,14 +576,29 @@ impl<'a> CandidateDomain<'a> {
                     }
                     let guide = self.guide_fold.map(candidate_layout_guide).or_else(|| {
                         self.guide_terminal.map(|guide| CandidateLayoutGuide {
-                            position_index_bits: guide.blocks.position_index_bits(),
-                            outer_slice_count: akita_params::CommitmentSliceCount::ONE,
-                            inner_route: CandidateInnerRoute::of(
+                            split: Some((
+                                guide.blocks.position_index_bits(),
+                                akita_params::CommitmentSliceCount::ONE,
+                            )),
+                            inner_route: PackingChallengeRoute::from(
                                 guide.inner.matrix.security_route(),
                             ),
                             setup_prefix: None,
                         })
                     });
+                    #[cfg(feature = "test-support")]
+                    let guide = match ctx.relation_mode_filter {
+                        super::RelationModeFilter::ForceFold { level, route, .. }
+                            if level == state.level =>
+                        {
+                            Some(CandidateLayoutGuide {
+                                split: None,
+                                inner_route: route,
+                                setup_prefix: None,
+                            })
+                        }
+                        _ => guide,
+                    };
                     let request = RecursiveCandidateRequest {
                         input_chunks: state.input_chunks.map(|chunks| **chunks),
                         policy,
@@ -756,7 +811,116 @@ mod tests {
     }
 
     #[test]
-    fn opening_domain_requires_packing_prefix_then_keeps_both_methods_until_cutover() {
+    fn guided_reduced_packing_uses_a_production_seed_and_checks_the_l2_occurrence() {
+        use crate::schedule_params::{
+            PlannerOpeningCandidate, RelationSearchDomain, RelationTraversalOrder,
+        };
+        use akita_config::{policy_of, proof_optimized::fp128::OneHot, RecursiveCommitmentConfig};
+        use akita_params::{InnerCommitSecurityRoute, RingRelationMode};
+
+        let policy = policy_of::<RecursiveCommitmentConfig<OneHot>>(
+            akita_params::ChunkedWitnessCfg::default_non_chunked(),
+        );
+        let dimensions = CommitmentRingDims {
+            inner: 128,
+            outer: 64,
+            opening: 64,
+        };
+        let opening =
+            PlannerOpeningCandidate::coefficient_packing(policy.claim_ext_degree, dimensions, 64)
+                .unwrap()
+                .unwrap();
+        let moment = crate::response_model::SourceMomentEstimate::new(1_000_000).unwrap();
+        let request = RecursiveCandidateRequest {
+            input_chunks: None,
+            policy: &policy,
+            payload_mode: akita_params::CommitmentPayloadMode::Compressed,
+            opening,
+            dimensions,
+            current_witness_len: 948_672,
+            source: crate::InnerBasisSource::BalancedDigits { log_basis: 4 },
+            log_basis_inner: 4,
+            log_basis_open: 4,
+            fold_level: 3,
+            source_moment: Some(moment),
+            relation_traversal_order: RelationTraversalOrder::Canonical,
+            guide: Some(CandidateLayoutGuide {
+                split: None,
+                inner_route: PackingChallengeRoute::L2,
+                setup_prefix: None,
+            }),
+        };
+        for retention in [
+            FoldCandidatePolicy::Best,
+            FoldCandidatePolicy::Frontier(SplitBoundPolicy::Enabled),
+        ] {
+            let candidates = derive_fold_candidates(
+                request,
+                RecursiveFoldWork::direct(RelationSearchDomain::ReducedOnly),
+                retention,
+            )
+            .unwrap();
+            let (params, table_key, response_l2_sq_cap) = candidates
+                .into_iter()
+                .find_map(|(params, _)| match params.inner().matrix.security_route() {
+                    InnerCommitSecurityRoute::L2 {
+                        table_key,
+                        response_l2_sq_cap,
+                        ..
+                    } => Some((params, table_key, response_l2_sq_cap)),
+                    InnerCommitSecurityRoute::Linf(_) => None,
+                })
+                .expect("guided L2 packing fold");
+            assert_eq!(
+                params.ring_relation_mode,
+                RingRelationMode::ReducedEvaluation
+            );
+            assert_eq!(guided_opening(&policy, 3, &params).unwrap(), opening);
+            assert_eq!(table_key.ring_dimension, 128);
+            assert_eq!(Some(response_l2_sq_cap), moment.response_l2_sq_cap(75));
+            assert!(guided_opening(&policy, 2, &params).is_err());
+            for edit in [
+                "family",
+                "groups",
+                "polynomials",
+                "chunks",
+                "prefix",
+                "basis",
+            ] {
+                let mut invalid = params.clone();
+                match edit {
+                    "family" => {
+                        invalid.own_group_mut().opening.fold_challenge_config =
+                            opening.challenge_config()
+                    }
+                    "groups" => invalid
+                        .insert_precommitted_group(*params.own_group())
+                        .unwrap(),
+                    "polynomials" => {
+                        invalid.own_group_mut().profile.group =
+                            PolynomialGroupLayout::new(params.group().num_vars(), 2)
+                    }
+                    "chunks" => invalid.witness_chunk.num_chunks = 2,
+                    "prefix" => invalid
+                        .set_setup_prefix(Some(akita_params::scheduled_setup_prefix(
+                            64,
+                            *params.own_group(),
+                        )))
+                        .unwrap(),
+                    "basis" => invalid.own_group_mut().opening.log_basis_open = 2,
+                    _ => unreachable!(),
+                }
+                assert!(guided_opening(&policy, 3, &invalid).is_err(), "{edit}");
+            }
+        }
+    }
+
+    #[test]
+    fn opening_domain_requires_packing_prefix_then_prunes_full_ring_packing_to_its_trace_twin() {
+        use super::super::{
+            search::{process_candidate_batch, OpeningSearch},
+            ProjectedFrontier, QuerySearch, RingRelationPhase, ScheduleMemo, SuffixTopology,
+        };
         use akita_config::{policy_of, proof_optimized::fp128::OneHot, CommitmentConfig};
 
         let policy = policy_of::<OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
@@ -777,23 +941,24 @@ mod tests {
             relation_traversal_order: super::super::RelationTraversalOrder::Canonical,
             relation_mode_filter: super::super::RelationModeFilter::All,
         };
+        let state_at = |level, relation_phase| SuffixState {
+            input_chunks: None,
+            level,
+            current_witness_len: 16_384,
+            current_lb: 3,
+            source_moment: None,
+            dimension_ceiling: CommitmentRingDims::uniform(64),
+            topology: SuffixTopology::Direct {
+                payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
+                relation_phase,
+            },
+        };
         for level in [0, 1, 2, 3] {
             for relation_phase in [
-                super::super::RingRelationPhase::QuotientPrefix,
-                super::super::RingRelationPhase::ReducedEvaluationSuffix,
+                RingRelationPhase::QuotientPrefix,
+                RingRelationPhase::ReducedEvaluationSuffix,
             ] {
-                let state = SuffixState {
-                    input_chunks: None,
-                    level,
-                    current_witness_len: 16_384,
-                    current_lb: 3,
-                    source_moment: None,
-                    dimension_ceiling: CommitmentRingDims::uniform(64),
-                    topology: super::super::SuffixTopology::Direct {
-                        payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
-                        relation_phase,
-                    },
-                };
+                let state = state_at(level, relation_phase);
                 let work = opening_work_domain(
                     &ctx,
                     state,
@@ -807,16 +972,129 @@ mod tests {
                 assert_eq!(
                     work.iter()
                         .any(|work| !work.opening.is_coefficient_packing()
-                            && work.purpose != OpeningPurpose::TerminalOnly),
+                            && work.purpose.allows_fold()),
                     level >= 2
                 );
-                assert_eq!(
-                    work.iter()
-                        .any(|work| work.opening.is_coefficient_packing()),
-                    relation_phase == super::super::RingRelationPhase::QuotientPrefix,
+                assert!(
+                    work.iter().any(|work| work.opening.is_coefficient_packing()
+                        && work.purpose == OpeningPurpose::FoldOnly),
                     "single-chunk fold {level} in {relation_phase:?}",
+                );
+                let domain = CandidateDomain::prepare(&ctx, state).unwrap();
+                assert_eq!(
+                    domain
+                        .opening_work
+                        .iter()
+                        .any(|w| w.opening.is_coefficient_packing()),
+                    level < 2,
+                    "packing at level {level} in {relation_phase:?}",
                 );
             }
         }
+
+        // The preceding test uses the same level-3 witness length and source moment.
+        // The search rejects recursive states without a source moment.
+        let state = SuffixState {
+            current_witness_len: 948_672,
+            current_lb: 4,
+            source_moment: crate::response_model::SourceMomentEstimate::new(1_000_000),
+            ..state_at(3, RingRelationPhase::QuotientPrefix)
+        };
+        let trace_domain = CandidateDomain::prepare(&ctx, state).unwrap();
+        assert!(!trace_domain
+            .opening_work
+            .iter()
+            .any(|w| w.opening.is_coefficient_packing()));
+
+        // Changing only the trace challenge keeps the original packing work available.
+        let different_trace = SuffixCtx {
+            ring_challenge_config: &|_| Ok(akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG),
+            ..ctx
+        };
+        let mut packing_domain = CandidateDomain::prepare(&different_trace, state).unwrap();
+        let work = &mut packing_domain.opening_work;
+        let packing_work = work
+            .iter()
+            .find(|w| w.opening.is_coefficient_packing())
+            .expect("different challenges must keep packing");
+        assert!(work.iter().any(|w| !w.opening.is_coefficient_packing()
+            && w.dimensions == packing_work.dimensions
+            && w.purpose.allows_fold()));
+        work.retain(|w| w.opening.is_coefficient_packing());
+        assert_eq!(work.len(), 1);
+
+        let folds = |domain: &CandidateDomain<'_>| {
+            domain
+                .generate_recursive_for_opening_basis(
+                    &ctx,
+                    state,
+                    state.current_lb,
+                    &mut SetupPrefixSearchCache::default(),
+                )
+                .unwrap()
+                .folds
+        };
+        let mut trace_folds = folds(&trace_domain);
+        let packing_folds = folds(&packing_domain);
+        assert!(!packing_folds.is_empty());
+
+        let mut memo = ScheduleMemo::new();
+        let mut price = |domain: &CandidateDomain<'_>, raw| {
+            let mut frontier = ProjectedFrontier::new(state.topology);
+            process_candidate_batch(
+                &ctx,
+                &mut memo,
+                OpeningSearch {
+                    state,
+                    depth: state.level,
+                    open_log_basis: state.current_lb,
+                    opening_layout: &domain.opening_layout,
+                    guide_scope: None,
+                    query_search: &QuerySearch::Unconstrained,
+                },
+                None,
+                GeneratedCandidates {
+                    terminal: Vec::new(),
+                    folds: vec![raw],
+                },
+                &mut frontier,
+            )
+            .unwrap();
+            assert_eq!(frontier.candidate_count(), 1);
+            let (parent, choices) = frontier.by_parent_cost.pop_first().unwrap();
+            let winner = choices.into_payload_candidates().pop().unwrap();
+            (
+                (parent, winner.metrics(), winner.folds.len()),
+                winner.descriptor_bytes(None).unwrap(),
+            )
+        };
+        let mut saw_l2 = false;
+        for packing in packing_folds {
+            assert_eq!(
+                packing.params.opening_method(),
+                akita_params::OpeningMethod::SubringCoefficientPacking {
+                    challenge_subring_dimension: packing.params.role_dims().d_a(),
+                }
+            );
+            // Match by all other parameters, independently of generation order.
+            let mut twin = packing.params.clone();
+            twin.own_group_mut().opening.opening_method =
+                akita_params::OpeningMethod::EvaluationTrace;
+            let index = trace_folds
+                .iter()
+                .position(|fold| fold.params == twin)
+                .expect("matching trace fold");
+            let trace = trace_folds.swap_remove(index);
+            saw_l2 |= matches!(
+                packing.params.inner().matrix.security_route(),
+                akita_params::InnerCommitSecurityRoute::L2 { .. }
+            );
+            let (trace_price, trace_descriptor) = price(&trace_domain, trace);
+            let (packing_price, packing_descriptor) = price(&packing_domain, packing);
+            assert_eq!(trace_price, packing_price);
+            // The parent frontier sees the same order because both positions use the same fold bytes.
+            assert!(trace_descriptor < packing_descriptor);
+        }
+        assert!(saw_l2, "expected a selective L2 pair");
     }
 }

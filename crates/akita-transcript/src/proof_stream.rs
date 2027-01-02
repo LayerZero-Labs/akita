@@ -36,7 +36,8 @@ pub use private::{
 /// Version 9 adds one private collapse message and one grinded challenge
 /// before the opening payload of each extension-field packing fold.
 /// It admits every registered packing subring whose dimension divides
-/// the A ring dimension, for every extension degree.
+/// the A ring dimension, for every extension degree. Packing folds also
+/// support reduced evaluation and selective L2 challenges.
 /// It preserves the following encoding rules.
 ///
 /// - **The challenge codec.** Jolt's pooled rejection codec, within total

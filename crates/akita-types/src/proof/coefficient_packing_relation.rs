@@ -215,7 +215,8 @@ pub struct PackingBranch<E> {
     pub block_point: Vec<E>,
     pub packing_point: Vec<E>,
     pub position_point: Vec<E>,
-    pub z_coefficient: E,
+    /// Gamma_d on the high bits of j, with the remaining bits weighted by alpha powers.
+    pub z_gamma: Vec<E>,
 }
 
 impl<E: Field> PackingBranch<E> {
@@ -224,6 +225,7 @@ impl<E: Field> PackingBranch<E> {
         gamma: &[E],
         kappa: &[E],
         alpha_powers: &[E],
+        reduced: bool,
     ) -> Result<Vec<Self>, AkitaError>
     where
         E: FpExtEncoding<F>,
@@ -239,18 +241,18 @@ impl<E: Field> PackingBranch<E> {
                 block_point: point.block_point().to_vec(),
                 packing_point: point.packing_point().to_vec(),
                 position_point: point.position_point().to_vec(),
-                z_coefficient: E::one(),
+                z_gamma: vec![E::one()],
             }]);
         }
         let maps = crate::GaloisCollapse::<F, E>::new(tail.len())?;
-        let z = maps.z_coefficients(kappa, alpha_powers)?;
+        let z = maps.z_coefficients(kappa, alpha_powers, reduced)?;
         let omega = maps.omega_branches(&tail)?;
         Ok(omega
             .into_iter()
             .zip(z)
             .zip(kappa)
             .enumerate()
-            .map(|(r, ((omega, z_coefficient), &weight))| {
+            .map(|(r, ((omega, z_gamma), &weight))| {
                 let forward = |&x: &E| maps.frobenius(x, r);
                 Self {
                     omega,
@@ -265,7 +267,7 @@ impl<E: Field> PackingBranch<E> {
                         .collect(),
                     packing_point: point.packing_point().iter().map(forward).collect(),
                     position_point: point.position_point().iter().map(forward).collect(),
-                    z_coefficient,
+                    z_gamma,
                 }
             })
             .collect())
@@ -551,11 +553,13 @@ where
         .relation_coefficient_block_len();
     let physical_field_len = inputs.relation_plan.digit_witness_domain().live_len();
     let alpha_powers = scalar_powers(inputs.alpha, s);
+    let quotient_depth = inputs.relation_plan.witness_layout().quotient_depth();
     let branches = PackingBranch::prepare::<F>(
         inputs.prepared_point,
         group_claim_coefficients,
         inputs.kappa,
         &alpha_powers,
+        quotient_depth.is_none(),
     )?;
     let opening_gadget = gadget_row_scalars::<F>(
         group_params.num_digits_open(),
@@ -565,27 +569,19 @@ where
     .map(E::lift_base)
     .collect::<Vec<_>>();
 
-    let quotient_gadget = gadget_row_scalars::<F>(
-        r_decomp_levels::<F>(inputs.level_params.open().digits.log_basis),
-        inputs.level_params.open().digits.log_basis,
-    )
-    .into_iter()
-    .map(E::lift_base)
-    .collect::<Vec<_>>();
-    let quotient_depth = inputs
-        .relation_plan
-        .witness_layout()
-        .quotient_depth()
-        .ok_or_else(|| {
-            AkitaError::InvalidSetup(
-                "coefficient packing requires a quotient-lift witness layout".into(),
-            )
-        })?;
-    if quotient_gadget.len() != quotient_depth {
-        return Err(AkitaError::InvalidSetup(
-            "packing quotient depth disagrees with witness layout".into(),
-        ));
-    }
+    let quotient_gadget = if let Some(depth) = quotient_depth {
+        if depth != r_decomp_levels::<F>(inputs.level_params.open().digits.log_basis) {
+            return Err(AkitaError::InvalidSetup(
+                "packing quotient depth disagrees with witness layout".into(),
+            ));
+        }
+        gadget_row_scalars::<F>(depth, inputs.level_params.open().digits.log_basis)
+            .into_iter()
+            .map(E::lift_base)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let denominator =
         alpha_powers.last().copied().ok_or_else(|| {
             AkitaError::Internal("packing modulus alpha power table is empty".into())
@@ -640,6 +636,9 @@ where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + FpExtEncoding<F>,
 {
+    let quotient_row = group.quotient_row.as_ref().ok_or_else(|| {
+        AkitaError::InvalidSetup("packing events require a quotient-lift relation".into())
+    })?;
     let challenge_alpha_values = {
         let _span = tracing::info_span!("coefficient_packing_challenge_evaluations").entered();
         group
@@ -709,7 +708,7 @@ where
         }
     }
     for (digit, &gadget) in group.quotient_gadget.iter().enumerate() {
-        let physical_start = group.quotient_row.coefficient_index(digit, 0, 0)?;
+        let physical_start = quotient_row.coefficient_index(digit, 0, 0)?;
         push_event(
             &mut events,
             physical_start,
@@ -768,8 +767,7 @@ where
         .witness_layout()
         .r_rows()
         .get(consistency_row)
-        .ok_or_else(|| AkitaError::Internal("packing consistency quotient row is missing".into()))?
-        .clone();
+        .cloned();
     Ok(CoefficientPackingGroupSemantics {
         canonical_challenges: canonical_challenges.clone(),
         quotient_row,

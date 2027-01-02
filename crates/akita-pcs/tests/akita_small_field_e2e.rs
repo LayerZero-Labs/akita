@@ -50,6 +50,8 @@
 #![allow(missing_docs)]
 
 use crate::common;
+#[path = "small_field_drivers/packing_folds.rs"]
+mod packing_folds;
 #[path = "small_field_drivers/reduced_eor.rs"]
 mod reduced_eor;
 #[path = "small_field_drivers/mod.rs"]
@@ -127,7 +129,7 @@ macro_rules! small_field_test {
                         load_workspace_scheme(akita_params::ChunkedWitnessCfg::default_non_chunked()).unwrap(),
                         nv, &poly, point.clone(), expected, label, stringify!($name),
                     );
-                    $($check(&roundtrip, label, stringify!($name));)?
+                    $($check(&roundtrip, &poly, label, stringify!($name));)?
                     drop(roundtrip);
                     single_group_roundtrip::<$cfg, _>(
                         akita_pcs::AkitaCommitmentScheme::new(two_chunk_catalog(nv)), nv, &poly, point, expected, label, stringify!($name),

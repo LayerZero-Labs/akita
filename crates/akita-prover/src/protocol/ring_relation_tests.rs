@@ -81,7 +81,12 @@ fn fixture() -> (
     .unwrap();
     let relation = RingRelationInstance::new(
         vec![RingRelationGroupOpening::coefficient_packing(
-            akita_types::CoefficientPackingChallenges::new(geometry, challenges).unwrap(),
+            akita_types::CoefficientPackingChallenges::new(
+                akita_challenges::PackingChallengeRoute::Linf,
+                geometry,
+                challenges,
+            )
+            .unwrap(),
         )],
         <E as ExtField<F>>::DEGREE,
         opening_batch.clone(),

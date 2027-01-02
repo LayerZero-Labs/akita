@@ -139,7 +139,12 @@ where
     let challenges =
         Challenges::from_sparse(sparse, prepared_point.num_live_blocks(), num_claims).unwrap();
     let group_opening = RingRelationGroupOpening::coefficient_packing(
-        CoefficientPackingChallenges::new(geometry, challenges).unwrap(),
+        CoefficientPackingChallenges::new(
+            akita_challenges::PackingChallengeRoute::Linf,
+            geometry,
+            challenges,
+        )
+        .unwrap(),
     );
     let gamma = (0..num_claims)
         .map(|claim| Base::from_u64((claim + 3) as u64))
@@ -300,10 +305,20 @@ pub fn coefficient_packing_multigroup_fixture<F: Field + CanonicalEncoding, E: F
     let geometry = SubringCoefficientPackingGeometry::try_new(E::DEGREE, 256, 64).unwrap();
     let openings = vec![
         RingRelationGroupOpening::coefficient_packing(
-            CoefficientPackingChallenges::new(geometry, make_challenges(1)).unwrap(),
+            CoefficientPackingChallenges::new(
+                akita_challenges::PackingChallengeRoute::Linf,
+                geometry,
+                make_challenges(1),
+            )
+            .unwrap(),
         ),
         RingRelationGroupOpening::coefficient_packing(
-            CoefficientPackingChallenges::new(geometry, make_challenges(2)).unwrap(),
+            CoefficientPackingChallenges::new(
+                akita_challenges::PackingChallengeRoute::Linf,
+                geometry,
+                make_challenges(2),
+            )
+            .unwrap(),
         ),
     ];
     let total_claims = opening_batch.num_total_polynomials();
@@ -385,7 +400,105 @@ impl<F: Field, E: FpExtEncoding<F>> CoefficientPackingFixture<F, E> {
     }
 }
 
+impl<F: Field + CanonicalEncoding, E: FpExtEncoding<F>> CoefficientPackingFixture<F, E> {
+    /// Select only the consistency row. Three blocks exercise the last
+    /// partially filled unit when D packs two blocks into a ring.
+    pub fn reduced_cases(
+        profile: SisModulusProfileId,
+    ) -> impl Iterator<Item = (Self, crate::AkitaExpandedSetup<F>, E)> {
+        [
+            (64, 64usize, 64),
+            (64, 128, 128),
+            (128, 128, 64),
+            (128, 256, 64),
+        ]
+        .into_iter()
+        .map(move |(s, d_a, d_d)| {
+            let vars = d_a.ilog2() as usize + 3;
+            let mut case =
+                coefficient_packing_fixture::<F, E>(profile, d_a, d_d, s, 5, 2, vars, 1, 1);
+            // Recompute the B width now that the fixture uses d_B = 64.
+            case.params = case.params.with_decomp(2, 5, 2, 2, 2).unwrap();
+            case.params.ring_relation_mode = akita_params::RingRelationMode::ReducedEvaluation;
+            let layout = case.relation.segment_layout(&case.params, None).unwrap();
+            let geometry = case.relation_plan.relation_witness_geometry().clone();
+            let address =
+                RelationAddressGeometry::for_relation(&geometry, d_d, layout.live_coeff_len())
+                    .unwrap();
+            case.relation_plan = RelationRangeImagePlan::new(
+                geometry,
+                address,
+                DigitRangePlan::new(4).unwrap(),
+                layout,
+                &case.opening_batch,
+            )
+            .unwrap();
+            let row = case.relation_plan.consistency_row_index(0).unwrap();
+            for (bit, value) in case.tau1.iter_mut().enumerate() {
+                *value = E::from_bool((row >> bit) & 1 != 0);
+            }
+            let sample =
+                |seed: usize| E::from_base_fn(|i| F::from_u64((seed * 7 + 5 * i + 3) as u64));
+            case.prepared_point = PreparedSubringCoefficientPackingPoint::new(
+                case.prepared_point.geometry(),
+                BasisMode::Lagrange,
+                5,
+                2,
+                vars,
+                &(0..vars).map(sample).collect::<Vec<_>>(),
+            )
+            .unwrap();
+            let num_field_elements = 1 << 15;
+            let setup = crate::AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+                crate::AkitaSetupDescriptor {
+                    max_num_vars: vars,
+                    max_num_batched_polys: 1,
+                    num_field_elements,
+                    setup_seed: [0u8; 32].into(),
+                },
+                akita_params::FlatMatrix::from_flat_data(vec![F::zero(); num_field_elements]),
+            );
+            (case, setup, sample(23))
+        })
+    }
+}
+
 impl<E: Field> super::CoefficientPackingGroupSemantics<'_, E> {
+    /// Dense consistency weights on the partial-opening digits in the subring.
+    pub fn dense_reduced_e<F: Field>(&self, alpha: E) -> Vec<E>
+    where
+        E: FpExtEncoding<F>,
+    {
+        let mut e = vec![E::zero(); self.physical_field_len()];
+        let s = self.geometry().challenge_subring_dimension();
+        let count = self.canonical_challenges.num_live_blocks_per_claim();
+        for (index, challenge) in self.canonical_challenges.as_slice().iter().enumerate() {
+            let mut c = vec![F::zero(); s];
+            for (&i, &value) in challenge.positions.iter().zip(&challenge.coeffs) {
+                c[i as usize] = F::from_i64(i64::from(value));
+            }
+            let kernel = crate::galois_collapse::reference::reduced_kernel(&c, alpha);
+            for (digit, &gadget) in self.opening_gadget().iter().enumerate() {
+                for (j, &weight) in kernel.iter().enumerate() {
+                    let address = self.witness_units()[0]
+                        .e_coefficient_index(
+                            self.d_d(),
+                            self.group_claim_range().len(),
+                            self.num_digits_open(),
+                            index / count,
+                            index % count,
+                            j / self.d_d(),
+                            digit,
+                            j % self.d_d(),
+                        )
+                        .unwrap();
+                    e[address] = self.consistency_weight() * gadget * weight;
+                }
+            }
+        }
+        e
+    }
+
     /// Materialize independent scalar and Z weights over the live witness.
     /// The reference weights depend only on the point and the transcript,
     /// so the dense source and fold challenges can both be zero.
@@ -400,6 +513,17 @@ impl<E: Field> super::CoefficientPackingGroupSemantics<'_, E> {
         let s = geometry.challenge_subring_dimension();
         let blocks = point.num_live_blocks().next_power_of_two();
         let claims = self.group_claim_coefficients();
+        let lifted = |weights: Vec<E>| {
+            weights
+                .into_iter()
+                .map(|weight| {
+                    self.alpha_powers()
+                        .iter()
+                        .map(|&power| weight * power)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
         let (scalar, z) = if E::DEGREE == 1 {
             let tables = crate::SubringCoefficientPackingTables::new(point.clone()).unwrap();
             let mut scalar = Vec::new();
@@ -423,7 +547,7 @@ impl<E: Field> super::CoefficientPackingGroupSemantics<'_, E> {
             for &x in tables.position_weights() {
                 z.extend(tables.packing_weights().iter().map(|&w| x * w));
             }
-            (scalar, z)
+            (scalar, lifted(z))
         } else {
             let input = Group {
                 point: [
@@ -448,7 +572,12 @@ impl<E: Field> super::CoefficientPackingGroupSemantics<'_, E> {
             )
             .unwrap();
             let result = reference.groups.pop().unwrap();
-            (result.scalar_weights, result.w_z)
+            let kernels = if self.quotient_row.is_none() {
+                result.reduced_z_kernels(alpha).unwrap()
+            } else {
+                lifted(result.w_z)
+            };
+            (result.scalar_weights, kernels)
         };
         let mut direct = vec![E::zero(); self.physical_field_len()];
         let mut packing_z = vec![E::zero(); self.physical_field_len()];
@@ -474,7 +603,7 @@ impl<E: Field> super::CoefficientPackingGroupSemantics<'_, E> {
                     }
                 }
             }
-            for (xa, &weight) in z.iter().enumerate() {
+            for (xa, kernel) in z.iter().enumerate() {
                 for (inner, &w) in self.witness_gadget().iter().enumerate() {
                     for (fold, &f) in self.fold_gadget().iter().enumerate() {
                         let base = unit
@@ -489,9 +618,9 @@ impl<E: Field> super::CoefficientPackingGroupSemantics<'_, E> {
                                 0,
                             )
                             .unwrap();
-                        for (j, &power) in self.alpha_powers().iter().enumerate() {
+                        for (j, &weight) in kernel.iter().enumerate() {
                             packing_z[base + xa % rho + rho * j] =
-                                -(self.consistency_weight() * weight * w * f * power);
+                                -(self.consistency_weight() * weight * w * f);
                         }
                     }
                 }

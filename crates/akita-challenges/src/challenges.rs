@@ -39,6 +39,8 @@ pub struct Challenges {
     num_claims: usize,
     // Only the private sampler or an injective embedding may set this cache.
     sampled_family: Option<(usize, SparseChallengeConfig)>,
+    // D128 has the same shell on both routes. The filter is part of provenance.
+    sampled_rejection: Option<crate::OperatorNormRejection>,
     embedding_stride: usize,
     materialized: Arc<OnceLock<Vec<SparseChallenge>>>,
 }
@@ -69,9 +71,11 @@ impl Challenges {
         claims: usize,
         ring_d: usize,
         config: SparseChallengeConfig,
+        rejection: Option<crate::OperatorNormRejection>,
     ) -> Result<Self, AkitaError> {
         let mut result = Self::from_sparse(challenges, blocks, claims)?;
         result.sampled_family = Some((ring_d, config));
+        result.sampled_rejection = rejection;
         Ok(result)
     }
 
@@ -95,6 +99,7 @@ impl Challenges {
                     count_pm2: 10,
                 },
             )),
+            sampled_rejection: None,
             embedding_stride: 1,
             materialized: Arc::new(OnceLock::new()),
         })
@@ -106,6 +111,11 @@ impl Challenges {
         self.sampled_family
             .as_ref()
             .is_some_and(|(d, c)| *d == ring_d && c == config)
+    }
+
+    /// Filter applied by the authenticated sampler, if any.
+    pub const fn sampled_rejection(&self) -> Option<crate::OperatorNormRejection> {
+        self.sampled_rejection
     }
 
     /// Construct challenges from a sampled vector and its claim/block layout.
@@ -132,6 +142,7 @@ impl Challenges {
             num_live_blocks_per_claim,
             num_claims,
             sampled_family: None,
+            sampled_rejection: None,
             embedding_stride: 1,
             materialized: Arc::new(OnceLock::new()),
         })
@@ -518,6 +529,7 @@ impl Challenges {
                     .sampled_family
                     .as_ref()
                     .map(|(_, config)| (ambient_ring_dimension, *config)),
+                sampled_rejection: self.sampled_rejection,
                 embedding_stride: stride,
                 materialized: Arc::new(OnceLock::new()),
             });
@@ -573,6 +585,7 @@ impl Challenges {
         let mut result =
             Self::from_sparse(embedded, self.num_live_blocks_per_claim, self.num_claims)?;
         if sampled {
+            result.sampled_rejection = self.sampled_rejection;
             result.sampled_family = self
                 .sampled_family
                 .as_ref()
@@ -682,7 +695,7 @@ mod sampled_family_tests {
         };
         let values = super::sampled_values::decode(83, 512, 2, &config);
         let plain = Challenges::from_sparse(values.clone(), 1, 2).unwrap();
-        let sampled = Challenges::from_sampled(values, 1, 2, 512, config).unwrap();
+        let sampled = Challenges::from_sampled(values, 1, 2, 512, config, None).unwrap();
         assert_eq!(plain, sampled);
         assert!(!plain.is_sampled_family(512, &config));
         assert!(sampled.is_sampled_family(512, &config));
@@ -729,7 +742,7 @@ mod signed_evaluation_tests {
             count_pm2: 10,
         };
         let values = super::sampled_values::decode(42, 64, 16, &config);
-        let sampled = Challenges::from_sampled(values, 1, 16, 64, config).unwrap();
+        let sampled = Challenges::from_sampled(values, 1, 16, 64, config, None).unwrap();
         for stride in [1, 4] {
             let batch = sampled
                 .embed_subring_positions(64, stride, 64 * stride)
@@ -763,7 +776,7 @@ mod embedding_view_tests {
             count_pm2: 10,
         };
         let values = super::sampled_values::decode(18, 64, 1024, &config);
-        let source = Challenges::from_sampled(values, 1, 1024, 64, config).unwrap();
+        let source = Challenges::from_sampled(values, 1, 1024, 64, config, None).unwrap();
         let once = source.embed_subring_positions(64, 4, 256).unwrap();
         assert!(once.materialized.get().is_none());
         let (ChallengeStorage::Sparse(a), ChallengeStorage::Sparse(b)) =

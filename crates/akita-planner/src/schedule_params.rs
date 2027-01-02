@@ -29,7 +29,7 @@ pub(crate) fn direct_setup_scan_work_elements(
         .ok_or_else(|| AkitaError::InvalidSetup("direct setup scan work overflow".into()))
 }
 
-use akita_challenges::SparseChallengeConfig;
+use akita_challenges::{PackingChallengeRoute, SparseChallengeConfig};
 use akita_error::AkitaError;
 use akita_params::sis::{
     decomposed_s_block_ring_count, num_digits_for_linf_cap, num_digits_inner_for_bound,
@@ -65,9 +65,8 @@ pub(crate) use akita_schedules::planner_support::{
 pub(crate) use candidate::{
     derive_ab_commitment_candidate, derive_fold_candidates, derive_recursive_candidate_views,
     derive_terminal_candidates, recursive_split_search_domain, AbCommitmentCandidateRequest,
-    CandidateInnerRoute, CandidateLayoutGuide, FoldCandidatePolicy, PlannerOpeningCandidate,
-    RecursiveCandidateRequest, RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache,
-    SplitBoundPolicy,
+    CandidateLayoutGuide, FoldCandidatePolicy, PlannerOpeningCandidate, RecursiveCandidateRequest,
+    RecursiveFoldWork, SetupPrefixLayoutGuide, SetupPrefixSearchCache, SplitBoundPolicy,
 };
 #[cfg(all(test, feature = "catalog-gen"))]
 pub(crate) use candidate::{
@@ -75,7 +74,7 @@ pub(crate) use candidate::{
 };
 pub(crate) use objective::{select_complete_candidate, CompleteObjectiveBound};
 #[cfg(feature = "test-support")]
-pub use relation_transition::TestRelationModeFilter;
+pub use relation_transition::RelationModeFilter as TestRelationModeFilter;
 pub(crate) use relation_transition::{
     ReducedTransitionRejection, RelationModeFilter, RelationSearchDomain, RelationTraversalOrder,
 };

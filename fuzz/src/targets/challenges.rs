@@ -24,8 +24,8 @@ use crate::input::Reader;
 use crate::stats;
 use akita_challenges::{
     selective_l2_challenge_config, selective_l2_operator_norm_rejection, FoldChallengeDrawDomain,
-    FoldChallengeFamily, FoldDraw, ProverFoldDraw, SparseChallenge, SparseChallengeConfig,
-    PRODUCTION_FOLD_CHALLENGE_RING_DIMS,
+    FoldChallengeFamily, FoldDraw, PackingChallengeRoute, ProverFoldDraw, SparseChallenge,
+    SparseChallengeConfig, PRODUCTION_FOLD_CHALLENGE_RING_DIMS,
 };
 use akita_error::AkitaError;
 use akita_transcript::{bind_instance, new_prover_channel};
@@ -123,7 +123,7 @@ fn check_shape(challenge: &SparseChallenge, ring_d: usize, cfg: &SparseChallenge
 pub fn run(data: &[u8]) {
     let mut reader = Reader::new(data);
     let selective = reader.bool();
-    let (ring_d, cfg, rejection) = if selective {
+    let (ring_d, cfg, trace_rejection) = if selective {
         let ring_d = [64usize, 128][usize::from(reader.u8() % 2)];
         let cfg = selective_l2_challenge_config(ring_d).expect("selective family");
         let rejection = selective_l2_operator_norm_rejection(ring_d, &cfg);
@@ -139,18 +139,27 @@ pub fn run(data: &[u8]) {
         let cfg = SparseChallengeConfig::production_for_ring_dim(ring_d).expect("ladder entry");
         (ring_d, cfg, None)
     };
-    let domain = if rejection.is_none() && reader.u8().is_multiple_of(4) {
-        FoldChallengeDrawDomain::SubringCoefficientPacking {
-            challenge_subring_dimension: ring_d,
-        }
+    let family = if reader.u8().is_multiple_of(4) {
+        let route = if selective {
+            PackingChallengeRoute::L2
+        } else {
+            PackingChallengeRoute::Linf
+        };
+        FoldChallengeFamily::for_packing_route(ring_d, route)
     } else {
-        FoldChallengeDrawDomain::EvaluationTrace
-    };
+        FoldChallengeFamily::new(
+            FoldChallengeDrawDomain::EvaluationTrace,
+            ring_d,
+            cfg,
+            trace_rejection,
+        )
+    }
+    .unwrap_or_else(|error| panic!("valid family (D={ring_d}, {cfg:?}) rejected: {error:?}"));
+    let domain = family.domain();
+    let rejection = family.rejection();
     let num_live_blocks = 1 + usize::from(reader.u8() % 16);
     let num_claims = 1 + usize::from(reader.u8() % 4);
     let statement: [u8; 32] = reader.bytes();
-    let family = FoldChallengeFamily::new(domain, ring_d, cfg, rejection)
-        .unwrap_or_else(|error| panic!("valid family (D={ring_d}, {cfg:?}) rejected: {error:?}"));
 
     let draw = |groups: usize| {
         let mut channel = new_prover_channel(b"akita-fuzz/fold-challenges");

@@ -164,6 +164,9 @@ pub(super) fn terminal(
             ctx.policy,
             akita_schedules::planner_support::SelectiveL2CandidateGeometry {
                 fold_level: state.level,
+                num_groups: 1,
+                has_setup_prefix: false,
+                challenge_subring_dimension: None,
                 num_claims: 1,
                 num_chunks: 1,
                 inner_width: terminal_params.inner_width(),
@@ -301,7 +304,7 @@ pub(in crate::schedule_params) fn prepend_fold(
     )?;
     let edge_grinding_cost = akita_params::transcript_grinding_cost_for_planner_edge(
         params,
-        akita_params::FoldChallengeCost::new(params, &opening_layout)?,
+        akita_params::FoldChallengeCost::new(level, params, &opening_layout)?,
         relation_geometry,
         &opening_layout,
         successor,
@@ -395,7 +398,7 @@ pub(in crate::schedule_params) fn prepend_root(
     )?;
     let root_grinding_cost = akita_params::transcript_grinding_cost_for_planner_edge(
         root_params,
-        akita_params::FoldChallengeCost::new(root_params, &opening_layout)?,
+        akita_params::FoldChallengeCost::new(0, root_params, &opening_layout)?,
         relation_geometry,
         &opening_layout,
         successor,

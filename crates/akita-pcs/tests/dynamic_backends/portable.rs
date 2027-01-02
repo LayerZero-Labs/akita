@@ -1,5 +1,6 @@
 //! Portable extension-field imports and executor-local setup-prefix ownership.
 use super::common;
+use akita_challenges::PackingChallengeRoute;
 use akita_config::{proof_optimized::fp32, CommitmentConfig, RecursiveCommitmentConfig};
 use akita_cpu_backend::{
     CpuBackend, CpuImportPacket, CpuSource, DensePoly, GroupContext, OneHotPoly, SuccessorSection,
@@ -23,7 +24,6 @@ fn portable_tensor_import_matches_homogeneous_proof() {
     common::init_rayon_pool();
     common::run_on_large_stack(|| {
         let chunk_size = akita_config::unit_onehot_source_chunk_size::<fp32::OneHot>().unwrap();
-        // The smallest shipped fp32 one-hot row with a recursive tensor-projection fold.
         let poly =
             OneHotPoly::<F, u8>::new(chunk_size, vec![Some(0); (1 << 20) / chunk_size]).unwrap();
         let expected =
@@ -48,10 +48,20 @@ where
     Cfg: CommitmentConfig<Field = F, ExtField = E> + 'static,
     P: CpuSource<F, E>,
 {
-    let scheme = common::load_workspace_scheme::<Cfg>(
-        akita_params::ChunkedWitnessCfg::default_non_chunked(),
-    )
-    .unwrap();
+    // The catalog may use packing throughout. Force a tensor handoff
+    // after the setup prefix on the recursive route.
+    let (level, route) = if Cfg::recursive_setup_planning() {
+        (2, PackingChallengeRoute::Linf)
+    } else {
+        (3, PackingChallengeRoute::L2)
+    };
+    let scheme = akita_pcs::AkitaCommitmentScheme::new(common::forced_reduced_catalog::<Cfg>(
+        nv,
+        level,
+        route,
+        akita_params::OpeningMethod::EvaluationTrace,
+        128,
+    ));
     let setup = scheme.setup_prover(nv, polys.len()).unwrap();
     let producer = Cpu::new(setup.expanded.clone()).unwrap();
     let consumer = Cpu::new(setup.expanded.clone()).unwrap();

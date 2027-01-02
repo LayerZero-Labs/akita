@@ -699,6 +699,7 @@ fn packing_instance_emits_all_physical_e_coordinate_planes() {
     let opening_batch = OpeningClaimsLayout::new(8, 1).expect("opening batch");
     let packing_geometry =
         SubringCoefficientPackingGeometry::try_new(2, PACK_D_A, 64).expect("packing geometry");
+    let route = PackingChallengeRoute::from(lp.inner().matrix.security_route());
     let zero_shell = Challenges::from_sparse(
         vec![
             SparseChallenge {
@@ -711,7 +712,7 @@ fn packing_instance_emits_all_physical_e_coordinate_planes() {
         1,
     )
     .expect("structurally valid zero shell");
-    assert!(CoefficientPackingChallenges::new(packing_geometry, zero_shell).is_err());
+    assert!(CoefficientPackingChallenges::new(route, packing_geometry, zero_shell).is_err());
     let config = lp.fold_challenge_config();
     let wrong_magnitude = Challenges::from_sparse(
         vec![
@@ -729,10 +730,10 @@ fn packing_instance_emits_all_physical_e_coordinate_planes() {
         1,
     )
     .expect("structurally valid wrong shell");
-    assert!(CoefficientPackingChallenges::new(packing_geometry, wrong_magnitude).is_err());
+    assert!(CoefficientPackingChallenges::new(route, packing_geometry, wrong_magnitude).is_err());
     let subring_challenges = packing_challenges(&lp, 1);
     let group_opening = RingRelationGroupOpening::coefficient_packing(
-        CoefficientPackingChallenges::new(packing_geometry, subring_challenges)
+        CoefficientPackingChallenges::new(route, packing_geometry, subring_challenges)
             .expect("packing challenges"),
     );
     assert_eq!(
@@ -801,8 +802,12 @@ fn packing_instance_emits_all_physical_e_coordinate_planes() {
     let aliased_width_geometry =
         SubringCoefficientPackingGeometry::try_new(2, 128, 64).expect("aliased geometry");
     let wrong_opening = RingRelationGroupOpening::coefficient_packing(
-        CoefficientPackingChallenges::new(aliased_width_geometry, packing_challenges(&lp, 1))
-            .expect("individually valid packing challenges"),
+        CoefficientPackingChallenges::new(
+            route,
+            aliased_width_geometry,
+            packing_challenges(&lp, 1),
+        )
+        .expect("individually valid packing challenges"),
     );
     let wrong_instance = RingRelationInstance::<F>::new(
         vec![wrong_opening],
@@ -818,6 +823,7 @@ fn packing_instance_emits_all_physical_e_coordinate_planes() {
 
     let wrong_k_opening = RingRelationGroupOpening::coefficient_packing(
         CoefficientPackingChallenges::new(
+            route,
             SubringCoefficientPackingGeometry::try_new(1, PACK_D_A, 64).expect("wrong-k geometry"),
             packing_challenges(&lp, 1),
         )
@@ -839,7 +845,10 @@ fn packing_instance_emits_all_physical_e_coordinate_planes() {
 #[test]
 fn packing_challenge_construction_rejects_malformed_sparse_entries() {
     let geometry = SubringCoefficientPackingGeometry::try_new(2, 256, 64).unwrap();
-    let config = geometry.fold_challenge_config();
+    let route = PackingChallengeRoute::Linf;
+    let config = FoldChallengeFamily::for_packing_route(64, route)
+        .unwrap()
+        .config();
     let valid = SparseChallenge {
         positions: (0..config.weight()).map(|index| index as u32).collect(),
         coeffs: std::iter::repeat_n(1, config.count_pm1)
@@ -847,6 +856,7 @@ fn packing_challenge_construction_rejects_malformed_sparse_entries() {
             .collect(),
     };
     assert!(CoefficientPackingChallenges::new(
+        route,
         geometry,
         Challenges::from_sparse(vec![valid.clone()], 1, 1).unwrap()
     )
@@ -867,10 +877,27 @@ fn packing_challenge_construction_rejects_malformed_sparse_entries() {
     ] {
         assert!(matches!(
             CoefficientPackingChallenges::new(
+                route,
                 geometry,
                 Challenges::from_sparse(vec![malformed], 1, 1).unwrap()
             ),
             Err(AkitaError::InvalidInput(_))
         ));
     }
+}
+
+#[test]
+fn identical_d128_weights_do_not_authenticate_the_operator_filter() {
+    let geometry = SubringCoefficientPackingGeometry::try_new(1, 128, 128).unwrap();
+    let route = PackingChallengeRoute::L2;
+    let unfiltered = Challenges::from_sparse(
+        vec![SparseChallenge {
+            positions: (0..31).collect(),
+            coeffs: std::iter::repeat_n(1, 31).collect(),
+        }],
+        1,
+        1,
+    )
+    .unwrap();
+    assert!(CoefficientPackingChallenges::new(route, geometry, unfiltered).is_err());
 }

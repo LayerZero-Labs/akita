@@ -10,7 +10,7 @@ use crate::FoldResponseError;
 use akita_challenges::{FoldDraw, PreviewFoldDraw, ProverFoldDraw};
 use akita_error::AkitaError;
 use akita_params::FoldResponseSearch;
-#[cfg(test)]
+#[cfg(any(test, feature = "response-model-diagnostics"))]
 use akita_params::OpeningMethod;
 use akita_params::{
     CommittedGroupParams, InnerCommitSecurityRoute, OpeningClaimsLayout, TerminalFoldParams,
@@ -156,7 +156,10 @@ where
             source_l2_sq.and_then(|energy| energy.checked_mul(sparse.challenge_l2_sq_max()));
         tracing::info!(
             target: "akita_prover::protocol::fold_response_model",
+            level,
             terminal = true,
+            opening_method = "EvaluationTrace",
+            challenge_subring_dimension = params.d_a(),
             nonce,
             attempts = nonce + 1,
             ring_dimension = params.d_a(),
@@ -362,7 +365,14 @@ where
             #[cfg(feature = "response-model-diagnostics")]
             if response_model_diagnostics_enabled() {
                 if let Some(response_l2_sq) = output.diagnostics.observed_l2_sq() {
-                    let challenge_config = group.params.fold_challenge_config();
+                    let family = group.params.fold_challenge_family()?;
+                    let challenge_config = family.config();
+                    let opening_method = match group.params.opening_method() {
+                        OpeningMethod::EvaluationTrace => "EvaluationTrace",
+                        OpeningMethod::SubringCoefficientPacking { .. } => {
+                            "SubringCoefficientPacking"
+                        }
+                    };
                     let source_l2_sq = output.diagnostics.source_l2_sq();
                     let conditional_mean_l2_sq = source_l2_sq.and_then(|energy| {
                         energy.checked_mul(challenge_config.challenge_l2_sq_max())
@@ -376,7 +386,10 @@ where
                         })?;
                     tracing::info!(
                         target: "akita_prover::protocol::fold_response_model",
+                        level,
                         group_index = group.group_index,
+                        opening_method,
+                        challenge_subring_dimension = family.ring_d(),
                         nonce = counter,
                         attempts = counter + 1,
                         ring_dimension = metadata.ring_dimension(),
@@ -430,6 +443,8 @@ where
         + akita_serialization::AkitaSerialize,
     B: crate::backend::OpaqueOpeningKernel<F, E>,
 {
+    root_lp.validate_selective_l2_occurrence(level as usize)?;
+    let scheduled = root_lp.validated_groups(opening_batch)?;
     if groups.len() != opening_batch.num_groups() {
         return Err(AkitaError::Internal(
             "fold grind groups do not match the opening batch".to_string(),
@@ -441,7 +456,8 @@ where
         let expected_claims = opening_batch
             .group_layout(expected_group_index)?
             .num_polynomials();
-        if group.group_index != expected_group_index
+        if scheduled.get(expected_group_index) != Some(&group.params)
+            || group.group_index != expected_group_index
             || group.num_polynomials == 0
             || group.num_polynomials != expected_claims
         {
@@ -460,15 +476,7 @@ where
             InnerCommitSecurityRoute::Linf(_) => None,
             InnerCommitSecurityRoute::L2 {
                 response_l2_sq_cap, ..
-            } => {
-                if groups.len() != 1 || group.group_index != 0 {
-                    return Err(AkitaError::InvalidSetup(
-                        "L2 fold grinding requires one scalar group".into(),
-                    )
-                    .into());
-                }
-                Some(response_l2_sq_cap)
-            }
+            } => Some(response_l2_sq_cap),
         };
         prepared_groups.push(PreparedFoldGrindGroup {
             input: *group,
@@ -577,6 +585,7 @@ mod tests {
         };
 
         for config in [
+            akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG,
             SparseChallengeConfig::pm1_only(0),
             SparseChallengeConfig::pm1_only(1),
         ] {

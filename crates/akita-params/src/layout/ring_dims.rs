@@ -273,9 +273,15 @@ pub fn validate_role_dims_match_keys(lp: &crate::CommittedGroupParams) -> Result
             dims.opening
         )));
     }
-    lp.fold_challenge_config()
-        .validate_for_ring_dim(lp.d_a())
-        .map_err(|msg| AkitaError::InvalidSetup(msg.to_string()))?;
+    let family = lp.own_group().fold_challenge_family()?;
+    // Packing families come from the audited route table. Evaluation trace
+    // accepts an explicit configuration, which still needs an entropy check.
+    if matches!(lp.opening_method(), crate::OpeningMethod::EvaluationTrace) {
+        family
+            .config()
+            .validate_for_ring_dim(family.ring_d())
+            .map_err(|msg| AkitaError::InvalidSetup(msg.to_string()))?;
+    }
     Ok(())
 }
 

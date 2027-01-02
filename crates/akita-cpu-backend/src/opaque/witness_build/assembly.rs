@@ -421,5 +421,5 @@ where
 
 pub(super) type GroupFoldedOpening<F> = akita_types::OpeningFamily<
     RingVec<F>,
-    crate::arithmetic::coefficient_packing_fold::CoefficientPackingFoldProduct<F>,
+    Option<crate::arithmetic::coefficient_packing_fold::CoefficientPackingFoldProduct<F>>,
 >;

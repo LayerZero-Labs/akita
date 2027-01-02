@@ -177,14 +177,23 @@ a challenge. The group payload binds the method, dimension, challenge family,
 group index, and counts. In the ideal-oracle model the message is uniform, so
 the extractor can replace one slot while keeping the others fixed.
 
-There are two opening methods. Evaluation trace uses the scheduled challenge
-ring and permits coefficient-Linf or selective-L2 response security. Subring
-coefficient packing samples in the specified challenge subring and requires
-the Linf route. Selective L2 currently requires one scalar group; the
-terminal has one evaluation-trace group with one claim. Packing also has a
-separate consistency polynomial check of degree at most $2s-1$, where
-$s$ is the challenge-subring dimension. Its field error enters the
-relation-check ledger.
+Both opening methods support coefficient-Linf and selective-L2 response
+security. Evaluation trace draws challenges in the A ring, so the challenge
+dimension is $s=d_A$. For subring coefficient packing,
+`FoldChallengeFamily::for_packing_route` selects the sparse family and
+operator-norm policy from the subring dimension $s$ and the A route.
+Linf uses the production family without a filter. Selective L2 uses the
+certified filter at $s=64$ or $128$.
+
+For either method, a nonterminal L2 fold must be at level 3 or later and
+use a fold basis of at least 8. The entire fold must open one group with
+one polynomial in one chunk and consume no setup prefix. The terminal
+opens one evaluation-trace group with one claim.
+
+Packing also checks a consistency polynomial. Its degree is at most
+$2s-1$ with quotient lifting and $s-1$ with reduced evaluation. The
+probability of missing a nonzero polynomial contributes to the field
+error of the relation check.
 
 Let $C_{j,g}$ be the support after fixed sampler filters. For a shell in
 dimension $d$ with $a$ coefficients of magnitude one and $b$ of magnitude two,

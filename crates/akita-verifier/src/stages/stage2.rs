@@ -606,7 +606,12 @@ mod tests {
         .unwrap();
         let relation = RingRelationInstance::new(
             vec![RingRelationGroupOpening::coefficient_packing(
-                akita_types::CoefficientPackingChallenges::new(geometry, challenges).unwrap(),
+                akita_types::CoefficientPackingChallenges::new(
+                    akita_challenges::PackingChallengeRoute::Linf,
+                    geometry,
+                    challenges,
+                )
+                .unwrap(),
             )],
             2,
             opening_batch.clone(),

@@ -105,14 +105,14 @@ $$
 \tag{1}
 $$
 
-The prover subtracts the high half of the second sum from the high
+In quotient-lift mode, the prover subtracts the high half of the second sum from the high
 half of the first. The quotient occupies one plane of $s$ coefficients in
 $F$. The second sum can have a nonzero high half because the embedded
 weights are polynomials.
 
 ### Evaluate the native relations at one challenge
 
-At $Y=\alpha$ the verifier checks
+In quotient-lift mode, at $Y=\alpha$ the verifier checks
 
 $$
 \sum_i c_i(\alpha)e_i(\alpha) -
@@ -181,8 +181,10 @@ below describes this mode.
 `ReducedEvaluation` instead moves negacyclic reduction into public coefficient
 weights and creates no polynomial-modulus quotient rows or quotient digits.
 Production schedules admit it only as a monotone, setup-direct
-single-chunk `EvaluationTrace` suffix beginning at any eligible fold. Coefficient packing
-remains quotient-lift-only. [Checking ring relations over a
+single-chunk suffix beginning at level 2 or later. Both opening methods
+support this suffix. For packing, the prover and verifier evaluate the
+reduced difference on the left of Equation (1) with kernels at dimension
+$s$. The A rows use the embedded challenge at dimension $d_A$. [Checking ring relations over a
 field](./ring-relation-checking.md) derives both methods and their schedule
 restrictions. This section explains how the prover computes the quotients.
 
@@ -307,7 +309,7 @@ quotient checked by the verifier.
 - `crates/akita-prover/src/protocol/ring_switch.rs` assembles the ring-switch
   witness and proof state.
 - `crates/akita-cpu-backend/src/opaque/witness_build/coefficient_packing.rs` forms packed
-  partials and the packing quotient.
+  partials and, for quotient lifting, the packing quotient.
 - `crates/akita-cpu-backend/src/arithmetic/coefficient_packing_fold.rs` holds
   the packing map, the direct partial and scalar-opening formulas, and the
   subring-challenge fold products.

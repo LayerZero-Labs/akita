@@ -420,8 +420,12 @@ fn reduced_structured_terms_use_complete_native_terminal_functionals() {
         );
         assert_ne!(expected, F::zero());
         assert_eq!(
-            scan.evaluate_reduced_structured_group::<F>(group_id, blocks, &opening)
-                .unwrap(),
+            scan.evaluate_reduced_structured_group::<F>(
+                group_id,
+                blocks,
+                &akita_types::OpeningFamily::EvaluationTrace(opening)
+            )
+            .unwrap(),
             expected
         );
     };
