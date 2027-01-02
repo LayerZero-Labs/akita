@@ -144,6 +144,10 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         challenge,
     );
     shell.payload_mode = akita_params::CommitmentPayloadMode::Raw;
+    let key = |params: &akita_params::CommittedGroupParams| {
+        super::ParentObservableKey::new(&policy, 2, akita_params::FoldSuccessor::Recursive(params))
+            .unwrap()
+    };
     let evaluation_trace = shell.with_decomp(8, 64, 2, 2, 2).unwrap();
     let mut wider_opening = shell.with_decomp(8, 128, 2, 2, 2).unwrap();
     assert_ne!(
@@ -155,30 +159,22 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         wider_opening.recursive_opening_num_vars().unwrap()
     );
     assert_ne!(
-        super::ParentObservableKey::new(&policy, Some(&evaluation_trace), None).unwrap(),
-        super::ParentObservableKey::new(&policy, Some(&wider_opening), None).unwrap(),
+        key(&evaluation_trace),
+        key(&wider_opening),
         "a parent grinding edge prices the successor opening width"
     );
     let opening_layout = super::suffix_opening_layout(1024, None).unwrap();
-    assert_eq!(
+    let payload = |params| {
         akita_schedules::planner_support::nonterminal_level_payload_bytes(
             &policy,
             &evaluation_trace,
             &opening_layout,
-            akita_params::FoldSuccessor::Recursive(&evaluation_trace),
+            akita_params::FoldSuccessor::Recursive(params),
             512,
         )
-        .unwrap(),
-        akita_schedules::planner_support::nonterminal_level_payload_bytes(
-            &policy,
-            &evaluation_trace,
-            &opening_layout,
-            akita_params::FoldSuccessor::Recursive(&wider_opening),
-            512,
-        )
-        .unwrap(),
-        "successors in one parent-observable bucket must price identically"
-    );
+        .unwrap()
+    };
+    assert_eq!(payload(&evaluation_trace), payload(&wider_opening));
 
     let mut packing = evaluation_trace.clone();
     packing.own_group_mut().opening.opening_method =
@@ -186,25 +182,24 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
             challenge_subring_dimension: 256,
         };
     assert_ne!(
-        super::ParentObservableKey::new(&policy, Some(&evaluation_trace), None).unwrap(),
-        super::ParentObservableKey::new(&policy, Some(&packing), None).unwrap(),
-        "memoized consumers keep their opening methods distinct"
+        evaluation_trace.canonical_descriptor_bytes(),
+        packing.canonical_descriptor_bytes()
     );
+    assert_eq!(key(&evaluation_trace), key(&packing));
+    assert_eq!(payload(&evaluation_trace), payload(&packing));
+
     let terminal_key = |group| {
-        let params = akita_params::TerminalFoldParams::from_expanded_group(group);
-        let terminal = super::CandidateTerminalResponse {
-            fold_cost: akita_params::FoldChallengeCost::terminal(&params).unwrap(),
-            response_shape: params.response_shape.clone(),
-            params,
-            input_witness_len: 0,
-            estimated_direct_payload_bytes: 0,
-            estimated_payload_bytes: 0,
-        };
-        super::ParentObservableKey::new(&policy, None, Some(&terminal)).unwrap()
+        let terminal = akita_params::TerminalFoldParams::from_expanded_group(group);
+        super::ParentObservableKey::new(
+            &policy,
+            2,
+            akita_params::FoldSuccessor::Terminal(&terminal),
+        )
+        .unwrap()
     };
     assert_ne!(
         terminal_key(evaluation_trace.clone()),
-        terminal_key(packing),
+        terminal_key(packing.clone()),
         "terminal methods must remain distinct even when their challenge set and widths agree"
     );
     let mut reduced_successor = evaluation_trace.clone();
@@ -218,8 +213,8 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         reduced_successor.recursive_opening_num_vars().unwrap()
     );
     assert_eq!(
-        super::ParentObservableKey::new(&policy, Some(&evaluation_trace), None).unwrap(),
-        super::ParentObservableKey::new(&policy, Some(&reduced_successor), None).unwrap(),
+        key(&evaluation_trace),
+        key(&reduced_successor),
         "relation details invisible to the parent must share one successor class"
     );
 
@@ -246,8 +241,8 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         "the test requires descriptor-distinct successors"
     );
     assert_eq!(
-        super::ParentObservableKey::new(&policy, Some(&evaluation_trace), None).unwrap(),
-        super::ParentObservableKey::new(&policy, Some(&descriptor_distinct), None).unwrap(),
+        key(&evaluation_trace),
+        key(&descriptor_distinct),
         "successor details invisible to the parent must share one class"
     );
     let layout = akita_params::OpeningClaimsLayout::new(10, 1).unwrap();
@@ -274,6 +269,7 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         )
         .unwrap()
     };
+    assert_eq!(grinding_cost(&evaluation_trace), grinding_cost(&packing));
     assert_eq!(
         grinding_cost(&evaluation_trace),
         grinding_cost(&descriptor_distinct),
@@ -297,8 +293,8 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
             outer.ring_dimension(),
         );
     assert_ne!(
-        super::ParentObservableKey::new(&policy, Some(&evaluation_trace), None).unwrap(),
-        super::ParentObservableKey::new(&policy, Some(&wider_opening), None).unwrap(),
+        key(&evaluation_trace),
+        key(&wider_opening),
         "changing the transmitted successor payload must change the parent key"
     );
 }
@@ -557,25 +553,29 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         super::QuerySearch::Unconstrained,
     )
     .unwrap();
-    let child_candidate = child.payload_candidates().next().unwrap();
-    let edge_queries = |candidate: &super::PlannedFoldCandidate| {
-        super::PendingQueryEdge::new(
+    // Packing and trace terminals can have different grinding costs. Give
+    // the low-query fold just enough room for its least expensive completion.
+    let min_queries = |candidate: &super::PlannedFoldCandidate| {
+        let edge = super::PendingQueryEdge::new(
             state,
             &domain.opening_layout,
             &candidate.params,
-            akita_params::FoldChallengeCost::new(
-                state.level,
-                &candidate.params,
-                &domain.opening_layout,
-            )
-            .unwrap(),
+            candidate.fold_cost,
         )
-        .unwrap()
-        .candidate_grinding_cost(&policy, ctx.challenge_order, child_candidate)
-        .unwrap()
-        .expanded_query_count
+        .unwrap();
+        child
+            .payload_candidates()
+            .map(|suffix| {
+                edge.candidate_grinding_cost(&policy, ctx.challenge_order, suffix)
+                    .unwrap()
+                    .expanded_query_count
+                    + suffix.cost.expanded_query_count()
+            })
+            .min()
+            .unwrap()
     };
-    assert!(edge_queries(high_query) > edge_queries(low_query));
+    let low_queries = min_queries(low_query);
+    assert!(min_queries(high_query) > low_queries);
     let root_layout = key.opening_layout().unwrap();
     let incoming = super::PendingQueryEdge::new(
         super::SuffixState { level: 0, ..state },
@@ -596,8 +596,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     let prefix = super::QueryPrefix {
         finalized_query_count: akita_params::TRANSCRIPT_GRINDING_QUERY_LIMIT
             - parent_queries
-            - edge_queries(low_query)
-            - child_candidate.cost.expanded_query_count()
+            - low_queries
             - 1,
         incoming,
     };
@@ -621,23 +620,24 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         terminal: Vec::new(),
         folds: pair(),
     };
-    let mut frontiers = super::StateFrontiers::new();
+    let mut frontier = super::ProjectedFrontier::new(state.topology);
     super::search::process_candidate_batch(
         &ctx,
         &mut memo,
-        state,
-        1,
-        2,
-        &domain.opening_layout,
-        false,
-        false,
+        super::search::OpeningSearch {
+            state,
+            depth: 1,
+            open_log_basis: 2,
+            opening_layout: &domain.opening_layout,
+            guide_scope: None,
+            query_search: &super::QuerySearch::Restricted(prefix.clone()),
+        },
+        None,
         generated,
-        &mut frontiers,
-        &super::QuerySearch::Restricted(prefix.clone()),
+        &mut frontier,
     )
     .unwrap();
-    assert!(frontiers
-        .projected
+    assert!(frontier
         .by_parent_cost
         .values()
         .flat_map(super::frontier::ProjectedObjectiveChoices::payload_candidates)
@@ -736,4 +736,92 @@ fn offloaded_contraction_prices_changed_digit_basis() {
 fn offloaded_contraction_includes_full_field_setup_prefix() {
     assert!(offloaded_witness_contracts(100, 2, 100, 128, 1000, 4, 3).unwrap());
     assert!(!offloaded_witness_contracts(100, 2, 90, 128, 1000, 4, 3).unwrap());
+}
+
+#[cfg(feature = "catalog-gen")]
+#[test]
+fn terminal_budget_preserves_the_affordable_candidate() {
+    use super::*;
+    use akita_config::{policy_of, proof_optimized::fp128::OneHot, CommitmentConfig};
+
+    // At level one, each method has two terminals with the same padded
+    // setup capacity. Only the more expensive proof fits the budget.
+    let state = SuffixState {
+        input_chunks: None,
+        level: 1,
+        current_witness_len: 34_816,
+        current_lb: 4,
+        source_moment: crate::response_model::SourceMomentEstimate::new(1_000),
+        dimension_ceiling: CommitmentRingDims::uniform(64),
+        topology: SuffixTopology::Direct {
+            payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
+            relation_phase: RingRelationPhase::QuotientPrefix,
+        },
+    };
+    let terminal_winners = |limit| {
+        let mut policy =
+            policy_of::<OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
+        policy.selection_policy =
+            crate::SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5;
+        policy.opening_basis_range = (4, 5);
+        policy.setup_field_budget = limit;
+        let budget = limit.map(SetupFieldBudget::new);
+        let ctx = SuffixCtx {
+            policy: &policy,
+            challenge_order: policy.transcript_grinding_order().unwrap(),
+            diagnostics: None,
+            ring_challenge_config: &OneHot::ring_challenge_config,
+            key: PolynomialGroupLayout::singleton(16),
+            setup_field_budget: budget.as_ref(),
+            root_lookup_key: None,
+            root_main_constraint: None,
+            adaptation_guide: None,
+            root_source_contract: None,
+            precommitted_source_contracts: &[],
+            level_zero_is_root: true,
+            relation_traversal_order: RelationTraversalOrder::Canonical,
+            relation_mode_filter: RelationModeFilter::All,
+        };
+        let suffix = derive_selected_suffix_schedule(
+            &ctx,
+            &mut ScheduleMemo::new(),
+            state,
+            state.level,
+            QuerySearch::Unconstrained,
+        )
+        .unwrap();
+        // Trace and packing terminals compete in separate parent buckets.
+        [
+            akita_params::OpeningMethod::EvaluationTrace,
+            akita_params::OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension: 64,
+            },
+        ]
+        .map(|method| {
+            let mut terminals = suffix.payload_candidates().filter(|candidate| {
+                candidate.folds.is_empty() && candidate.terminal.params.opening_method == method
+            });
+            let winner = terminals
+                .next()
+                .expect("an affordable terminal must survive");
+            assert!(terminals.next().is_none());
+            (
+                ParentObservableKey::new(&policy, state.level, winner.successor()).unwrap(),
+                winner.metrics(),
+            )
+        })
+    };
+
+    let unbounded = terminal_winners(None);
+    let bounded = terminal_winners(Some(49_152));
+    for ((cheap_key, cheap), (affordable_key, affordable)) in unbounded.into_iter().zip(bounded) {
+        assert_eq!(cheap_key, affordable_key);
+        assert_eq!(affordable.setup_field_elements, 49_152);
+        assert_eq!(cheap.setup_field_elements, 65_536);
+        assert_eq!(
+            cheap.first_direct_setup_capacity,
+            affordable.first_direct_setup_capacity
+        );
+        assert!(cheap.cost.strictly_better(affordable.cost));
+    }
 }

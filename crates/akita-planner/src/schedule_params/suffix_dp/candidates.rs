@@ -81,7 +81,6 @@ pub(super) struct CandidateDomain<'a> {
     pub(super) opening_basis_range: std::ops::RangeInclusive<u32>,
     opening_work: Vec<OpeningWork>,
     fold_policy: FoldCandidatePolicy,
-    pub(super) require_child_fold: bool,
 }
 
 pub(crate) const fn state_allows_terminal_seed(
@@ -518,7 +517,7 @@ impl<'a> CandidateDomain<'a> {
                     allowed_max_open_basis,
                 )
             };
-        let opening_work = opening_work_domain(
+        let mut opening_work = opening_work_domain(
             ctx,
             state,
             root_level_key,
@@ -534,8 +533,40 @@ impl<'a> CandidateDomain<'a> {
         } else {
             FoldCandidatePolicy::Best
         };
-        let require_child_fold =
-            root_level_key.is_some_and(|root_key| !root_key.precommitteds.is_empty());
+
+        // After the adaptive prefix both methods use the same fold search
+        // for each topology, including the same selective L2 seeds.
+        if policy.claim_ext_degree == 1
+            && state.level >= policy.ring_dimension_schedule.num_search_levels
+        {
+            let traces =
+                opening_work.partition_point(|work| !work.opening.is_coefficient_packing());
+            for index in (traces..opening_work.len()).rev() {
+                let packing = &opening_work[index];
+                let d_a = packing.dimensions.d_a();
+                // Full-ring packing over the base field has the same source,
+                // widths, grinding costs and child state as a matching trace.
+                // Trace wins the descriptor tie. Check actual fold admission
+                // after guides and forced openings have restricted the domain.
+                if packing.purpose.allows_fold()
+                    && packing.opening.challenge_dimension(d_a) == d_a
+                    && opening_work[..traces].iter().any(|trace| {
+                        trace.purpose.allows_fold()
+                            && trace.dimensions == packing.dimensions
+                            && trace.opening.challenge_config()
+                                == packing.opening.challenge_config()
+                    })
+                {
+                    // The incoming edge prices a terminal's own opening method.
+                    // Only the recursive fold has a trace substitute.
+                    if packing.purpose.allows_terminal() {
+                        opening_work[index].purpose = OpeningPurpose::TerminalOnly;
+                    } else {
+                        opening_work.remove(index);
+                    }
+                }
+            }
+        }
 
         Ok(Self {
             root_level_key,
@@ -549,7 +580,6 @@ impl<'a> CandidateDomain<'a> {
             opening_basis_range: min_open_basis.max(state.current_lb)..=max_open_basis,
             opening_work,
             fold_policy,
-            require_child_fold,
         })
     }
 

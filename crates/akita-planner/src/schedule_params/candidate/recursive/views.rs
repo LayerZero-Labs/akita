@@ -43,9 +43,6 @@ pub(crate) fn derive_recursive_candidate_views(
     for (source_index, candidate_source_moment) in
         [search.source_moment, None].into_iter().enumerate()
     {
-        if source_index != 0 && search.source_moment.is_none() {
-            break;
-        }
         let context = RecursiveCandidateContext {
             source_moment: candidate_source_moment,
             ..base_context
@@ -55,30 +52,17 @@ pub(crate) fn derive_recursive_candidate_views(
             akita_params::RingRelationMode,
             SplitFrontier,
         >::new());
-        context.walk_splits(
+        let needs_universal_pass = context.walk_splits(
             search_domain,
+            split_bounds,
             |_, bounds| {
-                if retain_setup_frontier || !split_bounds.is_enabled() {
-                    return true;
-                }
-                let terminal_admits = terminal_best.borrow().admits(bounds);
-                let fold_best_admits = || {
-                    fold_best
-                        .borrow()
-                        .values()
-                        .all(|frontier| frontier.admits(bounds))
-                };
-                let fold_admits = if relation_domain.has_multiple_modes() {
-                    true
-                } else if retain_split_frontier {
-                    let frontier_admits = bounds
-                        .witness_body
-                        .is_none_or(|bound| bound < request.current_witness_len);
-                    frontier_admits || (source_index == 0 && fold_best_admits())
-                } else {
-                    fold_best_admits()
-                };
-                terminal_admits || fold_admits
+                // A terminal need not contract. It gets its own chance to
+                // admit the split even if every fold would reject it.
+                retain_setup_frontier
+                    || terminal_best.borrow().admits(bounds)
+                    || (bounds.can_contract(request.current_witness_len)
+                        && (retain_split_frontier
+                            || bounds.can_enter(relation_domain, &fold_best.borrow())))
             },
             |score, split, candidate, next_witness_len| {
                 let mode = candidate.ring_relation_mode;
@@ -158,6 +142,9 @@ pub(crate) fn derive_recursive_candidate_views(
             {
                 folds.push((candidate, next));
             }
+        }
+        if !needs_universal_pass {
+            break;
         }
     }
 
