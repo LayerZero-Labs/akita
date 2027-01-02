@@ -10,21 +10,29 @@ fn combined_terminal_and_fold_views_match_independent_searches() {
     type Recursive = RecursiveCommitmentConfig<OneHot>;
     let recursive_policy =
         policy_of::<Recursive>(akita_params::ChunkedWitnessCfg::default_non_chunked());
-    // The recursive selection rule returns the independent searches as they
-    // are. Only the direct rule runs the combined search, so test both.
     let direct_policy = PlannerPolicy {
         selection_policy: crate::SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5,
         ..recursive_policy
     };
-    let opening = PlannerOpeningCandidate::evaluation_trace(
-        Recursive::ring_challenge_config(64).expect("challenge config"),
-    );
     let dimensions = CommitmentRingDims::uniform(64);
+    let openings = [
+        PlannerOpeningCandidate::evaluation_trace(
+            Recursive::ring_challenge_config(64).expect("challenge config"),
+        ),
+        PlannerOpeningCandidate::coefficient_packing(
+            recursive_policy.claim_ext_degree,
+            dimensions,
+            64,
+        )
+        .unwrap()
+        .unwrap(),
+    ];
     let source = crate::InnerBasisSource::BalancedDigits { log_basis: 4 };
     let source_moment = crate::response_model::SourceMomentEstimate::new(1_000_000);
-    for (policy, retain_split_frontier) in [&recursive_policy, &direct_policy]
+    for (policy, retain_split_frontier, opening) in [&recursive_policy, &direct_policy]
         .into_iter()
         .flat_map(|policy| [(policy, false), (policy, true)])
+        .flat_map(|(policy, retain)| openings.map(|opening| (policy, retain, opening)))
     {
         let request = RecursiveCandidateRequest {
             input_chunks: None,

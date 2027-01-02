@@ -211,14 +211,13 @@ fn append_nonterminal(
         layout,
     )?;
 
-    let collapse_degree = opening_method.collapse_message_len(extension_degree)?;
-    if collapse_degree != 0 {
-        sink.push(GrindingRun::proof_of_work(
-            GrindingSite::CollapseChallenge { level },
-            polynomial_identity_loss_factor(collapse_degree)?,
-            challenge_order,
-        )?)?;
-    }
+    append_collapse(
+        sink,
+        challenge_order,
+        extension_degree,
+        level,
+        opening_method,
+    )?;
     sink.push(GrindingRun::fold_response(level))?;
     sink.fold_queries(level, params, layout)?;
 
@@ -396,6 +395,24 @@ pub fn derive_setup_batch_grinding_plan(
     GrindingPlan::new(runs, challenge_order)
 }
 
+fn append_collapse(
+    sink: &mut impl GrindingPlanSink,
+    challenge_order: ChallengeFieldOrder,
+    extension_degree: usize,
+    level: u32,
+    opening_method: crate::OpeningMethod,
+) -> Result<(), AkitaError> {
+    let collapse_degree = opening_method.collapse_message_len(extension_degree)?;
+    if collapse_degree != 0 {
+        sink.push(GrindingRun::proof_of_work(
+            GrindingSite::CollapseChallenge { level },
+            polynomial_identity_loss_factor(collapse_degree)?,
+            challenge_order,
+        )?)?;
+    }
+    Ok(())
+}
+
 fn append_terminal(
     sink: &mut impl GrindingPlanSink,
     challenge_order: ChallengeFieldOrder,
@@ -404,9 +421,20 @@ fn append_terminal(
     predecessor_rounds: usize,
     terminal: &crate::TerminalFoldParams,
 ) -> Result<(), AkitaError> {
-    let layout = OpeningClaimsLayout::new(predecessor_rounds, 1)?;
-    if extension_degree > 1 {
+    if terminal
+        .opening_method
+        .requires_extension_opening_reduction(extension_degree)
+    {
+        let layout = OpeningClaimsLayout::new(predecessor_rounds, 1)?;
         append_eor(sink, challenge_order, extension_degree, level, &layout)?;
+    } else {
+        append_collapse(
+            sink,
+            challenge_order,
+            extension_degree,
+            level,
+            terminal.opening_method,
+        )?;
     }
     sink.push(GrindingRun::fold_response(level))?;
     sink.terminal_fold_queries(level, terminal)
@@ -1053,6 +1081,56 @@ mod tests {
                 expected.into_iter().collect::<Vec<_>>(),
                 "polynomials={polynomials}"
             );
+        }
+    }
+
+    #[test]
+    fn packing_terminal_grinds_only_the_collapse_and_fold_at_the_subring_width() {
+        let mut terminal = crate::TerminalFoldParams::from_expanded_group(params(128));
+        terminal.opening_method = crate::OpeningMethod::SubringCoefficientPacking {
+            challenge_subring_dimension: 64,
+        };
+        terminal.fold_challenge_config =
+            SparseChallengeConfig::production_for_ring_dim(64).unwrap();
+        let order = ChallengeFieldOrder::from_full_capacity(128).unwrap();
+        for k in [1, 2, 4] {
+            let mut runs = Vec::new();
+            append_terminal(
+                &mut |run| {
+                    runs.push(run);
+                    Ok(())
+                },
+                order,
+                k,
+                3,
+                7,
+                &terminal,
+            )
+            .unwrap();
+            let mut expected = Vec::new();
+            if k > 1 {
+                expected.push(
+                    GrindingRun::proof_of_work(
+                        GrindingSite::CollapseChallenge { level: 3 },
+                        polynomial_identity_loss_factor(2 * (k - 1)).unwrap(),
+                        order,
+                    )
+                    .unwrap(),
+                );
+            }
+            let count = terminal.blocks.live_blocks as u64;
+            let bits = akita_challenges::FoldChallengeFamily::for_packing_route(
+                64,
+                akita_challenges::PackingChallengeRoute::Linf,
+            )
+            .unwrap()
+            .set_bits();
+            expected.extend([
+                GrindingRun::fold_response(3),
+                GrindingRun::fold_challenge_work(3, count, bits).unwrap(),
+                GrindingRun::fold_challenge_group(3, 0, count).unwrap(),
+            ]);
+            assert_eq!(runs, expected);
         }
     }
 

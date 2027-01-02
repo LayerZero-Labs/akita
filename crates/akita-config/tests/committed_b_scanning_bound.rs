@@ -87,6 +87,16 @@ fn differing_basis_schedule<Cfg: CommitmentConfig>(
     .unwrap()
     .unwrap();
 
+    // Resizing the B input can change which terminal dimensions divide the handoff.
+    schedule.terminal = catalog
+        .rows()
+        .map(|row| &row.schedule().terminal)
+        .find(|t| {
+            t.response_l2_sq_cap().is_none()
+                && schedule.root.output_witness_len.is_multiple_of(t.d_a())
+        })
+        .expect("aligned Linf terminal")
+        .clone();
     let terminal = &mut schedule.terminal;
     terminal.input_witness_len = schedule.root.output_witness_len;
     let live = terminal.input_witness_len.div_ceil(terminal.d_a());

@@ -55,12 +55,15 @@ where
     } else {
         (3, PackingChallengeRoute::L2)
     };
-    let scheme = akita_pcs::AkitaCommitmentScheme::new(common::forced_reduced_catalog::<Cfg>(
+    let scheme = akita_pcs::AkitaCommitmentScheme::new(common::forced_catalog::<Cfg>(
         nv,
-        level,
-        route,
-        akita_params::OpeningMethod::EvaluationTrace,
-        128,
+        akita_planner::TestRelationModeFilter::ForceFold {
+            level,
+            route,
+            opening_method: akita_params::OpeningMethod::EvaluationTrace,
+            ring_relation_mode: akita_params::RingRelationMode::ReducedEvaluation,
+            d_a: 128,
+        },
     ));
     let setup = scheme.setup_prover(nv, polys.len()).unwrap();
     let producer = Cpu::new(setup.expanded.clone()).unwrap();

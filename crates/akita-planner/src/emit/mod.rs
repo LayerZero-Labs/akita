@@ -145,6 +145,8 @@ impl GroupedGenerationRequest {
 /// One schedule family emitted as a canonical external artifact.
 #[derive(Clone)]
 pub struct EmitSpec {
+    /// Restrict the planner to coefficient packing at every level.
+    pub packing_only: bool,
     pub family_name: &'static str,
     pub policy: PlannerPolicy,
     pub source_contract: CommittedSourceContract,

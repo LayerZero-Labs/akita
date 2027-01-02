@@ -424,9 +424,16 @@ fn audit_terminal(
     let sparse = &params.fold_challenge_config;
     let response_shape = &params.response_shape;
     audit_inner_matrix(label, &params.inner.matrix, policy)?;
+    let family = params.fold_challenge_family()?;
     sparse
-        .validate_for_ring_dim(params.d_a())
+        .validate_for_ring_dim(family.ring_d())
         .map_err(|message| invalid(label, message))?;
+    let challenge_subring_dimension = match params.opening_method {
+        akita_params::OpeningMethod::EvaluationTrace => None,
+        akita_params::OpeningMethod::SubringCoefficientPacking {
+            challenge_subring_dimension,
+        } => Some(challenge_subring_dimension),
+    };
     if params.blocks.live_ring_elements_per_claim == 0
         || params.blocks.positions_per_block == 0
         || !params.blocks.positions_per_block.is_power_of_two()
@@ -473,7 +480,7 @@ fn audit_terminal(
     let sent_blocks = akita_params::terminal_sent_blocks(params.blocks.live_blocks)
         .ok_or_else(|| invalid(label, "terminal response has no live block"))?;
     let expected_e_field_elems = sent_blocks
-        .checked_mul(d)
+        .checked_mul(params.partial_base_field_width())
         .ok_or_else(|| invalid(label, "terminal e coordinates overflow"))?;
     let expected_t_field_elems = sent_blocks
         .checked_mul(params.inner.matrix.output_rank())
@@ -487,9 +494,6 @@ fn audit_terminal(
         params.inner.matrix.security_route(),
         akita_params::InnerCommitSecurityRoute::L2 { .. }
     ) {
-        if akita_challenges::selective_l2_operator_norm_rejection(d, sparse).is_none() {
-            return Err(invalid(label, "terminal L2 challenge is not certified"));
-        }
         let fold_basis = 1usize
             .checked_shl(params.fold.log_basis)
             .ok_or_else(|| invalid(label, "L2 balanced digit basis overflow"))?;
@@ -499,7 +503,7 @@ fn audit_terminal(
                 fold_level: model_state.fold_level,
                 num_groups: 1,
                 has_setup_prefix: false,
-                challenge_subring_dimension: None,
+                challenge_subring_dimension,
                 num_claims: 1,
                 num_chunks: 1,
                 inner_width: expected_width,
@@ -697,6 +701,7 @@ mod tests {
             blocks: akita_params::BlockGeometry::new(16, 16, 1),
             inner: InnerRoleParams::new(GadgetDigits::new(4, 1), expected),
             fold: GadgetDigits::new(4, 3),
+            opening_method: akita_params::OpeningMethod::EvaluationTrace,
             fold_challenge_config: sparse,
             response_shape: TerminalResponseShape {
                 layout: TailSegmentLayout {

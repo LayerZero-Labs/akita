@@ -33,6 +33,14 @@ fn response_model_diagnostics_enabled() -> bool {
     )
 }
 
+#[cfg(feature = "response-model-diagnostics")]
+fn opening_method_name(method: OpeningMethod) -> &'static str {
+    match method {
+        OpeningMethod::EvaluationTrace => "EvaluationTrace",
+        OpeningMethod::SubringCoefficientPacking { .. } => "SubringCoefficientPacking",
+    }
+}
+
 pub(crate) struct FoldGrindGroup<'group, G: ?Sized> {
     pub(crate) group_index: usize,
     pub(crate) opening: &'group G,
@@ -73,7 +81,7 @@ pub(crate) fn sample_terminal_fold_response<F, E, H, B, const D: usize>(
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring + Unreduced + 'static,
     <F as Unreduced>::Wide: From<F>,
-    E: Field,
+    E: jolt_field::ExtField<F>,
     H: crate::backend::RecursiveWitnessHandle,
     B: crate::backend::OpaqueTerminalFoldKernel<F, E, WitnessHandle = H>,
 {
@@ -97,9 +105,8 @@ where
     params.validate_terminal_linf_cap(linf_cap)?;
     let response_l2_sq_cap = params.response_l2_sq_cap();
     let family = params.fold_challenge_family()?;
-    let point_indices = [0usize];
     let site = akita_params::GrindingSite::FoldResponse { level };
-    let (nonce, (work, fold_handle, challenges, encoding, diagnostics)) =
+    let (nonce, (work, fold_handle, encoding, challenges, diagnostics)) =
         first_jointly_accepted_nonce(FOLD_RESPONSE_ATTEMPTS, |nonce| {
             let mut preview_state = grinding.preview_fold_response(site, nonce)?;
             let work = preview_state.take_work()?;
@@ -109,9 +116,14 @@ where
             else {
                 return Ok(None);
             };
-            let selected = challenges.select_claims(&point_indices)?;
+            let challenges = GroupFoldChallenges::from_sample(
+                family,
+                &params.inner.matrix,
+                E::DEGREE,
+                challenges,
+            )?;
             let plan = ValidatedTerminalFoldProbePlan::new::<D>(
-                &selected,
+                challenges.ambient_a(),
                 params.blocks.positions_per_block,
                 params.inner.digits.num_digits,
                 params.inner.digits.log_basis,
@@ -131,8 +143,8 @@ where
                 } => Ok(Some((
                     work,
                     fold_handle,
-                    challenges,
                     crate::backend::ValidatedTerminalZEncodingPlan::from_probe(&plan),
+                    challenges,
                     diagnostics,
                 ))),
             }
@@ -140,7 +152,7 @@ where
     grinding.commit_fold_response(site, work)?;
     let mut live = ProverFoldDraw::new(grinding.state_mut(), level, 0);
     let live_challenges = live.draw_fold_challenges(&family, params.blocks.live_blocks, 1)?;
-    if live_challenges.as_ref() != Some(&challenges) {
+    if live_challenges.as_ref() != Some(challenges.canonical()) {
         return Err(AkitaError::Internal(
             "terminal grind preview did not match live transcript replay".into(),
         ));
@@ -158,8 +170,8 @@ where
             target: "akita_prover::protocol::fold_response_model",
             level,
             terminal = true,
-            opening_method = "EvaluationTrace",
-            challenge_subring_dimension = params.d_a(),
+            opening_method = opening_method_name(params.opening_method),
+            challenge_subring_dimension = family.ring_d(),
             nonce,
             attempts = nonce + 1,
             ring_dimension = params.d_a(),
@@ -367,12 +379,7 @@ where
                 if let Some(response_l2_sq) = output.diagnostics.observed_l2_sq() {
                     let family = group.params.fold_challenge_family()?;
                     let challenge_config = family.config();
-                    let opening_method = match group.params.opening_method() {
-                        OpeningMethod::EvaluationTrace => "EvaluationTrace",
-                        OpeningMethod::SubringCoefficientPacking { .. } => {
-                            "SubringCoefficientPacking"
-                        }
-                    };
+                    let opening_method = opening_method_name(group.params.opening_method());
                     let source_l2_sq = output.diagnostics.source_l2_sq();
                     let conditional_mean_l2_sq = source_l2_sq.and_then(|energy| {
                         energy.checked_mul(challenge_config.challenge_l2_sq_max())

@@ -883,7 +883,7 @@ fn validate_schedule_challenge_hooks(
             position, params, ..
         } => validate(
             params.fold_challenge_config,
-            akita_params::OpeningMethod::EvaluationTrace,
+            params.opening_method,
             params.d_a(),
             params.inner.matrix.security_route(),
             position,

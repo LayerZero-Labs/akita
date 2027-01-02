@@ -9,21 +9,16 @@ pub(crate) fn uses_tensor_source(
     plan: &crate::opaque::ValidatedRecursiveWitnessCommitPlan,
     degree: usize,
 ) -> Result<bool, AkitaError> {
-    let terminal = matches!(
-        plan.parameters(),
-        crate::opaque::WitnessCommitmentParameters::Terminal(_)
-    );
-    match (terminal, plan.source_encoding()) {
-        (true, _) => Ok(degree != 1),
-        (false, Some(akita_params::CommittedSourceEncoding::CanonicalCoefficientTable)) => {
-            Ok(false)
-        }
-        (
-            false,
-            Some(akita_params::CommittedSourceEncoding::TensorSubfieldProjection {
-                extension_degree,
-            }),
-        ) if extension_degree == degree => Ok(true),
+    if let crate::opaque::WitnessCommitmentParameters::Terminal(params) = plan.parameters() {
+        return Ok(params
+            .opening_method
+            .requires_extension_opening_reduction(degree));
+    }
+    match plan.source_encoding() {
+        Some(akita_params::CommittedSourceEncoding::CanonicalCoefficientTable) => Ok(false),
+        Some(akita_params::CommittedSourceEncoding::TensorSubfieldProjection {
+            extension_degree,
+        }) if extension_degree == degree => Ok(true),
         _ => Err(AkitaError::InvalidInput(
             "invalid successor source encoding".into(),
         )),

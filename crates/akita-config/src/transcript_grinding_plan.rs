@@ -193,18 +193,18 @@ mod tests {
                     .runs()
                     .iter()
                     .filter(|run| matches!(run.site(), GrindingSite::CollapseChallenge { .. }));
-                for (level, params) in std::iter::once(&row.schedule().root.params)
+                for (level, method) in std::iter::once(&row.schedule().root.params)
                     .chain(
                         row.schedule()
                             .recursive_folds
                             .iter()
                             .map(|step| &step.params),
                     )
+                    .map(|params| params.opening_method())
+                    .chain([row.schedule().terminal.opening_method])
                     .enumerate()
                 {
-                    if Cfg::EXT_DEGREE == 1
-                        || params.opening_method() == akita_params::OpeningMethod::EvaluationTrace
-                    {
+                    if !method.requires_collapse(Cfg::EXT_DEGREE) {
                         continue;
                     }
                     let run = collapses

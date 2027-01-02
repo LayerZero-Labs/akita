@@ -101,6 +101,10 @@ fn assert_frozen_skeleton(main: &akita_params::FoldSchedule, adapted: &akita_par
             assert_eq!(adapted.opening.log_basis_open, main.opening.log_basis_open);
         }
     }
+    assert_eq!(
+        adapted.terminal.opening_method,
+        main.terminal.opening_method
+    );
     assert_eq!(adapted.terminal.d_a(), main.terminal.d_a());
     assert_eq!(
         adapted.terminal.blocks.positions_per_block,

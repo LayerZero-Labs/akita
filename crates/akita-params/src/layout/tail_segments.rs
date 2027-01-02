@@ -188,7 +188,7 @@ impl TerminalResponseShape {
             AkitaError::InvalidSetup("terminal response has no live block".into())
         })?;
         let e_field_elems = sent_blocks
-            .checked_mul(d)
+            .checked_mul(params.partial_base_field_width())
             .ok_or_else(|| AkitaError::InvalidSetup("terminal e coordinates overflow".into()))?;
         let t_field_elems = sent_blocks
             .checked_mul(params.inner.matrix.output_rank())

@@ -48,4 +48,4 @@ pub use planner::{find_adapted_schedule, find_schedule};
 pub use policy::InnerBasisSource;
 pub use schedule_params::suffix_opening_layout;
 #[cfg(feature = "test-support")]
-pub use schedule_params::TestRelationModeFilter;
+pub use schedule_params::RelationModeFilter as TestRelationModeFilter;

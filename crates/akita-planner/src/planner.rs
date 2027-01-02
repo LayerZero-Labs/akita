@@ -63,6 +63,17 @@ pub(crate) struct ScheduleSearchOptions<'a> {
 }
 
 impl ScheduleSearchOptions<'_> {
+    pub(crate) const fn for_generation(packing_only: bool) -> Self {
+        Self {
+            relation_mode_filter: if packing_only {
+                super::schedule_params::RelationModeFilter::PackingOnly
+            } else {
+                super::schedule_params::RelationModeFilter::All
+            },
+            ..Self::canonical()
+        }
+    }
+
     const fn canonical() -> Self {
         Self {
             relation_traversal_order: super::schedule_params::RelationTraversalOrder::Canonical,
@@ -510,7 +521,7 @@ pub fn find_schedule_for_test_relation_mode(
     precommitted_source_contracts: &[CommittedSourceContract],
     policy: &PlannerPolicy,
     ring_challenge_config: impl Fn(usize) -> Result<akita_challenges::SparseChallengeConfig, AkitaError>,
-    relation_mode_filter: super::schedule_params::TestRelationModeFilter,
+    relation_mode_filter: super::schedule_params::RelationModeFilter,
 ) -> Result<PlannedFoldSchedule, AkitaError> {
     find_schedule_in_relation_order(
         key,

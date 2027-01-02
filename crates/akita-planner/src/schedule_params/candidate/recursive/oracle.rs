@@ -177,11 +177,12 @@ fn enumerate_unpruned_candidates(
                 continue;
             };
             let linf_slices = context.candidates_from_core(&core, relation_domain)?;
-            let l2_slices = if source_index == 0 {
-                independently_enumerated_l2_candidates(&context, split, relation_domain)?
-            } else {
-                Vec::new()
-            };
+            let l2_slices =
+                if source_index == 0 && matches!(purpose, ReferenceCandidatePurpose::Fold(_)) {
+                    independently_enumerated_l2_candidates(&context, split, relation_domain)?
+                } else {
+                    Vec::new()
+                };
             retain_finalized_candidates(
                 &request,
                 &search,

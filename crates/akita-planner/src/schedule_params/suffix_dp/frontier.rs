@@ -1,4 +1,5 @@
-use std::{collections::BTreeMap, sync::Arc};
+use crate::diagnostics::PlannerDiagnostics;
+use std::{cell::OnceCell, collections::BTreeMap, sync::Arc};
 
 use akita_error::AkitaError;
 
@@ -190,10 +191,26 @@ fn payload_score(
 
 #[derive(Clone)]
 struct ProjectedCandidate {
-    descriptor: Arc<[u8]>,
+    descriptor: OnceCell<Arc<[u8]>>,
     descriptor_context: DescriptorOrderContext,
     admission: ParentAdmissionClass,
     schedule: ScheduleCandidate,
+}
+
+impl ProjectedCandidate {
+    // Only terminals defer encoding. A method and width often have just one
+    // candidate in their class, so no comparison needs the descriptor.
+    fn descriptor(&self, diagnostics: Option<&PlannerDiagnostics>) -> &[u8] {
+        self.descriptor.get_or_init(|| {
+            debug_assert!(self.schedule.folds.is_empty());
+            let started = diagnostics.map(|_| std::time::Instant::now());
+            let bytes = self.schedule.terminal.params.canonical_descriptor_bytes();
+            if let (Some(diagnostics), Some(started)) = (diagnostics, started) {
+                diagnostics.record_descriptor(started.elapsed());
+            }
+            bytes.into()
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -374,14 +391,14 @@ impl ProjectedFrontier {
         recursive_direct_bound_is_dominated(candidate_admission, lower_bound, choices)
     }
 
-    fn consider(
+    pub(super) fn consider_candidate(
         &mut self,
         policy: &PlannerPolicy,
-        diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
-        parent_cost: ParentObservableKey,
+        diagnostics: Option<&PlannerDiagnostics>,
         candidate: ScheduleCandidate,
         projections: &[Projection],
     ) -> Result<(), AkitaError> {
+        let parent_cost = first_parent_visible_cost(policy, &candidate)?;
         let admission = ParentAdmissionClass::for_candidate(&candidate);
         let metrics = candidate.metrics();
         let retained_projections = self.retained_primary_projections(
@@ -395,13 +412,17 @@ impl ProjectedFrontier {
             return Ok(());
         }
         let projected = ProjectedCandidate {
-            descriptor: super::super::candidate_schedule_descriptor_bytes(
-                None,
-                &candidate.folds,
-                &candidate.terminal.params,
-                diagnostics,
-            )?
-            .into(),
+            descriptor: if candidate.folds.is_empty() {
+                OnceCell::new()
+            } else {
+                let bytes = super::super::candidate_schedule_descriptor_bytes(
+                    None,
+                    &candidate.folds,
+                    &candidate.terminal.params,
+                    diagnostics,
+                )?;
+                OnceCell::from(Arc::<[u8]>::from(bytes))
+            },
             descriptor_context: DescriptorOrderContext::for_candidate(&candidate),
             admission,
             schedule: candidate,
@@ -412,12 +433,16 @@ impl ProjectedFrontier {
                 choices.projected_mut(projection),
                 projected.clone(),
                 |left, right| match projection {
-                    Projection::FirstDirectSetup => {
-                        setup_dominates_for_policy(policy.selection_policy, left, right)
-                    }
-                    Projection::Payload => {
-                        payload_dominates_for_policy(policy.selection_policy, left, right)
-                    }
+                    Projection::FirstDirectSetup => setup_projection_dominates(
+                        policy.selection_policy,
+                        projected_setup_order(policy.selection_policy, left, diagnostics),
+                        projected_setup_order(policy.selection_policy, right, diagnostics),
+                    ),
+                    Projection::Payload => payload_projection_dominates(
+                        policy.selection_policy,
+                        projected_payload_order(policy.selection_policy, left, diagnostics),
+                        projected_payload_order(policy.selection_policy, right, diagnostics),
+                    ),
                 },
             );
         }
@@ -466,21 +491,10 @@ impl ProjectedFrontier {
         retained
     }
 
-    pub(super) fn consider_candidate(
-        &mut self,
-        policy: &PlannerPolicy,
-        diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
-        candidate: ScheduleCandidate,
-        projections: &[Projection],
-    ) -> Result<(), AkitaError> {
-        let parent_cost = first_parent_visible_cost(policy, &candidate)?;
-        self.consider(policy, diagnostics, parent_cost, candidate, projections)
-    }
-
     fn consider_pending(
         &mut self,
         policy: &PlannerPolicy,
-        diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
+        diagnostics: Option<&PlannerDiagnostics>,
         parent_cost: &ParentObservableKey,
         pending: PendingScheduleCandidate,
         projections: &[Projection],
@@ -506,7 +520,7 @@ impl ProjectedFrontier {
                     .any(|existing| match projection {
                         Projection::FirstDirectSetup => setup_projection_dominates(
                             policy.selection_policy,
-                            projected_setup_order(policy.selection_policy, existing),
+                            projected_setup_order(policy.selection_policy, existing, diagnostics),
                             ProjectionOrder {
                                 score: setup_score(policy.selection_policy, metrics),
                                 descriptor: descriptor.as_ref(),
@@ -516,7 +530,7 @@ impl ProjectedFrontier {
                         ),
                         Projection::Payload => payload_projection_dominates(
                             policy.selection_policy,
-                            projected_payload_order(policy.selection_policy, existing),
+                            projected_payload_order(policy.selection_policy, existing, diagnostics),
                             ProjectionOrder {
                                 score: payload_score(policy.selection_policy, metrics),
                                 descriptor: descriptor.as_ref(),
@@ -535,7 +549,7 @@ impl ProjectedFrontier {
         }
 
         let projected = ProjectedCandidate {
-            descriptor,
+            descriptor: OnceCell::from(descriptor),
             descriptor_context,
             admission,
             schedule: pending.into_candidate(),
@@ -546,13 +560,13 @@ impl ProjectedFrontier {
             frontier.retain(|existing| match projection {
                 Projection::FirstDirectSetup => !setup_projection_dominates(
                     policy.selection_policy,
-                    projected_setup_order(policy.selection_policy, &projected),
-                    projected_setup_order(policy.selection_policy, existing),
+                    projected_setup_order(policy.selection_policy, &projected, diagnostics),
+                    projected_setup_order(policy.selection_policy, existing, diagnostics),
                 ),
                 Projection::Payload => !payload_projection_dominates(
                     policy.selection_policy,
-                    projected_payload_order(policy.selection_policy, &projected),
-                    projected_payload_order(policy.selection_policy, existing),
+                    projected_payload_order(policy.selection_policy, &projected, diagnostics),
+                    projected_payload_order(policy.selection_policy, existing, diagnostics),
                 ),
             });
             frontier.push(projected.clone());
@@ -596,25 +610,14 @@ fn projection_bound_is_dominated(
     })
 }
 
-fn setup_dominates_for_policy(
+fn projected_setup_order<'a>(
     selection_policy: crate::SelectionPolicyId,
-    left: &ProjectedCandidate,
-    right: &ProjectedCandidate,
-) -> bool {
-    setup_projection_dominates(
-        selection_policy,
-        projected_setup_order(selection_policy, left),
-        projected_setup_order(selection_policy, right),
-    )
-}
-
-fn projected_setup_order(
-    selection_policy: crate::SelectionPolicyId,
-    candidate: &ProjectedCandidate,
-) -> ProjectionOrder<'_, SetupScore> {
+    candidate: &'a ProjectedCandidate,
+    diagnostics: Option<&PlannerDiagnostics>,
+) -> ProjectionOrder<'a, SetupScore> {
     ProjectionOrder {
         score: setup_score(selection_policy, candidate.schedule.metrics()),
-        descriptor: candidate.descriptor.as_ref(),
+        descriptor: candidate.descriptor(diagnostics),
         context: &candidate.descriptor_context,
         admission: candidate.admission,
     }
@@ -693,25 +696,14 @@ fn setup_projection_dominates(
                     && left.score.setup_field_elements <= right.score.setup_field_elements)))
 }
 
-fn payload_dominates_for_policy(
+fn projected_payload_order<'a>(
     selection_policy: crate::SelectionPolicyId,
-    left: &ProjectedCandidate,
-    right: &ProjectedCandidate,
-) -> bool {
-    payload_projection_dominates(
-        selection_policy,
-        projected_payload_order(selection_policy, left),
-        projected_payload_order(selection_policy, right),
-    )
-}
-
-fn projected_payload_order(
-    selection_policy: crate::SelectionPolicyId,
-    candidate: &ProjectedCandidate,
-) -> ProjectionOrder<'_, PayloadScore> {
+    candidate: &'a ProjectedCandidate,
+    diagnostics: Option<&PlannerDiagnostics>,
+) -> ProjectionOrder<'a, PayloadScore> {
     ProjectionOrder {
         score: payload_score(selection_policy, candidate.schedule.metrics()),
-        descriptor: candidate.descriptor.as_ref(),
+        descriptor: candidate.descriptor(diagnostics),
         context: &candidate.descriptor_context,
         admission: candidate.admission,
     }

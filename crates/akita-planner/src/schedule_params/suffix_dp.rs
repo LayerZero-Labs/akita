@@ -734,12 +734,22 @@ fn price_terminal_candidate(
     {
         return Ok(());
     }
-    let opening_reduction_bytes = akita_params::extension_opening_reduction_level_bytes(
-        policy.challenge_field_bits()?,
-        policy.claim_ext_degree,
-        candidate_params.group(),
-    )?;
+    let level_proof_size = candidate_params
+        .opening_method()
+        .terminal_preparation_bytes(
+            policy.challenge_field_bits()?,
+            policy.claim_ext_degree,
+            candidate_params.group(),
+        )?;
     let field_bits = policy.decomposition.field_bits();
+    let route_guide = ctx.adaptation_guide.map(|schedule| {
+        PackingChallengeRoute::from(schedule.terminal.inner.matrix.security_route())
+    });
+    #[cfg(feature = "test-support")]
+    let route_guide = match ctx.relation_mode_filter {
+        RelationModeFilter::ForceTerminal { route, .. } => Some(route),
+        _ => route_guide,
+    };
     let Some((mut direct_step, suffix_cost)) = try_terminal_direct_suffix_cost(
         policy,
         state
@@ -758,37 +768,18 @@ fn price_terminal_candidate(
         state.level,
         None,
         state.source_moment,
-        ctx.adaptation_guide.map(|schedule| {
-            PackingChallengeRoute::from(schedule.terminal.inner.matrix.security_route())
-        }),
+        route_guide,
     )?
     else {
         return Ok(());
     };
-    if let Some(guide) = ctx.adaptation_guide.map(|schedule| &schedule.terminal) {
-        let candidate_route = direct_step.params.inner.matrix.security_route();
-        let guide_route = guide.inner.matrix.security_route();
-        let route_kind_matches = matches!(
-            (candidate_route, guide_route),
-            (
-                akita_params::InnerCommitSecurityRoute::Linf(_),
-                akita_params::InnerCommitSecurityRoute::Linf(_)
-            ) | (
-                akita_params::InnerCommitSecurityRoute::L2 { .. },
-                akita_params::InnerCommitSecurityRoute::L2 { .. }
-            )
-        );
-        if direct_step.params.d_a() != guide.d_a()
-            || direct_step.params.blocks.positions_per_block != guide.blocks.positions_per_block
-            || direct_step.params.inner.digits.log_basis != guide.inner.digits.log_basis
-            || direct_step.params.fold.log_basis != guide.fold.log_basis
-            || direct_step.params.fold_challenge_config != guide.fold_challenge_config
-            || !route_kind_matches
-        {
-            return Ok(());
-        }
+    if route_guide.is_some_and(|route| {
+        PackingChallengeRoute::from(direct_step.params.inner.matrix.security_route()) != route
+    }) || ctx.adaptation_guide.is_some_and(|guide| {
+        direct_step.params.fold_challenge_config != guide.terminal.fold_challenge_config
+    }) {
+        return Ok(());
     }
-    let level_proof_size = opening_reduction_bytes;
     let total = level_proof_size
         .checked_add(suffix_cost)
         .ok_or_else(|| AkitaError::InvalidSetup("terminal proof size overflow".to_string()))?;

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub use crate::emit::{GroupedGenerationRequest, PrecommittedProducer};
 use crate::emit::{PlannerCost, PreplannedSchedule};
-use crate::{find_schedule, EmitSpec, PlannerPolicy};
+use crate::{EmitSpec, PlannerPolicy};
 use akita_challenges::SparseChallengeConfig;
 use akita_error::AkitaError;
 use akita_params::sis::CommittedSourceContract;
@@ -40,10 +40,19 @@ struct ScalarPreplan {
 /// before parallel rendering and is never persisted or iterated for output.
 #[derive(Default)]
 pub struct GenerationPreplans {
+    packing_only: bool,
     scalar: Mutex<Vec<Arc<ScalarPreplan>>>,
 }
 
 impl GenerationPreplans {
+    /// Keep scalar producer plans and consuming rows in the same opening domain.
+    pub fn new(packing_only: bool) -> Self {
+        Self {
+            packing_only,
+            ..Self::default()
+        }
+    }
+
     fn scalar<Cfg: CommitmentConfig + 'static>(
         &self,
         key: PolynomialGroupLayout,
@@ -79,12 +88,13 @@ impl GenerationPreplans {
                 // Preplans run before row materialization, so they always
                 // record their search work for the row that reuses them.
                 let (planned, diagnostics) = crate::diagnostics::capture(true, || {
-                    find_schedule(
+                    crate::planner::find_schedule_in_relation_order(
                         &ScheduleLookupKey::single(key),
                         Cfg::committed_source_contract()?,
                         &[],
                         &policy_of::<Cfg>(chunking),
                         Cfg::ring_challenge_config,
+                        crate::planner::ScheduleSearchOptions::for_generation(self.packing_only),
                     )
                 });
                 let planner_cost = diagnostics
@@ -124,6 +134,7 @@ impl GenerationPreplans {
 
     /// Copy exact producer results into a completed spec before rendering.
     pub fn attach_to_spec(&self, family: &GeneratedFamily, spec: &mut EmitSpec) {
+        spec.packing_only = self.packing_only;
         spec.preplanned = spec
             .keys
             .iter()
@@ -651,6 +662,7 @@ pub fn empty_emit_spec(
     let mut policy = (family.policy)();
     policy.witness_chunk = chunking;
     Ok(EmitSpec {
+        packing_only: false,
         family_name: family.family_name(),
         policy,
         source_contract: (family.source_contract)()?,

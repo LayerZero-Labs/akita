@@ -185,8 +185,11 @@ where
     (verifier_setup, commitment, proof, point, opening, selection)
 }
 
-fn assert_soundness_boundaries<F, Cfg>(num_vars: usize, label: &'static [u8])
-where
+fn assert_soundness_boundaries<F, Cfg>(
+    scheme: AkitaCommitmentScheme<Cfg>,
+    num_vars: usize,
+    label: &'static [u8],
+) where
     F: CanonicalBytes
         + CanonicalEncoding
         + Unreduced
@@ -202,9 +205,6 @@ where
     Cfg: CommitmentConfig<Field = F> + 'static,
     Cfg::ExtField: ExtField<F> + FpExtEncoding<F> + Unreduced + Fold + AkitaSerialize,
 {
-    let scheme =
-        load_workspace_scheme::<Cfg>(akita_params::ChunkedWitnessCfg::default_non_chunked())
-            .expect("workspace schedule catalog");
     #[cfg(feature = "logging-transcript")]
     akita_transcript::clear_thread_events();
     let (setup, commitment, proof, point, opening, selection) =
@@ -334,15 +334,31 @@ where
 #[test]
 fn fp128_stream_rejects_statement_session_and_proof_mutations() {
     run_on_large_stack(|| {
-        assert_soundness_boundaries::<fp128::Field, fp128::Dense>(14, b"soundness/fp128-native");
+        assert_soundness_boundaries::<fp128::Field, fp128::Dense>(
+            load_workspace_scheme(akita_params::ChunkedWitnessCfg::default_non_chunked()).unwrap(),
+            14,
+            b"soundness/fp128-native",
+        );
     });
 }
 
 #[test]
 fn fp32_extension_stream_rejects_statement_session_and_proof_mutations() {
     run_on_large_stack(|| {
+        // Keep the native EOR mutation coverage when the catalog packs every level.
+        let nv = 20;
+        let catalog = common::forced_catalog::<fp32::Dense>(
+            nv,
+            akita_planner::TestRelationModeFilter::ForceTerminal {
+                level: 5,
+                opening_method: akita_params::OpeningMethod::EvaluationTrace,
+                route: akita_challenges::PackingChallengeRoute::L2,
+                d_a: 128,
+            },
+        );
         assert_soundness_boundaries::<fp32::Field, fp32::Dense>(
-            20,
+            AkitaCommitmentScheme::new(catalog),
+            nv,
             b"soundness/fp32-extension-native",
         );
     });

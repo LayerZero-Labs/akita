@@ -116,7 +116,7 @@ mod tests {
             .collect()
     }
 
-    fn verifier_setup(matrix: &[CyclotomicRing<F, D>]) -> AkitaVerifierSetup<F> {
+    fn verifier_setup<const R: usize>(matrix: &[CyclotomicRing<F, R>]) -> AkitaVerifierSetup<F> {
         AkitaVerifierSetup::from_parts(
             Arc::new(
                 AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
@@ -156,6 +156,151 @@ mod tests {
                 width,
             }],
         )
+    }
+
+    /// With A = [1, X], a block of raw digits [u, 1] X^(D-1) has
+    /// t = u X^(D-1) - 1. Its recomposition (u + 8) X^(D-1) gives
+    /// e = (u + 8) Y^(S-1) at packing point one.
+    #[test]
+    fn packing_terminal_checks_raw_a_rows_and_recomposed_consistency() {
+        use crate::terminal::direct::{
+            verify_terminal_ring_relations, LastBlockDigests, TerminalClaim, TerminalFields,
+        };
+        use akita_challenges::{Challenges, SparseChallenge, SparseChallengeConfig};
+        use akita_params::golomb_rice::{golomb_rice_encode_vec, golomb_rice_zigzag_width};
+        use akita_params::{
+            BasisMode, CommittedGroupParams, OpeningMethod, SisModulusProfileId,
+            SubringCoefficientPackingGeometry, TerminalFoldParams, TerminalResponseShape,
+        };
+        use akita_transcript::field_digest;
+        use akita_types::{
+            GroupFoldChallenges, PreparedSubringCoefficientPackingPoint, RingVec,
+            SubringCoefficientPackingTables,
+        };
+        use jolt_field::{One, Zero};
+        const A: usize = 128;
+        const S: usize = 64;
+        let config = SparseChallengeConfig::production_for_ring_dim(S).unwrap();
+        let matrix = [CyclotomicRing::<F, A>::one(), CyclotomicRing::x()];
+        let setup = verifier_setup(&matrix);
+        let cache = TerminalNttCache::prepare(
+            &setup,
+            [TerminalNttCacheRequirement {
+                ring_dimension: A,
+                prefix_len: 2,
+                width: 2,
+            }],
+        )
+        .unwrap();
+        for blocks in [1usize, 3] {
+            let group = CommittedGroupParams::params_only(
+                SisModulusProfileId::Q128Offset6A23801F,
+                A,
+                3,
+                1,
+                1,
+                1,
+                config,
+            )
+            .with_decomp(1, blocks, 2, 1, 1)
+            .unwrap();
+            let mut params = TerminalFoldParams::from_expanded_group(group);
+            params.opening_method = OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension: S,
+            };
+            let cap = 128;
+            params.response_shape = TerminalResponseShape::derive(&params, cap).unwrap();
+            let geometry = SubringCoefficientPackingGeometry::try_new(1, A, S).unwrap();
+            // Select the last live block and its last coefficient.
+            let point: Vec<F> = (0..params.recursive_opening_num_vars().unwrap())
+                .map(|bit| F::from_bool(((blocks * A - 1) >> bit) & 1 != 0))
+                .collect();
+            let tables = SubringCoefficientPackingTables::new(
+                PreparedSubringCoefficientPackingPoint::new(
+                    geometry,
+                    BasisMode::Lagrange,
+                    blocks,
+                    1,
+                    point.len(),
+                    &point,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let mut z = [0i64; 2 * A];
+            let mut e = vec![F::zero(); blocks * S];
+            let mut t = vec![F::zero(); blocks * A];
+            let mut draws = Vec::new();
+            for block in 0..blocks {
+                let u = block as i64 + 1;
+                e[(block + 1) * S - 1] = F::from_i64(u + 8);
+                t[block * A] = -F::one();
+                t[(block + 1) * A - 1] = F::from_i64(u);
+                let challenge = SparseChallenge {
+                    positions: (0..config.weight()).map(|j| j as u32).collect(),
+                    coeffs: (0..config.weight())
+                        .map(|j| if j < config.count_pm1 { 1 } else { 2 })
+                        .collect(),
+                };
+                // Multiply the two raw digits by c(X^2) independently of the verifier.
+                for (&j, &c) in challenge.positions.iter().zip(&challenge.coeffs) {
+                    let index = A - 1 + 2 * j as usize;
+                    let signed = if index < A {
+                        i64::from(c)
+                    } else {
+                        -i64::from(c)
+                    };
+                    z[index % A] += u * signed;
+                    z[A + index % A] += signed;
+                }
+                draws.push(challenge);
+            }
+            let challenges = GroupFoldChallenges::from_sample(
+                params.fold_challenge_family().unwrap(),
+                &params.inner.matrix,
+                1,
+                Challenges::from_sparse(draws, blocks, 1).unwrap(),
+            )
+            .unwrap();
+            let (e, last_e) = params.split_last_e_block(&e).unwrap();
+            let (t, last_t) = params.split_last_t_block(&t).unwrap();
+            let digests = LastBlockDigests {
+                e: field_digest(last_e),
+                t: field_digest(last_t),
+            };
+            let z = golomb_rice_encode_vec(
+                &z,
+                params.response_shape.layout.groups[0].z_rice_low_bits,
+                golomb_rice_zigzag_width(cap),
+            )
+            .unwrap();
+            let e = RingVec::from_coeffs(e.to_vec());
+            let t = RingVec::from_coeffs(t.to_vec());
+            let mut claim = TerminalClaim::Packing {
+                tables,
+                kappa: Vec::new(),
+                target: F::from_u64(blocks as u64 + 8),
+            };
+            let verify = |claim: &TerminalClaim<F, F>| {
+                verify_terminal_ring_relations(
+                    &cache,
+                    &challenges,
+                    claim,
+                    &params,
+                    TerminalFields {
+                        e: &e,
+                        t: &t,
+                        z_payload: &z,
+                    },
+                    &digests,
+                )
+            };
+            verify(&claim).unwrap();
+            if let TerminalClaim::Packing { target, .. } = &mut claim {
+                *target += F::one();
+            }
+            assert_eq!(verify(&claim), Err(AkitaError::InvalidProof));
+        }
     }
 
     #[test]

@@ -190,6 +190,23 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         super::ParentObservableKey::new(&policy, Some(&packing), None).unwrap(),
         "memoized consumers keep their opening methods distinct"
     );
+    let terminal_key = |group| {
+        let params = akita_params::TerminalFoldParams::from_expanded_group(group);
+        let terminal = super::CandidateTerminalResponse {
+            fold_cost: akita_params::FoldChallengeCost::terminal(&params).unwrap(),
+            response_shape: params.response_shape.clone(),
+            params,
+            input_witness_len: 0,
+            estimated_direct_payload_bytes: 0,
+            estimated_payload_bytes: 0,
+        };
+        super::ParentObservableKey::new(&policy, None, Some(&terminal)).unwrap()
+    };
+    assert_ne!(
+        terminal_key(evaluation_trace.clone()),
+        terminal_key(packing),
+        "terminal methods must remain distinct even when their challenge set and widths agree"
+    );
     let mut reduced_successor = evaluation_trace.clone();
     reduced_successor.ring_relation_mode = akita_params::RingRelationMode::ReducedEvaluation;
     assert_ne!(

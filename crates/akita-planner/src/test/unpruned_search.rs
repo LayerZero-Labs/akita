@@ -89,8 +89,11 @@ impl OracleWork {
         Ok(())
     }
 
-    fn record_candidate_route(&mut self, params: &CommittedGroupParams) -> Result<(), AkitaError> {
-        let counter = match params.inner().matrix.security_route() {
+    fn record_candidate_route(
+        &mut self,
+        route: akita_params::InnerCommitSecurityRoute,
+    ) -> Result<(), AkitaError> {
+        let counter = match route {
             akita_params::InnerCommitSecurityRoute::Linf(_) => &mut self.linf_candidates,
             akita_params::InnerCommitSecurityRoute::L2 { .. } => &mut self.l2_candidates,
         };

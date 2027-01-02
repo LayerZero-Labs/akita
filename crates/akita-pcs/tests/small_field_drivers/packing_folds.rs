@@ -1,4 +1,4 @@
-//! Exercise the complete fold at a chosen challenge and A dimension.
+//! Exercise a fold or terminal at a chosen challenge and A dimension.
 //! Production suffix policies omit some of these dimensions. The fixture
 //! expands that domain and keeps the production field and security policy.
 
@@ -13,6 +13,7 @@ use akita_error::AkitaError;
 use akita_params::{
     DecompositionParams, OpeningMethod, PolynomialGroupLayout, SisModulusProfileId,
 };
+use akita_planner::TestRelationModeFilter;
 use jolt_field::{CanonicalEncoding, ExtField, Ring};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
@@ -125,8 +126,22 @@ fn assert_invalid_occurrences_rejected<C: CommitmentConfig>(catalog: &TrustedSch
     }
 }
 
+// L2 diagnostics require all four pairs. Linf needs an identity embedding
+// and a proper subring to distinguish the two recovery dimensions.
+fn cases(terminal: bool) -> impl Iterator<Item = (usize, usize, PackingChallengeRoute)> {
+    use PackingChallengeRoute::{Linf, L2};
+    [(64, 64), (128, 128), (64, 128), (128, 256)]
+        .into_iter()
+        .map(|(s, d)| (s, d, L2))
+        .chain(
+            [(128, 128, Linf), (64, 128, Linf)]
+                .into_iter()
+                .filter(move |_| terminal),
+        )
+}
+
 macro_rules! packing_proofs {
-    ($test:ident, $profile:ident, $nv:expr) => {
+    ($test:ident, $profile:ident, $terminal:literal) => {
         #[test]
         fn $test() {
             init_rayon_pool();
@@ -134,21 +149,29 @@ macro_rules! packing_proofs {
                 type C = Packing<$profile::Dense>;
                 type F = <C as CommitmentConfig>::Field;
                 type E = <C as CommitmentConfig>::ExtField;
-                let nv = $nv;
-                for (s, d_a) in [(64, 64), (128, 128), (64, 128), (128, 256)] {
-                    let catalog = crate::common::forced_reduced_catalog::<C>(
-                        nv,
-                        3,
-                        PackingChallengeRoute::L2,
-                        OpeningMethod::SubringCoefficientPacking {
-                            challenge_subring_dimension: s,
-                        },
-                        d_a,
-                    );
-                    if (s, d_a) == (64, 64) {
+                let nv = 16;
+                let level = 3;
+                let terminal = $terminal;
+                for (s, d_a, route) in cases(terminal) {
+                    let opening_method = OpeningMethod::SubringCoefficientPacking {
+                        challenge_subring_dimension: s,
+                    };
+                    let filter = if terminal {
+                        TestRelationModeFilter::ForceTerminal { level, opening_method, route, d_a }
+                    } else {
+                        TestRelationModeFilter::ForceFold {
+                            level,
+                            opening_method,
+                            ring_relation_mode: akita_params::RingRelationMode::ReducedEvaluation,
+                            route,
+                            d_a,
+                        }
+                    };
+                    let catalog = crate::common::forced_catalog::<C>(nv, filter);
+                    if !terminal && (s, d_a) == (64, 64) {
                         assert_invalid_occurrences_rejected(&catalog);
                     }
-                    let proofs = if cfg!(feature = "response-model-diagnostics") {
+                    let proofs = if cfg!(feature = "response-model-diagnostics") && route == PackingChallengeRoute::L2 {
                         3
                     } else {
                         1
@@ -157,6 +180,7 @@ macro_rules! packing_proofs {
                         let seed = ((F::MODULUS_BITS as u64) << 48)
                             | ((d_a as u64) << 32)
                             | ((s as u64) << 16)
+                            | (u64::from(terminal) << 8)
                             | sample;
                         let mut rng = StdRng::seed_from_u64(seed);
                         let evals: Vec<F> = (0..1usize << nv)
@@ -173,8 +197,9 @@ macro_rules! packing_proofs {
                             .zip(evals)
                             .fold(E::from_u64(0), |acc, (&w, f)| acc + w * E::lift_base(f));
                         eprintln!(
-                            "packing proof profile={} s={s} d_A={d_a} seed={seed}",
-                            stringify!($profile)
+                            "{}packing proof profile={} s={s} d_A={d_a} seed={seed} route={route:?}",
+                            if terminal { "terminal " } else { "" },
+                            stringify!($profile),
                         );
                         single_group_roundtrip(
                             akita_pcs::AkitaCommitmentScheme::new(catalog.clone()),
@@ -182,7 +207,7 @@ macro_rules! packing_proofs {
                             &poly,
                             point,
                             expected,
-                            b"packing/reduced/l2",
+                            if terminal { b"packing/terminal" } else { b"packing/reduced/l2" },
                             stringify!($test),
                         );
                     }
@@ -192,6 +217,10 @@ macro_rules! packing_proofs {
     };
 }
 
-packing_proofs!(reduced_packing_l2_fp128, fp128, 16);
-packing_proofs!(reduced_packing_l2_fp64, fp64, 16);
-packing_proofs!(reduced_packing_l2_fp32, fp32, 16);
+packing_proofs!(reduced_packing_l2_fp128, fp128, false);
+packing_proofs!(reduced_packing_l2_fp64, fp64, false);
+packing_proofs!(reduced_packing_l2_fp32, fp32, false);
+
+packing_proofs!(terminal_packing_fp128, fp128, true);
+packing_proofs!(terminal_packing_fp64, fp64, true);
+packing_proofs!(terminal_packing_fp32, fp32, true);

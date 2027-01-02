@@ -25,6 +25,45 @@ pub enum OpeningMethod {
 }
 
 impl OpeningMethod {
+    /// Resolve the challenge family for a fold or terminal and check its stored sampler.
+    pub(crate) fn fold_challenge_family(
+        self,
+        matrix: &InnerCommitMatrixParams,
+        config: SparseChallengeConfig,
+    ) -> Result<FoldChallengeFamily, AkitaError> {
+        let d_a = matrix.ring_dimension();
+        match self {
+            OpeningMethod::EvaluationTrace => {
+                let rejection = match matrix.security_route() {
+                    InnerCommitSecurityRoute::Linf(_) => None,
+                    InnerCommitSecurityRoute::L2 { .. } => {
+                        akita_challenges::selective_l2_operator_norm_rejection(d_a, &config)
+                    }
+                };
+                FoldChallengeFamily::new(
+                    FoldChallengeDrawDomain::EvaluationTrace,
+                    d_a,
+                    config,
+                    rejection,
+                )
+            }
+            OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension,
+            } => {
+                let family = FoldChallengeFamily::for_packing_route(
+                    challenge_subring_dimension,
+                    matrix.security_route().into(),
+                )?;
+                if config != family.config() {
+                    return Err(AkitaError::InvalidSetup(
+                        "coefficient packing challenge config disagrees with its A route".into(),
+                    ));
+                }
+                Ok(family)
+            }
+        }
+    }
+
     /// Whether this method uses extension-opening reduction for the field tower.
     #[must_use]
     pub const fn requires_extension_opening_reduction(self, extension_degree: usize) -> bool {
@@ -505,39 +544,10 @@ impl GroupOpenPhaseParams {
     /// Transcript pricing and both fold draws read this one value, so the
     /// challenge set the proof of work is priced against is the set drawn.
     pub fn fold_challenge_family(&self) -> Result<FoldChallengeFamily, AkitaError> {
-        let matrix = self.inner_commit_matrix_params();
-        let d_a = matrix.ring_dimension();
-        let config = self.fold_challenge_config();
-        match self.opening_method() {
-            OpeningMethod::EvaluationTrace => {
-                let rejection =
-                    matches!(matrix.security_route(), InnerCommitSecurityRoute::L2 { .. })
-                        .then(|| {
-                            akita_challenges::selective_l2_operator_norm_rejection(d_a, &config)
-                        })
-                        .flatten();
-                FoldChallengeFamily::new(
-                    FoldChallengeDrawDomain::EvaluationTrace,
-                    d_a,
-                    config,
-                    rejection,
-                )
-            }
-            OpeningMethod::SubringCoefficientPacking {
-                challenge_subring_dimension,
-            } => {
-                let family = FoldChallengeFamily::for_packing_route(
-                    challenge_subring_dimension,
-                    matrix.security_route().into(),
-                )?;
-                if config != family.config() {
-                    return Err(AkitaError::InvalidSetup(
-                        "coefficient packing challenge config disagrees with its A route".into(),
-                    ));
-                }
-                Ok(family)
-            }
-        }
+        self.opening_method().fold_challenge_family(
+            self.inner_commit_matrix_params(),
+            self.fold_challenge_config(),
+        )
     }
 
     #[inline]

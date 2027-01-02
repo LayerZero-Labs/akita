@@ -7,6 +7,8 @@ fn covers_prefix_compressed_raw_terminal_and_l2_routes() {
     schedule.recursive_folds[1].params.payload_mode = CommitmentPayloadMode::Raw;
 
     let terminal_matrix = schedule.terminal.inner.matrix;
+    schedule.terminal.fold_challenge_config =
+        akita_challenges::selective_l2_challenge_config(terminal_matrix.ring_dimension()).unwrap();
     let table_key = akita_params::sis::sis_l2_table_key_for_collision_sq(
         akita_params::DEFAULT_SIS_SECURITY_POLICY,
         akita_params::SisL2TableDigest::CURRENT,

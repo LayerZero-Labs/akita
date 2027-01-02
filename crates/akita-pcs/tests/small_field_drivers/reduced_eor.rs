@@ -41,12 +41,15 @@ pub(super) fn assert_fp32_dense(
     // The catalog can choose packing at every fold. Exercise the same
     // witness with a reduced trace at the former catalog dimension as well.
     let nv = catalog_proof.point.len();
-    let catalog = crate::common::forced_reduced_catalog::<Config>(
+    let catalog = crate::common::forced_catalog::<Config>(
         nv,
-        3,
-        akita_challenges::PackingChallengeRoute::L2,
-        OpeningMethod::EvaluationTrace,
-        128,
+        akita_planner::TestRelationModeFilter::ForceFold {
+            level: 3,
+            route: akita_challenges::PackingChallengeRoute::L2,
+            opening_method: OpeningMethod::EvaluationTrace,
+            ring_relation_mode: RingRelationMode::ReducedEvaluation,
+            d_a: 128,
+        },
     );
     let trace = super::small_field_drivers::single_group_roundtrip(
         akita_pcs::AkitaCommitmentScheme::new(catalog),

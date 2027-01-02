@@ -114,6 +114,7 @@ impl FoldParams {
 /// needed to audit a calibrated L2 route. It has no outer/open commitment
 /// matrix and no outer/open response decomposition.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TerminalFoldParams {
     /// Exact `(N, M, B)` block split of the terminal source.
     pub blocks: crate::BlockGeometry,
@@ -121,6 +122,8 @@ pub struct TerminalFoldParams {
     pub inner: crate::InnerRoleParams,
     /// Response basis and depth this terminal fold was planned against.
     pub fold: crate::GadgetDigits,
+    /// Opening procedure for the single recursive witness claim.
+    pub opening_method: OpeningMethod,
     /// Fold-challenge family for the terminal response.
     pub fold_challenge_config: akita_challenges::SparseChallengeConfig,
     /// Shape of the clear terminal response payload.
@@ -165,6 +168,7 @@ impl TerminalFoldParams {
     /// existing `params_only` then `with_decomp` idiom on `CommittedGroupParams`.
     pub fn from_expanded_group(params: CommittedGroupParams) -> Self {
         Self {
+            opening_method: params.opening_method(),
             fold_challenge_config: params.fold_challenge_config(),
             response_shape: TerminalResponseShape {
                 layout: crate::TailSegmentLayout {
@@ -238,24 +242,26 @@ impl TerminalFoldParams {
     pub fn fold_challenge_family(
         &self,
     ) -> Result<akita_challenges::FoldChallengeFamily, AkitaError> {
-        let rejection = match self.response_l2_sq_cap() {
-            Some(_) => Some(
-                akita_challenges::selective_l2_operator_norm_rejection(
-                    self.d_a(),
-                    &self.fold_challenge_config,
-                )
-                .ok_or_else(|| {
-                    AkitaError::InvalidSetup("unsupported terminal L2 challenge policy".into())
-                })?,
-            ),
-            None => None,
-        };
-        akita_challenges::FoldChallengeFamily::new(
-            akita_challenges::FoldChallengeDrawDomain::EvaluationTrace,
-            self.d_a(),
-            self.fold_challenge_config,
-            rejection,
-        )
+        let family = self
+            .opening_method
+            .fold_challenge_family(&self.inner.matrix, self.fold_challenge_config)?;
+        if self.response_l2_sq_cap().is_some() && family.rejection().is_none() {
+            return Err(AkitaError::InvalidSetup(
+                "unsupported terminal L2 challenge policy".into(),
+            ));
+        }
+        Ok(family)
+    }
+
+    /// Number of base-field coordinates in one terminal partial opening.
+    #[must_use]
+    pub fn partial_base_field_width(&self) -> usize {
+        match self.opening_method {
+            OpeningMethod::EvaluationTrace => self.d_a(),
+            OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension,
+            } => challenge_subring_dimension,
+        }
     }
 
     #[inline]
@@ -267,7 +273,7 @@ impl TerminalFoldParams {
     /// the omitted last block, which must be exactly one ring.
     pub fn split_last_e_block<'a, T>(&self, e: &'a [T]) -> Result<(&'a [T], &'a [T]), AkitaError> {
         let sent = self.terminal_group()?.e_field_elems;
-        split_last_block("e", e, sent, self.d_a())
+        split_last_block("e", e, sent, self.partial_base_field_width())
     }
 
     /// Split a complete terminal `t` state into its scheduled wire prefix and
@@ -604,6 +610,17 @@ impl FoldSchedule {
                 successor_opening_num_vars,
             )?;
         }
+        self.terminal.fold_challenge_family()?;
+        if self.terminal.response_l2_sq_cap().is_some() {
+            let basis = 1usize
+                .checked_shl(self.terminal.fold.log_basis)
+                .ok_or_else(|| AkitaError::InvalidSetup("terminal fold basis overflow".into()))?;
+            if !selective_l2_eligible(self.recursive_folds.len() + 1, 1, 1, 1, false, basis) {
+                return Err(AkitaError::InvalidSetup(
+                    "ineligible selective L2 terminal".into(),
+                ));
+            }
+        }
         if self.terminal.input_witness_len == 0
             || self.terminal.response_shape.logical_num_elems() == 0
         {
@@ -614,7 +631,7 @@ impl FoldSchedule {
         Ok(())
     }
 
-    /// Validate the opening methods currently admitted by nonterminal proving
+    /// Validate the opening methods currently admitted by proving
     /// and verification.
     ///
     /// Subring coefficient packing is required at folds 0 and 1 and every
@@ -635,6 +652,28 @@ impl FoldSchedule {
             return Err(AkitaError::InvalidSetup(
                 "root input witness length must be a power of two".into(),
             ));
+        }
+        let terminal = &self.terminal;
+        CommittedSourceEncoding::for_producer(
+            terminal.opening_method,
+            extension_degree,
+            terminal.d_a(),
+            0,
+            false,
+        )
+        .validate(terminal.d_a())?;
+        if let OpeningMethod::SubringCoefficientPacking {
+            challenge_subring_dimension,
+        } = terminal.opening_method
+        {
+            crate::SubringCoefficientPackingGeometry::try_new(
+                extension_degree,
+                terminal.d_a(),
+                challenge_subring_dimension,
+            )?;
+            terminal
+                .opening_method
+                .collapse_message_len(extension_degree)?;
         }
         // Canonical transcript order: earlier groups first, the fold's own
         // final/new group last. This is the ordering `preceding_group_iter`

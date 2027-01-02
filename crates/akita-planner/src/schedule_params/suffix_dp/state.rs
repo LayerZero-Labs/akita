@@ -57,6 +57,7 @@ enum GrindingSuccessorKey {
         stage3_rounds: usize,
     },
     Terminal {
+        opening_method: akita_params::OpeningMethod,
         d_a: usize,
         opening_vars: usize,
         live_blocks: u64,
@@ -92,6 +93,7 @@ impl ParentObservableKey {
                 outer_payload_bytes: 0,
                 setup_prefix_payload_bytes: 0,
                 grinding_successor: GrindingSuccessorKey::Terminal {
+                    opening_method: terminal.opening_method,
                     d_a: terminal.d_a(),
                     opening_vars: terminal.recursive_opening_num_vars()?,
                     live_blocks: u64::try_from(terminal.blocks.live_blocks).map_err(|_| {

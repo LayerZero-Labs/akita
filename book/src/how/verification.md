@@ -98,10 +98,16 @@ At a high level:
 3. **Replay the structural folds** in `fold/`: the root fold followed by
    every recursive fold, using the schedule-selected `CommittedGroupParams`.
 4. **Check the terminal witness directly** against its predecessor-bound `t`
-   state. The terminal relation is `consistency | A`; it has no outer `u`, B
-   block, D block, or quotient sumcheck. If the terminal A matrix uses an L2
-   route, the verifier also computes the decoded response's exact integer
-   squared norm and compares it with the scheduled cap.
+   state. The descriptor binds the terminal opening method. Only
+   `EvaluationTrace` over a proper extension uses a tensor source and
+   extension-opening reduction. Packing uses canonical coefficients and
+   collapses the single claim over a proper extension. The verifier checks
+   the raw response against its Linf or L2 cap and multiplies it by A.
+   For packing it recovers the last `t` block in the A ring and the last
+   partial opening in the challenge subring, using the recomposed response
+   only for consistency. It checks both sparse products, both digests and
+   the scalar opening. The [terminal](./verifying/terminal.md) has no outer
+   commitment, D block or quotient sumcheck.
 
 The verifier source follows this split. `fold/` holds orchestration: the root
 and suffix walks, the fold-challenge draw, the fold's public relation instance,
@@ -164,18 +170,18 @@ The verifier rejects any return to quotient lifting. A reduced packing fold
 checks the consistency kernel at the subring dimension and the A kernel
 at the A-ring dimension.
 
-For an L2 fold of either opening method, the verifier checks the entire
-opening occurrence before drawing challenges. It requires level 3 or later,
+For an L2 fold or terminal of either opening method, the verifier checks
+the entire opening occurrence before drawing challenges. It requires level 3 or later,
 one group, one polynomial, one chunk, no setup prefix, and a fold basis
 of at least 8. The challenge dimension $s$ is the subring dimension for
 packing and $d_A$ for evaluation trace.
 
 For L2 packing, the verifier checks the stored family at $s=64$ or $128$
 and replays the corresponding operator-norm filter from the transcript.
-For L2 evaluation trace, the verifier applies a filter only when
-`selective_l2_operator_norm_rejection(d_A, config)` returns `Some`.
-Otherwise, the verifier draws from the unfiltered family and L2 sizing
-uses the challenge L1 norm.
+For L2 evaluation trace, the verifier uses the filter selected by
+`selective_l2_operator_norm_rejection(d_A, config)`. If no filter applies,
+the verifier rejects a terminal. A nonterminal fold can use the unfiltered
+family, in which case L2 sizing uses the challenge L1 norm.
 
 When a filter applies, the schedule fixes
 the sparse family, the certified subset threshold, and the strict integer

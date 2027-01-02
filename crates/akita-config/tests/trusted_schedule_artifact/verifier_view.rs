@@ -89,7 +89,8 @@ fn verifier_catalog_view_checks_membership_order_and_framing() {
     swapped[offset..offset + 32].copy_from_slice(&next);
     not_canonical_list(&swapped);
     let mut magic = bytes.clone();
-    magic[0] ^= 1;
+    assert_eq!(&magic[..8], b"AKSCVFY3");
+    magic[7] = b'2';
     assert!(decode(&magic).is_err());
     // The epoch is a one-byte varint; its two-byte overlong form decodes to
     // the same value, so only the canonical re-encoding catches it.

@@ -169,11 +169,6 @@ fn append_recursive_fold_descriptor_bytes(
 
 impl TerminalFoldParams {
     /// Canonical ordering descriptor for a terminal suffix.
-    ///
-    /// Byte order is unchanged by the three-type merge: tag, the terminal
-    /// group's own bytes, the challenge family, the response shape, then the
-    /// input length. `TerminalFoldDescriptor` was a borrowed view over exactly
-    /// these five and is deleted.
     pub fn canonical_descriptor_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         self.append_descriptor_bytes(&mut bytes);
@@ -183,6 +178,7 @@ impl TerminalFoldParams {
     pub(crate) fn append_descriptor_bytes(&self, bytes: &mut Vec<u8>) {
         bytes.push(3);
         self.append_group_descriptor_bytes(bytes);
+        self.opening_method.append_descriptor_bytes(bytes);
         append_schedule_sparse_challenge_descriptor_bytes(bytes, &self.fold_challenge_config);
         self.response_shape.append_descriptor_bytes(bytes);
         push_usize(bytes, self.input_witness_len);

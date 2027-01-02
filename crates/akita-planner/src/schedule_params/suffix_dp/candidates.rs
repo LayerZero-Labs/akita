@@ -109,10 +109,12 @@ fn opening_work_domain(
         policy.chunks_at_level(state.level),
         state.level,
     );
-    let terminal_seed_is_relevant = state_allows_terminal_seed(
-        root_level_key.is_some(),
-        state.topology.incoming_setup_prefix().is_some(),
-    );
+    let terminal_seed_is_relevant = guide_fold.is_none()
+        && policy.chunks_at_level(state.level) == 1
+        && state_allows_terminal_seed(
+            root_level_key.is_some(),
+            state.topology.incoming_setup_prefix().is_some(),
+        );
     let mut trace_work = Vec::new();
     let mut packing_work = Vec::new();
 
@@ -135,14 +137,7 @@ fn opening_work_domain(
         }
         let constrained_opening = fold_constraint
             .map(|constraint| guided_opening(policy, state.level, constraint))
-            .transpose()?
-            .or_else(|| {
-                guide_terminal.and_then(|terminal| {
-                    (ctx.ring_challenge_config)(terminal.d_a())
-                        .ok()
-                        .map(crate::schedule_params::PlannerOpeningCandidate::evaluation_trace)
-                })
-            });
+            .transpose()?;
         let packing_domain = if let Some(opening) = constrained_opening {
             opening
                 .is_coefficient_packing()
@@ -178,7 +173,9 @@ fn opening_work_domain(
                 .ok()
                 .map(crate::schedule_params::PlannerOpeningCandidate::evaluation_trace),
         };
-        if let Some(trace_opening) = trace_opening {
+        if let Some(trace_opening) = trace_opening
+            .filter(|_| ctx.relation_mode_filter != super::RelationModeFilter::PackingOnly)
+        {
             if try_extension_opening_reduction_level_bytes(
                 policy.challenge_field_bits()?,
                 policy.claim_ext_degree,
@@ -203,9 +200,10 @@ fn opening_work_domain(
                     Some(Vec::new())
                 };
                 if let Some(precommitted_class_openings) = precommitted_class_openings {
-                    if let Some(purpose) =
-                        trace_opening_purpose(packing_required, terminal_seed_is_relevant)
-                    {
+                    if let Some(purpose) = trace_opening_purpose(
+                        packing_required || guide_terminal.is_some(),
+                        terminal_seed_is_relevant,
+                    ) {
                         trace_work.push(OpeningWork {
                             dimensions,
                             opening: trace_opening,
@@ -239,34 +237,63 @@ fn opening_work_domain(
                     dimensions,
                     opening,
                     precommitted_class_openings: Some(Vec::new()),
-                    purpose: OpeningPurpose::FoldOnly,
+                    purpose: if guide_terminal.is_some() {
+                        OpeningPurpose::TerminalOnly
+                    } else if terminal_seed_is_relevant {
+                        OpeningPurpose::TerminalAndFold
+                    } else {
+                        OpeningPurpose::FoldOnly
+                    },
                 }),
             }
         }
     }
 
     trace_work.extend(packing_work);
+    if let Some(terminal) = guide_terminal {
+        terminal.fold_challenge_family()?;
+        trace_work.retain(|work| work.opening.method() == terminal.opening_method);
+    }
     #[cfg(feature = "test-support")]
     if let super::RelationModeFilter::ForceFold {
         level,
         opening_method,
         d_a,
         ..
+    }
+    | super::RelationModeFilter::ForceTerminal {
+        level,
+        opening_method,
+        d_a,
+        ..
     } = ctx.relation_mode_filter
     {
-        // Every child dimension is bounded by its parent's. Stop before
-        // generating splits that can never reach the requested fold.
+        // Child dimensions cannot exceed their parent's dimension.
         if state.level <= level {
+            let terminal = state.level == level
+                && matches!(
+                    ctx.relation_mode_filter,
+                    super::RelationModeFilter::ForceTerminal { .. }
+                );
             trace_work.retain_mut(|work| {
-                let allowed = if state.level == level {
-                    work.dimensions.d_a() == d_a && work.opening.method() == opening_method
-                } else {
-                    work.dimensions.d_a() >= d_a
-                };
-                if !allowed || !work.purpose.allows_fold() {
+                if work.dimensions.d_a() < d_a
+                    || (state.level == level
+                        && (work.dimensions.d_a() != d_a
+                            || work.opening.method() != opening_method))
+                {
                     return false;
                 }
-                work.purpose = OpeningPurpose::FoldOnly;
+                if terminal {
+                    if !work.purpose.allows_terminal() {
+                        return false;
+                    }
+                    work.purpose = OpeningPurpose::TerminalOnly;
+                } else {
+                    if !work.purpose.allows_fold() {
+                        return false;
+                    }
+                    work.purpose = OpeningPurpose::FoldOnly;
+                }
                 true
             });
         }
@@ -384,7 +411,7 @@ fn terminal_candidate_matches_guide(
         && candidate.blocks().positions_per_block == guide.blocks.positions_per_block
         && candidate.inner().digits.log_basis == guide.inner.digits.log_basis
         && candidate.open().digits.log_basis == guide.fold.log_basis
-        && candidate.opening_method() == akita_params::OpeningMethod::EvaluationTrace
+        && candidate.opening_method() == guide.opening_method
         && matches!(
             candidate.inner().matrix.security_route(),
             akita_params::InnerCommitSecurityRoute::Linf(_)
@@ -600,64 +627,54 @@ impl<'a> CandidateDomain<'a> {
                             ctx.diagnostics,
                         )?
                         .filtered(ctx.relation_mode_filter)?;
-                    if work.purpose == OpeningPurpose::TerminalAndFold {
-                        let views = derive_recursive_candidate_views(
-                            request,
-                            self.fold_policy,
-                            relation_domain,
-                        )?;
-                        terminal.extend(views.terminal.into_iter().filter_map(|params| {
-                            (!self.adaptation_guided
-                                || self.guide_terminal.is_some_and(|guide| {
-                                    terminal_candidate_matches_guide(&params, guide)
-                                }))
-                            .then_some(params)
-                        }));
-                        for (candidate, next_witness_len) in views.folds {
-                            if !relation_domain.admits(candidate.ring_relation_mode) {
-                                return Err(AkitaError::InvalidSetup(
-                                    "combined recursive view emitted a fold outside its relation domain"
-                                        .into(),
-                                ));
-                            }
-                            if self.adaptation_guided
-                                && !self.guide_fold.is_some_and(|guide| {
-                                    recursive_candidate_matches_guide(&candidate, guide)
-                                })
-                            {
-                                continue;
-                            }
-                            folds.push(RawFoldCandidate {
-                                params: candidate,
-                                next_witness_len,
-                            });
+                    let (seeds, level_candidates) = match work.purpose {
+                        OpeningPurpose::TerminalAndFold => {
+                            let views = derive_recursive_candidate_views(
+                                request,
+                                self.fold_policy,
+                                relation_domain,
+                            )?;
+                            (views.terminal, views.folds)
                         }
-                        continue;
-                    }
-                    if work.purpose.allows_terminal() {
-                        terminal.extend(
-                            derive_terminal_candidates(request)?
-                                .into_iter()
-                                .filter_map(|params| {
-                                    (!self.adaptation_guided
-                                        || self.guide_terminal.is_some_and(|guide| {
-                                            terminal_candidate_matches_guide(&params, guide)
-                                        }))
-                                    .then_some(params)
-                                }),
-                        );
-                    }
-                    if !work.purpose.allows_fold() {
-                        continue;
-                    }
-                    let fold_work = if let Some(natural_len) = incoming_setup_prefix {
-                        RecursiveFoldWork::setup_prefixed(setup_prefixes, natural_len)
-                    } else {
-                        RecursiveFoldWork::direct(relation_domain)
+                        OpeningPurpose::TerminalOnly => {
+                            (derive_terminal_candidates(request)?, Vec::new())
+                        }
+                        OpeningPurpose::FoldOnly => {
+                            let fold_work = if let Some(natural_len) = incoming_setup_prefix {
+                                RecursiveFoldWork::setup_prefixed(setup_prefixes, natural_len)
+                            } else {
+                                RecursiveFoldWork::direct(relation_domain)
+                            };
+                            (
+                                Vec::new(),
+                                derive_fold_candidates(request, fold_work, self.fold_policy)?,
+                            )
+                        }
                     };
-                    let level_candidates =
-                        derive_fold_candidates(request, fold_work, self.fold_policy)?;
+                    for seed in seeds {
+                        if self
+                            .guide_terminal
+                            .is_some_and(|guide| !terminal_candidate_matches_guide(&seed, guide))
+                        {
+                            continue;
+                        }
+                        // The terminal projects away B, D, slicing and payload mode.
+                        // Price equal A blocks and opening plans once per state and basis.
+                        if !terminal.iter().any(|other: &CommittedGroupParams| {
+                            other.blocks() == seed.blocks()
+                                && other.inner() == seed.inner()
+                                && other.own_group().opening == seed.own_group().opening
+                        }) {
+                            terminal.push(seed);
+                        }
+                    }
                     for (candidate, next_witness_len) in level_candidates {
+                        if !relation_domain.admits(candidate.ring_relation_mode) {
+                            return Err(AkitaError::InvalidSetup(
+                                "recursive search emitted a fold outside its relation domain"
+                                    .into(),
+                            ));
+                        }
                         if self.adaptation_guided
                             && !self.guide_fold.is_some_and(|guide| {
                                 recursive_candidate_matches_guide(&candidate, guide)
@@ -767,192 +784,4 @@ impl<'a> CandidateDomain<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trace_purpose_separates_required_packing_and_terminal_admission() {
-        assert_eq!(
-            trace_opening_purpose(true, true),
-            Some(OpeningPurpose::TerminalOnly)
-        );
-        assert_eq!(trace_opening_purpose(true, false), None);
-        assert_eq!(
-            trace_opening_purpose(false, true),
-            Some(OpeningPurpose::TerminalAndFold)
-        );
-        assert_eq!(
-            trace_opening_purpose(false, false),
-            Some(OpeningPurpose::FoldOnly)
-        );
-    }
-
-    #[test]
-    fn guided_reduced_packing_uses_a_production_seed_and_checks_the_l2_occurrence() {
-        use crate::schedule_params::{
-            PlannerOpeningCandidate, RelationSearchDomain, RelationTraversalOrder,
-        };
-        use akita_config::{policy_of, proof_optimized::fp128::OneHot, RecursiveCommitmentConfig};
-        use akita_params::{InnerCommitSecurityRoute, RingRelationMode};
-
-        let policy = policy_of::<RecursiveCommitmentConfig<OneHot>>(
-            akita_params::ChunkedWitnessCfg::default_non_chunked(),
-        );
-        let dimensions = CommitmentRingDims {
-            inner: 128,
-            outer: 64,
-            opening: 64,
-        };
-        let opening =
-            PlannerOpeningCandidate::coefficient_packing(policy.claim_ext_degree, dimensions, 64)
-                .unwrap()
-                .unwrap();
-        let moment = crate::response_model::SourceMomentEstimate::new(1_000_000).unwrap();
-        let request = RecursiveCandidateRequest {
-            input_chunks: None,
-            policy: &policy,
-            payload_mode: akita_params::CommitmentPayloadMode::Compressed,
-            opening,
-            dimensions,
-            current_witness_len: 948_672,
-            source: crate::InnerBasisSource::BalancedDigits { log_basis: 4 },
-            log_basis_inner: 4,
-            log_basis_open: 4,
-            fold_level: 3,
-            source_moment: Some(moment),
-            relation_traversal_order: RelationTraversalOrder::Canonical,
-            guide: Some(CandidateLayoutGuide {
-                split: None,
-                inner_route: PackingChallengeRoute::L2,
-                setup_prefix: None,
-            }),
-        };
-        for retention in [
-            FoldCandidatePolicy::Best,
-            FoldCandidatePolicy::Frontier(SplitBoundPolicy::Enabled),
-        ] {
-            let candidates = derive_fold_candidates(
-                request,
-                RecursiveFoldWork::direct(RelationSearchDomain::ReducedOnly),
-                retention,
-            )
-            .unwrap();
-            let (params, table_key, response_l2_sq_cap) = candidates
-                .into_iter()
-                .find_map(|(params, _)| match params.inner().matrix.security_route() {
-                    InnerCommitSecurityRoute::L2 {
-                        table_key,
-                        response_l2_sq_cap,
-                        ..
-                    } => Some((params, table_key, response_l2_sq_cap)),
-                    InnerCommitSecurityRoute::Linf(_) => None,
-                })
-                .expect("guided L2 packing fold");
-            assert_eq!(
-                params.ring_relation_mode,
-                RingRelationMode::ReducedEvaluation
-            );
-            assert_eq!(guided_opening(&policy, 3, &params).unwrap(), opening);
-            assert_eq!(table_key.ring_dimension, 128);
-            assert_eq!(Some(response_l2_sq_cap), moment.response_l2_sq_cap(75));
-            assert!(guided_opening(&policy, 2, &params).is_err());
-            for edit in [
-                "family",
-                "groups",
-                "polynomials",
-                "chunks",
-                "prefix",
-                "basis",
-            ] {
-                let mut invalid = params.clone();
-                match edit {
-                    "family" => {
-                        invalid.own_group_mut().opening.fold_challenge_config =
-                            opening.challenge_config()
-                    }
-                    "groups" => invalid
-                        .insert_precommitted_group(*params.own_group())
-                        .unwrap(),
-                    "polynomials" => {
-                        invalid.own_group_mut().profile.group =
-                            PolynomialGroupLayout::new(params.group().num_vars(), 2)
-                    }
-                    "chunks" => invalid.witness_chunk.num_chunks = 2,
-                    "prefix" => invalid
-                        .set_setup_prefix(Some(akita_params::scheduled_setup_prefix(
-                            64,
-                            *params.own_group(),
-                        )))
-                        .unwrap(),
-                    "basis" => invalid.own_group_mut().opening.log_basis_open = 2,
-                    _ => unreachable!(),
-                }
-                assert!(guided_opening(&policy, 3, &invalid).is_err(), "{edit}");
-            }
-        }
-    }
-
-    #[test]
-    fn opening_domain_requires_packing_prefix_then_keeps_both_methods_after_cutover() {
-        use akita_config::{policy_of, proof_optimized::fp128::OneHot, CommitmentConfig};
-
-        let policy = policy_of::<OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
-        let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(14));
-        let ctx = SuffixCtx {
-            policy: &policy,
-            challenge_order: policy.transcript_grinding_order().unwrap(),
-            diagnostics: None,
-            ring_challenge_config: &OneHot::ring_challenge_config,
-            key: key.final_group,
-            setup_field_budget: None,
-            root_lookup_key: Some(&key),
-            root_main_constraint: None,
-            adaptation_guide: None,
-            root_source_contract: Some(OneHot::committed_source_contract().unwrap()),
-            precommitted_source_contracts: &[],
-            level_zero_is_root: true,
-            relation_traversal_order: super::super::RelationTraversalOrder::Canonical,
-            relation_mode_filter: super::super::RelationModeFilter::All,
-        };
-        for level in [0, 1, 2, 3] {
-            for relation_phase in [
-                super::super::RingRelationPhase::QuotientPrefix,
-                super::super::RingRelationPhase::ReducedEvaluationSuffix,
-            ] {
-                let state = SuffixState {
-                    input_chunks: None,
-                    level,
-                    current_witness_len: 16_384,
-                    current_lb: 3,
-                    source_moment: None,
-                    dimension_ceiling: CommitmentRingDims::uniform(64),
-                    topology: super::super::SuffixTopology::Direct {
-                        payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
-                        relation_phase,
-                    },
-                };
-                let work = opening_work_domain(
-                    &ctx,
-                    state,
-                    (level == 0).then_some(&key),
-                    None,
-                    None,
-                    None,
-                    key.final_group,
-                )
-                .unwrap();
-                assert_eq!(
-                    work.iter()
-                        .any(|work| !work.opening.is_coefficient_packing()
-                            && work.purpose != OpeningPurpose::TerminalOnly),
-                    level >= 2
-                );
-                assert!(
-                    work.iter().any(|work| work.opening.is_coefficient_packing()
-                        && work.purpose == OpeningPurpose::FoldOnly),
-                    "single-chunk fold {level} in {relation_phase:?}",
-                );
-            }
-        }
-    }
-}
+mod tests;
