@@ -67,9 +67,10 @@ route prices the extracted collision with
 C_2_sq = 64 * gamma^2 * S_max.
 ```
 
-For D64 and D128 selective L2 challenges, `gamma` is a verifier-enforced
-operator norm threshold. Other supported dimensions use the deterministic
-challenge L1 norm. The coefficient route remains
+For the certified D64 and D128 families, the verifier enforces the
+operator norm threshold `gamma`. A nonterminal evaluation-trace fold
+without a certified filter uses the deterministic challenge L1 norm.
+The coefficient route remains
 
 ```text
 C_inf = 8 * kappa_1 * Z_inf.
@@ -275,9 +276,12 @@ C_inf  = 8 * kappa_1 * Z_inf
 C_2_sq = 64 * gamma^2 * S.
 ```
 
-When no certified operator norm policy exists, Akita sets
-`gamma = kappa_1`. This recovers the L1-to-L2 convolution bound. At D64 and
-D128, the selective L2 challenge sampler enforces a smaller certified `gamma`.
+For L2 evaluation trace, `selective_l2_operator_norm_rejection(d_A, config)`
+selects the filter. If it returns `None`, a nonterminal fold draws from
+the unfiltered family and sets `gamma = kappa_1` by the L1-to-L2
+convolution bound. Schedule validation rejects an L2 terminal in that
+case. L2 packing always requires a certified filter at the subring
+dimension, for both folds and terminals.
 
 The selected route determines the table and the proof obligation. The planner
 may compare ranks from both routes, but one accepted schedule needs only its

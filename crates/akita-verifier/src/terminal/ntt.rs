@@ -164,7 +164,8 @@ mod tests {
     #[test]
     fn packing_terminal_checks_raw_a_rows_and_recomposed_consistency() {
         use crate::terminal::direct::{
-            verify_terminal_ring_relations, LastBlockDigests, TerminalClaim, TerminalFields,
+            verify_terminal_ring_relations, verify_terminal_rows, LastBlockDigests,
+            TerminalChallenges, TerminalClaim, TerminalFields,
         };
         use akita_challenges::{Challenges, SparseChallenge, SparseChallengeConfig};
         use akita_params::golomb_rice::{golomb_rice_encode_vec, golomb_rice_zigzag_width};
@@ -192,7 +193,7 @@ mod tests {
             }],
         )
         .unwrap();
-        for blocks in [1usize, 3] {
+        for (blocks, zero_witness) in [(1usize, false), (3, false), (1, true)] {
             let group = CommittedGroupParams::params_only(
                 SisModulusProfileId::Q128Offset6A23801F,
                 A,
@@ -262,44 +263,103 @@ mod tests {
                 Challenges::from_sparse(draws, blocks, 1).unwrap(),
             )
             .unwrap();
+            // With a zero witness even a bogus inverse would give the right
+            // blocks and digests. Only the unit checks can reject a zero draw.
+            let mut target = F::from_u64(blocks as u64 + 8);
+            if zero_witness {
+                z.fill(0);
+                e.fill(F::zero());
+                t.fill(F::zero());
+                target = F::zero();
+            }
             let (e, last_e) = params.split_last_e_block(&e).unwrap();
             let (t, last_t) = params.split_last_t_block(&t).unwrap();
             let digests = LastBlockDigests {
                 e: field_digest(last_e),
                 t: field_digest(last_t),
             };
-            let z = golomb_rice_encode_vec(
+            let payload = golomb_rice_encode_vec(
                 &z,
                 params.response_shape.layout.groups[0].z_rice_low_bits,
                 golomb_rice_zigzag_width(cap),
             )
             .unwrap();
-            let e = RingVec::from_coeffs(e.to_vec());
-            let t = RingVec::from_coeffs(t.to_vec());
+            let z = z.map(|value| i16::try_from(value).unwrap());
             let mut claim = TerminalClaim::Packing {
                 tables,
                 kappa: Vec::new(),
-                target: F::from_u64(blocks as u64 + 8),
+                target,
             };
-            let verify = |claim: &TerminalClaim<F, F>| {
-                verify_terminal_ring_relations(
-                    &cache,
-                    &challenges,
-                    claim,
-                    &params,
-                    TerminalFields {
-                        e: &e,
-                        t: &t,
-                        z_payload: &z,
-                    },
-                    &digests,
-                )
+            verify_terminal_ring_relations(
+                &cache,
+                &challenges,
+                &claim,
+                &params,
+                TerminalFields {
+                    e: &RingVec::from_coeffs(e.to_vec()),
+                    t: &RingVec::from_coeffs(t.to_vec()),
+                    z_payload: &payload,
+                },
+                &digests,
+            )
+            .unwrap();
+
+            // Hold the transcript fixed and mutate only one input per call.
+            let edits: &[&str] = if zero_witness {
+                &["zero S", "zero A"]
+            } else if blocks == 1 {
+                &["target"]
+            } else {
+                &["e digest", "t digest", "sent e", "sent t"]
             };
-            verify(&claim).unwrap();
-            if let TerminalClaim::Packing { target, .. } = &mut claim {
-                *target += F::one();
+            for &edit in edits {
+                let (mut e, mut t) = (e.to_vec(), t.to_vec());
+                let mut hashes = LastBlockDigests {
+                    e: digests.e,
+                    t: digests.t,
+                };
+                let mut subring = challenges.canonical().as_slice().to_vec();
+                let mut ambient = challenges.ambient_a().as_slice().to_vec();
+                let zero = SparseChallenge {
+                    positions: Default::default(),
+                    coeffs: Default::default(),
+                };
+                match edit {
+                    "e digest" => hashes.e[0] ^= 1,
+                    "t digest" => hashes.t[0] ^= 1,
+                    "sent e" => e[0] += F::one(),
+                    "sent t" => t[0] += F::one(),
+                    "zero S" => subring[blocks - 1] = zero,
+                    "zero A" => ambient[blocks - 1] = zero,
+                    "target" => {
+                        let TerminalClaim::Packing { target, .. } = &mut claim else {
+                            unreachable!()
+                        };
+                        *target += F::one();
+                    }
+                    _ => unreachable!(),
+                }
+                assert_eq!(
+                    verify_terminal_rows::<F, F, A>(
+                        &cache,
+                        TerminalChallenges {
+                            ambient_a: &ambient,
+                            subring: Some(&subring)
+                        },
+                        &claim,
+                        &params,
+                        TerminalFields {
+                            e: &RingVec::from_coeffs(e),
+                            t: &RingVec::from_coeffs(t),
+                            z_payload: &payload,
+                        },
+                        &hashes,
+                        &z,
+                    ),
+                    Err(AkitaError::InvalidProof),
+                    "{edit}",
+                );
             }
-            assert_eq!(verify(&claim), Err(AkitaError::InvalidProof));
         }
     }
 

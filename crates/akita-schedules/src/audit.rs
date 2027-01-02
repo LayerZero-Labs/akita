@@ -424,7 +424,7 @@ fn audit_terminal(
     let sparse = &params.fold_challenge_config;
     let response_shape = &params.response_shape;
     audit_inner_matrix(label, &params.inner.matrix, policy)?;
-    let family = params.fold_challenge_family()?;
+    let (family, l2_basis) = params.checked_fold_family(model_state.fold_level)?;
     sparse
         .validate_for_ring_dim(family.ring_d())
         .map_err(|message| invalid(label, message))?;
@@ -490,13 +490,7 @@ fn audit_terminal(
         .checked_add(expected_e_field_elems)
         .and_then(|value| value.checked_add(expected_t_field_elems))
         .ok_or_else(|| invalid(label, "terminal response coordinates overflow"))?;
-    if matches!(
-        params.inner.matrix.security_route(),
-        akita_params::InnerCommitSecurityRoute::L2 { .. }
-    ) {
-        let fold_basis = 1usize
-            .checked_shl(params.fold.log_basis)
-            .ok_or_else(|| invalid(label, "L2 balanced digit basis overflow"))?;
+    if let Some(fold_basis) = l2_basis {
         let expected = selective_l2_inner_matrix(
             policy,
             SelectiveL2CandidateGeometry {

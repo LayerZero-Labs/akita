@@ -253,6 +253,27 @@ impl TerminalFoldParams {
         Ok(family)
     }
 
+    /// Check the terminal occurrence and return its family and, on L2, the
+    /// balanced digit basis needed to audit the direct response matrix.
+    pub fn checked_fold_family(
+        &self,
+        level: usize,
+    ) -> Result<(akita_challenges::FoldChallengeFamily, Option<usize>), AkitaError> {
+        let family = self.fold_challenge_family()?;
+        if self.response_l2_sq_cap().is_none() {
+            return Ok((family, None));
+        }
+        let basis = 1usize
+            .checked_shl(self.fold.log_basis)
+            .ok_or_else(|| AkitaError::InvalidSetup("terminal fold basis overflow".into()))?;
+        if !selective_l2_eligible(level, 1, 1, 1, false, basis) {
+            return Err(AkitaError::InvalidSetup(
+                "ineligible selective L2 terminal".into(),
+            ));
+        }
+        Ok((family, Some(basis)))
+    }
+
     /// Number of base-field coordinates in one terminal partial opening.
     #[must_use]
     pub fn partial_base_field_width(&self) -> usize {
@@ -610,17 +631,8 @@ impl FoldSchedule {
                 successor_opening_num_vars,
             )?;
         }
-        self.terminal.fold_challenge_family()?;
-        if self.terminal.response_l2_sq_cap().is_some() {
-            let basis = 1usize
-                .checked_shl(self.terminal.fold.log_basis)
-                .ok_or_else(|| AkitaError::InvalidSetup("terminal fold basis overflow".into()))?;
-            if !selective_l2_eligible(self.recursive_folds.len() + 1, 1, 1, 1, false, basis) {
-                return Err(AkitaError::InvalidSetup(
-                    "ineligible selective L2 terminal".into(),
-                ));
-            }
-        }
+        self.terminal
+            .checked_fold_family(self.recursive_folds.len() + 1)?;
         if self.terminal.input_witness_len == 0
             || self.terminal.response_shape.logical_num_elems() == 0
         {

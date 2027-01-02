@@ -171,17 +171,17 @@ checks the consistency kernel at the subring dimension and the A kernel
 at the A-ring dimension.
 
 For an L2 fold or terminal of either opening method, the verifier checks
-the entire opening occurrence before drawing challenges. It requires level 3 or later,
-one group, one polynomial, one chunk, no setup prefix, and a fold basis
-of at least 8. The challenge dimension $s$ is the subring dimension for
-packing and $d_A$ for evaluation trace.
+the entire opening occurrence before drawing challenges. It requires
+level 3 or later, one group, one polynomial, one chunk, no setup prefix,
+and a fold basis of at least 8. The challenge dimension $s$ is the
+subring dimension for packing and $d_A$ for evaluation trace.
 
 For L2 packing, the verifier checks the stored family at $s=64$ or $128$
 and replays the corresponding operator-norm filter from the transcript.
 For L2 evaluation trace, the verifier uses the filter selected by
-`selective_l2_operator_norm_rejection(d_A, config)`. If no filter applies,
-the verifier rejects a terminal. A nonterminal fold can use the unfiltered
-family, in which case L2 sizing uses the challenge L1 norm.
+`selective_l2_operator_norm_rejection(d_A, config)`. If it returns `None`,
+schedule validation rejects an L2 terminal. A nonterminal L2 fold draws
+from the unfiltered family and uses the challenge L1 norm for sizing.
 
 When a filter applies, the schedule fixes
 the sparse family, the certified subset threshold, and the strict integer

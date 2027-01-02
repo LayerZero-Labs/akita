@@ -193,8 +193,15 @@ to the record format alone.
 | fp128 | 3 / 88 | 0 | 0 to 0 |
 
 All 38 extension-field rows use packing throughout. Each estimate fell.
-Three fp128 one-hot rows switched to packing terminals at the same estimated
+Three fp128 one-hot rows switched to packing terminals because the planner
+could reduce the number of setup field elements at equal estimated proof
 size. The other 85 fp128 rows still use evaluation trace. No estimate grew.
+
+| Final group | Step 4 setup fields | Step 5 setup fields | Proof bytes in both steps |
+| --- | ---: | ---: | ---: |
+| `14:1` | 65,536 | 16,384 | 51,497 |
+| `15:1` | 65,536 | 32,768 | 53,545 |
+| `16:2` | 131,072 | 32,768 | 64,929 |
 
 The planner built more descriptors on every profile. The table sums each
 counter in `artifacts/schedule-planner-cost.tsv` by profile and shows the

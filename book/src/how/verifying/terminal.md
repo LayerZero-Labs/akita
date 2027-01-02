@@ -166,9 +166,10 @@ also supports the scheduled opening basis.
 Write $S=F[Y]/(Y^s+1)$ and $\rho=D/s$. A coefficient at index
 $u+\rho j$ in an A-ring element becomes coefficient $j$ in component
 $u$ over $S$. Let $G$ recompose the inner digits at each position.
-The prover draws each sparse challenge $c_b$ in $S$ and embeds it as
-$\widehat c_b=c_b(X^\rho)$ in $R$. It folds the raw digit vectors
-$\mathbf s_b$ into $\mathbf z=\sum_b\widehat c_b\mathbf s_b$.
+The prover and verifier derive each sparse challenge $c_b$ in $S$ from
+the transcript. Both embed it as $\widehat c_b=c_b(X^\rho)$ in $R$.
+The prover folds the raw digit vectors $\mathbf s_b$ into
+$\mathbf z=\sum_b\widehat c_b\mathbf s_b$.
 
 For $k>1$ the prover sends $2(k-1)$ extension elements. The verifier
 uses the claimed value to complete the interpolation and samples one
@@ -200,8 +201,8 @@ sumcheck, or commitment to the partials.
 
 ## Response bounds and canonical decoding
 
-Both opening methods require a short raw digit response. The schedule selects one of two mutually exclusive
-admission routes:
+Both opening methods require a short raw digit response. The schedule
+selects one of two mutually exclusive admission routes:
 
 - A Linf route carries a coefficient cap $B_z$. The verifier checks integer
   representatives with $\lVert\mathbf z\rVert_\infty\le B_z$.
@@ -333,9 +334,9 @@ one of two cases holds.
 
 - It has already queried some block $x$ with $H(x)=d$. A reduction sends
   $x$ as the full message of the full-response protocol, at the same
-  position. If
-  the verifier later recovers $x'$ and accepts, then $H(x')=d=H(x)$, so
-  $x'=x$ unless $H$ collides. The earlier block then satisfies the same checks as the recovered one.
+  position. If the verifier later recovers $x'$ and accepts, then
+  $H(x')=d=H(x)$. Thus $x'=x$ unless $H$ collides. The earlier block
+  then satisfies the same checks as the recovered one.
 - It has queried no preimage of $d$. To be accepted, a later query must
   hit $d$, and each fresh query does so with probability $2^{-256}$. This
   case covers a prover that sends a digest without knowing any opening.
@@ -351,8 +352,8 @@ $$
 $$
 
 where $\epsilon$ is the soundness error of the full-response protocol with
-the same parameters. Outside the bad event the reduction supplies the same blocks at
-the same positions and sees the same challenge distribution.
+the same parameters. Outside the bad event the reduction supplies the
+same blocks at the same positions and sees the same challenge distribution.
 
 Three points keep the argument exact:
 
@@ -381,13 +382,51 @@ digest in every prefix it queries, so the hit term grows with the number of
 $H$ queries times the number of digests exposed, not with $2Q$. Both terms
 remain negligible at 256 bits.
 
-Completeness requires every permitted last challenge to be a unit in
-its native ring and, for packing, after embedding in the A ring. This
-condition concerns one challenge. The fold argument separately requires
-unit differences. The verifier rejects a missing inverse without retry.
-It computes the inverse recursively using the product with the conjugate
-at $-X$, reducing the degree by half at each step. The sparse product
-check prevents a wrong inverse from justifying an incorrect block.
+### Invertibility of the last challenge
+
+Every permitted terminal challenge is a unit. Recovery needs this fact
+for a single challenge. The fold argument separately requires differences
+of challenges to be units.
+
+Let $n=s$ for packing and $n=D$ for evaluation trace. Each production
+Linf shell and both filtered L2 shells draw a nonzero polynomial $c$
+of degree below $n$ with integer coefficients of magnitude at most 2.
+The L2 filter only discards draws. Write $h=2^{v_2(q-1)-1}$, where
+$v_2(q-1)$ counts the factors of two in $q-1$. The fp32, fp64 and fp128
+moduli give $h=2,2,16$, respectively. Each supported $n$ is a power of
+two divisible by $h$.
+
+Since $q\equiv 2h+1\pmod{4h}$, the
+[ring factorization](../../foundations/rings-and-fields.md)
+gives $h$ irreducible factors $Y^{n/h}-\omega$ of $Y^n+1$, one for
+each root $\omega$ of $T^h+1$ in the base field. Write
+
+$$
+c(Y)=\sum_{j=0}^{n/h-1}Y^j p_j(Y^{n/h}),\qquad \deg p_j<h.
+$$
+
+If one factor divided $c$, every $p_j$ would vanish at its $\omega$.
+Choose a nonzero $p_j$. Its integer resultant with $T^h+1$ is nonzero
+because $T^h+1$ is irreducible over the rationals. The common root
+modulo $q$ would make the resultant divisible by $q$.
+
+Up to sign, the resultant is the determinant of multiplication by $p_j$
+modulo $T^h+1$ in the power basis. Each column is a signed permutation
+of its coefficient vector, with norm at most $2\sqrt h$. Hadamard's
+inequality bounds the absolute determinant by $(4h)^{h/2}$. The bounds
+are $8$, $8$ and $2^{48}$, each below the corresponding $q$. This rules
+out a common factor.
+
+For packing, $R$ is free over $S$ with basis $1,X,\ldots,X^{\rho-1}$.
+An inverse in $S$ embeds into $R$. Conversely, if $c(X^\rho)$ has an
+inverse in $R$, the coefficient of $1$ in that basis gives an inverse
+of $c$ in $S$. Thus both recoveries have a unit challenge.
+
+The verifier checks invertibility before either recovery and rejects a
+missing inverse without retry. It computes the inverse recursively using
+the product with the conjugate at $-X$, halving the degree at each step.
+The sparse product check prevents a wrong inverse from justifying an
+incorrect block.
 
 In the code, `terminal_sent_blocks` in
 `crates/akita-params/src/layout/tail_segments.rs` sets the layout,

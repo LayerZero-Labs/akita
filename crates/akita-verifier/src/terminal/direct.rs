@@ -112,36 +112,40 @@ where
         Ok(block)
     }
 
-    /// Recover the omitted last `e` block and the omitted last `t` block, and
-    /// return the `e` block once both match their digests.
-    ///
-    /// Each relation holds for its recovered block by construction, so the
-    /// digest comparison is the only check that binds the recovered blocks to
-    /// the prover's earlier messages.
-    fn recover_last_blocks<const A: usize>(
+    /// Bind the recovered partial opening to the terminal digest.
+    fn recover_e(
         &self,
-        t_recovery: &LastBlockRecovery<'_, F, A>,
-        e_partial: CyclotomicRing<F, D>,
-        e_target: &CyclotomicRing<F, D>,
-        a_rows: ARowSides<F, A>,
-        digests: &LastBlockDigests,
+        partial: CyclotomicRing<F, D>,
+        target: &CyclotomicRing<F, D>,
+        digest: &[u8; FIELD_DIGEST_BYTES],
     ) -> Result<CyclotomicRing<F, D>, AkitaError>
     where
         F: CanonicalEncoding,
     {
-        let e_last = self.solve(e_partial, e_target)?;
-        if field_digest(e_last.coefficients()) != digests.e {
+        let block = self.solve(partial, target)?;
+        if field_digest(block.coefficients()) != *digest {
             return Err(AkitaError::InvalidProof);
         }
-        // Reuse the row buffer and hash its coefficients in row order.
-        let mut t_last = a_rows.t_partials;
-        for (partial, target) in t_last.iter_mut().zip(&a_rows.a_z) {
-            *partial = t_recovery.solve(*partial, target)?;
+        Ok(block)
+    }
+
+    /// Bind all recovered A rows, in row order, to the predecessor digest.
+    fn check_t(
+        &self,
+        rows: ARowSides<F, D>,
+        digest: &[u8; FIELD_DIGEST_BYTES],
+    ) -> Result<(), AkitaError>
+    where
+        F: CanonicalEncoding,
+    {
+        let mut block = rows.t_partials;
+        for (partial, target) in block.iter_mut().zip(&rows.a_z) {
+            *partial = self.solve(*partial, target)?;
         }
-        if field_digest(RingVec::from_ring_elems(&t_last).coeffs()) != digests.t {
+        if field_digest(RingVec::from_ring_elems(&block).coeffs()) != *digest {
             return Err(AkitaError::InvalidProof);
         }
-        Ok(e_last)
+        Ok(())
     }
 }
 
@@ -269,6 +273,12 @@ pub(crate) struct TerminalFields<'a, F: Field> {
     pub(crate) z_payload: &'a [u8],
 }
 
+/// Sparse rows after the transcript draw and the packing geometry check.
+pub(super) struct TerminalChallenges<'a> {
+    pub(super) ambient_a: &'a [SparseChallenge],
+    pub(super) subring: Option<&'a [SparseChallenge]>,
+}
+
 /// Decode once under the scheduled cap. The A rows always use the raw z.
 /// The consistency row uses G z and the opening method's own challenge ring.
 #[tracing::instrument(skip_all, name = "terminal_direct_ring_relations")]
@@ -299,13 +309,26 @@ where
     }) {
         return Err(AkitaError::InvalidProof);
     }
+    let subring = match (claim, challenges) {
+        (TerminalClaim::Trace { .. }, GroupFoldChallenges::EvaluationTrace(_)) => None,
+        (
+            TerminalClaim::Packing { tables, .. },
+            GroupFoldChallenges::SubringCoefficientPacking(packing),
+        ) if tables.point().geometry() == packing.geometry() => {
+            Some(packing.canonical().as_slice())
+        }
+        _ => return Err(AkitaError::InvalidProof),
+    };
     dispatch_for_field!(
         akita_params::ProtocolDispatchSlot::Role(akita_params::RingRole::Inner),
         F,
         params.d_a(),
         |D_A| verify_terminal_rows::<F, E, D_A>(
             terminal_ntt,
-            challenges,
+            TerminalChallenges {
+                ambient_a: challenges.ambient_a().as_slice(),
+                subring
+            },
             claim,
             params,
             fields,
@@ -315,9 +338,9 @@ where
     )
 }
 
-fn verify_terminal_rows<F, E, const D_A: usize>(
+pub(super) fn verify_terminal_rows<F, E, const D_A: usize>(
     terminal_ntt: &TerminalNttCache,
-    challenges: &GroupFoldChallenges,
+    challenges: TerminalChallenges<'_>,
     claim: &TerminalClaim<F, E>,
     params: &TerminalFoldParams,
     fields: TerminalFields<'_, F>,
@@ -333,8 +356,7 @@ where
         params.inner.digits.log_basis,
     );
     let (last, sent) = challenges
-        .ambient_a()
-        .as_slice()
+        .ambient_a
         .split_last()
         .ok_or(AkitaError::InvalidProof)?;
     let (digits, remainder) = z.as_chunks::<D_A>();
@@ -352,15 +374,12 @@ where
             params.inner_width(),
         )
     };
-    match (claim, challenges) {
-        (
-            TerminalClaim::Trace {
-                prepared,
-                target,
-                scale,
-            },
-            GroupFoldChallenges::EvaluationTrace(_),
-        ) => {
+    match claim {
+        TerminalClaim::Trace {
+            prepared,
+            target,
+            scale,
+        } => {
             let multiplier = &prepared.ring_multiplier_point;
             multiplier.ensure_ring_dim::<D_A>()?;
             let e = fields.e.as_ring_slice::<D_A>()?;
@@ -398,27 +417,20 @@ where
                 a_rows
             );
             let (folded, reduced) = consistency?;
-            let e_last =
-                t_recovery.recover_last_blocks(&t_recovery, folded, &reduced, rows?, digests)?;
+            let e_last = t_recovery.recover_e(folded, &reduced, &digests.e)?;
+            t_recovery.check_t(rows?, &digests.t)?;
             let actual = terminal_trace(prepared, e, &e_last)?;
             if *scale * actual != *target {
                 return Err(AkitaError::InvalidProof);
             }
             Ok(())
         }
-        (
-            TerminalClaim::Packing {
-                tables,
-                kappa,
-                target,
-            },
-            GroupFoldChallenges::SubringCoefficientPacking(packing),
-        ) => {
-            let geometry = packing.geometry();
-            if tables.point().geometry() != geometry {
-                return Err(AkitaError::InvalidProof);
-            }
-            let s = geometry.challenge_subring_dimension();
+        TerminalClaim::Packing {
+            tables,
+            kappa,
+            target,
+        } => {
+            let s = tables.point().geometry().challenge_subring_dimension();
             let maps = (E::DEGREE > 1)
                 .then(|| GaloisCollapse::<F, E>::new(s))
                 .transpose()?;
@@ -428,9 +440,9 @@ where
             );
             let reduced = consistency?;
             let rows = rows?;
-            let (last_s, sent_s) = packing
-                .canonical()
-                .as_slice()
+            let (last_s, sent_s) = challenges
+                .subring
+                .ok_or(AkitaError::InvalidProof)?
                 .split_last()
                 .ok_or(AkitaError::InvalidProof)?;
             dispatch_for_field!(
@@ -442,13 +454,12 @@ where
                     let e_recovery = LastBlockRecovery::<F, S>::new(last_s)?;
                     let e = fields.e.as_ring_slice::<S>()?;
                     let folded = sparse_challenge_dot(sent_s, e.iter())?;
-                    let e_last = e_recovery.recover_last_blocks(
-                        &t_recovery,
+                    let e_last = e_recovery.recover_e(
                         folded,
                         &CyclotomicRing::from_slice(&reduced),
-                        rows,
-                        digests,
+                        &digests.e,
                     )?;
+                    t_recovery.check_t(rows, &digests.t)?;
                     let actual =
                         super::packing::scalar_opening(tables, maps.as_ref(), kappa, e, &e_last)?;
                     if actual != *target {
@@ -458,7 +469,6 @@ where
                 }
             )
         }
-        _ => Err(AkitaError::InvalidProof),
     }
 }
 
@@ -702,83 +712,42 @@ mod tests {
     }
 
     #[test]
-    fn last_block_recovery_rejects_a_non_unit_challenge() {
-        let zero = SparseChallenge {
-            positions: Vec::new().into(),
-            coeffs: Vec::new().into(),
+    fn recovery_binds_the_subring_opening_and_every_ambient_row_in_order() {
+        // Y in S embeds as X^2 in R. Both products wrap with a minus sign.
+        let challenge = |position| SparseChallenge {
+            positions: vec![position].into(),
+            coeffs: vec![1].into(),
         };
-        assert!(matches!(
-            LastBlockRecovery::<F, 64>::new(&zero),
-            Err(AkitaError::InvalidProof)
-        ));
-        assert!(matches!(
-            LastBlockRecovery::<F, 128>::new(&zero),
-            Err(AkitaError::InvalidProof)
-        ));
-    }
-
-    /// Recovery succeeds on any relation-consistent input, so only the digests
-    /// can reject a wrong block; each wrongly bound digest must reject.
-    #[test]
-    fn recover_last_blocks_binds_both_blocks_to_their_digests() {
-        const D: usize = 64;
-        let challenge = SparseChallenge {
-            positions: vec![1, 5, (D - 2) as u32].into(),
-            coeffs: vec![1, -2, 1].into(),
-        };
-        let ramp = |step: i64| {
-            CyclotomicRing::<F, D>::from_coefficients(std::array::from_fn(|index| {
-                F::from_i64(index as i64 * step - 7)
-            }))
-        };
-        let complete = |partial: CyclotomicRing<F, D>, block: &CyclotomicRing<F, D>| {
-            partial
-                + sparse_challenge_dot(std::slice::from_ref(&challenge), [block].into_iter())
-                    .expect("valid sparse challenge")
-        };
-        let (e_partial, e_block) = (ramp(-5), ramp(3));
-        let e_target = complete(e_partial, &e_block);
-        let t_partials = vec![ramp(2), ramp(-11)];
-        let t_blocks = [ramp(7), ramp(13)];
-        let a_z: Vec<_> = t_partials
-            .iter()
-            .zip(&t_blocks)
-            .map(|(partial, block)| complete(*partial, block))
-            .collect();
-
-        let recovery = LastBlockRecovery::<F, D>::new(&challenge).expect("challenge is a unit");
-        let recover = |digests: LastBlockDigests| {
-            recovery.recover_last_blocks(
-                &recovery,
-                e_partial,
-                &e_target,
+        let (y, x2) = (challenge(1), challenge(2));
+        let s = LastBlockRecovery::<F, 64>::new(&y).unwrap();
+        let a = LastBlockRecovery::<F, 128>::new(&x2).unwrap();
+        let e = monomial::<64>(63, 3);
+        let t = [monomial::<128>(127, 7), monomial(126, 13)];
+        let e_digest = field_digest(e.coefficients());
+        let t_digest = field_digest(RingVec::from_ring_elems(&t).coeffs());
+        let recover_e =
+            |digest| s.recover_e(monomial(5, 4), &(monomial(5, 4) - monomial(0, 3)), digest);
+        let check_t = |digest: &[u8; FIELD_DIGEST_BYTES]| {
+            a.check_t(
                 ARowSides {
-                    t_partials: t_partials.clone(),
-                    a_z: a_z.clone(),
+                    t_partials: vec![monomial(4, 2), monomial(6, -11)],
+                    a_z: vec![
+                        monomial(4, 2) - monomial(1, 7),
+                        monomial(6, -11) - monomial(0, 13),
+                    ],
                 },
-                &digests,
+                digest,
             )
         };
-        let e = field_digest(e_block.coefficients());
-        let t = field_digest(RingVec::from_ring_elems(&t_blocks).coeffs());
-        assert_eq!(recover(LastBlockDigests { e, t }), Ok(e_block));
-
-        let flip = |mut digest: [u8; FIELD_DIGEST_BYTES]| {
-            digest[0] ^= 1;
-            digest
-        };
-        let first_t_row_only = field_digest(t_blocks[0].coefficients());
-        for digests in [
-            LastBlockDigests { e: flip(e), t },
-            LastBlockDigests { e, t: flip(t) },
-            LastBlockDigests { e: t, t: e },
-            LastBlockDigests { e, t: e },
-            LastBlockDigests {
-                e,
-                t: first_t_row_only,
-            },
+        assert_eq!(recover_e(&e_digest), Ok(e));
+        assert_eq!(check_t(&t_digest), Ok(()));
+        assert_eq!(recover_e(&t_digest), Err(AkitaError::InvalidProof));
+        for wrong in [
+            e_digest,
+            field_digest(t[0].coefficients()),
+            field_digest(RingVec::from_ring_elems(&[t[1], t[0]]).coeffs()),
         ] {
-            assert_eq!(recover(digests), Err(AkitaError::InvalidProof));
+            assert_eq!(check_t(&wrong), Err(AkitaError::InvalidProof));
         }
     }
 

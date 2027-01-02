@@ -19,7 +19,8 @@ use akita_params::{OpeningScheduleSelection, ScheduleRowDigest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Version 3 includes the required opening method in every terminal.
+/// The last byte of the magic is the view version. Version 3 includes the
+/// required opening method in every terminal.
 const VERIFIER_MAGIC: [u8; 8] = *b"AKSCVFY3";
 
 /// Byte bound for a view: the full identity list plus one JSON row's budget

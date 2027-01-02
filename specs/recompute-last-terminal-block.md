@@ -40,7 +40,8 @@ and have the verifier recover and check both blocks.
   `(C(Q,2) + 2Q) / 2^256` for `Q` digest queries, in the classical
   random-oracle model. For the Fiat-Shamir protocol, the digest adds a
   collision term over all digest queries to the extraction-tree bound. The
-  Book gives both in `how/verifying/terminal.md` ("Soundness of the digest checks"), and `how/security.md` lists the term.
+  Book gives both in `how/verifying/terminal.md` ("Soundness of the digest
+  checks"), and `how/security.md` lists the term.
 - **Transcript order.** The `t` digest is absorbed by the predecessor fold
   directly after the sent `t` fields, before its ring-switch and sumcheck
   challenges. The `e` digest is absorbed directly after the sent `e` fields,

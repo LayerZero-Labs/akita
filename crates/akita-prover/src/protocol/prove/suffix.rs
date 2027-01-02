@@ -350,6 +350,7 @@ where
         )?;
         let (scalar_openings, mut opening_handle) = prepared.into_parts();
         if reduction.is_some() {
+            // The final reduction claim must equal the backend opening times the final factor.
             prepare_evaluation_trace_claim::<F, E, _>(
                 &reduction,
                 &scalar_openings,
