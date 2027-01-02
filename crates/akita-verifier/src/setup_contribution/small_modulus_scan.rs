@@ -48,7 +48,7 @@ impl<E: Field> DirectScan<E> {
         setup: &AkitaExpandedSetup<F>,
     ) -> Result<E, AkitaError>
     where
-        F: Field + CanonicalEncoding,
+        F: Field + CanonicalEncoding + MulBaseUnreduced<F>,
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
         let DirectScanMode::Lifted { alpha, groups } = &self.mode else {

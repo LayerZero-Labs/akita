@@ -447,7 +447,12 @@ pub trait CommitmentConfig: Clone + Send + Sync + 'static {
     /// Base field used by ring commitments, setup matrices, and SIS bounds.
     ///
     /// Fiat-Shamir draws over it use Jolt's challenge codec for the field.
-    type Field: CanonicalEncoding + Field + ChallengeCodec + Valid + AkitaSerialize;
+    type Field: CanonicalEncoding
+        + Field
+        + MulBaseUnreduced<Self::Field>
+        + ChallengeCodec
+        + Valid
+        + AkitaSerialize;
 
     /// Field used by public openings and all proof scalars.
     type ExtField: ExtField<Self::Field> + MulBaseUnreduced<Self::Field> + Valid + ChallengeCodec;

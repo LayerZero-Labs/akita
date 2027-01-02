@@ -1,6 +1,5 @@
 use super::{DirectScanWeights, PhysicalBWeightTerm};
 use akita_error::AkitaError;
-#[cfg(test)]
 use jolt_field::{ExtField, MulBaseUnreduced};
 use jolt_field::{Field, Unreduced, Zero};
 
@@ -17,6 +16,47 @@ pub(crate) struct GroupSetupSegment<E> {
     pub(super) has_a: bool,
     pub(super) a_start_abs: usize,
     pub(super) a_row_weight: E,
+}
+
+/// One base-ring chunk of a coefficient functional, in the form the scans
+/// evaluate against a setup ring: [`Self::dot`] is `⟨functional, coeffs⟩`
+/// for ring coefficients in the base field.
+///
+/// A degree-2 extension functional is kept as its two coordinate vectors
+/// and evaluated as two base-field dot products; every other degree keeps
+/// `dot_base`. Why the two are equal and why the coordinate form is
+/// cheaper: `specs/verifier-setup-scan.md`, "Quadratic functionals by
+/// coordinate".
+pub(super) enum RingFunctional<F, E, const D: usize> {
+    Lifted([E; D]),
+    Coordinates([[F; D]; 2]),
+}
+
+impl<F, E, const D: usize> RingFunctional<F, E, D>
+where
+    F: Field + MulBaseUnreduced<F>,
+    E: ExtField<F> + MulBaseUnreduced<F>,
+{
+    pub(super) fn new(chunk: &[E; D]) -> Self {
+        if E::DEGREE == 2 {
+            Self::Coordinates(core::array::from_fn(|coordinate| {
+                chunk.map(|value| value.base_coefficient(coordinate))
+            }))
+        } else {
+            Self::Lifted(*chunk)
+        }
+    }
+
+    #[inline]
+    pub(super) fn dot(&self, coeffs: &[F; D]) -> E {
+        match self {
+            Self::Lifted(functional) => E::dot_base(functional, coeffs),
+            Self::Coordinates([c0, c1]) => {
+                let (c0, c1) = (F::dot_base(c0, coeffs), F::dot_base(c1, coeffs));
+                E::from_base_fn(|coordinate| if coordinate == 0 { c0 } else { c1 })
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
