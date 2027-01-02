@@ -54,29 +54,29 @@ where
         {
             return Err(AkitaError::InvalidProof);
         }
-        let mut authenticated_total = G::constant(E::zero());
-        let mut group_openings = Vec::with_capacity(batch.groups().len());
-        for semantics in batch.groups() {
-            let claim_range = semantics.group_claim_range();
-            let openings = prefix
-                .scalar_openings
-                .get(claim_range.clone())
-                .ok_or(AkitaError::InvalidProof)?;
-            let coefficients = prefix
-                .trace_claim_coefficients
-                .get(claim_range)
-                .ok_or(AkitaError::InvalidProof)?;
-            let authenticated = openings
-                .iter()
-                .zip(coefficients)
-                .fold(G::constant(E::zero()), |sum, (opening, &coefficient)| {
-                    G::add(&sum, &G::scale(opening, coefficient))
-                });
-            authenticated_total = G::add(&authenticated_total, &authenticated);
-            group_openings.push((semantics.group_index(), authenticated));
+        if E::DEGREE == 1 {
+            let mut authenticated_total = G::constant(E::zero());
+            for semantics in batch.groups() {
+                let claim_range = semantics.group_claim_range();
+                let openings = prefix
+                    .scalar_openings
+                    .get(claim_range.clone())
+                    .ok_or(AkitaError::InvalidProof)?;
+                let coefficients = prefix
+                    .trace_claim_coefficients
+                    .get(claim_range)
+                    .ok_or(AkitaError::InvalidProof)?;
+                let authenticated = openings
+                    .iter()
+                    .zip(coefficients)
+                    .fold(G::constant(E::zero()), |sum, (opening, &coefficient)| {
+                        G::add(&sum, &G::scale(opening, coefficient))
+                    });
+                authenticated_total = G::add(&authenticated_total, &authenticated);
+            }
+            grinding.check_equal(&authenticated_total, &prefix.trace_eval_target)?;
         }
-        grinding.check_equal(&authenticated_total, &prefix.trace_eval_target)?;
-        Stage2OpeningSemantics::packing::<F, G>(batch, &group_openings)?
+        Stage2OpeningSemantics::packing::<F, G>(batch.groups(), &prefix.trace_eval_target)?
     } else {
         let evaluation_trace_row = input.lp.evaluation_trace_row_index(input.opening_batch)?;
         let evaluation_trace_weight = relation_row_weight(evaluation_trace_row, &rs.tau1)?;

@@ -175,6 +175,32 @@ where
         + Sync
         + 'static,
 {
+    fn collapse_message(
+        &self,
+        handles: &[Self::PreparedOpeningHandle],
+        row_coefficients: &[E],
+    ) -> Result<Vec<E>, AkitaError> {
+        crate::arithmetic::galois_collapse::collapse_message(
+            handles.iter().map(|handle| {
+                self.validate_binding(&handle.operation_binding())?;
+                handle.collapse_group()
+            }),
+            row_coefficients,
+        )
+    }
+
+    fn collapse_partials(
+        &self,
+        handles: &mut [Self::PreparedOpeningHandle],
+        kappa: &[E],
+    ) -> Result<(), AkitaError> {
+        for handle in handles {
+            self.validate_binding(&handle.operation_binding())?;
+            handle.apply_collapse(kappa)?;
+        }
+        Ok(())
+    }
+
     fn begin_recursive_witness(
         &self,
         session: &Self::ProofSessionHandle,

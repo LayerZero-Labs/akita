@@ -19,9 +19,42 @@ mod quotient_breakdown;
 mod scalar_len;
 mod tail;
 
-pub use chunk_partition::{dyadic_block_ranges, WitnessChunkShape, WitnessTailShape};
+pub use chunk_partition::{
+    dyadic_block_ranges, resolve_witness_block_ranges, WitnessChunkShape, WitnessTailShape,
+};
 pub use quotient_breakdown::QuotientCoefficientBreakdown;
 pub use tail::RelationQuotientPlan;
+
+/// A D source unit covers whole partials and whole D rings. A unit may
+/// hold several consecutive blocks of one claim in a single witness chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OpeningDUnit {
+    pub width: usize,
+    pub slots: usize,
+    pub ring_elements: usize,
+}
+
+impl OpeningDUnit {
+    pub fn new(partial_width: usize, d_d: usize) -> Result<Self, AkitaError> {
+        if !partial_width.is_power_of_two() || !d_d.is_power_of_two() {
+            return Err(AkitaError::InvalidSetup(
+                "D source dimensions must be powers of two".into(),
+            ));
+        }
+        let width = partial_width.max(d_d);
+        Ok(Self {
+            width,
+            slots: width / partial_width,
+            ring_elements: width / d_d,
+        })
+    }
+
+    #[must_use]
+    pub fn chunk_units(self, blocks: usize) -> usize {
+        blocks.div_ceil(self.slots)
+    }
+}
 
 /// Exact physical coefficient count of the grouped `[Z | E | T]` witness body.
 ///
@@ -59,6 +92,7 @@ pub fn grouped_witness_body_coefficients(
         params,
         source_encoding,
         extension_degree,
+        role_dims.d_d(),
     )?;
     let mut total = 0usize;
     for block_range in dyadic_block_ranges(params.num_live_blocks(), num_chunks)? {
@@ -85,6 +119,8 @@ pub struct WitnessUnitLayout {
     chunk_index: usize,
     global_block_start: usize,
     num_live_blocks: usize,
+    d_unit_range: Range<usize>,
+    num_d_units_per_claim: usize,
     z_range: Range<usize>,
     e_range: Range<usize>,
     e_geometry: RelationRowGeometry,
@@ -209,6 +245,8 @@ impl WitnessUnitLayout {
             chunk_index,
             global_block_start,
             num_live_blocks,
+            d_unit_range: global_block_start..global_block_start + num_live_blocks,
+            num_d_units_per_claim: global_block_start + num_live_blocks,
             z_range,
             e_range,
             e_geometry,
@@ -236,6 +274,16 @@ impl WitnessUnitLayout {
         self.global_block_start..self.global_block_start + self.num_live_blocks
     }
 
+    /// D units of this chunk within one claim of the group.
+    pub fn d_unit_range(&self) -> Range<usize> {
+        self.d_unit_range.clone()
+    }
+
+    /// D units of one claim across all chunks of this group.
+    pub fn num_d_units_per_claim(&self) -> usize {
+        self.num_d_units_per_claim
+    }
+
     pub fn z_range(&self) -> Range<usize> {
         self.z_range.clone()
     }
@@ -253,6 +301,8 @@ impl WitnessUnitLayout {
         self.t_range.clone()
     }
 
+    /// Locate a live partial coefficient. For several blocks in one D ring,
+    /// `role_coefficient` is relative to the block's slot.
     #[allow(clippy::too_many_arguments)]
     pub fn e_coefficient_index(
         &self,
@@ -265,39 +315,32 @@ impl WitnessUnitLayout {
         digit: usize,
         role_coefficient: usize,
     ) -> Result<usize, AkitaError> {
-        let expected_len = checked::product([num_claims, self.num_live_blocks, depth_open])
-            .ok_or_else(|| AkitaError::InvalidSetup("witness E shape overflow".into()))?
-            .checked_mul(self.e_geometry.physical_coefficient_width())
-            .ok_or_else(|| AkitaError::InvalidSetup("witness E shape overflow".into()))?;
-        if self.e_range.len() != expected_len {
-            return Err(AkitaError::InvalidSetup(
-                "witness E shape disagrees with resolved range".into(),
-            ));
-        }
+        let width = self.e_geometry.physical_coefficient_width();
+        let unit = OpeningDUnit::new(width, role_ring_dim)?;
         let local_block = checked_owned_block(self, global_block)?;
-        if claim >= num_claims || digit >= depth_open {
+        if claim >= num_claims || digit >= depth_open || role_coefficient >= width {
             return Err(AkitaError::InvalidInput(
                 "witness E semantic index out of range".into(),
             ));
         }
-        let block_claim = self
-            .num_live_blocks
-            .checked_mul(claim)
-            .and_then(|base| base.checked_add(local_block))
+        let units = unit.chunk_units(self.num_live_blocks);
+        let entry = checked::mul_add(claim, units, local_block / unit.slots)
             .ok_or_else(|| AkitaError::InvalidSetup("witness E index overflow".into()))?;
+        let coefficient = checked::mul_add(local_block % unit.slots, width, role_coefficient)
+            .ok_or_else(|| AkitaError::InvalidSetup("witness E coefficient overflow".into()))?;
         projected_coefficient_index(
             &self.e_range,
             "witness E",
-            self.e_geometry.physical_coefficient_width(),
+            unit.width,
             role_ring_dim,
             num_claims
-                .checked_mul(self.num_live_blocks)
+                .checked_mul(units)
                 .ok_or_else(|| AkitaError::InvalidSetup("witness E shape overflow".into()))?,
             depth_open,
-            block_claim,
+            entry,
             role_subcolumn,
             digit,
-            role_coefficient,
+            coefficient,
         )
     }
 
@@ -493,10 +536,18 @@ impl CompressionWitnessLayerLayout {
 impl WitnessLayout {
     #[cfg(any(test, feature = "test-support"))]
     pub fn new_for_test(
-        units: Vec<WitnessUnitLayout>,
+        mut units: Vec<WitnessUnitLayout>,
         r_rows: Vec<WitnessQuotientRowLayout>,
         quotient_depth: usize,
     ) -> Self {
+        // Synthetic units have one block per D unit. Earlier chunks need
+        // the final chunk's end offset to locate each subsequent claim.
+        let mut ends = std::collections::BTreeMap::new();
+        for unit in units.iter_mut().rev() {
+            unit.num_d_units_per_claim = *ends
+                .entry(unit.group_index)
+                .or_insert(unit.d_unit_range.end);
+        }
         let r_start = r_rows.first().map_or_else(
             || units.last().map_or(0, |unit| unit.t_range.end),
             |row| row.range.start,
@@ -682,14 +733,30 @@ impl WitnessLayout {
                         "witness group has malformed dimensions".into(),
                     ));
                 }
-                let chunk_block_ranges = lp.witness_block_ranges(group_index, num_chunks)?;
+                let unit = OpeningDUnit::new(
+                    opening_geometry.physical_coefficient_width(),
+                    role_dims.d_d(),
+                )?;
+                let mut units_per_claim = 0;
+                let ranges = lp
+                    .witness_block_ranges(group_index, num_chunks)?
+                    .into_iter()
+                    .map(|blocks| {
+                        let units = checked::range(units_per_claim, unit.chunk_units(blocks.len()))
+                            .ok_or_else(|| {
+                                AkitaError::InvalidSetup("D source unit count overflow".into())
+                            })?;
+                        units_per_claim = units.end;
+                        Ok((blocks, units))
+                    })
+                    .collect::<Result<Vec<_>, AkitaError>>()?;
                 Ok((
                     group_index,
                     params,
                     role_dims,
                     opening_geometry,
                     num_claims,
-                    chunk_block_ranges,
+                    (ranges, units_per_claim),
                 ))
             })
             .collect::<Result<Vec<_>, AkitaError>>()?;
@@ -703,10 +770,10 @@ impl WitnessLayout {
                 role_dims,
                 opening_geometry,
                 num_claims,
-                ref chunk_block_ranges,
+                (ref ranges, num_d_units_per_claim),
             ) in &group_geometry
             {
-                let global_block_range = chunk_block_ranges
+                let (global_block_range, d_unit_range) = ranges
                     .get(chunk_index)
                     .ok_or_else(|| AkitaError::InvalidSetup("witness chunk is missing".into()))?
                     .clone();
@@ -728,6 +795,8 @@ impl WitnessLayout {
                     chunk_index,
                     global_block_start,
                     num_live_blocks: chunk_num_live_blocks,
+                    d_unit_range,
+                    num_d_units_per_claim,
                     z_range,
                     e_range,
                     e_geometry: opening_geometry,
@@ -1059,10 +1128,17 @@ fn witness_unit_lengths(
     .ok_or_else(|| AkitaError::InvalidSetup("witness Z width overflow".into()))?
     .checked_mul(role_dims.d_a())
     .ok_or_else(|| AkitaError::InvalidSetup("witness Z width overflow".into()))?;
-    let e_len = checked::product([num_claims, chunk_num_live_blocks, params.num_digits_open()])
-        .ok_or_else(|| AkitaError::InvalidSetup("witness E width overflow".into()))?
-        .checked_mul(opening_geometry.physical_coefficient_width())
-        .ok_or_else(|| AkitaError::InvalidSetup("witness E width overflow".into()))?;
+    let unit = OpeningDUnit::new(
+        opening_geometry.physical_coefficient_width(),
+        role_dims.d_d(),
+    )?;
+    let e_len = checked::product([
+        num_claims,
+        unit.chunk_units(chunk_num_live_blocks),
+        params.num_digits_open(),
+        unit.width,
+    ])
+    .ok_or_else(|| AkitaError::InvalidSetup("witness E width overflow".into()))?;
     let t_len = checked::product([
         num_claims,
         chunk_num_live_blocks,

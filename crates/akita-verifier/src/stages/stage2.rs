@@ -1,9 +1,7 @@
 //! Verifier for the Akita stage-2 fused sumcheck.
 
 use crate::claims::{ClaimReplay, SumcheckFormat, SumcheckInstance};
-use crate::coefficient_packing_relation::{
-    CoefficientPackingVerifierBatchSemantics, CoefficientPackingVerifierGroupSemantics,
-};
+use crate::coefficient_packing_relation::CoefficientPackingVerifierGroupSemantics;
 use crate::fold::FoldSetup;
 use crate::relation::evaluation_trace::PreparedEvaluationTrace;
 use crate::relation::{PreparedRelationGroups, RelationMatrixEvaluator};
@@ -39,38 +37,6 @@ pub(crate) struct PackingStage2<'a, E: Field, V = E> {
 pub(crate) struct Stage2OpeningSemantics<'a, E: Field, V = E>(
     OpeningFamily<EvaluationTraceStage2<E, V>, PackingStage2<'a, E, V>>,
 );
-
-impl<'a, E: Field, V: Clone> PackingStage2<'a, E, V> {
-    pub(crate) fn new<F, G>(
-        batch: &'a CoefficientPackingVerifierBatchSemantics<E>,
-        scalar_openings: &[(usize, V)],
-    ) -> Result<Self, AkitaError>
-    where
-        F: Field + CanonicalEncoding,
-        E: ExtField<F> + ChallengeCodec,
-        G: ClaimReplay<F, E, Claim = V>,
-    {
-        let groups = batch.groups();
-        if groups.is_empty() || scalar_openings.len() != groups.len() {
-            return Err(AkitaError::InvalidProof);
-        }
-        let mut opening_claim = G::constant(E::zero());
-        for semantics in groups {
-            let authenticated_opening = scalar_openings
-                .iter()
-                .find_map(|(group, opening)| (*group == semantics.group_index()).then_some(opening))
-                .ok_or(AkitaError::InvalidProof)?;
-            opening_claim = G::add(
-                &opening_claim,
-                &G::scale(authenticated_opening, semantics.scalar_claim_weight()),
-            );
-        }
-        Ok(Self {
-            groups,
-            opening_claim,
-        })
-    }
-}
 
 impl<E: Field, V> PackingStage2<'_, E, V> {
     fn weight_at_point(&self, point: &[E]) -> Result<E, AkitaError> {
@@ -124,16 +90,31 @@ impl<'a, E: Field, V: Clone> Stage2OpeningSemantics<'a, E, V> {
     }
 
     pub(crate) fn packing<F, G>(
-        batch: &'a CoefficientPackingVerifierBatchSemantics<E>,
-        scalar_openings: &[(usize, V)],
+        groups: &'a [CoefficientPackingVerifierGroupSemantics<E>],
+        target: &V,
     ) -> Result<Self, AkitaError>
     where
         F: Field + CanonicalEncoding,
         E: ExtField<F> + ChallengeCodec,
         G: ClaimReplay<F, E, Claim = V>,
     {
+        let first = groups.first().ok_or(AkitaError::InvalidProof)?;
+        let weight = first.scalar_claim_weight();
+        // All groups share one scalar row and, after collapse, one v*.
+        let mut seen = vec![false; groups.len()];
+        for group in groups {
+            let slot = seen
+                .get_mut(group.group_index())
+                .ok_or(AkitaError::InvalidProof)?;
+            if std::mem::replace(slot, true) || group.scalar_claim_weight() != weight {
+                return Err(AkitaError::InvalidProof);
+            }
+        }
         Ok(Self(OpeningFamily::SubringCoefficientPacking(
-            PackingStage2::new::<F, G>(batch, scalar_openings)?,
+            PackingStage2 {
+                groups,
+                opening_claim: G::scale(target, weight),
+            },
         )))
     }
 
@@ -655,6 +636,7 @@ mod tests {
         let tau1 = (0..relation_plan.relation_row_index_num_vars().unwrap())
             .map(|index| E::from_u64(13 + index as u64))
             .collect::<Vec<_>>();
+        let kappa = akita_types::CoefficientPackingFixture::<F, E>::kappa(s);
         let batch = prepare_coefficient_packing_verifier_batch_semantics(
             CoefficientPackingBatchSemanticInputs {
                 level_params: &params,
@@ -665,6 +647,7 @@ mod tests {
                 alpha,
                 tau1: &tau1,
                 claim_coefficients: &claim_coefficients,
+                kappa: &kappa,
             },
         )
         .unwrap();
@@ -678,6 +661,7 @@ mod tests {
                 alpha,
                 tau1: &tau1,
                 claim_coefficients: &claim_coefficients,
+                kappa: &kappa,
             })
             .unwrap();
         let evaluator = RelationMatrixEvaluator {
@@ -716,8 +700,8 @@ mod tests {
             col_bits: relation_address_geometry.relation_lane_variable_count(),
             ring_bits: relation_address_geometry.relation_coefficient_variable_count(),
             opening_semantics: Stage2OpeningSemantics::packing::<F, Clear<'_>>(
-                &batch,
-                &[(0, scalar_opening)],
+                batch.groups(),
+                &scalar_opening,
             )
             .unwrap(),
             physical_l2_claim: E::zero(),
@@ -742,8 +726,9 @@ mod tests {
                 .evaluate_relation_at_point(&point)
                 .unwrap()
                 + akita_algebra::poly::multilinear_eval(
-                    &materialize_stage2(
+                    &materialize_stage2::<F, E>(
                         &expanded_oracle.groups()[0],
+                        alpha,
                         expanded_oracle.groups()[0]
                             .physical_field_len()
                             .next_power_of_two(),
@@ -753,11 +738,10 @@ mod tests {
                 .unwrap()
         );
 
-        assert!(Stage2OpeningSemantics::packing::<F, Clear<'_>>(
-            &batch,
-            &[(0, scalar_opening), (0, scalar_opening)]
-        )
-        .is_err());
+        let duplicate = [batch.groups()[0].clone(), batch.groups()[0].clone()];
+        assert!(
+            Stage2OpeningSemantics::packing::<F, Clear<'_>>(&duplicate, &scalar_opening).is_err()
+        );
     }
 }
 

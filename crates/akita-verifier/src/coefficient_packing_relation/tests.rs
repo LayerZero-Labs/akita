@@ -10,7 +10,7 @@ use akita_types::{
     coefficient_packing_fixture, coefficient_packing_multigroup_fixture,
     coefficient_packing_relation_events, prepare_coefficient_packing_batch_semantics,
     CoefficientPackingFixture, CoefficientPackingGroupSemantics,
-    PreparedSubringCoefficientPackingPoint, RelationWeightEvent, SubringCoefficientPackingTables,
+    PreparedSubringCoefficientPackingPoint, RelationWeightEvent,
 };
 use jolt_field::{
     Ext2, FpExt4, One, Prime128Offset6A23801F, Prime32Offset99, Prime64Offset59, Ring, Zero,
@@ -48,94 +48,17 @@ fn materialize_events<E: Field>(
     dense
 }
 
-pub(crate) fn materialize_stage2<E: Field>(
+pub(crate) fn materialize_stage2<F: Field, E: FpExtEncoding<F>>(
     semantics: &CoefficientPackingGroupSemantics<'_, E>,
+    alpha: E,
     padded_len: usize,
 ) -> Vec<E> {
-    let mut dense = vec![E::zero(); padded_len];
-
-    // This intentionally lives in verifier tests: production verification
-    // consumes compact factors, while this small dense oracle independently
-    // reconstructs the old direct-opening and packing-Z contributions from
-    // the checked group metadata.
-    let geometry = semantics.geometry();
-    let d_d = semantics.d_d();
-    let tables = SubringCoefficientPackingTables::new(semantics.prepared_point().clone()).unwrap();
-    let direct_source = semantics
-        .basis()
-        .iter()
-        .flat_map(|&basis| tables.tail_weights().iter().map(move |&tail| basis * tail))
-        .collect::<Vec<_>>();
-    let segments_per_direct_term = geometry.partial_base_field_width() / d_d;
-    for (claim, &claim_coefficient) in semantics.group_claim_coefficients().iter().enumerate() {
-        for unit in semantics.witness_units() {
-            for global_block in unit.global_block_range() {
-                let block_weight = tables.live_block_weights()[global_block];
-                for (digit, &gadget) in semantics.opening_gadget().iter().enumerate() {
-                    let factor =
-                        semantics.scalar_claim_weight() * claim_coefficient * block_weight * gadget;
-                    for role_subcolumn in 0..segments_per_direct_term {
-                        let physical_start = unit
-                            .e_coefficient_index(
-                                d_d,
-                                semantics.group_claim_coefficients().len(),
-                                semantics.num_digits_open(),
-                                claim,
-                                global_block,
-                                role_subcolumn,
-                                digit,
-                                0,
-                            )
-                            .unwrap();
-                        let source_start = role_subcolumn * d_d;
-                        for coefficient in 0..d_d {
-                            dense[physical_start + coefficient] +=
-                                factor * direct_source[source_start + coefficient];
-                        }
-                    }
-                }
-            }
-        }
+    let (mut direct, z) = semantics.dense_stage2_weights::<F>(alpha);
+    for (value, weight) in direct.iter_mut().zip(z) {
+        *value += weight;
     }
-
-    let mut packing_z_source = vec![E::zero(); geometry.a_ring_dimension()];
-    for (low_index, &packing_weight) in tables.packing_weights().iter().enumerate() {
-        for (subring_index, &alpha_power) in semantics.alpha_powers().iter().enumerate() {
-            let physical = geometry
-                .a_ring_coefficient_index(low_index, subring_index)
-                .unwrap();
-            packing_z_source[physical] = packing_weight * alpha_power;
-        }
-    }
-    for unit in semantics.witness_units() {
-        for (position, &position_weight) in tables.position_weights().iter().enumerate() {
-            for (witness_digit, &witness_weight) in semantics.witness_gadget().iter().enumerate() {
-                for (fold_digit, &fold_weight) in semantics.fold_gadget().iter().enumerate() {
-                    let physical_start = unit
-                        .z_coefficient_index(
-                            geometry.a_ring_dimension(),
-                            semantics.num_positions_per_block(),
-                            semantics.num_digits_inner(),
-                            semantics.num_digits_fold(),
-                            position,
-                            witness_digit,
-                            fold_digit,
-                            0,
-                        )
-                        .unwrap();
-                    let factor = -(semantics.consistency_weight()
-                        * position_weight
-                        * witness_weight
-                        * fold_weight);
-                    for (coefficient, &source) in packing_z_source.iter().enumerate() {
-                        dense[physical_start + coefficient] += factor * source;
-                    }
-                }
-            }
-        }
-    }
-
-    dense
+    direct.resize(padded_len, E::zero());
+    direct
 }
 
 /// An extension element with every base coordinate nonzero, so cross terms
@@ -178,6 +101,7 @@ fn batch_inputs<'a, Base: Field, Extension: Field>(
         alpha,
         tau1: &fixture.tau1,
         claim_coefficients: &fixture.claim_coefficients,
+        kappa: &fixture.kappa,
     }
 }
 
@@ -216,7 +140,7 @@ where
     let oracles = DenseOracles {
         point,
         relation: materialize_events(&events, alpha, padded_len),
-        stage2: materialize_stage2(semantics, padded_len),
+        stage2: materialize_stage2::<Base, Extension>(semantics, alpha, padded_len),
     };
     (compact, oracles)
 }
@@ -383,7 +307,7 @@ fn compact_factors_cover_overlap_and_fp32_h4_geometries() {
 
     for d_d in [64, 128] {
         type X = FpExt4<Prime32Offset99>;
-        let h4 = coefficient_packing_fixture::<Prime32Offset99, X>(
+        let rho16 = coefficient_packing_fixture::<Prime32Offset99, X>(
             SisModulusProfileId::Q32Offset99,
             1024,
             d_d,
@@ -395,11 +319,11 @@ fn compact_factors_cover_overlap_and_fp32_h4_geometries() {
             2,
         );
         assert_eq!(
-            h4.prepared_point.geometry().packing_factor(),
-            4,
-            "k=4,dA=1024,s=64 must exercise h=4"
+            rho16.prepared_point.geometry().subring_embedding_stride(),
+            16,
+            "k=4,dA=1024,s=64 must exercise rho=16"
         );
-        assert_compact_factors_match_dense(&h4, alphas.map(X::from_u64), 29);
+        assert_compact_factors_match_dense(&rho16, alphas.map(X::from_u64), 29);
     }
     let recursive_role_subcolumns =
         coefficient_packing_fixture::<Prime128Offset6A23801F, Prime128Offset6A23801F>(
@@ -459,17 +383,20 @@ fn compact_factors_skip_empty_distributed_witness_units() {
 
 #[test]
 fn multi_group_compact_factors_follow_relation_group_order() {
-    let mut fixture = coefficient_packing_multigroup_fixture();
-    for (index, tau) in fixture.tau1.iter_mut().enumerate() {
-        *tau = genuine_extension::<F, E>(100 + index as u64);
+    for mode in [BasisMode::Lagrange, BasisMode::Monomial] {
+        compare_groups::<F, E>(SisModulusProfileId::Q64Offset59, mode);
+        compare_groups::<Prime32Offset99, FpExt4<Prime32Offset99>>(
+            SisModulusProfileId::Q32Offset99,
+            mode,
+        );
     }
-    for (index, coefficient) in fixture.claim_coefficients.iter_mut().enumerate() {
-        *coefficient = genuine_extension::<F, E>(200 + index as u64);
-    }
-    for (group, point) in &mut fixture.points {
-        *point =
-            genuine_extension_point::<F, E>(point, BasisMode::Lagrange, 300 + 50 * *group as u64);
-    }
+}
+
+fn compare_groups<F: Field + CanonicalEncoding, E: FpExtEncoding<F>>(
+    profile: SisModulusProfileId,
+    mode: BasisMode,
+) {
+    let fixture = coefficient_packing_multigroup_fixture::<F, E>(profile, mode);
     let point_refs = fixture
         .points
         .iter()
@@ -485,6 +412,7 @@ fn multi_group_compact_factors_follow_relation_group_order() {
         alpha,
         tau1: &fixture.tau1,
         claim_coefficients: &fixture.claim_coefficients,
+        kappa: &fixture.kappa,
     };
     let compact_batch = prepare_coefficient_packing_verifier_batch_semantics(inputs()).unwrap();
     let expanded = prepare_coefficient_packing_batch_semantics(inputs()).unwrap();
@@ -528,7 +456,11 @@ fn multi_group_compact_factors_follow_relation_group_order() {
                 .compact_factors()
                 .evaluate_stage2_at_point(&point)
                 .unwrap(),
-            multilinear_eval(&materialize_stage2(semantics, padded_len), &point).unwrap()
+            multilinear_eval(
+                &materialize_stage2::<F, E>(semantics, alpha, padded_len),
+                &point
+            )
+            .unwrap()
         );
     }
     assert_ne!(relation_sum, E::zero());
@@ -585,7 +517,7 @@ fn compact_affine_e_relation_handles_the_production_fp128_root_stride() {
         physical_field_len: 1usize << point.len(),
         coefficient_weights: coefficient_weights.clone().into(),
         direct_opening_point: Arc::from([]),
-        packing_z_point: Arc::from([]),
+        packing_z_points: Vec::new(),
         affine_relation_families: vec![family],
         quotient_families: Vec::new(),
         packing_z_families: Vec::new(),
@@ -649,7 +581,7 @@ fn affine_coefficient_length_is_checked_before_the_contraction_cache() {
         physical_field_len: 1usize << point.len(),
         coefficient_weights: scalar_powers(Extension::from_u64(5), 8).into(),
         direct_opening_point: Arc::from([]),
-        packing_z_point: Arc::from([]),
+        packing_z_points: Vec::new(),
         affine_relation_families: families,
         quotient_families: Vec::new(),
         packing_z_families: Vec::new(),

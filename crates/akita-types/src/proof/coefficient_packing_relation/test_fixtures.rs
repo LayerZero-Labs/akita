@@ -2,7 +2,7 @@
 //! the verifier's compact-factor tests.
 
 use akita_challenges::{Challenges, SparseChallenge, SparseChallengeConfig};
-use jolt_field::{CanonicalEncoding, Ext2, ExtField, Field, Prime64Offset59, Ring, Zero};
+use jolt_field::{CanonicalEncoding, Field};
 
 use crate::{
     relation_rhs_coeff_len, CoefficientPackingChallenges, FpExtEncoding,
@@ -27,6 +27,7 @@ pub struct CoefficientPackingFixture<Base: Field, Extension: Field> {
     pub prepared_point: PreparedSubringCoefficientPackingPoint<Extension>,
     pub claim_coefficients: Vec<Extension>,
     pub tau1: Vec<Extension>,
+    pub kappa: Vec<Extension>,
 }
 
 /// Build a single-group packing fixture.
@@ -44,8 +45,8 @@ pub fn coefficient_packing_fixture<Base, Extension>(
     num_chunks: usize,
 ) -> CoefficientPackingFixture<Base, Extension>
 where
-    Base: Field + CanonicalEncoding + Ring,
-    Extension: ExtField<Base> + FpExtEncoding<Base> + Ring + ExtField<Base>,
+    Base: Field + CanonicalEncoding,
+    Extension: FpExtEncoding<Base>,
 {
     let config = SparseChallengeConfig::production_for_ring_dim(s).unwrap();
     let mut params = CommittedGroupParams::params_only(profile, d_a, 2, 2, 2, 2, config)
@@ -82,7 +83,7 @@ where
     let opening_batch =
         OpeningClaimsLayout::from_groups(vec![PolynomialGroupLayout::new(num_vars, num_claims)])
             .unwrap();
-    let extension_degree = <Extension as ExtField<Base>>::DEGREE;
+    let extension_degree = Extension::DEGREE;
     let relation_geometry =
         RelationWitnessGeometry::for_level(&params, &opening_batch, extension_degree).unwrap();
     let witness_layout = WitnessLayout::new(
@@ -169,6 +170,7 @@ where
         .map(|index| Extension::from_u64((index + 7) as u64))
         .collect();
     CoefficientPackingFixture {
+        kappa: CoefficientPackingFixture::<Base, Extension>::kappa(s),
         params,
         opening_batch,
         relation_plan,
@@ -181,37 +183,25 @@ where
 
 /// Two packing groups: a precommitted group with one claim (group 0) and the
 /// final group with two claims (group 1). The relation orders them `[1, 0]`.
-pub struct CoefficientPackingMultigroupFixture {
+pub struct CoefficientPackingMultigroupFixture<F: Field, E: Field> {
     pub params: CommittedGroupParams,
     pub opening_batch: OpeningClaimsLayout,
     pub relation_plan: RelationRangeImagePlan,
-    pub relation: RingRelationInstance<Prime64Offset59>,
+    pub relation: RingRelationInstance<F>,
     /// Prepared points keyed by group index, in relation group order.
-    pub points: Vec<(
-        usize,
-        PreparedSubringCoefficientPackingPoint<Ext2<Prime64Offset59>>,
-    )>,
-    pub claim_coefficients: Vec<Ext2<Prime64Offset59>>,
-    pub tau1: Vec<Ext2<Prime64Offset59>>,
+    pub points: Vec<(usize, PreparedSubringCoefficientPackingPoint<E>)>,
+    pub claim_coefficients: Vec<E>,
+    pub tau1: Vec<E>,
+    pub kappa: Vec<E>,
 }
 
 /// Build the two-group packing fixture.
 #[must_use]
-pub fn coefficient_packing_multigroup_fixture() -> CoefficientPackingMultigroupFixture {
-    type F = Prime64Offset59;
-    type E = Ext2<F>;
-
-    let base = coefficient_packing_fixture::<F, E>(
-        SisModulusProfileId::Q64Offset59,
-        256,
-        128,
-        64,
-        6,
-        4,
-        11,
-        2,
-        1,
-    );
+pub fn coefficient_packing_multigroup_fixture<F: Field + CanonicalEncoding, E: FpExtEncoding<F>>(
+    profile: SisModulusProfileId,
+    basis: BasisMode,
+) -> CoefficientPackingMultigroupFixture<F, E> {
+    let base = coefficient_packing_fixture::<F, E>(profile, 256, 128, 64, 6, 4, 11, 2, 1);
     let mut params = base.params.clone();
     let mut frozen = params.with_decomp(4, 8, 2, 2, 2).unwrap();
     frozen.set_precommitted_groups(Vec::new()).unwrap();
@@ -260,7 +250,8 @@ pub fn coefficient_packing_multigroup_fixture() -> CoefficientPackingMultigroupF
         .unwrap();
     let final_layout = PolynomialGroupLayout::new(11, 2);
     let opening_batch = OpeningClaimsLayout::from_root_groups(&[pre_layout], final_layout).unwrap();
-    let relation_geometry = RelationWitnessGeometry::for_level(&params, &opening_batch, 2).unwrap();
+    let relation_geometry =
+        RelationWitnessGeometry::for_level(&params, &opening_batch, E::DEGREE).unwrap();
     let witness_layout = WitnessLayout::new(
         &params,
         &opening_batch,
@@ -306,7 +297,7 @@ pub fn coefficient_packing_multigroup_fixture() -> CoefficientPackingMultigroupF
         )
         .unwrap()
     };
-    let geometry = SubringCoefficientPackingGeometry::try_new(2, 256, 64).unwrap();
+    let geometry = SubringCoefficientPackingGeometry::try_new(E::DEGREE, 256, 64).unwrap();
     let openings = vec![
         RingRelationGroupOpening::coefficient_packing(
             CoefficientPackingChallenges::new(geometry, make_challenges(1)).unwrap(),
@@ -325,7 +316,7 @@ pub fn coefficient_packing_multigroup_fixture() -> CoefficientPackingMultigroupF
     }
     let relation = RingRelationInstance::new(
         openings,
-        2,
+        E::DEGREE,
         opening_batch.clone(),
         gamma,
         RingVec::from_coeffs_with_ring_dim(row_coefficients, 256).unwrap(),
@@ -337,10 +328,13 @@ pub fn coefficient_packing_multigroup_fixture() -> CoefficientPackingMultigroupF
         params.role_dims(),
     )
     .unwrap();
+    let value = |seed: usize| E::from_base_fn(|i| F::from_u64((3 * seed + 5 * i + 2) as u64));
     let claim_coefficients = (0..total_claims)
-        .map(|claim| E::from_u64((claim + 11) as u64))
+        .map(|claim| value(200 + claim))
         .collect::<Vec<_>>();
-    let tau1 = vec![E::from_u64(7); relation_plan.relation_row_index_num_vars().unwrap()];
+    let tau1 = (0..relation_plan.relation_row_index_num_vars().unwrap())
+        .map(|i| value(100 + i))
+        .collect();
     let mut points = Vec::new();
     for group in relation_plan.groups() {
         let group_index = group.group_index();
@@ -350,16 +344,19 @@ pub fn coefficient_packing_multigroup_fixture() -> CoefficientPackingMultigroupF
             .unwrap();
         let point = PreparedSubringCoefficientPackingPoint::new(
             geometry,
-            BasisMode::Lagrange,
+            basis,
             group_params.num_live_ring_elements_per_claim(),
             group_params.num_positions_per_block(),
             group_layout.num_vars(),
-            &vec![E::from_u64(5 + group_index as u64); group_layout.num_vars()],
+            &(0..group_layout.num_vars())
+                .map(|i| value(300 + 50 * group_index + i))
+                .collect::<Vec<_>>(),
         )
         .unwrap();
         points.push((group_index, point));
     }
     CoefficientPackingMultigroupFixture {
+        kappa: base.kappa,
         params,
         opening_batch,
         relation_plan,
@@ -367,5 +364,139 @@ pub fn coefficient_packing_multigroup_fixture() -> CoefficientPackingMultigroupF
         points,
         claim_coefficients,
         tau1,
+    }
+}
+
+impl<F: Field, E: FpExtEncoding<F>> CoefficientPackingFixture<F, E> {
+    fn tau() -> E {
+        E::from_base_fn(|b| F::from_u64(5 + b as u64))
+    }
+
+    /// Lagrange coefficients at a challenge with nonzero extension coordinates.
+    pub fn kappa(s: usize) -> Vec<E> {
+        if E::DEGREE == 1 {
+            Vec::new()
+        } else {
+            crate::GaloisCollapse::<F, E>::new(s)
+                .unwrap()
+                .lagrange_weights(Self::tau())
+                .unwrap()
+        }
+    }
+}
+
+impl<E: Field> super::CoefficientPackingGroupSemantics<'_, E> {
+    /// Materialize independent scalar and Z weights over the live witness.
+    /// The reference weights depend only on the point and the transcript,
+    /// so the dense source and fold challenges can both be zero.
+    pub fn dense_stage2_weights<F: Field>(&self, alpha: E) -> (Vec<E>, Vec<E>)
+    where
+        E: FpExtEncoding<F>,
+    {
+        use crate::galois_collapse::reference::{Fold, Group, Pair};
+        let point = self.prepared_point();
+        let geometry = self.geometry();
+        let rho = geometry.subring_embedding_stride();
+        let s = geometry.challenge_subring_dimension();
+        let blocks = point.num_live_blocks().next_power_of_two();
+        let claims = self.group_claim_coefficients();
+        let (scalar, z) = if E::DEGREE == 1 {
+            let tables = crate::SubringCoefficientPackingTables::new(point.clone()).unwrap();
+            let mut scalar = Vec::new();
+            for &gamma in claims {
+                for block in 0..blocks {
+                    let weight = tables
+                        .live_block_weights()
+                        .get(block)
+                        .copied()
+                        .unwrap_or_else(E::zero);
+                    scalar.push(
+                        tables
+                            .tail_weights()
+                            .iter()
+                            .map(|&w| gamma * weight * w)
+                            .collect(),
+                    );
+                }
+            }
+            let mut z = Vec::new();
+            for &x in tables.position_weights() {
+                z.extend(tables.packing_weights().iter().map(|&w| x * w));
+            }
+            (scalar, z)
+        } else {
+            let input = Group {
+                point: [
+                    point.packing_point().to_vec(),
+                    point.tail_point().to_vec(),
+                    point.position_point().to_vec(),
+                    point.block_point().to_vec(),
+                ],
+                gamma: claims.to_vec(),
+                pairs: (0..claims.len() * blocks)
+                    .map(|_| Pair {
+                        f: vec![vec![F::zero(); s]; rho * point.num_positions_per_block()],
+                        c: vec![F::zero(); s],
+                    })
+                    .collect(),
+            };
+            let mut reference = Fold::evaluate(
+                &[input],
+                point.basis(),
+                CoefficientPackingFixture::<F, E>::tau(),
+                alpha,
+            )
+            .unwrap();
+            let result = reference.groups.pop().unwrap();
+            (result.scalar_weights, result.w_z)
+        };
+        let mut direct = vec![E::zero(); self.physical_field_len()];
+        let mut packing_z = vec![E::zero(); self.physical_field_len()];
+        for unit in self.witness_units() {
+            for claim in 0..claims.len() {
+                for block in unit.global_block_range() {
+                    for (digit, &gadget) in self.opening_gadget().iter().enumerate() {
+                        for (j, &weight) in scalar[claim * blocks + block].iter().enumerate() {
+                            let index = unit
+                                .e_coefficient_index(
+                                    self.d_d(),
+                                    claims.len(),
+                                    self.num_digits_open(),
+                                    claim,
+                                    block,
+                                    j / self.d_d(),
+                                    digit,
+                                    j % self.d_d(),
+                                )
+                                .unwrap();
+                            direct[index] = self.scalar_claim_weight() * gadget * weight;
+                        }
+                    }
+                }
+            }
+            for (xa, &weight) in z.iter().enumerate() {
+                for (inner, &w) in self.witness_gadget().iter().enumerate() {
+                    for (fold, &f) in self.fold_gadget().iter().enumerate() {
+                        let base = unit
+                            .z_coefficient_index(
+                                geometry.a_ring_dimension(),
+                                self.num_positions_per_block(),
+                                self.num_digits_inner(),
+                                self.num_digits_fold(),
+                                xa / rho,
+                                inner,
+                                fold,
+                                0,
+                            )
+                            .unwrap();
+                        for (j, &power) in self.alpha_powers().iter().enumerate() {
+                            packing_z[base + xa % rho + rho * j] =
+                                -(self.consistency_weight() * weight * w * f * power);
+                        }
+                    }
+                }
+            }
+        }
+        (direct, packing_z)
     }
 }

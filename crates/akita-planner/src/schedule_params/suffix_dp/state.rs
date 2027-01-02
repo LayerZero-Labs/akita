@@ -35,8 +35,8 @@ impl SuffixResult {
 ///
 /// The parent prices the child's commitment and optional Stage-3 setup-prefix
 /// payloads, and uses its grinding geometry and source-block width to price
-/// the parent fold. Other matrix and opening choices remain part of the full
-/// schedule for the canonical tie-break, but cannot affect the parent edge price.
+/// the parent fold. Keep consumer methods distinct because the source
+/// moments depend on the representation that each consumer selects.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ParentObservableKey {
     outer_payload_bytes: usize,
@@ -51,6 +51,7 @@ pub(crate) struct ParentObservableKey {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum GrindingSuccessorKey {
     Recursive {
+        opening_method: akita_params::OpeningMethod,
         d_a: usize,
         opening_vars: usize,
         stage3_rounds: usize,
@@ -120,6 +121,7 @@ impl ParentObservableKey {
                     akita_params::FoldSuccessor::Recursive(first),
                 )?,
             grinding_successor: GrindingSuccessorKey::Recursive {
+                opening_method: first.opening_method(),
                 d_a: first.d_a(),
                 opening_vars: first.recursive_opening_num_vars()?,
                 stage3_rounds: first
@@ -130,6 +132,8 @@ impl ParentObservableKey {
     }
 }
 
+/// Inputs shared by all consumers. Each memo entry stores a frontier keyed
+/// by `ParentObservableKey`, including the consumer's opening method.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ScheduleMemoKey {
     pub(super) level: usize,

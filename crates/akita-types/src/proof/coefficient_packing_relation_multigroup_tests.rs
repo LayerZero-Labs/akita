@@ -10,7 +10,11 @@ fn multi_group_semantics_follow_authenticated_root_order_and_claim_ranges() {
         points,
         claim_coefficients,
         tau1,
-    } = super::test_fixtures::coefficient_packing_multigroup_fixture();
+        kappa,
+    } = super::test_fixtures::coefficient_packing_multigroup_fixture::<F, E>(
+        SisModulusProfileId::Q64Offset59,
+        BasisMode::Lagrange,
+    );
     assert_eq!(
         relation_plan
             .groups()
@@ -39,6 +43,7 @@ fn multi_group_semantics_follow_authenticated_root_order_and_claim_ranges() {
                 alpha: E::from_u64(37),
                 tau1: &tau1,
                 claim_coefficients: &claim_coefficients,
+                kappa: &kappa,
             })
             .unwrap();
         assert_eq!(semantics.group_index(), group_index);

@@ -77,6 +77,7 @@ where
                 alpha: rs.alpha,
                 tau1: &rs.tau1,
                 claim_coefficients: &prefix.trace_claim_coefficients,
+                kappa: &prefix.kappa,
             },
         )?)
     };

@@ -133,10 +133,11 @@ pub(super) fn build_successor(
         .open()
         .matrix
         .input_width()
-        .checked_add(
-            incoming_setup_prefix
-                .d_segment_width(policy.claim_ext_degree, successor_witness.role_dims().d_d())?,
-        )
+        .checked_add(incoming_setup_prefix.d_segment_width(
+            policy.claim_ext_degree,
+            successor_witness.role_dims().d_d(),
+            successor_witness.witness_chunk.num_chunks,
+        )?)
         .ok_or_else(|| AkitaError::InvalidSetup("packing successor D width overflow".into()))?;
     successor_witness.open_matrix = akita_params::OpenCommitMatrixParams::try_new_with_min_rank(
         successor_witness.open_matrix.sis_table_key(),

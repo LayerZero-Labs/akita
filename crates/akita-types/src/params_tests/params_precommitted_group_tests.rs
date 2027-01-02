@@ -225,7 +225,7 @@ fn opening_d_segment_width_uses_the_method_physical_width() {
         512,
         64,
         3,
-        5,
+        [5],
         2,
     )
     .expect("full A-ring D segment");
@@ -237,14 +237,29 @@ fn opening_d_segment_width_uses_the_method_physical_width() {
         512,
         64,
         3,
-        5,
+        [5],
         2,
     )
     .expect("reduced packing D segment");
 
     assert_eq!(evaluation_trace, 3 * 5 * 2 * (512 / 64));
-    assert_eq!(coefficient_packing, 3 * 5 * 2 * (4 * 64 / 64));
-    assert_eq!(evaluation_trace, 2 * coefficient_packing);
+    assert_eq!(coefficient_packing, 3 * 5 * 2);
+    assert_eq!(evaluation_trace, 8 * coefficient_packing);
+    // Two 3-block chunks need two units apiece even though six blocks
+    // would fit in three units if a unit could span the boundary.
+    let padded = akita_params::opening_d_segment_width(
+        akita_params::OpeningMethod::SubringCoefficientPacking {
+            challenge_subring_dimension: 64,
+        },
+        4,
+        512,
+        128,
+        3,
+        [3, 3],
+        2,
+    )
+    .unwrap();
+    assert_eq!(padded, 2 * 2 * 3 * 2);
     assert!(akita_params::opening_d_segment_width(
         akita_params::OpeningMethod::SubringCoefficientPacking {
             challenge_subring_dimension: 64,
@@ -253,7 +268,7 @@ fn opening_d_segment_width_uses_the_method_physical_width() {
         512,
         96,
         3,
-        5,
+        [5],
         2,
     )
     .is_err());
@@ -506,8 +521,8 @@ fn relation_geometry_supports_mixed_root_opening_methods() {
     );
     let precommitted = geometry.group_opening_geometry(0).unwrap();
     assert_eq!(precommitted.polynomial_modulus_dimension(), 64);
-    assert_eq!(precommitted.coordinate_plane_count(), 2);
-    assert_eq!(precommitted.physical_coefficient_width(), 128);
+    assert_eq!(precommitted.coordinate_plane_count(), 1);
+    assert_eq!(precommitted.physical_coefficient_width(), 64);
     assert_eq!(
         geometry
             .rhs_layout()

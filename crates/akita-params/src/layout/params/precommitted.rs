@@ -1,5 +1,5 @@
 use akita_challenges::{FoldChallengeDrawDomain, FoldChallengeFamily, SparseChallengeConfig};
-use akita_error::AkitaError;
+use akita_error::{checked, AkitaError};
 
 use crate::descriptor_bytes::push_usize;
 use crate::schedule::GroupCommitPhaseParams;
@@ -11,7 +11,9 @@ use crate::sis::{
 use crate::{CommitmentRingDims, DecompositionParams};
 
 /// Schedule-selected procedure for opening one committed group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum OpeningMethod {
     /// Open full A-ring partials with evaluation-trace weights.
     EvaluationTrace,
@@ -29,6 +31,25 @@ impl OpeningMethod {
         matches!(self, Self::EvaluationTrace) && extension_degree > 1
     }
 
+    /// Only packing over a proper extension uses the collapse transcript.
+    #[must_use]
+    pub const fn requires_collapse(self, extension_degree: usize) -> bool {
+        matches!(self, Self::SubringCoefficientPacking { .. }) && extension_degree > 1
+    }
+
+    /// Number of extension elements sent before the collapse challenge.
+    pub fn collapse_message_len(self, extension_degree: usize) -> Result<usize, AkitaError> {
+        if !self.requires_collapse(extension_degree) {
+            return Ok(0);
+        }
+        if !matches!(extension_degree, 2 | 4) {
+            return Err(AkitaError::InvalidSetup(
+                "unsupported collapse degree".into(),
+            ));
+        }
+        Ok(2 * (extension_degree - 1))
+    }
+
     pub(crate) fn append_descriptor_bytes(self, bytes: &mut Vec<u8>) {
         match self {
             Self::EvaluationTrace => bytes.push(0),
@@ -41,62 +62,65 @@ impl OpeningMethod {
         }
     }
 
-    /// Physical base-field coefficient width opened by this method.
+    /// Check the A and D admission rules and return the physical partial width.
     pub fn physical_coefficient_width(
         self,
         extension_degree: usize,
         inner_ring_dimension: usize,
+        opening_ring_dimension: usize,
     ) -> Result<usize, AkitaError> {
-        match self {
-            Self::EvaluationTrace => Ok(inner_ring_dimension),
+        let (width, admitted_width) = match self {
+            Self::EvaluationTrace => (inner_ring_dimension, inner_ring_dimension),
             Self::SubringCoefficientPacking {
                 challenge_subring_dimension,
-            } => Ok(crate::SubringCoefficientPackingGeometry::try_new(
-                extension_degree,
-                inner_ring_dimension,
-                challenge_subring_dimension,
-            )?
-            .partial_base_field_width()),
+            } => {
+                let geometry = crate::SubringCoefficientPackingGeometry::try_new(
+                    extension_degree,
+                    inner_ring_dimension,
+                    challenge_subring_dimension,
+                )?;
+                (
+                    geometry.partial_base_field_width(),
+                    geometry.uncollapsed_width(),
+                )
+            }
+        };
+        // Packing retains d_D | k s even though D commits s coordinates per block.
+        if !opening_ring_dimension.is_power_of_two()
+            || !admitted_width.is_multiple_of(opening_ring_dimension)
+        {
+            return Err(AkitaError::InvalidSetup(
+                "D dimension does not divide the admitted opening width".into(),
+            ));
         }
+        Ok(width)
     }
 }
 
-/// Ring-column width of one group's decomposed opening segment in the shared
-/// D matrix.
-///
-/// EvaluationTrace decomposes a full A-ring partial. Coefficient packing
-/// decomposes its `k * s` physical base-field coordinates instead. This is the
-/// canonical sizing authority used by planners, artifact validation, and
-/// authenticated schedule replay.
+/// Ring columns of D occupied by one group. Each chunk and claim starts a
+/// fresh unit, even when the preceding chunk left unused slots.
 pub fn opening_d_segment_width(
     opening_method: OpeningMethod,
     extension_degree: usize,
     inner_ring_dimension: usize,
     opening_ring_dimension: usize,
     num_digits_open: usize,
-    num_live_blocks: usize,
+    chunk_blocks: impl IntoIterator<Item = usize>,
     num_claims: usize,
 ) -> Result<usize, AkitaError> {
-    if opening_ring_dimension == 0 {
-        return Err(AkitaError::InvalidSetup(
-            "group D opening dimension must be nonzero".into(),
-        ));
-    }
-    let physical_width =
-        opening_method.physical_coefficient_width(extension_degree, inner_ring_dimension)?;
-    let role_subcolumns = physical_width
-        .checked_div(opening_ring_dimension)
-        .filter(|_| physical_width.is_multiple_of(opening_ring_dimension))
-        .ok_or_else(|| {
-            AkitaError::InvalidSetup(
-                "group opening width does not decompose into D-native subcolumns".into(),
-            )
-        })?;
-    num_digits_open
-        .checked_mul(num_live_blocks)
-        .and_then(|width| width.checked_mul(num_claims))
-        .and_then(|width| width.checked_mul(role_subcolumns))
-        .ok_or_else(|| AkitaError::InvalidSetup("group D segment width overflow".into()))
+    let partial_width = opening_method.physical_coefficient_width(
+        extension_degree,
+        inner_ring_dimension,
+        opening_ring_dimension,
+    )?;
+    let unit = crate::OpeningDUnit::new(partial_width, opening_ring_dimension)?;
+    checked::sum(
+        chunk_blocks
+            .into_iter()
+            .map(|blocks| unit.chunk_units(blocks)),
+    )
+    .and_then(|units| checked::product([units, unit.ring_elements, num_digits_open, num_claims]))
+    .ok_or_else(|| AkitaError::InvalidSetup("group D segment width overflow".into()))
 }
 
 /// Opening policy selected by the fold that consumes a committed group.
@@ -427,6 +451,7 @@ impl GroupOpenPhaseParams {
         &self,
         extension_degree: usize,
         opening_ring_dimension: usize,
+        num_chunks: usize,
     ) -> Result<usize, AkitaError> {
         opening_d_segment_width(
             self.opening.opening_method,
@@ -434,7 +459,9 @@ impl GroupOpenPhaseParams {
             self.profile.inner.matrix.ring_dimension(),
             opening_ring_dimension,
             self.opening.num_digits_open,
-            self.profile.blocks.live_blocks,
+            crate::dyadic_block_ranges(self.profile.blocks.live_blocks, num_chunks)?
+                .into_iter()
+                .map(|range| range.len()),
             self.profile.group.num_polynomials(),
         )
     }

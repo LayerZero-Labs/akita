@@ -19,6 +19,7 @@ mod exact_i16;
 mod exact_i16_tests;
 pub(crate) mod extension_opening_reduction;
 pub(crate) mod field_reduction;
+pub(crate) mod galois_collapse;
 #[cfg(test)]
 mod kernel_tests;
 mod prepared;

@@ -47,25 +47,26 @@ impl<E: Field> SetupContributionPlan<E> {
                 let opening_width = relation_geometry
                     .group_opening_geometry(group.group_id)?
                     .physical_coefficient_width();
-                let d_subcolumns = opening_width
-                    .checked_div(role_dims.d_d())
-                    .filter(|count| *count != 0 && opening_width.is_multiple_of(role_dims.d_d()))
-                    .ok_or_else(|| {
-                        AkitaError::InvalidSetup(
-                            "opening width does not decompose over the D role".into(),
-                        )
-                    })?;
-                let raw_d_cols = group.d_active_cols(level_params, opening_batch)?;
-                Ok((role_dims, b_subcolumns, d_subcolumns, raw_d_cols))
+                let d_subcolumns =
+                    akita_params::OpeningDUnit::new(opening_width, role_dims.d_d())?.ring_elements;
+                let width = akita_params::opening_d_segment_width(
+                    relation_geometry.group_opening_method(group.group_id)?,
+                    extension_degree,
+                    role_dims.d_a(),
+                    role_dims.d_d(),
+                    group.depth_open(level_params, opening_batch)?,
+                    witness_layout
+                        .units_for_group(group.group_id)?
+                        .map(akita_params::WitnessUnitLayout::num_live_blocks),
+                    group.num_claims,
+                )?;
+                Ok((role_dims, b_subcolumns, d_subcolumns, width))
             })
             .collect::<Result<Vec<_>, AkitaError>>()?;
         let mut d_cursor = 0usize;
         let d_col_ranges = group_geometry
             .iter()
-            .map(|(_, _, d_subcolumns, raw_d_cols)| {
-                let width = raw_d_cols.checked_mul(*d_subcolumns).ok_or_else(|| {
-                    AkitaError::InvalidSetup("setup D subcolumn width overflow".into())
-                })?;
+            .map(|&(_, _, _, width)| {
                 let end = d_cursor
                     .checked_add(width)
                     .ok_or_else(|| AkitaError::InvalidSetup("setup D width overflow".into()))?;

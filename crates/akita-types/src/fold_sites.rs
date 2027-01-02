@@ -32,6 +32,8 @@ pub enum FoldSite {
     TerminalOpening { level: u32 },
     /// Terminal protocol point.
     TerminalPoint { level: u32 },
+    /// The fold-wide diagonal prefix followed by the extra interpolation values.
+    CollapseMessage { level: u32 },
     /// Opening payload `D/H` rows at a fold level.
     OpeningPayload { level: u32, ring_dimension: usize },
     /// Outer commitment payload for the next fold's witness.
@@ -81,6 +83,7 @@ impl FoldSite {
                 ..site(SITE_FAMILY_FOLD_BINDING, level, 1)
             },
             Self::Openings { level } => site(SITE_FAMILY_FOLD_BINDING, level, 2),
+            Self::CollapseMessage { level } => site(SITE_FAMILY_FOLD_BINDING, level, 3),
             Self::TerminalOpening { level } => site(SITE_FAMILY_FOLD_BINDING, level, 4),
             Self::TerminalPoint { level } => site(SITE_FAMILY_FOLD_BINDING, level, 5),
             Self::OpeningPayload {
@@ -101,6 +104,56 @@ impl FoldSite {
             },
         })
     }
+}
+
+/// Exchange the private fold-wide message, restore the missing diagonal
+/// from the batched target, and draw tau. All groups use the same field maps
+/// for interpolation even when their subring dimensions differ.
+///
+/// # Errors
+///
+/// Rejects masked channels, invalid geometry, malformed messages and failed work.
+pub fn collapse_claim<F, E, G>(
+    grinding: &mut G,
+    level: u32,
+    method: akita_params::OpeningMethod,
+    target: E,
+    message: Option<Vec<E>>,
+) -> Result<(Vec<E>, E), AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    E: crate::FpExtEncoding<F> + akita_transcript::ChallengeCodec,
+    G: GrindingReplay<State: PrivateProofChannel<F>>,
+{
+    if grinding.state_mut().is_masked() {
+        return Err(AkitaError::UnsupportedSchedule(
+            "extension packing requires an unmasked proof channel".into(),
+        ));
+    }
+    let akita_params::OpeningMethod::SubringCoefficientPacking {
+        challenge_subring_dimension,
+    } = method
+    else {
+        return Err(AkitaError::InvalidProof);
+    };
+    let maps = crate::GaloisCollapse::<F, E>::new(challenge_subring_dimension)?;
+    let count = method.collapse_message_len(E::DEGREE)?;
+    let mut values = message.unwrap_or_else(|| vec![E::zero(); count]);
+    if values.len() != count {
+        return Err(AkitaError::InvalidSize {
+            expected: count,
+            actual: values.len(),
+        });
+    }
+    grinding
+        .state_mut()
+        .exchange_private_extension_group(FoldSite::CollapseMessage { level }.id()?, &mut values)?;
+    let prefix = values.get(..count / 2).ok_or(AkitaError::InvalidProof)?;
+    let last = maps.last_diagonal(target, prefix)?;
+    values.insert(count / 2, last);
+    let tau =
+        grinding.grinded_ext_challenge(akita_params::GrindingSite::CollapseChallenge { level })?;
+    maps.interpolate(tau, &values)
 }
 
 /// Binds a fold level's scalar openings, in group order, at its
@@ -288,6 +341,23 @@ mod tests {
         fn grind_query(&mut self, _site: akita_params::GrindingSite) -> Result<(), AkitaError> {
             Err(AkitaError::InvalidProof)
         }
+    }
+
+    #[test]
+    fn masked_extension_packing_rejects_before_private_exchange() {
+        use jolt_field::{FpExt4, Prime32Offset99, Zero};
+        type F = Prime32Offset99;
+        type E = FpExt4<F>;
+        let mut replay = RecordingReplay {
+            channel: RecordingChannel::new(true),
+        };
+        let method = akita_params::OpeningMethod::SubringCoefficientPacking {
+            challenge_subring_dimension: 64,
+        };
+        assert!(matches!(
+            collapse_claim::<F, E, _>(&mut replay, 0, method, E::zero(), None),
+            Err(AkitaError::UnsupportedSchedule(_))
+        ));
     }
 
     #[test]

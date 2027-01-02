@@ -605,7 +605,6 @@ fn multi_group_segment_layout_resolves_group_shard_product() {
                 num_claims,
                 depth_open,
                 &e_digits,
-                num_live_blocks,
             )
             .expect("emit E");
             emit_witness_t_planes::<MULTI_GROUP_D, MULTI_GROUP_D>(
@@ -759,12 +758,12 @@ fn packing_instance_emits_all_physical_e_coordinate_planes() {
     let layout = instance.segment_layout(&lp, None).expect("packing layout");
     let unit = layout.units().first().expect("packing witness unit");
     assert_eq!(unit.e_geometry().polynomial_modulus_dimension(), 64);
-    assert_eq!(unit.e_geometry().coordinate_plane_count(), 2);
-    assert_eq!(unit.e_geometry().physical_coefficient_width(), 128);
+    assert_eq!(unit.e_geometry().coordinate_plane_count(), 1);
+    assert_eq!(unit.e_geometry().physical_coefficient_width(), 64);
 
     let depth_open = lp.open().digits.num_digits;
-    let blocks = lp.blocks().live_blocks;
-    let role_subcolumns = packing_geometry.partial_base_field_width() / PACK_D_D;
+    let blocks = lp.blocks().live_blocks.div_ceil(2);
+    let role_subcolumns = 1;
     let source = (0..blocks * role_subcolumns * depth_open)
         .map(|index| marker::<PACK_D_D>(700 + index))
         .collect::<Vec<_>>();
@@ -782,7 +781,6 @@ fn packing_instance_emits_all_physical_e_coordinate_planes() {
         1,
         depth_open,
         &digits,
-        blocks,
     )
     .expect("emit packing E");
     assert_eq!(&emitted[unit.e_range()], digits.digits());
@@ -795,10 +793,9 @@ fn packing_instance_emits_all_physical_e_coordinate_planes() {
     let plane_zero = layout
         .r_coefficient_index(packing_r_row, 0, 0, 0)
         .expect("packing Q plane zero");
-    let plane_one = layout
-        .r_coefficient_index(packing_r_row, 0, 1, 0)
-        .expect("packing Q plane one");
-    assert_eq!(plane_one - plane_zero, 64);
+    let last = layout.r_coefficient_index(packing_r_row, 0, 0, 63).unwrap();
+    assert_eq!(last - plane_zero, 63);
+    assert!(layout.r_coefficient_index(packing_r_row, 0, 1, 0).is_err());
     assert!(layout.r_coefficient_index(packing_r_row, 0, 2, 0).is_err());
 
     let aliased_width_geometry =

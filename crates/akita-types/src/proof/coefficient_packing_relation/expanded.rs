@@ -14,6 +14,7 @@ pub(super) struct CoefficientPackingGroupSemanticInputs<'authority, 'output, F: 
     pub tau1: &'authority [E],
     /// Global claim coefficients in authenticated opening-batch order.
     pub claim_coefficients: &'output [E],
+    pub kappa: &'authority [E],
 }
 
 /// Packing-specific E and quotient events over the checked flat witness domain.
@@ -179,7 +180,7 @@ pub struct CoefficientPackingGroupSemantics<'a, E: Field> {
     pub(super) physical_field_len: usize,
     pub(super) relation_coefficient_block_len: usize,
     pub(super) alpha_powers: Vec<E>,
-    pub(super) basis: Vec<E>,
+    pub(super) branches: Vec<PackingBranch<E>>,
     pub(super) opening_gadget: Vec<E>,
     pub(super) witness_gadget: Vec<E>,
     pub(super) fold_gadget: Vec<E>,
@@ -196,6 +197,7 @@ pub struct CoefficientPackingBatchSemanticInputs<'authority, 'output, 'points, F
     pub alpha: E,
     pub tau1: &'authority [E],
     pub claim_coefficients: &'output [E],
+    pub kappa: &'authority [E],
 }
 
 /// Checked packing semantics for every packing group in one exact relation.
@@ -298,8 +300,8 @@ impl<'a, E: Field> CoefficientPackingGroupSemantics<'a, E> {
     }
 
     #[must_use]
-    pub fn basis(&self) -> &[E] {
-        &self.basis
+    pub fn branches(&self) -> &[PackingBranch<E>] {
+        &self.branches
     }
 
     #[must_use]

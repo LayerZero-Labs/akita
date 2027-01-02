@@ -508,7 +508,11 @@ fn schedule_accepts_exact_multi_group_prefix_from_mixed_producer() {
         );
     let precommitted = preceding_group_params(&group_params, precommitted_group);
     let one_precommitted_d_width = precommitted
-        .d_segment_width(1, producer.role_dims().d_d())
+        .d_segment_width(
+            1,
+            producer.role_dims().d_d(),
+            producer.witness_chunk.num_chunks,
+        )
         .expect("precommitted D width");
     let preceding_group_count = 8;
     producer

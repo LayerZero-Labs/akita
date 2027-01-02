@@ -57,7 +57,7 @@ fn opening_policy_signature(
 ) -> Result<String, String> {
     let opening = match opening_method {
         akita_params::OpeningMethod::EvaluationTrace => {
-            "ET,s=-,h=-,partial=-,quotient=-".to_string()
+            "ET,s=-,rho=-,partial=-,quotient=-".to_string()
         }
         akita_params::OpeningMethod::SubringCoefficientPacking {
             challenge_subring_dimension,
@@ -69,9 +69,9 @@ fn opening_policy_signature(
             )
             .map_err(|error| format!("derive catalog packing geometry: {error}"))?;
             format!(
-                "PACK,s={},h={},partial={},quotient={}",
+                "PACK,s={},rho={},partial={},quotient={}",
                 geometry.challenge_subring_dimension(),
-                geometry.packing_factor(),
+                geometry.subring_embedding_stride(),
                 geometry.partial_base_field_width(),
                 geometry.partial_base_field_width(),
             )

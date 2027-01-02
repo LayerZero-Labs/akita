@@ -170,6 +170,7 @@ pub(crate) fn finish_cpu_recursive_witness<F, E>(
     plan: &crate::opaque::ValidatedRecursiveWitnessPlan<'_, F>,
 ) -> Result<crate::opaque::CpuWitnessHandle, AkitaError>
 where
+    E: akita_types::FpExtEncoding<F>,
     F: Field + CanonicalEncoding + AkitaSerialize + Ring + Send + Sync + 'static,
 {
     for (group_index, fold_input) in fold_inputs.iter().enumerate() {
@@ -225,8 +226,12 @@ where
                 "inner-relation state shape does not match its commitment group".into(),
             ));
         }
-        let witness =
-            opening.into_relation_witness(fold_handle, challenges, inner_relation, group_dims)?;
+        let witness = opening.into_relation_witness::<E>(
+            fold_handle,
+            challenges,
+            inner_relation,
+            group_dims,
+        )?;
         group_witnesses.push(witness);
     }
     let witness = RingRelationWitness::from_groups(group_witnesses, d_quotients, compression)

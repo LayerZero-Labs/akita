@@ -342,7 +342,7 @@ where
     })?;
     let output_len = point
         .num_live_blocks()
-        .checked_mul(geometry.partial_base_field_width())
+        .checked_mul(geometry.uncollapsed_width())
         .ok_or_else(|| {
             AkitaError::InvalidInput("coefficient-packing output length overflow".into())
         })?;
@@ -408,7 +408,7 @@ where
                     })?;
                     let first_chunk = first_field / poly.onehot_k;
                     let end_chunk = end_field.div_ceil(poly.onehot_k).min(poly.indices.len());
-                    let mut block = vec![F::zero(); geometry.partial_base_field_width()];
+                    let mut block = vec![F::zero(); geometry.uncollapsed_width()];
                     for chunk_index in first_chunk..end_chunk {
                         let Some(hot_index) =
                             poly.indices.get(chunk_index).copied().ok_or_else(|| {

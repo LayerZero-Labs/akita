@@ -52,6 +52,21 @@ pub(super) fn assert_fp32_dense(
                 && step.params.opening_method() == OpeningMethod::EvaluationTrace
         })
         .expect("fp32 dense nv=20 must contain a reduced EvaluationTrace fold");
+    // At a singleton root the batch coefficient is one. The first wire
+    // atoms are the six collapse elements, then the collapse work nonce.
+    let message_bytes = 6 * 16;
+    let mut changed = roundtrip.proof.clone();
+    changed[0] ^= 1;
+    let mut bad_work = roundtrip.proof.clone();
+    bad_work[message_bytes..message_bytes + 2].copy_from_slice(&[0x80, 0]);
+    for (reason, proof) in [
+        ("changed collapse element", changed.as_slice()),
+        ("truncated collapse", &roundtrip.proof[..message_bytes - 1]),
+        ("noncanonical collapse nonce", bad_work.as_slice()),
+    ] {
+        assert!(verify(roundtrip, proof, label).is_err(), "{what}: {reason}");
+    }
+
     let truncated = &roundtrip.proof[..roundtrip.proof.len() - 1];
     let outcome = catch_unwind(AssertUnwindSafe(|| verify(roundtrip, truncated, label)));
     assert!(

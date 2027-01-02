@@ -107,7 +107,9 @@ impl<E: Field> SubringCoefficientPackingPlan<'_, E> {
 pub struct SubringCoefficientPackingPartials<F: Field> {
     geometry: SubringCoefficientPackingGeometry,
     num_live_blocks: usize,
-    coordinates: Vec<F>,
+    pub(crate) coordinates: Vec<F>,
+    // T_kappa(p_i) in coordinate planes for the high half of iota(lambda*) Z.
+    pub(crate) transformed: Option<std::sync::Arc<Vec<F>>>,
 }
 
 impl<F: Field> SubringCoefficientPackingPartials<F> {
@@ -118,7 +120,7 @@ impl<F: Field> SubringCoefficientPackingPartials<F> {
         coordinates: Vec<F>,
     ) -> Result<Self, AkitaError> {
         let expected = num_live_blocks
-            .checked_mul(geometry.partial_base_field_width())
+            .checked_mul(geometry.uncollapsed_width())
             .ok_or_else(|| {
                 AkitaError::InvalidInput("coefficient-packing partial length overflow".into())
             })?;
@@ -132,6 +134,7 @@ impl<F: Field> SubringCoefficientPackingPartials<F> {
             geometry,
             num_live_blocks,
             coordinates,
+            transformed: None,
         })
     }
 
@@ -145,7 +148,7 @@ impl<F: Field> SubringCoefficientPackingPartials<F> {
         self.num_live_blocks
     }
 
-    /// Canonical `[block][extension coordinate][subring coefficient]` data.
+    /// The kernel emits uncollapsed planes. After collapse each block holds one element of S.
     pub fn coordinates(&self) -> &[F] {
         &self.coordinates
     }

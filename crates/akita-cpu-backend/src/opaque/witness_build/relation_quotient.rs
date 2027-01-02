@@ -353,10 +353,7 @@ where
             }
             let geometry = product.geometry();
             RelationQuotientOutput::from_physical_coordinates(
-                RelationRowGeometry::new(
-                    geometry.challenge_subring_dimension(),
-                    geometry.extension_degree(),
-                )?,
+                RelationRowGeometry::native(geometry.challenge_subring_dimension())?,
                 product.quotient_high_half_base_field_coordinates().to_vec(),
             )?
         }
@@ -501,7 +498,6 @@ where
         let log_basis_outer = group.params.log_basis_outer();
         let log_basis_open = group.params.log_basis_open();
         let num_digits_outer = group.params.num_digits_outer();
-        let num_digits_open = group.params.num_digits_open();
         let n_a = group.params.a_rows_len();
         let physical_n_b = group.params.b_rows_len();
         let n_b = group.params.logical_b_rows_len()?;
@@ -521,20 +517,17 @@ where
                 AkitaError::Internal("relation quotient group block count overflow".into())
             })?;
         let opening_width = group_rows.opening_geometry.physical_coefficient_width();
-        let opening_ratio = opening_width
-            .checked_div(group_dims.d_d())
-            .filter(|ratio| *ratio != 0 && ratio.is_power_of_two())
-            .ok_or_else(|| {
-                AkitaError::Internal(
-                    "current A-width relation witness cannot carry the opening role".into(),
-                )
-            })?;
-        let expected_e_planes = expected_blocks
-            .checked_mul(num_digits_open)
-            .and_then(|n| n.checked_mul(opening_ratio))
-            .ok_or_else(|| {
-                AkitaError::Internal("relation quotient E digit plane count overflow".into())
-            })?;
+        let expected_e_planes = akita_params::opening_d_segment_width(
+            group.params.opening_method(),
+            extension_degree,
+            group_dims.d_a(),
+            group_dims.d_d(),
+            group.params.num_digits_open(),
+            lp.witness_block_ranges(group_index, lp.witness_chunk.num_chunks)?
+                .into_iter()
+                .map(|range| range.len()),
+            group_layout.num_polynomials(),
+        )?;
         let expected_e_coeffs = expected_blocks.checked_mul(opening_width).ok_or_else(|| {
             AkitaError::Internal("relation quotient E coefficient extent overflow".into())
         })?;

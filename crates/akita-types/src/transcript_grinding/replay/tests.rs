@@ -73,32 +73,41 @@ fn grinding_roundtrip_uses_inline_canonical_nonces_and_eof() {
 }
 
 #[test]
-fn verifier_accepts_a_valid_nonminimal_two_byte_pow_nonce() {
-    let order = ChallengeFieldOrder::from_full_capacity(128).unwrap();
-    let site = GrindingSite::EvaluationBatch { level: 0 };
-    let plan = GrindingPlan::new(
-        vec![GrindingRun::proof_of_work(site, 2, order).unwrap()],
-        order,
-    )
-    .unwrap();
-    let mut state = new_prover_channel(b"native-long-nonce");
-    let oracle = state.verifier_message_oracle();
-    let nonce = (128..=u8::MAX as u32)
-        .find(|&candidate| {
-            let mut check = [0u8; GRINDING_CHECK_BYTES as usize];
-            oracle(&NonceAtom::new(candidate).word(), &mut check);
-            check[0] & 1 == 0
-        })
-        .expect("the two-byte half of an 8-bit nonce domain must contain a winner");
-    send_nonce(&mut state, nonce);
-    let _: [u8; GRINDING_CHECK_BYTES as usize] = state.verifier_message();
-    let proof = state.narg_string().to_vec();
-    assert_eq!(proof.len(), 2);
+fn verifier_checks_work_for_canonical_two_byte_nonces() {
+    for (site, valid) in [
+        (GrindingSite::EvaluationBatch { level: 0 }, true),
+        (GrindingSite::CollapseChallenge { level: 0 }, false),
+    ] {
+        let order = ChallengeFieldOrder::from_full_capacity(128).unwrap();
+        let plan = GrindingPlan::new(
+            vec![GrindingRun::proof_of_work(site, 2, order).unwrap()],
+            order,
+        )
+        .unwrap();
+        let mut state = new_prover_channel(b"native-long-nonce");
+        let oracle = state.verifier_message_oracle();
+        let nonce = (128..=u8::MAX as u32)
+            .find(|&candidate| {
+                let mut check = [0u8; GRINDING_CHECK_BYTES as usize];
+                oracle(&NonceAtom::new(candidate).word(), &mut check);
+                (check[0] & 1 == 0) == valid
+            })
+            .expect("expected a matching two-byte nonce");
+        send_nonce(&mut state, nonce);
+        let _: [u8; GRINDING_CHECK_BYTES as usize] = state.verifier_message();
+        let proof = state.narg_string().to_vec();
+        assert_eq!(proof.len(), 2);
 
-    let mut state = new_verifier_channel(b"native-long-nonce", &proof);
-    let mut verifier = VerifierGrinding::new(&mut state, &plan);
-    verifier.grinded_ext_challenge::<F>(site).unwrap();
-    verifier.finish().unwrap().check_eof(state).unwrap();
+        let mut state = new_verifier_channel(b"native-long-nonce", &proof);
+        let mut verifier = VerifierGrinding::new(&mut state, &plan);
+        let draw = verifier.grinded_ext_challenge::<F>(site);
+        if valid {
+            draw.unwrap();
+            verifier.finish().unwrap().check_eof(state).unwrap();
+        } else {
+            assert!(draw.is_err());
+        }
+    }
 }
 
 #[test]

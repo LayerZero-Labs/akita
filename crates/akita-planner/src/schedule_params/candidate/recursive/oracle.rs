@@ -74,7 +74,6 @@ fn independently_enumerated_l2_candidates(
     let response_l2_sq_cap = source_moment.response_l2_sq_cap(l2_challenge.challenge_l2_sq_max());
     let l2_request = RecursiveCandidateRequest {
         opening: PlannerOpeningCandidate::evaluation_trace(l2_challenge),
-        source_moment: Some(source_moment),
         ..*request
     };
     let l2_context = RecursiveCandidateContext {
@@ -150,7 +149,7 @@ fn enumerate_unpruned_candidates(
     let base_context = RecursiveCandidateContext {
         request: &request,
         search: &search,
-        source_moment: request.source_moment,
+        source_moment: search.source_moment,
         successor_policy: purpose.successor_policy(),
     };
     let delta_commit = request
@@ -161,8 +160,8 @@ fn enumerate_unpruned_candidates(
         ..request.policy.decomposition
     });
     let mut candidates = Vec::new();
-    for (source_index, source_moment) in [request.source_moment, None].into_iter().enumerate() {
-        if source_index != 0 && request.source_moment.is_none() {
+    for (source_index, source_moment) in [search.source_moment, None].into_iter().enumerate() {
+        if source_index != 0 && search.source_moment.is_none() {
             break;
         }
         let context = RecursiveCandidateContext {

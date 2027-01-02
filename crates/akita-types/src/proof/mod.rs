@@ -54,7 +54,7 @@ pub use coefficient_packing_relation::{
 pub use coefficient_packing_relation::{
     coefficient_packing_relation_events, prepare_coefficient_packing_batch_semantics,
     validate_coefficient_packing_batch_groups, CoefficientPackingBatchSemanticInputs,
-    CoefficientPackingBatchSemantics, CoefficientPackingGroupSemantics,
+    CoefficientPackingBatchSemantics, CoefficientPackingGroupSemantics, PackingBranch,
     ValidatedCoefficientPackingGroup,
 };
 pub use commitment::{Commitment, CommittedGroup};

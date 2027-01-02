@@ -142,6 +142,7 @@ pub(super) struct PreparedLaneTerm<E: Field> {
 
 #[derive(Clone)]
 pub(super) struct PreparedPackingSegment<E: Field> {
+    pub(super) previous: Option<NonZeroUsize>,
     pub(super) factor: E,
     pub(super) source_index: usize,
     pub(super) target_lane_start: usize,
@@ -161,9 +162,17 @@ impl<E: Field> PreparedPackingLaneMap<E> {
                 "coefficient-packing lane is outside the prepared segment map".into(),
             )
         })?;
-        if slot.is_some() {
+        // Every Frobenius branch has exactly the same physical segments.
+        // Link those segments once and share the chain across all their lanes.
+        let current = self
+            .segments
+            .get_mut(segment)
+            .ok_or_else(|| AkitaError::Internal("missing packing support segment".into()))?;
+        if lane == current.target_lane_start {
+            current.previous = *slot;
+        } else if current.previous != *slot {
             return Err(AkitaError::Internal(
-                "coefficient-packing lane already has a support segment".into(),
+                "misaligned packing support segments".into(),
             ));
         }
         let encoded = segment
@@ -584,6 +593,7 @@ impl<E: Field> PreparedProverLinearTerms<E> {
                 let lane_count = physical.len() / coeff_count;
                 let segment_index = packing.segments.len();
                 packing.segments.push(PreparedPackingSegment {
+                    previous: None,
                     factor: term.factor(),
                     source_index,
                     target_lane_start,
@@ -628,24 +638,23 @@ impl<E: Field> PreparedProverLinearTerms<E> {
         }
         let mut lane_terms = vec![Vec::new(); live_lane_count];
         for (lane, terms) in lane_terms.iter_mut().enumerate() {
-            let Some((segment, source_lane)) = packing.source_lane(lane) else {
-                continue;
-            };
-            let source = sources.get(segment.source_index).ok_or_else(|| {
-                AkitaError::Internal(
-                    "coefficient-packing lane map segment has no prepared source".into(),
-                )
-            })?;
-            if source_lane >= source.lane_count {
-                return Err(AkitaError::Internal(
-                    "coefficient-packing lane map source lane exceeds its source".into(),
-                ));
+            for (segment, source_lane) in packing.source_lanes(lane) {
+                let source = sources.get(segment.source_index).ok_or_else(|| {
+                    AkitaError::Internal(
+                        "coefficient-packing lane map segment has no prepared source".into(),
+                    )
+                })?;
+                if source_lane >= source.lane_count {
+                    return Err(AkitaError::Internal(
+                        "coefficient-packing lane map source lane exceeds its source".into(),
+                    ));
+                }
+                terms.push(PreparedLaneTerm {
+                    factor: segment.factor,
+                    source_index: segment.source_index,
+                    lane: source_lane,
+                });
             }
-            terms.push(PreparedLaneTerm {
-                factor: segment.factor,
-                source_index: segment.source_index,
-                lane: source_lane,
-            });
         }
         Ok(lane_terms)
     }
@@ -728,6 +737,9 @@ impl<E: Field> PreparedProverLinearTerms<E> {
             (PreparedLaneWeights::Packing(target), PreparedLaneWeights::Packing(mut source)) => {
                 let segment_offset = target.segments.len();
                 for segment in &mut source.segments {
+                    segment.previous = segment
+                        .previous
+                        .and_then(|index| NonZeroUsize::new(index.get() + segment_offset));
                     segment.source_index += source_offset;
                 }
                 target.segments.extend(source.segments);

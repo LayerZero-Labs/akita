@@ -62,7 +62,8 @@ impl<E: Field> RelationWeightGroupPlan<E> {
                     Some(range)
                         if range.claim == claim
                             && std::ptr::eq(range.unit, unit)
-                            && range.blocks.len() < max_blocks =>
+                            && (range.blocks.len() < max_blocks
+                                || !range.blocks.len().is_multiple_of(self.roles.d_unit.slots)) =>
                     {
                         range.blocks.end = block + 1;
                     }
@@ -114,10 +115,13 @@ impl<E: Field> RelationWeightGroupPlan<E> {
         let last_block = range.blocks.end.checked_sub(1);
         let e = match (
             last_block,
-            self.roles.d_subcolumns.checked_sub(1),
+            self.roles.d_unit.ring_elements.checked_sub(1),
             self.witness.depth_open.checked_sub(1),
         ) {
             (Some(last_block), Some(last_subcolumn), Some(last_digit)) => {
+                let slots = self.roles.d_unit.slots;
+                let last_unit_block =
+                    last_block - (last_block - range.unit.global_block_start()) % slots;
                 let e_index = |block, subcolumn, digit| {
                     range.unit.e_coefficient_index(
                         self.roles.d_d,
@@ -132,7 +136,7 @@ impl<E: Field> RelationWeightGroupPlan<E> {
                 };
                 address_extent(
                     e_index(range.blocks.start, 0, 0)?,
-                    e_index(last_block, last_subcolumn, last_digit)?,
+                    e_index(last_unit_block, last_subcolumn, last_digit)?,
                     self.roles.d_d,
                 )?
             }

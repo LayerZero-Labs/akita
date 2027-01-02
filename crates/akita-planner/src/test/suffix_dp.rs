@@ -172,6 +172,16 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         "successors in one parent-observable bucket must price identically"
     );
 
+    let mut packing = evaluation_trace.clone();
+    packing.own_group_mut().opening.opening_method =
+        akita_params::OpeningMethod::SubringCoefficientPacking {
+            challenge_subring_dimension: 256,
+        };
+    assert_ne!(
+        super::ParentObservableKey::new(&policy, Some(&evaluation_trace), None).unwrap(),
+        super::ParentObservableKey::new(&policy, Some(&packing), None).unwrap(),
+        "memoized consumers keep their opening methods distinct"
+    );
     let mut reduced_successor = evaluation_trace.clone();
     reduced_successor.ring_relation_mode = akita_params::RingRelationMode::ReducedEvaluation;
     assert_ne!(
@@ -407,10 +417,11 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     };
     policy.selection_policy = crate::SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5;
     policy.selective_l2_response_model = crate::SelectiveL2ResponseModelId::Disabled;
-    // nv18 with K=16 is a small root whose level-1 frontier holds two equal-successor
-    // folds with different query counts.
+    policy.opening_basis_range = (4, 4);
+    // At nv22 the level-1 folds with 25 and 13 blocks have the same
+    // successor. The smaller setup requires more grinding queries.
     let key =
-        akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(18));
+        akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(22));
     let root = crate::planner::find_schedule(
         &key,
         OneHot::committed_source_contract().unwrap(),
@@ -421,8 +432,8 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     .unwrap()
     .schedule
     .root;
-    policy.inner_basis_range = (3, 3);
-    policy.opening_basis_range = (6, 6);
+    policy.inner_basis_range = (4, 4);
+    policy.opening_basis_range = (2, 2);
     let ctx = super::SuffixCtx {
         policy: &policy,
         challenge_order: policy.transcript_grinding_order().unwrap(),
@@ -443,7 +454,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         input_chunks: None,
         level: 1,
         current_witness_len: root.output_witness_len,
-        current_lb: 3,
+        current_lb: 4,
         source_moment: None,
         dimension_ceiling: akita_params::CommitmentRingDims::uniform(256),
         topology: super::SuffixTopology::Direct {
@@ -454,7 +465,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     let mut memo = super::ScheduleMemo::new();
     let domain = super::candidates::CandidateDomain::prepare(&ctx, state).unwrap();
     let generated = domain
-        .generate_recursive_for_opening_basis(&ctx, state, 6, &mut memo.setup_prefixes)
+        .generate_recursive_for_opening_basis(&ctx, state, 2, &mut memo.setup_prefixes)
         .unwrap();
     let candidates = super::attach_source_moments(&ctx, state, false, generated.folds).unwrap();
     let coords = |candidate: &super::PlannedFoldCandidate| {
@@ -473,23 +484,22 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
             candidate.opening_reduction_bytes,
         ]
     };
-    // Both folds emit the same successor and B/D images; only their setup
-    // coordinates differ. Each tuple identifies exactly one candidate.
+    // Each tuple identifies exactly one candidate.
     let find = |target| {
         let mut matches = candidates.iter().filter(|candidate| {
-            candidate.next_witness_len == 235_264 && coords(candidate) == target
+            candidate.next_witness_len == 1_272_832 && coords(candidate) == target
         });
         let candidate = matches.next().unwrap();
         assert!(matches.next().is_none(), "fixture tuple must be unique");
         candidate
     };
-    let high_query = find([262_144, 163_840, 64, 512, 256, 0]);
-    let low_query = find([524_288, 327_680, 64, 512, 256, 0]);
+    let high_query = find([1_048_576, 716_800, 64, 256, 256, 0]);
+    let low_query = find([1_048_576, 786_432, 64, 256, 256, 0]);
     let child_state = super::SuffixState {
         input_chunks: None,
         level: 2,
         current_witness_len: high_query.next_witness_len,
-        current_lb: 6,
+        current_lb: 2,
         source_moment: high_query.next_source_moment,
         dimension_ceiling: high_query.params.role_dims(),
         topology: state.topology.direct_successor(
@@ -501,7 +511,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         input_chunks: None,
         level: 2,
         current_witness_len: low_query.next_witness_len,
-        current_lb: 6,
+        current_lb: 2,
         source_moment: low_query.next_source_moment,
         dimension_ceiling: low_query.params.role_dims(),
         topology: state.topology.direct_successor(
@@ -561,14 +571,25 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
             - 1,
         incoming,
     };
-    let generated = super::candidates::GeneratedCandidates {
-        terminal: Vec::new(),
-        folds: [high_query, low_query]
+    let pair = || {
+        [high_query, low_query]
             .map(|candidate| super::candidates::RawFoldCandidate {
                 params: candidate.params.clone(),
                 next_witness_len: candidate.next_witness_len,
             })
-            .into(),
+            .into()
+    };
+    let unrestricted = super::prune::level_candidates(
+        &domain.opening_layout,
+        false,
+        super::attach_source_moments(&ctx, state, false, pair()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(unrestricted.len(), 1);
+    assert_eq!(unrestricted[0].params, high_query.params);
+    let generated = super::candidates::GeneratedCandidates {
+        terminal: Vec::new(),
+        folds: pair(),
     };
     let mut frontiers = super::StateFrontiers::new();
     super::search::process_candidate_batch(
@@ -576,7 +597,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         &mut memo,
         state,
         1,
-        6,
+        2,
         &domain.opening_layout,
         false,
         false,

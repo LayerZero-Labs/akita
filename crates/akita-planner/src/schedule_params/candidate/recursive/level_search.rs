@@ -2,6 +2,7 @@ use super::*;
 
 /// Inputs shared by every split considered for one recursive level.
 pub(super) struct RecursiveLevelSearch {
+    pub(super) source_moment: Option<crate::response_model::SourceMomentEstimate>,
     pub(super) num_chunks: usize,
     pub(super) num_ring_elems: usize,
     pub(super) reduced_vars: usize,
@@ -60,6 +61,7 @@ pub(super) fn prepare_recursive_level_search(
                     num_chunks,
                     inner_ring_dimension: d_a,
                     outer_ring_dimension: dimensions.d_b(),
+                    opening_ring_dimension: dimensions.d_d(),
                     guide: request.guide.and_then(|guide| guide.setup_prefix),
                 },
             )?;
@@ -74,6 +76,10 @@ pub(super) fn prepare_recursive_level_search(
         RecursiveSetupPrefix::None => vec![None],
     };
     Ok(Some(RecursiveLevelSearch {
+        source_moment: request
+            .source_moment
+            .map(|moment| moment.for_consumer(opening.method(), policy.claim_ext_degree))
+            .transpose()?,
         num_chunks,
         num_ring_elems,
         reduced_vars,
@@ -89,8 +95,11 @@ pub(super) fn attach_recursive_setup_prefix(
 ) -> Result<CommittedGroupParams, AkitaError> {
     candidate_params.set_setup_prefix(setup_prefix.cloned())?;
     if let Some(prefix) = &candidate_params.setup_prefix() {
-        let prefix_d_width =
-            prefix.d_segment_width(extension_degree, candidate_params.role_dims().d_d())?;
+        let prefix_d_width = prefix.d_segment_width(
+            extension_degree,
+            candidate_params.role_dims().d_d(),
+            candidate_params.witness_chunk.num_chunks,
+        )?;
         let total_d_width = candidate_params
             .open()
             .matrix

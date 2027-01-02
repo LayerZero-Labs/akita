@@ -117,6 +117,30 @@ where
         self.binding.clone()
     }
 
+    pub(in crate::opaque) fn collapse_group(
+        &self,
+    ) -> Result<crate::arithmetic::galois_collapse::CollapseGroup<'_, F, E>, AkitaError> {
+        match &self.kind {
+            OpaquePreparedGroupOpeningKind::CoefficientPacking {
+                tables,
+                partials_by_claim,
+            } => Ok((tables, partials_by_claim)),
+            _ => Err(AkitaError::InvalidInput("collapse requires packing".into())),
+        }
+    }
+
+    pub(in crate::opaque) fn apply_collapse(&mut self, kappa: &[E]) -> Result<(), AkitaError>
+    where
+        E: akita_types::FpExtEncoding<F>,
+    {
+        match &mut self.kind {
+            OpaquePreparedGroupOpeningKind::CoefficientPacking {
+                partials_by_claim, ..
+            } => crate::arithmetic::galois_collapse::collapse_partials(partials_by_claim, kappa),
+            _ => Err(AkitaError::InvalidInput("collapse requires packing".into())),
+        }
+    }
+
     pub(crate) fn relation_opening<const D: usize>(
         &self,
         level: &akita_params::CommittedGroupParams,

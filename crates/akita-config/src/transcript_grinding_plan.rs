@@ -94,8 +94,8 @@ mod tests {
                 54,
                 411,
                 [
-                    23, 155, 161, 18, 212, 2, 250, 247, 10, 253, 239, 123, 69, 214, 163, 111, 185,
-                    184, 208, 137, 237, 215, 84, 142, 61, 93, 189, 251, 101, 134, 237, 209,
+                    121, 50, 249, 231, 76, 136, 152, 24, 14, 48, 187, 138, 109, 227, 236, 162, 183,
+                    219, 229, 95, 240, 53, 12, 198, 17, 2, 191, 30, 218, 113, 114, 172,
                 ],
             )
         );
@@ -189,6 +189,38 @@ mod tests {
                     count(GrindingQueryKind::FoldChallengeWork),
                     row.schedule().num_fold_levels()
                 );
+                let mut collapses = plan
+                    .runs()
+                    .iter()
+                    .filter(|run| matches!(run.site(), GrindingSite::CollapseChallenge { .. }));
+                for (level, params) in std::iter::once(&row.schedule().root.params)
+                    .chain(
+                        row.schedule()
+                            .recursive_folds
+                            .iter()
+                            .map(|step| &step.params),
+                    )
+                    .enumerate()
+                {
+                    if Cfg::EXT_DEGREE == 1
+                        || params.opening_method() == akita_params::OpeningMethod::EvaluationTrace
+                    {
+                        continue;
+                    }
+                    let run = collapses
+                        .next()
+                        .expect("packing fold needs a collapse query");
+                    let level = u32::try_from(level).unwrap();
+                    assert_eq!(run.site(), GrindingSite::CollapseChallenge { level });
+                    assert_eq!(run.kind(), GrindingQueryKind::ProofOfWork);
+                    assert_eq!(run.multiplicity(), 1);
+                    assert_eq!(
+                        run.loss_factor(),
+                        u64::try_from(2 * (Cfg::EXT_DEGREE - 1)).unwrap()
+                    );
+                    assert_eq!(run.grind_bits(), if Cfg::EXT_DEGREE == 4 { 3 } else { 2 });
+                }
+                assert!(collapses.next().is_none());
                 let expected_evaluation_batch_levels =
                     std::iter::once(layout.requires_row_batch_challenge().then_some(0))
                         .flatten()

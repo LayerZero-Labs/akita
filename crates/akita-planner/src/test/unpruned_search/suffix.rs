@@ -79,9 +79,12 @@ fn next_source_moment(
     Ok(Some(crate::response_model::next_source_moment(
         params,
         &opening_layout,
-        &[state.source_moment.ok_or_else(|| {
-            AkitaError::InvalidSetup("unpruned response source moment is missing".into())
-        })?],
+        &[state
+            .source_moment
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("unpruned response source moment is missing".into())
+            })?
+            .for_consumer(params.opening_method(), policy.claim_ext_degree)?],
         policy.decomposition.field_bits(),
         policy.claim_ext_degree,
     )?))

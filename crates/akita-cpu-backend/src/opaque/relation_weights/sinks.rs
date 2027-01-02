@@ -49,34 +49,44 @@ pub(super) fn compile_et_block_range<E: Field>(
                 AkitaError::Internal("relation scatter challenge index overflow".into())
             })?;
         let (slice_index, slice_block) = plan.witness.slice_geometry.block_coordinates(block)?;
-        for (digit, &gadget) in plan.gadgets.opening_gadget.iter().enumerate() {
-            let constraint_scale = plan.rows.consistency_weight * gadget;
-            for role_subcolumn in 0..plan.roles.d_subcolumns {
-                let physical_start = unit.e_coefficient_index(
-                    plan.roles.d_d,
-                    plan.witness.num_claims,
-                    plan.witness.depth_open,
-                    claim,
-                    block,
-                    role_subcolumn,
-                    digit,
-                    0,
-                )?;
-                let setup_column = challenge_index
-                    .checked_mul(plan.roles.d_subcolumns)
-                    .and_then(|base| base.checked_add(role_subcolumn))
-                    .and_then(|base| base.checked_mul(plan.witness.depth_open))
-                    .and_then(|base| base.checked_add(digit))
-                    .ok_or_else(|| {
-                        AkitaError::Internal("relation E scatter setup column overflow".into())
-                    })?;
-                sink.add_e(
-                    physical_start,
-                    challenge_index,
-                    role_subcolumn,
-                    setup_column,
-                    constraint_scale,
-                )?;
+        // One native D contraction covers all slots, including any final padding.
+        let local_block = block - unit.global_block_start();
+        let d = &plan.roles.d_unit;
+        if local_block.is_multiple_of(d.slots) {
+            let d_index = claim
+                .checked_mul(unit.num_d_units_per_claim())
+                .and_then(|base| base.checked_add(unit.d_unit_range().start))
+                .and_then(|base| base.checked_add(local_block / d.slots))
+                .ok_or_else(|| AkitaError::Internal("D unit offset overflow".into()))?;
+            for (digit, &gadget) in plan.gadgets.opening_gadget.iter().enumerate() {
+                let constraint_scale = plan.rows.consistency_weight * gadget;
+                for role_subcolumn in 0..d.ring_elements {
+                    let physical_start = unit.e_coefficient_index(
+                        plan.roles.d_d,
+                        plan.witness.num_claims,
+                        plan.witness.depth_open,
+                        claim,
+                        block,
+                        role_subcolumn,
+                        digit,
+                        0,
+                    )?;
+                    let setup_column = d_index
+                        .checked_mul(d.ring_elements)
+                        .and_then(|base| base.checked_add(role_subcolumn))
+                        .and_then(|base| base.checked_mul(plan.witness.depth_open))
+                        .and_then(|base| base.checked_add(digit))
+                        .ok_or_else(|| {
+                            AkitaError::Internal("relation E scatter setup column overflow".into())
+                        })?;
+                    sink.add_e(
+                        physical_start,
+                        challenge_index,
+                        role_subcolumn,
+                        setup_column,
+                        constraint_scale,
+                    )?;
+                }
             }
         }
         let block_claim = plan

@@ -34,7 +34,13 @@ pub(super) fn rebuild_group_output_matrices(
         dims.d_a(),
         dims.d_d(),
         params.open().digits.num_digits,
-        params.blocks().live_blocks,
+        params
+            .witness_block_ranges(
+                params.preceding_group_count(),
+                params.witness_chunk.num_chunks,
+            )?
+            .into_iter()
+            .map(|range| range.len()),
         num_claims,
     )?;
     params.open_matrix = akita_params::OpenCommitMatrixParams::try_new_with_min_rank(

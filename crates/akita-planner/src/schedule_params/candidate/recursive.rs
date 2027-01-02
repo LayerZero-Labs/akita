@@ -212,20 +212,20 @@ impl RecursiveCandidateContext<'_, '_> {
             .checked_mul(d_a)
             .and_then(|count| count.checked_mul(num_chunks))
             .ok_or_else(|| AkitaError::InvalidSetup("fold response width overflow".into()))?;
+        let ranges = akita_params::resolve_witness_block_ranges(
+            num_live_blocks,
+            num_chunks,
+            &witness_chunk_ends,
+        )?;
         let cap_blocks = if witness_chunk_ends.is_empty() {
             num_live_blocks
         } else {
-            let mut start = 0;
-            let max = witness_chunk_ends
+            ranges
                 .iter()
-                .map(|&end| {
-                    let len = end - start;
-                    start = end;
-                    len
-                })
+                .map(|range| range.len())
                 .max()
-                .unwrap_or(0);
-            max.saturating_mul(num_chunks)
+                .unwrap_or(0)
+                .saturating_mul(num_chunks)
         };
         let modeled_linf_cap = self.source_moment.and_then(|moment| {
             moment.response_linf_cap(
@@ -263,7 +263,7 @@ impl RecursiveCandidateContext<'_, '_> {
             d_a,
             dimensions.d_d(),
             delta_open,
-            num_live_blocks,
+            ranges.into_iter().map(|range| range.len()),
             1,
         ) else {
             return Ok(None);
@@ -444,10 +444,11 @@ impl RecursiveCandidateContext<'_, '_> {
             log_basis: request.log_basis_open,
             ..policy.decomposition
         });
-        let opening_width = request
-            .opening
-            .method()
-            .physical_coefficient_width(policy.claim_ext_degree, request.dimensions.d_a())?;
+        let opening_width = request.opening.method().physical_coefficient_width(
+            policy.claim_ext_degree,
+            request.dimensions.d_a(),
+            request.dimensions.d_d(),
+        )?;
         let splits = if let Some(guide) = request.guide {
             search
                 .reduced_vars
@@ -613,7 +614,6 @@ fn append_selective_l2_candidates(
         dimensions,
         log_basis_open,
         fold_level,
-        source_moment,
         ..
     } = *request;
     if !policy.selective_l2_response_model_enabled() {
@@ -625,7 +625,7 @@ fn append_selective_l2_candidates(
     {
         return Ok(());
     }
-    let (false, Some(source_moment)) = (seeds.is_empty(), source_moment) else {
+    let (false, Some(source_moment)) = (seeds.is_empty(), search.source_moment) else {
         return Ok(());
     };
     let Some(l2_challenge) = akita_challenges::selective_l2_challenge_config(dimensions.d_a())
@@ -638,7 +638,6 @@ fn append_selective_l2_candidates(
     let response_l2_sq_cap = source_moment.response_l2_sq_cap(l2_challenge.challenge_l2_sq_max());
     let l2_request = RecursiveCandidateRequest {
         opening: PlannerOpeningCandidate::evaluation_trace(l2_challenge),
-        source_moment: Some(source_moment),
         ..*request
     };
     let l2_context = RecursiveCandidateContext {
@@ -741,7 +740,7 @@ fn derive_best_fold_candidates(
     let modeled_context = RecursiveCandidateContext {
         request: &request,
         search: &search,
-        source_moment: request.source_moment,
+        source_moment: search.source_moment,
         successor_policy: SuccessorPolicy::RequireContraction,
     };
     let best_modeled = best_linf_candidates_for(&modeled_context, relation_domain)?;
@@ -749,7 +748,7 @@ fn derive_best_fold_candidates(
         .iter()
         .map(|(_, candidate, next)| (candidate.clone(), *next))
         .collect();
-    if request.source_moment.is_some() {
+    if search.source_moment.is_some() {
         let universal_context = RecursiveCandidateContext {
             source_moment: None,
             ..modeled_context
@@ -790,7 +789,7 @@ pub(crate) fn derive_terminal_candidates(
     let modeled_context = RecursiveCandidateContext {
         request: &request,
         search: &search,
-        source_moment: request.source_moment,
+        source_moment: search.source_moment,
         successor_policy: SuccessorPolicy::AllowNonContracting,
     };
     let retain_setup_frontier = matches!(
@@ -806,7 +805,7 @@ pub(crate) fn derive_terminal_candidates(
         .iter()
         .map(|(_, candidate, next)| (candidate.clone(), *next))
         .collect::<Vec<_>>();
-    if request.source_moment.is_some() {
+    if search.source_moment.is_some() {
         let universal_context = RecursiveCandidateContext {
             source_moment: None,
             ..modeled_context

@@ -9,8 +9,10 @@ use jolt_field::Field;
 enum PreparedLinearLaneKind<'a, E: Field> {
     Dense(E),
     Packing {
-        factor: E,
-        values: &'a [E],
+        support: &'a PreparedPackingLaneMap<E>,
+        lane: usize,
+        sources: &'a [PreparedTraceSource<E>],
+        coeff_count: usize,
     },
     Sparse {
         terms: &'a [PreparedLaneTerm<E>],
@@ -28,15 +30,20 @@ pub(crate) struct PreparedLinearLane<'a, E: Field> {
 }
 
 impl<E: Field> PreparedPackingLaneMap<E> {
-    /// The segment covering witness lane `lane`, and the source lane it reads.
-    pub(super) fn source_lane(&self, lane: usize) -> Option<(&PreparedPackingSegment<E>, usize)> {
-        let segment = self
-            .segments
-            .get(self.lane_to_segment.get(lane).copied().flatten()?.get() - 1)?;
-        let lane_offset = lane
-            .checked_sub(segment.target_lane_start)
-            .filter(|&offset| offset < segment.lane_count)?;
-        Some((segment, segment.source_lane_start + lane_offset))
+    /// Walk the contributions to one lane in reverse branch order.
+    pub(super) fn source_lanes(
+        &self,
+        lane: usize,
+    ) -> impl Iterator<Item = (&PreparedPackingSegment<E>, usize)> {
+        let mut next = self.lane_to_segment.get(lane).copied().flatten();
+        std::iter::from_fn(move || {
+            let segment = self.segments.get(next?.get() - 1)?;
+            let offset = lane
+                .checked_sub(segment.target_lane_start)
+                .filter(|&n| n < segment.lane_count)?;
+            next = segment.previous;
+            Some((segment, segment.source_lane_start + offset))
+        })
     }
 }
 
@@ -51,8 +58,21 @@ impl<E: Field> PreparedLinearLane<'_, E> {
     pub(super) fn evaluated_values<const N: usize>(&self, coefficients: [usize; N]) -> [E; N] {
         match &self.kind {
             PreparedLinearLaneKind::Dense(value) => [*value; N],
-            PreparedLinearLaneKind::Packing { factor, values } => {
-                std::array::from_fn(|idx| *factor * values[coefficients[idx]])
+            PreparedLinearLaneKind::Packing {
+                support,
+                lane,
+                sources,
+                coeff_count,
+            } => {
+                let mut values = [E::zero(); N];
+                for (segment, source_lane) in support.source_lanes(*lane) {
+                    let source = &sources[segment.source_index].values;
+                    let start = source_lane * coeff_count;
+                    for (value, coefficient) in values.iter_mut().zip(coefficients) {
+                        *value += segment.factor * source[start + coefficient];
+                    }
+                }
+                values
             }
             PreparedLinearLaneKind::Sparse {
                 terms,
@@ -96,10 +116,12 @@ impl<E: Field> PreparedProverLinearTerms<E> {
         match &self.lane_weights {
             PreparedLaneWeights::Dense(_) => {}
             PreparedLaneWeights::Packing(packing) => {
-                if let Some((segment, source_lane)) =
-                    packing.source_lane(lane).filter(|&(segment, source_lane)| {
-                        source_lane < source_lane_count(segment.source_index)
-                    })
+                for (segment, source_lane) in
+                    packing
+                        .source_lanes(lane)
+                        .filter(|&(segment, source_lane)| {
+                            source_lane < source_lane_count(segment.source_index)
+                        })
                 {
                     visit(segment.factor, segment.source_index, source_lane);
                 }
@@ -122,21 +144,12 @@ impl<E: Field> PreparedProverLinearTerms<E> {
                 .copied()
                 .map(PreparedLinearLaneKind::Dense)
                 .unwrap_or(PreparedLinearLaneKind::Zero),
-            PreparedLaneWeights::Packing(packing) => packing
-                .source_lane(lane)
-                .and_then(|(segment, source_lane)| {
-                    let start = source_lane * self.coeff_count;
-                    let values = self
-                        .sources
-                        .get(segment.source_index)?
-                        .values
-                        .get(start..start + self.coeff_count)?;
-                    Some(PreparedLinearLaneKind::Packing {
-                        factor: segment.factor,
-                        values,
-                    })
-                })
-                .unwrap_or(PreparedLinearLaneKind::Zero),
+            PreparedLaneWeights::Packing(packing) => PreparedLinearLaneKind::Packing {
+                support: packing,
+                lane,
+                sources: &self.sources,
+                coeff_count: self.coeff_count,
+            },
             PreparedLaneWeights::Sparse(lane_terms) => lane_terms
                 .get(lane)
                 .filter(|terms| !terms.is_empty())

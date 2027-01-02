@@ -12,6 +12,7 @@ struct SetupPrefixSearchKey {
     num_chunks: usize,
     inner_ring_dimension: usize,
     outer_ring_dimension: usize,
+    opening_ring_dimension: usize,
     guide: Option<SetupPrefixLayoutGuide>,
 }
 
@@ -36,6 +37,7 @@ pub(crate) struct SetupPrefixSearchRequest<'a> {
     pub(crate) num_chunks: usize,
     pub(crate) inner_ring_dimension: usize,
     pub(crate) outer_ring_dimension: usize,
+    pub(crate) opening_ring_dimension: usize,
     pub(crate) guide: Option<SetupPrefixLayoutGuide>,
 }
 
@@ -221,6 +223,7 @@ pub(in crate::schedule_params) fn derive_setup_prefix_groups(
         num_chunks,
         inner_ring_dimension,
         outer_ring_dimension,
+        opening_ring_dimension,
         guide,
     } = request;
     let cache_key = SetupPrefixSearchKey {
@@ -231,6 +234,7 @@ pub(in crate::schedule_params) fn derive_setup_prefix_groups(
         num_chunks,
         inner_ring_dimension,
         outer_ring_dimension,
+        opening_ring_dimension,
         guide,
     };
     if let Some(cached) = cache.entries.get(&cache_key) {
@@ -277,7 +281,7 @@ pub(in crate::schedule_params) fn derive_setup_prefix_groups(
         dimensions: CommitmentRingDims {
             inner: inner_ring_dimension,
             outer: outer_ring_dimension,
-            opening: outer_ring_dimension,
+            opening: opening_ring_dimension,
         },
         log_basis_open,
         n_prefix,
@@ -420,6 +424,7 @@ mod tests {
             num_chunks: 1,
             inner_ring_dimension: 64,
             outer_ring_dimension: 64,
+            opening_ring_dimension: 64,
             guide,
         };
         let unguided = derive_setup_prefix_groups(&mut cache, request(None))

@@ -10,7 +10,6 @@
 //! and how its opening is computed from an independent oracle — stays at the
 //! call site, which is the only part worth reading per cell.
 
-use crate::common::load_workspace_scheme;
 use crate::common::proof_size::prove_matching_byte_model;
 use akita_config::CommitmentConfig;
 use akita_cpu_backend::CpuBackend;
@@ -37,9 +36,44 @@ pub(super) struct SingleGroupRoundtrip<Cfg: CommitmentConfig> {
     pub(super) expected: Cfg::ExtField,
 }
 
+/// Plan the two-chunk root locally so the test exercises the same schedule
+/// audit and inherited chunk boundaries as a generated row.
+pub(super) fn two_chunk_catalog<Cfg: CommitmentConfig>(
+    nv: usize,
+) -> akita_config::TrustedScheduleCatalog<Cfg> {
+    let chunks = akita_params::MultiChunkProfileId::W2R1.cfg();
+    let policy = akita_config::policy_of::<Cfg>(chunks);
+    let group = akita_params::PolynomialGroupLayout::singleton(nv);
+    let schedule = akita_planner::find_schedule(
+        &akita_params::ScheduleLookupKey::single(group),
+        Cfg::committed_source_contract().unwrap(),
+        &[],
+        &policy,
+        Cfg::ring_challenge_config,
+    )
+    .expect("two-chunk packing schedule")
+    .schedule;
+    let root = &schedule.root.params;
+    assert_eq!(root.witness_chunk.num_chunks, 2);
+    assert!(root.opening_method().requires_collapse(Cfg::EXT_DEGREE));
+    let profiles = akita_params::CommittedGroupBatchProfile {
+        final_group: akita_params::GroupCommitPhaseParams::try_from_params(group, root).unwrap(),
+        precommitteds: Vec::new(),
+    };
+    let catalog = akita_config::ValidatedScheduleCatalog::try_new(
+        Cfg::schedule_family_name(),
+        [(profiles, schedule)],
+        &policy,
+        Cfg::ring_challenge_config,
+    )
+    .unwrap();
+    akita_config::TrustedScheduleCatalog::new(catalog, chunks).unwrap()
+}
+
 /// Single committed group, no precommits: commit `poly`, prove its opening at
 /// `point`, round-trip the proof through serialization, and verify `expected`.
 pub(super) fn single_group_roundtrip<Cfg, P>(
+    scheme: AkitaCommitmentScheme<Cfg>,
     nv: usize,
     poly: &P,
     point: Vec<Cfg::ExtField>,
@@ -77,9 +111,6 @@ where
     Cfg::ExtField: jolt_field::MulBaseUnreduced<Cfg::Field>,
     <Cfg::Field as Unreduced>::Wide: jolt_field::AdditiveGroup,
 {
-    let scheme =
-        load_workspace_scheme::<Cfg>(akita_params::ChunkedWitnessCfg::default_non_chunked())
-            .expect("workspace schedule catalog");
     let setup = scheme.setup_prover(nv, 1).expect("setup");
     let stack = CpuBackend::new(setup.expanded.clone()).expect("backend");
     let verifier_setup = scheme.setup_verifier(&setup).expect("verifier setup");

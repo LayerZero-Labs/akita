@@ -211,6 +211,14 @@ fn append_nonterminal(
         layout,
     )?;
 
+    let collapse_degree = opening_method.collapse_message_len(extension_degree)?;
+    if collapse_degree != 0 {
+        sink.push(GrindingRun::proof_of_work(
+            GrindingSite::CollapseChallenge { level },
+            polynomial_identity_loss_factor(collapse_degree)?,
+            challenge_order,
+        )?)?;
+    }
     sink.push(GrindingRun::fold_response(level))?;
     sink.fold_queries(level, params, layout)?;
 

@@ -88,9 +88,9 @@ fn dense_nv26_selected_schedules_keep_inner_basis_independent() {
             a_output_raw: 2_048,
             b_input_raw: 720_896,
             b_output_raw: 256,
-            d_input_raw: 720_896,
+            d_input_raw: 360_448,
             d_output_raw: 256,
-            next_witness: 12_916_352,
+            next_witness: 12_554_496,
         }
     );
 
@@ -98,22 +98,22 @@ fn dense_nv26_selected_schedules_keep_inner_basis_independent() {
     assert_eq!(
         fp64,
         Snapshot {
-            inner_basis: 16,
+            inner_basis: 8,
             opening_basis: 3,
             positions: 128,
-            blocks: 256,
+            blocks: 512,
             outer_slices: 8,
-            inner_digits: 4,
+            inner_digits: 8,
             n_a: 1,
             n_b: 1,
             n_d: 1,
             a_input_raw: 1_048_576,
-            a_output_raw: 2_048,
+            a_output_raw: 1_024,
             b_input_raw: 1_441_792,
             b_output_raw: 128,
             d_input_raw: 1_441_792,
             d_output_raw: 128,
-            next_witness: 22_575_488,
+            next_witness: 19_404_416,
         }
     );
 

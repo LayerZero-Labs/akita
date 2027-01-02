@@ -22,7 +22,7 @@ pub const FOLD_RESPONSE_ATTEMPTS: u32 = 1 << FOLD_RESPONSE_NONCE_BITS;
 /// Transcript-grinding binding encoding revision.
 pub const GRINDING_ENCODING_VERSION: u16 = 5;
 /// Query catalog and loss-policy revision.
-pub const GRINDING_QUERY_POLICY_REVISION: u16 = 5;
+pub const GRINDING_QUERY_POLICY_REVISION: u16 = 6;
 /// Fold-challenge oracle revision: one decoded message per group.
 pub const FOLD_COORDINATE_ORACLE_REVISION: u16 = 2;
 /// Largest setup-claim collection one batch may carry.
@@ -112,6 +112,9 @@ impl SumcheckProtocol {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum GrindingSite {
     EvaluationBatch {
+        level: u32,
+    },
+    CollapseChallenge {
         level: u32,
     },
     ExtensionOpeningPoint {
@@ -256,6 +259,10 @@ impl GrindingSite {
                 site.family = 116;
                 site.level = level;
             }
+            Self::CollapseChallenge { level } => {
+                site.family = 117;
+                site.level = level;
+            }
         }
         site
     }
@@ -276,6 +283,7 @@ impl GrindingSite {
     pub const fn level(self) -> u32 {
         match self {
             Self::EvaluationBatch { level }
+            | Self::CollapseChallenge { level }
             | Self::ExtensionOpeningPoint { level }
             | Self::ExtensionOpeningClaimBatch { level }
             | Self::SumcheckRound { level, .. }
@@ -304,6 +312,7 @@ impl GrindingSite {
                 ..
             } => level == u32::MAX || stage == u32::MAX || round == u32::MAX,
             Self::EvaluationBatch { level }
+            | Self::CollapseChallenge { level }
             | Self::ExtensionOpeningPoint { level }
             | Self::ExtensionOpeningClaimBatch { level }
             | Self::FoldResponse { level }
@@ -406,6 +415,10 @@ impl GrindingSite {
             }
             Self::SetupBatch { level } => {
                 out.push(16);
+                push_u32(out, level);
+            }
+            Self::CollapseChallenge { level } => {
+                out.push(17);
                 push_u32(out, level);
             }
         }

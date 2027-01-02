@@ -719,7 +719,7 @@ def missing_required_run_metrics(summary: dict[str, object]) -> list[str]:
         missing.append("tail_num_elems")
     if summary.get("tail_bits_per_elem") is None and tail_encoding == "packed_digits":
         missing.append("tail_bits_per_elem")
-    proof_size = summary.get("proof_size_bytes")
+    proof_size = summary.get("breakdown_proof_bytes", summary.get("proof_size_bytes"))
     accounted = summary.get("accounted_bytes")
     if proof_size is not None and accounted is not None and int(proof_size) != int(accounted):
         missing.append("consistent_proof_accounting")
@@ -743,7 +743,7 @@ GRIND_SAMPLE_METRICS = (
     "grind_nonce_max",
     "grind_attempts_sum",
 )
-SAMPLE_METRICS = TIMING_SAMPLE_METRICS + ("max_rss_kib",) + GRIND_SAMPLE_METRICS
+SAMPLE_METRICS = TIMING_SAMPLE_METRICS + ("max_rss_kib", "proof_size_bytes") + GRIND_SAMPLE_METRICS
 
 
 VALID_SETUP_MODES = ("direct", "recursive")
@@ -1140,7 +1140,7 @@ def extract_summary(
                         key: parse_tracing_optional_int(kvs.get(key))
                         for key in (
                             "challenge_subring_dimension",
-                            "packing_factor",
+                            "rho",
                             "packing_partial_width",
                             "packing_quotient_width",
                         )
@@ -1332,7 +1332,7 @@ def extract_summary(
                     key: parse_tracing_optional_int(kvs.get(key))
                     for key in (
                         "challenge_subring_dimension",
-                        "packing_factor",
+                        "rho",
                         "packing_partial_width",
                         "packing_quotient_width",
                     )
@@ -1971,7 +1971,12 @@ def combine_case_run_summaries(summaries: list[dict[str, object]]) -> dict[str, 
     successful = [summary for summary in summaries if int(summary.get("exit_code", 0)) == 0]
     if len({summary.get("onehot_k") for summary in successful}) > 1:
         raise ValueError("successful benchmark samples have different source densities")
-    combined = dict((successful or summaries)[0])
+    # Keep the proof breakdown from the middle run by serialized length.
+    measured = successful or summaries
+    by_size = sorted(measured, key=lambda run: int(run.get("proof_size_bytes") or 0))
+    combined = dict(by_size[(len(by_size) - 1) // 2])
+    if "proof_size_bytes" in combined:
+        combined["breakdown_proof_bytes"] = combined["proof_size_bytes"]
     combined["runs"] = len(summaries)
     combined["samples"] = [compact_sample_summary(summary) for summary in summaries]
     l2_grind_observations = combine_l2_grind_observations(summaries)
@@ -2022,9 +2027,10 @@ def combine_case_run_summaries(summaries: list[dict[str, object]]) -> dict[str, 
         if values:
             combined[key] = statistics.median(values)
 
-    rss_values = [int(summary["max_rss_kib"]) for summary in summaries if summary.get("max_rss_kib")]
-    if rss_values:
-        combined["max_rss_kib"] = max(rss_values)
+    for key in ("max_rss_kib", "proof_size_bytes"):
+        values = [int(run[key]) for run in measured if run.get(key) is not None]
+        if values:
+            combined[key] = statistics.median(values)
 
     failed = [summary for summary in summaries if int(summary.get("exit_code", 0)) != 0]
     if failed:
@@ -3116,7 +3122,7 @@ def render_matrix_summary(
     current_cases: list[dict[str, object]],
     main_baseline: dict[str, dict[str, object]] | None,
 ) -> None:
-    proof_shape_metrics = [Metric("proof_size_bytes", "Total proof", " bytes", fmt_bytes)]
+    proof_shape_metrics = [Metric("proof_size_bytes", "Median proof length", " bytes", fmt_bytes)]
     if any(case.get("akita_fold_bytes") is not None for case in current_cases):
         proof_shape_metrics.append(
             Metric("akita_fold_bytes", "Fold payload", " bytes", fmt_bytes)
@@ -3349,7 +3355,7 @@ def render_matrix_summary(
 
 
 def validate_case_consistency(summary: dict[str, object]) -> None:
-    proof_size = summary.get("proof_size_bytes")
+    proof_size = summary.get("breakdown_proof_bytes", summary.get("proof_size_bytes"))
     accounted = summary.get("accounted_bytes")
     if proof_size is not None and accounted is not None and int(proof_size) != int(accounted):
         raise ValueError(
@@ -3597,8 +3603,8 @@ def render_report(args: argparse.Namespace) -> int:
     if passed > 0 and len(run_counts) == 1:
         warmup_label = "run" if warmups == 1 else "runs"
         print(
-            f"Times are medians of `{run_counts[0]}` measured runs after `{warmups}` "
-            f"discarded warmup {warmup_label}. Peak RSS is the largest measured value."
+            f"Times, peak RSS and proof lengths are medians of `{run_counts[0]}` measured runs after `{warmups}` "
+            f"discarded warmup {warmup_label}."
         )
         print()
         if any(case.get("verify_single_total_s") is not None for case in current_cases):
@@ -3704,8 +3710,7 @@ def render_report(args: argparse.Namespace) -> int:
                 else ""
             )
             print(
-                f"- Samples: metrics are the median of `{case_runs}` runs{warmup_clause}; "
-                "Peak process RSS is the maximum sample."
+                f"- Times, peak RSS and proof lengths are medians of `{case_runs}` runs{warmup_clause}."
             )
         print()
 

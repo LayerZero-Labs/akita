@@ -66,24 +66,25 @@ pub(super) fn attach_source_moments(
                     })?,
                     ctx.precommitted_source_contracts,
                 )?
-            } else if let Some(natural_prefix_len) = incoming_setup_prefix {
-                let prefix_params = params.group_params(current_opening_layout, 0)?;
-                let prefix_moment = crate::response_model::uniform_field_source_moment(
-                    natural_prefix_len,
-                    policy.decomposition.field_bits(),
-                    prefix_params.log_basis_inner(),
-                    prefix_params.num_digits_inner(),
-                )?;
-                vec![
-                    prefix_moment,
-                    state.source_moment.ok_or_else(|| {
-                        AkitaError::InvalidSetup("recursive response source is missing".into())
-                    })?,
-                ]
             } else {
-                vec![state.source_moment.ok_or_else(|| {
-                    AkitaError::InvalidSetup("recursive response source is missing".into())
-                })?]
+                let witness = state
+                    .source_moment
+                    .ok_or_else(|| {
+                        AkitaError::InvalidSetup("recursive response source is missing".into())
+                    })?
+                    .for_consumer(params.opening_method(), policy.claim_ext_degree)?;
+                if let Some(natural_prefix_len) = incoming_setup_prefix {
+                    let prefix_params = params.group_params(current_opening_layout, 0)?;
+                    let prefix_moment = crate::response_model::uniform_field_source_moment(
+                        natural_prefix_len,
+                        policy.decomposition.field_bits(),
+                        prefix_params.log_basis_inner(),
+                        prefix_params.num_digits_inner(),
+                    )?;
+                    vec![prefix_moment, witness]
+                } else {
+                    vec![witness]
+                }
             };
             Some(crate::response_model::next_source_moment(
                 &params,

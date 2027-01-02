@@ -225,6 +225,22 @@ impl OpaqueTerminalFoldKernel<F, E> for PrivateCpu {
     }
 }
 impl OpaqueRecursiveWitnessBuildKernel<F, E> for PrivateCpu {
+    fn collapse_message(
+        &self,
+        handles: &[Self::PreparedOpeningHandle],
+        row_coefficients: &[E],
+    ) -> Result<Vec<E>, AkitaError> {
+        self.inner.collapse_message(handles, row_coefficients)
+    }
+
+    fn collapse_partials(
+        &self,
+        handles: &mut [Self::PreparedOpeningHandle],
+        kappa: &[E],
+    ) -> Result<(), AkitaError> {
+        self.inner.collapse_partials(handles, kappa)
+    }
+
     fn begin_recursive_witness(
         &self,
         session: &Self::ProofSessionHandle,

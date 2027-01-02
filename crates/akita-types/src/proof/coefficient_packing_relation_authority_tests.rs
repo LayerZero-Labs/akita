@@ -146,6 +146,7 @@ fn alpha_and_role_dimensions_are_bound_by_the_shared_plan() {
             alpha: E::from_u64(3),
             tau1: &fixture.tau1,
             claim_coefficients: &fixture.claim_coefficients,
+            kappa: &fixture.kappa,
         })
         .is_err()
     );
@@ -172,6 +173,7 @@ fn alpha_and_role_dimensions_are_bound_by_the_shared_plan() {
             alpha: E::from_u64(3),
             tau1: &fixture.tau1,
             claim_coefficients: &fixture.claim_coefficients,
+            kappa: &fixture.kappa,
         })
         .is_err()
     );

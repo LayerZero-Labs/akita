@@ -454,6 +454,52 @@ where
             "{label}: {}",
             first_divergence(&prover, &verifier)
         );
+        // Equality alone would accept both roles moving the payload together.
+        let sites: Vec<_> = prover
+            .iter()
+            .map(|akita_transcript::TranscriptEvent::Context(record)| {
+                akita_transcript::ProtocolSiteId::from_bytes(record.site_id)
+            })
+            .collect();
+        for (index, fold) in std::iter::once(&row.schedule().root)
+            .chain(&row.schedule().recursive_folds)
+            .enumerate()
+        {
+            use akita_params::GrindingSite;
+            use akita_types::FoldSite;
+            let level = index as u32;
+            let position = |id| sites.iter().position(|&site| site == id);
+            let batch = position(GrindingSite::EvaluationBatch { level }.site_id(0));
+            let message = position(FoldSite::CollapseMessage { level }.id().unwrap());
+            let tau = position(GrindingSite::CollapseChallenge { level }.site_id(0));
+            let payload = sites
+                .iter()
+                .position(|site| {
+                    site.level == level
+                        && site.family == akita_transcript::SITE_FAMILY_OPENING_PAYLOAD
+                })
+                .unwrap();
+            if fold
+                .params
+                .opening_method()
+                .requires_collapse(Cfg::EXT_DEGREE)
+            {
+                let openings = position(FoldSite::Openings { level }.id().unwrap()).unwrap();
+                let (message, tau) = (message.unwrap(), tau.unwrap());
+                assert!(
+                    openings < message && message < tau && tau < payload,
+                    "{label} L{level}"
+                );
+                if let Some(batch) = batch {
+                    assert!(openings < batch && batch < message, "{label} L{level}");
+                }
+            } else {
+                assert!(message.is_none() && tau.is_none(), "{label} L{level}");
+                if let Some(batch) = batch {
+                    assert!(payload < batch, "{label} L{level}");
+                }
+            }
+        }
         eprintln!(
             "ok    {label}: {} events in {:.1?}",
             prover.len(),

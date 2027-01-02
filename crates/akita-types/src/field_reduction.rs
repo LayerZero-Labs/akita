@@ -12,6 +12,9 @@ use jolt_field::{Ext2, ExtField, Field, FpExt4, FpExt8, PseudoMersenne, Ring};
 /// Extension fields whose `ExtField::to_base_vec` coordinates are the
 /// ring-subfield coordinates consumed by [`psi_embed`] and [`embed_subfield`].
 pub trait FpExtEncoding<F: Field>: ExtField<F> {
+    /// Prime-field parameters of the base over which these coordinates are defined.
+    const BASE_PRIME: (u32, u128);
+
     /// Borrow coordinates in the ring-subfield basis.
     fn ext_coords(&self) -> &[F];
 
@@ -25,6 +28,8 @@ impl<F> FpExtEncoding<F> for F
 where
     F: PseudoMersenne,
 {
+    const BASE_PRIME: (u32, u128) = (F::MODULUS_BITS, F::OFFSET);
+
     #[inline]
     fn ext_coords(&self) -> &[F] {
         std::slice::from_ref(self)
@@ -40,6 +45,8 @@ impl<F> FpExtEncoding<F> for Ext2<F>
 where
     F: PseudoMersenne + Valid,
 {
+    const BASE_PRIME: (u32, u128) = (F::MODULUS_BITS, F::OFFSET);
+
     #[inline]
     fn ext_coords(&self) -> &[F] {
         &self.coeffs
@@ -50,6 +57,8 @@ impl<F> FpExtEncoding<F> for FpExt4<F>
 where
     F: PseudoMersenne + Valid,
 {
+    const BASE_PRIME: (u32, u128) = (F::MODULUS_BITS, F::OFFSET);
+
     #[inline]
     fn ext_coords(&self) -> &[F] {
         &self.coeffs
@@ -60,6 +69,8 @@ impl<F> FpExtEncoding<F> for FpExt8<F>
 where
     F: PseudoMersenne + Valid,
 {
+    const BASE_PRIME: (u32, u128) = (F::MODULUS_BITS, F::OFFSET);
+
     #[inline]
     fn ext_coords(&self) -> &[F] {
         &self.coeffs
@@ -781,15 +792,25 @@ pub fn embed_subfield<F: Field, const D: usize, const K: usize>(
     _params: SubfieldParams<D, K>,
     coords: &[F; K],
 ) -> CyclotomicRing<F, D> {
-    let step = D / (2 * K);
     let mut out = [F::zero(); D];
-    out[0] = coords[0];
-    for j in 1..K {
-        let cj = coords[j];
-        out[j * step] = cj;
-        out[D - j * step] = -cj;
+    for (index, value) in subfield_terms(D, D / (2 * K), coords.iter().copied()) {
+        if let Some(slot) = out.get_mut(index) {
+            *slot = value;
+        }
     }
     CyclotomicRing::from_coefficients(out)
+}
+
+/// Sparse support of the theta basis at a validated dimension and spacing.
+pub(crate) fn subfield_terms<F: Field>(
+    dimension: usize,
+    step: usize,
+    coords: impl Iterator<Item = F>,
+) -> impl Iterator<Item = (usize, F)> {
+    coords.enumerate().flat_map(move |(b, value)| {
+        let j = b * step;
+        std::iter::once((j, value)).chain((b != 0).then_some((dimension - j, -value)))
+    })
 }
 
 fn push_unique(values: &mut Vec<usize>, value: usize) {

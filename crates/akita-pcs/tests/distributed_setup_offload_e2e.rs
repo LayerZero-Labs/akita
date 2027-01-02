@@ -86,10 +86,11 @@ fn w8r2_verifier_setup_stops_after_the_offloaded_chain() {
                 .and_then(|slot| slot.setup_natural_len)
         })
         .collect::<Vec<_>>();
-    assert_eq!(setup_for_two.num_field_elements, 88_064);
+    assert_eq!(setup_for_two.num_field_elements, 32_768);
     assert_eq!(setup_for_four.num_field_elements, 8_388_608);
     assert_eq!(prover.num_field_elements, 8_388_608);
-    assert_eq!(verifier.num_field_elements, 4_194_304);
+    // Level 2 uses a larger A matrix than the first direct fold at level 1.
+    assert_eq!(verifier.num_field_elements, 3_145_728);
     assert_eq!(
         incoming_prefixes,
         [Some(8_388_608), None, None, None, None, None]
@@ -136,9 +137,9 @@ fn assert_w8r2_profile_shape(schedule: &FoldSchedule) {
         schedule.recursive_folds.len() >= 2,
         "W8R2 profile must have at least three fold levels"
     );
-    for (level, (params, expected_d_a, expected_packing_factor)) in [
-        (&schedule.root.params, 256, 4),
-        (&schedule.recursive_folds[0].params, 128, 2),
+    for (level, (params, expected_d_a, expected_s, expected_rho)) in [
+        (&schedule.root.params, 512, 128, 4),
+        (&schedule.recursive_folds[0].params, 128, 64, 2),
     ]
     .into_iter()
     .enumerate()
@@ -161,12 +162,12 @@ fn assert_w8r2_profile_shape(schedule: &FoldSchedule) {
             "level {level} must preserve its exact A-ring dimension"
         );
         assert_eq!(
-            challenge_subring_dimension, 64,
-            "level {level} must use the 64-coefficient challenge subring"
+            challenge_subring_dimension, expected_s,
+            "level {level} must use the scheduled challenge subring"
         );
-        assert_eq!(geometry.packing_factor(), expected_packing_factor);
+        assert_eq!(geometry.subring_embedding_stride(), expected_rho);
         assert!(
-            geometry.packing_factor() > 1,
+            geometry.subring_embedding_stride() > 1,
             "level {level} must use reduced-width coefficient packing"
         );
     }
@@ -183,7 +184,7 @@ fn assert_w8r2_profile_shape(schedule: &FoldSchedule) {
         .enumerate()
     {
         assert_eq!(group.profile.inner.matrix.ring_dimension(), 512);
-        let expected_subring_dimension = 64;
+        let expected_subring_dimension = 128;
         assert_eq!(
             group.opening.opening_method,
             OpeningMethod::SubringCoefficientPacking {
@@ -197,7 +198,7 @@ fn assert_w8r2_profile_shape(schedule: &FoldSchedule) {
             expected_subring_dimension,
         )
         .expect("valid precommitted packing geometry");
-        assert_eq!(geometry.packing_factor(), 8);
+        assert_eq!(geometry.subring_embedding_stride(), 4);
     }
     assert_eq!(
         schedule.recursive_folds[1].params.opening_method(),

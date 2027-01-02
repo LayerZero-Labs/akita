@@ -240,7 +240,7 @@ pub(super) struct RelationWeightRoleGeometry {
     pub(super) d_b: usize,
     pub(super) d_d: usize,
     pub(super) b_subcolumns: usize,
-    pub(super) d_subcolumns: usize,
+    pub(super) d_unit: akita_params::OpeningDUnit,
 }
 
 pub(super) struct RelationWeightWitnessGeometry {
@@ -297,7 +297,7 @@ impl<E: Field> RelationWeightCompilationPlan<E> {
         E: ExtField<F>,
     {
         let relation_geometry = relation_plan.relation_witness_geometry();
-        let d_column_ranges = relation_d_column_ranges(lp, opening_batch, relation_geometry)?;
+        let d_column_ranges = relation_d_column_ranges(lp, opening_batch, relation_plan)?;
         let d_message_columns = d_column_ranges
             .iter()
             .map(|range| range.end)
@@ -386,14 +386,7 @@ impl<E: Field> RelationWeightCompilationPlan<E> {
         let opening_width = relation_geometry
             .group_opening_geometry(group_index)?
             .physical_coefficient_width();
-        let d_ratio = opening_width
-            .checked_div(group_d_d)
-            .filter(|count| *count > 0 && opening_width.is_multiple_of(group_d_d))
-            .ok_or_else(|| {
-                AkitaError::Internal(
-                    "compiled relation opening width does not factor the D role".into(),
-                )
-            })?;
+        let d_unit = akita_params::OpeningDUnit::new(opening_width, group_d_d)?;
         let num_claims = opening_batch.group_layout(group_index)?.num_polynomials();
         if canonical_group.claim_range().len() != num_claims
             || canonical_group.unit_indices().iter().any(|&unit_index| {
@@ -480,16 +473,6 @@ impl<E: Field> RelationWeightCompilationPlan<E> {
             .enumerate()
             .filter_map(|(row, weight)| (!weight.is_zero()).then_some((row, vec![weight])))
             .collect();
-        let d_setup_len = num_claims
-            .checked_mul(num_live_blocks)
-            .and_then(|len| len.checked_mul(d_ratio))
-            .and_then(|len| len.checked_mul(depth_open))
-            .ok_or_else(|| AkitaError::Internal("compiled setup D group width overflow".into()))?;
-        let d_setup_end = d_columns
-            .start
-            .checked_add(d_setup_len)
-            .filter(|end| *end <= d_columns.end)
-            .ok_or_else(|| AkitaError::Internal("setup D extent overflow".into()))?;
         Ok(RelationWeightGroupPlan {
             group_index,
             opening_method: relation_geometry.group_opening_method(group_index)?,
@@ -498,7 +481,7 @@ impl<E: Field> RelationWeightCompilationPlan<E> {
                 d_b: group_d_b,
                 d_d: group_d_d,
                 b_subcolumns: b_ratio,
-                d_subcolumns: d_ratio,
+                d_unit,
             },
             witness: RelationWeightWitnessGeometry {
                 num_claims,
@@ -516,7 +499,7 @@ impl<E: Field> RelationWeightCompilationPlan<E> {
                 slice_geometry,
             },
             rows: RelationWeightRowBatches {
-                d_setup_range: d_columns.start..d_setup_end,
+                d_setup_range: d_columns.clone(),
                 consistency_weight,
                 a_row_weights,
                 b_setup_row_weights,

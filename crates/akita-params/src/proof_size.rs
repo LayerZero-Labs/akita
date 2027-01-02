@@ -46,6 +46,7 @@ fn stage1_proof_bytes(shape: DigitRangeRouteShape, elem_bytes: usize) -> Result<
 pub struct NonterminalLevelLayout {
     base_field_bytes: usize,
     challenge_field_bytes: usize,
+    collapse_elements: usize,
     opening_payload_coeffs: usize,
     stage1_shape: DigitRangeRouteShape,
     stage2_sumcheck: akita_sumcheck::SumcheckShape,
@@ -91,6 +92,10 @@ impl NonterminalLevelLayout {
 
     /// Maximum fixed-width bytes emitted by this level.
     pub fn encoded_len(self) -> Result<usize, AkitaError> {
+        let collapse_bytes = self
+            .collapse_elements
+            .checked_mul(self.challenge_field_bytes)
+            .ok_or_else(|| AkitaError::InvalidSetup("collapse size overflow".into()))?;
         let opening_payload_bytes =
             akita_error::checked::product([self.opening_payload_coeffs, self.base_field_bytes])
                 .ok_or_else(|| AkitaError::InvalidSetup("opening payload size overflow".into()))?;
@@ -111,6 +116,7 @@ impl NonterminalLevelLayout {
         ])
         .ok_or_else(|| AkitaError::InvalidSetup("next witness evaluation size overflow".into()))?;
         akita_error::checked::sum([
+            collapse_bytes,
             opening_payload_bytes,
             stage1_bytes,
             stage2_bytes,
@@ -183,7 +189,12 @@ pub fn nonterminal_level_layout(
         }
         None => 0,
     };
+    let extension_degree =
+        akita_error::checked::exact_div(challenge_field_bits as usize, base_field_bits as usize)
+            .filter(|degree| degree.is_power_of_two())
+            .ok_or_else(|| AkitaError::InvalidSetup("invalid challenge extension width".into()))?;
     Ok(NonterminalLevelLayout {
+        collapse_elements: lp.opening_method().collapse_message_len(extension_degree)?,
         base_field_bytes,
         challenge_field_bytes,
         opening_payload_coeffs: lp.opening_payload_geometry()?.transmitted_coefficients(),

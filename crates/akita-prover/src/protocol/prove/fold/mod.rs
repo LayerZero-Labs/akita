@@ -38,6 +38,7 @@ pub(in crate::protocol::prove) struct PreparedFold<
     pub(in crate::protocol::prove) instance: RingRelationInstance<F>,
     pub(in crate::protocol::prove) witness_handle: WitnessHandle,
     pub(in crate::protocol::prove) evaluation_trace_claim: E,
+    kappa: Vec<E>,
     pub(in crate::protocol::prove) relation_groups:
         Vec<crate::backend::PreparedRelationGroupPublic<F, E>>,
     pub(in crate::protocol::prove) evaluation_trace_claim_coefficients: Vec<E>,
@@ -282,6 +283,7 @@ where
                 groups: relation_groups,
             },
         trace_claim,
+        kappa,
         row_coefficients,
     } = RingRelationProver::prepare::<F, E, B, C>(
         opening,
@@ -311,6 +313,7 @@ where
         instance,
         witness_handle,
         evaluation_trace_claim: trace_claim.claimed_evaluation,
+        kappa,
         relation_groups,
         evaluation_trace_claim_coefficients,
         evaluation_trace_basis: basis,
@@ -425,52 +428,35 @@ where
     .entered();
     match opening_semantics {
         OpeningFamily::SubringCoefficientPacking(batch) => {
-            let mut authenticated_opening = E::zero();
-            let mut weighted_opening_claim = E::zero();
-            let mut tables = Vec::with_capacity(batch.groups().len());
-            for semantics in batch.groups() {
-                let group_index = semantics.group_index();
-                let claim_range = semantics.group_claim_range();
-                let group = relation_groups.get(group_index).ok_or_else(|| {
-                    AkitaError::Internal("coefficient-packing relation group is missing".into())
-                })?;
-                tables.push(group.coefficient_packing_tables().ok_or_else(|| {
-                    AkitaError::Internal("coefficient-packing relation group has no tables".into())
-                })?);
-                let group_openings = group.scalar_openings();
-                let claim_coefficients = evaluation_trace_claim_coefficients
-                    .get(claim_range.clone())
-                    .ok_or_else(|| {
-                        AkitaError::Internal(
-                            "coefficient-packing claim coefficient range is missing".into(),
-                        )
-                    })?;
-                if group_openings.len() != claim_range.len() {
-                    return Err(AkitaError::Internal(
-                        "coefficient-packing scalar opening count differs from claim range".into(),
-                    ));
-                }
-                let group_opening = group_openings
-                    .iter()
-                    .zip(claim_coefficients)
-                    .fold(E::zero(), |sum, (&opening, &coefficient)| {
-                        sum + opening * coefficient
-                    });
-                authenticated_opening += group_opening;
-                weighted_opening_claim += semantics.scalar_claim_weight() * group_opening;
-            }
-            if authenticated_opening != evaluation_trace_claim {
-                return Err(AkitaError::Internal(
-                    "coefficient-packing authenticated opening differs from evaluation-trace claim"
-                        .into(),
-                ));
-            }
+            // A single scalar row covers the entire fold. For extension
+            // packing its target is the interpolated sum of the group forms.
+            let weight = batch
+                .groups()
+                .first()
+                .ok_or_else(|| {
+                    AkitaError::Internal("packing fold has no scalar opening row".into())
+                })?
+                .scalar_claim_weight();
+            let tables = batch
+                .groups()
+                .iter()
+                .map(|semantics| {
+                    relation_groups
+                        .get(semantics.group_index())
+                        .and_then(|group| group.coefficient_packing_tables())
+                        .ok_or_else(|| {
+                            AkitaError::Internal(
+                                "coefficient-packing relation group has no tables".into(),
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             Ok((
                 Stage2OpeningDescription::CoefficientPacking {
                     semantics: batch,
                     tables,
                 },
-                weighted_opening_claim,
+                weight * evaluation_trace_claim,
             ))
         }
         OpeningFamily::EvaluationTrace(()) => {
@@ -685,6 +671,7 @@ where
         instance,
         witness_handle,
         evaluation_trace_claim,
+        kappa,
         relation_groups,
         evaluation_trace_claim_coefficients,
         evaluation_trace_basis,
@@ -732,6 +719,7 @@ where
         next_opening_source_len,
         next_opening_ring_dim,
         row_coefficients.as_deref(),
+        &kappa,
         &evaluation_trace_claim_coefficients,
         &relation_groups,
     )?;

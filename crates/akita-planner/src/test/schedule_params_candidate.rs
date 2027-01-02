@@ -338,16 +338,8 @@ fn recursive_packing_candidate_uses_exact_geometry_and_linf_route() {
         ));
         assert_eq!(
             params.open().matrix.input_width(),
-            akita_params::opening_d_segment_width(
-                params.opening_method(),
-                policy.claim_ext_degree,
-                dimensions.d_a(),
-                dimensions.d_d(),
-                params.open().digits.num_digits,
-                params.blocks().live_blocks,
-                1,
-            )
-            .unwrap()
+            // One D64 ring per collapsed S64 partial and digit.
+            params.blocks().live_blocks * params.open().digits.num_digits
         );
         assert_eq!(
             *next_witness_len,
@@ -384,18 +376,13 @@ fn recursive_packing_candidate_uses_exact_geometry_and_linf_route() {
             akita_params::CommittedSourceEncoding::CanonicalCoefficientTable
         );
         let d_d = params.role_dims().d_d();
-        let witness_width = akita_params::opening_d_segment_width(
-            params.opening_method(),
-            policy.claim_ext_degree,
-            params.d_a(),
-            d_d,
-            params.open().digits.num_digits,
-            params.blocks().live_blocks,
-            1,
-        )
-        .unwrap();
+        let witness_width = params.blocks().live_blocks * params.open().digits.num_digits;
         let prefix_width = prefix
-            .d_segment_width(policy.claim_ext_degree, d_d)
+            .d_segment_width(
+                policy.claim_ext_degree,
+                d_d,
+                params.witness_chunk.num_chunks,
+            )
             .unwrap();
         assert_eq!(
             params.open().matrix.input_width(),
@@ -589,16 +576,9 @@ fn root_packing_candidates_use_adversarial_linf_and_exact_d_width() {
         ));
         assert_eq!(
             params.open().matrix.input_width(),
-            akita_params::opening_d_segment_width(
-                params.opening_method(),
-                policy.claim_ext_degree,
-                dimensions.d_a(),
-                dimensions.d_d(),
-                params.open().digits.num_digits,
-                params.blocks().live_blocks,
-                key.final_group.num_polynomials(),
-            )
-            .unwrap()
+            params.blocks().live_blocks
+                * params.open().digits.num_digits
+                * key.final_group.num_polynomials()
         );
         let opening_batch = key.opening_layout().unwrap();
         assert_eq!(
@@ -677,18 +657,15 @@ fn root_packing_candidates_use_adversarial_linf_and_exact_d_width() {
             }
         );
         let d_d = params.role_dims().d_d();
-        let final_width = akita_params::opening_d_segment_width(
-            params.opening_method(),
-            policy.claim_ext_degree,
-            params.d_a(),
-            d_d,
-            params.open().digits.num_digits,
-            params.blocks().live_blocks,
-            grouped_key.final_group.num_polynomials(),
-        )
-        .unwrap();
+        let final_width = params.blocks().live_blocks
+            * params.open().digits.num_digits
+            * grouped_key.final_group.num_polynomials();
         let precommit_width = params.precommitted_groups()[0]
-            .d_segment_width(policy.claim_ext_degree, d_d)
+            .d_segment_width(
+                policy.claim_ext_degree,
+                d_d,
+                params.witness_chunk.num_chunks,
+            )
             .unwrap();
         assert_eq!(
             params.open().matrix.input_width(),
@@ -1101,6 +1078,7 @@ fn setup_prefix_cache_separates_equal_width_opening_methods() {
         num_chunks: 4,
         inner_ring_dimension: dimensions.d_a(),
         outer_ring_dimension: dimensions.d_b(),
+        opening_ring_dimension: dimensions.d_d(),
         guide: None,
     };
     let trace_groups = derive_setup_prefix_groups(&mut cache, request(trace)).unwrap();
@@ -1185,6 +1163,7 @@ fn runtime_eor_pricing_uses_larger_incoming_prefix_arity() {
             num_chunks: 1,
             inner_ring_dimension: params.d_a(),
             outer_ring_dimension: params.outer().matrix.ring_dimension(),
+            opening_ring_dimension: params.open().matrix.ring_dimension(),
             guide: None,
         },
     )
@@ -1264,6 +1243,7 @@ fn setup_prefix_frontier_excludes_unsupported_compression_sources() {
                 num_chunks: 1,
                 inner_ring_dimension: 64,
                 outer_ring_dimension: 64,
+                opening_ring_dimension: 64,
                 guide: None,
             },
         )

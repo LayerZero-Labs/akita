@@ -200,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn coefficient_packing_sizes_one_multiplane_row_and_smaller_e() {
+    fn coefficient_packing_sizes_one_plane_and_pads_each_chunk() {
         let opening_batch = OpeningClaimsLayout::new(0, 2).expect("opening batch");
         for payload_mode in [
             akita_params::CommitmentPayloadMode::Raw,
@@ -213,8 +213,8 @@ mod tests {
                 .group_opening_geometry(0)
                 .expect("group geometry");
             assert_eq!(opening_geometry.polynomial_modulus_dimension(), 64);
-            assert_eq!(opening_geometry.coordinate_plane_count(), 2);
-            assert_eq!(opening_geometry.physical_coefficient_width(), 128);
+            assert_eq!(opening_geometry.coordinate_plane_count(), 1);
+            assert_eq!(opening_geometry.physical_coefficient_width(), 64);
             assert_eq!(
                 relation_geometry
                     .rhs_layout()
@@ -224,7 +224,7 @@ mod tests {
             );
             assert_eq!(params.role_dims().common_relation_coeff_count(), 128);
             assert!(!64usize.is_multiple_of(128));
-            assert!(opening_geometry
+            assert!(!opening_geometry
                 .physical_coefficient_width()
                 .is_multiple_of(128));
             let setup_geometry = akita_params::SetupProjectionGeometry::from_role_footprints(
@@ -250,7 +250,7 @@ mod tests {
             );
             assert_eq!(
                 rhs.row_geometries().unwrap()[0],
-                RelationRowGeometry::new(64, 2).unwrap()
+                RelationRowGeometry::native(64).unwrap()
             );
             assert_eq!(
                 rhs.row_geometries().unwrap()[1],
@@ -291,8 +291,24 @@ mod tests {
                 for unit in layout.units() {
                     assert_eq!(
                         unit.e_range().len(),
-                        2 * unit.num_live_blocks() * params.open().digits.num_digits * 128
+                        2 * unit.num_live_blocks().div_ceil(2)
+                            * params.open().digits.num_digits
+                            * 128
                     );
+                    assert_eq!(
+                        unit.d_unit_range(),
+                        unit.chunk_index()..unit.chunk_index() + 1
+                    );
+                    assert_eq!(unit.num_d_units_per_claim(), num_chunks);
+                    for (local, block) in unit.global_block_range().enumerate() {
+                        let index = unit
+                            .e_coefficient_index(128, 2, 2, 1, block, 0, 1, 63)
+                            .unwrap();
+                        assert_eq!(index, unit.e_range().start + 3 * 128 + local * 64 + 63);
+                        assert!(unit
+                            .e_coefficient_index(128, 2, 2, 1, block, 0, 1, 64)
+                            .is_err());
+                    }
                     assert_eq!(
                         unit.z_range().len(),
                         params.blocks().positions_per_block
@@ -309,7 +325,7 @@ mod tests {
                     );
                 }
                 assert_eq!(layout.r_rows()[0].geometry(), opening_geometry);
-                assert_eq!(layout.r_rows()[0].range().len(), 2 * 128);
+                assert_eq!(layout.r_rows()[0].range().len(), 2 * 64);
                 let scalar = WitnessLayout::scalar_live_coeff_len(
                     &params,
                     &opening_batch,
@@ -503,17 +519,17 @@ mod tests {
                 OpeningMethod::SubringCoefficientPacking {
                     challenge_subring_dimension: 64,
                 };
-            let dimensions = params.role_dims();
-            let opening_width = extension_degree * 64;
+            let dimensions = akita_params::CommitmentRingDims {
+                opening: extension_degree * 64,
+                ..params.role_dims()
+            };
             let expected_z = chunks
                 * params.blocks().positions_per_block
                 * params.inner().digits.num_digits
                 * params.num_digits_fold()
                 * dimensions.d_a();
-            let expected_e = claims
-                * params.blocks().live_blocks
-                * params.open().digits.num_digits
-                * opening_width;
+            // Two live blocks fall in different chunks. Each needs a complete D ring.
+            let expected_e = claims * 2 * params.open().digits.num_digits * dimensions.d_d();
             let expected_t = claims
                 * params.blocks().live_blocks
                 * params.inner().matrix.output_rank()
@@ -535,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn relation_geometry_distinguishes_equal_width_opening_methods() {
+    fn relation_geometry_distinguishes_collapsed_and_trace_rows() {
         let opening_batch = OpeningClaimsLayout::new(0, 1).expect("opening batch");
         let mut packing = CommittedGroupParams::params_only(
             SisModulusProfileId::Q128Offset6A23801F,
@@ -548,7 +564,7 @@ mod tests {
                 .expect("D64 challenge"),
         )
         .with_decomp(4, 8, 2, 2, 2)
-        .expect("equal-width params");
+        .expect("packing params");
         packing.payload_mode = akita_params::CommitmentPayloadMode::Raw;
         packing.own_group_mut().opening.opening_method = OpeningMethod::SubringCoefficientPacking {
             challenge_subring_dimension: 64,
@@ -565,7 +581,7 @@ mod tests {
                 .expect("trace geometry")
                 .group_opening_geometry(0)
                 .unwrap();
-        assert_eq!(packing_geometry.physical_coefficient_width(), 128);
+        assert_eq!(packing_geometry.physical_coefficient_width(), 64);
         assert_eq!(trace_geometry.physical_coefficient_width(), 128);
         assert_eq!(packing_geometry.polynomial_modulus_dimension(), 64);
         assert_eq!(trace_geometry.polynomial_modulus_dimension(), 128);
@@ -650,8 +666,7 @@ mod tests {
             akita_params::CommitmentPayloadMode::Compressed,
         ] {
             let mut params = coefficient_packing_params(payload);
-            // Degree one has a 64-coefficient opening row. Use D64 so every
-            // tested degree has an opening width divisible by the D dimension.
+            // Use D64 to admit the same packing geometry at every degree.
             let open = params.open().matrix;
             params.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
                 open.security_policy(),
@@ -713,8 +728,7 @@ mod tests {
         for degree in [0, 3] {
             check(&params, degree, 1, quotient);
         }
-        // A valid extension degree can still be incompatible with D128:
-        // degree one supplies only 64 coefficients per opening row.
+        // D128 cannot divide k s for degree one and s = 64.
         check(&params, 1, 1, quotient);
         for chunks in [0, 3, MAX_WITNESS_CHUNKS + 1] {
             check(&params, 2, chunks, quotient);

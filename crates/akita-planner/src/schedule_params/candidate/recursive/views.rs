@@ -46,7 +46,7 @@ pub(crate) fn derive_recursive_candidate_views(
     let base_context = RecursiveCandidateContext {
         request: &request,
         search: &search,
-        source_moment: request.source_moment,
+        source_moment: search.source_moment,
         successor_policy: SuccessorPolicy::AllowNonContracting,
     };
     let mut terminal_pairs = Vec::new();
@@ -56,9 +56,9 @@ pub(crate) fn derive_recursive_candidate_views(
     let search_domain = relation_domain.including_terminal_quotient();
 
     for (source_index, candidate_source_moment) in
-        [request.source_moment, None].into_iter().enumerate()
+        [search.source_moment, None].into_iter().enumerate()
     {
-        if source_index != 0 && request.source_moment.is_none() {
+        if source_index != 0 && search.source_moment.is_none() {
             break;
         }
         let context = RecursiveCandidateContext {

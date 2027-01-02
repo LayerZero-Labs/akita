@@ -66,7 +66,10 @@ fn differing_basis_schedule<Cfg: CommitmentConfig>(
         root.d_a(),
         root.open_matrix.ring_dimension(),
         root.open().digits.num_digits,
-        root.blocks().live_blocks,
+        root.witness_block_ranges(root.preceding_group_count(), root.witness_chunk.num_chunks)
+            .unwrap()
+            .into_iter()
+            .map(|range| range.len()),
         1,
     )
     .unwrap();
