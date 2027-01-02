@@ -27,6 +27,7 @@ pub(crate) enum RelationTraversalOrder {
 }
 
 /// Test-only restrictions on the production candidate search.
+#[cfg_attr(not(feature = "test-support"), allow(unreachable_pub))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RelationModeFilter {
     #[default]
