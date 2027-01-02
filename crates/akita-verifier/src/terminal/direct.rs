@@ -716,11 +716,13 @@ mod tests {
     }
 
     #[test]
-    fn recovery_binds_the_subring_opening_and_every_ambient_row_in_order() {
+    fn recovery_solves_the_subring_opening_and_binds_ambient_row_order() {
         let challenge = |position| SparseChallenge {
             positions: vec![position].into(),
             coeffs: vec![1].into(),
         };
+        // Y in S embeds as X^2 in R. Each product wraps with a minus sign:
+        // Y * 3Y^63 = -3 in S, X^2 * 7X^127 = -7X and X^2 * 13X^126 = -13 in R.
         let (y, x2) = (challenge(1), challenge(2));
         let s = LastBlockRecovery::<F, 64>::new(&y).unwrap();
         let a = LastBlockRecovery::<F, 128>::new(&x2).unwrap();

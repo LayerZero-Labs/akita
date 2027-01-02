@@ -396,12 +396,12 @@ of magnitude at most 2.
 Write $h=2^{v_2(q-1)-1}$, where $v_2(q-1)$ counts the factors of two
 in $q-1$. Each supported $n$ is a power of two divisible by $h$.
 
-| Modulus $q$ | $v_2(q-1)$ | $h$ | $(4h)^{h/2}$ |
-| --- | ---: | ---: | ---: |
-| $2^{32}-99$ | 2 | 2 | $8$ |
-| $2^{64}-59$ | 2 | 2 | $8$ |
-| $2^{128}-275$ | 2 | 2 | $8$ |
-| $2^{128}-1780711455$ | 5 | 16 | $2^{48}$ |
+| Field | Modulus $q$ | $v_2(q-1)$ | $h$ | $(4h)^{h/2}$ |
+| --- | --- | ---: | ---: | ---: |
+| `fp32` | $2^{32}-99$ | 2 | 2 | $8$ |
+| `fp64` | $2^{64}-59$ | 2 | 2 | $8$ |
+| `fp128` | $2^{128}-1780711455$ | 5 | 16 | $2^{48}$ |
+| test field | $2^{128}-275$ | 2 | 2 | $8$ |
 
 Since $q\equiv 2h+1\pmod{4h}$, the
 [ring factorization](../../foundations/rings-and-fields.md)
