@@ -490,7 +490,7 @@ impl<'a> CandidateDomain<'a> {
                     allowed_max_open_basis,
                 )
             };
-        let opening_work = opening_work_domain(
+        let mut opening_work = opening_work_domain(
             ctx,
             state,
             root_level_key,
@@ -506,6 +506,33 @@ impl<'a> CandidateDomain<'a> {
         } else {
             FoldCandidatePolicy::Best
         };
+
+        // After the adaptive prefix both methods use the same fold search
+        // for each topology, including the same selective L2 seeds.
+        if policy.claim_ext_degree == 1
+            && state.level >= policy.ring_dimension_schedule.num_search_levels
+        {
+            let traces =
+                opening_work.partition_point(|work| !work.opening.is_coefficient_packing());
+            for index in (traces..opening_work.len()).rev() {
+                let packing = &opening_work[index];
+                let d_a = packing.dimensions.d_a();
+                // Full-ring packing over the base field has the same source,
+                // widths, grinding costs and child state as a matching trace.
+                // Trace wins the descriptor tie. Check actual fold admission
+                // after guides and forced openings have restricted the domain.
+                if packing.opening.challenge_dimension(d_a) == d_a
+                    && opening_work[..traces].iter().any(|trace| {
+                        trace.purpose.allows_fold()
+                            && trace.dimensions == packing.dimensions
+                            && trace.opening.challenge_config()
+                                == packing.opening.challenge_config()
+                    })
+                {
+                    opening_work.remove(index);
+                }
+            }
+        }
 
         Ok(Self {
             root_level_key,
@@ -948,6 +975,31 @@ mod tests {
                         && work.purpose == OpeningPurpose::FoldOnly),
                     "single-chunk fold {level} in {relation_phase:?}",
                 );
+
+                let domain = CandidateDomain::prepare(&ctx, state).unwrap();
+                assert_eq!(
+                    domain
+                        .opening_work
+                        .iter()
+                        .any(|work| work.opening.is_coefficient_packing()),
+                    level < 2,
+                    "only the required prefix needs full-ring packing"
+                );
+                if level >= 2 {
+                    let without_trace = SuffixCtx {
+                        ring_challenge_config: &|_| {
+                            Err(akita_error::AkitaError::UnsupportedSchedule(
+                                "no trace".into(),
+                            ))
+                        },
+                        ..ctx
+                    };
+                    let domain = CandidateDomain::prepare(&without_trace, state).unwrap();
+                    assert!(domain
+                        .opening_work
+                        .iter()
+                        .any(|work| work.opening.is_coefficient_packing()));
+                }
             }
         }
     }
