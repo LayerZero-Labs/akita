@@ -388,13 +388,20 @@ Every permitted terminal challenge is a unit. Recovery needs this fact
 for a single challenge. The fold argument separately requires differences
 of challenges to be units.
 
-Let $n=s$ for packing and $n=D$ for evaluation trace. Each production
-Linf shell and both filtered L2 shells draw a nonzero polynomial $c$
-of degree below $n$ with integer coefficients of magnitude at most 2.
-The L2 filter only discards draws. Write $h=2^{v_2(q-1)-1}$, where
-$v_2(q-1)$ counts the factors of two in $q-1$. The fp32, fp64 and fp128
-moduli give $h=2,2,16$, respectively. Each supported $n$ is a power of
-two divisible by $h$.
+Let $n=s$ for packing and $n=D$ for evaluation trace. Every challenge
+in the production Linf families and both filtered L2 families is a
+nonzero polynomial $c$ of degree below $n$ with integer coefficients
+of magnitude at most 2.
+
+Write $h=2^{v_2(q-1)-1}$, where $v_2(q-1)$ counts the factors of two
+in $q-1$. Each supported $n$ is a power of two divisible by $h$.
+
+| Modulus $q$ | $v_2(q-1)$ | $h$ | $(4h)^{h/2}$ |
+| --- | ---: | ---: | ---: |
+| $2^{32}-99$ | 2 | 2 | $8$ |
+| $2^{64}-59$ | 2 | 2 | $8$ |
+| $2^{128}-275$ | 2 | 2 | $8$ |
+| $2^{128}-1780711455$ | 5 | 16 | $2^{48}$ |
 
 Since $q\equiv 2h+1\pmod{4h}$, the
 [ring factorization](../../foundations/rings-and-fields.md)
@@ -406,16 +413,16 @@ c(Y)=\sum_{j=0}^{n/h-1}Y^j p_j(Y^{n/h}),\qquad \deg p_j<h.
 $$
 
 If one factor divided $c$, every $p_j$ would vanish at its $\omega$.
-Choose a nonzero $p_j$. Its integer resultant with $T^h+1$ is nonzero
-because $T^h+1$ is irreducible over the rationals. The common root
-modulo $q$ would make the resultant divisible by $q$.
+Choose $p_j\ne 0$. Its integer resultant with $T^h+1$ is nonzero because
+$\deg p_j<h$ and $T^h+1$ is irreducible over the rationals. The common
+root modulo $q$ would make the resultant divisible by $q$.
 
 Up to sign, the resultant is the determinant of multiplication by $p_j$
 modulo $T^h+1$ in the power basis. Each column is a signed permutation
 of its coefficient vector, with norm at most $2\sqrt h$. Hadamard's
-inequality bounds the absolute determinant by $(4h)^{h/2}$. The bounds
-are $8$, $8$ and $2^{48}$, each below the corresponding $q$. This rules
-out a common factor.
+inequality bounds the absolute determinant by $(4h)^{h/2}$. The table
+shows that $(4h)^{h/2}<q$ for all four moduli. This rules out a common
+factor.
 
 For packing, $R$ is free over $S$ with basis $1,X,\ldots,X^{\rho-1}$.
 An inverse in $S$ embeds into $R$. Conversely, if $c(X^\rho)$ has an

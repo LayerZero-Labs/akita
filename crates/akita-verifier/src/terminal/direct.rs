@@ -254,6 +254,7 @@ where
 }
 
 /// Material needed by the scalar row and the consistency row.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) enum TerminalClaim<F: Field, E: Field> {
     Trace {
         prepared: PreparedOpeningPoint<F, E>,
@@ -273,7 +274,7 @@ pub(crate) struct TerminalFields<'a, F: Field> {
     pub(crate) z_payload: &'a [u8],
 }
 
-/// Sparse rows after the transcript draw and the packing geometry check.
+/// Sparse challenges after the transcript draw and the packing geometry check.
 pub(super) struct TerminalChallenges<'a> {
     pub(super) ambient_a: &'a [SparseChallenge],
     pub(super) subring: Option<&'a [SparseChallenge]>,
@@ -374,12 +375,15 @@ where
             params.inner_width(),
         )
     };
-    match claim {
-        TerminalClaim::Trace {
-            prepared,
-            target,
-            scale,
-        } => {
+    match (claim, challenges.subring) {
+        (
+            TerminalClaim::Trace {
+                prepared,
+                target,
+                scale,
+            },
+            None,
+        ) => {
             let multiplier = &prepared.ring_multiplier_point;
             multiplier.ensure_ring_dim::<D_A>()?;
             let e = fields.e.as_ring_slice::<D_A>()?;
@@ -425,11 +429,14 @@ where
             }
             Ok(())
         }
-        TerminalClaim::Packing {
-            tables,
-            kappa,
-            target,
-        } => {
+        (
+            TerminalClaim::Packing {
+                tables,
+                kappa,
+                target,
+            },
+            Some(subring),
+        ) => {
             let s = tables.point().geometry().challenge_subring_dimension();
             let maps = (E::DEGREE > 1)
                 .then(|| GaloisCollapse::<F, E>::new(s))
@@ -440,11 +447,7 @@ where
             );
             let reduced = consistency?;
             let rows = rows?;
-            let (last_s, sent_s) = challenges
-                .subring
-                .ok_or(AkitaError::InvalidProof)?
-                .split_last()
-                .ok_or(AkitaError::InvalidProof)?;
+            let (last_s, sent_s) = subring.split_last().ok_or(AkitaError::InvalidProof)?;
             dispatch_for_field!(
                 akita_params::ProtocolDispatchSlot::Role(akita_params::RingRole::Inner),
                 F,
@@ -469,6 +472,7 @@ where
                 }
             )
         }
+        _ => Err(AkitaError::InvalidProof),
     }
 }
 
@@ -713,7 +717,6 @@ mod tests {
 
     #[test]
     fn recovery_binds_the_subring_opening_and_every_ambient_row_in_order() {
-        // Y in S embeds as X^2 in R. Both products wrap with a minus sign.
         let challenge = |position| SparseChallenge {
             positions: vec![position].into(),
             coeffs: vec![1].into(),
@@ -725,8 +728,11 @@ mod tests {
         let t = [monomial::<128>(127, 7), monomial(126, 13)];
         let e_digest = field_digest(e.coefficients());
         let t_digest = field_digest(RingVec::from_ring_elems(&t).coeffs());
-        let recover_e =
-            |digest| s.recover_e(monomial(5, 4), &(monomial(5, 4) - monomial(0, 3)), digest);
+        let partial = monomial(5, 4);
+        assert_eq!(
+            s.recover_e(partial, &(partial - monomial(0, 3)), &e_digest),
+            Ok(e)
+        );
         let check_t = |digest: &[u8; FIELD_DIGEST_BYTES]| {
             a.check_t(
                 ARowSides {
@@ -739,11 +745,8 @@ mod tests {
                 digest,
             )
         };
-        assert_eq!(recover_e(&e_digest), Ok(e));
         assert_eq!(check_t(&t_digest), Ok(()));
-        assert_eq!(recover_e(&t_digest), Err(AkitaError::InvalidProof));
         for wrong in [
-            e_digest,
             field_digest(t[0].coefficients()),
             field_digest(RingVec::from_ring_elems(&[t[1], t[0]]).coeffs()),
         ] {

@@ -285,7 +285,7 @@ mod tests {
             )
             .unwrap();
             let z = z.map(|value| i16::try_from(value).unwrap());
-            let mut claim = TerminalClaim::Packing {
+            let claim = TerminalClaim::Packing {
                 tables,
                 kappa: Vec::new(),
                 target,
@@ -313,6 +313,7 @@ mod tests {
                 &["e digest", "t digest", "sent e", "sent t"]
             };
             for &edit in edits {
+                let mut claim = claim.clone();
                 let (mut e, mut t) = (e.to_vec(), t.to_vec());
                 let mut hashes = LastBlockDigests {
                     e: digests.e,
