@@ -35,7 +35,7 @@ mod terminal;
 
 #[cfg(test)]
 pub(super) use candidates::state_allows_terminal_seed;
-use frontier::{consider_child_suffixes, price_child_edge, ProjectedFrontier, Projection};
+use frontier::{consider_child_suffixes, ProjectedFrontier, Projection};
 #[cfg(all(test, feature = "catalog-gen"))]
 pub(super) use precommit_openings::packing_precommit_opening_products;
 pub(crate) use precommit_openings::MAX_PRECOMMIT_OPENING_PRODUCTS;
@@ -98,10 +98,7 @@ impl ChildEdge<'_> {
         suffix: &ScheduleCandidate,
         relation_geometry: akita_params::RelationAddressGeometry,
     ) -> Result<akita_params::TranscriptGrindingCost, AkitaError> {
-        let successor = suffix.folds.first().map_or_else(
-            || akita_params::FoldSuccessor::Terminal(&suffix.terminal.params),
-            |fold| akita_params::FoldSuccessor::Recursive(fold.params.as_ref()),
-        );
+        let successor = suffix.successor();
         akita_params::transcript_grinding_cost_for_planner_edge(
             self.candidate_params.as_ref(),
             self.fold_cost,
@@ -114,6 +111,24 @@ impl ChildEdge<'_> {
             self.level,
         )
     }
+}
+
+/// Only a multi-chunk witness needs padding to the successor's block width.
+/// Sibling suffixes can otherwise share the producer's entire group list.
+fn aligned_producer(
+    params: &Arc<CommittedGroupParams>,
+    successor: akita_params::FoldSuccessor<'_>,
+) -> Result<Arc<CommittedGroupParams>, AkitaError> {
+    let mut producer = Arc::clone(params);
+    let alignment = if params.witness_chunk.num_chunks > 1 {
+        Some(successor.source_block_len()?)
+    } else {
+        None
+    };
+    if producer.successor_block_len != alignment {
+        Arc::make_mut(&mut producer).successor_block_len = alignment;
+    }
+    Ok(producer)
 }
 
 /// A nonterminal edge whose grinding cost becomes exact only after its
@@ -149,9 +164,7 @@ impl PendingQueryEdge {
         successor: akita_params::FoldSuccessor<'_>,
         terminal_fold: Option<akita_params::FoldChallengeCost>,
     ) -> Result<akita_params::TranscriptGrindingCost, AkitaError> {
-        let mut producer = (*self.params).clone();
-        producer.successor_block_len =
-            (producer.witness_chunk.num_chunks > 1).then_some(successor.source_block_len()?);
+        let producer = aligned_producer(&self.params, successor)?;
         let output_len = producer.output_witness_len_for_field_bits(
             policy.decomposition.field_bits(),
             policy.claim_ext_degree,
@@ -183,10 +196,7 @@ impl PendingQueryEdge {
         challenge_order: akita_params::ChallengeFieldOrder,
         candidate: &ScheduleCandidate,
     ) -> Result<akita_params::TranscriptGrindingCost, AkitaError> {
-        let successor = candidate.folds.first().map_or_else(
-            || akita_params::FoldSuccessor::Terminal(&candidate.terminal.params),
-            |fold| akita_params::FoldSuccessor::Recursive(fold.params.as_ref()),
-        );
+        let successor = candidate.successor();
         self.grinding_cost(
             policy,
             challenge_order,
@@ -315,6 +325,7 @@ impl QuerySearch {
 
 #[derive(Clone, Copy)]
 struct ChildEdgePrice {
+    shared_grinding: Option<akita_params::TranscriptGrindingCost>,
     direct_payload_bytes: usize,
     stage3_payload_bytes: usize,
     relation_geometry: akita_params::RelationAddressGeometry,
@@ -330,28 +341,11 @@ struct PendingScheduleCandidate {
     terminal: Arc<CandidateTerminalResponse>,
 }
 
-struct StateFrontiers {
-    projected: ProjectedFrontier,
-}
-
-impl StateFrontiers {
-    fn new() -> Self {
-        Self {
-            projected: ProjectedFrontier::default(),
-        }
-    }
-
-    fn candidate_count(&self) -> usize {
-        self.projected.candidate_count()
-    }
-}
-
-struct LevelCandidateEdge<'a> {
-    params: &'a CommittedGroupParams,
+struct LevelCandidateEdge {
+    params: CommittedGroupParams,
     fold_cost: akita_params::FoldChallengeCost,
     natural_setup_field_len: usize,
     offloaded_setup_field_len: usize,
-    require_child_fold: bool,
 }
 
 struct CandidateChildren<'a> {
@@ -444,28 +438,21 @@ impl PendingScheduleCandidate {
             terminal: self.terminal,
         }
     }
-
-    fn descriptor_bytes(
-        &self,
-        diagnostics: Option<&crate::diagnostics::PlannerDiagnostics>,
-    ) -> Result<Vec<u8>, AkitaError> {
-        super::candidate_schedule_descriptor_bytes(
-            Some(&self.first_fold),
-            &self.suffix_folds,
-            &self.terminal.params,
-            diagnostics,
-        )
-    }
 }
 
-fn child_edge_price(
+fn price_child_edge(
     edge: &ChildEdge<'_>,
+    successor_class: &ParentObservableKey,
     suffix: &ScheduleCandidate,
 ) -> Result<ChildEdgePrice, AkitaError> {
-    let successor = suffix.folds.first().map_or_else(
-        || akita_params::FoldSuccessor::Terminal(&suffix.terminal.params),
-        |fold| akita_params::FoldSuccessor::Recursive(fold.params.as_ref()),
-    );
+    let successor = suffix.successor();
+    if ParentObservableKey::new(edge.policy, edge.level as usize + 1, successor)?
+        != *successor_class
+    {
+        return Err(AkitaError::InvalidSetup(
+            "suffix frontier candidate disagrees with its parent-observable class".into(),
+        ));
+    }
     let payload = akita_schedules::planner_support::nonterminal_level_payload_bytes(
         edge.policy,
         &edge.candidate_params,
@@ -485,7 +472,14 @@ fn child_edge_price(
             "setup edge topology disagrees with Stage-3 accounting".to_string(),
         ));
     }
+    // Recursive edges share the entire grinding plan. For terminals the
+    // live block count and challenge family still determine queries and
+    // nonce bits, so price each surviving terminal on its actual edge.
+    let shared_grinding = (!suffix.folds.is_empty())
+        .then(|| edge.grinding_cost(suffix, payload.relation_geometry))
+        .transpose()?;
     Ok(ChildEdgePrice {
+        shared_grinding,
         direct_payload_bytes,
         stage3_payload_bytes,
         relation_geometry: payload.relation_geometry,
@@ -495,10 +489,9 @@ fn child_edge_price(
 fn child_choice(
     edge: &ChildEdge<'_>,
     edge_price: ChildEdgePrice,
-    edge_grinding_cost: akita_params::TranscriptGrindingCost,
     suffix: &ScheduleCandidate,
 ) -> Result<Option<PendingScheduleCandidate>, AkitaError> {
-    if !frontier::ParentAdmissionClass::for_candidate(suffix).is_admitted_by(
+    if !frontier::ParentAdmissionClass::new(suffix.folds.len(), suffix.metrics()).is_admitted_by(
         edge.require_child_fold,
         edge.offloaded,
         edge.natural_setup_field_len,
@@ -539,19 +532,9 @@ fn child_choice(
     } else {
         output_witness_len
     };
-    let mut producer = (*edge.candidate_params).clone();
-    producer.successor_block_len = (producer.witness_chunk.num_chunks > 1).then_some(
-        suffix
-            .folds
-            .first()
-            .map_or(
-                akita_params::FoldSuccessor::Terminal(&suffix.terminal.params),
-                |fold| akita_params::FoldSuccessor::Recursive(&fold.params),
-            )
-            .source_block_len()?,
-    );
+    let producer = aligned_producer(&edge.candidate_params, suffix.successor())?;
     let first_fold = CandidateFoldStep {
-        params: Arc::new(producer),
+        params: producer,
         input_witness_len: edge.current_witness_len,
         output_witness_len,
         estimated_direct_payload_bytes: edge_price.direct_payload_bytes,
@@ -570,6 +553,22 @@ fn child_choice(
     let work_elements = output_witness_len
         .checked_add(direct_scan_elements)
         .ok_or_else(|| AkitaError::InvalidSetup("edge work overflow".into()))?;
+    let edge_grinding_cost = match edge_price.shared_grinding {
+        Some(cost) => cost,
+        None => {
+            let mut cost = edge.grinding_cost(suffix, edge_price.relation_geometry)?;
+            // The terminal frontier already charged its fold nonce. The
+            // canonical edge includes it too, along with predecessor-dependent
+            // opening reduction. Keep the full query and nonce bit counts here.
+            cost.nonce_max_bytes = cost
+                .nonce_max_bytes
+                .checked_sub(suffix.terminal.fold_cost.nonce_max_bytes())
+                .ok_or_else(|| {
+                    AkitaError::InvalidSetup("terminal nonce exceeds edge cost".into())
+                })?;
+            cost
+        }
+    };
     let cost = suffix.cost.checked_prepend(
         edge_payload_bytes,
         edge_grinding_cost.nonce_max_bytes,
@@ -590,11 +589,13 @@ fn child_choice(
 
 fn direct_edge_lower_bound(
     policy: &PlannerPolicy,
-    params: &CommittedGroupParams,
+    candidate: &PlannedFoldCandidate,
     opening_layout: &OpeningClaimsLayout,
-    output_witness_len: usize,
-    natural_setup_field_len: usize,
-) -> Result<CompleteObjectiveBound, AkitaError> {
+    ordered_root: bool,
+) -> Result<(CompleteObjectiveBound, usize), AkitaError> {
+    let params = &candidate.params;
+    let natural_setup_field_len = active_setup_field_len(params, opening_layout)?;
+    let output_witness_len = candidate.next_witness_len;
     // Before a child is selected, price the smallest valid power-of-two
     // successor relation and omit its next payload. Every concrete successor
     // is at least this expensive, so the guide remains a conservative bound.
@@ -612,15 +613,35 @@ fn direct_edge_lower_bound(
         None,
     )?
     .encoded_len()?;
-    let lower_bound_cost = ProofCost::new(proof_bytes, 0, 0, output_witness_len as u128)?;
-    Ok(CompleteObjectiveBound::for_direct_edge(
+    let lower_bound_cost = if ordered_root {
+        // Every direct successor pays this fold's nonce and opening reduction.
+        // The relation coefficient block comes from the producer's rows, so
+        // changing successor dimension cannot reduce the setup scan work.
+        let scan = super::direct_setup_scan_work_elements(
+            natural_setup_field_len,
+            relation_geometry.relation_coefficient_block_len(),
+        )?;
+        let payload = proof_bytes
+            .checked_add(candidate.opening_reduction_bytes)
+            .ok_or_else(|| AkitaError::InvalidSetup("level proof payload size overflow".into()))?;
+        ProofCost::new(
+            payload,
+            candidate.fold_cost.nonce_max_bytes(),
+            0,
+            output_witness_len as u128 + scan as u128,
+        )?
+    } else {
+        ProofCost::new(proof_bytes, 0, 0, output_witness_len as u128)?
+    };
+    let bound = CompleteObjectiveBound::for_direct_edge(
         policy,
         SetupPrefixCapacity::for_natural_len(natural_setup_field_len).field_elements(),
         output_witness_len,
         lower_bound_cost.exact_score(),
-        proof_bytes,
+        lower_bound_cost.proof_bytes(),
         level_setup_field_elements(params)?,
-    ))
+    );
+    Ok((bound, natural_setup_field_len))
 }
 
 fn complete_root_bound_is_strictly_worse(
@@ -631,7 +652,10 @@ fn complete_root_bound_is_strictly_worse(
         .by_parent_cost
         .values()
         .flat_map(frontier::ProjectedObjectiveChoices::setup_candidates)
-        .any(|candidate| lower_bound.is_strictly_worse_than(candidate.metrics()))
+        .any(|candidate| {
+            candidate.cost.fits_query_limit()
+                && lower_bound.is_strictly_worse_than(candidate.metrics())
+        })
 }
 
 fn complete_root_setup_bound_is_strictly_worse(
@@ -647,6 +671,7 @@ fn complete_root_setup_bound_is_strictly_worse(
 
 fn direct_edge_bound_is_strictly_worse(
     policy: &PlannerPolicy,
+    level: usize,
     guide_scope: GuideScope,
     params: &CommittedGroupParams,
     natural_setup_field_len: usize,
@@ -658,7 +683,11 @@ fn direct_edge_bound_is_strictly_worse(
             Ok(complete_root_bound_is_strictly_worse(lower_bound, frontier))
         }
         GuideScope::RecursivePrefix => {
-            let parent_cost = ParentObservableKey::new(policy, Some(params), None)?;
+            let parent_cost = ParentObservableKey::new(
+                policy,
+                level,
+                akita_params::FoldSuccessor::Recursive(params),
+            )?;
             Ok(frontier.recursive_direct_bound_is_strictly_worse(
                 &parent_cost,
                 SetupPrefixCapacity::for_natural_len(natural_setup_field_len),
@@ -680,14 +709,8 @@ fn candidate_traversal(
     let mut guided = candidates
         .into_iter()
         .map(|candidate| {
-            let natural_len = active_setup_field_len(&candidate.params, opening_layout)?;
-            let lower_bound = direct_edge_lower_bound(
-                policy,
-                &candidate.params,
-                opening_layout,
-                candidate.next_witness_len,
-                natural_len,
-            )?;
+            let (lower_bound, natural_len) =
+                direct_edge_lower_bound(policy, &candidate, opening_layout, false)?;
             Ok(GuidedLevelCandidate {
                 lower_bound,
                 natural_len,
@@ -717,7 +740,7 @@ fn price_terminal_candidate(
     query_search: &QuerySearch,
     candidate_params: &CommittedGroupParams,
     natural_len: usize,
-    frontiers: &mut StateFrontiers,
+    frontier: &mut ProjectedFrontier,
 ) -> Result<(), AkitaError> {
     let policy = ctx.policy;
     let direct_projections = if state.topology.incoming_setup_prefix().is_some()
@@ -797,30 +820,38 @@ fn price_terminal_candidate(
             AkitaError::InvalidSetup("direct setup field length must be nonzero".into())
         })?),
         first_direct_output_witness_len: 0,
-        cost: ProofCost::new(total, 0, 0, 0)?,
+        // Charge the terminal's own nonce before comparing terminals with
+        // different live block counts or challenge families.
+        cost: ProofCost::new(total, direct_step.fold_cost.nonce_max_bytes(), 0, 0)?,
         setup_field_elements: terminal_setup_field_elements(&direct_step.params)?,
         folds: super::CandidateFoldChain::default(),
         terminal: Arc::new(direct_step),
     };
-    if !query_search.admits_terminal(policy, ctx.challenge_order, &candidate)? {
+    // Setup is a maximum over all levels. An over-budget terminal cannot
+    // complete and must not displace an affordable one in the same class.
+    if ctx
+        .setup_field_budget
+        .is_some_and(|budget| !budget.admits(candidate.setup_field_elements))
+        || !query_search.admits_terminal(policy, ctx.challenge_order, &candidate)?
+    {
         return Ok(());
     }
-    frontiers.projected.consider_candidate(
+    frontier.consider_candidate(
         policy,
+        state.level,
         ctx.diagnostics,
-        candidate.clone(),
+        candidate,
         direct_projections,
-    )?;
-    Ok(())
+    )
 }
 
 fn price_level_candidate_with_children(
     ctx: &SuffixCtx<'_>,
     state: SuffixState<'_>,
     opening_layout: &OpeningClaimsLayout,
-    candidate: LevelCandidateEdge<'_>,
+    candidate: LevelCandidateEdge,
     children: CandidateChildren<'_>,
-    frontiers: &mut StateFrontiers,
+    frontier: &mut ProjectedFrontier,
 ) -> Result<(), AkitaError> {
     let policy = ctx.policy;
     let LevelCandidateEdge {
@@ -828,7 +859,6 @@ fn price_level_candidate_with_children(
         fold_cost,
         natural_setup_field_len: natural_len,
         offloaded_setup_field_len,
-        require_child_fold,
     } = candidate;
     // Only a prefix-consuming state is read through the setup projection by
     // an offloaded parent. The top-level setup-first objective also reads the
@@ -842,7 +872,12 @@ fn price_level_candidate_with_children(
     } else {
         PAYLOAD_PROJECTION
     };
-    let level_setup_field_elements = level_setup_field_elements(candidate_params)?;
+    let level_setup_field_elements = level_setup_field_elements(&candidate_params)?;
+    let parent_cost = ParentObservableKey::new(
+        policy,
+        state.level,
+        akita_params::FoldSuccessor::Recursive(&candidate_params),
+    )?;
     let direct_edge = ChildEdge {
         policy,
         challenge_order: ctx.challenge_order,
@@ -850,25 +885,24 @@ fn price_level_candidate_with_children(
         opening_layout,
         level: u32::try_from(state.level)
             .map_err(|_| AkitaError::InvalidSetup("grinding level exceeds u32".into()))?,
-        candidate_params: Arc::new(candidate_params.clone()),
         fold_cost,
         current_witness_len: state
             .input_chunks
             .map(|chunks| {
                 chunks.align(
-                    akita_params::FoldSuccessor::Recursive(candidate_params).source_block_len()?,
+                    akita_params::FoldSuccessor::Recursive(&candidate_params).source_block_len()?,
                     candidate_params.witness_chunk.num_chunks,
                 )
             })
             .transpose()?
             .map_or(state.current_witness_len, |(len, _)| len),
+        candidate_params: Arc::new(candidate_params),
         natural_setup_field_len: natural_len,
         level_setup_field_elements,
         offloaded: false,
-        require_child_fold,
+        require_child_fold: ctx.requires_fold_at(state.level + 1),
         setup_field_budget: ctx.setup_field_budget,
     };
-    let parent_cost = ParentObservableKey::new(policy, Some(candidate_params), None)?;
     if let Some(direct_child) = children.direct {
         for (successor_class, candidates) in &direct_child.payload_only {
             let Some(representative) = candidates.first() else {
@@ -882,7 +916,7 @@ fn price_level_candidate_with_children(
                 &parent_cost,
                 state.topology.incoming_setup_prefix(),
                 direct_projections,
-                &mut frontiers.projected,
+                frontier,
             )?;
         }
         for (successor_class, choices) in &direct_child.setup_and_payload {
@@ -901,7 +935,7 @@ fn price_level_candidate_with_children(
                 &parent_cost,
                 state.topology.incoming_setup_prefix(),
                 direct_projections,
-                &mut frontiers.projected,
+                frontier,
             )?;
         }
     }
@@ -927,7 +961,7 @@ fn price_level_candidate_with_children(
                 &parent_cost,
                 state.topology.incoming_setup_prefix(),
                 SETUP_PROJECTION,
-                &mut frontiers.projected,
+                frontier,
             )?;
             consider_child_suffixes(
                 &offloaded_edge,
@@ -936,7 +970,7 @@ fn price_level_candidate_with_children(
                 &parent_cost,
                 state.topology.incoming_setup_prefix(),
                 PAYLOAD_PROJECTION,
-                &mut frontiers.projected,
+                frontier,
             )?;
         }
     }

@@ -1,6 +1,6 @@
 use akita_error::AkitaError;
 
-use super::{candidate_schedule_descriptor_bytes, CandidateMetrics, ScheduleCandidate};
+use super::{CandidateMetrics, ScheduleCandidate};
 use crate::{PlannerPolicy, SelectionPolicyId};
 
 /// Complete-schedule ordering: numeric policy coordinates, an optional legacy
@@ -220,12 +220,7 @@ pub(crate) fn complete_schedule_score(
             AkitaError::InvalidSetup("complete schedule is missing its root fold".into())
         })?
         .output_witness_len;
-    let descriptor = candidate_schedule_descriptor_bytes(
-        None,
-        &candidate.folds,
-        &candidate.terminal.params,
-        diagnostics,
-    )?;
+    let descriptor = candidate.descriptor_bytes(diagnostics)?;
     let metrics = candidate.metrics();
     if candidate.first_direct_setup_field_len.is_none() {
         return Err(AkitaError::InvalidSetup(
