@@ -118,7 +118,7 @@ fn tags_are_the_padded_protocol_names() {
     );
     padded(&STANDALONE_SESSION_TAG, "akita-pcs/standalone-session/v9");
     padded(&COMMITMENT_DIGEST_TAG, "akita-pcs/commitment-digest/v9");
-    assert_eq!(&CONTEXT_DOMAIN[..27], b"akita-pcs/native-context/v9");
+    padded(&CONTEXT_DOMAIN, "akita-pcs/native-context/v9");
 }
 
 /// The standalone session and an embedding caller's session reach different

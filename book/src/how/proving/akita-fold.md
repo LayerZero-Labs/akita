@@ -15,7 +15,7 @@ $$
 The opening-consistency relation has two method-dependent geometries:
 
 - `EvaluationTrace` keeps a full ring partial and proves the relation in $R$.
-- `SubringCoefficientPacking` keeps $s$ extension-field coefficients, proves
+- `SubringCoefficientPacking` keeps $s$ base-field coefficients, proves
   the corresponding relation in the challenge subring, and embeds the same
   sparse challenge into $R$ for the source fold.
 
@@ -301,38 +301,35 @@ $$
 Here $\mathbf D$ commits to the digit-decomposed partial evaluations.
 
 Equations (5) to (7) show the `EvaluationTrace` shape, where each partial is a
-full ring element. With `SubringCoefficientPacking`, the previous page instead
+full ring element. With `SubringCoefficientPacking`, the planner chooses a
+registered $s$ dividing $D$. Write $\rho_{\rm pack}=D/s$ for the
+embedding stride to distinguish it from the A row index $\rho$. The prover
 splits the source coefficient index as
 
 $$
-\ell=u+k\eta j,
+\ell=u+\rho_{\rm pack} j,
 \qquad
-u\in[k\eta],
+u\in[\rho_{\rm pack}],
 \qquad
 j\in[s],
 $$
 
-contracts $u$, and retains $j$. The resulting partial is
+contracts $u$, and retains $j$. For $k>1$, the prover applies the
+[Galois collapse](./root-fold-ring-switch.md#one-packing-fold-in-transcript-order)
+to the temporary extension-valued partial. For every $k$, the result has
+$s$ base-field coefficients.
 
 $$
-e_b(U)=\sum_{j=0}^{s-1}e_{b,j}U^j
-\in C:=E[U]/(U^s+1).
-$$
-
-Writing each $E$-coefficient in the canonical basis
-$\beta_0,\ldots,\beta_{k-1}$ gives $ks=D/\eta$ base-field coordinates:
-
-$$
-e_{b,j}=\sum_{t=0}^{k-1}\beta_t e_{b,t,j},
+e_b(U)=\sum_{j=0}^{s-1}e_{b,j}U^j\in S:=F[U]/(U^s+1),
 \qquad
-e_{b,t,j}=\sum_dG_d^{\mathrm{open}}\hat e_{b,d,t,j}.
+e_{b,j}=\sum_dG_d^{\mathrm{open}}\hat e_{b,d,j}.
 $$
 
-Thus the two methods create different opening-digit layouts, but in both cases
-$\mathbf D\hat{\mathbf e}=\mathbf v_D$ binds the newly derived digits. The
+In both methods $\mathbf D\hat{\mathbf e}=\mathbf v_D$ binds the newly
+derived digits. The
 [scalar derivation](./field-ring-reduction.md#subring-coefficient-packing-shorter-partials)
-already showed how the packed coordinates recombine into the original opening
-claim. The next subsection proves that they came from the folded source.
+shows how the digit weights recover the scalar target. The next subsection
+derives the relation between those digits and the folded source.
 
 The subscript in $\mathbf v_D$ distinguishes this ring-vector commitment from
 the scalar opening target $v$ and its method-selected field relation. Equation
@@ -431,9 +428,9 @@ evaluations created in this fold, and one to the commitment that entered it.
 Recall the coefficient-table index split
 
 $$
-\ell=u+k\eta j,
+\ell=u+\rho_{\rm pack} j,
 \qquad
-u\in[k\eta],
+u\in[\rho_{\rm pack}],
 \qquad
 j\in[s].
 $$
@@ -448,37 +445,37 @@ $$
 S=F[U]/(U^s+1).
 $$
 
-We use two linear maps. The first symbol below is $\iota$ (Greek "iota",
-not the index $\ell$). It embeds a row operation from $S$ into the source ring
-$R$:
+The embedding into the A ring is
 
 $$
-\iota:S\hookrightarrow R,
+\iota_A:S\hookrightarrow R,
 \qquad
-\iota(U)=X^{k\eta}.
+\iota_A(U)=X^{\rho_{\rm pack}}.
 $$
 
-The second map, $L$, is the public packing map from one source-block vector to
-$C=E[U]/(U^s+1)$. For any vector
-$\mathbf y=(y_{p,a})_{p,a}$ with the same shape as $\mathbf s_b$, define
+The packing map $L$ uses public weights in $S$. For $k=1$, set
+$W_{p,u}=Q_p I_u^{\mathrm{pack}}$. For $k>1$, set
+$W_{p,u}=\iota(T_\tau(Q_p I_u^{\mathrm{pack}}))$, where
+$\iota:E\to S$ is the field embedding from the
+[collapse derivation](./root-fold-ring-switch.md#one-packing-fold-in-transcript-order).
+For any vector $\mathbf y=(y_{p,a})_{p,a}$ with the same shape as
+$\mathbf s_b$, define
 
 $$
 L(\mathbf y)(U)
 =
+\sum_{p,a,u} W_{p,u}G_a^{\mathrm{in}}
 \sum_{j=0}^{s-1}
-\left(
-\sum_{p,a,u}
-Q_pG_a^{\mathrm{in}}I_u^{\mathrm{pack}}
-[y_{p,a}]_{u+k\eta j}
-\right)U^j.
+[y_{p,a}]_{u+\rho_{\rm pack} j}U^j
+\quad\text{in }S.
 $$
 
-Thus $L$ first recomposes the inner digits with $G_a^{\mathrm{in}}$, then
-contracts the position axis $p$ and the column axis $u$, while leaving one
-output coefficient for every row $j$. Together with the definition of $e_b$
-above, Equation (1) gives $L(\mathbf s_b)=e_b$. The intuition is now simple:
-$\iota$ moves rows, while $L$ compresses each row.
-For example, take $D=8$, $k=2$, $\eta=2$, and $s=2$. The source table has two
+Because the collapse map is $F$-linear, applying it to each temporary
+coefficient is equivalent to applying it to the weights before summation.
+Thus $L(\mathbf s_b)=e_b$ also holds when $W_{p,u}$ has positive degree.
+
+To illustrate the row shift with scalar weights, take $D=8$, $k=1$,
+$\rho_{\rm pack}=4$, and $s=2$ in a toy example. The source table has two
 rows of width four. In this picture, $a_u$ and $b_u$ already include the
 position sum over $p$ and the inner-digit recomposition over $a$:
 
@@ -496,14 +493,14 @@ e_0=\sum_{u=0}^{3}I_u^{\mathrm{pack}}a_u,
 e_1=\sum_{u=0}^{3}I_u^{\mathrm{pack}}b_u.
 $$
 
-Since $\iota(U)=X^4$, multiplying in $R$ moves the first row to the second and
+Since $\iota_A(U)=X^4$, multiplying in $R$ moves the first row to the second and
 wraps the second row back with a minus sign. Thus $(a,b)$ becomes $(-b,a)$.
 Applying $L$ after this move gives $-e_1+e_0U$. Applying $L$ first gives
-$e_0+e_1U$, and multiplying by $U$ in $C$ gives the same result because
+$e_0+e_1U$, and multiplying by $U$ in $S$ gives the same result because
 $U^2=-1$:
 
 $$
-L(\iota(U)\mathbf s)
+L(\iota_A(U)\mathbf s)
 =
 -e_1+e_0U
 =
@@ -512,12 +509,13 @@ U(e_0+e_1U)
 UL(\mathbf s).
 $$
 
-Because any $c(U)\in S$ is a linear combination of these row shifts, the same
-commuting identity holds for every challenge:
+Each inner sum in $L$ shifts in exactly this way. Multiplication by
+$W_{p,u}$ commutes with the shift in $S$, even for nonscalar weights.
+Every $c(U)\in S$ is a linear combination of row shifts. Thus
 
 $$
 \boxed{
-L\!\left(\iota(c)\mathbf s\right)=cL(\mathbf s).
+L\!\left(\iota_A(c)\mathbf s\right)=cL(\mathbf s).
 }
 \tag{9c}
 $$
@@ -527,7 +525,7 @@ The transcript draws one $c_b\in S$ per live block and the prover forms
 $$
 \mathbf z
 =
-\sum_b\iota(c_b)\mathbf s_b
+\sum_b\iota_A(c_b)\mathbf s_b
 \tag{9d}
 $$
 
@@ -538,13 +536,13 @@ $$
 L(\mathbf z)
 =
 \sum_b c_be_b
-\quad\text{in }C.
+\quad\text{in }S.
 }
 \tag{9e}
 $$
 
-The same embedded challenges $\iota(c_b)$ are used in the inner-commitment
-identity $\sum_b\iota(c_b)\mathbf t_b=\mathbf A\mathbf z$. There is no
+The same embedded challenges $\iota_A(c_b)$ are used in the inner-commitment
+identity $\sum_b\iota_A(c_b)\mathbf t_b=\mathbf A\mathbf z$. There is no
 second challenge draw for the A relation. This shared challenge is what makes
 the packed partial and the source fold describe the same random combination
 of blocks.
@@ -553,7 +551,7 @@ This compression has an arithmetic cost: combining the blocks increases
 coefficient magnitudes. Let $\sigma_\infty$ bound the coefficient norm of
 every digit block $\mathbf s_b$, and let
 $\omega=\max_b\lVert c_b\rVert_1$, using $c_b$ itself for
-`EvaluationTrace` and its sparse embedding $\iota(c_b)$ for packing.
+`EvaluationTrace` and its sparse embedding $\iota_A(c_b)$ for packing.
 Negacyclic multiplication gives
 
 $$
@@ -634,8 +632,8 @@ R=F[X]/(X^D+1).
 $$
 
 The opening-consistency family is also over $R$ for `EvaluationTrace`; for
-packing, it is over $C=E[U]/(U^s+1)$ and is later realized through coordinate
-planes. Vector equations are interpreted coordinatewise in their stated ring.
+packing, it is over $S=F[U]/(U^s+1)$. Interpret each vector equation
+coordinatewise in its stated ring.
 The first two families connect private witness segments to one another. The
 last two define the semantic commitments $\mathbf u$ and $\mathbf v_D$.
 
@@ -667,8 +665,8 @@ recomposition and Equation (10) into Equation (9e):
 $$
 \boxed{
 \sum_b c_b(U)
-\sum_{j,t,d}\beta_tG_d^{\mathrm{open}}
-\hat e_{b,d,t,j}U^j
+\sum_{j,d}G_d^{\mathrm{open}}
+\hat e_{b,d,j}U^j
 =
 L\!\left(
 \left(
@@ -680,24 +678,19 @@ L\!\left(
 \tag{12b}
 $$
 
-The outer $(\cdot)_{p,a}$ is essential: it reconstructs each coordinate
-$z_{p,a}$ separately before $L$ applies the position weights $Q_p$, the inner
-gadget weights $G_a^{\mathrm{in}}$, and the packing weights
-$I_u^{\mathrm{pack}}$. Equivalently, the right-hand side is
+The outer $(\cdot)_{p,a}$ reconstructs each coordinate $z_{p,a}$
+separately. Expanding $L$ gives the right-hand side
 
 $$
 \sum_{j,p,a,u,f}
-Q_pG_a^{\mathrm{in}}I_u^{\mathrm{pack}}G_f^{\mathrm{fold}}
-[\hat z_{p,a,f}]_{u+k\eta j}U^j.
+W_{p,u}G_a^{\mathrm{in}}G_f^{\mathrm{fold}}
+[\hat z_{p,a,f}]_{u+\rho_{\rm pack} j}U^j
+\quad\text{in }S.
 $$
 
-This is the same semantic obligation in the smaller geometry: the packed
-partials on the left and the packed folded source on the right must agree.
-The expression is one logical $C$-valued relation. Its physical realization
-uses $k$ extension-coordinate planes. The packed E/Q contributions enter the
-common relation-weight factorization, while the folded-source contribution is
-a separate packing-Z Stage-2 term. Together they realize one protocol claim,
-not $k$ independent claims.
+The packed partials and the folded source agree in one ring of dimension
+$s$. The [packing consistency quotient](./root-fold-ring-switch.md#the-packing-consistency-quotient)
+therefore has one plane of $s$ base-field coefficients.
 
 ### 2. Inner-commitment consistency
 
@@ -718,7 +711,7 @@ A_{\rho,(p,a)}G_f^{\mathrm{fold}}\hat z_{p,a,f}.
 $$
 
 For packing, every $c_b$ in Equation (13) denotes the embedded element
-$\iota(c_b)\in R$. Thus Equations (12b) and (13) use the same
+$\iota_A(c_b)\in R$. Thus Equations (12b) and (13) use the same
 transcript challenge in their respective native geometries.
 
 There is no factor $G_a^{\mathrm{in}}$ on the right of Equation (13):

@@ -554,17 +554,18 @@ fn contracting_chunk_search_matches_unpruned_complete_objective() {
         };
         policy.ring_dimension_schedule = crate::RingDimensionSchedule {
             num_search_levels: 2,
-            suffix_dimensions: &[256],
-            potential_a_dimensions: &[256],
-            potential_b_dimensions: &[256],
-            potential_d_dimensions: &[256],
+            suffix_dimensions: &[128],
+            potential_a_dimensions: &[128],
+            potential_b_dimensions: &[128],
+            potential_d_dimensions: &[128],
         };
         policy.selection_policy =
             crate::SelectionPolicyId::for_policy(policy.recursive_setup_planning);
         policy.selective_l2_response_model = crate::SelectiveL2ResponseModelId::Disabled;
         policy.inner_basis_range.1 = policy.inner_basis_range.0;
-        // K=16 needs a smaller root to keep the exhaustive oracle bounded.
-        let key = PolynomialGroupLayout::singleton(19);
+        // At A=128 the oracle explores both s=64 and s=128. Keep the root
+        // small enough to enumerate every suffix for both chunk counts.
+        let key = PolynomialGroupLayout::singleton(17);
         let lookup_key = ScheduleLookupKey::single(key);
         let selected = crate::planner::find_schedule(
             &lookup_key,

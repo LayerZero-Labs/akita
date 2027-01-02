@@ -5,9 +5,9 @@ use akita_error::{checked, AkitaError};
 
 /// Canonical geometry for one subring coefficient packing opening.
 ///
-/// The A ring dimension is a multiple of `k * s`. The subring challenge
-/// embeds through `Y -> X^(d_a / s)`. A collapsed partial opening contains
-/// `s` base field coordinates.
+/// The A ring dimension satisfies `d_a = rho * s`. The subring challenge
+/// embeds through `Y -> X^rho`, while one collapsed partial opening contains `s`
+/// base field coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SubringCoefficientPackingGeometry {
     extension_degree: usize,
@@ -24,13 +24,30 @@ impl SubringCoefficientPackingGeometry {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] unless all dimensions are powers of
-    /// two, `k * s` divides `d_a`, and `s` has a production sparse challenge
+    /// two, `s` divides `d_a`, and `s` has a production sparse challenge
     /// family that passes the existing entropy audit.
     pub fn try_new(
         extension_degree: usize,
         a_ring_dimension: usize,
         challenge_subring_dimension: usize,
     ) -> Result<Self, AkitaError> {
+        Self::try_admit(extension_degree, a_ring_dimension, challenge_subring_dimension)?
+            .ok_or_else(|| AkitaError::InvalidSetup(format!(
+                "challenge subring dimension {challenge_subring_dimension} does not divide A ring dimension {a_ring_dimension}"
+            )))
+    }
+
+    /// Return the checked geometry, or `None` if this registered subring
+    /// does not embed in the A ring. D affects the layout of digits only.
+    ///
+    /// # Errors
+    ///
+    /// Reject malformed dimensions, unaudited challenges and scratch-width overflow.
+    pub fn try_admit(
+        extension_degree: usize,
+        a_ring_dimension: usize,
+        challenge_subring_dimension: usize,
+    ) -> Result<Option<Self>, AkitaError> {
         if !extension_degree.is_power_of_two()
             || !a_ring_dimension.is_power_of_two()
             || !challenge_subring_dimension.is_power_of_two()
@@ -48,6 +65,11 @@ impl SubringCoefficientPackingGeometry {
                 "challenge subring dimension {challenge_subring_dimension} has no production challenge family"
             ))
         })?;
+        let Some(subring_embedding_stride) =
+            checked::exact_div(a_ring_dimension, challenge_subring_dimension)
+        else {
+            return Ok(None);
+        };
         fold_challenge_config
             .validate_for_ring_dim(challenge_subring_dimension)
             .map_err(|reason| {
@@ -56,24 +78,17 @@ impl SubringCoefficientPackingGeometry {
                 ))
             })?;
 
-        let uncollapsed_width = extension_degree
-            .checked_mul(challenge_subring_dimension)
-            .ok_or_else(|| AkitaError::InvalidSetup("uncollapsed width overflow".into()))?;
-        if !a_ring_dimension.is_multiple_of(uncollapsed_width) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "uncollapsed width {uncollapsed_width} does not divide A ring dimension {a_ring_dimension}"
-            )));
-        }
-        let subring_embedding_stride = a_ring_dimension / challenge_subring_dimension;
-
-        Ok(Self {
+        let uncollapsed_width =
+            checked::product([extension_degree, challenge_subring_dimension])
+                .ok_or_else(|| AkitaError::InvalidSetup("uncollapsed width overflow".into()))?;
+        Ok(Some(Self {
             extension_degree,
             a_ring_dimension,
             challenge_subring_dimension,
             subring_embedding_stride,
             uncollapsed_width,
             fold_challenge_config,
-        })
+        }))
     }
 
     /// Extension degree `k = [E:K]`.
@@ -226,14 +241,14 @@ mod tests {
     fn derives_every_production_subring_packing_geometry() {
         for &s in PRODUCTION_FOLD_CHALLENGE_RING_DIMS {
             for k in [1usize, 2, 4] {
-                for h in [1usize, 2, 4] {
-                    let d_a = k * h * s;
+                for rho in [1usize, 2, 4, 8, 16] {
+                    let d_a = rho * s;
                     let geometry =
                         SubringCoefficientPackingGeometry::try_new(k, d_a, s).expect("geometry");
                     assert_eq!(geometry.extension_degree(), k);
                     assert_eq!(geometry.a_ring_dimension(), d_a);
                     assert_eq!(geometry.challenge_subring_dimension(), s);
-                    assert_eq!(geometry.subring_embedding_stride(), k * h);
+                    assert_eq!(geometry.subring_embedding_stride(), rho);
                     assert_eq!(geometry.uncollapsed_width(), k * s);
                     assert_eq!(geometry.partial_base_field_width(), s);
                     assert_eq!(
@@ -254,7 +269,7 @@ mod tests {
             (2, 192, 64),
             (2, 256, 0),
             (2, 256, 32),
-            (4, 128, 64),
+            (4, 128, 256),
         ] {
             assert!(
                 SubringCoefficientPackingGeometry::try_new(k, d_a, s).is_err(),
@@ -270,8 +285,8 @@ mod tests {
     fn a_ring_coefficient_indices_round_trip() {
         for &s in PRODUCTION_FOLD_CHALLENGE_RING_DIMS {
             for k in [1usize, 2, 4] {
-                for h in [1usize, 2, 4] {
-                    let geometry = SubringCoefficientPackingGeometry::try_new(k, k * h * s, s)
+                for rho in [1usize, 2, 4, 8, 16] {
+                    let geometry = SubringCoefficientPackingGeometry::try_new(k, rho * s, s)
                         .expect("geometry");
                     for index in 0..geometry.a_ring_dimension() {
                         let (low_coefficient_index, subring_coefficient_index) = geometry
@@ -310,8 +325,8 @@ mod tests {
     fn uncollapsed_coordinates_round_trip() {
         for &s in PRODUCTION_FOLD_CHALLENGE_RING_DIMS {
             for k in [1usize, 2, 4] {
-                for h in [1usize, 2, 4] {
-                    let geometry = SubringCoefficientPackingGeometry::try_new(k, k * h * s, s)
+                for rho in [1usize, 2, 4, 8, 16] {
+                    let geometry = SubringCoefficientPackingGeometry::try_new(k, rho * s, s)
                         .expect("geometry");
                     for index in 0..geometry.uncollapsed_width() {
                         let (extension_coordinate, subring_coefficient_index) = geometry

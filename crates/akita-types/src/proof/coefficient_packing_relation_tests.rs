@@ -426,7 +426,7 @@ fn packing_and_ambient_challenges_differ_when_stride_exceeds_degree() {
     assert_ne!(
         packing_eval * nonzero_packed_opening,
         ambient_eval * nonzero_packed_opening,
-        "swapping c(alpha) and c(alpha^(k h)) changes both role-specific numerators"
+        "swapping c(alpha) and c(alpha^rho) changes both role-specific numerators"
     );
 }
 

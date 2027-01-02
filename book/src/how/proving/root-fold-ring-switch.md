@@ -13,9 +13,14 @@ the width before commitment. All groups in the fold share that challenge.
 
 ### Native geometry
 
-Let $F$ be the base field and $E$ the opening field. The schedule requires
-$ks\mid d_A$ and $d_D\mid ks$. Put $\rho=d_A/s$ and
-$S=F[Y]/(Y^s+1)$. The map $Y\mapsto X^\rho$ embeds $S$ in the A ring.
+Let $F$ be the base field and $E$ the opening field. For every extension
+degree $k$, the schedule may use any registered challenge dimension $s$
+that divides the A ring dimension $d_A$. The D ring dimension $d_D$ affects
+the [layout of partials](#d-layout) without restricting the choice of $s$.
+
+Put $\rho=d_A/s$ and $S=F[Y]/(Y^s+1)$. The map $Y\mapsto X^\rho$ embeds
+$S$ in the A ring. For example, on fp32 with $k=4$, $d_A=128$ and $s=64$,
+the stride is $2$ and the embedding sends $Y$ to $X^2$.
 For a claim and block pair $i$ and position $x$, write
 
 $$

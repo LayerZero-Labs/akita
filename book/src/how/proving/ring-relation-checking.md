@@ -298,10 +298,9 @@ positions defined by the payload relation. They do not change into ring
 embeddings between these dimensions.
 
 `SubringCoefficientPacking` has a separate consistency geometry. Its logical
-relation is in $C=E[U]/(U^s+1)$ and uses $k=[E:F]$ coordinate planes of
-length $s$. In the current implementation it uses quotient lifting. Its
-modulus factor is $\alpha^s+1$, even though the stored planes have total
-width $ks$. The [packing derivation](./root-fold-ring-switch.md#the-packing-consistency-quotient)
+relation is in $S=F[U]/(U^s+1)$ for every extension degree. Quotient
+lifting uses the factor $\alpha^s+1$ and one plane of $s$ base-field
+coefficients. The [packing derivation](./root-fold-ring-switch.md#the-packing-consistency-quotient)
 explains how its E/Q terms and folded-source term jointly realize that one
 claim.
 
@@ -454,7 +453,7 @@ allows in-range filler, subject to all later response checks, as described in
 Single-chunk folds keep the contiguous, unpadded Z/E/T body.
 
 For coefficient packing, the shared ordinary quotient segment includes the
-consistency-row slot for the digit-decomposed coordinate planes of
+consistency-row slot for the digit-decomposed coefficients of
 $Q_{\mathrm{pack}}$. It has no separate method-specific quotient span.
 The [witness-order page](./opening-points-layout.md#witness-order) gives the
 group, chunk, and coefficient order used by both sides.

@@ -64,13 +64,13 @@ fn independent_ambient_product<T: Field + Ring>(
     output
 }
 
-fn assert_s_linearity<F, E>(s: usize, h: usize)
+fn assert_s_linearity<F, E>(s: usize, rho: usize)
 where
     F: Field + Ring,
     E: ExtField<F>,
 {
-    let geometry = SubringCoefficientPackingGeometry::try_new(E::DEGREE, E::DEGREE * h * s, s)
-        .expect("geometry");
+    let geometry =
+        SubringCoefficientPackingGeometry::try_new(E::DEGREE, rho * s, s).expect("geometry");
     let source = (0..geometry.a_ring_dimension())
         .map(field_value::<F>)
         .collect::<Vec<_>>();
@@ -84,7 +84,7 @@ where
     assert_eq!(
         ambient_product,
         independent_ambient_product(geometry, &challenge, &source),
-        "coefficientwise A product for k={} h={h} s={s}",
+        "coefficientwise A product for k={} rho={rho} s={s}",
         E::DEGREE
     );
     let mapped_ambient =
@@ -97,7 +97,7 @@ where
     assert_eq!(
         mapped_ambient,
         subring_product,
-        "k={} h={h} s={s}",
+        "k={} rho={rho} s={s}",
         E::DEGREE
     );
 
@@ -119,13 +119,13 @@ where
 #[test]
 fn subring_embedding_and_linearity_cover_production_field_tiers() {
     for &s in PRODUCTION_FOLD_CHALLENGE_RING_DIMS {
-        for h in [1usize, 2, 4] {
-            assert_s_linearity::<Prime128Offset6A23801F, Prime128Offset6A23801F>(s, h);
+        for rho in [1usize, 2, 4] {
+            assert_s_linearity::<Prime128Offset6A23801F, Prime128Offset6A23801F>(s, rho);
         }
     }
-    for h in [1usize, 2, 4] {
-        assert_s_linearity::<Prime64Offset59, Ext2<Prime64Offset59>>(64, h);
-        assert_s_linearity::<Prime32Offset99, FpExt4<Prime32Offset99>>(64, h);
+    for rho in [1usize, 2, 4, 8, 16] {
+        assert_s_linearity::<Prime64Offset59, Ext2<Prime64Offset59>>(64, rho);
+        assert_s_linearity::<Prime32Offset99, FpExt4<Prime32Offset99>>(64, rho);
     }
 }
 
@@ -172,14 +172,14 @@ where
     output
 }
 
-fn assert_partial_and_scalar_factorization<F, E>(h: usize)
+fn assert_partial_and_scalar_factorization<F, E>(rho: usize)
 where
     F: Field + Ring,
     E: ExtField<F>,
 {
     let s = 64;
-    let geometry = SubringCoefficientPackingGeometry::try_new(E::DEGREE, E::DEGREE * h * s, s)
-        .expect("geometry");
+    let geometry =
+        SubringCoefficientPackingGeometry::try_new(E::DEGREE, rho * s, s).expect("geometry");
     let num_live_positions = 6usize;
     let num_positions_per_block = 4usize;
     let num_blocks = num_live_positions.div_ceil(num_positions_per_block);
@@ -262,14 +262,16 @@ where
             source_position += num_positions;
         }
     }
-    assert_eq!(got, expected, "k={} h={h}", E::DEGREE);
+    assert_eq!(got, expected, "k={} rho={rho}", E::DEGREE);
 }
 
 #[test]
 fn direct_partials_and_scalar_opening_match_flat_factorization() {
     assert_partial_and_scalar_factorization::<Prime128Offset6A23801F, Prime128Offset6A23801F>(1);
-    assert_partial_and_scalar_factorization::<Prime64Offset59, Ext2<Prime64Offset59>>(2);
-    assert_partial_and_scalar_factorization::<Prime32Offset99, FpExt4<Prime32Offset99>>(2);
+    assert_partial_and_scalar_factorization::<Prime64Offset59, Ext2<Prime64Offset59>>(4);
+    for rho in [1, 2, 8] {
+        assert_partial_and_scalar_factorization::<Prime32Offset99, FpExt4<Prime32Offset99>>(rho);
+    }
 }
 
 #[test]

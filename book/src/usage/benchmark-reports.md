@@ -146,10 +146,11 @@ decomposition, challenge parameters, witness or setup input, relation geometry,
 and proof components. Multi group rows repeat these blocks for each group
 instead of joining unrelated values.
 
-The report also names the opening method for each group. A coefficient packing
-row includes its challenge subring dimension, packing factor, partial width,
-and packed field width. These fields explain a time or setup difference that a
-single ring dimension cannot explain.
+The report also lists the opening method for each group. For coefficient
+packing, it lists the challenge subring dimension `s` and the embedding
+stride `rho`, which is the A ring dimension divided by `s`. Each partial and
+consistency quotient has `s` base-field coordinates before digit
+decomposition.
 
 ## Interpreting setup and cache numbers
 

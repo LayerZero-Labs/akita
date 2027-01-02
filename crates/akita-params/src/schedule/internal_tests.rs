@@ -32,14 +32,14 @@ fn accepts_group_local_packing_subring_dimensions() {
             expected_source_encoding: None,
         },
     ];
-    validate_level_opening_execution(0, 2, 128, 1, &groups)
-        .expect_err("D128 does not divide the degree-one width of the first group");
-    validate_level_opening_execution(0, 2, 64, 1, &groups)
+    validate_level_opening_execution(0, 2, 4, &groups)
+        .expect("both subrings embed even when the extension degree exceeds the stride");
+    validate_level_opening_execution(0, 2, 1, &groups)
         .expect("each root group owns its challenge subring dimension");
-    validate_level_opening_execution(2, 8, 64, 1, &groups)
+    validate_level_opening_execution(2, 8, 1, &groups)
         .expect("the third multi-chunk fold must admit subring packing");
     for level in [0, 1, 2, 3] {
-        validate_level_opening_execution(level, 1, 64, 1, &groups)
+        validate_level_opening_execution(level, 1, 1, &groups)
             .expect("single-chunk folds also admit subring packing");
     }
 }
@@ -56,22 +56,22 @@ fn rejects_evaluation_trace_at_the_third_multi_chunk_fold() {
         expected_source_encoding: None,
     }];
     for level in [0, 1] {
-        validate_level_opening_execution(level, 1, 64, 1, &groups)
+        validate_level_opening_execution(level, 1, 1, &groups)
             .expect_err("the first two folds require packing even without chunking");
     }
-    validate_level_opening_execution(2, 1, 64, 1, &groups)
+    validate_level_opening_execution(2, 1, 1, &groups)
         .expect("the single-chunk suffix uses evaluation trace");
-    let error = validate_level_opening_execution(0, 1, 64, 4, &groups)
+    let error = validate_level_opening_execution(0, 1, 4, &groups)
         .expect_err("canonical extension-field roots require packing");
     assert!(error
         .to_string()
         .contains("requires subring coefficient packing"));
-    let error = validate_level_opening_execution(2, 8, 64, 1, &groups)
+    let error = validate_level_opening_execution(2, 8, 1, &groups)
         .expect_err("multi-chunk evaluation trace must be rejected");
     assert!(error
         .to_string()
         .contains("requires subring coefficient packing"));
-    validate_level_opening_execution(3, 1, 64, 1, &groups)
+    validate_level_opening_execution(3, 1, 1, &groups)
         .expect("the suffix after three multi-chunk folds uses evaluation trace");
 }
 

@@ -194,6 +194,30 @@ fn compact_factors_match_dense_event_and_stage2_oracles() {
 
 #[test]
 fn compact_factors_match_dense_oracles_under_monomial_basis() {
+    // A single fp128 claim spans three blocks in two D rings. The final
+    // slot is padding, so the two slots have different block counts.
+    let mut packed = coefficient_packing_fixture::<Prime128Offset6A23801F, Prime128Offset6A23801F>(
+        SisModulusProfileId::Q128Offset6A23801F,
+        256,
+        128,
+        64,
+        6,
+        2,
+        11,
+        1,
+        1,
+    );
+    packed.prepared_point = genuine_extension_point::<Prime128Offset6A23801F, _>(
+        &packed.prepared_point,
+        BasisMode::Monomial,
+        300,
+    );
+    assert_compact_factors_match_dense(
+        &packed,
+        [0, 1, 17].map(Prime128Offset6A23801F::from_u64),
+        23,
+    );
+
     let mut fixture = coefficient_packing_fixture::<F, E>(
         SisModulusProfileId::Q64Offset59,
         256,
@@ -290,7 +314,7 @@ fn compact_factors_match_dense_oracles_at_genuine_extension_values() {
 }
 
 #[test]
-fn compact_factors_cover_overlap_and_fp32_h4_geometries() {
+fn compact_factors_cover_overlap_and_fp32_stride_16_geometries() {
     let overlap = coefficient_packing_fixture::<Prime128Offset6A23801F, Prime128Offset6A23801F>(
         SisModulusProfileId::Q128Offset6A23801F,
         64,
@@ -349,7 +373,7 @@ fn compact_factors_cover_overlap_and_fp32_h4_geometries() {
     );
     let role_stride = recursive_role_subcolumns.params.open().digits.num_digits * 64;
     let DirectOpening::Families(direct_families) = &compact.compact_factors().direct_opening else {
-        panic!("single-claim groups must retain the tensor-family representation");
+        panic!("single-claim, single-slot fp128 groups must retain the tensor families");
     };
     assert!(direct_families
         .iter()
@@ -474,14 +498,13 @@ fn compare_groups<F: Field + CanonicalEncoding, E: FpExtEncoding<F>>(
 fn compact_affine_e_relation_handles_the_production_fp128_root_stride() {
     type Extension = Prime128Offset6A23801F;
 
-    const K: usize = 1;
     const S: usize = 64;
-    const H: usize = 4;
+    const RHO: usize = 4;
     const D_A: usize = 256;
     const D_D: usize = 64;
     const OPENING_DIGITS: usize = 43;
     const LIVE_BLOCKS: usize = 8192;
-    assert_eq!(D_A, K * S * H);
+    assert_eq!(D_A, RHO * S);
     assert_eq!(D_D, S);
 
     let alpha = Extension::from_u64(7);

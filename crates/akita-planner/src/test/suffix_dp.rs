@@ -416,10 +416,10 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     policy.selection_policy = crate::SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5;
     policy.selective_l2_response_model = crate::SelectiveL2ResponseModelId::Disabled;
     policy.opening_basis_range = (4, 4);
-    // At nv22 the level-1 folds with 25 and 13 blocks have the same
+    // At nv23 the level-1 folds with 22 and 11 blocks have the same
     // successor. The smaller setup requires more grinding queries.
     let key =
-        akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(22));
+        akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(23));
     let root = crate::planner::find_schedule(
         &key,
         OneHot::committed_source_contract().unwrap(),
@@ -485,13 +485,13 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     // Each tuple identifies exactly one candidate.
     let find = |target| {
         let mut matches = candidates.iter().filter(|candidate| {
-            candidate.next_witness_len == 1_272_832 && coords(candidate) == target
+            candidate.next_witness_len == 1_219_584 && coords(candidate) == target
         });
         let candidate = matches.next().unwrap();
         assert!(matches.next().is_none(), "fixture tuple must be unique");
         candidate
     };
-    let high_query = find([1_048_576, 716_800, 64, 256, 256, 0]);
+    let high_query = find([524_288, 458_752, 64, 256, 256, 0]);
     let low_query = find([1_048_576, 786_432, 64, 256, 256, 0]);
     let child_state = super::SuffixState {
         input_chunks: None,
