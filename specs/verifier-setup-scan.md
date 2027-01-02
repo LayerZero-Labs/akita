@@ -54,7 +54,9 @@ own, as `RelationMatrixEvaluator::eval_flat_at_point` does, runs under span
 ## Cost model
 
 Per base ring the scan performs `d` widening `E × F` multiply-accumulates for
-`⟨c_b, π⟩`, one reduction, one `E × E` multiplication by `w(b)`, and the
+`⟨c_b, π⟩` (for a degree-2 extension, `2d` base-field ones; see
+[Quadratic functionals by coordinate](#quadratic-functionals-by-coordinate)),
+one reduction, one `E × E` multiplication by `w(b)`, and the
 multiplications that form `w(b)`: one per active role and B term, plus one
 lane-scale product per projected base ring.
 
@@ -144,8 +146,11 @@ delayed product sum for the quartic fp32 and quadratic fp64 extensions
 
 After a block's weights are assembled, the job adds `w(b)·⟨c_b, π⟩` for
 every nonzero-weight ring into one product sum (`ProductSum`).
-`⟨c_b, π⟩` is `MulBaseUnreduced::dot_base`, whose base-field products are
-summed exactly within that function's own capacity contract.
+`⟨c_b, π⟩` is `MulBaseUnreduced::dot_base`, or for a degree-2 extension two
+base-field `dot_base` calls
+([Quadratic functionals by coordinate](#quadratic-functionals-by-coordinate)),
+whose base-field products are summed exactly within that function's own
+capacity contract.
 
 The outer sum is delayed, and reduced once per job, only where the field
 declares `SUM_IS_EXACT`: in the pinned `jolt-field`, the quartic fp32 and
@@ -267,12 +272,12 @@ after the root's.
 When the extension has degree 2, the weighted and reduced scans evaluate a
 ring as `⟨π, c_b⟩ = (⟨π₀, c_b⟩, ⟨π₁, c_b⟩)`: the base-field `dot_base` of
 each coordinate vector of the functional with the ring's coefficients
-(`base_coordinates` and `coordinate_dot` in `kernels.rs`). The two are equal
+(`RingFunctional` in `kernels.rs`). The two are equal
 because the coefficients `c_b` lie in the base field, and multiplying an
 extension element by a base scalar multiplies each of its coordinates by
 that scalar. jolt-field's quadratic base product is a full extension
 product, so the coordinate form is cheaper. Every other degree uses
-`dot_base`: the test is on the constant `E::DEGREE`.
+`dot_base`.
 
 ## Results
 

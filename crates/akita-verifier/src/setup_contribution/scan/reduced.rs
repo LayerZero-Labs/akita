@@ -1,6 +1,5 @@
 use super::*;
 use jolt_field::Unreduced;
-use kernels::{base_coordinates, coordinate_dot};
 
 /// One distinct coefficient functional over the shared setup base rings.
 ///
@@ -13,18 +12,23 @@ struct ReducedFunctionalClass<'a, E> {
     ratio: usize,
 }
 
-impl<'a, E> ReducedFunctionalClass<'a, E> {
-    fn chunk<const D: usize>(&self, base_idx: usize) -> Result<&'a [E], AkitaError> {
-        // `ratio` is a power of two, so the mask is the remainder.
-        let chunk = base_idx & (self.ratio - 1);
-        let start = chunk.checked_mul(D).ok_or_else(|| {
-            AkitaError::InvalidSetup("coefficient functional offset overflow".into())
-        })?;
-        let end = start.checked_add(D).ok_or_else(|| {
-            AkitaError::InvalidSetup("coefficient functional extent overflow".into())
-        })?;
-        self.functional
-            .get(start..end)
+/// A class's functional by base-ring chunk, in scan form.
+struct ClassFunctional<F, E, const D: usize> {
+    /// As many chunks as the class's ratio, a power of two validated by
+    /// [`reduced_functional_classes`].
+    chunks: Vec<RingFunctional<F, E, D>>,
+}
+
+impl<F, E, const D: usize> ClassFunctional<F, E, D> {
+    fn chunk(&self, base_idx: usize) -> Result<&RingFunctional<F, E, D>, AkitaError> {
+        // The chunk count is a power of two, so the mask is the remainder.
+        let mask = self
+            .chunks
+            .len()
+            .checked_sub(1)
+            .ok_or(AkitaError::InvalidProof)?;
+        self.chunks
+            .get(base_idx & mask)
             .ok_or(AkitaError::InvalidProof)
     }
 }
@@ -96,21 +100,18 @@ where
         ));
     }
     super::ensure_partitions_fit_required(partitions, setup.len())?;
-    let class_coordinates = if E::DEGREE == 2 {
-        functional_classes
-            .iter()
-            .map(|class| {
-                let (chunks, _) = class.functional.as_chunks::<BASE_D>();
-                chunks.iter().filter_map(base_coordinates).collect()
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let classes = functional_classes
+        .iter()
+        .map(|class| {
+            let (chunks, _) = class.functional.as_chunks::<BASE_D>();
+            ClassFunctional {
+                chunks: chunks.iter().map(RingFunctional::new).collect(),
+            }
+        })
+        .collect();
     Ok(Box::new(ReducedScan {
         setup,
-        class_coordinates,
-        functional_classes,
+        classes,
         scan_groups,
         partitions,
         split,
@@ -178,10 +179,7 @@ fn reduced_functional_classes<'a, E: Field, const BASE_D: usize>(
 
 struct ReducedScan<'a, F: Field, E: Field, const BASE_D: usize> {
     setup: &'a [CyclotomicRing<F, BASE_D>],
-    functional_classes: Vec<ReducedFunctionalClass<'a, E>>,
-    /// Each class's functional by chunk and coordinate for a degree-2
-    /// extension ([`base_coordinates`]); empty otherwise.
-    class_coordinates: Vec<Vec<[[F; BASE_D]; 2]>>,
+    classes: Vec<ClassFunctional<F, E, BASE_D>>,
     scan_groups: Vec<ReducedScanGroup<'a, E>>,
     partitions: &'a [GroupScanPartition<E>],
     split: ScanSplit,
@@ -219,8 +217,8 @@ where
         lo: usize,
         hi: usize,
     ) -> Result<ScanSums<E>, AkitaError> {
-        let (functional_classes, scan_groups, partitions, split) = (
-            self.functional_classes.as_slice(),
+        let (classes, scan_groups, partitions, split) = (
+            self.classes.as_slice(),
             self.scan_groups.as_slice(),
             self.partitions,
             self.split,
@@ -234,11 +232,7 @@ where
                     .partition_point(|segment| segment.hi <= lo)
             })
             .collect::<Vec<_>>();
-        let new_scalars = || {
-            (0..functional_classes.len())
-                .map(|_| A::zero())
-                .collect::<Vec<_>>()
-        };
+        let new_scalars = || (0..classes.len()).map(|_| A::zero()).collect::<Vec<_>>();
         let mut class_scalars = new_scalars();
         // The `A` scalars of a split scan, by class.
         let mut a_class_scalars = match split {
@@ -273,11 +267,7 @@ where
                     a_class_scalars.as_deref_mut(),
                 )?;
             }
-            for (index, (class, scalar)) in functional_classes
-                .iter()
-                .zip(&mut class_scalars)
-                .enumerate()
-            {
+            for (index, (class, scalar)) in classes.iter().zip(&mut class_scalars).enumerate() {
                 let scalar = std::mem::replace(scalar, A::zero()).finish();
                 let a_scalar = match a_class_scalars.as_deref_mut() {
                     Some(a_scalars) => std::mem::replace(
@@ -290,19 +280,7 @@ where
                 if scalar.is_zero() && a_scalar.is_zero() {
                     continue;
                 }
-                // The degree is a constant, so every other field compiles to
-                // `dot_base` alone.
-                let dot = if E::DEGREE == 2 {
-                    let coordinates = self
-                        .class_coordinates
-                        .get(index)
-                        .and_then(|chunks| chunks.get(base_idx & (class.ratio - 1)))
-                        .ok_or(AkitaError::InvalidProof)?;
-                    coordinate_dot(coordinates, ring.coefficients())
-                } else {
-                    let functional = class.chunk::<BASE_D>(base_idx)?;
-                    MulBaseUnreduced::dot_base(functional, ring.coefficients())
-                };
+                let dot = class.chunk(base_idx)?.dot(ring.coefficients());
                 if !scalar.is_zero() {
                     term.add_product(dot, scalar);
                 }

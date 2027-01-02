@@ -18,38 +18,45 @@ pub(crate) struct GroupSetupSegment<E> {
     pub(super) a_row_weight: E,
 }
 
-/// The two base-field coordinate vectors of a chunk of a degree-2
-/// extension functional, for [`coordinate_dot`]; `None` for every other
-/// degree.
+/// One base-ring chunk of a coefficient functional, in the form the scans
+/// evaluate against a setup ring: [`Self::dot`] is `⟨functional, coeffs⟩`
+/// for ring coefficients in the base field.
 ///
-/// A base scalar scales each coordinate of an extension element, so a ring
-/// evaluation `⟨functional, ring⟩` with ring coefficients in the base field
-/// is, coordinate by coordinate, the base-field dot product of the
-/// functional's coordinates with the ring: the same field element.
-/// jolt-field takes a quadratic extension's base products as full extension
-/// products (the default `MulBaseUnreduced::mul_base_unreduced`), so the
-/// scans evaluate a degree-2 functional by its coordinates. Every other
-/// degree keeps `dot_base`: the field itself, and the quartic fp32
-/// extension, whose base product is dedicated.
-pub(super) fn base_coordinates<F, E, const D: usize>(chunk: &[E; D]) -> Option<[[F; D]; 2]>
-where
-    F: Field,
-    E: ExtField<F>,
-{
-    (E::DEGREE == 2).then(|| {
-        core::array::from_fn(|coordinate| chunk.map(|value| value.base_coefficient(coordinate)))
-    })
+/// A degree-2 extension functional is kept as its two coordinate vectors
+/// and evaluated as two base-field dot products; every other degree keeps
+/// `dot_base`. Why the two are equal and why the coordinate form is
+/// cheaper: `specs/verifier-setup-scan.md`, "Quadratic functionals by
+/// coordinate".
+pub(super) enum RingFunctional<F, E, const D: usize> {
+    Lifted([E; D]),
+    Coordinates([[F; D]; 2]),
 }
 
-/// `⟨functional, coeffs⟩` from the functional's [`base_coordinates`].
-#[inline]
-pub(super) fn coordinate_dot<F, E, const D: usize>([c0, c1]: &[[F; D]; 2], coeffs: &[F; D]) -> E
+impl<F, E, const D: usize> RingFunctional<F, E, D>
 where
     F: Field + MulBaseUnreduced<F>,
-    E: ExtField<F>,
+    E: ExtField<F> + MulBaseUnreduced<F>,
 {
-    let (c0, c1) = (F::dot_base(c0, coeffs), F::dot_base(c1, coeffs));
-    E::from_base_fn(|coordinate| if coordinate == 0 { c0 } else { c1 })
+    pub(super) fn new(chunk: &[E; D]) -> Self {
+        if E::DEGREE == 2 {
+            Self::Coordinates(core::array::from_fn(|coordinate| {
+                chunk.map(|value| value.base_coefficient(coordinate))
+            }))
+        } else {
+            Self::Lifted(*chunk)
+        }
+    }
+
+    #[inline]
+    pub(super) fn dot(&self, coeffs: &[F; D]) -> E {
+        match self {
+            Self::Lifted(functional) => E::dot_base(functional, coeffs),
+            Self::Coordinates([c0, c1]) => {
+                let (c0, c1) = (F::dot_base(c0, coeffs), F::dot_base(c1, coeffs));
+                E::from_base_fn(|coordinate| if coordinate == 0 { c0 } else { c1 })
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -298,45 +305,4 @@ where
         acc += row_weight * col_weight * MulBaseUnreduced::dot_base(alpha_pows, coeffs);
     }
     Ok(acc)
-}
-
-#[cfg(test)]
-mod coordinate_dot_tests {
-    use super::{base_coordinates, coordinate_dot};
-    use jolt_field::{
-        Ext2, ExtField, Field, FpExt4, MulBaseUnreduced, Prime128Offset6A23801F, Prime32Offset99,
-        Prime64Offset59,
-    };
-
-    /// Coordinates exist for degree 2 alone, and evaluate as `dot_base`.
-    fn matches_dot_base<F, E>(seed: u64)
-    where
-        F: Field + MulBaseUnreduced<F>,
-        E: ExtField<F> + MulBaseUnreduced<F>,
-    {
-        let mut state = seed;
-        let mut next = || {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1);
-            F::from_u64(state >> 11)
-        };
-        let functional: [E; 32] = core::array::from_fn(|_| E::from_base_fn(|_| next()));
-        let coeffs: [F; 32] = core::array::from_fn(|_| next());
-        let coordinates = base_coordinates::<F, E, 32>(&functional);
-        assert_eq!(coordinates.is_some(), E::DEGREE == 2);
-        if let Some(coordinates) = coordinates {
-            assert_eq!(
-                coordinate_dot::<F, E, 32>(&coordinates, &coeffs),
-                E::dot_base(&functional, &coeffs)
-            );
-        }
-    }
-
-    #[test]
-    fn coordinate_dot_matches_dot_base() {
-        matches_dot_base::<Prime64Offset59, Ext2<Prime64Offset59>>(3);
-        matches_dot_base::<Prime32Offset99, FpExt4<Prime32Offset99>>(5);
-        matches_dot_base::<Prime128Offset6A23801F, Prime128Offset6A23801F>(7);
-    }
 }
