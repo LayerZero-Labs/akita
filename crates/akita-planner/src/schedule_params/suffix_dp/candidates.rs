@@ -81,7 +81,6 @@ pub(super) struct CandidateDomain<'a> {
     pub(super) opening_basis_range: std::ops::RangeInclusive<u32>,
     opening_work: Vec<OpeningWork>,
     fold_policy: FoldCandidatePolicy,
-    pub(super) require_child_fold: bool,
 }
 
 pub(crate) const fn state_allows_terminal_seed(
@@ -507,8 +506,6 @@ impl<'a> CandidateDomain<'a> {
         } else {
             FoldCandidatePolicy::Best
         };
-        let require_child_fold =
-            root_level_key.is_some_and(|root_key| !root_key.precommitteds.is_empty());
 
         Ok(Self {
             root_level_key,
@@ -522,7 +519,6 @@ impl<'a> CandidateDomain<'a> {
             opening_basis_range: min_open_basis.max(state.current_lb)..=max_open_basis,
             opening_work,
             fold_policy,
-            require_child_fold,
         })
     }
 

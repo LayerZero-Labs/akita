@@ -91,11 +91,6 @@ impl RelationSearchDomain {
         self.transitions()
     }
 
-    #[must_use]
-    pub(crate) const fn has_multiple_modes(self) -> bool {
-        matches!(self, Self::QuotientAndReduced)
-    }
-
     /// Whether this fold domain admits the complete typed transition.
     #[must_use]
     pub(crate) fn admits(self, transition: RingRelationMode) -> bool {

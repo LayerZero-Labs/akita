@@ -142,6 +142,7 @@ struct RecursiveCandidateCore {
     num_digits_inner: usize,
     num_digits_open: usize,
     num_digits_fold: usize,
+    universal_digits: usize,
     inner_commit_matrix: InnerCommitMatrixParams,
     open_commit_matrix: OpenCommitMatrixParams,
 }
@@ -276,6 +277,7 @@ impl RecursiveCandidateContext<'_, '_> {
             num_digits_inner: delta_commit,
             num_digits_open: delta_open,
             num_digits_fold: inner_candidate.num_digits_fold,
+            universal_digits: inner_candidate.universal_digits,
             inner_commit_matrix: inner_candidate.inner_commit_matrix,
             open_commit_matrix,
         }))
@@ -408,10 +410,36 @@ struct RecursiveSplitBounds {
     live_blocks: usize,
 }
 
+impl RecursiveSplitBounds {
+    fn can_enter(
+        self,
+        domain: RelationSearchDomain,
+        frontiers: &std::collections::BTreeMap<akita_params::RingRelationMode, SplitFrontier>,
+    ) -> bool {
+        // The modes share the Z/E/T body and only append or align the tail.
+        // Each has independent nonce and score winners, so every mode must
+        // reject the split before we can skip it. An unseen mode admits it.
+        domain.transitions().iter().any(|mode| {
+            frontiers
+                .get(mode)
+                .is_none_or(|frontier| frontier.admits(self))
+        })
+    }
+
+    fn can_contract(self, current_witness_len: usize) -> bool {
+        // A fold must shrink the witness. Skip a split whose smallest possible
+        // body already reaches the current length.
+        self.witness_body
+            .is_none_or(|body| body < current_witness_len)
+    }
+}
+
 impl RecursiveCandidateContext<'_, '_> {
+    /// Returns whether to run the universal pass.
     fn walk_splits(
         &self,
         relation_domain: RelationSearchDomain,
+        split_bounds: SplitBoundPolicy,
         mut admit_split: impl FnMut(usize, RecursiveSplitBounds) -> bool,
         mut visit: impl FnMut(
             LayoutCandidateScore,
@@ -419,7 +447,7 @@ impl RecursiveCandidateContext<'_, '_> {
             CommittedGroupParams,
             usize,
         ) -> Result<(), AkitaError>,
-    ) -> Result<(), AkitaError> {
+    ) -> Result<bool, AkitaError> {
         let request = self.request;
         let policy = request.policy;
         let search = self.search;
@@ -452,6 +480,9 @@ impl RecursiveCandidateContext<'_, '_> {
                 search.num_chunks,
             )
         };
+        // The oracle visits every split in both passes, even when the
+        // modeled and universal digit counts agree.
+        let mut needs_universal_pass = !split_bounds.is_enabled();
         for r in splits {
             let lower_bound_input = RecursiveSplitLowerBoundInput {
                 num_ring_elems: search.num_ring_elems,
@@ -469,13 +500,19 @@ impl RecursiveCandidateContext<'_, '_> {
                 live_blocks: checked::pow2(search.reduced_vars - r)
                     .map_or(0, |positions| search.num_ring_elems.div_ceil(positions)),
             };
-            if !admit_split(r, bounds) {
+            if split_bounds.is_enabled() && !admit_split(r, bounds) {
                 continue;
             }
             let Some(core) = self.candidate_core(r, search.num_chunks, delta_commit, delta_open)?
             else {
+                // A failed core can hide a different universal digit count.
+                needs_universal_pass |= self.source_moment.is_some();
                 continue;
             };
+            // The moment affects this walk only through the fold digit count.
+            // Until a count differs, both passes see identical frontiers and
+            // reject the same splits, including those skipped before sizing.
+            needs_universal_pass |= core.num_digits_fold != core.universal_digits;
             let base_slice_candidates = self.candidates_from_core(&core, relation_domain)?;
             for setup_prefix in &search.setup_prefixes {
                 for transition in
@@ -498,11 +535,10 @@ impl RecursiveCandidateContext<'_, '_> {
                         else {
                             continue;
                         };
-                        if *transition == akita_params::RingRelationMode::QuotientLift
-                            && (bounds.score.is_some_and(|bound| bound > score.0)
-                                || bounds
-                                    .witness_body
-                                    .is_some_and(|bound| bound > next_witness_len))
+                        if bounds.score.is_some_and(|bound| bound > score.0)
+                            || bounds
+                                .witness_body
+                                .is_some_and(|bound| bound > next_witness_len)
                         {
                             return Err(AkitaError::InvalidSetup(
                                 "recursive split lower bound exceeds a materialized candidate"
@@ -514,29 +550,34 @@ impl RecursiveCandidateContext<'_, '_> {
                 }
             }
         }
-        Ok(())
+        Ok(needs_universal_pass)
     }
 }
 
 type BestLinfCandidate = (usize, CommittedGroupParams, usize);
 
+struct LinfSearchResult {
+    candidates: Vec<BestLinfCandidate>,
+    needs_universal_pass: bool,
+}
+
 fn best_linf_candidates_for(
     context: &RecursiveCandidateContext<'_, '_>,
     relation_domain: RelationSearchDomain,
-) -> Result<Vec<BestLinfCandidate>, AkitaError> {
+    split_bounds: SplitBoundPolicy,
+) -> Result<LinfSearchResult, AkitaError> {
     // Larger `r` wins exact score ties independently for each relation mode.
     let best = std::cell::RefCell::new(std::collections::BTreeMap::<
         akita_params::RingRelationMode,
         SplitFrontier,
     >::new());
-    context.walk_splits(
+    let needs_universal_pass = context.walk_splits(
         relation_domain,
+        split_bounds,
         |_, bounds| {
-            relation_domain.has_multiple_modes()
-                || best
-                    .borrow()
-                    .values()
-                    .all(|frontier| frontier.admits(bounds))
+            (context.successor_policy == SuccessorPolicy::AllowNonContracting
+                || bounds.can_contract(context.search.current_witness_len))
+                && bounds.can_enter(relation_domain, &best.borrow())
         },
         |score, r, candidate, next_witness_len| {
             if !context
@@ -556,20 +597,24 @@ fn best_linf_candidates_for(
         },
     )?;
 
-    Ok(best
-        .into_inner()
-        .into_values()
-        .flat_map(SplitFrontier::into_candidates)
-        .collect())
+    Ok(LinfSearchResult {
+        needs_universal_pass,
+        candidates: best
+            .into_inner()
+            .into_values()
+            .flat_map(SplitFrontier::into_candidates)
+            .collect(),
+    })
 }
 
 fn all_linf_candidates_for(
     context: &RecursiveCandidateContext<'_, '_>,
     relation_domain: RelationSearchDomain,
-) -> Result<Vec<BestLinfCandidate>, AkitaError> {
+) -> Result<LinfSearchResult, AkitaError> {
     let mut candidates = Vec::new();
-    context.walk_splits(
+    let needs_universal_pass = context.walk_splits(
         relation_domain,
+        SplitBoundPolicy::Enabled,
         |_, _| true,
         |_, split, candidate, next_witness_len| {
             if context
@@ -584,7 +629,10 @@ fn all_linf_candidates_for(
             Ok(())
         },
     )?;
-    Ok(candidates)
+    Ok(LinfSearchResult {
+        candidates,
+        needs_universal_pass,
+    })
 }
 
 /// Append the selective-L2 candidates seeded by each distinct split and
@@ -732,6 +780,7 @@ fn derive_best_fold_candidates(
     request: RecursiveCandidateRequest<'_>,
     setup_prefix: RecursiveSetupPrefix<'_>,
     relation_domain: RelationSearchDomain,
+    split_bounds: SplitBoundPolicy,
 ) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
     let Some(search) = prepare_recursive_level_search(&request, setup_prefix)? else {
         return Ok(Vec::new());
@@ -742,17 +791,22 @@ fn derive_best_fold_candidates(
         source_moment: search.source_moment,
         successor_policy: SuccessorPolicy::RequireContraction,
     };
-    let best_modeled = best_linf_candidates_for(&modeled_context, relation_domain)?;
+    let LinfSearchResult {
+        candidates: best_modeled,
+        needs_universal_pass,
+    } = best_linf_candidates_for(&modeled_context, relation_domain, split_bounds)?;
     let mut candidates: Vec<_> = best_modeled
         .iter()
         .map(|(_, candidate, next)| (candidate.clone(), *next))
         .collect();
-    if search.source_moment.is_some() {
+    if needs_universal_pass {
         let universal_context = RecursiveCandidateContext {
             source_moment: None,
             ..modeled_context
         };
-        for (_, candidate, next) in best_linf_candidates_for(&universal_context, relation_domain)? {
+        for (_, candidate, next) in
+            best_linf_candidates_for(&universal_context, relation_domain, split_bounds)?.candidates
+        {
             let universal = (candidate, next);
             if !candidates.contains(&universal) {
                 candidates.push(universal);
@@ -793,26 +847,32 @@ pub(crate) fn derive_terminal_candidates(
         request.policy.selection_policy,
         crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
     );
-    let modeled = if retain_setup_frontier {
-        all_linf_candidates_for(&modeled_context, RelationSearchDomain::QuotientOnly)?
-    } else {
-        best_linf_candidates_for(&modeled_context, RelationSearchDomain::QuotientOnly)?
+    let search_linf = |context: &RecursiveCandidateContext<'_, '_>| {
+        if retain_setup_frontier {
+            all_linf_candidates_for(context, RelationSearchDomain::QuotientOnly)
+        } else {
+            best_linf_candidates_for(
+                context,
+                RelationSearchDomain::QuotientOnly,
+                SplitBoundPolicy::Enabled,
+            )
+        }
     };
+    let LinfSearchResult {
+        candidates: modeled,
+        needs_universal_pass,
+    } = search_linf(&modeled_context)?;
     let mut candidates = modeled
         .iter()
         .map(|(_, candidate, next)| (candidate.clone(), *next))
         .collect::<Vec<_>>();
-    if search.source_moment.is_some() {
+    if needs_universal_pass {
         let universal_context = RecursiveCandidateContext {
             source_moment: None,
             ..modeled_context
         };
-        let universal = if retain_setup_frontier {
-            all_linf_candidates_for(&universal_context, RelationSearchDomain::QuotientOnly)?
-        } else {
-            best_linf_candidates_for(&universal_context, RelationSearchDomain::QuotientOnly)?
-        };
-        for (_, candidate, next) in universal {
+        let universal = search_linf(&universal_context)?;
+        for (_, candidate, next) in universal.candidates {
             let universal = (candidate, next);
             if !candidates.contains(&universal) {
                 candidates.push(universal);
@@ -840,9 +900,12 @@ pub(crate) fn derive_fold_candidates(
 ) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
     let (setup_prefix, relation_domain) = work.into_search_parts();
     match policy {
-        FoldCandidatePolicy::Best => {
-            derive_best_fold_candidates(request, setup_prefix, relation_domain)
-        }
+        FoldCandidatePolicy::Best => derive_best_fold_candidates(
+            request,
+            setup_prefix,
+            relation_domain,
+            SplitBoundPolicy::Enabled,
+        ),
         FoldCandidatePolicy::Frontier(bounds) => {
             derive_fold_candidate_frontier(request, setup_prefix, bounds, relation_domain)
         }

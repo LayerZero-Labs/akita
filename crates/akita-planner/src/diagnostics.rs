@@ -348,9 +348,9 @@ impl PlannerDiagnostics {
             .set(self.setup_prefix_cache_misses.get().saturating_add(misses));
     }
 
-    pub(crate) fn record_guided_direct_edge_prune(&self) {
+    pub(crate) fn record_guided_direct_edge_prunes(&self, count: usize) {
         self.guided_direct_edge_prunes
-            .set(self.guided_direct_edge_prunes.get().saturating_add(1));
+            .set(self.guided_direct_edge_prunes.get().saturating_add(count));
     }
 
     /// Candidates generated and descriptors built so far.

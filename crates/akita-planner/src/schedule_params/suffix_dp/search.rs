@@ -1,14 +1,14 @@
 use super::*;
 use crate::schedule_params::ReducedTransitionRejection;
 
-struct OpeningSearch<'a> {
-    state: SuffixState<'a>,
-    depth: usize,
-    open_log_basis: u32,
-    opening_layout: &'a OpeningClaimsLayout,
-    require_child_fold: bool,
-    guide_scope: Option<GuideScope>,
-    query_search: QuerySearch,
+#[derive(Clone, Copy)]
+pub(super) struct OpeningSearch<'a> {
+    pub(super) state: SuffixState<'a>,
+    pub(super) depth: usize,
+    pub(super) open_log_basis: u32,
+    pub(super) opening_layout: &'a OpeningClaimsLayout,
+    pub(super) guide_scope: Option<GuideScope>,
+    pub(super) query_search: &'a QuerySearch,
 }
 
 struct ChildPlan<'a> {
@@ -148,8 +148,15 @@ fn price_planned_fold_candidate(
     search: &OpeningSearch<'_>,
     guide: Option<(CompleteObjectiveBound, usize)>,
     candidate: PlannedFoldCandidate,
-    frontiers: &mut StateFrontiers,
+    frontier: &mut ProjectedFrontier,
 ) -> Result<(), AkitaError> {
+    let opening_layout = candidate
+        .params
+        .opening_layout_for_final_group(candidate.params.group())?;
+    let search = &OpeningSearch {
+        opening_layout: &opening_layout,
+        ..*search
+    };
     let state = search.state;
     let PlannedFoldCandidate {
         chunk_shape,
@@ -195,11 +202,11 @@ fn price_planned_fold_candidate(
         crate::SelectionPolicyId::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6
     ) && matches!(search.guide_scope, Some(GuideScope::CompleteRoot))
         && guide.is_some_and(|(lower_bound, _)| {
-            complete_root_setup_bound_is_strictly_worse(lower_bound, &frontiers.projected)
+            complete_root_setup_bound_is_strictly_worse(lower_bound, frontier)
         })
     {
         if let Some(diagnostics) = ctx.diagnostics {
-            diagnostics.record_guided_direct_edge_prune();
+            diagnostics.record_guided_direct_edge_prunes(1);
         }
         return Ok(());
     }
@@ -209,11 +216,12 @@ fn price_planned_fold_candidate(
             .map(|((lower_bound, _), guide_scope)| {
                 direct_edge_bound_is_strictly_worse(
                     ctx.policy,
+                    state.level,
                     guide_scope,
                     &params,
                     natural_len,
                     lower_bound,
-                    &frontiers.projected,
+                    frontier,
                 )
             })
             .transpose()?
@@ -223,7 +231,7 @@ fn price_planned_fold_candidate(
     };
     if prune_direct_edge {
         if let Some(diagnostics) = ctx.diagnostics {
-            diagnostics.record_guided_direct_edge_prune();
+            diagnostics.record_guided_direct_edge_prunes(1);
         }
         if !ctx.policy.recursive_setup_planning {
             return Ok(());
@@ -250,24 +258,23 @@ fn price_planned_fold_candidate(
         state,
         search.opening_layout,
         LevelCandidateEdge {
-            params: &params,
+            params,
             fold_cost,
             natural_setup_field_len: natural_len,
             offloaded_setup_field_len,
-            require_child_fold: search.require_child_fold,
         },
         CandidateChildren {
             direct: children.direct.as_deref(),
             offloaded: children.offloaded.as_deref(),
         },
-        frontiers,
+        frontier,
     )
 }
 
-fn finish_state(retains_setup_projection: bool, frontiers: StateFrontiers) -> SuffixResult {
+fn finish_state(retains_setup_projection: bool, frontier: ProjectedFrontier) -> SuffixResult {
     let mut payload_only = BTreeMap::new();
     let mut setup_and_payload = BTreeMap::new();
-    for (key, choices) in frontiers.projected.by_parent_cost {
+    for (key, choices) in frontier.by_parent_cost {
         if retains_setup_projection {
             setup_and_payload.insert(key, choices.into_objective_choices());
         } else {
@@ -283,19 +290,64 @@ fn finish_state(retains_setup_projection: bool, frontiers: StateFrontiers) -> Su
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+// Stream the lowest bounds across all root batches. If a window fills,
+// replay the deterministic generator starting at the first deferred key.
+// The ordinal splits equal bounds without ever dropping a descriptor tie.
+type RootKey = (CompleteObjectiveBound, usize);
+
+// Limit temporary storage only. Later windows revisit deferred candidates
+// unless the incumbent excludes them.
+const WINDOW_SIZE: usize = 8192;
+
+pub(super) struct RootWindow<T> {
+    start: Option<RootKey>,
+    deferred: Option<RootKey>,
+    ordinal: usize,
+    remaining: usize,
+    pending: BTreeMap<RootKey, T>,
+}
+
+impl<T> RootWindow<T> {
+    fn new(start: Option<RootKey>) -> Self {
+        Self {
+            start,
+            deferred: None,
+            ordinal: 0,
+            remaining: 0,
+            pending: BTreeMap::new(),
+        }
+    }
+
+    fn offer(&mut self, bound: CompleteObjectiveBound, candidate: T, capacity: usize) {
+        let key = (bound, self.ordinal);
+        self.ordinal += 1;
+        if self.start.is_some_and(|start| key < start) {
+            return;
+        }
+        self.remaining += 1;
+        if self.deferred.is_some_and(|first| key >= first) {
+            return;
+        }
+        self.pending.insert(key, candidate);
+        if self.pending.len() > capacity {
+            self.deferred = self.pending.pop_last().map(|(key, _)| key);
+        }
+    }
+}
+
 pub(super) fn process_candidate_batch(
     ctx: &SuffixCtx<'_>,
     memo: &mut ScheduleMemo,
-    state: SuffixState<'_>,
-    depth: usize,
-    open_log_basis: u32,
-    opening_layout: &OpeningClaimsLayout,
-    is_root_level: bool,
-    require_child_fold: bool,
+    search @ OpeningSearch {
+        state,
+        opening_layout,
+        guide_scope,
+        query_search,
+        ..
+    }: OpeningSearch<'_>,
+    window: Option<&mut RootWindow<(u32, usize, PlannedFoldCandidate)>>,
     generated: candidates::GeneratedCandidates,
-    frontiers: &mut StateFrontiers,
-    query_search: &QuerySearch,
+    frontier: &mut ProjectedFrontier,
 ) -> Result<(), AkitaError> {
     #[cfg(feature = "test-support")]
     let generated = {
@@ -325,7 +377,7 @@ pub(super) fn process_candidate_batch(
     let terminal_candidate_count = generated.terminal.len();
     for candidate in generated.terminal {
         let natural_len = active_setup_field_len(&candidate, opening_layout)?;
-        price_terminal_candidate(ctx, state, query_search, &candidate, natural_len, frontiers)?;
+        price_terminal_candidate(ctx, state, query_search, &candidate, natural_len, frontier)?;
     }
     let folds = match ctx.setup_field_budget {
         // A fold whose own level setup exceeds the budget fits no schedule.
@@ -340,6 +392,7 @@ pub(super) fn process_candidate_batch(
         }
         None => generated.folds,
     };
+    let is_root_level = matches!(guide_scope, Some(GuideScope::CompleteRoot));
     let candidates_with_source = attach_source_moments(ctx, state, is_root_level, folds)?;
     // Complete-root candidates are traversed in exact lower-bound order.
     // Recursive states do not have that global admission rule and retain
@@ -353,7 +406,11 @@ pub(super) fn process_candidate_batch(
             candidates_with_source,
         )?
     };
-    if let Some(diagnostics) = ctx.diagnostics {
+    // Later windows replay the same root batches.
+    if let Some(diagnostics) = ctx
+        .diagnostics
+        .filter(|_| window.as_ref().is_none_or(|w| w.start.is_none()))
+    {
         diagnostics.record_candidates(
             generated_candidate_count,
             terminal_candidate_count.saturating_add(candidates.len()),
@@ -362,23 +419,21 @@ pub(super) fn process_candidate_batch(
     if candidates.is_empty() {
         return Ok(());
     }
-    let incoming_setup_prefix = state.topology.incoming_setup_prefix();
-    let guide_scope = GuideScope::for_state(is_root_level, incoming_setup_prefix);
-    let traversal = candidate_traversal(ctx.policy, guide_scope, opening_layout, candidates)?;
-    for (guide, candidate) in traversal {
-        let opening_layout = candidate
-            .params
-            .opening_layout_for_final_group(candidate.params.group())?;
-        let search = OpeningSearch {
-            state,
-            depth,
-            open_log_basis,
-            opening_layout: &opening_layout,
-            require_child_fold,
-            guide_scope,
-            query_search: query_search.clone(),
-        };
-        price_planned_fold_candidate(ctx, memo, &search, guide, candidate, frontiers)?;
+    if let Some(window) = window {
+        for candidate in candidates {
+            let (bound, natural_len) =
+                direct_edge_lower_bound(ctx.policy, &candidate, opening_layout, true)?;
+            window.offer(
+                bound,
+                (search.open_log_basis, natural_len, candidate),
+                WINDOW_SIZE,
+            );
+        }
+    } else {
+        let traversal = candidate_traversal(ctx.policy, guide_scope, opening_layout, candidates)?;
+        for (guide, candidate) in traversal {
+            price_planned_fold_candidate(ctx, memo, &search, guide, candidate, frontier)?;
+        }
     }
     Ok(())
 }
@@ -447,52 +502,120 @@ pub(crate) fn derive_selected_suffix_schedule(
     let candidate_domain = candidates::CandidateDomain::prepare(ctx, state)?;
     let root_level_key = candidate_domain.root_level_key;
     let opening_layout = &candidate_domain.opening_layout;
-    let mut frontiers = StateFrontiers::new();
-    for open_log_basis in candidate_domain.opening_basis_range.clone() {
-        if root_level_key.is_some() {
-            candidate_domain.visit_root_batches(ctx, open_log_basis, |generated| {
-                process_candidate_batch(
+    let mut frontier = ProjectedFrontier::new(state.topology);
+    let guide_scope = GuideScope::for_state(root_level_key.is_some(), incoming_setup_prefix);
+    let search = |open_log_basis| OpeningSearch {
+        state,
+        depth,
+        open_log_basis,
+        opening_layout,
+        guide_scope,
+        query_search: &query_search,
+    };
+    // Offloaded edges can win even when the direct bound loses. Keep the
+    // original per-batch traversal for recursive setup and envelope searches.
+    let ordered_root = root_level_key.is_some()
+        && !policy.recursive_setup_planning
+        && policy.selection_policy
+            == crate::SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5
+        && matches!(query_search, QuerySearch::Root(_));
+    let mut start = None;
+    'windows: loop {
+        let mut window = ordered_root.then(|| RootWindow::new(start));
+        for open_log_basis in candidate_domain.opening_basis_range.clone() {
+            let search = search(open_log_basis);
+            if root_level_key.is_some() {
+                candidate_domain.visit_root_batches(ctx, open_log_basis, |generated| {
+                    process_candidate_batch(
+                        ctx,
+                        memo,
+                        search,
+                        window.as_mut(),
+                        generated,
+                        &mut frontier,
+                    )
+                })?;
+            } else {
+                let generated = candidate_domain.generate_recursive_for_opening_basis(
                     ctx,
-                    memo,
                     state,
-                    depth,
                     open_log_basis,
-                    opening_layout,
-                    true,
-                    candidate_domain.require_child_fold,
-                    generated,
-                    &mut frontiers,
-                    &query_search,
-                )
-            })?;
-        } else {
-            let generated = candidate_domain.generate_recursive_for_opening_basis(
-                ctx,
-                state,
-                open_log_basis,
-                &mut memo.setup_prefixes,
-            )?;
-            process_candidate_batch(
+                    &mut memo.setup_prefixes,
+                )?;
+                process_candidate_batch(ctx, memo, search, None, generated, &mut frontier)?;
+            }
+        }
+        let Some(mut window) = window else { break };
+        for ((bound, _), (basis, natural_len, candidate)) in window.pending {
+            // Every remaining direct root has at least this bound. Strict loss
+            // to a feasible completion leaves no numeric or descriptor tie.
+            if complete_root_bound_is_strictly_worse(bound, &frontier) {
+                if let Some(diagnostics) = ctx.diagnostics {
+                    diagnostics.record_guided_direct_edge_prunes(window.remaining);
+                }
+                break 'windows;
+            }
+            window.remaining -= 1;
+            // The ordered traversal already checked the complete root bound.
+            let admitted = OpeningSearch {
+                guide_scope: None,
+                ..search(basis)
+            };
+            price_planned_fold_candidate(
                 ctx,
                 memo,
-                state,
-                depth,
-                open_log_basis,
-                opening_layout,
-                false,
-                candidate_domain.require_child_fold,
-                generated,
-                &mut frontiers,
-                &query_search,
+                &admitted,
+                Some((bound, natural_len)),
+                candidate,
+                &mut frontier,
             )?;
         }
+        let Some(next) = window.deferred else {
+            break;
+        };
+        if complete_root_bound_is_strictly_worse(next.0, &frontier) {
+            if let Some(diagnostics) = ctx.diagnostics {
+                diagnostics.record_guided_direct_edge_prunes(window.remaining);
+            }
+            break;
+        }
+        start = Some(next);
     }
     if let Some(diagnostics) = ctx.diagnostics {
-        diagnostics.record_completed_state(frontiers.candidate_count());
+        diagnostics.record_completed_state(frontier.candidate_count());
     }
-    let result = Arc::new(finish_state(retains_setup_projection, frontiers));
+    let result = Arc::new(finish_state(retains_setup_projection, frontier));
     if matches!(query_search, QuerySearch::Unconstrained) {
         memo.insert(memo_key, Arc::clone(&result), ctx.diagnostics);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_windows_replay_all_ties_across_batch_boundaries() {
+        let mut start = None;
+        let mut order = Vec::new();
+        loop {
+            let mut window = RootWindow::new(start);
+            for (ordinal, exact_score) in [5, 2, 3, 2, 1, 2, 4].into_iter().enumerate() {
+                let bound = CompleteObjectiveBound::SetupFirst {
+                    first_direct_setup_capacity: 1,
+                    exact_score,
+                    proof_bytes: 1,
+                    setup_field_elements: 1,
+                };
+                window.offer(bound, ordinal, 2);
+            }
+            assert!(window.pending.len() <= 2);
+            order.extend(window.pending.into_values());
+            let Some(next) = window.deferred else { break };
+            assert!(start.is_none_or(|previous| next > previous));
+            start = Some(next);
+        }
+        assert_eq!(order, [4, 1, 3, 5, 2, 6, 0]);
+    }
 }

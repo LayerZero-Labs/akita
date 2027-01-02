@@ -368,9 +368,25 @@ fn frontier_source_block_len_preserves_the_unpruned_complete_winner() {
     // key. Equality proves no other key coordinate can protect this fixture.
     let mut without_width = *policy;
     without_width.witness_chunk = akita_params::ChunkedWitnessCfg::default();
+    let key = |policy, level, params| {
+        ParentObservableKey::new(
+            policy,
+            level,
+            akita_params::FoldSuccessor::Recursive(params),
+        )
+        .unwrap()
+    };
     assert_eq!(
-        ParentObservableKey::new(&without_width, Some(&first.params), None).unwrap(),
-        ParentObservableKey::new(&without_width, Some(&second.params), None).unwrap()
+        key(&without_width, 1, &first.params),
+        key(&without_width, 1, &second.params)
+    );
+    assert_ne!(
+        key(policy, 1, &first.params),
+        key(policy, 1, &second.params)
+    );
+    assert_eq!(
+        key(policy, 2, &first.params),
+        key(policy, 2, &second.params)
     );
     assert!(
         suffixes[1].cost.strictly_better(suffixes[0].cost),
@@ -402,6 +418,7 @@ fn frontier_source_block_len_preserves_the_unpruned_complete_winner() {
             frontier
                 .consider_candidate(
                     policy,
+                    1,
                     None,
                     suffix.clone(),
                     &[frontier::Projection::Payload],
@@ -412,6 +429,7 @@ fn frontier_source_block_len_preserves_the_unpruned_complete_winner() {
             collapsed
                 .consider_candidate(
                     &without_width,
+                    1,
                     None,
                     suffix,
                     &[frontier::Projection::Payload],

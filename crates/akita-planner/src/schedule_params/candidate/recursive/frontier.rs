@@ -21,40 +21,17 @@ pub(super) fn derive_fold_candidate_frontier(
         (LayoutCandidateScore, usize, CommittedGroupParams, usize),
     >::new();
     let mut all_modeled = Vec::<BestLinfCandidate>::new();
-    let best_modeled_score = std::cell::Cell::new(None::<LayoutCandidateScore>);
     for (source_index, candidate_source_moment) in
         [search.source_moment, None].into_iter().enumerate()
     {
-        if candidate_source_moment.is_none()
-            && search.source_moment.is_none()
-            && !candidates.is_empty()
-        {
-            break;
-        }
         let context = RecursiveCandidateContext {
             source_moment: candidate_source_moment,
             ..modeled_context
         };
-        context.walk_splits(
+        let needs_universal_pass = context.walk_splits(
             relation_domain,
-            |_, bounds| {
-                if !split_bounds.is_enabled() {
-                    return true;
-                }
-                if relation_domain.has_multiple_modes() {
-                    return true;
-                }
-                let frontier_admits = bounds
-                    .witness_body
-                    .is_none_or(|bound| bound < request.current_witness_len);
-                if source_index != 0 {
-                    return frontier_admits;
-                }
-                let best_search_admits = best_modeled_score
-                    .get()
-                    .is_none_or(|score| bounds.score.is_none_or(|bound| bound <= score.0));
-                frontier_admits || best_search_admits
-            },
+            split_bounds,
+            |_, bounds| bounds.can_contract(request.current_witness_len),
             |score, r, candidate, next_witness_len| {
                 let mode = candidate.ring_relation_mode;
                 if source_index == 0
@@ -74,9 +51,6 @@ pub(super) fn derive_fold_candidate_frontier(
                         },
                     )
                 {
-                    if !relation_domain.has_multiple_modes() {
-                        best_modeled_score.set(Some(score));
-                    }
                     best_modeled_with_score
                         .insert(mode, (score, r, candidate.clone(), next_witness_len));
                 }
@@ -90,7 +64,7 @@ pub(super) fn derive_fold_candidate_frontier(
                 Ok(())
             },
         )?;
-        if search.source_moment.is_none() {
+        if !needs_universal_pass {
             break;
         }
     }
